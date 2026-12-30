@@ -651,7 +651,7 @@
 23|Listen||switch|0
 [Arpeggiator]
 3000|Order||choice ["Up", "Down", "Up & Down", "Random", "As Played"]|0
-3001|Rate||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|7
+3001|Rate||choice ["1/4 D", "1/4", "1/4 T", "1/8 D", "1/8", "1/8 T", "1/16 D", "1/16", "1/16 T", "1/32 D", "1/32", "1/32 T"]|7
 3002|Octaves||range 1 2.5 4 Factor|1
 3003|Length||range 1 50.5 100 Percent|80
 3004|Swing||range 50 62.5 75 Percent|50
@@ -677,7 +677,7 @@
 3034|Key Track||range -127 0 127 Factor|0
 [Note Repeater]
 3040|Repeats||range 1 8.5 16 Factor|3
-3041|Interval||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|4
+3041|Interval||choice ["1/4 D", "1/4", "1/4 T", "1/8 D", "1/8", "1/8 T", "1/16 D", "1/16", "1/16 T", "1/32 D", "1/32", "1/32 T"]|4
 3042|Velocity||range -127 0 127 Factor|-15
 3043|Pitch||range -24 0 24 Semitones|0
 [Randomizer]

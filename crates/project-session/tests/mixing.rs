@@ -610,6 +610,131 @@ fn a_gesture_with_two_knobs_is_one_step_of_the_history() {
 }
 
 #[test]
+fn dropping_a_touch_leaves_no_points_or_history_step() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let before = rig.knob(slot, 0);
+    let steps = rig.history().len();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play();
+    rig.play_for(5 * TICK);
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.play_for(10 * TICK);
+    assert!(rig.is_writing(knob));
+    assert_ne!(rig.knob(slot, 0), before);
+
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && !rig.is_writing(knob));
+    assert_eq!(rig.knob(slot, 0), before);
+    assert!(rig.project().points(knob).is_empty());
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn dropping_a_second_pull_restores_the_latched_ride() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let parameter = Effect::Gain.parameter(0).unwrap();
+    let first = parameter.to_unit(-6.);
+    let second = parameter.to_unit(-24.);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.play_for(5 * TICK);
+    let start = rig.playhead() as Ticks;
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.turn_by_hand(slot, &[(0, -6.)], true).unwrap();
+    rig.play_for(10 * TICK);
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(10 * TICK);
+    assert_eq!(rig.value_of(knob), Some(second));
+
+    let steps = rig.history().len();
+    rig.drop_hold(slot, &[0]);
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && rig.is_writing(knob));
+    assert_eq!(rig.history().len(), steps);
+    assert_eq!(rig.value_of(knob), Some(first));
+    rig.play_for(10 * TICK);
+    let end = rig.playhead() as Ticks;
+    rig.stop();
+    rig.tick();
+    assert_eq!(at(&rig, knob, start), first);
+    assert_eq!(at(&rig, knob, end - 1), first);
+    assert!(!values(&rig, knob).contains(&second));
+}
+
+#[test]
+fn dropping_a_pull_keeps_the_pass_that_the_cycle_closed() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let value = Effect::Gain.parameter(0).unwrap().to_unit(-6.);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play();
+    rig.play_for(BAR_TIME / 2);
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.play_for(3 * BAR_TIME / 4);
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), value);
+    let before = rig.project().points(knob);
+    let steps = rig.history().len();
+
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(5 * TICK);
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && !rig.is_writing(knob));
+    assert_eq!(rig.project().points(knob), before);
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn dropping_a_pull_after_wrap_resumes_write_from_the_cycle_start() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let parameter = Effect::Gain.parameter(0).unwrap();
+    let first = parameter.to_unit(-6.);
+    let second = parameter.to_unit(-24.);
+    rig.edit(|e| e.add_points(knob, &[(0, first)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play_from(BAR + BEAT);
+    rig.play_for(BAR_TIME / 4);
+    assert!(!rig.is_held(knob) && rig.is_writing(knob));
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(3 * BAR_TIME / 4);
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), second);
+
+    rig.drop_hold(slot, &[0]);
+    let points = rig.being_written(knob).unwrap();
+    assert_eq!(points[0], (BAR, first));
+    assert!(points.iter().all(|&(_, value)| value == first));
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), second);
+}
+
+#[test]
+fn dropping_a_stopped_knob_keeps_its_setting_without_an_edit() {
+    let mut rig = Rig::new("Anna");
+    let slot = rig
+        .insert_effect(TrackId::OUTPUT, Effect::Gain, None)
+        .unwrap();
+    let before = rig.knob(slot, 0);
+    let steps = rig.history().len();
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    assert_ne!(rig.knob(slot, 0), before);
+
+    rig.drop_hold(slot, &[0]);
+    assert_eq!(rig.knob(slot, 0), before);
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
 fn an_effect_of_a_newer_moss_is_left_alone() {
     let mut rig = Rig::new("Anna");
     let voice = steady(&mut rig, "Voice");

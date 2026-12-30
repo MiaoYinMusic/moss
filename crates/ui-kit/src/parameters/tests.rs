@@ -66,6 +66,65 @@ fn double(cx: &mut VisualTestContext, id: &'static str) {
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
 }
 
+#[test]
+fn times_round_to_the_precision_of_the_unit_on_screen() {
+    for (time, shown) in [
+        (-1250., "−1.25 s"),
+        (-0.04, "0 ms"),
+        (0.08, "0.1 ms"),
+        (5., "5 ms"),
+        (79.24, "79.2 ms"),
+        (99.96, "100 ms"),
+        (374.8, "375 ms"),
+        (999.49, "999 ms"),
+        (999.5, "1 s"),
+        (1254.9, "1.25 s"),
+    ] {
+        assert_eq!(ms(time), shown);
+    }
+}
+
+#[test]
+fn typed_times_accept_optional_units_and_require_a_finite_number() {
+    let time = range(1, "Time", Milliseconds, -2000., 0., 2000., 0.);
+    let read = |input| text::typed(&time, input);
+    for (input, time) in [
+        ("250", 250.),
+        ("250 ms", 250.),
+        ("  250  MS  ", 250.),
+        ("1.5 s", 1500.),
+        ("1.5s", 1500.),
+        ("−1.5S", -1500.),
+    ] {
+        assert_eq!(read(input), Some(time));
+    }
+    for input in ["", "s", "1.5 h", "NaN", "-Inf", "Infinity ms", "1e308 s"] {
+        assert_eq!(read(input), None);
+    }
+}
+
+#[gpui::test]
+fn accepting_a_rounded_time_without_typing_keeps_the_knob_value(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events::<Edit, _>(&view);
+    view.update(cx, |p, cx| {
+        p.put(2007, 12.34);
+        cx.notify();
+    });
+    double(cx, "knob-2007");
+    cx.read(|cx| {
+        let edit = view.read(cx).edit.as_ref().unwrap();
+        assert_eq!(edit.editor.field.read(cx).text(), "12.3 ms");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| {
+        let p = view.read(cx);
+        assert!(p.edit.is_none());
+        assert_eq!(p.value(2007), 12.34);
+    });
+    assert!(events.try_recv().is_err());
+}
+
 #[gpui::test]
 fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
@@ -409,3 +468,5 @@ fn hiding_a_field_does_not_focus_the_previous_control(cx: &mut TestAppContext) {
     assert_eq!(edit, Some(turn(2009, 555., true)));
     cx.update(|w, _| assert!(!previous.is_focused(w)));
 }
+
+mod keyboard;

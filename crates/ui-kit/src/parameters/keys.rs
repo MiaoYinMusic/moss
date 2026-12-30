@@ -1,64 +1,359 @@
-//! Keys and what the controls say about each parameter.
-
+//! Keyboard gestures and focus for parameter panels.
 use super::*;
-use gpui::{SharedString, Stateful};
+use gpui::{BoxShadow, Entity, Modifiers, Stateful, rgb};
+use std::cell::Cell;
 
-type ReadValue = dyn Fn(&str) -> Option<f64>;
+pub enum Press {
+    Step { across: i8, up: i8, fine: bool },
+    Ten(i8),
+    End(i8),
+    Click,
+    Usual,
+}
 
-#[derive(Clone, Default)]
-pub struct Note {
-    /// Why this control has no effect now. Its dial is at 45% and the tip and reader say why.
-    pub quiet: Option<&'static str>,
-    /// The name of somebody else who has the control in hand.
-    pub hand: Option<SharedString>,
-    /// What to show in place of the usual value.
-    pub says: Option<String>,
-    /// How to read the text somebody types for this value.
-    pub typed: Option<Rc<ReadValue>>,
-    /// Turning up makes the value smaller.
-    pub turned: bool,
+impl Press {
+    pub fn of(event: &KeyDownEvent) -> Option<Self> {
+        let modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let only_shift = Modifiers {
+            shift: modifiers.shift,
+            ..Modifiers::none()
+        };
+        if modifiers == only_shift {
+            let (across, up) = match key {
+                "left" => (-1, 0),
+                "right" => (1, 0),
+                "down" => (0, -1),
+                "up" => (0, 1),
+                _ => (0, 0),
+            };
+            if across != 0 || up != 0 {
+                return Some(Self::Step {
+                    across,
+                    up,
+                    fine: modifiers.shift,
+                });
+            }
+        }
+        if modifiers == Modifiers::alt() && matches!(key, "backspace" | "delete") {
+            return Some(Self::Usual);
+        }
+        if modifiers.modified() {
+            return None;
+        }
+        match key {
+            "pageup" => Some(Self::Ten(1)),
+            "pagedown" => Some(Self::Ten(-1)),
+            "home" => Some(Self::End(-1)),
+            "end" => Some(Self::End(1)),
+            "enter" if !event.is_held => Some(Self::Click),
+            _ => None,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Stop {
+    Knob(u16),
+    Named(String),
+}
+
+pub(super) struct Stops {
+    knobs: BTreeMap<u16, FocusHandle>,
+    named: RefCell<BTreeMap<String, FocusHandle>>,
+    drawing: RefCell<BTreeMap<Stop, Rc<Cell<bool>>>>,
+    drawn: RefCell<BTreeMap<Stop, Rc<Cell<bool>>>>,
+    pub(super) before: Option<FocusHandle>,
+    /// The choices that are drawn as a row, with each item in sight.
+    pub(super) rows: RefCell<BTreeSet<u16>>,
+}
+
+impl Stops {
+    pub(super) fn new(catalog: &[Parameter], cx: &App) -> Self {
+        Self {
+            knobs: catalog
+                .iter()
+                .map(|p| (p.id, cx.focus_handle().tab_stop(true)))
+                .collect(),
+            named: RefCell::default(),
+            drawing: RefCell::default(),
+            drawn: RefCell::default(),
+            before: None,
+            rows: RefCell::default(),
+        }
+    }
+
+    fn knob(&self, w: &Window) -> Option<u16> {
+        self.knobs
+            .iter()
+            .find_map(|(&id, focus)| focus.is_focused(w).then_some(id))
+    }
+
+    fn focused(&self, w: &Window) -> Option<Stop> {
+        self.knob(w).map(Stop::Knob).or_else(|| {
+            self.named
+                .borrow()
+                .iter()
+                .find_map(|(key, focus)| focus.is_focused(w).then(|| Stop::Named(key.clone())))
+        })
+    }
+
+    fn track(&self, element: Stateful<Div>, stop: Stop, focus: &FocusHandle) -> Stateful<Div> {
+        let visible = self.drawing.borrow_mut().entry(stop).or_default().clone();
+        let mark = canvas(
+            |_, _, _| (),
+            move |bounds, (), w, _| {
+                // A browser can clip a control that was still made for this frame.
+                if !bounds.intersect(&w.content_mask().bounds).is_empty() {
+                    visible.set(true);
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        element
+            .track_focus(focus)
+            // The arrows would move the regions of the song before anybody here gets them.
+            .key_context("PanelKeys")
+            .focus_visible(|s| {
+                s.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), rgb(0xe8eaea).into())
+                        .spread_radius(px(2.))
+                        .inset(),
+                ])
+            })
+            .child(mark)
+    }
+
+    fn can_tab_to(&self, w: &Window) -> bool {
+        self.focused(w).is_some_and(|stop| {
+            self.drawn
+                .borrow()
+                .get(&stop)
+                .is_none_or(|visible| visible.get())
+        })
+    }
+}
+
+pub(super) fn restore(focus: Option<&FocusHandle>, w: &mut Window, cx: &mut App) {
+    if let Some(focus) = focus {
+        focus.focus(w, cx);
+    } else {
+        w.blur(cx);
+    }
 }
 
 impl Parameters {
-    pub fn key(&mut self, _: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) -> bool {
+    /// Make a button or a picture that reads its own keys a stop for Tab.
+    pub fn stop(&self, element: Stateful<Div>, key: &str, cx: &App) -> Stateful<Div> {
+        let focus = self.stop_handle(key, cx);
+        self.stops
+            .track(element, Stop::Named(key.into()), &focus)
+            .capture_any_mouse_down(
+                self.listener(move |p, _, w, cx| p.pointer_focus(&focus, w, cx)),
+            )
+    }
+
+    /// The same for a button. `press` gets the place where a menu opens: that of the pointer, or
+    /// below the button after Return.
+    pub fn stop_button(
+        &self,
+        element: Stateful<Div>,
+        key: &str,
+        cx: &App,
+        press: impl Fn(Pos, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let place = Rc::new(Cell::new(Pos::default()));
+        let below = place.clone();
+        let mark = canvas(|_, _, _| (), move |b, (), _, _| place.set(b.bottom_left()));
+        let press = Rc::new(press);
+        let click = press.clone();
+        self.stop(element, key, cx)
+            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                cx.stop_propagation();
+                click(e.position, w, cx);
+            })
+            .on_key_down(move |e, w, cx| {
+                if matches!(Press::of(e), Some(Press::Click)) {
+                    cx.stop_propagation();
+                    press(below.get(), w, cx);
+                }
+            })
+            .child(mark.absolute().inset_0())
+    }
+
+    fn stop_handle(&self, key: &str, cx: &App) -> FocusHandle {
+        self.stops
+            .named
+            .borrow_mut()
+            .entry(key.into())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    pub(super) fn knob_stop(&self, element: Stateful<Div>, id: u16) -> Stateful<Div> {
+        self.stops
+            .track(element, Stop::Knob(id), &self.stops.knobs[&id])
+    }
+
+    /// Also after a press on a grip, if its knob is seen. The arrows then go on where the hand was.
+    pub(super) fn focus_knob(&self, id: u16, w: &mut Window, cx: &mut App) {
+        let knob = &self.stops.knobs[&id];
+        if knob.is_rendered(w) {
+            self.pointer_focus(knob, w, cx);
+        }
+    }
+
+    fn pointer_focus(&self, focus: &FocusHandle, w: &mut Window, cx: &mut App) {
+        // GPUI would give this stop focus even when the tracks still have the keys.
+        w.prevent_default();
+        if self.has_focus(w) {
+            focus.focus(w, cx);
+        }
+    }
+
+    /// The knob or field that has the keys.
+    pub fn focused(&self, w: &Window) -> Option<u16> {
+        self.stops.knob(w)
+    }
+
+    /// Whether a parameter or a custom stop has the keys.
+    pub fn has_focus(&self, w: &Window) -> bool {
+        self.focused(w).is_some()
+            || self
+                .stops
+                .named
+                .borrow()
+                .values()
+                .any(|focus| focus.is_focused(w))
+    }
+
+    /// Tab through only the given panels, keeping the focus that they were entered from.
+    pub fn tab(of: &[&Entity<Self>], back: bool, w: &mut Window, cx: &mut App) -> bool {
+        let start = w.focused(cx);
+        let before = of
+            .iter()
+            .find(|p| p.read(cx).has_focus(w))
+            .map_or_else(|| start.clone(), |p| p.read(cx).stops.before.clone());
+        let mut first = None;
+        loop {
+            if back {
+                w.focus_prev(cx);
+            } else {
+                w.focus_next(cx);
+            }
+            let Some(focus) = w.focused(cx) else { break };
+            if focus.tab_stop
+                && focus.is_rendered(w)
+                && let Some(p) = of.iter().find(|p| p.read(cx).stops.can_tab_to(w))
+            {
+                p.update(cx, |p, cx| {
+                    p.stops.before = before;
+                    p.watch(w, cx);
+                });
+                return true;
+            }
+            if Some(&focus) == start.as_ref() || Some(&focus) == first.as_ref() {
+                break;
+            }
+            first.get_or_insert(focus);
+        }
+        restore(start.as_ref(), w, cx);
         false
     }
 
-    /// Closes a list or gives up a pull. A text field handles its own Escape.
-    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.has_menu() {
-            self.close_menu(cx);
-            return true;
-        }
-        let Some(drag) = self.drag.take() else {
+    pub(super) fn focus_guard(&self) -> gpui::Canvas<()> {
+        let view = self.view.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, (), w, cx| {
+                let Some(p) = view.upgrade() else { return };
+                let state = p.read(cx);
+                // The title can add stops after the panel element is made.
+                let drawn = std::mem::take(&mut *state.stops.drawing.borrow_mut());
+                let stop = state.stops.focused(w);
+                let visible = stop.as_ref().and_then(|stop| drawn.get(stop)).cloned();
+                *state.stops.drawn.borrow_mut() = drawn;
+                if state.edit.is_some() {
+                    return;
+                }
+                if stop.is_some()
+                    && visible.as_ref().is_none_or(|visible| !visible.get())
+                    && let Some(focus) = w.focused(cx)
+                {
+                    let before = state.stops.before.clone();
+                    w.defer(cx, move |w, cx| {
+                        // The window's fallback may already have focused an ancestor.
+                        if visible.map_or_else(|| !focus.is_rendered(w), |visible| !visible.get()) {
+                            restore(before.as_ref(), w, cx);
+                        }
+                    });
+                }
+            },
+        )
+        .absolute()
+    }
+
+    /// Apply a key only when a parameter has focus.
+    pub fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.focused(w) else {
             return false;
         };
-        for (id, value) in drag.first {
-            self.put(id, value);
+        let Some(press) = Press::of(event) else {
+            return false;
+        };
+        if self.edit.as_ref().is_some_and(|edit| edit.id == id) {
+            return false;
         }
-        cx.emit(Edit::LetGo(
-            drag.turns.into_iter().map(|(id, _)| id).collect(),
-        ));
-        cx.notify();
+        // One hand at a time: what it pulls could still move this one, too.
+        if self.drag.is_some() {
+            return true;
+        }
+        let p = self.parameter(id);
+        match press {
+            // The lit one of a row has the focus, and a press on it does nothing.
+            Press::Click if self.stops.rows.borrow().contains(&id) => {}
+            Press::Click => match p.kind {
+                Kind::Switch => self.turn_once(id, 1. - self.value(id), cx),
+                Kind::Choice(_) | Kind::List { .. } => {
+                    self.open_choices(id, cx);
+                    cx.notify();
+                }
+                Kind::Range { .. } => self.type_value(id, w, cx),
+            },
+            // Also where the knob stands there already, because a curve can play something else.
+            Press::Usual => self.reset(vec![id], cx),
+            Press::End(end) => {
+                let value = if end * self.direction(id) < 0 { 0. } else { 1. };
+                let next = p.items().map_or_else(
+                    || p.from_unit(value),
+                    |items| (items.len() - 1) as f64 * value,
+                );
+                self.turn_once(id, next, cx);
+            }
+            Press::Step { across, up, fine } => self.step(id, across + up, fine, cx),
+            Press::Ten(steps) => self.step(id, 10 * steps, false, cx),
+        }
         true
     }
 
-    pub fn stop(&self, element: Stateful<Div>, _key: &str, _cx: &App) -> Stateful<Div> {
-        element
-    }
-
-    pub fn set_notes(&mut self, notes: BTreeMap<u16, Note>) -> bool {
-        let empty = Note::default();
-        let same = |a: &Note, b: &Note| {
-            a.quiet == b.quiet && a.hand == b.hand && a.says == b.says && a.turned == b.turned
+    fn step(&mut self, id: u16, steps: i8, fine: bool, cx: &mut Context<Self>) {
+        let p = self.parameter(id);
+        let value = self.value(id);
+        let steps = f64::from(steps * self.direction(id));
+        let scale = if fine { 0.1 } else { 1. };
+        let next = match p.kind {
+            Kind::Switch => f64::from(u8::from(steps > 0.)),
+            Kind::Choice(items) | Kind::List { items, .. } => {
+                (value + steps).clamp(0., (items.len() - 1) as f64)
+            }
+            Kind::Range { .. } if self.whole => p.clamp(value + steps),
+            Kind::Range {
+                unit: Unit::Semitones,
+                ..
+            } => p.clamp(value + steps * scale),
+            Kind::Range { .. } => p.from_unit(p.to_unit(value) + steps * scale / 100.),
         };
-        let changed = self.notes.keys().chain(notes.keys()).any(|id| {
-            !same(
-                self.notes.get(id).unwrap_or(&empty),
-                notes.get(id).unwrap_or(&empty),
-            )
-        });
-        self.notes = notes;
-        changed
+        self.turn_once(id, next, cx);
     }
 }

@@ -137,6 +137,9 @@ fn choice_label(text: &str) -> String {
     let mut label = text.replace(char::is_whitespace, "").replace('−', "-");
     if label.starts_with('+') {
         label.remove(0);
+    } else if label.starts_with("1/") && label.ends_with('.') {
+        label.pop();
+        label.push('D');
     }
     label
 }

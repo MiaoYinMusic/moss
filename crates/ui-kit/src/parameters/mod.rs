@@ -2,9 +2,9 @@
 use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
     App, Bounds, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
-use moss_sound_kit::{Kind, Parameter};
+use moss_sound_kit::{Kind, Parameter, Unit};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -14,7 +14,21 @@ type Values = BTreeMap<u16, f64>;
 type ChoicePosition = fn(u16, f32) -> (f32, f32);
 type Changes = Vec<(u16, f64)>;
 /// Where the rings and the fields of numbers were drawn last, for somebody who draws on them.
-pub type Places = Rc<RefCell<BTreeMap<u16, gpui::Bounds<Pixels>>>>;
+pub type Places = Rc<RefCell<BTreeMap<u16, Place>>>;
+
+/// Where a knob was drawn last, and how its ring shows a value.
+#[derive(Clone)]
+pub struct Place {
+    pub bounds: Bounds<Pixels>,
+    parameter: &'static Parameter,
+    turned: bool,
+}
+
+impl Place {
+    pub fn unit(&self, value: f64) -> f32 {
+        notes::ring_unit(self.parameter, value, self.turned)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -25,12 +39,14 @@ pub enum Edit {
 }
 
 /// A click on a choice that shows a list of its own.
+#[derive(Clone, Copy, Debug)]
 pub struct OwnList(pub u16);
 
 struct Editing {
     id: u16,
     editor: widgets::Editor,
     previous: Option<FocusHandle>,
+    initial: Option<String>,
 }
 
 /// Receives the last step, total travel and the previous preview.
@@ -41,16 +57,15 @@ struct Drag {
     held: Vec<u16>,
     last: Pos,
     distance: Pos,
+    ring_start: Option<Pos>,
     turns: Changes,
-    first: Values,
+    song: Values,
     movement: Box<Movement>,
 }
 
 impl Drag {
     fn holds(&self, id: u16) -> bool {
-        (self.key.is_none() && self.id == id)
-            || self.held.contains(&id)
-            || self.turns.iter().any(|t| t.0 == id)
+        self.held.contains(&id) || self.turns.iter().any(|t| t.0 == id)
     }
 }
 
@@ -63,8 +78,11 @@ struct Choices {
 pub struct Parameters {
     catalog: &'static [Parameter],
     values: Values,
-    notes: BTreeMap<u16, Note>,
     automated: BTreeSet<u16>,
+    notes: BTreeMap<u16, Note>,
+    stops: keys::Stops,
+    whole: bool,
+    wheel_units: Values,
     edit: Option<Editing>,
     drag: Option<Drag>,
     choices: Option<Choices>,
@@ -92,40 +110,15 @@ pub fn name_of(p: &Parameter) -> &'static str {
     }
 }
 
-/// The same for a value.
-pub fn value_of(p: &Parameter, value: f64) -> String {
-    match p.kind {
-        Kind::Range { .. } => p.text(value),
-        Kind::Choice(items) | Kind::List { items, .. } => {
-            let item = items.get(p.clamp(value) as usize);
-            item.map_or_else(|| p.text(value), |item| item_of(p, item).into())
-        }
-        Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
-        Kind::Switch => crate::t!("On").into(),
-    }
-}
-
-fn item_of(p: &Parameter, item: &'static str) -> &'static str {
-    if p.name == "Warp" && item == "Bend" {
-        // What it does to a wave, and not to a pitch.
-        crate::t!("Bend" as warp)
-    } else if p.name == "Play Mode" && item == "Mono" {
-        // One note at a time, and not one channel.
-        crate::t!("Mono" as notes)
-    } else {
-        words::text("", item)
-    }
-}
-
-/// What somebody types for a value, in English or as `value_of` says it.
-fn typed(p: &Parameter, text: &str) -> Option<f64> {
-    let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
-    p.parse(text).or_else(|| Some(shown()? as f64))
-}
-
 /// A long list of choices stands in columns.
 fn columns(items: usize) -> usize {
     if items > 7 { 3 } else { 1 }
+}
+
+fn near(from: Pos, to: Pos) -> bool {
+    let delta = to - from;
+    let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+    x * x + y * y < 9.
 }
 
 fn unknown(id: u16) -> ! {
@@ -151,8 +144,11 @@ impl Parameters {
         Self {
             catalog,
             values,
-            notes: BTreeMap::new(),
             automated: BTreeSet::new(),
+            notes: BTreeMap::new(),
+            stops: keys::Stops::new(catalog, cx),
+            whole: false,
+            wheel_units: Values::new(),
             edit: None,
             drag: None,
             choices: None,
@@ -187,12 +183,8 @@ impl Parameters {
         let mut changed = self.automated != *automated;
         self.automated.clone_from(automated);
         for p in self.catalog {
-            if !self.held(p.id) {
-                changed |= self.put(
-                    p.id,
-                    p.clamp(values.get(&p.id).copied().unwrap_or(p.default)),
-                );
-            }
+            let value = p.clamp(values.get(&p.id).copied().unwrap_or(p.default));
+            changed |= self.receive(p.id, value);
         }
         changed
     }
@@ -201,19 +193,44 @@ impl Parameters {
     pub fn update_values(&mut self, values: &Values) -> bool {
         let mut changed = false;
         for (&id, &v) in values {
-            if !self.held(id)
-                && let Some(p) = self.catalog.iter().find(|p| p.id == id)
-            {
-                changed |= self.put(id, p.clamp(v));
+            if let Some(p) = self.catalog.iter().find(|p| p.id == id) {
+                changed |= self.receive(id, p.clamp(v));
             }
         }
         changed
+    }
+
+    fn receive(&mut self, id: u16, value: f64) -> bool {
+        if let Some(drag) = self.drag.as_mut().filter(|drag| drag.holds(id)) {
+            drag.song.insert(id, value);
+            return false;
+        }
+        if self.edit.as_ref().is_some_and(|edit| edit.id == id) {
+            return false;
+        }
+        self.put(id, value)
+    }
+
+    /// Turn the ranges of this device in whole numbers.
+    pub fn set_whole(&mut self) {
+        self.whole = true;
+    }
+
+    fn rounded(&self, id: u16, value: f64) -> f64 {
+        if self.whole {
+            let p = self.parameter(id);
+            if matches!(p.kind, Kind::Range { .. }) {
+                return p.clamp(value.round());
+            }
+        }
+        value
     }
 
     fn put(&mut self, id: u16, v: f64) -> bool {
         if self.value(id) == v {
             return false;
         }
+        self.wheel_units.remove(&id);
         self.values.insert(id, v);
         true
     }
@@ -225,9 +242,16 @@ impl Parameters {
         cx.emit(Edit::Turn { values, finished });
         cx.notify();
     }
+    fn turn_once(&mut self, id: u16, value: f64, cx: &mut Context<Self>) {
+        let value = self.rounded(id, value);
+        if self.value(id) != value {
+            self.turn(vec![(id, value)], true, cx);
+        }
+    }
+
     fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
         for &id in &ids {
-            self.put(id, self.parameter(id).default);
+            self.put(id, self.rounded(id, self.parameter(id).default));
         }
         cx.emit(Edit::Reset(ids));
         cx.notify();
@@ -240,12 +264,17 @@ impl Parameters {
         self.watching = true;
         cx.observe_window_activation(w, |p, w, cx| {
             if !w.is_window_active() {
-                p.release(cx)
+                p.release(None, cx)
             }
         })
         .detach();
-        cx.on_release_in(w, |p, w, cx| p.cancel_edit(w, cx))
-            .detach();
+        cx.on_release_in(w, |p, w, cx| {
+            p.cancel_edit(w, cx);
+            if p.has_focus(w) {
+                keys::restore(p.stops.before.as_ref(), w, cx);
+            }
+        })
+        .detach();
     }
 
     fn active(&self, key: &str) -> bool {
@@ -261,14 +290,22 @@ impl Parameters {
         let scale = if e.modifiers.shift { 0.1 } else { 1. };
         let delta = (e.position - d.last) * scale;
         d.last = e.position;
-        if delta != Pos::default() {
-            d.distance += delta;
-            let turns = (d.movement)(self, delta, d.distance, &d.turns);
+        d.distance += delta;
+        let near_start = d.ring_start.is_some_and(|start| near(start, e.position));
+        if delta != Pos::default() && !near_start {
+            let mut turns = (d.movement)(self, delta, d.distance, &d.turns);
+            for (id, value) in &mut turns {
+                *value = self.rounded(*id, *value);
+            }
             if turns.iter().any(|&(id, v)| self.value(id) != v) {
-                for &(id, _) in &turns {
-                    d.first.entry(id).or_insert_with(|| self.value(id));
+                for &(id, value) in &turns {
+                    d.song.entry(id).or_insert_with(|| self.value(id));
+                    if let Some(turn) = d.turns.iter_mut().find(|turn| turn.0 == id) {
+                        turn.1 = value;
+                    } else {
+                        d.turns.push((id, value));
+                    }
                 }
-                d.turns.clone_from(&turns);
                 self.turn(turns, false, cx);
             }
         }
@@ -291,16 +328,75 @@ impl Parameters {
         self.drag.as_ref().map(|drag| drag.id)
     }
 
+    /// Whether a hand turns it, on its knob or with a grip.
+    pub fn holds(&self, id: u16) -> bool {
+        (self.drag.as_ref()).is_some_and(|drag| drag.id == id || drag.holds(id))
+    }
+
+    /// Whether a hand is on a grip in a picture, and not on a knob.
+    pub fn pulls(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.key.is_some())
+    }
+
     /// Somebody else has taken away what a hand turns. Nothing more comes of it.
     pub fn let_go(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
         cx.notify();
     }
 
-    fn release(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = &self.drag else { return };
-        if d.key.is_none() && d.turns.is_empty() && self.parameter(d.id).items().is_some() {
-            self.open_choices(d.id, cx);
+    /// Dismiss one gesture or editor at a time.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.has_menu() {
+            self.close_menu(cx);
+        } else if let Some(edit) = &self.edit {
+            edit.editor.field.update(cx, |_, cx| {
+                cx.emit(widgets::text_field::TextFieldEvent::Cancelled)
+            });
+        } else if let Some(drag) = self.drag.take() {
+            self.cancel_pull(drag, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn cancel_pull(&mut self, drag: Drag, cx: &mut Context<Self>) {
+        let mut ids = Vec::new();
+        for (id, _) in drag.turns {
+            self.put(id, drag.song[&id]);
+            ids.push(id);
+        }
+        if !ids.is_empty() {
+            cx.emit(Edit::LetGo(ids));
+        }
+        cx.notify();
+    }
+
+    fn release(&mut self, up: Option<&MouseUpEvent>, cx: &mut Context<Self>) {
+        let Some(drag) = &self.drag else { return };
+        let id = drag.id;
+        if let Some(start) = drag.ring_start {
+            if let Some(up) = up {
+                if near(start, up.position) {
+                    let drag = self.drag.take().expect("ring in hand");
+                    self.cancel_pull(drag, cx);
+                    self.open_choices(id, cx);
+                    return;
+                }
+                self.moved(
+                    &MouseMoveEvent {
+                        position: up.position,
+                        modifiers: up.modifiers,
+                        pressed_button: Some(MouseButton::Left),
+                    },
+                    cx,
+                );
+            }
+        } else if drag.key.is_none()
+            && drag.turns.is_empty()
+            && self.parameter(id).items().is_some()
+        {
+            self.open_choices(id, cx);
         }
         if let Some(edit) = self.finish() {
             cx.emit(edit);
@@ -332,12 +428,21 @@ impl Parameters {
     /// Lies on something that turns this knob, and says where that is.
     pub fn place(&self, id: u16) -> Option<gpui::Canvas<()>> {
         let places = self.places.clone()?;
+        let parameter = self.parameter(id);
+        let turned = self.direction(id) < 0;
         let note = canvas(
             |_, _, _| (),
-            move |b: Bounds<Pixels>, (), w, _| {
+            move |bounds: Bounds<Pixels>, (), w, _| {
                 // It may be covered, or on a page that opens only now.
-                if w.content_mask().bounds.contains(&b.center()) {
-                    places.borrow_mut().insert(id, b);
+                if w.content_mask().bounds.contains(&bounds.center()) {
+                    places.borrow_mut().insert(
+                        id,
+                        Place {
+                            bounds,
+                            parameter,
+                            turned,
+                        },
+                    );
                 }
             },
         );
@@ -398,10 +503,17 @@ impl Parameters {
             return None;
         }
         let e = self.edit.take()?;
-        let value = typed(self.parameter(id), e.editor.field.read(cx).text().trim());
+        let text = e.editor.field.read(cx).text().trim();
+        let value = if e.initial.as_deref() == Some(text) {
+            None
+        } else {
+            self.read_value(id, text)
+        };
         cx.notify();
         let value = value?;
-        self.put(id, value);
+        if !self.put(id, value) {
+            return None;
+        }
         Some(Edit::Turn {
             values: vec![(id, value)],
             finished: true,
@@ -419,11 +531,23 @@ impl Parameters {
     ) {
         self.watch(w, cx);
         let previous = w.focused(cx);
-        let editor = widgets::Editor::open(text, w, cx, accept, |p| p.edit = None);
+        // The text of a knob can be rounded, so accepting it unchanged must keep its value.
+        let initial = self.values.contains_key(&id).then(|| text.clone());
+        let editor = widgets::Editor::open(
+            text,
+            w,
+            cx,
+            move |p, input, cx| {
+                p.edit.as_ref().and_then(|e| e.initial.as_deref()) == Some(input)
+                    || accept(p, input, cx)
+            },
+            |p| p.edit = None,
+        );
         self.edit = Some(Editing {
             id,
             editor,
             previous,
+            initial,
         });
     }
 
@@ -454,34 +578,57 @@ impl Parameters {
             return;
         }
         let p = self.parameter(id);
-        let dy = e.delta.pixel_delta(px(12.)).y;
+        let dy = e.delta.pixel_delta(px(12.)).y * self.direction(id) as f32;
         if dy == px(0.) || p.kind == Kind::Switch {
             return;
         }
         let value = self.value(id);
-        let next = if let Some(items) = p.items() {
-            (value + f64::from(dy / px(1.)).signum()).clamp(0., (items.len() - 1) as f64)
+        if let Some(items) = p.items() {
+            let next =
+                (value + f64::from(dy / px(1.)).signum()).clamp(0., (items.len() - 1) as f64);
+            self.turn_once(id, next, cx);
         } else {
             let travel = px(if e.modifiers.shift { 6000. } else { 600. });
-            p.from_unit(p.to_unit(value) + f64::from(dy / travel))
-        };
-        if next != value {
-            self.turn(vec![(id, next)], true, cx);
+            let unit = self
+                .wheel_units
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| p.to_unit(value));
+            let unit = (unit + f64::from(dy / travel)).clamp(0., 1.);
+            self.turn_once(id, p.from_unit(unit), cx);
+            if self.whole {
+                self.wheel_units.insert(id, unit);
+            }
         }
     }
 
     fn tracker(&self) -> Option<gpui::Canvas<()>> {
         self.drag.as_ref()?;
-        let view = self.view.clone();
+        let moved = self.listener(|p, event: &MouseMoveEvent, _, cx| {
+            if event.pressed_button == Some(MouseButton::Left) {
+                p.moved(event, cx);
+            } else {
+                p.release(None, cx);
+            }
+        });
+        let released = self.listener(|p, event: &MouseUpEvent, _, cx| {
+            if event.button == MouseButton::Left {
+                p.release(Some(event), cx);
+            }
+        });
         Some(
             canvas(
                 |_, _, _| (),
-                move |_, (), window, _| {
-                    crate::follow_drag(window, move |event, _, cx| {
-                        let _ = view.update(cx, |p, cx| match event {
-                            Some(e) => p.moved(e, cx),
-                            None => p.release(cx),
-                        });
+                move |_, (), w, _| {
+                    w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                        if phase.capture() {
+                            moved(e, w, cx);
+                        }
+                    });
+                    w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                        if phase.capture() {
+                            released(e, w, cx);
+                        }
                     });
                 },
             )
@@ -528,8 +675,15 @@ mod controls;
 pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
+
 mod keys;
-pub use keys::Note;
+pub use keys::Press;
+
+mod notes;
+pub use notes::Note;
+
+mod text;
+pub use text::{ms, value_of};
 
 #[cfg(test)]
 mod tests;

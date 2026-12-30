@@ -1,20 +1,23 @@
 //! The finish of the family frame, cards and controls.
 
+use super::tags::Name;
 use super::{Frame, card, heading, placed};
+use crate::effect_panel::{Pos, drawing::orbit, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{Parameters, around, centered, circle, name_of, value_of};
+use crate::widgets::parameters::{Handle, Parameters, around, centered, circle, name_of};
 use crate::widgets::words::Text;
 use gpui::{
-    Background, BoxShadow, CursorStyle, Div, FontWeight, Hsla, Stateful, Window, canvas, div, fill,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    AnyElement, Background, BoxShadow, CursorStyle, Div, FontWeight, Hsla, SharedString, Stateful,
+    Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px,
+    rgb, rgba, size,
 };
 use moss_effects::Kind;
 
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
-const INK: u32 = 0xe8eaea; // Values and pointers.
-const DIM: u32 = 0xb6bcbd; // Secondary labels.
+pub(in crate::effect_panel) const INK: u32 = 0xe8eaea; // Values and pointers.
+pub(super) const DIM: u32 = 0xb6bcbd; // Secondary labels.
 const LEAD: u32 = 0xd4d8d9; // The names of large knobs.
 const FIELD: u32 = 0x363a3c; // Stage choices and the off button.
 const DATUM: u32 = 0x343839; // Compact fields.
@@ -25,9 +28,13 @@ const CARD: [u32; 2] = [0x303334, 0x2c2f30]; // The raised cards.
 const FACE: [u32; 2] = [0x474b4e, 0x303436]; // The center of a knob.
 const RIM: [u32; 2] = [0x74797b, 0x2b2e30]; // The bevel around the face.
 const GRIP: u32 = 0xeef3ee; // A handle on a picture.
+const HELD: u32 = 0xc7ff90; // A grip in the hand.
+pub(super) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
+const OUTLINE: u32 = 0x0c100f; // Around a grip.
+pub(super) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
 const DISC: u32 = 0x17191a; // The shadow under the knob.
 const MARK: u32 = 0x666b6c; // A short tick around a large knob.
-const SILVER: u32 = 0x9a9ea0; // The unfilled arc and long ticks.
+pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc and long ticks.
 const GREY: u32 = 0xc2c7c8; // Signals when bypassed.
 pub(in crate::effect_panel) const GREEN: u32 = 0x8cc860; // Rings and pictures.
 pub(in crate::effect_panel) const GOLD: u32 = 0xe6b840; // Automation dots and preset stars.
@@ -83,6 +90,15 @@ pub(in crate::effect_panel) fn stage(frame: Frame, on: bool) -> Div {
         ])
 }
 
+/// Marks a picture drawn before there is any real sound to show.
+pub(in crate::effect_panel) fn example(frame: Frame) -> Div {
+    placed(frame)
+        .text_right()
+        .text_size(px(11.))
+        .text_color(rgb(DIM))
+        .child(t!("Example"))
+}
+
 pub(in crate::effect_panel) fn lit_card(frame: Frame, name: Text) -> Stateful<Div> {
     card(frame, name.0)
         .aria_label(name.look_up())
@@ -94,11 +110,106 @@ pub(in crate::effect_panel) fn lit_card(frame: Frame, name: Text) -> Stateful<Di
         ])
 }
 
+#[cfg(test)]
 pub(in crate::effect_panel) fn grip() -> Div {
+    grip_face(Way::Across, grip_color(false, false, false), false)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::effect_panel) enum Way {
+    Across,
+    Up,
+    Both,
+}
+
+fn grip_color(held: bool, other_hand: bool, quiet: bool) -> Hsla {
+    if held {
+        rgb(HELD).into()
+    } else if other_hand {
+        VIOLET
+    } else {
+        rgb(if quiet { 0x919899 } else { GRIP }).into()
+    }
+}
+
+/// The bars of a grip, with a dark edge around both of them and, in the hand, a green line around
+/// the edge.
+fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
+    let (bars, cursor): (&[_], _) = match way {
+        Way::Across => (&[(5., 16.)], CursorStyle::ResizeLeftRight),
+        Way::Up => (&[(16., 5.)], CursorStyle::ResizeUpDown),
+        Way::Both => (&[(5., 16.), (16., 5.)], CursorStyle::OpenHand),
+    };
+    let layer = |edge: f32, color: Hsla, hover: u32| {
+        bars.iter().map(move |&(width, height)| {
+            let (width, height) = (width + 2. * edge, height + 2. * edge);
+            placed(((24. - width) * 0.5, (24. - height) * 0.5, width, height))
+                .rounded_full()
+                .bg(color)
+                .group_hover("picture-grip", move |s| s.bg(rgb(hover)))
+        })
+    };
+    let line = if held {
+        rgb(GREEN).into()
+    } else {
+        gpui::transparent_black()
+    };
     centered()
         .size_full()
-        .cursor(CursorStyle::ResizeLeftRight)
-        .child(div().w(px(5.)).h(px(16.)).rounded_full().bg(rgb(GRIP)))
+        .cursor(cursor)
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .size(px(24.))
+                .children(layer(2.5, line, GREEN))
+                .children(layer(1.5, rgb(OUTLINE).into(), OUTLINE))
+                .children(layer(0., color, HELD)),
+        )
+        .group("picture-grip")
+}
+
+fn said(params: &Parameters, ids: &[u16]) -> Vec<(String, String)> {
+    let one = |&id: &u16| {
+        let name = name_of(params.parameter(id)).to_owned();
+        (name, params.says(id))
+    };
+    ids.iter().map(one).collect()
+}
+
+fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
+    params.note(id)?.hand.clone()
+}
+
+/// The name of a grip at `at` that turns these numbers, for `tags::names`.
+pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -> Name {
+    Name {
+        at,
+        says: said(params, ids),
+        hand: ids.iter().find_map(|&id| hand(params, id)),
+        is_held: ids.iter().any(|&id| params.holds(id)),
+    }
+}
+
+/// What a grip says under the pointer.
+fn grip_tip(params: &Parameters, pull: &Pull) -> String {
+    let said = said(params, pull.ids()).into_iter();
+    let said: Vec<_> = said
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
+    said.join(" · ")
+}
+
+/// A grip whose middle is at `at` in the element around it.
+pub(in crate::effect_panel) fn grip_at(params: &Parameters, at: Pos, way: Way, pull: Pull) -> Div {
+    let ids = pull.ids();
+    let held = ids.iter().any(|&id| params.holds(id));
+    let others = ids.iter().any(|&id| hand(params, id).is_some());
+    let quiet = ids.iter().all(|&id| is_quiet(params, id));
+    let face = grip_face(way, grip_color(held, others, quiet), held);
+    let tip = grip_tip(params, &pull);
+    placed((f32::from(at.x) - 12., f32::from(at.y) - 12., 24., 24.))
+        .child(params.handle(face, pull.says(tip)).occlude())
 }
 
 pub(in crate::effect_panel) fn divider() -> Div {
@@ -125,7 +236,14 @@ impl Ring {
         matches!(self, Self::Large)
     }
 
-    fn paint(self, b: super::Rect, zero: Option<f32>, unit: f32, on: bool, w: &mut Window) {
+    fn paint(
+        self,
+        b: super::Rect,
+        zero: Option<f32>,
+        [from, unit]: [f32; 2],
+        on: bool,
+        w: &mut Window,
+    ) {
         let large = self.large();
         let line = if large { 4. } else { 3. };
         let radius = (self.diameter() - line) * 0.5;
@@ -164,7 +282,7 @@ impl Ring {
         }
         for (from, to, color) in [
             (0., 1., Hsla::from(rgb(SILVER)).opacity(0.38)),
-            (zero.unwrap_or(0.), unit, signal(on, GREEN)),
+            (from, unit, signal(on, GREEN)),
         ] {
             if from != to {
                 path(
@@ -195,46 +313,105 @@ pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on
         return root.child(editor);
     }
     let p = params.parameter(id);
-    let value = params.value(id);
-    let unit = p.to_unit(value) as f32;
+    let unit = params.unit(id);
+    let note = params.note(id);
+    let quiet = is_quiet(params, id);
+    let others = hand(params, id).is_some();
+    let turned = note.is_some_and(|note| note.turned);
     let zero = match p.kind {
-        Kind::Range { min, max, .. } if min < 0. && max > 0. => Some(p.to_unit(0.) as f32),
+        Kind::Range { min, max, .. } if min < 0. && max > 0. => {
+            let zero = p.to_unit(0.) as f32;
+            Some(if turned { 1. - zero } else { zero })
+        }
         _ => None,
     };
+    let from = zero.unwrap_or(if turned { 1. } else { 0. });
     let large = ring.large();
+    let ink = if params.holds(id) {
+        signal(on, HELD_TEXT)
+    } else {
+        rgb(if large && !quiet { LEAD } else { DIM }).into()
+    };
     let name = centered()
         .h(px(17.))
+        .max_w_full()
         .gap(px(4.))
         .text_size(px(if large { 12. } else { 11. }))
-        .text_color(rgb(if large { LEAD } else { DIM }))
+        .text_color(ink)
         .when(large, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(name_of(p))
-        .children(params.dot(id).map(|d| d.bg(signal(on, GOLD))));
-    let dial = centered()
+        .child(div().min_w_0().truncate().child(name_of(p)))
+        .children(automation(params, id, on))
+        .children(hand_tag(params, id));
+    let square = div()
         .relative()
-        .w_full()
-        .flex_1()
+        .flex_none()
+        .size(px(ring.diameter()))
+        .when(quiet, |d| d.opacity(0.45))
         .child(
             canvas(
                 |_, _, _| (),
-                move |b, (), w, _| ring.paint(b, zero, unit, on, w),
+                move |b, (), w, _| {
+                    ring.paint(b, zero, [from, unit], on, w);
+                    if others {
+                        orbit(w, b, ring.diameter() * 0.5 + 3., 1.5, VIOLET);
+                    }
+                },
             )
             .size_full(),
         )
         .children(params.place(id));
+    let dial = centered().w_full().flex_1().child(square);
     let value = centered()
         .h(px(17.))
         .text_size(px(if large { 14. } else { 12. }))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(value_of(p, value));
+        .child(value(params, id, on));
     let face = centered()
         .size_full()
         .flex_col()
+        .rounded(px(5.))
         .cursor(CursorStyle::ResizeUpDown)
         .child(name)
         .child(dial)
         .child(value);
-    root.child(params.knob(face, id))
+    root.child(params.ring_knob(face, id))
+}
+
+/// How wide a knob with its name is where a button stands beside it.
+const DIAL: f32 = 90.;
+
+/// A knob in a row: its share of the row and what stands beside its ring.
+pub(in crate::effect_panel) struct Slot {
+    id: u16,
+    ring: Ring,
+    width: Option<f32>,
+    beside: Vec<AnyElement>,
+}
+
+impl Slot {
+    pub fn new(id: u16, ring: Ring) -> Self {
+        Self {
+            id,
+            ring,
+            width: None,
+            beside: Vec::new(),
+        }
+    }
+
+    pub fn wide(mut self, points: f32) -> Self {
+        self.width = Some(points);
+        self
+    }
+
+    pub fn beside(mut self, element: impl IntoElement) -> Self {
+        self.beside.push(element.into_any_element());
+        self
+    }
+}
+
+impl From<(u16, Ring)> for Slot {
+    fn from((id, ring): (u16, Ring)) -> Self {
+        Self::new(id, ring)
+    }
 }
 
 pub(in crate::effect_panel) fn knob_row(
@@ -242,23 +419,50 @@ pub(in crate::effect_panel) fn knob_row(
     name: Text,
     params: &Parameters,
     on: bool,
-    dials: &[(u16, Ring)],
+    slots: impl IntoIterator<Item: Into<Slot>>,
 ) -> Stateful<Div> {
+    let mut previous = None::<Ring>;
     lit_card(frame, name)
         .flex()
         .items_center()
-        .children(dials.iter().enumerate().map(|(i, &(id, ring))| {
-            let cell = div().relative().flex_1().min_w_0().h_full();
-            cell.when(i != 0, |d| {
+        .children(slots.into_iter().map(|slot| {
+            let Slot {
+                id,
+                ring,
+                width,
+                beside,
+            } = slot.into();
+            let divider_before = previous
+                .replace(ring)
+                .is_some_and(|prior| !(prior.large() && ring.large()));
+            let cell = centered().relative().min_w_0().h_full();
+            let cell = match width {
+                Some(w) => cell.w(px(w)).flex_none(),
+                None => cell.flex_1(),
+            };
+            let dial = knob(params, id, ring, on);
+            let cell = if beside.is_empty() {
+                cell.child(dial)
+            } else {
+                // The dial keeps room for its name. What the eye sees is centered: the ring, the
+                // gap and the buttons.
+                let edge = (DIAL - ring.diameter()) * 0.5;
+                let gap = if ring.large() { 18. } else { 9. };
+                let dial = div().flex_none().w(px(DIAL)).h_full().child(dial);
+                let buttons = div().flex_none().flex().flex_col().gap(px(4.));
+                cell.child(dial.ml(px(-edge)).mr(px(gap - edge)))
+                    .child(buttons.occlude().children(beside))
+            };
+            cell.when(divider_before, |d| {
                 d.child(
                     div()
                         .absolute()
+                        .left_0()
                         .top(gpui::relative(0.22))
                         .h(gpui::relative(0.56))
                         .child(divider()),
                 )
             })
-            .child(knob(params, id, ring, on))
         }))
 }
 
@@ -306,48 +510,344 @@ pub(in crate::effect_panel) fn detail_card(
 
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
     let p = params.parameter(id);
-    let face = field(params, id, DATUM, 6.)
+    let quiet = is_quiet(params, id);
+    let face = field(DATUM, 6., quiet)
+        .children(params.place(id))
         .justify_between()
         .when(matches!(p.kind, Kind::Range { .. }), |d| {
             d.cursor(CursorStyle::ResizeUpDown)
         })
-        .child(div().truncate().text_color(rgb(DIM)).child(name_of(p)))
-        .child(value(params, id));
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .text_color(rgb(DIM))
+                .child(div().min_w_0().truncate().child(name_of(p)))
+                .children(automation(params, id, true)),
+        )
+        .children(hand_tag(params, id))
+        .child(value(params, id, true));
     edited(params, id, face)
 }
 
 pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
-    let face = field(params, id, FIELD, 10.)
+    let quiet = is_quiet(params, id);
+    let face = field(FIELD, 10., quiet)
+        .children(params.place(id))
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
-        .child(value(params, id))
-        .child(icon(Icon::TriangleDown, 11., rgb(INK).into()));
+        .children(automation(params, id, true))
+        .children(hand_tag(params, id))
+        .child(value(params, id, true))
+        .child(icon(Icon::TriangleDown, 11., field_color(INK, quiet)));
     edited(params, id, face)
 }
 
-fn field(params: &Parameters, id: u16, background: u32, inset: f32) -> Div {
+fn is_quiet(params: &Parameters, id: u16) -> bool {
+    params.note(id).is_some_and(|note| note.quiet.is_some())
+}
+
+fn field_color(color: u32, quiet: bool) -> Hsla {
+    Hsla::from(rgb(color)).opacity(if quiet { 0.45 } else { 1. })
+}
+
+fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
+    params.dot(id).map(|d| d.flex_none().bg(signal(on, GOLD)))
+}
+
+fn hand_tag(params: &Parameters, id: u16) -> Option<Div> {
+    let name = hand(params, id)?;
+    Some(
+        div()
+            .max_w(px(56.))
+            .flex_none()
+            .truncate()
+            .px(px(3.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(0x151219))
+            .bg(VIOLET)
+            .child(name),
+    )
+}
+
+fn field(background: u32, inset: f32, quiet: bool) -> Div {
     centered()
         .relative()
         .size_full()
         .rounded(px(5.))
-        .bg(rgb(background))
+        .bg(field_color(background, quiet))
         .gap(px(4.))
         .px(px(inset))
         .text_size(px(11.))
         .cursor_pointer()
-        .children(params.place(id))
 }
 
-fn value(params: &Parameters, id: u16) -> Div {
+fn value(params: &Parameters, id: u16, on: bool) -> Div {
     div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
-        .child(value_of(params.parameter(id), params.value(id)))
+        .when(is_quiet(params, id), |d| d.text_color(rgb(DIM)))
+        .when(params.holds(id), |d| d.text_color(signal(on, HELD_TEXT)))
+        .child(params.says(id))
+}
+
+/// A button that is green while its switch is on. It is as wide as its name unless it is told
+/// otherwise.
+pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) -> Stateful<Div> {
+    let is_lit = params.value(id) != 0.;
+    let face = button(is_lit, is_quiet(params, id))
+        .children(params.place(id))
+        .child(name.look_up())
+        .children(automation(params, id, true))
+        .children(hand_tag(params, id));
+    params.knob(face, id)
+}
+
+/// The items of a choice as buttons side by side; the chosen one is green.
+pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
+    let quiet = is_quiet(params, id);
+    let frame = div()
+        .relative()
+        .flex()
+        .gap(px(4.))
+        .children(params.place(id));
+    params.each_item(frame, id, |label, is_lit| {
+        let dot = automation(params, id, true).filter(|_| is_lit);
+        button(is_lit, quiet).flex_1().child(label).children(dot)
+    })
+}
+
+fn button(is_lit: bool, quiet: bool) -> Div {
+    let (ink, background) = if is_lit {
+        (LIT, LIT_FIELD)
+    } else {
+        (INK, FIELD)
+    };
+    let hover = if is_lit { LIT_FIELD } else { HOVER };
+    field(background, 10., quiet)
+        .h(px(24.))
+        .w_auto()
+        .flex_none()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(if quiet { DIM } else { ink }))
+        .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
+        .hover(move |s| s.bg(field_color(hover, quiet)))
 }
 
 fn edited(params: &Parameters, id: u16, face: Div) -> Div {
     let root = centered().w_full().h(px(24.));
     match params.editor(id) {
         Some(editor) => root.child(editor),
-        None => root.child(params.knob(face, id).hover(|s| s.bg(rgb(HOVER)))),
+        None => {
+            let hover = field_color(HOVER, is_quiet(params, id));
+            root.child(params.knob(face, id).hover(move |s| s.bg(hover)))
+        }
+    }
+}
+
+/// A field that gives each of its numbers a turn and a stop of its own.
+pub(in crate::effect_panel) fn double(
+    params: &Parameters,
+    name: Text,
+    ids: &[u16],
+    inset: f32,
+) -> Div {
+    let quiet = ids.iter().all(|&id| is_quiet(params, id));
+    field(DATUM, inset, quiet)
+        .h(px(24.))
+        .gap_0()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(DIM))
+                .child(name.look_up()),
+        )
+        .children(ids.iter().enumerate().map(|(index, &id)| {
+            let face = centered()
+                .relative()
+                .h_full()
+                .px(px(4.))
+                .gap(px(4.))
+                .rounded(px(5.))
+                .cursor(CursorStyle::ResizeUpDown)
+                .children(automation(params, id, true))
+                .children(hand_tag(params, id))
+                .child(value(params, id, true));
+            let part = div().relative().h_full();
+            let part = if let Some(editor) = params.editor(id) {
+                // Leave room for the same readout while the other numbers keep their places.
+                part.child(face.invisible())
+                    .child(editor.absolute().inset_0().h_full())
+            } else {
+                let hover = field_color(HOVER, is_quiet(params, id));
+                part.child(params.knob(face, id).hover(move |s| s.bg(hover)))
+            };
+            centered()
+                .h_full()
+                .flex_none()
+                .when(index != 0, |d| d.child(divider().h(gpui::relative(0.56))))
+                .child(part)
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::tests::{center, double as double_click};
+    use crate::widgets::parameters::Note;
+    use gpui::{
+        Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext,
+        VisualTestContext,
+    };
+    use moss_effects::Effect;
+
+    struct Controls(Entity<Parameters>);
+
+    impl Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let button = div()
+                .w(px(44.))
+                .h(px(24.))
+                .debug_selector(|| "beside".into());
+            let row = knob_row(
+                (20., 56., 280., 120.),
+                n!("Reverb"),
+                p,
+                true,
+                [
+                    Slot::new(2, Ring::Large),
+                    Slot::new(3, Ring::Middle).wide(80.),
+                    Slot::new(1, Ring::Middle).beside(button),
+                ],
+            );
+            let field = placed((20., 18., 280., 24.)).child(double(p, n!("Tone"), &[5, 6], 7.));
+            p.panel(
+                div().size_full().child(field).child(row),
+                size(px(320.), px(200.)),
+            )
+        }
+    }
+
+    fn controls(cx: &mut TestAppContext) -> (Entity<Parameters>, &mut VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let p = cx.new(|cx| {
+                let mut p = Parameters::new(Effect::Reverb.parameters(), None, cx);
+                let note = Note {
+                    quiet: Some(t!("Bypassed")),
+                    says: Some(t!("Off").into()),
+                    ..Note::default()
+                };
+                p.set_notes([(2, note)].into());
+                p
+            });
+            cx.observe(&p, |_, _, cx| cx.notify()).detach();
+            Controls(p)
+        });
+        cx.simulate_resize(gpui::size(px(320.), px(200.)));
+        (cx.read(|cx| view.read(cx).0.clone()), cx)
+    }
+
+    fn drag_up(cx: &mut VisualTestContext, id: &'static str) {
+        let at = center(cx, id);
+        let to = at - point(px(0.), px(16.));
+        let left = MouseButton::Left;
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(at, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+    }
+
+    #[gpui::test]
+    fn a_quiet_family_knob_still_turns_and_says_why(cx: &mut TestAppContext) {
+        let (p, cx) = controls(cx);
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        });
+        assert!(tree.contains(t!("Off")));
+        assert!(tree.contains(t!("Bypassed")));
+        let before = cx.read(|cx| p.read(cx).value(2));
+        drag_up(cx, "knob-2");
+        cx.read(|cx| assert!(p.read(cx).value(2) > before));
+    }
+
+    #[gpui::test]
+    fn a_double_field_turns_and_tabs_through_each_number_on_its_own(cx: &mut TestAppContext) {
+        let (p, cx) = controls(cx);
+        let values =
+            |cx: &mut VisualTestContext| cx.read(|cx| [5, 6].map(|id| p.read(cx).value(id)));
+        let high = values(cx)[1];
+        for expected in [[20., high], [20., 1000.]] {
+            cx.update(|w, cx| {
+                assert!(Parameters::tab(&[&p], false, w, cx));
+                let event = KeyDownEvent {
+                    keystroke: Keystroke::parse("home").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                assert!(p.update(cx, |p, cx| p.key(&event, w, cx)));
+            });
+            assert_eq!(values(cx), expected);
+        }
+
+        let [low, high] = values(cx);
+        drag_up(cx, "knob-5");
+        let [new_low, same_high] = values(cx);
+        assert!(new_low > low);
+        assert_eq!(same_high, high);
+        drag_up(cx, "knob-6");
+        let [same_low, new_high] = values(cx);
+        assert_eq!(same_low, new_low);
+        assert!(new_high > high);
+
+        double_click(cx, "knob-5");
+        assert!(cx.debug_bounds("text-field").is_some());
+        assert!(cx.debug_bounds("knob-6").is_some());
+        cx.simulate_input("160 Hz");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(values(cx), [160., new_high]);
+    }
+
+    #[gpui::test]
+    fn a_fixed_slot_takes_its_width_and_the_others_share_the_rest(cx: &mut TestAppContext) {
+        let (_, cx) = controls(cx);
+        let [large, fixed, dial, button] =
+            ["knob-2", "knob-3", "knob-1", "beside"].map(|id| cx.debug_bounds(id).unwrap());
+        assert_eq!([large, fixed].map(|b| b.size.width), [px(100.), px(80.)]);
+        // The ring of 50 and the button have 9 between them, and their middle is that of the slot.
+        let ring = dial.center().x - px(25.)..dial.center().x + px(25.);
+        assert_eq!(button.left() - ring.end, px(9.));
+        assert_eq!((ring.start + button.right()) * 0.5, px(250.));
+    }
+
+    #[gpui::test]
+    fn a_grip_says_its_names_and_values(cx: &mut TestAppContext) {
+        let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+        cx.read(|cx| {
+            let p = p.read(cx);
+            let pull = Pull::new("tail".into(), Some((2, 20.)), Some((1, 20.)));
+            let first = name_of(p.parameter(2));
+            let second = name_of(p.parameter(1));
+            let expected = format!("{first} {} · {second} {}", p.says(2), p.says(1));
+            assert_eq!(grip_tip(p, &pull), expected);
+        });
+    }
+
+    #[test]
+    fn a_grip_shows_the_hand_or_the_quiet_state() {
+        assert_eq!(grip_color(false, false, false), Hsla::from(rgb(GRIP)));
+        assert_eq!(grip_color(false, false, true), Hsla::from(rgb(0x919899)));
+        assert_eq!(grip_color(false, true, true), VIOLET);
+        assert_eq!(grip_color(true, true, true), Hsla::from(rgb(HELD)));
     }
 }

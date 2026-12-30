@@ -60,6 +60,8 @@ struct Ride {
     is_held: bool,
     /// `None` while nothing is written.
     pass: Option<Pass>,
+    /// A ride already in progress when the hand took over.
+    before_hold: Option<(Pass, f64)>,
 }
 
 /// A ride over a part of the song, without a jump.
@@ -199,6 +201,7 @@ impl Automation {
                     lead: of,
                     is_held: false,
                     pass: None,
+                    before_hold: None,
                 };
                 self.rides.insert(of, ride);
             }
@@ -229,9 +232,13 @@ impl Automation {
             let Some((start, end)) = around.filter(|_| last - here > TINY) else {
                 continue;
             };
-            let next = Pass::new(pass.began, start.min(here), *value);
+            let start = start.min(here);
+            let next = Pass::new(pass.began, start, *value);
             let done = std::mem::replace(pass, next);
             pass.note(here, *value);
+            if let Some((saved, value)) = &mut ride.before_hold {
+                *saved = Pass::new(saved.began, start, *value);
+            }
             finished.push((*of, done, End::OfCycle(end)));
         }
         write(core, finished);
@@ -244,6 +251,7 @@ impl Automation {
             if !which(core, *of) {
                 return true;
             }
+            ride.before_hold = None;
             if let Some(pass) = ride.pass.take() {
                 let last = pass.last();
                 finished.push((*of, pass, End::At(last)));
@@ -281,7 +289,14 @@ impl Automation {
             lead,
             is_held,
             pass: None,
+            before_hold: None,
         });
+        if is_held
+            && !ride.is_held
+            && let (Some(pass), Some(&value)) = (&ride.pass, core.mix.held.get(&of))
+        {
+            ride.before_hold = Some((pass.clone(), value));
+        }
         ride.lead = lead;
         ride.is_held = is_held;
         let value = core.editor.limit(of, value);
@@ -299,6 +314,16 @@ impl Automation {
         core.mix.is_new |= core.mix.held.insert(of, value) != Some(value);
     }
 
+    fn check_cycle(&mut self, core: &mut Core) {
+        // Letting go can be the first event after the cycle wraps.
+        if self.jumps == core.jumps && core.transport.active_cycle().is_some() {
+            let here = core.engine.playhead();
+            if here >= 0.0 {
+                self.go_on(core, here as Ticks);
+            }
+        }
+    }
+
     /// Returns what was in the hand, and its pass if it ends here.
     fn release(
         &mut self,
@@ -306,15 +331,10 @@ impl Automation {
         of: Automated,
         cancel: bool,
     ) -> Option<(f64, Option<Pass>)> {
-        // Mouse-up can be the first event after the cycle wraps.
-        if self.jumps == core.jumps && core.transport.active_cycle().is_some() {
-            let here = core.engine.playhead();
-            if here >= 0.0 {
-                self.go_on(core, here as Ticks);
-            }
-        }
+        self.check_cycle(core);
         let ride = self.rides.get_mut(&of)?;
         ride.is_held = false;
+        ride.before_hold = None;
         let mode = core.mix.mode_of(core.editor.project(), of);
         if !cancel && ride.pass.is_some() && mode != AutomationMode::Touch {
             return None;
@@ -870,10 +890,43 @@ impl Session {
         }
     }
 
-    /// Gives up the knobs in this pull. The caller wants nothing of the pull to stay in the song.
+    /// Drops the hand's part of an open pass. Passes already closed stay in the song.
     pub fn drop_hold(&mut self, slot: SlotId, knobs: &[u16]) {
+        let mut held = false;
         for &id in knobs {
-            self.cancel_hold(Automated::Knob(slot, id));
+            let of = Automated::Knob(slot, id);
+            self.automation.gestures.remove(&of);
+            held |= self.is_held(of);
+        }
+        if !held {
+            return;
+        }
+        let core = &mut self.core;
+        let automation = &mut self.automation;
+        // The transport can end a pass before the next tick sees it.
+        if automation.jumps != core.jumps {
+            automation.tick(core);
+        } else {
+            automation.check_cycle(core);
+        }
+        let here = core.engine.playhead() as Ticks;
+        for &id in knobs {
+            let of = Automated::Knob(slot, id);
+            let Some(ride) = automation.rides.get_mut(&of).filter(|ride| ride.is_held) else {
+                continue;
+            };
+            if let Some((mut pass, value)) = ride.before_hold.take() {
+                if here >= pass.last() {
+                    pass.note(here, value);
+                }
+                ride.pass = Some(pass);
+                ride.is_held = false;
+                core.mix.held.insert(of, value);
+            } else {
+                automation.rides.remove(&of);
+                core.mix.held.remove(&of);
+            }
+            core.mix.is_new = true;
         }
     }
 

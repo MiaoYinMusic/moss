@@ -54,6 +54,8 @@ mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod history;
 mod keys;
 mod layout;
 mod library;
@@ -857,7 +859,12 @@ impl Panel {
             cx.emit(this.event(edit.clone(), cx));
         })
         .detach();
-        cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
+        cx.observe(&parameters, |p, _, cx| {
+            // Also when a hand takes a grip or lets go of it and turns nothing.
+            p.follow_family(cx);
+            cx.notify();
+        })
+        .detach();
         let monitor = match data.effect {
             Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
                 if family.is_none() =>
@@ -999,6 +1006,7 @@ impl Panel {
                         !self.data.bypassed,
                         self.is_browsing(),
                         self.open,
+                        p.pulls(),
                         cx,
                     );
                     (family.notes)(&live.shown())
@@ -1040,7 +1048,7 @@ impl Panel {
         let full = StyleRefinement::default().size_full();
         let layer = div().absolute().inset_0();
         if let Some(dots) = &self.dots {
-            return Some(layer.child(dots.clone().cached(full)));
+            return Some(layer.child(dots.clone()));
         }
         Some(layer.child(self.rings.clone()?.cached(full)))
     }

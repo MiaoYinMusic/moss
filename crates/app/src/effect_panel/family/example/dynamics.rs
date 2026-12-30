@@ -1,0 +1,377 @@
+//! A Compressor example with two bars of level and reduction history.
+
+use super::super::*;
+use crate::effect_panel::history::{History, Piece};
+use drawing::{Shape, below, straight};
+use live::Picture;
+use parts::Frame;
+use parts::look::{GREEN, Ring::*, SILVER, Slot, Way, double, grip_at, knob_row, lit_card};
+use parts::tags::names;
+use pull::Pull;
+
+const THRESHOLD: u16 = 0;
+const AUTO_RELEASE: u16 = 5;
+/// The name of its scale: how many decibels below 0 the pictures show.
+const LEVEL: &str = "level";
+const REDUCTION_DB: f32 = 24.;
+
+pub(in crate::effect_panel) const DYNAMICS: Family = Family {
+    sizes: |_| &[Layout::EFFECT],
+    title: |_, _, _| Vec::new(),
+    stage,
+    cards,
+    notes: |_| BTreeMap::new(),
+    escape: |_, _| false,
+    live: || Box::new(Dynamics::default()),
+    sketch: |values| {
+        (0..32)
+            .map(|n| {
+                let input = f64::from(n) / 31. * 60. - 60.;
+                let output = moss_effects::compressor_curve(&|id| values[&id], input);
+                (1. + output / 30.).clamp(-1., 1.) as f32
+            })
+            .collect()
+    },
+};
+
+fn plot(layout: Layout) -> Frame {
+    let (x, y, w, h) = layout.stage();
+    (x + 56., y + 52., w - 202., h - 68.)
+}
+
+fn level_y(db: f32, seen: f32) -> f32 {
+    (-db / seen).clamp(0., 1.)
+}
+
+fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let (x, y, w, h) = plot(layout);
+    let seen = panel.scale(LEVEL, cx);
+    let at = point(
+        px(18.),
+        px(level_y(params.value(THRESHOLD) as f32, seen) * h),
+    );
+    let ids = vec![THRESHOLD];
+    let value = move |at: Pos| vec![(THRESHOLD, f64::from(-seen * (at.y / px(h))))];
+    let pull = Pull::to("compressor-threshold".into(), ids, at, value);
+    let name = look::name(params, at, &[THRESHOLD]);
+    div()
+        .child(
+            area(x, y, w, h)
+                .child(names(vec![name], Vec::new()).size_full())
+                .child(grip_at(params, at, Way::Up, pull)),
+        )
+        .children([0_u8, 12, 24, 36, 48, 60].into_iter().filter_map(|db| {
+            let dy = f32::from(db) / seen * h;
+            let label = area(x - 48., y + dy - 8., 42., 16.)
+                .text_right()
+                .text_color(theme::text_dim())
+                .text_size(px(11.))
+                .child(if db == 0 {
+                    "0".into()
+                } else {
+                    format!("−{db}")
+                });
+            (dy <= h).then_some(label)
+        }))
+        .child(
+            area(x + w + 16., y, 96., 18.)
+                .text_right()
+                .child(parts::heading(t!("Reduction"))),
+        )
+}
+
+fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let auto = look::switch(params, AUTO_RELEASE, n!("Auto Release"));
+    let dials = [
+        Slot::new(THRESHOLD, Large),
+        Slot::new(1, Middle),
+        Slot::new(3, Middle),
+        Slot::new(4, Middle).wide(190.).beside(auto),
+        Slot::new(6, Small),
+        Slot::new(8, Small),
+    ];
+    let [shape, detector] = Layout::split(layout.cards(), None);
+    let fields = |ids: &[u16]| {
+        div().flex().gap(px(4.)).children(
+            ids.iter()
+                .map(|&id| div().flex_1().min_w_0().child(look::datum(params, id))),
+        )
+    };
+    div()
+        .child(knob_row(
+            layout.knobs(),
+            n!("Compressor"),
+            params,
+            !panel.data.bypassed,
+            dials,
+        ))
+        .child(
+            lit_card(shape, n!("Compressor"))
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(fields(&[2, 7]))
+                .child(look::tabs(params, 20)),
+        )
+        .child(
+            lit_card(detector, n!("Detector"))
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(fields(&[12, 11]))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(fields(&[10]).flex_1())
+                        .child(double(params, n!("Filter"), &[21, 22], 6.).flex_1()),
+                ),
+        )
+}
+
+#[derive(Default)]
+struct Dynamics {
+    history: History<3>,
+    reduction: f32,
+}
+
+impl Alive for Dynamics {
+    fn hear(&mut self, news: &News) -> bool {
+        let meters = news.meters;
+        let old = std::mem::replace(&mut self.reduction, meters.reduction);
+        let changed = if news.song.is_playing {
+            let peak = |[left, right]: [f32; 2]| left.max(right);
+            self.history.add(
+                news.song.beat,
+                [peak(meters.input), peak(meters.output), meters.reduction],
+            )
+        } else {
+            self.history.rest()
+        };
+        changed || old != meters.reduction
+    }
+
+    fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
+        let is_low = shown.values[&THRESHOLD] < -30.;
+        vec![(LEVEL, if is_low { 60. } else { 36. })]
+    }
+
+    fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        let on = shown.is_on;
+        let seen = shown.scale(LEVEL);
+        let (x, y, w, h) = plot(layout);
+        let draw = move |piece: &Piece<3>, b| trace(piece, b, seen, on);
+        let of = [f64::from(seen)];
+        let mut pictures = self.history.pieces((x, y, w, h), &of, draw);
+        let head = self.history.head();
+        pictures.push(Picture {
+            at: (x + head.unwrap_or(0.) * w, y, 1., h),
+            of: vec![f64::from(u8::from(head.is_some()))],
+            draw: Box::new(move |b| match head {
+                Some(_) => upright(b, look::signal(on, look::INK))
+                    .into_iter()
+                    .collect(),
+                None => Vec::new(),
+            }),
+        });
+        pictures
+    }
+
+    fn words(&self, shown: &Shown, layout: Layout) -> Vec<Div> {
+        let (x, y, w, _) = plot(layout);
+        vec![parts::reduction::number(
+            (x + w + 16., y + 18., 96., 30.),
+            Some(self.reduction),
+            shown.is_on,
+        )]
+    }
+}
+
+/// A line at the left end of a frame.
+fn upright(b: Rect, color: Hsla) -> Option<Shape> {
+    straight(&[b.origin, b.bottom_left()], 1., color)
+}
+
+fn trace(piece: &Piece<3>, b: Rect, seen: f32, on: bool) -> Vec<Shape> {
+    let level = |peak: f32| level_y(20. * peak.max(0.001).log10(), seen);
+    let strength = if piece.number.is_multiple_of(4) {
+        0.16
+    } else {
+        0.06
+    };
+    let grid = gpui::white().opacity(strength);
+    let mut shapes: Vec<_> = upright(b, grid).into_iter().collect();
+    for run in piece.runs() {
+        let active = !piece.resting && run.is_now;
+        for (channel, tint) in [(0, SILVER), (1, GREEN)] {
+            let line = run.line(channel, b, level);
+            let color = look::signal(on, tint).opacity(if active { 1. } else { 0.45 });
+            shapes.extend(below(&line, b.bottom(), color.opacity(0.32)));
+            shapes.extend(straight(&line, 1.3, color));
+        }
+        let line = run.line(2, b, |db| (db / REDUCTION_DB).clamp(0., 1.));
+        shapes.extend(parts::reduction::strip(&line, b.top(), on, active));
+    }
+    shapes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::family::example::tests::open_example;
+    use crate::effect_panel::family::tests::drag;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn only_the_beat_of_now_is_drawn_again_and_at_rest_nothing(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Fx(Effect::Compressor), &DYNAMICS);
+        let live = cx.read(|cx| {
+            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+            panel.family.as_ref().unwrap().1.clone()
+        });
+        let made = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+                let kept = &live.read(cx).kept;
+                assert_eq!(kept.times_made(9), 0);
+                std::array::from_fn::<_, 9, _>(|n| kept.times_made(n))
+            })
+        };
+        let empty = made(cx);
+        assert!(empty.iter().all(|&n| n > 0));
+        let send = |cx: &mut gpui::VisualTestContext, beat, is_playing| {
+            panels.update(cx, |p, cx| {
+                p.hear(
+                    7,
+                    &News {
+                        heard: &BTreeMap::new(),
+                        meters: Meters {
+                            input: [0.7; 2],
+                            output: [0.4; 2],
+                            reduction: 4.9,
+                        },
+                        sound: &[],
+                        song: Song {
+                            beat,
+                            is_playing,
+                            ..Song::default()
+                        },
+                    },
+                    cx,
+                );
+            });
+        };
+        send(cx, 2.2, true);
+        let playing = made(cx);
+        let mut next = empty;
+        next[2] += 1;
+        next[8] += 1;
+        assert_eq!(playing, next);
+        send(cx, 2.2, false);
+        let stopped = made(cx);
+        let mut next = playing.map(|n| n + 1);
+        next[8] = playing[8];
+        assert_eq!(stopped, next);
+        send(cx, 4.3, false);
+        assert_eq!(made(cx), stopped);
+        assert_eq!(cx.update(|w, cx| w.simulate_next_frame(cx)), 0);
+    }
+
+    #[gpui::test]
+    fn a_grip_stays_under_the_hand_and_then_glides_with_its_scale(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left};
+        let (panels, cx) = open_example(cx, Face::Fx(Effect::Compressor), &DYNAMICS);
+        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+        let looks = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let grip = cx.debug_bounds("compressor-threshold").unwrap().center().y;
+            cx.read(|cx| {
+                let panel = panel.read(cx);
+                let (_, live) = panel.family.as_ref().unwrap();
+                let drawn = live.read(cx).kept.made_of(0)[3];
+                assert_eq!(drawn, f64::from(panel.scale(LEVEL, cx)));
+                (grip, drawn)
+            })
+        };
+        let (start, seen) = looks(cx);
+        assert_eq!(seen, 36.);
+        let at = cx.debug_bounds("compressor-threshold").unwrap().center();
+        let to = at + point(px(0.), px(72.));
+        cx.simulate_mouse_down(at, Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Left, Modifiers::none());
+        assert_eq!(looks(cx), (start + px(72.), 36.));
+
+        cx.simulate_mouse_up(to, Left, Modifiers::none());
+        let later = |cx: &mut gpui::VisualTestContext| {
+            let step = std::time::Duration::from_millis(16);
+            cx.executor().advance_clock(step);
+            cx.update(|w, cx| w.simulate_next_frame(cx));
+        };
+        (0..4).for_each(|_| later(cx));
+        let midway = looks(cx);
+        assert!(36. < midway.1 && midway.1 < 60.);
+        let at = cx.debug_bounds("compressor-threshold").unwrap().center();
+        cx.simulate_mouse_down(at, Left, Modifiers::none());
+        (0..4).for_each(|_| later(cx));
+        assert_eq!(
+            looks(cx),
+            midway,
+            "it stays under a hand that does not move"
+        );
+        cx.simulate_mouse_up(at, Left, Modifiers::none());
+
+        let mut before = midway.1;
+        for _ in 0..60 {
+            later(cx);
+            let (_, seen) = looks(cx);
+            assert!(before <= seen && seen <= 60.);
+            before = seen;
+        }
+        // From half of 36 dB to 36 of 60 dB, on 144 points.
+        let (grip, seen) = looks(cx);
+        assert_eq!(seen, 60.);
+        assert!((grip - start - px(14.4)).abs() < px(0.6), "{grip:?}");
+        assert_eq!(cx.update(|w, cx| w.simulate_next_frame(cx)), 0);
+    }
+
+    #[gpui::test]
+    fn the_threshold_grip_turns_only_threshold(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Fx(Effect::Compressor), &DYNAMICS);
+        let mut events = cx.events(&panels);
+        drag(cx, "compressor-threshold", point(px(0.), px(-36.)));
+        let mut finished = false;
+        while let Ok(PanelEvent::Turn {
+            slot,
+            knobs,
+            finished: done,
+        }) = events.try_recv()
+        {
+            assert_eq!(slot, 7);
+            let [(THRESHOLD, db)] = knobs[..] else {
+                panic!("expected only Threshold: {knobs:?}");
+            };
+            assert!((db + 9.).abs() < 0.01, "Threshold was {db} dB");
+            finished = done;
+        }
+        assert!(finished);
+    }
+
+    #[gpui::test]
+    fn a_switch_and_one_button_of_a_row_each_turn_their_number(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Fx(Effect::Compressor), &DYNAMICS);
+        let mut events = cx.events(&panels);
+        for (button, turned) in [("knob-5", (AUTO_RELEASE, 1.)), ("tab-20-1", (20, 1.))] {
+            crate::effect_panel::tests::click(cx, button);
+            let Ok(PanelEvent::Turn { knobs, .. }) = events.try_recv() else {
+                panic!("{button} should turn a number")
+            };
+            assert_eq!(knobs, [turned]);
+        }
+    }
+}
