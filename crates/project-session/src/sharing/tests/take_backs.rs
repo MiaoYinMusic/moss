@@ -84,8 +84,10 @@ fn settle(mut anna: Rig, mut ben: Rig, him: PersonId) {
         anna.editor().document() == ben.editor().document()
             && ben.sharing().unsent == 0
             && !is_shown(anna, him)
+            // He is there again before his Moss has decided. If the step stays, the songs are the
+            // same all the time, and only this says that he has.
+            && anna.editor().awaited().is_empty()
     });
-    assert!(anna.editor().awaited().is_empty());
     assert_eq!(wait(&mut anna), [""; 0]);
 }
 
