@@ -105,8 +105,11 @@ fn midi_lights_the_display_for_a_moment(cx: &mut TestAppContext) {
         assert_eq!(places(&mut r), before);
         r.pass(100);
         assert_eq!(r.midi_light(), (Some("Receiving".into()), frame + 1));
-        r.pass(1000);
-        assert_eq!(r.midi_light(), (Some("None".into()), frame + 2));
+        // It goes out after 150 ms, and then nothing is drawn any more.
+        for millis in [60, 1000] {
+            r.pass(millis);
+            assert_eq!(r.midi_light(), (Some("None".into()), frame + 2));
+        }
         assert!(!r.midi_dot_is_green());
     }
 
