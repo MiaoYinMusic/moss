@@ -240,6 +240,35 @@ fn half_matched(rig: &mut Rig, slot: SlotId) -> MatchLoudness {
     matching
 }
 
+/// Else the number would be right neither for the knobs of before nor for those of now.
+#[test]
+fn match_loudness_refuses_if_the_compressor_is_turned_meanwhile() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(THRESHOLD, Some(-20.))]).unwrap();
+    // These knobs come behind what it hears.
+    let matching = half_matched(&mut rig, slot);
+    rig.turn_knobs(slot, &[(MAKEUP, Some(9.)), (MIX, Some(50.))])
+        .unwrap();
+    assert!(matched(&mut rig, matching).is_ok());
+
+    let presets = Effect::Compressor.presets();
+    let crushed = presets.iter().position(|it| it.name == "Parallel Drums");
+    let changes: [&dyn Fn(&mut Rig); 2] = [
+        &|rig| rig.turn_knobs(slot, &[(THRESHOLD, Some(-50.))]).unwrap(),
+        &|rig| rig.load_preset(slot, crushed.unwrap()).unwrap(),
+    ];
+    for change in changes {
+        let matching = half_matched(&mut rig, slot);
+        change(&mut rig);
+        let before = rig.project().clone();
+        let error = matched(&mut rig, matching).unwrap_err().to_string();
+        assert!(error.contains("changed the Compressor"), "{error}");
+        assert_eq!(rig.project(), &before);
+    }
+}
+
 /// The one that comes back has heard nothing yet.
 #[test]
 fn match_loudness_goes_on_with_a_compressor_that_was_removed_for_a_moment() {

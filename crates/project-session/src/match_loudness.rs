@@ -2,7 +2,7 @@
 //! is as loud as without it.
 
 use moss_effects::{Effect, Piece, matching_makeup};
-use moss_project_model::{Automated, EditError, SlotId};
+use moss_project_model::{Automated, EditError, SlotId, TrackId};
 
 use crate::effects::effect_of;
 use crate::session::job_edit;
@@ -12,6 +12,9 @@ use crate::{AgentEdit, SAMPLE_RATE, Session, SessionError};
 const MAKEUP: u16 = 6;
 const AUTO_GAIN: u16 = 7;
 const MIX: u16 = 8;
+/// These change only what is played of it.
+const LISTEN: u16 = 23;
+const DELTA: u16 = 28;
 
 /// Seconds of the song that it listens to.
 const LISTENS: f64 = 5.0;
@@ -20,12 +23,25 @@ const LISTENS: f64 = 5.0;
 /// [`Self::poll`] after each tick.
 pub struct MatchLoudness {
     slot: SlotId,
+    grip: Option<Grip>,
     pieces: Vec<Piece>,
     seen: u64,
     /// Where the song was at the last call, and what has played since the first one, in frames.
     at: f64,
     played: f64,
     by: Option<AgentEdit>,
+}
+
+/// What decides how far it turns down: the values of all other knobs, and the side chain.
+type Grip = (Vec<f64>, Option<TrackId>);
+
+fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
+    let there = session.project().slot(slot)?;
+    let knobs = Effect::Compressor.parameters().iter();
+    let knobs = knobs.filter(|knob| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&knob.id));
+    let value = |knob: &moss_effects::Parameter| there.knobs.get(&knob.id).copied();
+    let values = knobs.map(|knob| value(knob).unwrap_or(knob.default));
+    Some((values.collect(), there.side_chain))
 }
 
 impl MatchLoudness {
@@ -40,6 +56,7 @@ impl MatchLoudness {
         }
         let mut matching = Self {
             slot,
+            grip: grip(session, slot),
             pieces: Vec::new(),
             seen: 0,
             at: place(session),
@@ -69,6 +86,14 @@ impl MatchLoudness {
         // A cycle goes back.
         self.played += (at - self.at).max(0.0);
         self.at = at;
+        // A number for the knobs of before and those of now together would be right for neither.
+        // Somebody who removes it can take that back.
+        let now = grip(session, self.slot);
+        if now.is_some() && now != self.grip {
+            return Some(Err(SessionError::say(
+                "Somebody changed the Compressor while it listened. Match the loudness again.",
+            )));
+        }
         self.listen(session);
         if self.progress() < 1.0 && session.transport().playing {
             return None;
