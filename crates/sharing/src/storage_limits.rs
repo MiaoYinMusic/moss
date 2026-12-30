@@ -537,6 +537,10 @@ mod tests {
             let space = StorageLimits::open(&temp.0, 1000, 0, 1000).unwrap();
             assert_eq!(counts(&space), (110, 110));
             assert_eq!(space.notices(), [LINE]);
+            // So does what comes later, although the rest is still closed.
+            fs::write(song.join("new"), [0; 10]).unwrap();
+            space.refresh().unwrap();
+            assert_eq!(counts(&space), (120, 120));
         }
 
         #[test]
