@@ -125,6 +125,26 @@ fn a_per_key_chord_preset_plays_the_same_pitches_in_another_slot() {
 }
 
 #[test]
+fn a_pitch_that_is_no_note_makes_a_file_damaged() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, CHORD);
+    rig.set_midi_chord(slot, 60, &[60, 64, 67]).unwrap();
+    rig.save_instrument_preset(slot, "Open", "", None, false)
+        .unwrap();
+    let presets = rig.instrument_presets();
+    let file = presets.files(CHORD).join("Open.mosspreset");
+    let text = fs::read_to_string(&file).unwrap();
+    for wrong in ["-1", "128"] {
+        let changed = text.replace("\n3460 60\n", &format!("\n3460 {wrong}\n"));
+        assert_ne!(changed, text);
+        fs::write(&file, changed).unwrap();
+        let preset = presets.named(CHORD, "Open").unwrap();
+        let why = preset.sound().unwrap_err().to_string();
+        assert!(why.contains("is damaged"), "{why}");
+    }
+}
+
+#[test]
 fn a_transposing_chord_preset_leaves_the_pitches_of_the_keys() {
     let mut rig = Rig::new("Anna");
     let slot = insert(&mut rig, CHORD);

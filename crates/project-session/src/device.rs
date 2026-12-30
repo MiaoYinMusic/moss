@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use moss_effects::{Effect, Parameter};
+use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_instruments::preset_text::{Format, Preset, Unreadable};
 use moss_instruments::wave::preset;
 use moss_project_model::{Device, MidiEffect};
@@ -13,6 +13,19 @@ use crate::effects::{effect_of, instrument_of, midi_parameters};
 
 /// Six for each of the 128 keys that a Chord hears.
 pub(crate) const PITCHES: Range<u16> = 3100..3868;
+/// What a file can say about each of them. No window shows it as a knob.
+static PITCH: Parameter = Parameter {
+    id: PITCHES.start,
+    name: "",
+    group: "",
+    kind: Kind::Range {
+        min: 0.,
+        mid: 63.5,
+        max: 127.,
+        unit: Unit::Semitones,
+    },
+    default: 0.,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactoryDevice {
@@ -192,7 +205,10 @@ impl FactoryDevice {
             &Format {
                 device: self.name(),
                 known: &|name| Self::named(name).is_some(),
-                parameter: &|id| self.parameter(id),
+                parameter: &|id| match self.is_pitch(id) {
+                    true => Some(&PITCH),
+                    false => self.parameter(id),
+                },
                 values_of: &|knobs| self.values_of(knobs),
             },
         )
