@@ -1231,7 +1231,7 @@ mod tests {
             });
             actions.collect()
         }
-        let menus = app_menus(&[], &[], Some(&[]), None, Default::default());
+        let menus = app_menus(&[], &[], &[], None, Default::default());
         let in_menus = actions_of(menus.into_iter().flat_map(|menu| menu.items).collect());
         cx.update(bind_keys);
         let keymap = cx.update(|cx| cx.key_bindings());
