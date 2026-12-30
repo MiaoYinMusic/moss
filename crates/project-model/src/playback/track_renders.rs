@@ -965,6 +965,11 @@ impl Project {
             let algorithms = [Algorithms::Numbered, Algorithms::LeftOut];
             let mut hashes = Vec::new();
             for &algorithms in &algorithms[..1 + usize::from(has_number)] {
+                // 0.2.13 hashed curves only to the end of the passage.
+                let end = match algorithms {
+                    Algorithms::Numbered => end,
+                    Algorithms::LeftOut => passage.end,
+                };
                 for with in accepted {
                     hashes.push(self.effect_hash(slot, start, end, *with, algorithms)?);
                 }

@@ -1372,3 +1372,36 @@ fn an_old_print_stands_in_until_there_is_a_new_one() {
         assert_eq!(file(older(anna, track)), None);
     }
 }
+
+#[test]
+fn an_old_print_stands_in_when_a_freeze_curve_goes_on_behind_it() {
+    let (mut band, track, delay) = behind(DELAY, false);
+    let anna = &mut band.editors[0];
+    let passage = &anna.project().passages(track)[0];
+    let freeze = [
+        (passage.start, 0.),
+        (passage.end, 1.),
+        (passage.end + BAR, 0.),
+    ];
+    anna.add_points(Automated::Knob(delay, 22), &freeze)
+        .unwrap();
+    band.sync_all();
+
+    let mut job = jobs(&band.editors[1]).remove(0);
+    // 0.2.13 hashed both curves only up to the end of the passage.
+    let [recipe, effect] = [
+        "157a5c5d4e2cd2bc9ba8c7bc260b5c91905e3b159cf443e6dd3035e5e630d6b3",
+        "4e04a0a73486b48ae0c0e125efb3156e82639abebc3b5fafe9dc9e9f7e431e62",
+    ]
+    .map(|text| text.parse::<FileHash>().unwrap().0);
+    (job.recipe, job.effects[0].1) = (recipe, effect);
+    publish(&mut band.editors[1], &job, 100);
+    band.sync_all();
+
+    let anna = &band.editors[0];
+    assert_eq!(exact(anna, track), [0]);
+    assert_eq!(
+        older(anna, track).map(|parts| parts[0].file),
+        Some(hash(100))
+    );
+}
