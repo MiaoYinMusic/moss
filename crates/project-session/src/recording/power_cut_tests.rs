@@ -1124,17 +1124,23 @@ fn the_others_get_a_take_when_the_disk_has_it_or_takes_too_long() {
     // As soon as the disk has one, it does not wait for the next.
     player.answer(true);
     player.answer(true);
-    for song in &mut songs {
+    let take = |player: &mut Player| {
         player.rig.record().unwrap();
         player.perform(1);
         player.stop();
-        *song = music(player.rig.project());
+        music(player.rig.project())
+    };
+    let first = take(&mut player);
+    // The disk can still be busy with what Moss has written by itself, see `length_of_edits`.
+    while !player.rig.recording.copies.has_asked_for_takes() {
+        player.answer(true);
     }
+    let second = take(&mut player);
     player.answer(true);
-    send_to(&mut player, &mut partner, &songs[0]);
-    stays(&mut player, &mut partner, &songs[0]);
+    send_to(&mut player, &mut partner, &first);
+    stays(&mut player, &mut partner, &first);
     player.answer(true);
-    send_to(&mut player, &mut partner, &songs[1]);
+    send_to(&mut player, &mut partner, &second);
 }
 
 #[test]

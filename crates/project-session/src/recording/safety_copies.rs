@@ -261,6 +261,12 @@ impl SafetyCopies {
         self.flushing.is_some()
     }
 
+    /// Whether the last flush that has begun is about all of them.
+    #[cfg(test)]
+    pub fn has_asked_for_takes(&self) -> bool {
+        self.landed.is_empty()
+    }
+
     #[cfg(test)]
     pub fn is_syncing(&self) -> bool {
         self.syncing.is_some()
