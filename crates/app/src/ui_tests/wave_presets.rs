@@ -271,6 +271,32 @@ fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
     assert_eq!(own(&r), [pair("Early", false)]);
 }
 
+/// As in the menu of a template. On Linux, the Trash takes nothing from another disk.
+#[gpui::test]
+fn what_cannot_go_to_the_trash_is_not_offered(cx: &mut TestAppContext) {
+    let test = "wave_presets::what_cannot_go_to_the_trash_is_not_offered";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = files(&r);
+    r.edit(|e| {
+        all.save(e, slot, "Mine", "Other", false).unwrap();
+    });
+    r.tick();
+    r.frames();
+    click(&mut r, "preset-name");
+    click(&mut r, "shelf-own");
+    let mine = line(&r, "Mine");
+    let at = r.center(mine);
+    r.right_click(at);
+    // A star, Save As, Rename and Show are always there.
+    assert!(r.is_shown("item-3"));
+    let file = all.named("Mine").unwrap();
+    let can_trash = crate::macos::can_trash(file.file().unwrap());
+    assert_eq!(r.is_shown("item-4"), can_trash);
+}
+
 #[gpui::test]
 fn cmd_f_opens_the_presets_from_each_page(cx: &mut TestAppContext) {
     if !has_wave_synth(

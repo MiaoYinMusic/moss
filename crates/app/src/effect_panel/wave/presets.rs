@@ -603,8 +603,9 @@ impl Panel {
         all.extend((is_own && is_edited).then_some(Command::Save));
         all.extend(is_loaded.then_some(Command::SaveAs));
         all.extend((is_own && preset.sound().is_ok()).then_some(Command::Rename));
-        if is_own {
-            all.extend([Command::Show, Command::Trash]);
+        if let Some(file) = preset.file() {
+            all.push(Command::Show);
+            all.extend(crate::macos::can_trash(file).then_some(Command::Trash));
         }
         all
     }
