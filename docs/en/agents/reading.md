@@ -114,7 +114,7 @@ Moss omits `automated` if no controls follow curves. Automation is on by default
 
 With `track` or `slots`, `read knobs` gives one entry per device. The `side_chain` field identifies the source if present. Knob settings look like `{"Threshold":"−30 dB"}`.
 
-`knobs` lists only differences from the defaults or, when `preset` appears, from that preset. The same goes for the lanes in `pattern` of an Arpeggiator: pass them to `set_midi_pattern` after the preset. The project doesn’t remember which preset you loaded. Moss reports the preset that needs the fewest knob changes, and only if it needs fewer changes than the defaults. Knobs with curves appear by name only in `automated`.
+`knobs` lists only differences from the defaults or, when `preset` appears, from that preset. The same goes for the lanes in `pattern` of an Arpeggiator: pass them to `set_midi_pattern` after the preset. The project doesn’t remember which preset you loaded. Moss reports the preset that needs the fewest knob changes, and only if it saves at least two of them, because for a single knob its value says more. Knobs with curves appear by name only in `automated`.
 
 A Wave Synth also has `modulations`, one line for each, as in `"LFO 1 to Filter Cutoff: 40 %, both directions, via Mod Wheel"`. An amount with a curve reads `follows a curve`. `macro_names` has the macros that somebody named. Points of drawn LFOs that are off are left out.
 

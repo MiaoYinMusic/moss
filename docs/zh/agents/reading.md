@@ -114,7 +114,7 @@
 
 `read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。
 
-`knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。Arpeggiator 的 `pattern` 也一样，只列不同的行：载入预置后交给 `set_midi_pattern`。项目不记载入过哪个预置，只有比默认设置需要改的旋钮更少时才给出 `preset`，选的是要改的旋钮最少的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。
+`knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。Arpeggiator 的 `pattern` 也一样，只列不同的行：载入预置后交给 `set_midi_pattern`。项目不记载入过哪个预置，只有比默认设置至少少改两个旋钮时才给出 `preset`，选的是要改的旋钮最少的那一个。只差一个旋钮时，它的数值更说明问题。有自动化曲线的旋钮只在 `automated` 里列名字。
 
 Wave Synth 另有 `modulations`，每个调制一行，如 `"LFO 1 to Filter Cutoff: 40 %, both directions, via Mod Wheel"`。调制量有曲线时写 `follows a curve`。有人给宏起过名字时，名字在 `macro_names` 里。手绘 LFO 里关着的点不列出。
 

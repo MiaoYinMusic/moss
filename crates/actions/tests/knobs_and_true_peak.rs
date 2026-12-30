@@ -400,14 +400,14 @@ fn a_transposer_summary_keeps_more_scales_when_it_sets_scale() {
         json!([
             {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
             {"do":"add_effect","track":"Pad","effect":"Transposer","as":"scale"},
-            {"do":"set_effect","slot":"scale","knobs":{"Scale":"Major","More Scales":"Song Key"}},
+            {"do":"set_effect","slot":"scale","knobs":{"Scale":"Major","More Scales":"Song Key","Outside Notes":"Leave Out"}},
             {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Copy"},
             {"do":"add_effect","track":"Copy","effect":"Transposer"}
         ]),
     );
     let pad = knobs(&mut d, &mut s, json!({"track":"Pad"}))["items"][0].clone();
     let copy = knobs(&mut d, &mut s, json!({"track":"Copy"}))["items"][0].clone();
-    assert_eq!(pad["preset"], "Song Key");
+    assert_eq!(pad["preset"], "Only Song Notes");
     act(
         &mut d,
         &mut s,
