@@ -7,8 +7,8 @@ use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{ActionRunner, Outcome, Pointing, Position, Problem, Request, Undo, position};
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::{
-    Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PersonState, PluginFavorites,
-    Session, catalog_key,
+    Audition, CallStatus, FollowState, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PersonState,
+    PluginFavorites, Session, catalog_key,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -263,24 +263,21 @@ fn local_state(desk: &mut ActionRunner, s: &Session) -> Value {
 /// Who plays together, if the project is shared.
 fn together(s: &Session) -> Option<Value> {
     s.sharing().invite.as_ref()?;
-    let follow = s.follow_state();
-    let people = s.people();
-    let waited_for = not_taken_back(&people);
-    let others = people.into_iter().filter(|person| !person.is_me);
-    let with = others.filter(|person| person.is_online && person.is_following);
-    let names: Vec<_> = with.map(|person| person.name).collect();
-    Some(json!({
-        "on": follow.is_following,
-        "with": names,
-        "after_recording": follow.comes_back,
-        "not_taken_back_yet": waited_for,
-    }))
+    Some(who_plays_together(&s.follow_state(), &s.people()))
 }
 
-/// Whose Moss still has to take a step back, also of those who are offline.
-fn not_taken_back(people: &[PersonState]) -> Vec<String> {
-    let people = people.iter().filter(|person| person.has_to_take_back);
-    people.map(|person| person.name.clone()).collect()
+/// Also whose Moss still has to take a step back. They can be offline.
+fn who_plays_together(follow: &FollowState, people: &[PersonState]) -> Value {
+    let names = |is_one: fn(&PersonState) -> bool| -> Vec<_> {
+        let people = people.iter().filter(|person| is_one(person));
+        people.map(|person| person.name.as_str()).collect()
+    };
+    json!({
+        "on": follow.is_following,
+        "with": names(|it| !it.is_me && it.is_online && it.is_following),
+        "after_recording": follow.comes_back,
+        "not_taken_back_yet": names(|it| it.has_to_take_back),
+    })
 }
 
 /// The stars and groups of plug-ins, which belong to this Mac.
@@ -1177,15 +1174,17 @@ mod tests {
             anna.people().iter().filter(|it| it.is_following).count() == 1
         });
         assert!(is_in(&anna) && !is_in(&ben));
+        let without =
+            json!({"on":false,"with":["Anna"],"after_recording":false,"not_taken_back_yet":[]});
+        assert_eq!(ask(&mut ben, read).unwrap()["together"], without);
         let mut people = ben.people();
         for person in &mut people {
             person.is_online = false;
             person.has_to_take_back = !person.is_me;
         }
-        assert_eq!(not_taken_back(&people), ["Anna"]);
-        let without =
-            json!({"on":false,"with":["Anna"],"after_recording":false,"not_taken_back_yet":[]});
-        assert_eq!(ask(&mut ben, read).unwrap()["together"], without);
+        let waits =
+            json!({"on":false,"with":[],"after_recording":false,"not_taken_back_yet":["Anna"]});
+        assert_eq!(who_plays_together(&ben.follow_state(), &people), waits);
     }
 
     #[test]
