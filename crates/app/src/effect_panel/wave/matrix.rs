@@ -548,7 +548,7 @@ impl Panel {
                 w.paint_quad(gpui::fill(middle, theme::text()));
                 let ends = [Some(to), m.both.then_some(from)];
                 for end in ends.into_iter().flatten() {
-                    super::stage::dot(w, at(end), 4., color);
+                    dot(w, at(end), 4., color);
                 }
             },
         );

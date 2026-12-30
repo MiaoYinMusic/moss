@@ -3,7 +3,6 @@
 //! amount up and down before it lets go.
 
 use super::rings::{place, reach};
-use super::stage::curve;
 use super::*;
 use crate::presenters::wave_synth::{FIRST_AMOUNT, amount_text};
 use gpui::{MouseMoveEvent, Task};

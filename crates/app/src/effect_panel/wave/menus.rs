@@ -2,7 +2,6 @@
 //! the drawings that an LFO can begin with, and those of the Matrix and the presets.
 
 use super::lfo::DRAWINGS;
-use super::stage::sketch;
 use super::*;
 use gpui::{Deferred, deferred};
 use moss_project_session::instrument_presets;

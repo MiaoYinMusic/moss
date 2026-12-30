@@ -160,7 +160,7 @@ impl Parameters {
         }
     }
 
-    fn parameter(&self, id: u16) -> &'static Parameter {
+    pub fn parameter(&self, id: u16) -> &'static Parameter {
         self.catalog
             .iter()
             .find(|p| p.id == id)

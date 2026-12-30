@@ -5,6 +5,17 @@ use crate::application::MIN_WINDOW;
 use gpui::{FocusHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 use std::{cell::Cell, rc::Rc};
 
+#[test]
+fn the_front_window_always_moves_and_the_two_behind_take_turns() {
+    let mut count = 0;
+    for behind in [1, 0, 1, 0] {
+        assert_eq!(
+            super::turn(vec![0, 1, 2], &mut count),
+            [Some(2), Some(behind)],
+        );
+    }
+}
+
 fn data(effect: Effect) -> PanelData {
     PanelData {
         slot: 7,

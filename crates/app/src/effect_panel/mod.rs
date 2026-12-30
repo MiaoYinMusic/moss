@@ -75,9 +75,12 @@ impl PartialEq for ZoneView {
             && same(&self.peaks, &other.peaks)
     }
 }
+mod drawing;
 mod eq;
 mod layout;
 mod paint;
+mod parts;
+mod pull;
 mod reveal;
 mod spectrum;
 mod wave;
@@ -521,19 +524,15 @@ impl Panels {
         }
     }
 
-    /// What the notes of the open Wave Synths do now. The window in front moves in each picture,
-    /// and of those behind it one after the other: ten at once would take longer than a frame.
+    /// What the notes of the open Wave Synths do now. See [`turn`].
     pub fn set_waves(
         &mut self,
         view: impl Fn(u128) -> Option<moss_project_session::wave_synth::View>,
         cx: &mut App,
     ) {
         let is_wave = |f: &&Floating| f.panel.read(cx).live.is_some();
-        let mut waves: Vec<_> = self.stack.iter().filter(is_wave).collect();
-        let front = waves.pop();
-        self.turn = self.turn.wrapping_add(1);
-        let behind = waves.get(self.turn % waves.len().max(1)).copied();
-        let moving = [front, behind].into_iter().flatten();
+        let waves = self.stack.iter().filter(is_wave).collect();
+        let moving = turn(waves, &mut self.turn).into_iter().flatten();
         let moving: Vec<_> = moving.map(|f| (f.slot, f.panel.clone())).collect();
         for (slot, panel) in moving {
             panel.update(cx, |p, cx| p.hear(view(slot), cx));
@@ -558,6 +557,15 @@ impl Panels {
             });
         }
     }
+}
+
+/// Which of these windows, the front one last, get a new picture now: the front one, and of those
+/// behind it one after the other. Ten at once would take longer than a frame.
+fn turn<T: Copy>(mut windows: Vec<T>, count: &mut usize) -> [Option<T>; 2] {
+    let front = windows.pop();
+    *count = count.wrapping_add(1);
+    let behind = windows.get(*count % windows.len().max(1)).copied();
+    [front, behind]
 }
 
 fn dimensions(effect: Face) -> Size<Pixels> {

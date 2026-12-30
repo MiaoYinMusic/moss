@@ -1,6 +1,5 @@
 //! An oscillator with its table, and the two plain ones below it.
 
-use super::stage::{Shape, curve};
 use super::*;
 use moss_project_session::wave_synth::{CATEGORIES, level_gain, noise, unison};
 

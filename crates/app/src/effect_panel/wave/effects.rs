@@ -2,7 +2,6 @@
 //! them, and all of the open one. The tiles change places by hand and with the keys.
 
 use super::super::layout::beats;
-use super::stage::{Live, Shape, below, curve, dot, straight};
 use super::*;
 use crate::widgets::editor_paint::label;
 use gpui::PathBuilder;

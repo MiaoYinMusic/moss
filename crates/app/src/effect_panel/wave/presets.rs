@@ -2,7 +2,6 @@
 //! somebody looks for another one, gives it a star or saves an own one.
 
 use super::library::{self, Listed};
-use super::stage::sketch;
 use super::*;
 use crate::commands::as_mac;
 use crate::file_dialogs::ask;

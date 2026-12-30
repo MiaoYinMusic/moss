@@ -3,7 +3,6 @@
 //! that moves draws no knob again.
 
 use super::modulation::Carry;
-use super::stage::{Shape, curve, dot, straight};
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

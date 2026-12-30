@@ -22,7 +22,12 @@ mod stage;
 mod tests;
 mod voices;
 
+use super::drawing::{Kept, Shape, below, curve, dot, sketch, straight, surface_and_line};
 use super::instrument::named;
+use super::parts::{
+    self, Frame, between, card, field, heading, large_ring, lit_softly, placed, row,
+};
+use super::pull::Pull;
 use super::*;
 use crate::presenters::wave_synth::{group_name, knob_title};
 use crate::widgets::icons::{Icon, icon};
@@ -30,6 +35,8 @@ use crate::widgets::words::{self, Text};
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use bench::measure;
 pub(super) use effects::Moved;
+#[cfg(test)]
+pub(super) use envelope::envelope_for_test;
 use gpui::{FontWeight, Stateful};
 pub(super) use library::watch as watch_presets;
 pub use library::{install as install_presets, refresh as refresh_presets};
@@ -37,14 +44,14 @@ use light::Light;
 pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
-use moss_effects::{Kind, Unit};
+use moss_effects::Kind;
 use moss_project_session::instrument_presets::Sound;
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
 pub(super) use presets::Browser;
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
 use widgets::Opening;
-use widgets::parameters::{Movement, button, name_of, value_of};
+use widgets::parameters::{button, name_of, value_of};
 
 /// How wide and high the window is.
 pub(super) const SIZE: (f32, f32) = (1064., 672.);
@@ -60,16 +67,6 @@ const LEVEL: f32 = 820.;
 pub struct WaveView {
     pub sound: Sound,
     pub modulations: Vec<Modulation>,
-}
-
-/// Where something is in the window: x, y, width and height.
-type Frame = (f32, f32, f32, f32);
-
-/// On the way from one to the other.
-fn between(from: Frame, to: Frame, way: f32) -> Frame {
-    let on = |from: f32, to: f32| from + (to - from) * way;
-    let (x, y) = (on(from.0, to.0), on(from.1, to.1));
-    (x, y, on(from.2, to.2), on(from.3, to.3))
 }
 
 const STAGE: Frame = (12., 44., 1040., 296.);
@@ -100,19 +97,8 @@ fn tile(n: usize) -> Frame {
     (12. + 209.4 * n as f32, 504., 202.4, 82.)
 }
 
-fn placed((x, y, w, h): Frame) -> Div {
-    area(x, y, w, h)
-}
-
-/// What is inside of the frame, at the places that it has in the window.
 fn within(frame: Option<Frame>, content: Div) -> Div {
-    let Some((x, y, w, h)) = frame else {
-        return content;
-    };
-    let whole = area(-x, -y, SIZE.0, SIZE.1).child(content);
-    area(x, y, w.max(0.), h.max(0.))
-        .overflow_hidden()
-        .child(whole)
+    parts::within(frame, content, SIZE)
 }
 
 /// What a Stage at this place leaves of the small macros beside it.
@@ -430,78 +416,12 @@ fn source_color(source: usize) -> Hsla {
     }
 }
 
-/// Holds controls that belong together. A screen reader says its name.
-fn card(frame: Frame, name: &'static str) -> Stateful<Div> {
-    placed(frame)
-        .id(gpui::SharedString::from(format!("card-{name}")))
-        .role(gpui::Role::Group)
-        .aria_label(name)
-}
-
-fn heading(text: impl Into<gpui::SharedString>) -> Div {
-    div()
-        .flex_none()
-        .text_size(px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
-}
-
-/// Under the pointer, on a card.
-fn lit_softly(style: StyleRefinement) -> StyleRefinement {
-    style.bg(theme::control_hover().opacity(0.3))
-}
-
-/// The switch of a part.
 fn power(params: &Parameters, id: u16) -> Stateful<Div> {
-    let on = params.value(id) != 0.;
-    let (color, behind) = match on {
-        true => (theme::accent(), theme::accent_soft()),
-        false => (theme::text_dim(), theme::control()),
-    };
-    let face = centered().relative().flex_none().size(px(22.));
-    let face = face.rounded_full().cursor_pointer().bg(behind);
-    let name = format!("{} {}", group_of(id), name_of(parameter(id)));
-    let switch = params.knob(face.child(icon(Icon::Power, 15., color)), id);
-    switch.aria_label(name)
+    parts::power(params, id, group_of(id))
 }
 
-/// The first line of a card: its switch, if it has one, and its name.
 fn first_line(params: &Parameters, switch: u16) -> Div {
-    let line = area(12., 10., 200., 24.).flex().items_center().gap(px(8.));
-    (line.child(power(params, switch))).child(heading(group_of(switch)))
-}
-
-/// A number or a choice in a field of its own, below its name.
-fn field(params: &Parameters, id: u16) -> Div {
-    let name = div().text_size(px(11.)).text_color(theme::text_dim());
-    let value = div().w(px(88.)).max_w_full().h(px(26.));
-    centered()
-        .size_full()
-        .flex_col()
-        .gap(px(9.))
-        .child(name.child(name_of(parameter(id))))
-        .child(value.child(params.control(id, true)))
-}
-
-/// Knobs and fields beside each other.
-fn row(params: &Parameters, frame: Div, ids: &[u16]) -> Div {
-    frame.flex().children(ids.iter().map(|&id| {
-        let cell = div().flex_1().min_w_0().h_full();
-        cell.child(match parameter(id).kind {
-            // Few steps, which one reads and not sees.
-            Kind::Range {
-                unit: Unit::Factor | Unit::Semitones,
-                ..
-            }
-            | Kind::Choice(_)
-            | Kind::List { .. } => field(params, id),
-            Kind::Switch => {
-                let switch = div().w(px(88.)).h(px(26.)).child(params.control(id, true));
-                centered().size_full().child(switch)
-            }
-            Kind::Range { .. } => params.control(id, false),
-        })
-    }))
+    parts::first_line(params, switch, group_of(switch))
 }
 
 impl Panel {
@@ -889,66 +809,12 @@ impl Panel {
                     let open = self.wave.at(page);
                     let [first, second] = lines;
                     let line = |y, line| area(10., y, 92., 16.).truncate().child(line);
-                    let face = div()
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .child(area(10., 8., 160., 16.).child(heading(text)))
-                        .child(area(178., 8., 16., 16.).child(icon(
-                            Icon::ChevronRight,
-                            16.,
-                            theme::text_dim(),
-                        )))
+                    let face = parts::tile(text)
                         .child(line(34., first))
                         .child(line(53., second).text_color(theme::text_dim()));
                     let tile = self.opens(face, id, text, open, cx);
                     placed(self::tile(i)).child(tile.hover(lit_softly))
                 }),
         )
-    }
-}
-
-/// Something in a picture that a hand pulls. Each of the two ways can turn a knob, over its whole
-/// range within so many points.
-struct Pull {
-    key: String,
-    ids: Vec<u16>,
-    ways: [Option<(u16, f32)>; 2],
-}
-
-impl Pull {
-    /// To the right and up, the value grows.
-    fn new(key: String, across: Option<(u16, f32)>, up: Option<(u16, f32)>) -> Self {
-        let ways = [across, up.map(|(id, travel)| (id, -travel))];
-        let ids = ways.iter().flatten().map(|way| way.0).collect();
-        Self { key, ids, ways }
-    }
-}
-
-impl widgets::parameters::Handle for Pull {
-    fn key(&self) -> String {
-        self.key.clone()
-    }
-    fn ids(&self) -> &[u16] {
-        &self.ids
-    }
-    fn drag(&self) -> Box<Movement> {
-        let ways = self.ways;
-        let mut units = [None; 2];
-        Box::new(move |params, delta, _, held| {
-            let mut turns = held.to_vec();
-            for ((way, unit), delta) in ways.iter().zip(&mut units).zip([delta.x, delta.y]) {
-                let Some((id, travel)) = *way else { continue };
-                if delta == px(0.) && unit.is_none() {
-                    continue;
-                }
-                let knob = parameter(id);
-                let from = unit.unwrap_or_else(|| knob.to_unit(params.value(id)));
-                let to = (from + f64::from(delta / px(travel))).clamp(0., 1.);
-                *unit = Some(to);
-                turns.retain(|turn| turn.0 != id);
-                turns.push((id, knob.from_unit(to)));
-            }
-            turns
-        })
     }
 }
