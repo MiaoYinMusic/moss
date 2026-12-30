@@ -260,8 +260,8 @@ fn drive_goes_from_slice_to_slice_without_a_click() {
         let click = click(&x[..49000], 47000, RATE);
         println!("{drive} dB: {click:.1} dB");
         assert!(click <= -58., "{drive} dB: {click:.1} dB");
-        // Later it is as loud as if it had begun there.
-        let alone = play(&knobs, slices.to_vec(), 12000, &[on(0, 37)]);
+        // Later it is as loud as if there were no other slice of the file.
+        let alone = play(&knobs, slices[1..].to_vec(), 12000, &[on(0, 37)]);
         let [x, alone] = [&x[57600..59200], &alone[9600..11200]].map(|x| db(rms(x)));
         assert!((x - alone).abs() < 0.1, "{drive} dB: {x:.2}, {alone:.2}");
     }
