@@ -401,6 +401,40 @@ fn saving_and_starring_in_one_window_refreshes_the_other_and_steps_wrap(cx: &mut
     rig.borrow_mut().close();
 }
 
+/// The arrows work at once, before the files are read again.
+#[gpui::test]
+fn a_window_that_is_opened_again_has_its_presets(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (view, cx) = open(cx, initial.clone(), &example::REVERB, Layout::EFFECT, None);
+    view.update(cx, |panels, cx| panels.close(slot.raw(), cx));
+    paint(cx);
+    let names: Vec<_> = view.update(cx, |panels, cx| {
+        panels.open_as(initial, Some(&example::REVERB), cx);
+        let panel = panels.get(slot.raw()).unwrap().panel.read(cx);
+        let all = panel.preset_list(cx);
+        all.iter().map(|it| it.preset.name.clone()).collect()
+    });
+    assert_eq!(names, ["Close Booth", "Halo Verse"]);
+
+    // What has changed meanwhile comes, too.
+    let files = rig.borrow().instrument_presets();
+    files.rename(REVERB, "Halo Verse", "Afterglow").unwrap();
+    view.update(cx, |panels, cx| panels.close(slot.raw(), cx));
+    paint(cx);
+    let initial = data(&rig.borrow(), slot);
+    view.update(cx, |panels, cx| {
+        panels.open_as(initial, Some(&example::REVERB), cx);
+    });
+    paint(cx);
+    cx.read(|cx| {
+        let panel = view.read(cx).get(slot.raw()).unwrap().panel.read(cx);
+        assert_eq!(panel.preset_list(cx)[0].preset.name, "Afterglow");
+    });
+    rig.borrow_mut().close();
+}
+
 #[gpui::test]
 fn the_right_browser_changes_shelves_and_leaves_the_knobs_below_it(cx: &mut TestAppContext) {
     let rig = Rig::without_project("Mei");

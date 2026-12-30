@@ -1,7 +1,7 @@
 //! Preset catalogs shared by the open panels of each device.
 
 use super::*;
-use gpui::{Global, Task, WeakEntity};
+use gpui::{Global, Task};
 use moss_project_session::Profile;
 use moss_project_session::instrument_presets::{InstrumentPresets, changes};
 
@@ -16,7 +16,8 @@ pub(super) type Sketch = fn(&BTreeMap<u16, f64>) -> Vec<f32>;
 struct Catalog {
     device: Face,
     sketch: Sketch,
-    list: WeakEntity<List>,
+    /// It stays without a panel, so the next one has it at once.
+    list: Entity<List>,
     changes: u64,
     _reading: Task<()>,
 }
@@ -39,29 +40,24 @@ pub(super) fn files(cx: &App) -> Option<InstrumentPresets> {
     Some(cx.try_global::<Library>()?.files.clone())
 }
 
-/// Only the panels keep the list alive.
+/// The list of a panel that opens. The files are read again behind it.
 pub(super) fn watch(device: Face, sketch: Sketch, cx: &mut Context<Panel>) -> Option<Entity<List>> {
-    let catalog = cx
-        .try_global::<Library>()?
-        .catalogs
-        .iter()
-        .find(|it| it.device == device);
-    let list = if let Some(list) = catalog.and_then(|it| it.list.upgrade()) {
-        list
+    let mut catalogs = cx.try_global::<Library>()?.catalogs.iter();
+    let known = catalogs.find(|it| it.device == device);
+    let list = if let Some(known) = known {
+        known.list.clone()
     } else {
         let list = cx.new(|_| List::default());
-        let catalogs = &mut cx.global_mut::<Library>().catalogs;
-        catalogs.retain(|it| it.list.upgrade().is_some());
-        catalogs.push(Catalog {
+        cx.global_mut::<Library>().catalogs.push(Catalog {
             device,
             sketch,
-            list: list.downgrade(),
+            list: list.clone(),
             changes: changes(),
             _reading: Task::ready(()),
         });
-        read(device, cx);
         list
     };
+    read(device, cx);
     cx.observe(&list, |_, _, cx| cx.notify()).detach();
     Some(list)
 }
@@ -103,7 +99,6 @@ pub(super) fn read(device: Face, cx: &mut App) {
     let reading = cx.spawn(async move |cx| {
         let all = all.await;
         cx.update(|cx| {
-            let Some(list) = list.upgrade() else { return };
             list.update(cx, |list, cx| {
                 let before = list.iter().map(|it| &it.preset);
                 if !before.eq(all.iter().map(|it| &it.preset)) {
@@ -126,7 +121,7 @@ pub fn refresh(cx: &mut App) {
     let devices: Vec<_> = library
         .catalogs
         .iter()
-        .filter(|it| it.changes != revision && it.list.upgrade().is_some())
+        .filter(|it| it.changes != revision)
         .map(|it| it.device)
         .collect();
     for device in devices {
