@@ -11,10 +11,16 @@ const NONE: Modifiers = Modifiers {
     platform: false,
     function: false,
 };
+const ALT: Modifiers = Modifiers { alt: true, ..NONE };
 const BEAT: Ticks = TICKS_PER_QUARTER;
 
+/// Half a millimeter down, and not aside.
+const SLIP: Point<Pixels> = Point {
+    x: px(0.),
+    y: px(5.),
+};
 /// From the middle of a row to the lower corner of a region, which trims it, and to the upper
-/// one for a loop.
+/// one for a loop and for a fade.
 const LOW: Point<Pixels> = Point {
     x: px(0.),
     y: px(36.),
@@ -23,9 +29,22 @@ const LOOP: Point<Pixels> = Point {
     x: px(0.),
     y: px(-30.),
 };
+const FADE: Point<Pixels> = Point {
+    x: px(0.),
+    y: px(-34.),
+};
 
 fn region(r: &mut Rig, id: ClipId) -> Clip {
     r.project(|p| p.clip(id).unwrap().clone())
+}
+
+fn regions(r: &mut Rig) -> Vec<Clip> {
+    r.project(|p| p.clips().cloned().collect())
+}
+
+fn steps(r: &mut Rig) -> usize {
+    r.document
+        .read_with(r.cx, |w, _| w.session().editor().changes_since(0).count())
 }
 
 fn put(r: &mut Rig, id: ClipId, start: Ticks) {
@@ -51,6 +70,11 @@ fn move_to(r: &mut Rig, at: Point<Pixels>, modifiers: Modifiers) {
 fn let_go(r: &mut Rig, at: Point<Pixels>, modifiers: Modifiers) {
     r.cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
     r.frames();
+}
+
+fn drag_with(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>, modifiers: Modifiers) {
+    r.drag_moves(from, to, modifiers);
+    let_go(r, to, modifiers);
 }
 
 #[gpui::test]
@@ -131,4 +155,150 @@ fn leave_only_the_drums(r: &mut Rig) {
         e.delete_clips(&others).unwrap();
     });
     r.frames();
+}
+
+#[gpui::test]
+fn a_region_off_the_grid_keeps_its_time_on_another_track(cx: &mut TestAppContext) {
+    for (what, aside, modifiers) in [
+        ("straight down", 0., NONE),
+        ("a copy", 0., ALT),
+        ("a little aside", 3., NONE),
+        ("two regions", 0., NONE),
+    ] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        put(&mut r, DRUMS, 100 * T);
+        let (home, start) = r.clip(DRUMS);
+        let target = r.project(|p| p.tracks_in_order()[3].id);
+        let next = r.project(|p| {
+            let others = p.clips_on(home).filter(|c| c.id != DRUMS);
+            others.min_by_key(|c| c.start).map(|c| c.id).unwrap()
+        });
+        let next_start = r.clip(next).1;
+        if what == "two regions" {
+            r.document
+                .update(r.cx, |w, cx| w.select(Some(home), vec![DRUMS, next], cx));
+            r.frames();
+        }
+        let from = r.at(start + BAR, 1);
+        let to = r.at(start + BAR, 3) + point(px(aside), px(0.));
+        drag_with(&mut r, from, to, modifiers);
+        if what == "a copy" {
+            let copy = r.selected()[0];
+            assert_ne!(copy, DRUMS);
+            assert_eq!(r.clip(copy), (target, start), "{what}");
+            assert_eq!(r.clip(DRUMS), (home, start), "{what}");
+        } else {
+            assert_eq!(r.clip(DRUMS), (target, start), "{what}");
+        }
+        let wanted = match what {
+            "two regions" => (target, next_start),
+            _ => (home, next_start),
+        };
+        assert_eq!(r.clip(next), wanted, "{what}");
+    }
+    // Aside, it goes to the grid.
+    let mut r = Rig::new(cx);
+    put(&mut r, DRUMS, 100 * T);
+    let from = r.at(100 * T + BAR, 1);
+    drag_with(&mut r, from, from + point(px(6.), px(0.)), NONE);
+    let start = r.clip(DRUMS).1;
+    assert_eq!(start % (BAR / 16), 0, "{start}");
+}
+
+#[gpui::test]
+fn a_slip_on_a_region_off_the_grid_moves_nothing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    put(&mut r, DRUMS, 100 * T);
+    let before = (regions(&mut r), steps(&mut r));
+    let from = r.at(100 * T + BAR, 1);
+    drag_with(&mut r, from, from + SLIP, NONE);
+    assert_eq!(r.clip(DRUMS).1, 100 * T);
+    assert!(before.0 == regions(&mut r));
+}
+
+#[gpui::test]
+fn a_slip_on_an_edge_trims_nothing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    // Both off the grid, with more sound on both sides.
+    r.edit(|e| {
+        e.trim_right(&[(DRUMS, 2 * BAR + 100 * T)]).unwrap();
+        e.trim_left(&[(DRUMS, 100 * T)]).unwrap();
+    });
+    r.frames();
+    let (before, count) = (region(&mut r, DRUMS), steps(&mut r));
+    for (edge, modifiers) in [("right", NONE), ("left", NONE), ("right", ALT)] {
+        let from = match edge {
+            "right" => r.at(before.end() - 32 * T, 1),
+            _ => r.at(before.start + 32 * T, 1),
+        } + LOW;
+        drag_with(&mut r, from, from + SLIP, modifiers);
+        let now = region(&mut r, DRUMS);
+        assert_eq!(
+            (now.start / T, now.end() / T),
+            (before.start / T, before.end() / T),
+            "{edge}"
+        );
+        assert!(now == before, "{edge}");
+        assert_eq!(steps(&mut r), count, "{edge}");
+    }
+}
+
+#[gpui::test]
+fn a_slip_on_a_loop_or_a_fade_changes_nothing(cx: &mut TestAppContext) {
+    for what in [
+        "loop off the grid",
+        "loop until the next region",
+        "fade in",
+        "fade out",
+    ] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        if what == "loop off the grid" {
+            leave_only_the_drums(&mut r);
+        }
+        let end = region(&mut r, DRUMS).end();
+        r.edit(|e| {
+            match what {
+                "loop off the grid" => e.loop_clips(&[DRUMS], Loop::Until(end + BAR + 100 * T)),
+                "loop until the next region" => {
+                    let track = e.project().clip(DRUMS).unwrap().track;
+                    let near = e.project().clips_on(track);
+                    let near = near.filter(|c| c.id != DRUMS && c.start < 7 * BAR);
+                    let near: Vec<_> = near.map(|c| c.id).collect();
+                    e.delete_clips(&near).unwrap();
+                    e.loop_clips(&[DRUMS], Loop::UntilNext)
+                }
+                _ => e.set_fade_length(&[DRUMS], what == "fade in", 500.),
+            }
+            .unwrap();
+        });
+        r.frames();
+        let (before, count) = (region(&mut r, DRUMS), steps(&mut r));
+        let from = match what {
+            "fade in" => r.at(before.start + 32 * T, 1) + FADE,
+            "fade out" => r.at(before.end() - 32 * T, 1) + FADE,
+            _ => r.at(before.repeats_until - 32 * T, 1) + LOOP,
+        };
+        r.drag_moves(from, from + SLIP, NONE);
+        let label = r.timeline(|t| match &t.gesture {
+            Some(crate::timeline::Gesture::Region(drag)) => drag.label(),
+            _ => "nothing",
+        });
+        let wanted = match what {
+            "fade in" => "Fade In",
+            "fade out" => "Fade Out",
+            _ => "Loop",
+        };
+        assert_eq!(label, wanted, "{what}: another part was pressed");
+        let_go(&mut r, from + SLIP, NONE);
+        let now = region(&mut r, DRUMS);
+        assert_eq!(
+            (now.looped, now.fade_in_ms, now.fade_out_ms),
+            (before.looped, before.fade_in_ms, before.fade_out_ms),
+            "{what}"
+        );
+        assert!(now == before, "{what}");
+        assert_eq!(steps(&mut r), count, "{what}");
+    }
 }

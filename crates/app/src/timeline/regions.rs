@@ -10,7 +10,7 @@ use crate::timeline::paint::clip_title_bottom;
 use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
 use crate::timeline::viewport::Viewport;
-use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
+use crate::timeline::{Copied, Gesture, OpenEditor, SIDEWAYS, Timeline, Tool, passed_threshold};
 use crate::widgets;
 use gpui::{App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window};
 use moss_media_files::Peaks;
@@ -1033,15 +1033,15 @@ impl Timeline {
             Part::Loop => anchor.repeats_until,
             _ => anchor.end(),
         };
-        let tick = if matches!(drag.part, Part::Loop | Part::Fade { .. }) {
-            self.tick_under(drag.now)
-        } else {
-            at as f64 + self.tick_under(drag.now) - drag.pressed_tick
-        };
-        let snapped = if drag.part == Part::Loop {
-            self.loop_end(anchor, tick, modifiers, cx)
-        } else {
-            self.snapped(tick, modifiers, cx)
+        let under = self.tick_under(drag.now);
+        let way = under - drag.pressed_tick;
+        let is_aside = way.abs() >= f64::from(SIDEWAYS) * self.viewport.ticks_per_px();
+        let snapped = match drag.part {
+            Part::Loop => self.loop_end(anchor, under, modifiers, cx),
+            Part::Fade { .. } => self.snapped(under, modifiers, cx),
+            // The grid would pull at it, although nobody has moved it in time.
+            _ if !is_aside => at,
+            _ => self.snapped(at as f64 + way, modifiers, cx),
         };
         let mut delta = snapped - at;
         drag.stretch = None;
@@ -1099,6 +1099,7 @@ impl Timeline {
             let mut shown = c.clone();
             match drag.part {
                 Part::Pitch(_) => return drag,
+                Part::Loop | Part::Fade { .. } if !is_aside => (),
                 Part::Move => {
                     if let Some(i) = index(c.track).and_then(|i| i.checked_add_signed(rows)) {
                         shown.track = tracks[i].id;
@@ -1361,7 +1362,13 @@ impl Timeline {
                     } else {
                         anchor.fade_out_ms
                     };
-                    w.edit(cx, |e| e.set_fade_length(&[anchor.id], incoming, length));
+                    let before = w.project().clip(anchor.id).map(|c| match incoming {
+                        true => c.fade_in_ms,
+                        false => c.fade_out_ms,
+                    });
+                    if before != Some(length) {
+                        w.edit(cx, |e| e.set_fade_length(&[anchor.id], incoming, length));
+                    }
                 }
             }
         });
@@ -1369,6 +1376,10 @@ impl Timeline {
 }
 
 fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
+    // The way to the source and back can end one tick beside it.
+    if delta == 0 {
+        return;
+    }
     let Some((first, last)) = project.limits(c) else {
         return;
     };

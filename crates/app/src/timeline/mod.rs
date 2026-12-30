@@ -56,6 +56,10 @@ pub const RULER_HEIGHT: f32 = 38.0;
 /// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
 
+/// A drag up or down moves nothing in time, and gives nothing another length, before it goes
+/// this far aside.
+pub const SIDEWAYS: f32 = 4.0;
+
 /// What a press in the lanes does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {

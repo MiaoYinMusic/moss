@@ -14,6 +14,7 @@ use moss_ui_kit::words::Text;
 use super::controllers::{self, PEDAL};
 use super::pedal::{self, Edge, Press};
 use super::*;
+use crate::timeline::SIDEWAYS;
 
 /// Between the edge of the strip and the end of the travel, so that a point there
 /// can be seen.
@@ -22,8 +23,6 @@ pub(super) const HEIGHT: f32 = 60.0;
 const LOWEST: f32 = 40.0;
 /// So close to a point or a line, the pointer means it.
 const REACH: f32 = 6.0;
-/// A drag up or down does not move points in time before it goes this far.
-const SIDEWAYS: f32 = 4.0;
 /// So close to its middle, a pitch bend goes there.
 const DETENT: f32 = 3.0;
 /// The width of what the pencil writes without a grid.
