@@ -205,16 +205,14 @@ impl Session {
         })
     }
     pub fn play_pad(&mut self, slot: SlotId, key: u8, down: bool) -> Result<(), SessionError> {
-        let track = self
-            .project()
-            .slot(slot)
-            .ok_or_else(|| SessionError::say("Choose an instrument."))?
-            .track;
+        let track = self.project().slot(slot).map(|slot| slot.track);
         if down {
+            let track = track.ok_or_else(|| SessionError::say("Choose an instrument."))?;
             if self.audition(Some(track)) {
                 self.play_live(LiveEvent::NoteOn { key, velocity: 110 });
             }
-        } else if self.audition(Some(track)) {
+        } else if track.is_none_or(|track| self.audition(Some(track))) {
+            // The keyboard comes back also when somebody has taken the instrument away meanwhile.
             self.play_live(LiveEvent::NoteOff { key });
             self.audition(None);
         }

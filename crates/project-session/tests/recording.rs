@@ -496,6 +496,27 @@ fn what_is_clicked_on_the_screen_is_not_transposed() {
 }
 
 #[test]
+fn the_keyboard_comes_back_from_a_pad_whose_instrument_is_gone() {
+    let (mut rig, track) = pianist();
+    let drums = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    let pads = rig
+        .insert_instrument(drums, moss_project_session::Instrument::Drums)
+        .unwrap();
+    rig.select_track(Some(track));
+    rig.play_pad(pads, 36, true).unwrap();
+    rig.edit(|e| e.remove_slot(pads)).unwrap();
+    rig.play_pad(pads, 36, false).unwrap();
+    assert!(rig.held_keys().next().is_none());
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 80,
+    });
+    assert!(peak(&rig.play_for(BEAT_TIME)) > 0.);
+}
+
+#[test]
 fn a_region_that_shows_a_part_of_its_source_takes_the_notes_where_they_were_heard() {
     let (mut rig, track) = pianist();
     let clip = rig
