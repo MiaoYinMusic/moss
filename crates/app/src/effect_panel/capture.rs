@@ -74,6 +74,7 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             bypassed: false,
             values,
             automated,
+            wave: WaveView::default(),
         },
         cx,
     );

@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use moss_audio_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack};
 use moss_project_model::{
-    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, Passage, PassageSound, PrintJob,
-    Printed, Project, SAMPLE_RATE, Segment, SlotId, Ticks, TrackId, TrackKind,
+    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, PRINT_RINGS_ON, Passage,
+    PassageSound, PrintJob, Printed, Project, Segment, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use super::{
@@ -493,11 +493,13 @@ impl PrintPlan {
                     master_gain: 1.,
                 },
                 range: passage.start
-                    ..end + project.tempo().after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks,
+                    ..end + project.tempo().after_frames(end, PRINT_RINGS_ON).ceil() as Ticks,
             });
         }
-        // It begins in the first bar, wherever it is, so that a copy sounds the same.
-        let first = project.bars().at(passage.start);
+        // It begins in the first bar, wherever it is, so that a copy sounds the same. What goes
+        // with the song stays where it is.
+        let is_there = project.goes_with_the_song(passage);
+        let first = (project.bars()).at(if is_there { 0 } else { passage.start });
         let tempo = project.tempo().from(first.start, passage.end);
         for clip in &mut clips {
             clip.start -= first.start;
@@ -514,7 +516,7 @@ impl PrintPlan {
         let mut bars = Bars::default();
         bars.set(0, Some(first.signature));
         for (start, signature) in project.bars().signatures() {
-            if (passage.start + 1..passage.end).contains(&start) {
+            if (first.start + 1..passage.end).contains(&start) {
                 bars.set(start - first.start, Some(signature));
             }
         }
@@ -557,9 +559,8 @@ impl PrintPlan {
         for c in &mut music.controls {
             c.tick -= first.start;
         }
-        // A clip that is cut rings on for a moment, which the engine cuts short where
-        // playback ends.
-        let moment = tempo.after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks;
+        // The engine cuts everything short where playback ends.
+        let moment = tempo.after_frames(end, PRINT_RINGS_ON).ceil() as Ticks;
         let end = end.max(passage.end - first.start) + moment;
         Some(Self {
             plan: Plan {

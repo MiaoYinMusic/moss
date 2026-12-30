@@ -456,6 +456,7 @@ impl ProjectWindow {
             w.tick(cx)
         });
         crate::favorites::refresh(cx);
+        crate::effect_panel::refresh_presets(cx);
         // The session has now posted the omissions from successful imports.
         if !self.import_errors.is_empty() {
             self.complain(self.import_errors.join(" "), cx);
@@ -1580,7 +1581,7 @@ impl ProjectWindow {
     /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape"
-            // A dialog has closed with the first press. The repeats are not for the project.
+            // It goes back by one step, or a dialog has closed with it. The repeats are for nobody.
             && (widgets::is_held(event, cx) || self.cancel_file_drag(window, cx))
         {
             return cx.stop_propagation();
@@ -1589,6 +1590,10 @@ impl ProjectWindow {
             return;
         }
         if event.keystroke.key == "escape" {
+            let is_free = self.timeline.read(cx).dialog.is_none();
+            if is_free && (self.effects.panels).update(cx, |p, cx| p.escape(cx)) {
+                return cx.stop_propagation();
+            }
             (self.timeline).update(cx, |t, cx| match t.dialog {
                 Some(Dialog::New(_)) => t.close_new_track(window, cx),
                 Some(Dialog::Stack(_)) => {
@@ -1686,10 +1691,18 @@ impl ProjectWindow {
                 && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx))
             || (self.timeline.read(cx).new_track_form().cloned())
                 .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
-            || event.keystroke.key == "escape" && self.close_together_help(cx);
+            || event.keystroke.key == "escape" && self.close_together_help(cx)
+            || self.panel_key(event, window, cx);
         if is_taken {
             cx.stop_propagation();
         }
+    }
+
+    /// The keys of an open page of a Wave Synth.
+    fn panel_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut around = window.context_stack().into_iter();
+        let is_typing = around.any(|it| it.contains("TextField"));
+        (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
     }
 
     /// A command that comes while a menu is open is from the menu bar. As everywhere
@@ -2072,6 +2085,8 @@ impl Render for ProjectWindow {
             .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false if is_empty_song => "Daw FirstTrack",
+                false if self.effects.panels.read(cx).takes_keys(cx) => "Daw WaveSynth PanelKeys",
+                false if self.effects.panels.read(cx).has_wave_in_hand() => "Daw WaveSynth",
                 false => "Daw",
             })
             .track_focus(&self.focus)

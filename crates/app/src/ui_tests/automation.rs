@@ -4,13 +4,15 @@ use super::*;
 use crate::commands;
 use crate::menus::OpenMenu;
 use crate::mixer::channel_strip::WIDTH;
+use crate::presenters::wave_synth::change_label;
 use crate::project_window::layout::Lower;
 use crate::settings::MoveAutomation;
-use crate::timeline::automation::{LANE_HEIGHT, Lane, course};
+use crate::timeline::automation::{LANE_HEIGHT, Lane, control_text, course};
 use crate::timeline::global_tracks::Selected;
 use gpui::Focusable;
 use moss_project_model::{Automated, Bend, ChangeId, Chord, Point as CurvePoint, Tap, UndoScope};
-use moss_project_session::AutomationMode;
+use moss_project_session::{AutomationMode, wave_synth};
+use moss_ui_kit::words;
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
 const FIRST: TrackId = TrackId::from_raw(1);
@@ -45,10 +47,9 @@ impl Rig<'_> {
 
     pub(super) fn lanes(&self, row: usize) -> Vec<Lane> {
         self.cx.read(|cx| {
-            let p = self.document.read(cx).project();
-            self.timeline
-                .read(cx)
-                .automation_lanes(row, p.tracks_in_order()[row].id, p)
+            let editor = self.document.read(cx).session().editor();
+            let track = editor.project().tracks_in_order()[row].id;
+            self.timeline.read(cx).automation_lanes(row, track, editor)
         })
     }
 
@@ -141,6 +142,18 @@ impl Rig<'_> {
         self.click(at);
     }
 
+    /// Instead of the instrument that the first track has.
+    pub(super) fn wave_synth(&mut self) -> moss_project_model::SlotId {
+        // Its pages open at once.
+        self.cx.update(|_, cx| cx.set_global(crate::widgets::Still));
+        self.document.update(self.cx, |w, cx| {
+            let insert = |s: &mut Session| {
+                s.insert_instrument(FIRST, moss_project_session::Instrument::WaveSynth)
+            };
+            w.with_session(cx, insert).unwrap()
+        })
+    }
+
     fn pan_lane(&mut self) -> Lane {
         self.press("a", false);
         self.choose(
@@ -156,8 +169,291 @@ impl Rig<'_> {
     }
 }
 
+/// Runs a test of the window again in a process for each language, where the Wave Synth is
+/// offered: the other tests must not see it. Returns whether this is such a process.
+pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
+    const CHILD: &str = "MOSS_TEST_WAVE_SYNTH";
+    if let Ok(language) = std::env::var(CHILD) {
+        moss_project_session::offer_wave_synth();
+        assert!(words::start(&language));
+        return true;
+    }
+    for language in languages {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("ui_tests::{test}"), "--exact"])
+            .env(CHILD, language)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && said.contains("1 passed"),
+            "{language}: {said}"
+        );
+    }
+    false
+}
+
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 0.0001, "{a} should be {b}");
+}
+
+/// The list has room for tables of later versions, which nobody can choose here.
+#[gpui::test]
+fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
+    if !has_wave_synth("automation::the_top_of_the_lane_is_the_last_table", &["en"]) {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let table = Automated::Knob(r.wave_synth(), 4101);
+    r.press("a", false);
+    r.timeline
+        .update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, table, cx));
+    let lane = r.lanes(0)[0];
+    assert_eq!(lane.of, table);
+    let text = |r: &Rig, value| {
+        (r.cx).read(|cx| control_text(r.document.read(cx).session(), table, value))
+    };
+    let x = r.at(BEAT, 0).x;
+    r.double_click(point(x, lane.bounds.top() + px(5.)));
+    // The first click has made a curve that changes nothing yet.
+    let top = r.points(table)[1].value;
+    assert_eq!(text(&r, top), "Grain");
+    assert!(top < 0.5);
+    // Down to the middle and to the bottom, over the whole height of the lane.
+    let middle = lane.bounds.center().y;
+    r.drag(point(x, lane.y_of(top)), point(x, middle));
+    close(r.points(table)[1].value, top / 2.);
+    r.drag(point(x, middle), point(x, lane.bounds.bottom() - px(5.)));
+    assert_eq!(r.points(table)[1].value, 0.);
+    assert_eq!(text(&r, 0.), "Basic Shapes");
+}
+
+/// Nobody has chosen another value for the tables that only a newer Moss knows. Points of
+/// another knob stop at the last table that is known here.
+#[gpui::test]
+fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::copied_points_keep_the_tables_of_a_newer_moss",
+        &["en"],
+    ) {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let slot = r.wave_synth();
+    let [table, cutoff] = [4101, 4202].map(|id| Automated::Knob(slot, id));
+    let (far, last) = (100. / 127., 39. / 127.);
+    let show = |r: &mut Rig, of| {
+        (r.timeline).update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, of, cx));
+        r.lanes(0)[0]
+    };
+    r.edit(|e| e.set_knob_end(|_, _| 1.));
+    r.add_points(table, &[(0, far), (4 * BEAT, far)]);
+    r.edit(|e| e.set_knob_end(|_, id| if id == 4101 { 39. / 127. } else { 1. }));
+    r.press("a", false);
+    let lane = show(&mut r, table);
+    let [first, second, between, free] =
+        [0, 4, 2, 10].map(|beat| r.on_curve(lane, beat * BEAT, far));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::shift());
+    r.press("cmd-c", false);
+    (r.cx).simulate_keystrokes(&crate::commands::pressed(". . . . cmd-v"));
+    assert_eq!(r.ticks(table), [0, 4, 16, 20].map(|beat| beat * BEAT));
+    r.modified_drag(first, free, Modifiers::alt());
+    assert_eq!(r.points(table).len(), 5);
+    // On the line, where a click makes a point that changes nothing.
+    r.press("escape", false);
+    r.click(between);
+    let points = r.points(table);
+    assert_eq!(points.len(), 6);
+    assert!(points.iter().all(|it| it.value == far), "{points:?}");
+
+    r.add_points(cutoff, &[(0, 1.)]);
+    let lane = show(&mut r, cutoff);
+    let top = r.on_curve(lane, 0, 1.);
+    r.click(top);
+    r.press("cmd-c", false);
+    show(&mut r, table);
+    (r.cx).simulate_keystrokes(&crate::commands::pressed(". . . . cmd-v"));
+    let points = r.points(table);
+    assert_eq!(points.len(), 7);
+    close(points[6].value, last);
+}
+
+/// Five menus have as many items and as much room as Play Mode. A newer Moss may know a place
+/// in one of them only.
+#[gpui::test]
+fn copied_points_keep_a_later_item_only_in_the_same_menu(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::copied_points_keep_a_later_item_only_in_the_same_menu",
+        &["en"],
+    ) {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let slot = r.wave_synth();
+    let [lfo_1, lfo_2, play_mode] = [4404, 4504, 4002].map(|id| Automated::Knob(slot, id));
+    let (later, last) = (7. / 15., 2. / 15.);
+    r.edit(|e| e.set_knob_end(|_, _| 1.));
+    r.add_points(lfo_1, &[(0, later)]);
+    r.edit(|e| e.set_knob_end(|_, _| 2. / 15.));
+    r.press("a", false);
+    let show = |r: &mut Rig, of| {
+        (r.timeline).update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, of, cx));
+        r.lanes(0)[0]
+    };
+    let lane = show(&mut r, lfo_1);
+    let first = r.on_curve(lane, 0, later);
+    r.click(first);
+    r.press("cmd-c", false);
+    for (to, value) in [(lfo_2, later), (play_mode, last)] {
+        show(&mut r, to);
+        r.press("cmd-v", false);
+        let points = r.points(to);
+        assert_eq!(points.len(), 1);
+        close(points[0].value, value);
+    }
+}
+
+/// Two of 128 places lie closer together than a drawn curve may be from the hand.
+#[gpui::test]
+fn the_pencil_keeps_each_table_that_the_hand_has_chosen(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::the_pencil_keeps_each_table_that_the_hand_has_chosen",
+        &["en"],
+    ) {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let table = Automated::Knob(r.wave_synth(), 4101);
+    r.press("a", false);
+    (r.timeline).update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, table, cx));
+    let lane = r.lanes(0)[0];
+    r.click_widget("tool-pencil");
+    // A hand does not hit the middle of an item. It stays on each for half a beat.
+    let hand = [5.4, 5.7, 5.4, 6.3, 5.6, 5.4];
+    let way = hand.iter().enumerate().flat_map(|(n, item)| {
+        let start = n as Ticks * BEAT / 2;
+        [start, start + BEAT / 2 - BEAT / 16].map(|tick| (tick, item / 127.))
+    });
+    let way: Vec<_> = way
+        .map(|(tick, value)| r.on_curve(lane, tick, value))
+        .collect();
+    let none = Modifiers::default();
+    (r.cx).simulate_mouse_down(way[0], MouseButton::Left, none);
+    for to in &way[1..] {
+        (r.cx).simulate_mouse_move(*to, MouseButton::Left, none);
+    }
+    r.lift(way[way.len() - 1]);
+    let curve = r.project(|p| p.curve(table).unwrap().clone());
+    let heard: Vec<_> = (0..hand.len() as Ticks)
+        .map(|n| (curve.at((n * BEAT / 2 + BEAT / 5) as f64) * 127.).round())
+        .collect();
+    assert_eq!(heard, hand.map(f64::round));
+    // Two points hold an item, and more say nothing.
+    assert!(r.points(table).len() <= 2 * hand.len() + 2);
+}
+
+#[gpui::test]
+fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::an_amount_has_a_name_everywhere",
+        &["en", "zh-Hans"],
+    ) {
+        return;
+    }
+    let is_english = words::is_english();
+    let either = |english: &'static str, chinese| if is_english { english } else { chinese };
+    let mut r = Rig::new(cx);
+    let slot = r.wave_synth();
+    // LFO 1 and Macro 2 move the cutoff, and an amount for LFO 2 has only a curve.
+    let cutoff = wave_synth::TARGETS.iter().position(|id| *id == 4202);
+    let amount = |source| wave_synth::pair(source, cutoff.unwrap(), wave_synth::Part::Amount);
+    let [lfo, second, wobble] = [3, 4, 8].map(|source| Automated::Knob(slot, amount(source)));
+    r.edit(|e| wave_synth::assign(e, slot, (3, cutoff.unwrap()), 40., None, None).unwrap());
+    r.edit(|e| wave_synth::assign(e, slot, (8, cutoff.unwrap()), 40., None, None).unwrap());
+    r.edit(|e| e.name_macro(slot, 1, "Up to Eleven").unwrap());
+    r.add_points(second, &[(BEAT, 0.7)]);
+    // An agent can move this one. It has the name that it has in the menu and in the Matrix.
+    let both = wave_synth::pair(3, cutoff.unwrap(), wave_synth::Part::BothWays);
+    let both = Automated::Knob(slot, both);
+    r.add_points(both, &[(BEAT, 1.)]);
+
+    r.press("a", false);
+    let (track, lane) = (FIRST, 0);
+    let items = r.labels(Popup::Knobs { track, lane, slot });
+    let items: Vec<_> = items.iter().map(|it| it.trim_end_matches(" ●")).collect();
+    let names = [
+        either("LFO 1 to Filter Cutoff", "LFO 1 到滤音器 截频"),
+        either("LFO 2 to Filter Cutoff", "LFO 2 到滤音器 截频"),
+        either(
+            "Up to Eleven to Filter Cutoff",
+            "Up to Eleven 到滤音器 截频",
+        ),
+        "Up to Eleven",
+        either("Macro 1", "宏 1"),
+        either("LFO 1 Point 3 Level", "LFO 1 点 3 电平"),
+        either("LFO 1 Point 3 Curve", "LFO 1 点 3 曲线"),
+        either("Osc A Table", "振荡器 A 波表"),
+        // Names of effects are English, as everywhere in Moss.
+        either("Reverb Mix", "Reverb 混合"),
+        either("Compressor Ratio", "Compressor 比率"),
+    ];
+    for name in names {
+        assert!(items.contains(&name), "{name}");
+    }
+    assert!(!items.contains(&either("Macro 2", "宏 2")));
+    let both_ways = either(
+        "LFO 1 to Filter Cutoff Both Ways",
+        "LFO 1 到滤音器 截频 双向",
+    );
+    let amounts = [lfo, second, wobble].into_iter().zip(names);
+    for (of, name) in amounts.chain([(both, both_ways)]) {
+        r.timeline
+            .update(r.cx, |t, cx| t.show_in_lane(track, lane, of, cx));
+        let said = r.timeline(|t| t.automation.name_of(of).0.to_owned());
+        assert_eq!(said, name);
+    }
+
+    // The two points, the name and the second source.
+    for _ in 0..4 {
+        r.press("cmd-z", false);
+    }
+    let said = r.cx.read(|cx| {
+        let history = r.document.read(cx).session().history();
+        let labels = history.iter().map(|entry| change_label(&entry.label));
+        labels.collect::<Vec<_>>()
+    });
+    let blocked = |label: &str| moss_project_model::EditError::UndoBlocked {
+        label: label.into(),
+        who: "Ben".into(),
+        what: "has changed the plug-in “Wave Synth” since".into(),
+        blocking: None,
+    };
+    for (label, notice) in [
+        (
+            "Undo Assign LFO 1 to Filter Cutoff",
+            "无法执行“撤销‘分配 LFO 1 到滤音器 截频’”：Ben 后来更改了插件“Wave Synth”。",
+        ),
+        (
+            "Undo Remove Wobble to Reverb Mix",
+            "无法执行“撤销‘移除 Wobble 到 Reverb 混合’”：Ben 后来更改了插件“Wave Synth”。",
+        ),
+    ] {
+        let english = moss_project_session::SessionError::from(blocked(label)).to_string();
+        r.document
+            .update(r.cx, |w, cx| w.complain(blocked(label), cx));
+        assert_eq!(r.notice_text(), if is_english { &*english } else { notice });
+    }
+    for label in [
+        either("Assign LFO 1 to Filter Cutoff", "分配 LFO 1 到滤音器 截频"),
+        either(
+            "Undo Assign Macro 2 to Filter Cutoff",
+            "撤销“分配宏 2 到滤音器 截频”",
+        ),
+        either("Undo Name Macro", "撤销“给宏命名”"),
+    ] {
+        assert!(said.iter().any(|it| it == label), "{label} in {said:?}");
+    }
 }
 
 #[gpui::test]
@@ -1425,6 +1721,10 @@ fn playback_moves_the_painted_faders_in_all_three_views(cx: &mut TestAppContext)
     r.press("space", false);
     // Read the actual handles. The header moves right, the two strips move up.
     let handles = |r: &mut Rig| {
+        // The strips look at the values only in every third tick.
+        for _ in 0..3 {
+            r.tick();
+        }
         let row = r.header(0, 160., 53.);
         let left = r.timeline(|t| t.areas.headers.left());
         r.cx.update(|window, _| {

@@ -10,6 +10,7 @@ use crate::playback_plan::{
 };
 use crate::sounds::availability::unavailable;
 use crate::sounds::freeze::strips_of;
+use crate::sounds::plugins::built_in_effects::{table_curves, unknown_in};
 use crate::sounds::{FileState, SlotStatus, Sounds, still_looking_for};
 use crate::state::{Core, Mix, key_of};
 use crate::{SAMPLE_RATE, SessionError};
@@ -707,6 +708,7 @@ impl Snapshot {
                     },
                     settings: self.settings.get(&slot.id).copied().or(slot.state),
                     knobs: knobs_of(slot),
+                    tables: table_curves(slot, &self.project),
                     zones: self.project.zones(slot.id).map(|(_, z)| *z).collect(),
                 }));
             }
@@ -957,6 +959,14 @@ fn remarks<'a>(
                     })
             {
                 return Err(snapshot.why_needed(slot));
+            }
+            let instrument = project.instrument(clip.sound_from);
+            if clip.kind == TrackKind::Instrument
+                && clip.pinned.is_none()
+                && !behind.is_some_and(|behind| behind.is_printed)
+                && let Some(why) = instrument.and_then(|slot| unknown_in(slot, project))
+            {
+                return Err(SessionError::Say(why));
             }
             let slots = late_slots(sounds, clip, behind);
             if !slots.is_empty()

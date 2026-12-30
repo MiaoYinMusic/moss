@@ -4473,6 +4473,7 @@ name = "moss-instruments"
 version = "0.2.13"
 dependencies = [
  "moss-audio-engine",
+ "moss-effects",
  "moss-media-files",
  "moss-project-model",
  "moss-sound-kit",

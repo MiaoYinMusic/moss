@@ -95,6 +95,7 @@ icons! {
     ChevronRight = r##"<path stroke-width="2.2" d="M10 7.5l4.5 4.5-4.5 4.5"/>"##;
     UpDown = r##"<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>"##;
     Return = r##"<path d="M20 5v10H4l5-5M4 15l5 5"/>"##;
+    OneWay = r##"<path d="M4 12h16M16.8 8.8L20 12l-3.2 3.2"/>"##;
     Close = r##"<path stroke-width="2" d="M7 7l10 10M17 7L7 17"/>"##;
     Search = r##"<path stroke-width="2" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6"/>"##;
     Folder = r##"<path d="M3 7V5h7l2 3h9v11H3V7zm0 4h18"/>"##;

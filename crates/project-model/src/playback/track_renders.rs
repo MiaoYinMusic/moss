@@ -22,6 +22,10 @@ use crate::{
     PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
 };
 
+/// For so many frames a print goes on behind the end of its passage, because what is cut there
+/// rings on for a moment. The curves of the effects go on, too.
+pub const PRINT_RINGS_ON: f64 = 0.05 * SAMPLE_RATE;
+
 /// Neighbouring effects with one owner, and Moss's own effects in front of them
 /// and between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,7 +357,8 @@ impl Project {
     /// What was made of a passage by everything through `segment`. `None` if what
     /// goes in is not known.
     ///
-    /// It is the same for copies in the same place of a bar.
+    /// It is the same for copies in the same place of a bar, except of what
+    /// [goes with the song](Self::goes_with_the_song).
     pub fn print_recipe(&self, passage: &Passage, segment: &Segment) -> Option<PrintRecipe> {
         let found = self.print_hashes(passage, segment, Logarithms::SAME_EVERYWHERE);
         found.map(|found| found.0)
@@ -366,9 +371,14 @@ impl Project {
         logarithms: Logarithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
         let (start, end) = (passage.start, passage.end);
+        let until = match self.goes_with_the_song(passage) {
+            true => end + self.moment_after(start, end),
+            // What people have printed before the Wave Synth must still fit.
+            false => end,
+        };
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            Some((*id, self.effect_hash(slot, start, end, logarithms)?))
+            Some((*id, self.effect_hash(slot, start, end, until, logarithms)?))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
         let bar = self.bars().at(start);
@@ -390,6 +400,22 @@ impl Project {
         hash.update(postcard::to_stdvec(&ingredients).ok()?);
         self.tempo.from(start, end).hash_changes(&mut hash);
         Some((hash.finalize().into(), effects))
+    }
+
+    /// The most that [`PRINT_RINGS_ON`] can be behind this end. A print without a side chain keeps
+    /// the tempo of its end.
+    fn moment_after(&self, start: Ticks, end: Ticks) -> Ticks {
+        let of_the_song = self.tempo.after_frames(end, PRINT_RINGS_ON);
+        let own = (self.tempo.from(start, end)).after_frames(end - start, PRINT_RINGS_ON);
+        of_the_song.max(own).ceil() as Ticks
+    }
+
+    /// Whether an instrument plays that sounds different in each place of the song. In a Wave
+    /// Synth the LFOs and the phases of the waves are where the song says.
+    pub fn goes_with_the_song(&self, passage: &Passage) -> bool {
+        let slot = self.instrument(passage.track);
+        matches!(passage.sound, PassageSound::Live { .. })
+            && slot.is_some_and(|slot| matches!(slot.device, Device::Instrument { number: 3, .. }))
     }
 
     /// The same window and carried controllers feed the hash and the print.
@@ -457,6 +483,13 @@ impl Project {
                     hash.update(
                         postcard::to_stdvec(&(c.tick - passage.start, c.kind, c.amount)).ok()?,
                     );
+                }
+                if self.goes_with_the_song(passage) {
+                    let start = passage.start;
+                    let frame = self.tempo.frames_at(start as f64);
+                    let place = (start, frame, self.bars().at(start).index);
+                    hash.update(b"place");
+                    hash.update(postcard::to_stdvec(&place).ok()?);
                 }
                 vec![Piece {
                     file: FileHash(hash.finalize().into()),
@@ -653,11 +686,14 @@ impl Project {
         Some(found)
     }
 
+    /// All curves count up to `until`. What plays counts up to `end`, because nothing that begins
+    /// later is in the print.
     fn detector_hash(
         &self,
         source: TrackId,
         start: Ticks,
         end: Ticks,
+        until: Ticks,
         logarithms: Logarithms,
     ) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
@@ -666,7 +702,7 @@ impl Project {
         let tracks = self.upstream([source]);
         for &id in &tracks {
             let t = self.track(id)?;
-            self.hash_route(id, &tracks, start, end, logarithms, &mut hash)?;
+            self.hash_route(id, &tracks, start, until, logarithms, &mut hash)?;
             for (p, print) in self.detector_passages(id, start, end)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
@@ -686,7 +722,7 @@ impl Project {
                 }
             }
             for slot in self.detector_effects(id) {
-                hash.update(self.settings_hash(slot, start, end)?);
+                hash.update(self.settings_hash(slot, start, until)?);
                 hash.update(slot.side_chain.map_or(0, TrackId::raw).to_le_bytes());
             }
         }
@@ -754,20 +790,22 @@ impl Project {
         Some(())
     }
 
+    /// `until` is `end`, or how far a print rings on behind it, see [`Self::detector_hash`].
     fn effect_hash(
         &self,
         slot: &Slot,
         start: Ticks,
         end: Ticks,
+        until: Ticks,
         logarithms: Logarithms,
     ) -> Option<[u8; 32]> {
-        let settings = self.settings_hash(slot, start, end)?;
+        let settings = self.settings_hash(slot, start, until)?;
         let Some(source) = slot.side_chain else {
             return Some(settings);
         };
         let mut hash = Sha256::new();
         hash.update(settings);
-        hash.update(self.detector_hash(source, start, end, logarithms)?);
+        hash.update(self.detector_hash(source, start, end, until, logarithms)?);
         Some(hash.finalize().into())
     }
 
@@ -927,7 +965,8 @@ impl Project {
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
-            let hash = |&with| self.effect_hash(slot, passage.start, passage.end, with);
+            let (start, end) = (passage.start, passage.end);
+            let hash = |&with| self.effect_hash(slot, start, end, end, with);
             let hashes: Option<Vec<_>> = accepted.iter().map(hash).collect();
             now.insert(*id, hashes?);
         }

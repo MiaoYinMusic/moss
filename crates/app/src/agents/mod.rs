@@ -335,10 +335,12 @@ impl Client {
     }
 
     fn new(id: u64, name: String, peer: Peer, approved: bool, shared: SharedRunnerState) -> Self {
+        let mut desk = ActionRunner::with_shared(&name, shared);
+        desk.set_trash(crate::macos::trash);
         Self {
             id,
             approved,
-            desk: ActionRunner::with_shared(&name, shared),
+            desk,
             name,
             peer,
             calls: VecDeque::new(),

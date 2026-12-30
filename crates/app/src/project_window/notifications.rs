@@ -8,6 +8,8 @@ use gpui::SharedString;
 use moss_project_session::Offer;
 use moss_ui_kit::words;
 
+use crate::presenters::wave_synth::with_pairs;
+
 /// Long enough to read two sentences.
 const PROBLEM_SHOWN_FOR: Duration = Duration::from_secs(9);
 /// Good news is short, and lies over the tracks.
@@ -72,7 +74,7 @@ impl Notices {
             true => PROBLEM_SHOWN_FOR,
             false => NEWS_SHOWN_FOR,
         };
-        let text = words::say_except(&text, labels);
+        let text = words::say_except(&with_pairs(&text), labels);
         let letters = (text.chars()).map(|c| {
             if c < FIRST_WIDE {
                 1

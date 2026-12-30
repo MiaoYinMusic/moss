@@ -2062,6 +2062,28 @@ fn the_transport_tells_the_bar_and_never_goes_below_zero() {
     }
 }
 
+/// So something that keeps time with the bars sounds the same with blocks of every size.
+#[test]
+fn a_time_signature_is_told_in_its_frame() {
+    for size in [1, 100, 512] {
+        let seen = Arc::default();
+        let mut song = plan(133.0, vec![instrument(&[])]);
+        song.bars.set(4 * BEAT, signature(3, 4));
+        song.bars.set(7 * BEAT, signature(7, 8));
+        let mut rig = Rig::new(song);
+        rig.insert(1, Some(Box::new(TransportRecorder(Arc::clone(&seen)))));
+        rig.send(Message::Play);
+        rig.run(200_000, size);
+        let seen = seen.lock().unwrap();
+        // The frame during which it is due.
+        for (beats, told) in [(4.0, (3, 4)), (7.0, (7, 8))] {
+            let first = seen.iter().find(|t| t.time_signature == told).unwrap();
+            let due = beats * 60.0 / 133.0 * RATE;
+            assert_eq!(first.continuous_samples, due as i64, "{size}");
+        }
+    }
+}
+
 #[test]
 fn a_plugin_sees_stop_on_the_first_block() {
     let mut rig = Rig::with_notes(&[]);

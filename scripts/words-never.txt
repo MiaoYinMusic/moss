@@ -69,9 +69,12 @@ crates/ui-kit/src/words/plural.rs
 # Drawings, and the names of places where keys work.
 crates/app/src/commands/mod.rs "!TextField"
 crates/app/src/commands/mod.rs "Daw && !TextField && !AudioList"
-crates/app/src/commands/mod.rs "Daw && !TextField && !PianoRoll"
+crates/app/src/commands/mod.rs "Daw && !TextField && !PianoRoll && !PanelKeys"
 crates/app/src/commands/mod.rs "Daw && !TextField"
+crates/app/src/commands/mod.rs "WaveSynth && !TextField"
 crates/app/src/project_window/mod.rs "Daw FirstTrack"
+crates/app/src/project_window/mod.rs "Daw WaveSynth"
+crates/app/src/project_window/mod.rs "Daw WaveSynth PanelKeys"
 crates/app/src/project_window/mod.rs "Daw TextField"
 crates/app/src/project_window/mod.rs "Daw"
 
@@ -121,6 +124,7 @@ crates/effects/src/parameter.rs "48 dB/oct"
 crates/effects/src/parameter.rs "RMS"
 crates/sound-kit/src/lib.rs " Hz"
 crates/sound-kit/src/lib.rs " beats"
+crates/sound-kit/src/lib.rs " ct"
 crates/sound-kit/src/lib.rs " dB"
 crates/sound-kit/src/lib.rs " kHz"
 crates/sound-kit/src/lib.rs " ms"
@@ -314,6 +318,31 @@ crates/project-session/src/automation.rs "Main"
 crates/project-session/src/automation.rs "{value} BPM"
 crates/project-session/src/automation.rs "−{:.1} dB"
 crates/project-session/src/automation.rs "−∞ dB"
+
+# Names of effects.
+crates/instruments/src/wave/parameters.rs "Chorus"
+crates/instruments/src/wave/parameters.rs "Phaser"
+
+# The names of modulations, which the window puts together in its language.
+crates/app/src/presenters/wave_synth.rs "Assign "
+crates/app/src/presenters/wave_synth.rs "Remove "
+crates/instruments/src/wave/parameters.rs " Both Ways"
+crates/instruments/src/wave/parameters.rs " Via"
+crates/instruments/src/wave/parameters.rs "{from} to {} {}"
+
+# Lines of a preset file, and its categories. The window marks those that it shows.
+crates/instruments/src/wave/preset.rs "Bell"
+crates/instruments/src/wave/preset.rs "Brass"
+crates/instruments/src/wave/preset.rs "FX"
+crates/instruments/src/wave/preset.rs "Lead"
+crates/instruments/src/wave/preset.rs "Pad"
+crates/instruments/src/wave/preset.rs "Pluck"
+crates/instruments/src/wave/preset.rs "Strings"
+crates/instruments/src/wave/preset.rs "device Wave Synth"
+crates/instruments/src/wave/preset.rs "macro {number} {name}\n"
+crates/instruments/src/wave/preset.rs "moss preset "
+crates/instruments/src/wave/preset.rs "{FIRST}1\n{DEVICE}\nname {name}\ncategory {category}\n"
+crates/project-session/src/instrument_presets.rs ".mosspreset"
 
 # Names in the song and of people, also where one is missing.
 crates/project-session/src/profile.rs "Musician"

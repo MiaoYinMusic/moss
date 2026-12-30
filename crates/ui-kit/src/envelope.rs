@@ -1,6 +1,8 @@
 //! An ADSR drawing in local pixels. Times are fractions of their own travel.
 use super::{editor_paint::path, theme};
-use gpui::{Bounds, CursorStyle, Div, Pixels, Point, canvas, div, point, prelude::*, px, size};
+use gpui::{
+    Bounds, CursorStyle, Div, Hsla, Pixels, Point, canvas, div, point, prelude::*, px, size,
+};
 use moss_sound_kit::{Stage, envelope_level};
 
 type Pos = Point<Pixels>;
@@ -12,6 +14,8 @@ pub enum Handle {
     Decay,
     Sustain,
     Release,
+    /// Where the hold ends.
+    Hold,
 }
 use Handle::*;
 
@@ -21,55 +25,93 @@ pub struct Envelope {
     pub width: f32,
     pub height: f32,
     pub release: bool,
+    /// Between attack and decay, if it has one.
+    pub hold: Option<f64>,
+    /// Around the curve.
+    pub pad: f32,
+    /// The level at a fraction of a stage, as [`envelope_level`].
+    pub level: fn(Stage, f64, f64) -> f64,
 }
 
 impl Envelope {
+    /// Without a hold, and with the curves of [`moss_sound_kit::Envelope`].
+    pub fn adsr(units: [f64; 4], width: f32, height: f32, release: bool) -> Self {
+        Self {
+            units,
+            width,
+            height,
+            release,
+            hold: None,
+            pad: PAD,
+            level: envelope_level,
+        }
+    }
+
     fn span(self) -> f32 {
-        (self.width - 2. * PAD) / if self.release { 3.6 } else { 2.6 }
+        let stages = if self.release { 3.6 } else { 2.6 };
+        let hold = if self.hold.is_some() { 1. } else { 0. };
+        (self.width - 2. * self.pad) / (stages + hold)
     }
 
     fn rise(self) -> f32 {
-        self.height - 2. * PAD
+        self.height - 2. * self.pad
+    }
+
+    /// Where a level is after so many travels of a time.
+    pub fn at(self, time: f64, level: f64) -> Pos {
+        point(
+            px(self.pad + self.span() * time as f32),
+            px(self.pad + self.rise() * (1. - level as f32)),
+        )
+    }
+
+    /// The times at which attack, hold, decay, the plateau and the release end.
+    pub fn ends(self) -> [f64; 5] {
+        let [attack, decay, _, release] = self.units;
+        let hold = attack + self.hold.unwrap_or(0.);
+        let plateau = hold + decay + 0.6;
+        [attack, hold, hold + decay, plateau, plateau + release]
     }
 
     pub fn handles(self) -> impl Iterator<Item = Handle> {
         [Attack, Decay, Sustain, Release]
             .into_iter()
             .take(if self.release { 4 } else { 3 })
+            .chain(self.hold.map(|_| Hold))
     }
 
     pub fn position(self, handle: Handle) -> Pos {
-        let [a, d, s, r] = self.units.map(|v| v as f32);
+        let ([attack, hold, decay, plateau, release], s) = (self.ends(), self.units[2]);
         let (time, level) = match handle {
-            Attack => (a, 1.),
-            Decay => (a + d, s),
-            Sustain => (a + d + 0.6, s),
-            Release => (a + d + 0.6 + r, 0.),
+            Attack => (attack, 1.),
+            Hold => (hold, 1.),
+            Decay => (decay, s),
+            Sustain => (plateau, s),
+            Release => (release, 0.),
         };
-        point(
-            px(PAD + self.span() * time),
-            px(PAD + self.rise() * (1. - level)),
-        )
+        self.at(time, level)
     }
 
     pub fn curve(self) -> Vec<Pos> {
-        let [a, d, s, r] = self.units;
-        let at = |time: f64, level: f64| {
-            point(
-                px(PAD + self.span() * time as f32),
-                px(PAD + self.rise() * (1. - level as f32)),
-            )
-        };
-        let mut points = vec![at(0., 0.), at(a, envelope_level(Stage::Attack, 1., s))];
+        let [_, d, s, r] = self.units;
+        let ends = self.ends();
+        let level = |stage, t| (self.level)(stage, t, s);
+        let mut points = vec![self.at(0., 0.), self.at(ends[0], level(Stage::Attack, 1.))];
+        points.extend(self.hold.map(|_| self.position(Hold)));
         if d > 0. {
             for i in 1..=64 {
                 let t = i as f64 / 64.;
-                points.push(at(a + d * t, envelope_level(Stage::Decay, t, s)));
+                points.push(self.at(ends[1] + d * t, level(Stage::Decay, t)));
             }
         }
         points.extend([self.position(Decay), self.position(Sustain)]);
         if self.release {
-            points.push(at(a + d + 0.6 + r, envelope_level(Stage::Release, 1., s)));
+            // The one of the old instruments is a line.
+            let steps = if self.hold.is_some() { 32 } else { 1 };
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                points.push(self.at(ends[3] + r * t, level(Stage::Release, t)));
+            }
         }
         points
     }
@@ -83,46 +125,65 @@ impl Envelope {
             b.origin.x = self.position(Decay).x + px(10.);
             b.size.width = right - b.left();
         }
-        let other = match h {
-            Attack => Decay,
-            Decay => Attack,
-            Sustain if !self.release => return b,
-            Sustain => Release,
-            Release => Sustain,
+        // Each with whether this one lies on its left if both are at one place.
+        let others = match (h, self.hold.is_some()) {
+            (Attack, true) => [Some((Hold, true)), Some((Decay, true))],
+            (Attack, false) => [Some((Decay, true)), None],
+            (Hold, _) => [Some((Attack, false)), Some((Decay, true))],
+            (Decay, true) => [Some((Hold, false)), Some((Attack, false))],
+            (Decay, false) => [Some((Attack, false)), None],
+            (Sustain, _) if !self.release => [None; 2],
+            (Sustain, _) => [Some((Release, true)), None],
+            (Release, _) => [Some((Sustain, false)), None],
         };
-        let q = self.position(other);
-        let dx = (p.x - q.x).abs();
-        let dy = (p.y - q.y).abs();
-        if dx >= px(20.) || dy >= px(20.) {
-            return b;
-        }
-        let mid = (p + q) * 0.5;
-        if dy > dx {
-            if p.y < q.y {
-                b.size.height = mid.y - b.top();
-            } else {
-                b.size.height = b.bottom() - mid.y;
-                b.origin.y = mid.y;
+        for (other, is_left) in others.into_iter().flatten() {
+            let q = self.position(other);
+            let dx = (p.x - q.x).abs();
+            let dy = (p.y - q.y).abs();
+            if dx >= px(20.) || dy >= px(20.) {
+                continue;
             }
-        } else if matches!(h, Attack | Sustain) {
-            b.size.width = mid.x - b.left();
-        } else {
-            b.size.width = b.right() - mid.x;
-            b.origin.x = mid.x;
+            let mid = (p + q) * 0.5;
+            let (mut from, mut to) = (b.origin, b.bottom_right());
+            if dy > dx {
+                if p.y < q.y {
+                    to.y = to.y.min(mid.y);
+                } else {
+                    from.y = from.y.max(mid.y);
+                }
+            } else if is_left {
+                to.x = to.x.min(mid.x);
+            } else {
+                from.x = from.x.max(mid.x);
+            }
+            b = Bounds::from_corners(from, to);
+        }
+        // The hold is between two others and lies on them, so it keeps some room.
+        if h == Hold && b.size.width < px(6.) {
+            b.origin.x = p.x - px(3.);
+            b.size.width = px(6.);
         }
         b
     }
 
+    /// The last one lies on the others.
     pub fn hit(self, at: Pos) -> Option<Handle> {
-        self.handles().find(|&h| self.bounds(h).contains(&at))
+        let hit = self.handles().filter(|&h| self.bounds(h).contains(&at));
+        hit.last()
+    }
+
+    /// The hold after its handle was dragged so far.
+    pub fn held(self, delta: Pos) -> f64 {
+        let hold = self.hold.unwrap_or(0.);
+        (hold + f64::from(delta.x / px(self.span()))).clamp(0., 1.)
     }
 
     pub fn dragged(self, h: Handle, delta: Pos) -> [f64; 4] {
         let mut u = self.units;
         let dx = f64::from(delta.x / px(self.span()));
         let dy = f64::from(delta.y / px(self.rise()));
-        let i = h as usize;
-        if h != Sustain && (h != Release || self.release) {
+        if matches!(h, Attack | Decay) || (h == Release && self.release) {
+            let i = h as usize;
             u[i] = (u[i] + dx).clamp(0., 1.);
         }
         if matches!(h, Decay | Sustain) {
@@ -166,12 +227,12 @@ impl Envelope {
             )
     }
 
-    pub fn handle(self, h: Handle, held: bool) -> Div {
+    pub fn handle(self, h: Handle, held: bool, color: Hsla) -> Div {
         let b = self.bounds(h);
         debug_assert_eq!(self.hit(b.center()), Some(h));
         let center = self.position(h) - b.origin;
         let cursor = match h {
-            Attack | Release => CursorStyle::ResizeLeftRight,
+            Attack | Hold | Release => CursorStyle::ResizeLeftRight,
             Decay => CursorStyle::OpenHand,
             Sustain => CursorStyle::ResizeUpDown,
         };
@@ -191,7 +252,7 @@ impl Envelope {
                     .size(px(14.))
                     .rounded_full()
                     .border_1()
-                    .border_color(theme::accent())
+                    .border_color(color)
                     .opacity(if held { 1. } else { 0. })
                     .group_hover("envelope-handle", |s| s.opacity(1.)),
             )
@@ -202,7 +263,7 @@ impl Envelope {
                     .top(center.y - px(4.))
                     .size(px(8.))
                     .rounded_full()
-                    .bg(theme::accent()),
+                    .bg(color),
             )
     }
 }
@@ -215,6 +276,9 @@ mod tests {
         height: 78.,
         release: true,
         units: [0.25, 0.4, 0.5, 0.6],
+        hold: None,
+        pad: PAD,
+        level: envelope_level,
     };
 
     #[test]
@@ -235,6 +299,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_hold_has_a_dot_that_can_always_be_reached() {
+        for hold in [0., 0.03, 0.1, 0.8] {
+            for d in [0., 0.03, 0.4] {
+                for s in [0., 0.9, 1.] {
+                    let env = Envelope {
+                        units: [0.2, d, s, 0.3],
+                        hold: Some(hold),
+                        ..ENV
+                    };
+                    check_dots(env);
+                    for h in env.handles() {
+                        let center = env.bounds(h).center();
+                        assert_eq!(env.hit(center), Some(h), "{hold} {d} {s}");
+                    }
+                    let delta = point(px(12.), px(0.));
+                    let moved = Envelope {
+                        hold: Some(env.held(delta)),
+                        ..env
+                    };
+                    let far = moved.position(Hold) - env.position(Hold);
+                    assert!((far.x - delta.x).abs() < px(0.001) || hold == 0.8);
+                }
+            }
+        }
+    }
+
+    /// The curve and the places to touch in the panels of the old instruments, in hundredths of
+    /// a point. The number was written down before a hold came.
+    #[test]
+    fn the_old_envelope_card_is_unchanged() {
+        let grid = [0., 0.07, 0.31, 0.66, 1.];
+        let mut places = Vec::new();
+        for n in 0..2 * 5_usize.pow(4) {
+            let units = [1, 5, 25, 125].map(|step| grid[n / step % 5]);
+            let env = Envelope::adsr(units, 419., 76., n < 625);
+            places.extend(env.curve());
+            for handle in env.handles() {
+                let b = env.bounds(handle);
+                places.extend([env.position(handle), b.origin, b.bottom_right()]);
+                assert_eq!(env.hit(b.center()), Some(handle), "{units:?}");
+            }
+        }
+        let numbers = places.iter().flat_map(|p| [p.x, p.y]);
+        let hash = numbers.fold(0xcbf2_9ce4_8422_2325_u64, |hash, number| {
+            let number = (f32::from(number) * 100.).round() as i64 as u64;
+            (hash ^ number).wrapping_mul(0x100_0000_01b3)
+        });
+        assert_eq!(hash, 12_320_152_036_468_065_614);
     }
 
     fn check_dots(env: Envelope) {

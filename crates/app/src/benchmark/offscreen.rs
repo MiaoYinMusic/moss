@@ -30,11 +30,11 @@ const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 120);
 /// spinning.
 const SLEEP_ERROR: Duration = Duration::from_millis(2);
 
-type SharedRenderer = Rc<RefCell<Box<dyn PlatformHeadlessRenderer>>>;
+pub type SharedRenderer = Rc<RefCell<Box<dyn PlatformHeadlessRenderer>>>;
 
 /// GPUI only offers to render into an image, and copying that image back costs
 /// more than drawing it. This renders without the copy.
-struct WithoutReadback(SharedRenderer);
+pub struct WithoutReadback(pub SharedRenderer);
 
 impl PlatformHeadlessRenderer for WithoutReadback {
     fn render_scene_to_image(

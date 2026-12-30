@@ -220,6 +220,14 @@ fn write_track(
         if let Some(id) = slot.side_chain {
             writeln!(out, "    side chain {:?}", name(id))?;
         }
+        if !slot.preset.is_empty() {
+            writeln!(out, "    preset {:?}", slot.preset)?;
+        }
+        for (n, name) in (1..).zip(&slot.macro_names) {
+            if !name.is_empty() {
+                writeln!(out, "    macro {n} {name:?}")?;
+            }
+        }
         let effect = session.effect(slot.id);
         for (id, value) in &slot.knobs {
             if let Some(knob) = effect
@@ -500,6 +508,7 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
 mod tests {
     use super::*;
     use crate::presenters::support::Rig;
+    use moss_project_model::Device;
 
     #[test]
     fn diagnostics_omit_the_invitation_secret() {
@@ -529,6 +538,28 @@ mod tests {
         assert!(in_main.ends_with(" me"), "{in_main}");
         rig.new_alternative("Slow").unwrap();
         assert_eq!(me(&rig), format!("{in_main} in \"Slow\""));
+    }
+
+    /// Else two copies that have other names here would look the same.
+    #[test]
+    fn the_state_has_the_names_in_a_wave_synth() {
+        let mut rig = Rig::new("names");
+        let add = |e: &mut moss_project_model::Editor| {
+            let track = e.add_track(TrackKind::Instrument, "Lead", None)?;
+            let name = "Wave Synth".into();
+            let slot = e.add_slot(track, Device::Instrument { number: 3, name }, None, None)?;
+            e.name_macro(slot, 1, "Bright")?;
+            e.name_preset(slot, "Paper Kite")?;
+            Ok::<_, moss_project_model::EditError>(track)
+        };
+        let track = rig.edit(add).unwrap();
+        let mut out = String::new();
+        let project = rig.project();
+        write_track(&mut out, &rig, project, 1, project.track(track).unwrap()).unwrap();
+        assert!(
+            out.contains("\n    preset \"Paper Kite\"\n    macro 2 \"Bright\"\n"),
+            "{out}"
+        );
     }
 
     #[test]

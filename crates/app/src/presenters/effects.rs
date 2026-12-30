@@ -4,9 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
+use moss_project_session::instrument_presets::Sound;
+use moss_project_session::wave_synth::{
+    LFO_POINTS, assign, draw_lfo, is_drawn, modulations, move_inside, reassign, unassign,
+};
 use moss_project_session::{Changed, Session, SessionError};
 
-use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, ZoneView};
+use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
 
 /// How much of the sound a spectrum is made of.
 const FRAMES: usize = 4096;
@@ -79,6 +83,9 @@ impl Effects {
                 }
             });
         }
+        self.panels.update(cx, |panels, cx| {
+            panels.set_waves(|slot| session.instrument_shown(SlotId::from_raw(slot)), cx);
+        });
     }
 
     /// What somebody does in a panel.
@@ -122,6 +129,82 @@ impl Effects {
                     });
                     let knobs: Vec<_> = parameters.map(|it| (it.id, it.default)).collect();
                     session.turn_by_hand(slot, &knobs, true)
+                }
+                PanelEvent::NameMacro { slot, n, name } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| e.name_macro(slot, *n, name)).map(drop)?)
+                }
+                PanelEvent::DrawLfo {
+                    slot,
+                    lfo,
+                    points,
+                    from_menu,
+                } => {
+                    let slot = SlotId::from_raw(*slot);
+                    // A hand has let go of them, and of the shape if it has bent one of the menu.
+                    let shape = 4400 + 100 * *lfo as u16;
+                    let rest = (shape + 10..).take(4 * LFO_POINTS);
+                    for id in std::iter::once(shape).chain(rest) {
+                        session.cancel_hold(Automated::Knob(slot, id));
+                    }
+                    // Somebody else has drawn it meanwhile, or loaded a sound where it is drawn.
+                    // The line that the hand has bent is not in there.
+                    if *from_menu && is_drawn(session.project(), slot, *lfo) {
+                        return Ok(());
+                    }
+                    Ok(session
+                        .edit(|e| draw_lfo(e, slot, *lfo, points))
+                        .map(drop)?)
+                }
+                PanelEvent::Assign { slot, modulation } => {
+                    let slot = SlotId::from_raw(*slot);
+                    let m = *modulation;
+                    let pair = (m.source, m.target);
+                    let assign = |e: &mut _| assign(e, slot, pair, m.amount, Some(m.both), m.via);
+                    Ok(session.edit(assign).map(drop)?)
+                }
+                PanelEvent::Unassign { slot, pair } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| unassign(e, slot, *pair)).map(drop)?)
+                }
+                PanelEvent::Reassign { slot, old, new } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| reassign(e, slot, *old, *new)).map(drop)?)
+                }
+                PanelEvent::MoveEffect {
+                    slot,
+                    effect,
+                    place,
+                } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session
+                        .edit(|e| move_inside(e, slot, effect, *place))
+                        .map(drop)?)
+                }
+                PanelEvent::LoadPreset { slot, preset } => {
+                    session.load_instrument_preset(SlotId::from_raw(*slot), preset)
+                }
+                PanelEvent::PutSound { slot, sound } => {
+                    session.put_instrument_sound(SlotId::from_raw(*slot), sound)
+                }
+                PanelEvent::SavePreset {
+                    slot,
+                    name,
+                    category,
+                    replace,
+                } => {
+                    let slot = SlotId::from_raw(*slot);
+                    session
+                        .save_instrument_preset(slot, name, category, *replace)
+                        .map(drop)
+                }
+                PanelEvent::NamePreset { slot, name } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| e.name_preset(slot, name)).map(drop)?)
+                }
+                PanelEvent::LetGo { slot, knob } => {
+                    session.cancel_hold(Automated::Knob(SlotId::from_raw(*slot), *knob));
+                    Ok(())
                 }
                 PanelEvent::Bypass { slot, bypassed } => {
                     session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
@@ -175,7 +258,12 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     let ids = parameters(session, slot)
         .iter()
         .map(|parameter| parameter.id);
-    let automated: BTreeSet<_> = ids.filter(has_curve).collect();
+    let mut automated: BTreeSet<_> = ids.filter(has_curve).collect();
+    // Also those of pairs.
+    automated.extend(project.automated_knobs(slot).filter_map(|of| match of {
+        Automated::Knob(_, id) => Some(id),
+        _ => None,
+    }));
     Some(PanelData {
         slot: slot.raw(),
         effect,
@@ -188,6 +276,10 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         bypassed: found.bypassed,
         values: values(session, slot),
         automated,
+        wave: WaveView {
+            sound: Sound::of(found),
+            modulations: modulations(project, slot),
+        },
     })
 }
 

@@ -7,7 +7,7 @@ use moss_project_model::{
     Bars, ChordId, Clip, ClipId, Editor, FileHash, MarkerId, Project, Retiming, SongSectionId,
     Ticks, Track, TrackId, TrackKind,
 };
-use moss_project_session::{Analysis, FileState};
+use moss_project_session::{Analysis, FileState, instrument_presets::InstrumentPresets};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -36,6 +36,7 @@ pub struct Pointing {
 
 pub(crate) struct ActionContext<'a> {
     pub catalog: &'a crate::actions::effects::Catalog,
+    pub presets: &'a InstrumentPresets,
     pub work: &'a mut Option<crate::jobs::Work>,
     pub editor: &'a mut Editor,
     pub names: &'a mut ShortIds,

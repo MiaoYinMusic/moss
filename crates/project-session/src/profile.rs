@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use moss_project_model::{FolderLock, Person, PersonId, project_file};
 
-use crate::{FavoritesFile, SessionError};
+use crate::{FavoritesFile, SessionError, plugin_favorites};
 use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
 
 const MAX_SERVERS: usize = 16;
@@ -173,7 +173,7 @@ impl Profile {
             tls: RefCell::default(),
             server_save_failed: Cell::new(false),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
-            plugin_favorites: FavoritesFile::open(folder),
+            plugin_favorites: FavoritesFile::open(folder.join(plugin_favorites::FILE)),
             _lock: lock,
         };
         if is_new {

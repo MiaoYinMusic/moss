@@ -211,8 +211,8 @@ fn folding_repositions_takes_and_automation_before_the_next_click(cx: &mut TestA
     r.click(arrow);
     assert_eq!(heights(&mut r, 2), open);
     let lane = r.cx.read(|cx| {
-        let p = r.document.read(cx).project();
-        r.timeline.read(cx).automation_lanes(2, guitar, p)[1]
+        let editor = r.document.read(cx).session().editor();
+        r.timeline.read(cx).automation_lanes(2, guitar, editor)[1]
     });
     let at = point(r.at(TICKS_PER_WHOLE, 0).x, lane.bounds.center().y);
     r.double_click(at);

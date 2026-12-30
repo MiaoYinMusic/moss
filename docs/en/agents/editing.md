@@ -178,6 +178,24 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 - Use the same effect actions for MIDI effects. Their positions count separately from 1. For example, send `{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`. Give `set_midi_chord` the Chord `slot`, an input note name in `key` and up to six note names in `notes`.
 - `apply_midi_effects` writes notes into the specified `regions` and bypasses the track’s MIDI effects. Moss processes muted and audible regions separately. Notes in overlapping regions stay with their original regions. A sustained note across a split remains one note, and so does a key held over the edge of two recorded regions. If you name only one of those, steps, echoes and random notes are refused. Name both, also if only the pedal was held there. Otherwise echoes end at the edge. The arpeggiator processes chord notes together.
 
+### Wave Synth
+
+The Wave Synth is not finished. Only a Moss that was started with `MOSS_WAVE_SYNTH=1` offers it and these actions. “Synth” is always the older instrument.
+
+| Action | What it does |
+| --- | --- |
+| `modulate` | Lets a `source` such as LFO 1 move a `target` such as Filter Cutoff by an `amount` from −100 to 100 percent of the knob’s travel. With `both`, which the window calls Both Ways, it moves to both sides of the knob. `via` names a second source that turns the amount up. On an assigned pair, what you leave out stays. `remove:true` takes it off |
+| `draw_lfo` | Gives `lfo` 1 to 4 a ready `shape`, or a cycle of 1 to 16 `points` with `time`, `level` and `curve`. The points replace the old ones |
+| `move_effect_inside` | Puts one of the seven effects inside the instrument at a `position` from 1 to 7. The reply lists the new order |
+| `save_preset` | Saves the sound of `slot` under a `name` in a `category`, for all songs of the person. If the name exists, the action fails unless you set `replace:true` |
+| `edit_preset` | Gives a `preset` a new `name` or a star (`starred`), or moves its file to the Trash with `delete:true` |
+
+- All other knobs are in `set_effect`, such as `{"Osc A Table":"Glass","Filter On":"On"}`. Its `macro_names` names the four macros, as in `{"Macro 1":"Wobble"}`. Knobs and modulations keep the names Macro 1 to Macro 4 for you.
+- `preset` in `add_track`, `add_effect`, `replace_effect` and `set_effect` takes a name from `{"kind":"presets","slot":"Wave Synth"}`. It replaces the whole sound, with its modulations and the names of the macros. Only curves stay. `knobs` and `macro_names` in the same action come on top of it. The reply lists the knobs that you gave, not all that the preset sets.
+- Presets are files of the person and no part of the song. Send `save_preset` and `edit_preset` alone. Undo does not take them back, so ask before you replace or delete one. Presets that come with Moss can only get a star. To change one, save it under another name.
+- Curves on an amount use the name of the modulation as `knob`: `{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`.
+- A name that does not exist brings up the three closest ones.
+
 ### Other people’s plug-ins
 
 - Reads, checks and measurements distinguish two cases. If the sound is “on its way”, read again in a few seconds. If it won’t arrive, you see “missing here”. This can happen with someone else’s plug-ins on buses or Stereo Out. If the owner is offline, Moss tells you who needs to connect.

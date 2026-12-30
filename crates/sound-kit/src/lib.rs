@@ -5,7 +5,7 @@ mod math;
 mod voice;
 
 pub use envelope::{Adsr, Stage, envelope_level};
-pub use math::{clean, octaves, sine};
+pub use math::{clean, log2, octaves, sine};
 pub use voice::{Frame, Mode, Patch, Voice};
 
 use Unit::*;
@@ -35,6 +35,12 @@ pub enum Kind {
         unit: Unit,
     },
     Choice(&'static [&'static str]),
+    /// A menu that may get more items at its end. Its positions divide the room, which
+    /// never changes, so a curve on it keeps its items.
+    List {
+        items: &'static [&'static str],
+        room: u16,
+    },
     Switch,
 }
 
@@ -47,8 +53,13 @@ pub enum Unit {
     Percent,
     Ratio,
     Factor,
+    /// Whole numbers. What lies between two of them counts as the nearest one.
+    Count,
     Degrees,
     Semitones,
+    /// Semitones that count like [`Unit::Count`].
+    WholeSemitones,
+    Cents,
     Beats,
 }
 
@@ -109,6 +120,19 @@ pub const fn choice(
         default,
     }
 }
+pub const fn list(
+    id: u16,
+    name: &'static str,
+    items: &'static [&'static str],
+    room: u16,
+    default: f64,
+) -> Parameter {
+    assert!(items.len() <= room as usize, "more items than room");
+    Parameter {
+        kind: Kind::List { items, room },
+        ..choice(id, name, items, default)
+    }
+}
 pub const fn percent(id: u16, name: &'static str, default: f64) -> Parameter {
     range(id, name, Percent, 0., 50., 100., default)
 }
@@ -131,9 +155,28 @@ impl Parameter {
             .map_or(self.default, |v| self.clamp(v.1))
     }
 
+    /// What its menu offers.
+    pub fn items(&self) -> Option<&'static [&'static str]> {
+        match self.kind {
+            Kind::Choice(items) | Kind::List { items, .. } => Some(items),
+            Kind::Range { .. } | Kind::Switch => None,
+        }
+    }
+
+    /// False for an item of a list that only a newer Moss has.
+    pub fn knows(&self, plain: f64) -> bool {
+        match self.kind {
+            Kind::List { items, .. } => self.clamp(plain) < items.len() as f64,
+            _ => true,
+        }
+    }
+
     /// A number could mean either the label or its position in the menu.
     pub fn has_numeric_choices(&self) -> bool {
-        matches!(self.kind, Kind::Choice(items) if items.iter().all(|item| choice_label(item).parse::<f64>().is_ok()))
+        self.items().is_some_and(|items| {
+            let mut labels = items.iter().map(|item| choice_label(item));
+            labels.all(|label| label.parse::<f64>().is_ok())
+        })
     }
 
     pub fn clamp(&self, plain: f64) -> f64 {
@@ -144,6 +187,7 @@ impl Parameter {
             Kind::Range { min, max, .. } => plain.clamp(min, max),
             Kind::Switch => plain.round().clamp(0., 1.),
             Kind::Choice(items) => plain.round().clamp(0., (items.len() - 1) as f64),
+            Kind::List { room, .. } => plain.round().clamp(0., f64::from(room - 1)),
         }
     }
 
@@ -161,6 +205,7 @@ impl Parameter {
                 }
             }
             Kind::Choice(items) => v / (items.len() - 1) as f64,
+            Kind::List { room, .. } => v / f64::from(room - 1),
             Kind::Switch => v,
         }
     }
@@ -190,6 +235,7 @@ impl Parameter {
                 min + (max - min) * fraction
             }
             Kind::Choice(items) => t * (items.len() - 1) as f64,
+            Kind::List { room, .. } => t * f64::from(room - 1),
             Kind::Switch => t,
         })
     }
@@ -199,6 +245,9 @@ impl Parameter {
         match self.kind {
             Kind::Switch => if v == 0. { "Off" } else { "On" }.into(),
             Kind::Choice(items) => items[v as usize].into(),
+            Kind::List { items, .. } => {
+                (items.get(v as usize)).map_or_else(|| v.to_string(), |item| (*item).into())
+            }
             Kind::Range { unit, .. } => {
                 let (number, suffix, precision) = match unit {
                     Hertz if v >= 1000. => (v / 1000., " kHz", 3),
@@ -209,8 +258,11 @@ impl Parameter {
                     Percent => (v, " %", 1),
                     Ratio => (v, ":1", 2),
                     Factor => (v, "", 3),
+                    Count => (v.round(), "", 1),
                     Degrees => (v, "°", 1),
                     Semitones => (v, " st", 2),
+                    WholeSemitones => (v.round(), " st", 1),
+                    Cents => (v, " ct", 1),
                     Beats => (v, " beats", 3),
                 };
                 let s = format!("{number:.precision$}");
@@ -236,7 +288,7 @@ impl Parameter {
                 "off" | "false" | "no" => return Some(0.),
                 _ => {}
             },
-            Kind::Choice(items) => {
+            Kind::Choice(items) | Kind::List { items, .. } => {
                 let label = choice_label(value);
                 if let Some(i) = items
                     .iter()
@@ -270,16 +322,17 @@ impl Parameter {
                     Decibels => "db",
                     Percent => "%",
                     Ratio => ":1",
-                    Factor => "x",
+                    Factor | Count => "x",
                     Degrees => "°",
-                    Semitones => "st",
+                    Semitones | WholeSemitones => "st",
+                    Cents => "ct",
                     Beats => "beats",
                 };
                 value = value.strip_suffix(suffix).unwrap_or(value);
             }
         }
         let v = value.trim().parse::<f64>().ok()? * scale;
-        v.is_finite().then_some(v)
+        (v.is_finite() && self.knows(v)).then_some(v)
     }
 }
 
