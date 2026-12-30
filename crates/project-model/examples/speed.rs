@@ -17,7 +17,7 @@ use moss_project_model::{
 const CLIPS: i64 = 2_000;
 
 fn main() {
-    let closed = || [1, 10].into_iter().for_each(measure_closed);
+    let closed = || [1, 10, 30].into_iter().for_each(measure_closed);
     if std::env::args().nth(1).as_deref() == Some("closed") {
         return closed();
     }
@@ -321,27 +321,22 @@ fn measure_closed(alternatives: usize) {
         println!("{name}");
         let mut times = [const { Vec::new() }; 3];
         let mut told = 0;
-        let mut visit = |id: ChangeId| {
-            let (there, time) = timed(|| ben.read_alternative(id).expect("it is there"));
+        for id in &ids {
+            let (plan, time) = timed(|| ben.plan_settling(*id).expect("it is there"));
             times[0].push(time);
-            let (done, time) = timed(|| ben.go_to(there));
-            done.expect("the disk has room");
+            let settle = || timed(|| plan.settle().expect("it can be read"));
+            let (settled, time) = std::thread::spawn(settle).join().expect("no panic");
             times[1].push(time);
-            let (count, time) = timed(|| settle(ben));
+            let (kept, time) = timed(|| ben.keep_settled(settled).expect("the disk has room"));
             times[2].push(time);
-            told += count;
-        };
-        ids.iter().for_each(|id| visit(*id));
-        visit(ChangeId::MAIN);
-        for (name, times) in ["read it", "go there", "settle it"].iter().zip(&mut times) {
-            let back = times.pop().expect("Main was the last");
+            told += kept.expect("nothing has come meanwhile").told.len();
+        }
+        let names = ["plan it here", "settle it elsewhere", "write it down here"];
+        for (name, times) in names.iter().zip(&mut times) {
             let sum: Duration = times.iter().sum();
             times.sort_unstable();
             let [median, longest] = [times[times.len() / 2], times[times.len() - 1]];
-            println!(
-                "{name:20} {median:>10.1?} median {longest:>10.1?} longest {sum:>10.1?} all \
-                 {back:>10.1?} back in Main"
-            );
+            println!("{name:20} {median:>10.1?} median {longest:>10.1?} longest {sum:>10.1?} all");
         }
         println!("{:20} {told:>10}", "told");
     }
