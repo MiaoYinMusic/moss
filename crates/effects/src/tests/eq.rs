@@ -959,6 +959,21 @@ fn a_side_chain_moves_a_band_instead_of_the_sound() {
     assert!((-27.5..-26.).contains(&level), "{level} dB");
 }
 
+#[test]
+fn a_band_at_a_low_sample_rate_returns_after_a_key_impulse() {
+    let mut knobs = DYNAMIC;
+    (knobs[3].1, knobs[4].1, knobs[5].1) = (-42., 1., 40.);
+    for rate in [8000., 11025.] {
+        let mut device = Playing::new(rate, &knobs);
+        device.key = Some(Box::new(|i| if i == 0 { 1. } else { 0. }));
+        device.play(128, |_| [0.; 2]);
+        let moved = device.controls.bands()[3].1;
+        assert!(moved < -0.1, "{rate} Hz: {moved} dB");
+        device.play(rate as usize - 128, |_| [0.; 2]);
+        assert_eq!(device.controls.bands()[3].1, 0., "{rate} Hz");
+    }
+}
+
 // ---- all bands together -----------------------------------------------------------------------
 
 /// Pink noise, 85 % of its power in the middle.

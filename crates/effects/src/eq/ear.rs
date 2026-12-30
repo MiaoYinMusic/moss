@@ -25,6 +25,8 @@ const POLES: [Frame; 4] = [
 impl Quadrature {
     pub fn new(rate: f64) -> Self {
         let factor = |hz: f64| {
+            // Above half the sample rate, an all-pass would grow for ever.
+            let hz = hz.min(rate * 0.49);
             let g = (PI * hz / rate).tan();
             (g - 1.) / (g + 1.)
         };
