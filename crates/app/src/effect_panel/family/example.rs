@@ -2,7 +2,7 @@
 
 use super::*;
 use drawing::{sketch, spot, straight};
-use live::Picture;
+use live::{Picture, Wants};
 use parts::look::{GREEN, Ring::*, Slot, Way, choice, detail_card, grip_at, knob_row, signal};
 use parts::tags::names;
 use pull::Pull;
@@ -21,7 +21,7 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
     stage,
     cards,
     notes,
-    escape: |_, _| false,
+    let_go: |_, _, _| false,
     live: || Box::new(Reverb::default()),
     sketch: |v| {
         (0..32)
@@ -54,7 +54,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     if is_zero(WET) {
         quiet.extend((0..DRY).map(|id| (id, "Wet is at 0 %")));
     }
-    if is_zero(DRY) && shown.fitted.contains(&(DRY, Some(0.))) {
+    if is_zero(DRY) && shown.data.fitted.contains(&(DRY, Some(0.))) {
         quiet.insert(DRY, "Dry comes from the track");
     }
     let note = |(id, quiet)| {
@@ -138,9 +138,9 @@ struct Reverb {
 }
 
 impl Alive for Reverb {
-    fn hear(&mut self, news: &News) -> bool {
+    fn hear(&mut self, news: &News) -> Wants {
         let old = std::mem::replace(&mut self.level, news.meters.output);
-        old != self.level
+        Wants::pictures(old != self.level)
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {

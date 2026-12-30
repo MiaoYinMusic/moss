@@ -11,11 +11,23 @@ use moss_project_session::wave_synth::{
 use moss_project_session::{Changed, Effect, Instrument, Session, SessionError};
 
 use crate::effect_panel::{
-    Face, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView, shows_settings,
+    Ask, Face, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView, shows_settings,
 };
 
 /// How much of the sound a spectrum is made of.
 const FRAMES: usize = 4096;
+
+/// What the window of this slot can ask.
+struct Asked<'a> {
+    session: &'a Session,
+    slot: SlotId,
+}
+
+impl Ask for Asked<'_> {
+    fn output(&self, into: &mut [f32]) -> usize {
+        self.session.effect_output(self.slot, into)
+    }
+}
 
 pub struct Effects {
     pub panels: Entity<Panels>,
@@ -102,17 +114,11 @@ impl Effects {
         for raw in listening {
             let slot = SlotId::from_raw(raw);
             let heard = values(session, slot, Session::knob);
-            let meters = session.effect_meters(slot).unwrap_or_default();
-            let sound = if session.effect_output(slot, &mut self.sound) == FRAMES {
-                self.sound.as_slice()
-            } else {
-                &[]
-            };
             let news = News {
                 heard: &heard,
-                meters,
-                sound,
+                meters: session.effect_meters(slot).unwrap_or_default(),
                 song,
+                ask: &Asked { session, slot },
             };
             self.panels
                 .update(cx, |panels, cx| panels.hear(raw, &news, cx));

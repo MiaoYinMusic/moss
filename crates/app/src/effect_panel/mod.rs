@@ -86,8 +86,8 @@ use moss_effects::{Effect, Meters, Parameter};
 
 use crate::project_window::layout::{BARS_HEIGHT, BELOW_TITLE_ROW};
 use crate::{widgets, widgets::theme};
-use family::live::{Dots, Live};
-pub use family::live::{News, Song};
+use family::live::{Alive, Dots, Live, Wants};
+pub use family::live::{Ask, News, Song};
 use family::{Family, Layout};
 use paint::Monitor;
 use parts::look;
@@ -236,12 +236,20 @@ pub struct Panels {
     /// The same for [`Self::listening`].
     family_turn: usize,
     moving: Option<(u128, Pos)>,
-    /// The key that a hand holds in a panel.
-    sounding: Option<(u128, u8)>,
     /// The one that was opened or touched last, until a press outside.
     in_hand: Option<u128>,
-    /// The page and preset shelf a panel had when it closed.
-    left: BTreeMap<u128, (Face, wave::Open, family::Open, presets::Shelf)>,
+    /// How each panel was left when it closed.
+    left: BTreeMap<u128, (Face, Left)>,
+}
+
+/// What of a panel stays while it is closed.
+#[derive(Default)]
+struct Left {
+    wave: wave::Open,
+    open: family::Open,
+    shelf: presets::Shelf,
+    /// What a family window keeps for itself.
+    alive: Option<Box<dyn Alive>>,
 }
 
 struct Floating {
@@ -294,18 +302,12 @@ impl Panels {
             }
             self.close(slot, cx);
         }
-        let (wave, open, shelf) = self
-            .left
-            .remove(&slot)
-            .filter(|(of, _, _, _)| *of == effect)
-            .map(|(_, wave, open, shelf)| (wave, open, shelf))
-            .unwrap_or_default();
-        let panel = cx.new(|cx| Panel::new(data, wave, open, shelf, family, cx));
+        let left = self.left.remove(&slot).filter(|(of, _)| *of == effect);
+        let left = left.map(|(_, left)| left).unwrap_or_default();
+        let panel = cx.new(|cx| Panel::new(data, left, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
-            match *event {
-                PanelEvent::Close { slot } => this.close(slot, cx),
-                PanelEvent::Play(slot, key, down) => this.sounding = down.then_some((slot, key)),
-                _ => {}
+            if let PanelEvent::Close { slot } = *event {
+                this.close(slot, cx);
             }
             cx.emit(event.clone());
         })
@@ -335,6 +337,11 @@ impl Panels {
     }
 
     pub fn close(&mut self, slot: u128, cx: &mut Context<Self>) {
+        self.take_away(slot, true, cx);
+    }
+
+    /// `is_there` is false when the slot is gone or frozen, so that nothing can be kept in it.
+    fn take_away(&mut self, slot: u128, is_there: bool, cx: &mut Context<Self>) {
         if let Some(i) = self.stack.iter().position(|f| f.slot == slot) {
             let view = self.stack.remove(i);
             if view.panel.read(cx).should_keep_preset() {
@@ -343,17 +350,9 @@ impl Panels {
             if view.effect == Face::Instrument(Instrument::Sampler) {
                 cx.emit(PanelEvent::StopSample(slot));
             }
-            if let Some((_, key)) = self.sounding.take_if(|it| it.0 == slot) {
-                cx.emit(PanelEvent::Play(slot, key, false));
-            }
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
-            let panel = view.panel.read(cx);
-            self.left.insert(
-                slot,
-                (view.effect, panel.wave.left(), panel.open, panel.shelf),
-            );
             if let Some(event) = view.panel.update(cx, |p, cx| {
                 p.loading = None;
                 let edit = p.parameters.update(cx, |p, _| p.finish());
@@ -366,6 +365,13 @@ impl Panels {
             if let Some(edit) = edit {
                 cx.emit(PanelEvent::edit(slot, edit));
             }
+            let left = view.panel.update(cx, |p, cx| {
+                p.let_go(is_there, cx);
+                p.leave(cx)
+            });
+            self.left.insert(slot, (view.effect, left));
+            // Nobody would get its last words if it went before them.
+            cx.defer(move |_| drop(view));
             cx.notify();
         }
     }
@@ -487,7 +493,7 @@ impl Panels {
         let mut incoming: BTreeMap<_, _> = data.into_iter().map(|d| (d.slot, d)).collect();
         for slot in self.slots() {
             let Some(data) = incoming.remove(&slot) else {
-                self.close(slot, cx);
+                self.take_away(slot, false, cx);
                 continue;
             };
             if let Some(f) = self.get(slot)
@@ -548,14 +554,24 @@ impl Panels {
             return;
         };
         let (family, live) = (*family, live.clone());
-        if live.update(cx, |live, cx| live.hear(news, cx)) {
-            let parameters = panel.read(cx).parameters.clone();
+        let parameters = panel.read(cx).parameters.clone();
+        let (is_noted, wants) = live.update(cx, |live, cx| live.hear(news, cx));
+        if is_noted {
             let notes = (family.notes)(&live.read(cx).shown());
             parameters.update(cx, |p, cx| {
                 if p.set_notes(notes) {
                     cx.notify();
                 }
             });
+        }
+        let Wants {
+            controls, turns, ..
+        } = wants;
+        if controls {
+            panel.update(cx, |_, cx| cx.notify());
+        }
+        if !turns.is_empty() {
+            parameters.update(cx, |p, cx| p.set(turns, cx));
         }
     }
 
@@ -782,6 +798,10 @@ struct Panel {
     family: Option<(&'static Family, Entity<Live>)>,
     open: family::Open,
     dots: Option<Entity<Dots>>,
+    /// The key that a hand holds in a picture of this panel.
+    sounding: Option<u8>,
+    /// It lets go when another window comes to the front.
+    is_watching: bool,
     /// Title controls and width as drawn by this cached view.
     title_frames: Vec<Rect>,
     title_width: Pixels,
@@ -840,12 +860,16 @@ impl PanelEvent {
 impl Panel {
     fn new(
         mut data: PanelData,
-        wave: wave::Open,
-        open: family::Open,
-        shelf: presets::Shelf,
+        left: Left,
         family: Option<&'static Family>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Left {
+            wave,
+            open,
+            shelf,
+            alive,
+        } = left;
         let parameters = cx.new(|cx| {
             let mut p = Parameters::new(
                 data.effect.parameters(),
@@ -893,7 +917,7 @@ impl Panel {
         let catalog = sketch.and_then(|sketch| library::watch(data.effect, sketch, cx));
         let family = family.map(|family| {
             let live =
-                cx.new(|cx| Live::new(family, parameters.read(cx).values(), !data.bypassed, open));
+                cx.new(|cx| Live::new(family, parameters.read(cx).values(), &data, open, alive));
             (family, live)
         });
         let dots = family.as_ref().map(|(_, live)| {
@@ -941,6 +965,8 @@ impl Panel {
             family,
             open,
             dots,
+            sounding: None,
+            is_watching: false,
             title_frames: Vec::new(),
             title_width: px(0.),
             spectrum,
@@ -965,6 +991,57 @@ impl Panel {
         panel.follow_family(cx);
         panel.follow_rings(cx);
         panel
+    }
+
+    fn leave(&self, cx: &mut App) -> Left {
+        let alive = self.family.as_ref();
+        Left {
+            wave: self.wave.left(),
+            open: self.open,
+            shelf: self.shelf,
+            alive: alive.map(|(_, live)| live.update(cx, |live, _| live.leave())),
+        }
+    }
+
+    /// Sounds a key or a pad for as long as a hand holds it. There is one hand, so another key
+    /// ends the one before.
+    fn play(&mut self, key: u8, is_down: bool, cx: &mut Context<Self>) {
+        // It can have ended without the hand, together with its picture.
+        if !is_down && self.sounding != Some(key) {
+            return;
+        }
+        let now = is_down.then_some(key);
+        let slot = self.data.slot;
+        if let Some(before) = std::mem::replace(&mut self.sounding, now) {
+            cx.emit(PanelEvent::Play(slot, before, false));
+        }
+        if is_down {
+            cx.emit(PanelEvent::Play(slot, key, true));
+        }
+        cx.notify();
+    }
+
+    /// Ends what a hand does here besides turning a knob: it holds a key, or has a gesture of this
+    /// window. Returns false if there is no such gesture.
+    fn let_go(&mut self, keep: bool, cx: &mut Context<Self>) -> bool {
+        if let Some(key) = self.sounding {
+            self.play(key, false, cx);
+        }
+        let family = self.family.as_ref().map(|(family, _)| *family);
+        family.is_some_and(|family| (family.let_go)(self, keep, cx))
+    }
+
+    /// A gesture does not go on while the person is in another app.
+    fn watch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.family.is_none() || std::mem::replace(&mut self.is_watching, true) {
+            return;
+        }
+        cx.observe_window_activation(w, |p, w, cx| {
+            if !w.is_window_active() {
+                p.let_go(true, cx);
+            }
+        })
+        .detach();
     }
 
     fn event(&self, edit: Edit, cx: &App) -> PanelEvent {

@@ -16,7 +16,6 @@ pub(super) struct Selection {
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
-    playing: Option<u8>,
     menu: bool,
     menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
@@ -244,7 +243,7 @@ impl Panel {
                                 cx.emit(PanelEvent::edit(p.data.slot, edit));
                             }
                             p.selection.pad = i;
-                            p.play(key, cx);
+                            p.play(key, true, cx);
                         }),
                     );
                     body = body.child(
@@ -268,11 +267,6 @@ impl Panel {
             Instrument::Sampler => self.sampler(body, cx),
             Instrument::WaveSynth => self.wave_page(cx),
         }
-    }
-    fn play(&mut self, key: u8, cx: &mut Context<Self>) {
-        self.selection.playing = Some(key);
-        cx.emit(PanelEvent::Play(self.data.slot, key, true));
-        cx.notify();
     }
     pub(super) fn learn_key(&mut self, key: u8, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.selection.learn.take() else {
@@ -621,7 +615,7 @@ impl Panel {
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         if self.selection.held.is_none()
-            && self.selection.playing.is_none()
+            && self.sounding.is_none()
             && self.selection.trim.is_none()
             && !self.slice_dragging()
         {
@@ -643,8 +637,8 @@ impl Panel {
                     if let Some(id) = p.selection.held.take() {
                         cx.emit(PanelEvent::Preview(id, false));
                     }
-                    if let Some(key) = p.selection.playing.take() {
-                        cx.emit(PanelEvent::Play(p.data.slot, key, false));
+                    if let Some(key) = p.sounding {
+                        p.play(key, false, cx);
                     }
                     if let Some(t) = p.selection.trim.take()
                         && t.preview != t.initial

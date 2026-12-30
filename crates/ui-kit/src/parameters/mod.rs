@@ -249,6 +249,18 @@ impl Parameters {
         }
     }
 
+    /// Several numbers as one finished step, such as a band that is added to a picture. Leaves out
+    /// what a hand holds and what stands there already. Panics for an unknown parameter ID.
+    pub fn set(&mut self, mut values: Changes, cx: &mut Context<Self>) {
+        for (id, value) in &mut values {
+            *value = self.rounded(*id, self.parameter(*id).clamp(*value));
+        }
+        values.retain(|&(id, value)| !self.held(id) && self.value(id) != value);
+        if !values.is_empty() {
+            self.turn(values, true, cx);
+        }
+    }
+
     fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
         for &id in &ids {
             self.put(id, self.rounded(id, self.parameter(id).default));

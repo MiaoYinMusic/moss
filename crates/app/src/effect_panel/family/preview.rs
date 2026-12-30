@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::widgets::parameters::value_of;
-use live::Picture;
+use live::{Picture, Wants};
 use parts::look::{Ring, Slot, knob_row};
 
 pub(in crate::effect_panel) const NARROW: Family = Family {
@@ -42,10 +42,6 @@ pub(in crate::effect_panel) const DRUMS: Family = Family {
 struct Still;
 
 impl Alive for Still {
-    fn hear(&mut self, _: &News) -> bool {
-        false
-    }
-
     fn pictures(&self, _: &Shown, _: Layout) -> Vec<Picture> {
         Vec::new()
     }
@@ -58,14 +54,14 @@ struct Gain {
 }
 
 impl Alive for Gain {
-    fn hear(&mut self, news: &News) -> bool {
+    fn hear(&mut self, news: &News) -> Wants {
         let now = Self {
             input: news.meters.input,
             output: news.meters.output,
         };
         let changed = *self != now;
         *self = now;
-        changed
+        Wants::pictures(changed)
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {

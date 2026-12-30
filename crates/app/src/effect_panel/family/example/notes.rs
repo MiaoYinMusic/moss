@@ -30,7 +30,7 @@ pub(in crate::effect_panel) const NOTES: Family = Family {
     stage,
     cards,
     notes,
-    escape: |_, _| false,
+    let_go: |_, _, _| false,
     live: || Box::new(Notes),
     sketch: |_| Vec::new(),
 };
@@ -90,10 +90,7 @@ fn stage(_: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         keys: KEYBOARD,
         cursor: None,
         play: Rc::new(move |key, hit, cx| {
-            let play = |p: &mut Panel, cx: &mut Context<Panel>| {
-                cx.emit(PanelEvent::Play(p.data.slot, key, hit.is_some()));
-            };
-            view.update(cx, play).ok();
+            view.update(cx, |p, cx| p.play(key, hit.is_some(), cx)).ok();
         }),
     };
     div()
@@ -149,10 +146,6 @@ fn limits(shown: &Shown) -> (u8, u8) {
 struct Notes;
 
 impl Alive for Notes {
-    fn hear(&mut self, _: &News) -> bool {
-        false
-    }
-
     fn grounds(&self, layout: Layout) -> Vec<Frame> {
         let [range, _] = card_frames(layout);
         vec![range]
@@ -252,7 +245,7 @@ mod tests {
             let news = News {
                 heard: &heard,
                 meters: Meters::default(),
-                sound: &[],
+                ask: &(),
                 song: Song::default(),
             };
             panels.update(cx, |panels, cx| panels.hear(7, &news, cx));

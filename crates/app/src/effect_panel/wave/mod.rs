@@ -437,6 +437,7 @@ impl Panel {
             let edit = pairs.update(cx, |p, cx| p.finish_hidden(&ids(amounts()), cx));
             edit.into_iter().for_each(|edit| self.turned(&edit, cx));
         }
+        self.let_go(true, cx);
     }
 
     fn go(&mut self, open: Open, cx: &mut Context<Self>) {

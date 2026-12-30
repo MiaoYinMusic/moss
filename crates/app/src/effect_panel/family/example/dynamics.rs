@@ -3,7 +3,7 @@
 use super::super::*;
 use crate::effect_panel::history::{History, Piece};
 use drawing::{Shape, below, spot, straight};
-use live::Picture;
+use live::{Picture, Wants};
 use parts::Frame;
 use parts::look::{GREEN, Ring::*, SILVER, Slot, Way, double, grip_at, knob_row, lit_card};
 use parts::tags::names;
@@ -22,7 +22,7 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
     stage,
     cards,
     notes: |_| BTreeMap::new(),
-    escape: |_, _| false,
+    let_go: |_, _, _| false,
     live: || Box::new(Dynamics::default()),
     sketch: |values| {
         (0..32)
@@ -141,7 +141,7 @@ struct Dynamics {
 }
 
 impl Alive for Dynamics {
-    fn hear(&mut self, news: &News) -> bool {
+    fn hear(&mut self, news: &News) -> Wants {
         let meters = news.meters;
         let old = std::mem::replace(&mut self.reduction, meters.reduction);
         let changed = if news.song.is_playing {
@@ -153,7 +153,7 @@ impl Alive for Dynamics {
         } else {
             self.history.rest()
         };
-        changed || old != meters.reduction
+        Wants::pictures(changed || old != meters.reduction)
     }
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
@@ -260,7 +260,7 @@ mod tests {
                     input: [level; 2],
                     ..Meters::default()
                 },
-                sound: &[],
+                ask: &(),
                 song: Song {
                     beat,
                     is_playing: true,
@@ -321,7 +321,7 @@ mod tests {
                             output: [0.4; 2],
                             reduction: 4.9,
                         },
-                        sound: &[],
+                        ask: &(),
                         song: Song {
                             beat,
                             is_playing,

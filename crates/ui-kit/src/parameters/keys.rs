@@ -313,9 +313,16 @@ impl Parameters {
         if self.edit.as_ref().is_some_and(|edit| edit.id == id) {
             return false;
         }
+        self.apply(id, press, w, cx);
+        true
+    }
+
+    /// Does to a number what a key does to its knob, for a picture that is one stop and reads its
+    /// own keys. Panics for an unknown parameter ID.
+    pub fn apply(&mut self, id: u16, press: Press, w: &mut Window, cx: &mut Context<Self>) {
         // One hand at a time: what it pulls could still move this one, too.
         if self.drag.is_some() {
-            return true;
+            return;
         }
         let p = self.parameter(id);
         match press {
@@ -342,7 +349,6 @@ impl Parameters {
             Press::Step { across, up, fine } => self.step(id, across + up, fine, cx),
             Press::Ten(steps) => self.step(id, 10 * steps, false, cx),
         }
-        true
     }
 
     fn step(&mut self, id: u16, steps: i8, fine: bool, cx: &mut Context<Self>) {

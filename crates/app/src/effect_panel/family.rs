@@ -11,6 +11,8 @@ pub(super) mod live;
 mod browser_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
+#[cfg(test)]
+mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
 #[cfg(test)]
@@ -39,8 +41,10 @@ pub(super) struct Family {
     pub(super) cards: fn(&Panel, Layout, &Context<Panel>) -> Div,
     /// What the controls say about their values and how to read a typed value.
     pub(super) notes: fn(&Shown) -> BTreeMap<u16, Note>,
-    /// Gives up a gesture of this window, such as a pull on a zone.
-    pub(super) escape: fn(&mut Panel, &mut Context<Panel>) -> bool,
+    /// Ends a gesture of this window, such as a stroke or a pull on a zone, and keeps what it has
+    /// done or gives it up. Returns false if there is none. Turns of a [`Pull`](super::pull::Pull)
+    /// and keys of [`Panel::play`] end by themselves.
+    pub(super) let_go: fn(&mut Panel, keep: bool, &mut Context<Panel>) -> bool,
     /// Makes the part that draws what is heard in this window.
     pub(super) live: fn() -> Box<dyn Alive>,
     /// A small picture of a sound in the list of presets, from -1 to 1.

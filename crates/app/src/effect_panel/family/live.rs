@@ -10,6 +10,7 @@ use gpui::{
 use moss_effects::Meters;
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
+use std::any::Any;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -25,8 +26,43 @@ pub struct Song {
 pub struct News<'a> {
     pub heard: &'a BTreeMap<u16, f64>,
     pub meters: Meters,
-    pub sound: &'a [f32],
     pub song: Song,
+    pub ask: &'a dyn Ask,
+}
+
+/// What a window can ask the session about its own device. Nothing of it is worked out before a
+/// window asks. A new question is a method here and one in `presenters/effects.rs`.
+pub trait Ask {
+    /// Puts the newest samples that the device gives out into `into`, the oldest of them first,
+    /// and says how many there were.
+    fn output(&self, _into: &mut [f32]) -> usize {
+        0
+    }
+}
+
+/// The answers without a session, for tests and pictures.
+#[cfg(any(test, feature = "capture"))]
+impl Ask for () {}
+
+/// What [`Alive::hear`] asks for after the news.
+#[derive(Debug, Default, PartialEq)]
+pub(in crate::effect_panel) struct Wants {
+    /// A picture, a word or a scale is different.
+    pub pictures: bool,
+    /// So is something that the controls show, such as how far a search has come.
+    pub controls: bool,
+    /// The result of a work that has taken its time, such as a level that was measured. It gets
+    /// into the song as one step.
+    pub turns: Vec<(u16, f64)>,
+}
+
+impl Wants {
+    pub fn pictures(pictures: bool) -> Self {
+        Self {
+            pictures,
+            ..Self::default()
+        }
+    }
 }
 
 pub(in crate::effect_panel) struct Picture {
@@ -43,9 +79,9 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub heard: &'a BTreeMap<u16, f64>,
     pub meters: Meters,
     pub is_on: bool,
-    /// What the place of this device asks of a preset. On a bus that only gets sends a Reverb has
-    /// no Dry.
-    pub fitted: &'a [(u16, Option<f64>)],
+    /// The zones, the name of the side chain, and what the place of this device asks of a preset.
+    /// Its `values` have only what the parameters do not know, such as the chord of a key.
+    pub data: &'a PanelData,
     /// Its tempo makes milliseconds of a note value. The notes are asked again when it changes.
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub song: Song,
@@ -71,11 +107,38 @@ impl Panel {
         let (_, live) = self.family.as_ref().expect("a family window");
         seen(&live.read(cx).scales, name)
     }
+
+    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
+    /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
+    pub(in crate::effect_panel) fn own<'a, T: Alive>(&self, cx: &'a App) -> &'a T {
+        let (_, live) = self.family.as_ref().expect("a family window");
+        let own: &dyn Any = &*live.read(cx).alive;
+        own.downcast_ref().expect("the `Alive` of this family")
+    }
+
+    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
+    /// Changes that. The controls and the pictures are drawn again. Panics if it is no `T`.
+    pub(in crate::effect_panel) fn tell<T: Alive, R>(
+        &self,
+        cx: &mut Context<Self>,
+        say: impl FnOnce(&mut T) -> R,
+    ) -> R {
+        let (_, live) = self.family.as_ref().expect("a family window");
+        cx.notify();
+        live.update(cx, |live, cx| {
+            cx.notify();
+            let own: &mut dyn Any = &mut *live.alive;
+            say(own.downcast_mut().expect("the `Alive` of this family"))
+        })
+    }
 }
 
-pub(in crate::effect_panel) trait Alive {
-    /// Returns true when the news changes what is drawn.
-    fn hear(&mut self, news: &News) -> bool;
+/// What moves in a window, and what the window keeps for itself and not in the song: the lane that
+/// is open, a zoom, a stroke in the hand. It stays while the window is closed.
+pub(in crate::effect_panel) trait Alive: Any {
+    fn hear(&mut self, _: &News) -> Wants {
+        Wants::default()
+    }
     /// How much its pictures should show, by name, such as decibels or milliseconds, never 0.
     /// While a hand is on a grip, what is seen stays. After that it glides there.
     fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
@@ -101,8 +164,7 @@ pub(in crate::effect_panel) struct Live {
     values: BTreeMap<u16, f64>,
     heard: BTreeMap<u16, f64>,
     meters: Meters,
-    is_on: bool,
-    fitted: Vec<(u16, Option<f64>)>,
+    data: PanelData,
     song: Song,
     open: Open,
     browsing: bool,
@@ -112,20 +174,21 @@ pub(in crate::effect_panel) struct Live {
 }
 
 impl Live {
+    /// `alive` is that of the last time, if the window was open before.
     pub(in crate::effect_panel) fn new(
         family: &'static Family,
         values: &BTreeMap<u16, f64>,
-        is_on: bool,
+        data: &PanelData,
         open: Open,
+        alive: Option<Box<dyn Alive>>,
     ) -> Self {
         Self {
             family,
-            alive: (family.live)(),
+            alive: alive.unwrap_or_else(family.live),
             values: values.clone(),
             heard: values.clone(),
             meters: Meters::default(),
-            is_on,
-            fitted: Vec::new(),
+            data: data.clone(),
             song: Song::default(),
             open,
             browsing: false,
@@ -133,6 +196,11 @@ impl Live {
             is_pulled: false,
             kept: Kept::default(),
         }
+    }
+
+    /// The window closes. This is for the next time that it opens.
+    pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
+        std::mem::replace(&mut self.alive, (self.family.live)())
     }
 
     pub(in crate::effect_panel) fn follow(
@@ -144,10 +212,8 @@ impl Live {
         is_pulled: bool,
         cx: &mut Context<Self>,
     ) {
-        let is_on = !data.bypassed;
         if self.values != *values
-            || self.is_on != is_on
-            || self.fitted != data.fitted
+            || self.data != *data
             || self.browsing != browsing
             || self.open != open
             || self.is_pulled != is_pulled
@@ -159,8 +225,7 @@ impl Live {
                     self.heard.insert(id, value);
                 }
             }
-            self.is_on = is_on;
-            self.fitted.clone_from(&data.fitted);
+            self.data.clone_from(data);
             self.browsing = browsing;
             self.open = open;
             self.is_pulled = is_pulled;
@@ -168,19 +233,24 @@ impl Live {
         }
     }
 
-    /// Returns true when the notes of the controls can be different now.
-    pub(in crate::effect_panel) fn hear(&mut self, news: &News, cx: &mut Context<Self>) -> bool {
+    /// Returns true when the notes of the controls can be different now, and what the window wants.
+    pub(in crate::effect_panel) fn hear(
+        &mut self,
+        news: &News,
+        cx: &mut Context<Self>,
+    ) -> (bool, Wants) {
         let mut moved = false;
         for (&id, &value) in news.heard {
             moved |= self.heard.insert(id, value) != Some(value);
         }
-        if self.alive.hear(news) || moved {
+        let wants = self.alive.hear(news);
+        if wants.pictures || moved {
             cx.notify();
         }
         let has_new_tempo = self.song.bpm != news.song.bpm;
         self.meters = news.meters;
         self.song = news.song;
-        moved || has_new_tempo
+        (moved || has_new_tempo, wants)
     }
 
     /// The controls and the pictures are two views. Whichever is drawn first moves the scales, so
@@ -196,8 +266,8 @@ impl Live {
             values: &self.values,
             heard: &self.heard,
             meters: self.meters,
-            is_on: self.is_on,
-            fitted: &self.fitted,
+            is_on: !self.data.bypassed,
+            data: &self.data,
             song: self.song,
             open: self.open,
             scales: &self.scales,
@@ -312,6 +382,7 @@ pub(in crate::effect_panel) fn bounds((x, y, w, h): Frame) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect_panel::family::{example, preview};
     use crate::effect_panel::{BELOW_TITLE_ROW, Face, Panels, Sound};
     use gpui::{TestAppContext, VisualTestContext};
     use moss_effects::Effect;
@@ -320,22 +391,21 @@ mod tests {
         News {
             heard,
             meters: Meters::default(),
-            sound: &[],
             song: Song::default(),
+            ask: &(),
         }
+    }
+
+    /// With this size and decay.
+    fn reverb(cx: &mut TestAppContext, [size, decay]: [f64; 2]) -> Entity<Live> {
+        let data = preview::data(Face::Fx(Effect::Reverb), 7, Sound::default());
+        let values = BTreeMap::from([(1, size), (2, decay)]);
+        cx.new(|_| Live::new(&example::REVERB, &values, &data, Open::default(), None))
     }
 
     #[gpui::test]
     fn a_picture_reads_the_latest_heard_value_and_keeps_omitted_values(cx: &mut TestAppContext) {
-        use crate::effect_panel::family::example::REVERB;
-        let live = cx.new(|_| {
-            Live::new(
-                &REVERB,
-                &BTreeMap::from([(1, 100.), (2, 2.4)]),
-                true,
-                Open::default(),
-            )
-        });
+        let live = reverb(cx, [100., 2.4]);
         live.update(cx, |live, cx| {
             live.hear(&news(&BTreeMap::from([(2, 3.5)])), cx);
             live.hear(&news(&BTreeMap::from([(1, 80.)])), cx);
@@ -351,7 +421,6 @@ mod tests {
 
     #[gpui::test]
     fn a_ring_that_sounds_different_from_its_setting_has_a_dot(cx: &mut TestAppContext) {
-        use crate::effect_panel::family::{example, preview};
         let (panels, cx) = cx.add_window_view(|_, cx| {
             let mut panels = Panels::default();
             let device = Face::Fx(Effect::Reverb);
@@ -407,10 +476,9 @@ mod tests {
 
     #[gpui::test]
     fn a_setting_moves_what_is_heard_only_where_no_curve_does(cx: &mut TestAppContext) {
-        use crate::effect_panel::family::{example::REVERB, preview};
         let data = preview::data(Face::Fx(Effect::Reverb), 7, Sound::default());
         let set = |size, decay| BTreeMap::from([(1, size), (2, decay)]);
-        let live = cx.new(|_| Live::new(&REVERB, &set(100., 2.4), true, Open::default()));
+        let live = reverb(cx, [100., 2.4]);
         live.update(cx, |live, cx| {
             live.hear(&news(&BTreeMap::from([(2, 3.5)])), cx);
             live.follow(&set(80., 5.), &data, false, Open::default(), false, cx);

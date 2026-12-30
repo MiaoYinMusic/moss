@@ -252,6 +252,7 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch(w, cx);
         if let Some(rings) = &self.rings {
             rings.read(cx).forget();
             self.move_on(w, cx);

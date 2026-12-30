@@ -280,7 +280,7 @@ fn news(level: f32) -> News<'static> {
             output: [level; 2],
             ..Meters::default()
         },
-        sound: &[],
+        ask: &(),
         song: Song::default(),
     }
 }

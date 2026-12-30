@@ -106,11 +106,10 @@ impl Panel {
         {
             return true;
         }
-        let family = self.family.as_ref().map(|(family, _)| *family);
-        if family.is_some_and(|family| (family.escape)(self, cx)) {
+        if self.let_go(false, cx) {
             return true;
         }
-        if (is_wave || family.is_some()) && self.leave_presets(cx) {
+        if (is_wave || self.family.is_some()) && self.leave_presets(cx) {
             return true;
         }
         if self.open.part.is_some() {
