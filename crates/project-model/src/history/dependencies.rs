@@ -454,25 +454,36 @@ impl Editor {
         at < place && is_from_here || change.is_made_after(place, at, &steps[at])
     }
 
-    /// Whether the track of this region was already gone in the song in which the step was made.
-    pub(super) fn was_hidden_before(&self, clip: ClipId, id: ChangeId) -> bool {
-        let Some(place) = self.history.place(id) else {
-            return false;
+    /// Which of these regions were on a track that was already gone in the song in which the step
+    /// was made.
+    pub(super) fn hidden_before(&self, clips: &[ClipId], id: ChangeId) -> HashSet<ClipId> {
+        let Some(place) = self.history.place(id).filter(|_| !clips.is_empty()) else {
+            return HashSet::new();
         };
-        let before = |object: ObjectId, field| {
-            let steps = self.history.steps.iter().enumerate();
-            let known = steps.filter(|(at, _)| self.is_known(*at, place));
-            let writes = known.filter_map(|(_, step)| {
-                let mut writes = step.change.writes.iter();
-                let write = writes.find(|w| w.object == object && w.field == field)?;
-                Some((step.change.id, &write.value))
-            });
-            writes.max_by_key(|(id, _)| *id).map(|(_, value)| value)
+        let clips: HashSet<_> = clips.iter().copied().collect();
+        let mut before = HashMap::<_, (ChangeId, &Value)>::new();
+        let steps = self.history.steps.iter().enumerate();
+        for (_, step) in steps.filter(|(at, _)| self.is_known(*at, place)) {
+            let id = step.change.id;
+            for w in &step.change.writes {
+                let is_place = w.field == Field::PLACEMENT && clips.contains(&ClipId(w.object));
+                if is_place || w.field == Field::DELETED {
+                    let last = before.entry((w.object, w.field));
+                    let last = last.or_insert((id, &w.value));
+                    if last.0 <= id {
+                        *last = (id, &w.value);
+                    }
+                }
+            }
+        }
+        let before = |object, field| before.get(&(object, field)).map(|(_, value)| *value);
+        let is_hidden = |clip: &ClipId| match before(clip.0, Field::PLACEMENT) {
+            Some(Value::Placement(placement)) => {
+                before(placement.track.0, Field::DELETED) == Some(&Value::Flag(true))
+            }
+            _ => false,
         };
-        let Some(Value::Placement(placement)) = before(clip.0, Field::PLACEMENT) else {
-            return false;
-        };
-        before(placement.track.0, Field::DELETED) == Some(&Value::Flag(true))
+        clips.iter().copied().filter(is_hidden).collect()
     }
 
     /// Where these stand that were deleted in the steps at the given places, and the step from
