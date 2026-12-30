@@ -66,6 +66,9 @@ pub(super) struct Stops {
     pub(super) before: Option<FocusHandle>,
     /// The choices that are drawn as a row, with each item in sight.
     pub(super) rows: RefCell<BTreeSet<u16>>,
+    /// The numbers with a place for their field in this picture, and in the last one.
+    pub(super) fields: RefCell<BTreeSet<u16>>,
+    had_fields: RefCell<BTreeSet<u16>>,
 }
 
 impl Stops {
@@ -80,6 +83,8 @@ impl Stops {
             drawn: RefCell::default(),
             before: None,
             rows: RefCell::default(),
+            fields: RefCell::default(),
+            had_fields: RefCell::default(),
         }
     }
 
@@ -123,6 +128,13 @@ impl Stops {
                 ])
             })
             .child(mark)
+    }
+
+    /// Whether one would see the field of this number at its place.
+    pub(super) fn has_field(&self, id: u16) -> bool {
+        let drawn = self.drawn.borrow();
+        let is_seen = drawn.get(&Stop::Knob(id)).is_none_or(|it| it.get());
+        self.had_fields.borrow().contains(&id) && is_seen
     }
 
     fn can_tab_to(&self, w: &Window) -> bool {
@@ -274,7 +286,7 @@ impl Parameters {
         let view = self.view.clone();
         canvas(
             |_, _, _| (),
-            move |_, (), w, cx| {
+            move |bounds, (), w, cx| {
                 let Some(p) = view.upgrade() else { return };
                 let state = p.read(cx);
                 // The title can add stops after the panel element is made.
@@ -282,6 +294,9 @@ impl Parameters {
                 let stop = state.stops.focused(w);
                 let visible = stop.as_ref().and_then(|stop| drawn.get(stop)).cloned();
                 *state.stops.drawn.borrow_mut() = drawn;
+                state.origin.set(bounds.origin);
+                state.stops.had_fields.take();
+                state.stops.fields.swap(&state.stops.had_fields);
                 if state.edit.is_some() {
                     return;
                 }
@@ -300,6 +315,7 @@ impl Parameters {
             },
         )
         .absolute()
+        .inset_0()
     }
 
     /// Apply a key only when a parameter has focus.

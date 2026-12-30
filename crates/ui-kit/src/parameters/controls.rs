@@ -92,7 +92,12 @@ impl Parameters {
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 && !ring_choice {
+            // The knob can be on another page, or below the browser.
+            let has_field = self.stops.has_field(id);
             self.type_value(id, w, cx);
+            if let Some(edit) = self.edit.as_mut().filter(|_| !has_field) {
+                edit.at = Some(e.position - self.origin.get());
+            }
         } else if p.items().is_some() && !ring_choice && self.choice_position.is_none() {
             self.open_choices(id, cx);
             cx.notify();
@@ -508,6 +513,7 @@ impl Parameters {
         });
         frame
             .children(menu)
+            .children(self.floating_editor(extent).map(deferred))
             .children(self.tracker())
             .child(self.focus_guard())
     }

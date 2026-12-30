@@ -1,7 +1,7 @@
 //! Exercise the shared preset browser with hidden panels and an offline session.
 
 use super::*;
-use crate::effect_panel::tests::center;
+use crate::effect_panel::tests::{center, double};
 use crate::presenters::{effects::Effects, support::Rig};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{SlotId, TrackKind, UndoScope};
@@ -1077,4 +1077,36 @@ fn a_hand_on_a_grip_keeps_the_keys_from_the_presets_until_escape_gives_it_up(
     cx.simulate_keystrokes("escape");
     paint(cx);
     assert!(!told(cx).0, "the next one closes the browser");
+}
+
+#[gpui::test]
+fn a_number_is_typed_at_its_knob_or_at_the_grip_while_the_browser_covers_the_knob(
+    cx: &mut TestAppContext,
+) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let song = Some(rig.clone());
+    let (view, cx) = open(cx, initial, &example::REVERB, Layout::EFFECT, song);
+    let panel = cx.read(|cx| view.read(cx).get(slot.raw()).unwrap().panel.clone());
+    for (is_covered, typed) in [(false, 3.), (true, 7.)] {
+        if is_covered {
+            click(cx, "preset-name");
+        }
+        // The field takes the place of the knob.
+        let knob = cx.debug_bounds("knob-2");
+        assert_eq!(knob.is_none(), is_covered);
+        let grip = center(cx, "reverb-tail");
+        double(cx, "reverb-tail");
+        paint(cx);
+        let field = cx.debug_bounds("field-2").expect("one sees what one types");
+        let over = |b: Rect| b.contains(&field.center());
+        assert_eq!(field.contains(&grip), is_covered);
+        assert_eq!(knob.is_some_and(over), !is_covered);
+        cx.simulate_input(&typed.to_string());
+        cx.simulate_keystrokes("enter");
+        paint(cx);
+        assert_eq!(cx.read(|cx| panel.read(cx).value(2, cx)), typed);
+        assert!(cx.read(|cx| panel.read(cx).is_browsing()) == is_covered);
+    }
 }

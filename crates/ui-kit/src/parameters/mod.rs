@@ -5,7 +5,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use moss_sound_kit::{Kind, Parameter, Unit};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -47,6 +47,8 @@ struct Editing {
     editor: widgets::Editor,
     previous: Option<FocusHandle>,
     initial: Option<String>,
+    /// In the panel, for a number that has no place of its own there now.
+    at: Option<Pos>,
 }
 
 /// Receives the last step, total travel and the previous preview.
@@ -90,6 +92,7 @@ pub struct Parameters {
     choice_position: Option<ChoicePosition>,
     own_lists: &'static [u16],
     places: Option<Places>,
+    origin: Rc<Cell<Pos>>,
     view: gpui::WeakEntity<Self>,
 }
 
@@ -156,6 +159,7 @@ impl Parameters {
             choice_position,
             own_lists: &[],
             places: None,
+            origin: Rc::default(),
             view: cx.weak_entity(),
         }
     }
@@ -554,6 +558,7 @@ impl Parameters {
             editor,
             previous,
             initial,
+            at: None,
         });
     }
 
@@ -642,27 +647,46 @@ impl Parameters {
         )
     }
 
+    /// The field for this number, while somebody types there. Whoever draws the number asks in each
+    /// picture, because that says where the field can be.
     pub fn editor(&self, id: u16) -> Option<Div> {
-        let e = self.edit.as_ref().filter(|e| e.id == id)?;
-        Some(
-            div()
-                .w_full()
-                .h(px(26.))
-                .text_color(theme::text())
-                .on_mouse_down_out(self.listener(move |_, _, w, cx| {
-                    // Capture runs before the tab press. Wait for its subscriber too,
-                    // so the owner can finish fields that disappear.
-                    cx.defer_in(w, move |_, w, cx| {
-                        cx.defer_in(w, move |p, w, cx| {
-                            if p.edit.as_ref().is_some_and(|e| e.id == id) {
-                                p.cancel_edit(w, cx);
-                                cx.notify();
-                            }
-                        })
-                    });
-                }))
-                .child(e.editor.field.clone()),
-        )
+        self.stops.fields.borrow_mut().insert(id);
+        let e = self.edit.as_ref()?;
+        (e.id == id && e.at.is_none()).then(|| self.editor_of(e))
+    }
+
+    /// Over a grip whose number is not seen now.
+    fn floating_editor(&self, extent: gpui::Size<Pixels>) -> Option<Div> {
+        const WIDTH: Pixels = px(100.);
+        const HEIGHT: Pixels = px(26.);
+        let e = self.edit.as_ref()?;
+        let at = e.at?;
+        let x = (at.x - WIDTH * 0.5).clamp(px(6.), (extent.width - WIDTH).max(px(12.)) - px(6.));
+        let y = (at.y - HEIGHT * 0.5).clamp(px(6.), (extent.height - HEIGHT).max(px(12.)) - px(6.));
+        let field = div().absolute().left(x).top(y).w(WIDTH).h(HEIGHT);
+        Some(field.occlude().child(self.editor_of(e)))
+    }
+
+    fn editor_of(&self, e: &Editing) -> Div {
+        let id = e.id;
+        div()
+            .w_full()
+            .h(px(26.))
+            .debug_selector(move || format!("field-{id}"))
+            .text_color(theme::text())
+            .on_mouse_down_out(self.listener(move |_, _, w, cx| {
+                // Capture runs before the tab press. Wait for its subscriber too,
+                // so the owner can finish fields that disappear.
+                cx.defer_in(w, move |_, w, cx| {
+                    cx.defer_in(w, move |p, w, cx| {
+                        if p.edit.as_ref().is_some_and(|e| e.id == id) {
+                            p.cancel_edit(w, cx);
+                            cx.notify();
+                        }
+                    })
+                });
+            }))
+            .child(e.editor.field.clone())
     }
 
     /// The automation mark, with the default color.
