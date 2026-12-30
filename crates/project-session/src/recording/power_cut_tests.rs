@@ -1140,7 +1140,7 @@ fn the_others_get_a_take_when_the_disk_has_it_or_takes_too_long() {
     player.answer(true);
     send_to(&mut player, &mut partner, &first);
     stays(&mut player, &mut partner, &first);
-    player.answer(true);
+    player.disk.let_go();
     send_to(&mut player, &mut partner, &second);
 }
 
@@ -1153,12 +1153,11 @@ fn the_others_get_a_take_from_somebody_who_leaves_right_after_it() {
         player.perform(2);
         player.stop();
         let take = music(player.rig.project());
+        player.disk.let_go();
         if saves_a_copy {
-            player.disk.answer(true);
             let copy = player.rig.folder().join("Copy.moss");
             player.rig.save_as_confirmed(&copy, true).unwrap();
         } else {
-            player.disk.answer(true);
             player.rig.stop_sharing().unwrap();
         }
         send_to(&mut player, &mut partner, &take);
@@ -1488,7 +1487,7 @@ fn an_edit_that_waits_for_the_disk_is_not_sent() {
     let song = edit(&mut player, 9);
     player.rig.tick();
     assert_eq!(player.rig.sharing().unsent, 1);
-    player.answer(true);
+    player.disk.let_go();
     send_to(&mut player, &mut partner, &song);
     player.until("the server has it", |s| s.sharing().unsent == 0);
 }
@@ -1797,7 +1796,8 @@ fn a_new_connection_does_not_send_a_take_that_waits_for_the_disk() {
     });
     let before = player.before.clone();
     stays(&mut player, &mut partner, &before);
-    player.answer(true);
+    // The first flush can be about something that Moss has written by itself before the take.
+    player.disk.let_go();
     send_to(&mut player, &mut partner, &take);
 }
 
