@@ -339,6 +339,7 @@ impl Panel {
         let next = next_to(presets, now, back);
         if let Some(next) = next {
             self.load_preset(next, w, cx);
+            self.reveal.want(Some(format!("preset-{}", next.name)));
             let is_next = |n: &usize| all[*n].preset.name == next.name;
             if let Some(place) = shown.iter().position(is_next) {
                 self.scroll_to(place, shown.len());
@@ -403,6 +404,7 @@ impl Panel {
                 let place = self.shown(&all, cx).iter().position(|it| *it == n);
                 let at = self.below(place.unwrap_or(0), &all, cx);
                 self.open_preset_menu(&all[n].preset, at, cx);
+                self.show_mark();
             }
             return true;
         }
@@ -843,8 +845,9 @@ impl Panel {
                 let cells = [row, row + deep].into_iter().enumerate();
                 let cells = cells.filter_map(|(column, place)| {
                     let n = *shown.get(place).filter(|_| column == 0 || row < deep)?;
-                    let x = COLUMN.0 * column as f32;
-                    Some(area(x, 0., COLUMN.1, LINE).child(p.preset_line(n, &all[n], cx)))
+                    let mark = (p.reveal).mark(&format!("preset-{}", all[n].preset.name));
+                    let cell = area(COLUMN.0 * column as f32, 0., COLUMN.1, LINE);
+                    Some(cell.child(p.preset_line(n, &all[n], cx)).children(mark))
                 });
                 div().relative().w_full().h(px(LINE)).children(cells)
             };

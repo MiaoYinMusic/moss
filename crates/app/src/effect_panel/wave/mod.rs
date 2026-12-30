@@ -534,6 +534,7 @@ impl Panel {
         self.browser = Browser::default();
         self.menu = None;
         self.refused = None;
+        self.reveal.want(None);
         if open.page != Page::Effects {
             self.moved = None;
         }

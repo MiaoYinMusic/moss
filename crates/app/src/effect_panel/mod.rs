@@ -78,6 +78,7 @@ impl PartialEq for ZoneView {
 mod eq;
 mod layout;
 mod paint;
+mod reveal;
 mod spectrum;
 mod wave;
 
@@ -715,6 +716,7 @@ struct Panel {
     /// its tables.
     loading: Option<(String, Option<gpui::Task<()>>)>,
     motion: wave::Motion,
+    reveal: reveal::Reveal,
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
@@ -829,6 +831,7 @@ impl Panel {
             browser: wave::Browser::default(),
             loading: None,
             motion,
+            reveal: reveal::Reveal::default(),
             menu: None,
             refused: None,
         };

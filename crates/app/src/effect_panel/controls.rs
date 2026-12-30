@@ -159,6 +159,7 @@ impl Render for Panel {
                     .id("panel-body")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.reveal.scroll)
                     .child(content),
             );
         }

@@ -310,6 +310,12 @@ impl Panel {
         cx.notify();
     }
 
+    /// Marks a line with a key.
+    fn step_to(&mut self, place: usize, column: Column, cx: &mut Context<Self>) {
+        self.reveal.want(Some(format!("line-{place}")));
+        self.mark_line(self.lines()[place], column, cx);
+    }
+
     /// Returns false for a key that does nothing here.
     pub(super) fn matrix_key(
         &mut self,
@@ -327,17 +333,20 @@ impl Panel {
         match event.keystroke.key.as_str() {
             "down" => {
                 let next = place.map_or(0, |place| (place + 1).min(lines.len() - 1));
-                self.mark_line(lines[next], column, cx);
+                self.step_to(next, column, cx);
             }
             "up" => {
                 let next = place.map_or(lines.len() - 1, |place| place.saturating_sub(1));
-                self.mark_line(lines[next], column, cx);
+                self.step_to(next, column, cx);
             }
-            "left" | "right" if place.is_some() => {
+            "left" | "right" if let Some(place) = place => {
                 let back = event.keystroke.key == "left";
-                self.mark_line(line, column.beside(back, line.is_none()), cx);
+                self.step_to(place, column.beside(back, line.is_none()), cx);
             }
-            "enter" if place.is_some() && !event.is_held => self.use_cell(line, column, w, cx),
+            "enter" if place.is_some() && !event.is_held => {
+                self.use_cell(line, column, w, cx);
+                self.show_mark();
+            }
             "backspace" | "delete" if !event.is_held => {
                 if let (Some(_), Some(pair)) = (place, line) {
                     self.remove_line(pair, cx);
@@ -411,6 +420,7 @@ impl Panel {
         let divider = area(14., 0., CARD.2 - 28., 1.).bg(theme::divider());
         let arrow = area(212., 16., 16., 16.);
         let row = div().relative().w_full().h(px(LINE)).child(divider);
+        let row = row.children(self.reveal.mark(&format!("line-{n}")));
         let row = row.child(arrow.child(icon(Icon::OneWay, 16., theme::text_dim())));
         let behind = area(6., 3., CARD.2 - 12., LINE - 5.).rounded(px(6.));
         let row = row.when(is_marked, |row| {

@@ -31,6 +31,20 @@ pub(super) enum Of {
     Category,
 }
 
+impl Of {
+    /// Its items as the keys go through them, and how many are beside each other.
+    fn cells(self, browser: &Browser) -> (Vec<Option<usize>>, usize) {
+        let list = |count: usize| ((0..count).map(Some).collect(), 1);
+        match self {
+            Self::Table(_) => (tables(), CATEGORIES.len()),
+            Self::Drawing(_) => list(DRAWINGS.len()),
+            Self::Matrix(cell, _) => cell.items(),
+            Self::Preset(_) => list(browser.count_commands()),
+            Self::Category => list(instrument_presets::CATEGORIES.len()),
+        }
+    }
+}
+
 pub(in crate::effect_panel) struct WaveMenu {
     pub(super) of: Of,
     /// Of the cells, row by row.
@@ -107,18 +121,7 @@ impl Panel {
         let Some(menu) = &self.menu else {
             return false;
         };
-        let (cells, columns) = match menu.of {
-            Of::Table(_) => (tables(), CATEGORIES.len()),
-            Of::Drawing(_) => ((0..DRAWINGS.len()).map(Some).collect(), 1),
-            Of::Matrix(cell, _) => cell.items(),
-            Of::Preset(_) => ((0..self.browser.count_commands()).map(Some).collect(), 1),
-            Of::Category => (
-                (0..instrument_presets::CATEGORIES.len())
-                    .map(Some)
-                    .collect(),
-                1,
-            ),
-        };
+        let (cells, columns) = menu.of.cells(&self.browser);
         let enabled: Vec<_> = cells.iter().map(Option::is_some).collect();
         match menu.keys.press_in_columns(event, &enabled, columns) {
             Some(MenuKey::Choose(cell)) => {
@@ -127,9 +130,23 @@ impl Panel {
                 }
             }
             Some(MenuKey::Close) => self.close_wave_menu(cx),
-            None => cx.notify(),
+            None => {
+                self.show_mark();
+                cx.notify();
+            }
         }
         true
+    }
+
+    /// The menu that is open can be higher than the window. The keys go on where one sees them.
+    pub(super) fn show_mark(&self) {
+        let marked = self.menu.as_ref().and_then(|menu| {
+            let cell = menu.keys.marked()?;
+            menu.of.cells(&self.browser).0.get(cell).copied().flatten()
+        });
+        if let Some(item) = marked {
+            self.reveal.want(Some(format!("menu-{item}")));
+        }
     }
 
     fn choose_item(&mut self, item: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -182,6 +199,7 @@ impl Panel {
             .accessibility_id(id)
             .role(gpui::Role::MenuItem)
             .aria_label(name)
+            .children(self.reveal.mark(&format!("menu-{item}")))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |p, _, w, cx| p.choose_item(item, w, cx)),

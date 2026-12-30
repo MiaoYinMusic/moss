@@ -4,7 +4,7 @@ use super::automation::has_wave_synth;
 use super::*;
 use crate::menus::Popup;
 use crate::widgets::parameters::value_of;
-use moss_project_model::Automated;
+use moss_project_model::{Automated, SlotId};
 use moss_project_session::wave_synth::{Modulation, modulations, unassign};
 use moss_project_session::{Instrument, wave_synth};
 
@@ -19,7 +19,7 @@ pub(super) fn said(r: &mut Rig) -> String {
 }
 
 /// A window with a Wave Synth on the first track, and its panel open.
-pub(super) fn opened<'a>(cx: &'a mut TestAppContext) -> (Rig<'a>, moss_project_model::SlotId) {
+pub(super) fn opened<'a>(cx: &'a mut TestAppContext) -> (Rig<'a>, SlotId) {
     let mut r = Rig::new(cx);
     let slot = r.wave_synth();
     r.pick(0, Modifiers::default());
@@ -319,6 +319,15 @@ fn target(id: u16) -> usize {
 fn click(r: &mut Rig, id: &'static str) {
     r.click_and_draw(id);
     r.tick();
+}
+
+/// Whether all of it is in the picture, below the title of the synth.
+pub(super) fn is_in_view(r: &mut Rig, slot: SlotId, id: &'static str) -> bool {
+    let panel: &str = format!("effect-{}", slot.raw()).leak();
+    let [Some(panel), Some(b)] = [panel, id].map(|it| r.cx.debug_bounds(it)) else {
+        return false;
+    };
+    b.top() >= panel.top() + px(34.) && b.bottom() <= panel.bottom()
 }
 
 /// Moves the pointer over several frames, as a hand does.
@@ -662,6 +671,57 @@ fn nothing_happens_on_a_page_that_is_closed(cx: &mut TestAppContext) {
     r.cx.simulate_mouse_move(drive, None, Modifiers::none());
     r.tick();
     assert_eq!((assigned, order(&mut r), place), (vec![], first, reverb));
+}
+
+fn assign_many(r: &mut Rig, slot: SlotId, which: std::ops::Range<usize>) {
+    r.edit(|e| {
+        for n in which {
+            wave_synth::assign(e, slot, (n % 4, n / 4), 10., None, None).unwrap();
+        }
+    });
+    r.tick();
+}
+
+/// The page is higher than this window, so it scrolls with the mark.
+#[gpui::test]
+fn the_smallest_window_shows_what_the_keys_mark(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_synth::the_smallest_window_shows_what_the_keys_mark",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    assign_many(&mut r, slot, 0..40);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.tick();
+    click(&mut r, "wave-Matrix");
+    let mut show = |key: &'static str, line: usize| {
+        r.press(key, false);
+        r.tick();
+        r.frames();
+        let mark: &str = format!("matrix-source-{line}").leak();
+        assert!(is_in_view(&mut r, slot, mark), "{key} to {line}");
+    };
+    // The last line is for a new pair.
+    (0..=40).for_each(|line| show("down", line));
+    (0..40).rev().for_each(|line| show("up", line));
+
+    // The menu of the targets is higher than the window, too.
+    for key in ["right", "enter"].into_iter().chain(["down"; 18]) {
+        r.press(key, false);
+        r.tick();
+        r.frames();
+    }
+    let ids = (0..wave_synth::TARGETS.len()).map(|n| &*format!("item-{n}").leak());
+    let seen: Vec<_> = ids.map(|id| is_in_view(&mut r, slot, id)).collect();
+    let before = all(&mut r);
+    r.press("enter", false);
+    r.tick();
+    let now = all(&mut r);
+    let new = now.iter().find(|m| !before.contains(m)).unwrap();
+    assert!(seen[new.target], "{}", new.target);
 }
 
 #[gpui::test]

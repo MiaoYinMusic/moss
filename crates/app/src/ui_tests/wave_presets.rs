@@ -1,7 +1,7 @@
 //! The presets of the Wave Synth: the name on the Stage, and the page behind it.
 
 use super::automation::has_wave_synth;
-use super::wave_synth::{opened, said};
+use super::wave_synth::{is_in_view, opened, said};
 use super::*;
 use moss_project_model::SlotId;
 use moss_project_session::instrument_presets::{InstrumentPreset, InstrumentPresets, Sound};
@@ -294,6 +294,33 @@ fn cmd_f_opens_the_presets_from_each_page(cx: &mut TestAppContext) {
     r.cx.simulate_click(point(px(300.), px(880.)), Modifiers::none());
     press(&mut r, "cmd-f");
     assert!(!r.is_shown("search-presets"));
+}
+
+#[gpui::test]
+fn the_smallest_window_shows_the_preset_that_the_arrows_load(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_presets::the_smallest_window_shows_the_preset_that_the_arrows_load",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let files = files(&r);
+    r.edit(|e| {
+        for n in 10..50 {
+            let name = format!("Mine {n}");
+            files.save(e, slot, &name, "Other", false).unwrap();
+        }
+    });
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.tick();
+    click(&mut r, "preset-name");
+    for key in ["down"; 60].into_iter().chain(["up"; 60]) {
+        press(&mut r, key);
+        let name = sound(&mut r, slot).name;
+        let loaded = line(&r, &name);
+        assert!(is_in_view(&mut r, slot, loaded), "{key} to {name}");
+    }
 }
 
 #[gpui::test]
