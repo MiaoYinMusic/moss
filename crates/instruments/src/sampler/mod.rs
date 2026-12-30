@@ -232,8 +232,12 @@ impl Player {
             let has_room = self.voices.len() < ROOM;
             let voice = &mut self.voices[i];
             let old = self.maps.take(true, voice.take);
-            let new = now.iter().position(|take| take.goes_on_from(old));
-            let Some(other) = voice.follow(old, new.map(|new| (new, &now[new]))) else {
+            let new = now
+                .binary_search_by_key(&old.sample.0.id, |take| take.sample.0.id)
+                .ok()
+                .map(|i| (i, &now[i]))
+                .filter(|(_, take)| take.goes_on_from(old));
+            let Some(other) = voice.follow(old, new) else {
                 continue;
             };
             if has_room {

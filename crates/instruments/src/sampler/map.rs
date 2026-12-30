@@ -29,6 +29,7 @@ impl Map {
         let samples = samples.into_iter().filter(is_there);
         let takes = samples.map(|sample| Take::new(sample, &before, known));
         let mut takes: Box<[Take]> = takes.collect();
+        takes.sort_unstable_by_key(|take| take.sample.0.id);
         let mut counts = HashMap::<ZoneId, u8>::new();
         for take in &mut takes {
             let count = counts.entry(take.first).or_default();
