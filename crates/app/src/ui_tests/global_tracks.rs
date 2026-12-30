@@ -634,10 +634,14 @@ fn a_marker_is_renamed_and_made_with_shift(cx: &mut TestAppContext) {
     let none = Modifiers::default();
     rig.keys("cmd-a");
     rig.frames();
+    // At the first region, and not where the playhead is.
+    let start = rig.project(|p| p.clips().map(|clip| clip.start).min().unwrap());
+    rig.go_to(start + 2 * BAR);
+    rig.keys("cmd-a");
     rig.cx.simulate_event(quote(ALT, with_alt));
     rig.tick();
-    assert_eq!(rig.named_markers().len(), 1);
-    let start = rig.named_markers()[0].0;
+    let made: Vec<_> = rig.named_markers().iter().map(|it| it.0).collect();
+    assert_eq!(made, [start]);
     rig.go_to(start);
 
     // Musical Typing has a note there.
