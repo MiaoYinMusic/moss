@@ -163,14 +163,15 @@ impl SharedPlayback {
 
     /// If somebody plays in the room, so does this computer now; otherwise what I play goes
     /// there. Until the server has said who is there and what time it is, this has to wait. If
-    /// nobody plays, it goes on waiting: their lines may have broken, too, and they come back.
+    /// nobody plays, it goes on waiting: their lines may have broken, too, and they come back. So
+    /// does what I play while the others do not have its tempo yet.
     pub fn decide(&mut self, core: &mut Core, client: &Client, others: bool) {
         if !self.is_undecided {
             return;
         }
         if self.plays(client, others) {
             self.obey(core, client.server_time_us(), None);
-        } else if core.transport.playing {
+        } else if core.transport.playing && self.waits_for.is_none() {
             self.go_on(core, client);
         }
     }
@@ -1030,6 +1031,25 @@ mod tests {
                 let beat = session.playhead() / BEAT;
                 assert_eq!(beat >= 100., obeys, "{case:?}: {beat}");
             }
+        }
+    }
+
+    /// Ben changes the tempo, and the disk has not confirmed that yet. The others would count on
+    /// with the old one, see `a_new_tempo_waits_for_the_disk_without_a_jump`.
+    #[test]
+    fn who_brings_in_a_new_tempo_waits_until_the_others_have_it() {
+        let mut rig = connected();
+        rig.play();
+        rig.until("Ben plays", |session| session.playhead() > 0.);
+        let session: &mut crate::Session = &mut rig;
+        come_back(session);
+        session.follow(true);
+        for waits_for in [Some(ChangeId::MAIN), None] {
+            session.sharing.room.waits_for = waits_for;
+            hear_who_is_there(session, None);
+            let is_told = session.sharing.room.pending.is_some();
+            assert_eq!(is_told, waits_for.is_none());
+            assert!(session.transport().playing);
         }
     }
 
