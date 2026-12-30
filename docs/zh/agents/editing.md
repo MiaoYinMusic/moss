@@ -173,8 +173,8 @@
 
 - `add_effect` 的 `effect` 可给生产企业和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 给 `slot` 或 `slots`。
 - `add_effect` 和 `set_effect` 的结果 `knobs` 列出给定的旋钮，以及 EQ 频段换 Type 时一起改的 Q。给了 `preset` 时，还列出和默认值不同的，以及有曲线或正被拧动的。其他旋钮都在默认值。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
-- 自带的乐器和效果器都有预置，[`read presets`](reading.md) 的 `good_for` 说明每个适合什么，只有 Synth 没有。Moss 先载入 `preset`，再按 `knobs` 调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。预置设定所有旋钮，在 Arpeggiator 里还会换掉画好的音型，所以先载入预置，再拧单个旋钮。侧链、曲线、样本、Transposer 的 Root 和逐键和弦不变。放在只收发送的总线上时，无论哪个预置，Dry 都保持 0%，Wet 都保持 100%。
-- Compressor、Limiter、Gate、Gain 和 EQ 的预置适合峰值在 −6 dBFS 左右的声音。更轻或更响时，`Threshold` 跟着移动同样的分贝数，EQ 则对每个有 Range 的频段用 `set_threshold_from_sound`。这些预置需要 `side_chain`：Compressor 的 `Duck to Side Chain`，Gate 的 `Kick Ducks Bass`、`Kick Ducks Pads` 和 `Voice Ducks Music`，EQ 的 `Room for the Kick` 和 `Room for the Voice`。
+- 除了还在试验的 Wave Synth，自带的乐器和效果器都有预置。[`read presets`](reading.md) 的 `good_for` 说明每个适合什么，只有 Synth 没有。`knobs` 在 `preset` 的基础上调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。预置设定所有旋钮，在 Arpeggiator 里还会换掉画好的音型，所以先载入预置，再拧单个旋钮。侧链、曲线、样本、Transposer 的 Root 和逐键和弦不变。放在只收发送的总线上时，无论哪个预置，Dry 都保持 0%，Wet 都保持 100%。
+- Compressor、Limiter、Gate、Gain 和 EQ 的预置适合峰值在 −6 dBFS 左右的声音。更轻或更响时，Compressor 和 Gate 的 `Threshold` 跟着移动同样的分贝数，Limiter 的 `Input Gain` 往相反方向移动，EQ 则对每个有 Range 的频段用 `set_threshold_from_sound`。Gain 没有阈值。这些预置需要 `side_chain`：Compressor 的 `Duck to Side Chain`，Gate 的 `Kick Ducks Bass`、`Kick Ducks Pads` 和 `Voice Ducks Music`，EQ 的 `Room for the Kick` 和 `Room for the Voice`。
 - 只想让一个词有回声时，在 Delay 里载入 `Vocal Throw`，把 `Input` 设为 0，再用 `write_automation` 在那个词上写 100。Delay 和 Reverb 的 `Freeze` 只保持播放中从 Off 变成 On 那一刻的声音，所以那一刻也要写成曲线。
 - `match_loudness` 听 Compressor 五秒钟的音乐，再设好 Makeup Gain，让轨道和不加它时一样响。先调好其他旋钮，从有代表性的地方开始播放，再单独发 `{"do":"match_loudness","slot":"s1"}`。`job` 返回 `makeup_db`。中途停止播放就用已经听到的部分。Makeup Gain、Auto Gain 或 Mix 有曲线时拒绝。聆听期间有人转了 Compressor 的其他旋钮、给它们画了曲线、改了侧链、旁通了它、把它移到别的轨道或打开了另一个备选时也拒绝，这时重新发一次。旋钮本来就对时，`step` 是 `null`。
 - 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate、EQ 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
@@ -318,7 +318,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 ### 测量和正常化
 
 - 可测混音或轨道。`Stereo Out` 就是混音，算上本机独奏。测一条轨道时忽略独奏，包含声像，不含发送返回。测量或导出混音时，`remarks` 提醒本机开着独奏。单测轨道时，若静音、堆栈或总线静音或断开输出使它不进混音，会说明原因。
-- 导出、并轨和测量轨道或混音时，先播放范围前的内容，让还没停的声音接进来。导出和并轨算上之前 30 秒的尾音，测量算 10 秒。如果范围从 Reverb 保持声音时开始，也算上保持之前这么长时间内的尾音。按住或踏板延长的音从起音开始。最多回退 60 秒，截掉起音时在 `remarks` 里说明。
+- 导出、并轨和测量轨道或混音时，先播放范围前的内容，让还没停的声音接进来。导出和并轨算上之前 30 秒的尾音，测量算 10 秒。如果 Reverb 或 Delay 在这段时间里保持着声音，也算上保持之前这么长时间内的尾音。它保持的声音来自更早的一次保持时，再往前算。按住或踏板延长的音从起音开始。最多回退 60 秒，截掉起音时在 `remarks` 里说明。
 - 预播不计入测量或成品。只处理拆分后的右半时，带上跨过拆分处的音，不带左半其他音的尾音。`bounce_in_place` 的 `remarks` 会指出失去侧链信号的轨道和插槽。长音跨过拆分处时，两半一起用 `files:"one"` 并轨，避免余音重叠。
 - 测量文件夹堆栈时把里面的通道条合成一个声音，算上静音和自动化。测量在后台进行，渲染出的声音只留在内存里，不写文件，也不显示导出通知。结果里的 `remarks` 按轨道或行号合并同一条提示，说明静音、缺少乐器、缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。
 - 给出峰值、RMS 和六段频谱（分界 60、120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`true_peak_dbtp` 是采样点之间的真峰值，按 ITU-R BS.1770 附录 2 用四倍过采样计算，单位 dBTP，`tracks` 和 `each` 的表里没有这一列。
