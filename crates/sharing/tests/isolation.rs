@@ -11,10 +11,14 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use moss_sharing::{
-    CHUNK_SIZE, Change, Client, ClientConfig, Event, Hash, PlaybackCommand, TlsOptions,
+    CHUNK_SIZE, Change, Client, ClientConfig, Event, Hash, PlaybackCommand, ServerLink, TlsOptions,
+    list_sessions,
 };
 use sha2::{Digest, Sha256};
 
+#[cfg(unix)]
+#[path = "../src/tests/closed_folder.rs"]
+mod closed_folder;
 #[path = "../src/bin/moss-server/isolation.rs"]
 mod isolation;
 
@@ -826,6 +830,19 @@ fn direct_peers_die_together_and_keep_their_keys_private() {
     }
 }
 
+/// The lines that the server writes for its owner.
+fn log_of(server: &mut Running) -> mpsc::Receiver<String> {
+    let mut log = BufReader::new(server.0.stderr.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        while log.read_line(&mut line).unwrap() > 0 {
+            let _ = tx.send(std::mem::take(&mut line));
+        }
+    });
+    rx
+}
+
 /// What is broken in the project on the server, and what the reason in the log begins with, or
 /// the whole line if nobody is refused.
 struct Fault {
@@ -938,14 +955,7 @@ fn the_log_says_why_somebody_is_refused_and_names_nobody() {
                 .args([LOCAL, "--reserve-gb", "1"])
                 .stderr(Stdio::piped()),
         );
-        let mut log = BufReader::new(server.0.stderr.take().unwrap());
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut line = String::new();
-            while log.read_line(&mut line).unwrap() > 0 {
-                let _ = tx.send(std::mem::take(&mut line));
-            }
-        });
+        let rx = log_of(&mut server);
         let ben = Client::join(guest(address, "Ben"));
         if let Some(then) = fault.then {
             wait_for(&ben, |e| *e == Event::Connected);
@@ -990,6 +1000,83 @@ fn the_log_says_why_somebody_is_refused_and_names_nobody() {
         ];
         assert!(!private.iter().any(|it| all.contains(it)), "{n}: {all}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_the_server_may_not_read_closes_only_its_own_song() {
+    let temp = Temp::new("rights");
+    let data = temp.0.join("data");
+    fs::write(temp.0.join("key"), "ab".repeat(32)).unwrap();
+    let guest = |address: SocketAddr, project| ClientConfig {
+        address: address.into(),
+        tls: TlsOptions::default(),
+        key: Some([0xab; 32]),
+        project: [project; 16],
+        secret: [4; 32],
+        person: [1; 16],
+        name: "Anna".into(),
+        colour: 1,
+        seen: 0,
+    };
+    let server =
+        moss_sharing::Server::start_with_limits(&data, 0, Some([0xab; 32]), u64::MAX, 0).unwrap();
+    for project in [3, 4] {
+        let anna = Client::create(guest(server.address(), project));
+        wait_for(&anna, |e| matches!(e, Event::Listed(None)));
+        anna.set_listed(Some(format!("Song {project}"))).unwrap();
+        wait_for(&anna, |e| matches!(e, Event::Listed(Some(_))));
+        anna.send(edit(project)).unwrap();
+        wait_for(&anna, |e| matches!(e, Event::Acknowledged { .. }));
+    }
+    drop(server);
+    let Some(closed) = closed_folder::Closed::new(data.join("03".repeat(16))) else {
+        return;
+    };
+
+    let (mut server, address) = start(
+        Command::new(SERVER)
+            .arg(&data)
+            .args([LOCAL, "--reserve-gb", "1", "--key-file"])
+            .arg(temp.0.join("key"))
+            .stderr(Stdio::piped()),
+    );
+    let log = log_of(&mut server);
+    let link = ServerLink {
+        address: address.into(),
+        key: [0xab; 32],
+    };
+    let songs = list_sessions(&link, &TlsOptions::default()).unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].name, "Song 4");
+    let ben = Client::join(guest(address, 4));
+    wait_for(
+        &ben,
+        |e| matches!(e, Event::Changes(all) if all[0].1 == edit(4)),
+    );
+
+    let carl = Client::join(guest(address, 3));
+    let mut lines = Vec::new();
+    while !lines.iter().any(|line: &String| line.contains("refused")) {
+        lines.push(log.recv_timeout(WAIT).expect("no line in the log"));
+    }
+    // No restart is needed.
+    drop(closed);
+    let deadline = Instant::now() + WAIT;
+    while !carl.poll().contains(&Event::Connected) {
+        assert!(Instant::now() < deadline, "the song stays closed");
+        thread::sleep(Duration::from_millis(2));
+    }
+    drop((ben, carl, server));
+    lines.extend(log);
+    let told: Vec<_> = lines.iter().filter(|it| it.contains("space")).collect();
+    assert_eq!(
+        told,
+        [
+            "03030303 cannot be read, so its space cannot be counted: Permission denied (os error 13)\n"
+        ],
+        "{lines:?}"
+    );
 }
 
 fn edit(n: u8) -> Change {
