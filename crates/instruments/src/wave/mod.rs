@@ -212,6 +212,16 @@ impl Player {
         }
     }
 
+    /// The same before the notes of a frame. They can end those that sound, or take them over.
+    fn follow_now(&mut self) {
+        if self.is_stale {
+            self.follow();
+            for voice in &mut self.voices {
+                voice.hear(&self.sound, &mut self.matrix);
+            }
+        }
+    }
+
     /// Whether the song begins to play here, or has jumped. Nobody says so when a bounce goes
     /// back to its start, after it has given plug-ins the time to get ready.
     fn is_elsewhere(&self, transport: &Transport) -> bool {
@@ -243,7 +253,7 @@ impl Player {
     /// Nothing that was played before counts, so an LFO in Hertz has come from the beginning of
     /// the song as fast as it is before a note. When the song stops, they go on.
     fn start(&mut self, transport: &Transport) {
-        self.follow();
+        self.follow_now();
         self.sound.free = [0; 4];
         self.newest = nobody(&self.sound, &mut self.matrix);
         let gone = transport.position_samples.rem_euclid(FRAMES as i64);
@@ -325,6 +335,9 @@ impl Player {
 
     fn event(&mut self, event: &NoteEvent, transport: &Transport) {
         let key = event.key.min(127);
+        if !matches!(event.kind, NoteKind::Parameter { .. }) {
+            self.follow_now();
+        }
         match event.kind {
             NoteKind::On { velocity } if velocity > 0. => {
                 self.key_down(key, f64::from(velocity.min(1.)), transport, event.offset);
@@ -413,7 +426,6 @@ impl Player {
                 .map_or(f64::from(key), |(_, pitch)| pitch),
             late: self.left() as u32,
         };
-        self.follow();
         self.choose_tables();
         let voice = Voice::new(&start, &self.sound, &mut self.matrix);
         self.last = Some((self.pressed, voice.pitch));

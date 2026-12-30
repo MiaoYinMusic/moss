@@ -82,6 +82,13 @@ impl Mover {
         });
     }
 
+    /// Within a step, see [`Envelope::hear`].
+    pub fn hear(&mut self, values: &Values, sound: &Sound) {
+        for (envelope, id) in self.envelopes.iter_mut().zip(ENVELOPES) {
+            envelope.hear(Stages::new(values, id, sound.rate));
+        }
+    }
+
     pub fn release(&mut self) {
         self.envelopes.iter_mut().for_each(Envelope::release);
     }
