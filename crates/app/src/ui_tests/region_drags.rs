@@ -1,6 +1,7 @@
 //! Drags of regions and the marquee: while the view scrolls or zooms, with a hand that slips,
 //! and back to where they began.
 
+use super::stacks::ben_edits;
 use super::*;
 use moss_project_model::{Clip, Loop};
 
@@ -300,5 +301,54 @@ fn a_slip_on_a_loop_or_a_fade_changes_nothing(cx: &mut TestAppContext) {
         );
         assert!(now == before, "{what}");
         assert_eq!(steps(&mut r), count, "{what}");
+    }
+}
+
+/// The mouse does not move after that, so only the change of the song can have an effect.
+#[gpui::test]
+fn a_trim_stays_at_its_place_in_the_music_when_somebody_moves_the_region(cx: &mut TestAppContext) {
+    for (edge, reversed, by) in [
+        ("right", false, 32),
+        ("right", true, 32),
+        ("left", false, 32),
+        ("left", true, 32),
+        ("right", false, -4),
+        ("left", false, -4),
+    ] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        if reversed {
+            r.edit(|e| e.set_region_reverse(&[DRUMS], true).unwrap());
+        }
+        put(&mut r, DRUMS, 4 * BAR);
+        let old = region(&mut r, DRUMS);
+        let (from, to) = match edge {
+            "right" => (
+                r.at(old.end() - 32 * T, 1),
+                r.at(old.end() - BEAT - 32 * T, 1),
+            ),
+            _ => (
+                r.at(old.start + 32 * T, 1),
+                r.at(old.start + BEAT + 32 * T, 1),
+            ),
+        };
+        r.drag_moves(from + LOW, to + LOW, NONE);
+        ben_edits(&mut r, |e| {
+            let target = ClipTarget {
+                clip: DRUMS,
+                track: old.track,
+                start: old.start + by * BAR,
+            };
+            e.move_clips(&[target]).unwrap();
+        });
+        let_go(&mut r, to + LOW, NONE);
+        let now = region(&mut r, DRUMS);
+        let (start, end) = (old.start + by * BAR, old.end() + by * BAR);
+        let wanted = match edge {
+            "right" => (start, end - BEAT),
+            _ => (start + BEAT, end),
+        };
+        let found = (now.start, now.end());
+        assert_eq!(found, wanted, "{edge}, reversed {reversed}, by {by}");
     }
 }
