@@ -520,8 +520,9 @@ fn peak(x: &[f32]) -> f32 {
     rest.iter().chain(&lanes).fold(0., |a, x| a.max(x.abs()))
 }
 
+/// The engine plays nothing louder either, and in a loop it could get too large for its number.
 fn clean(x: f32) -> f32 {
-    if x.is_finite() && x.abs() > 1e-25 {
+    if moss_audio_engine::is_usable(x) && x.abs() > 1e-25 {
         x
     } else {
         0.

@@ -621,6 +621,36 @@ fn event_stream_is_independent_of_block_size() {
     }
 }
 
+/// A file with float samples can hold anything. What is no sound any more must not stay in an
+/// echo, or in a filter, for good.
+#[test]
+fn one_sample_beyond_all_measure_is_forgotten() {
+    for &effect in Effect::ALL {
+        let mut knobs = preset(effect).to_vec();
+        if effect == Effect::Delay {
+            knobs.push((13, 24.));
+        }
+        for bad in [1e7, 1e20, 1e38] {
+            let (mut p, _) = create(effect, RATE, &knobs);
+            let mut sound = vec![0.1; 48_000];
+            render(&mut *p, &sound);
+            sound[100] = bad;
+            assert!(render(&mut *p, &sound).0.iter().all(|x| x.is_finite()));
+            sound[100] = 0.1;
+            let (mut usual, _) = create(effect, RATE, &knobs);
+            let mut last = [vec![], vec![]];
+            for _ in 0..8 {
+                last = [&mut p, &mut usual].map(|p| render(&mut **p, &sound).0);
+            }
+            let [heard, wanted] = last.map(|sound| sound[47_999]);
+            assert!(
+                (heard - wanted).abs() < 0.02,
+                "{effect:?} {bad}: {heard} {wanted}"
+            );
+        }
+    }
+}
+
 #[test]
 fn realtime_reset_silence_and_bad_inputs() {
     let before = allocation_violations();
