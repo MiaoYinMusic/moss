@@ -27,13 +27,19 @@ impl Rig<'_> {
     }
 
     /// What a screen reader finds at the dot in the last frame, and the number of that frame.
-    fn midi_light(&mut self) -> (Option<String>, u64) {
+    fn midi_dot(&mut self) -> (serde_json::Value, u64) {
         let tree = (self.cx).update(|window, _| window.debug_a11y_tree_json().unwrap());
         let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
         let mut nodes = tree["nodes"].as_object().unwrap().values();
         let dot = nodes.find(|node| node["aria"]["label"] == "MIDI Activity");
-        let state = dot.map(|node| node["aria"]["value"].as_str().unwrap().to_owned());
-        (state, tree["frame"]["frame_number"].as_u64().unwrap())
+        let dot = dot.map_or(serde_json::Value::Null, |node| node["aria"].clone());
+        (dot, tree["frame"]["frame_number"].as_u64().unwrap())
+    }
+
+    /// What the dot says in the last frame, and the number of that frame.
+    fn midi_light(&mut self) -> (Option<String>, u64) {
+        let (dot, frame) = self.midi_dot();
+        (dot["description"].as_str().map(str::to_owned), frame)
     }
 
     /// Whether the button of the display says this to somebody who rests on it.
@@ -92,6 +98,24 @@ fn midi_lights_the_display_for_a_moment(cx: &mut TestAppContext) {
     r.pass(20);
     assert_eq!(r.midi_light().0.as_deref(), Some("None"));
     assert!(r.display_says("What the display shows. The dot lights up when MIDI arrives."));
+}
+
+/// It reads a new name or a new value aloud, and would talk into what somebody plays.
+#[gpui::test]
+fn a_screen_reader_hears_of_the_light_only_if_it_asks(cx: &mut TestAppContext) {
+    let mut r = at_rest(support::Rig::without_project("window"), cx);
+    let [dark, lit] = [None, Some(NOTE)].map(|message| {
+        message.inspect(|message| send(&r.parts, *message));
+        r.pass(20);
+        let (mut dot, _) = r.midi_dot();
+        let state = dot.as_object_mut().unwrap().remove("description");
+        (dot, state)
+    });
+    assert_eq!(lit.0, dark.0);
+    assert_eq!(
+        (dark.1, lit.1),
+        (Some("None".into()), Some("Receiving".into()))
+    );
 }
 
 #[gpui::test]

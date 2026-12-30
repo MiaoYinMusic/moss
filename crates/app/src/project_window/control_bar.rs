@@ -1208,6 +1208,8 @@ fn small_digits(text: impl Into<SharedString>) -> Div {
 
 /// Above the arrow of the LCD. Faint at rest, so that one knows where to look when nothing
 /// arrives. It follows what is played, so it goes on and off without a motion of its own.
+/// A screen reader hears of each new value, and would talk into the music. So the state is a
+/// description, which it reads when somebody asks.
 fn midi_dot(is_lit: bool) -> Stateful<Div> {
     let (color, state) = match is_lit {
         true => (theme::accent(), t!("Receiving")),
@@ -1217,7 +1219,7 @@ fn midi_dot(is_lit: bool) -> Stateful<Div> {
         .id("midi-light")
         .role(gpui::Role::Image)
         .aria_label(t!("MIDI Activity"))
-        .aria_value(state)
+        .aria_description(state)
         .absolute()
         .top(px(5.0))
         .left(px(7.5))
