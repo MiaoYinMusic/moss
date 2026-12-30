@@ -1390,6 +1390,52 @@ fn every_chain_plays_the_same_in_all_blocks_and_after_a_jump() {
     assert!(strikes > 3000, "{strikes} strikes");
 }
 
+/// What a player has struck and not let go again.
+#[derive(Default)]
+struct Sounding(u128);
+
+impl Sounding {
+    fn hear(&mut self, key: u8, velocity: u8) {
+        self.0 = self.0 & !(1 << key) | u128::from(velocity != 0) << key;
+    }
+}
+
+/// Somebody holds keys while the song jumps, also before the last string of a strum has come.
+#[test]
+fn what_is_played_live_ends_after_every_jump() {
+    let mut rng = crate::demo::SplitMix64(23);
+    let mut between = |from: Ticks, to: Ticks| from + rng.below((to - from) as u64) as Ticks;
+    for (i, score) in strange_scores(600).enumerate() {
+        let mut player = MidiPlayer::default();
+        let mut sounding = Sounding::default();
+        let mut at = 20 * BAR;
+        player.position(&score, at, true, None, 0);
+        for _ in 0..3 {
+            let keys = [between(0, 128) as u8, between(0, 128) as u8];
+            let down = keys.map(|key| press(at, key, 100));
+            let next = at + between(1, Q);
+            player.run(&score, next, true, &down, |_, k, v| sounding.hear(k, v));
+            let to = between(0, 40 * BAR);
+            player.position(&score, to, true, Some(next), sounding.0);
+            let next = to + between(1, Q);
+            player.run(&score, next, true, &[], |_, k, v| sounding.hear(k, v));
+            let up = keys.map(|key| press(next, key, 0));
+            at = next + between(1, Q);
+            player.run(&score, at, true, &up, |_, k, v| sounding.hear(k, v));
+        }
+        // Latch holds what it has, and the echoes of a long key can be far away.
+        let is_latch = |s: &Stage| {
+            s.effect == Arpeggiator && (0..200).any(|bar| s.value(arp::LATCH, bar * BAR) != 0)
+        };
+        if score.chain().stages.iter().any(is_latch) {
+            continue;
+        }
+        let end = 200 * BAR;
+        player.run(&score, end, true, &[], |_, k, v| sounding.hear(k, v));
+        assert_eq!(sounding.0, 0, "chain {i} hangs");
+    }
+}
+
 #[test]
 fn a_light_comes_out_as_it_went_in() {
     for tick in [-300, 0, 1, 61440 * 3000, (1 << 39) - 1] {

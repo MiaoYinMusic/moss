@@ -3950,3 +3950,42 @@ fn sampler_panel_replaces_and_fades_without_live_notes() {
     assert_eq!(c[1023], 0.);
     assert!(rig.take_events().is_empty());
 }
+
+/// The keys that are still down at the end of the log.
+fn left_down(rig: &Rig) -> Vec<u8> {
+    let mut down = std::collections::BTreeSet::new();
+    for (_, key, is_on) in rig.take_log() {
+        if is_on {
+            down.insert(key);
+        } else {
+            down.remove(&key);
+        }
+    }
+    down.into_iter().collect()
+}
+
+#[test]
+fn a_strummed_chord_ends_after_every_jump() {
+    use moss_project_model::MidiEffect::Chord;
+    for strum in [0., 36., 480., 960.] {
+        for to in [0, 8 * BEAT, 100 * BEAT] {
+            for stands in [false, true] {
+                let mut rig = fx_rig(fx_plan(Chord, &[(4256, Some(strum))], &[]));
+                rig.send(Message::Seek(4 * BEAT));
+                if !stands {
+                    rig.send(Message::Play);
+                }
+                rig.run(1024, 64);
+                rig.play_live(HIT, 60);
+                rig.run(1024, 64);
+                // Before the last string has come.
+                rig.send(Message::Seek(to));
+                rig.send(Message::Play);
+                rig.run(1024, 64);
+                rig.play_live(NoteKind::Off, 60);
+                rig.run(12 * FRAMES_PER_BEAT, 64);
+                assert_eq!(left_down(&rig), [], "strum {strum}, to {to}, {stands}");
+            }
+        }
+    }
+}

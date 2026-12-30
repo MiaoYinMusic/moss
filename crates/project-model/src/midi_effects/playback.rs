@@ -35,6 +35,9 @@ pub(super) const LIVE: usize = 1;
 pub(super) struct Voice {
     pub output: u64,
     pub start: Ticks,
+    /// The low bits of the tick at which it was struck, on a clock that jumps with the song.
+    /// They tell how long ago that is. `start` stays, because it tells which numbers count.
+    pub struck: u32,
     /// Tells the release that belongs to this strike. That of an arpeggiator also holds, as the
     /// rest by 128, the key that it comes from.
     pub token: u64,
@@ -478,6 +481,7 @@ impl MidiPlayer {
                 if arp || stage == score.chain.stages.len() {
                     v.start = from - (until - v.start);
                 }
+                v.struck = v.struck.wrapping_add((from - until) as u32);
                 self.voices[pos][LIVE] = v;
             }
             for i in 0..keep_from.min(score.chain.stages.len()) {
@@ -919,6 +923,7 @@ impl MidiPlayer {
         let mut voice = Voice {
             output: e.sequence,
             start: e.at,
+            struck: e.at as u32,
             velocity: e.velocity,
             token: e.token,
             copies: 0,

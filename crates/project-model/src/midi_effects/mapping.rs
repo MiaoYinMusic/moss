@@ -138,6 +138,7 @@ impl MidiPlayer {
             }
             return;
         }
+        let held = Ticks::from((way.at as u32).wrapping_sub(v.struck));
         let set = set_of(voices);
         let last = set.count_ones() as i32 - 1;
         let is_down = strum != 0 && s.strums_down(chain, v.start);
@@ -153,13 +154,11 @@ impl MidiPlayer {
                 let place = if is_down { last - rank } else { rank };
                 delay = TICKS_PER_SHOWN_TICK * Ticks::from(strum * place) / Ticks::from(last);
             }
-            let at = if way.strike {
-                v.start + delay
-            } else {
+            if !way.strike {
                 // The strings stop with their key.
-                way.at.max(v.start + delay + (way.at - v.start).min(STRING))
-            };
-            way.send(self, copy as u64, pitch, loud, at);
+                delay = (delay + held.min(STRING) - held).max(0);
+            }
+            way.send(self, copy as u64, pitch, loud, way.at + delay);
         }
     }
 
