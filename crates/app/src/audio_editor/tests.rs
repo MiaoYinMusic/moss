@@ -166,6 +166,28 @@ impl<'a> Rig<'a> {
         self.cx.simulate_event(up);
     }
 
+    /// The middles of the notes of a region, from left to right.
+    fn notes(&self, clip: ClipId) -> Vec<(u64, Pt)> {
+        self.read(|e| {
+            let r = e.region(clip).unwrap();
+            let notes = r.notes().map(|n| (n.from, e.bar(r, n, 0).center()));
+            let mut notes: Vec<_> = notes.collect();
+            notes.sort_by(|(_, a), (_, b)| f32::from(a.x).total_cmp(&b.x.into()));
+            notes
+        })
+    }
+
+    fn chosen(&self) -> Vec<u64> {
+        self.read(|e| e.pitch.selected.iter().copied().collect())
+    }
+
+    fn turn_on_flex_pitch(&mut self) {
+        let track = self.project.project().clip(DRUMS).unwrap().track;
+        let mode = Some(FlexMode::Pitch);
+        self.project.set_track_flex(track, mode).unwrap();
+        self.show(&[DRUMS]);
+    }
+
     fn double_click(&mut self, at: Pt) {
         self.click(at, 1);
         self.click(at, 2);
@@ -611,6 +633,54 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
             action: PitchAction::Shift(13),
             notes
         }] if notes.len() == 2 && notes[1].shift == -45));
+}
+
+/// Of the regions that are selected, one is worked on, whichever comes first.
+#[gpui::test]
+fn flex_pitch_stays_with_the_region_of_the_chosen_note(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let drums = rig.project.project().clip(DRUMS).unwrap().clone();
+    let target = ClipTarget {
+        clip: DRUMS,
+        track: drums.track,
+        start: drums.end(),
+    };
+    let copy = rig.project.copy_clips(&[target], false).unwrap()[0];
+    let both = [DRUMS, copy];
+    rig.show(&both);
+    rig.editor.update(rig.cx, |e, _| e.fit());
+    rig.cx.run_until_parked();
+    let (note, at) = rig.notes(copy)[0];
+    rig.click(at, 1);
+    rig.take();
+    // As after each edit, also one of somebody else.
+    for _ in 0..3 {
+        let view = rig.read(|e| (e.pitch.centre, e.pitch.span));
+        rig.cx.simulate_keystrokes("alt-up");
+        let events = rig.take();
+        let [AudioEvent::Pitch { clip, notes, .. }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!((*clip, notes.len(), notes[0].from), (copy, 1, note));
+        rig.show(&both);
+        assert_eq!(rig.read(|e| e.pitch.clip), Some(copy));
+        assert_eq!(rig.chosen(), [note]);
+        assert_eq!(rig.read(|e| (e.pitch.centre, e.pitch.span)), view);
+    }
+    let perfect = PitchAction::Perfect;
+    rig.editor
+        .update(rig.cx, |e, cx| e.pitch_command(perfect, cx));
+    let events = rig.take();
+    assert!(
+        matches!(&events[..], [AudioEvent::Pitch { clip, notes, .. }]
+            if *clip == copy && notes.len() == 1),
+        "{events:?}"
+    );
+    // Whoever selects another region goes on with that one.
+    rig.show(&[DRUMS]);
+    assert_eq!(rig.read(|e| e.pitch.clip), Some(DRUMS));
+    assert!(rig.chosen().is_empty());
 }
 
 #[gpui::test]

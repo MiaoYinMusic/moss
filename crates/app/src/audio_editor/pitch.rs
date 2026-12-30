@@ -170,9 +170,10 @@ impl AudioEditor {
             return;
         }
         if self.pitch.drag.is_none() {
-            let clip = self
-                .selected_regions()
-                .next()
+            // Of several, the one whose notes were pressed, and not the first one after each edit.
+            let is_open = |r: &&AudioRegion| Some(r.clip.id) == self.pitch.clip;
+            let clip = (self.selected_regions().find(is_open))
+                .or_else(|| self.selected_regions().next())
                 .or_else(|| self.regions().first())
                 .map(|r| r.clip.id);
             if clip != self.pitch.clip {
