@@ -169,6 +169,8 @@ Parameter names include their group in the plug-in, such as “Filter Cutoff” 
 
 With playback stopped, Touch, Latch and Write place one point at the playhead only if a curve already exists.
 
+After a click in Touch, or once you let go in Latch, a knob keeps writing its value until playback stops. Loading a preset into the device ends that, and what was written stays. The knob goes to the value of the preset, or back to its curve if it had one. In Write, the value of the preset is written from there on. A knob that you still hold stays in your hand.
+
 If two people write the same control over separate ranges, both passes survive. If ranges overlap or touch, the first pass to reach the server wins. Moss rolls back the entire later step and names the control and bar in a notice. For example, if one person writes bars 2–4 and the other writes bars 3–6, Moss won’t splice the second half onto the first curve.
 
 Touching ranges count because each pass adds a neighboring point to restore the original value. A pass that holds its final value extends to the next point. Deleting a range, clearing a lane, pasting a series of points and moving automation with regions all count as writes. The same applies to tempo, including both endpoints. Dragging separate points individually still edits them independently.

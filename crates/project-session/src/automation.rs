@@ -420,7 +420,6 @@ fn commit(
             _ => {}
         }
     }
-    let tempo = project.tempo().clone();
     let cycle = core.transport.active_cycle();
     let automation = !finished.is_empty() || !points.is_empty();
     let first = fixed.first().map(|(of, _)| *of);
@@ -434,20 +433,7 @@ fn commit(
         for (of, value) in points {
             editor.write_automation_point(of, here, value)?;
         }
-        for (of, pass, end) in finished {
-            let Some(fixed) = standing_at(editor.project(), of) else {
-                continue;
-            };
-            let tolerance = tolerance(editor.project(), of, TOLERANCE);
-            let (mut range, pass) = pass.finish(of, end, &tempo, tolerance);
-            if let Some((_, end)) = cycle
-                && pass.last() < end
-            {
-                range.end = range.end.min(end);
-            }
-            editor.write_automation_since(pass.began, of, range, &pass.points, fixed)?;
-        }
-        Ok(())
+        write_passes(editor, finished, cycle)
     };
     match (automation, first) {
         (true, _) => core.editor.group("Write Automation", change),
@@ -456,6 +442,28 @@ fn commit(
         (_, Some(Automated::Mute(_))) => core.editor.group_for_mixer("Change Mute", change),
         _ => core.editor.group_for_mixer("Change Volume", change),
     }
+}
+
+fn write_passes(
+    editor: &mut Editor,
+    finished: Vec<(Automated, Pass, End)>,
+    cycle: Option<(Ticks, Ticks)>,
+) -> Result<(), EditError> {
+    let tempo = editor.project().tempo().clone();
+    for (of, pass, end) in finished {
+        let Some(fixed) = standing_at(editor.project(), of) else {
+            continue;
+        };
+        let tolerance = tolerance(editor.project(), of, TOLERANCE);
+        let (mut range, pass) = pass.finish(of, end, &tempo, tolerance);
+        if let Some((_, end)) = cycle
+            && pass.last() < end
+        {
+            range.end = range.end.min(end);
+        }
+        editor.write_automation_since(pass.began, of, range, &pass.points, fixed)?;
+    }
+    Ok(())
 }
 
 /// Faders, knobs and switches that belong together, as a menu shows them.
@@ -904,6 +912,52 @@ impl Session {
             }
         }
         Ok(commit(&mut self.core, finished, fixed, knobs)?)
+    }
+
+    /// Loads a sound into a device. A knob that goes on there as a hand has left it, until playback
+    /// stops, would hide its new value and write the old one over it. So it ends here, in the same
+    /// step, and what it has written stays. In Write it goes on with the new value. A hand that
+    /// still holds a knob notices nothing.
+    pub(crate) fn load_over_rides(
+        &mut self,
+        slot: SlotId,
+        load: impl FnOnce(&mut Editor) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        let (core, automation) = (&mut self.core, &mut self.automation);
+        automation.tick(core);
+        let left = automation.rides.iter().filter(|(of, ride)| {
+            !ride.is_held && matches!(of, Automated::Knob(there, _) if *there == slot)
+        });
+        let left: Vec<_> = left.map(|(of, ride)| (*of, ride.pass.clone())).collect();
+        let is_write = |of| core.mix.mode_of(core.editor.project(), of) == AutomationMode::Write;
+        let (going_on, over): (Vec<_>, Vec<_>) =
+            left.into_iter().partition(|(of, _)| is_write(*of));
+        let finished = over.iter().filter_map(|(of, pass)| {
+            let pass = pass.clone()?;
+            let end = End::At(pass.last());
+            Some((*of, pass, end))
+        });
+        let finished: Vec<_> = finished.collect();
+        if finished.is_empty() {
+            load(&mut core.editor)?;
+        } else {
+            let cycle = core.transport.active_cycle();
+            core.editor.group("Load Preset", |editor| {
+                load(editor)?;
+                write_passes(editor, finished, cycle)
+            })?;
+        }
+        for (of, _) in over {
+            automation.rides.remove(&of);
+            core.mix.held.remove(&of);
+            core.mix.is_new = true;
+        }
+        for (of, _) in going_on {
+            if let Some(value) = standing_at(core.editor.project(), of) {
+                automation.hold(core, of, of, value, false);
+            }
+        }
+        Ok(())
     }
 
     /// Lets go as if nobody had touched it. What it has written stays.

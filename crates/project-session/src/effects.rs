@@ -179,7 +179,8 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
-        Ok(Self::load_preset_in(&mut self.core.editor, slot, index)?)
+        let load = |editor: &mut Editor| Self::load_preset_in(editor, slot, index);
+        Ok(self.load_over_rides(slot, load)?)
     }
 
     /// Also used inside a larger edit, before the new slot reaches the engine.

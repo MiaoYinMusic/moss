@@ -649,6 +649,95 @@ fn a_mute_is_written_until_the_next_click() {
     assert_heard(&mut rig, 0.0);
 }
 
+/// A knob that is written until playback stops, as after a click, hid where a preset puts it.
+#[test]
+fn a_preset_ends_what_goes_on_as_a_hand_has_left_it() {
+    let (threshold, preset, by_hand) = (0, 1, -50.);
+    let put = Effect::Compressor.preset(preset).unwrap();
+    let put = put.iter().find(|knob| knob.0 == threshold).unwrap().1;
+    for mode in [AutomationMode::Touch, AutomationMode::Latch] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+        let of = Automated::Knob(slot, threshold);
+        let (volume, fader) = (Automated::Volume(track), -6.);
+        let usual = rig.knob(slot, threshold);
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.turn_by_hand(slot, &[(threshold, by_hand)], true)
+            .unwrap();
+        rig.set_value(volume, fader).unwrap();
+        rig.play_for(BAR_TIME);
+
+        assert!(rig.load_preset(slot, usize::MAX).is_err());
+        assert_eq!(rig.knob(slot, threshold), Some(by_hand), "{mode:?}");
+        rig.load_preset(slot, preset).unwrap();
+        rig.play_for(BAR_TIME);
+        let heard = rig.knob(slot, threshold).unwrap();
+        assert!((heard - put).abs() < 1e-6, "{mode:?}: {heard}, not {put}");
+        // What the hand has written stays, and what it has done elsewhere goes on.
+        let knob = Effect::Compressor.parameter(threshold).unwrap();
+        for (tick, value) in [(BAR / 2, put), (BAR * 3 / 2, by_hand), (BAR * 5 / 2, put)] {
+            let there = knob.from_unit(at(&rig, of, tick));
+            assert!((there - value).abs() < 1e-6, "{mode:?}, {tick}: {there}");
+        }
+        assert_eq!(rig.value_of(volume), Some(fader), "{mode:?}");
+
+        // One step for Cmd-Z.
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        assert!(rig.project().points(of).is_empty(), "{mode:?}");
+        assert_eq!(rig.knob(slot, threshold), usual, "{mode:?}");
+    }
+}
+
+/// Write goes on over a curve with what the preset has, and not with what the hand had.
+#[test]
+fn a_preset_moves_the_knobs_that_write_writes() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(BAR_TIME);
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
+    rig.stop();
+    rig.tick();
+    for (tick, value) in [(BAR / 2, -30.), (BAR * 3 / 2, -50.), (BAR * 5 / 2, put)] {
+        let there = knob.from_unit(at(&rig, of, tick));
+        assert!((there - value).abs() < 1e-6, "{tick}: {there}");
+    }
+}
+
+/// Somebody who still holds the knob hears what the hand does, and the preset after that.
+#[test]
+fn a_hand_that_holds_a_knob_goes_on_over_a_preset() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], false).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    assert_eq!(rig.knob(slot, 0), Some(-50.));
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME);
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
+}
+
 // ---- ways --------------------------------------------------------------------------
 
 #[test]
