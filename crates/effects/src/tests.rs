@@ -115,6 +115,112 @@ fn an_effect_sleeps_beside_a_side_chain() {
     }
 }
 
+/// An effect that counts its frames, and that stays awake if it may not rest.
+struct Watched<D> {
+    dsp: D,
+    may_rest: bool,
+    frames: Arc<AtomicU64>,
+}
+
+impl<D: Dsp> Dsp for Watched<D> {
+    fn begin(&mut self, song: Option<i64>) {
+        self.dsp.begin(song);
+    }
+    fn wake(&mut self, song: Option<i64>) {
+        self.dsp.wake(song);
+    }
+    fn starts_playing(&mut self) {
+        self.dsp.starts_playing();
+    }
+    fn show(&mut self, frames: usize) {
+        self.dsp.show(frames);
+    }
+    fn configure(&mut self, v: &[f64], s: Settings) {
+        self.dsp.configure(v, s);
+    }
+    fn tick(&mut self, x: Frame) -> Frame {
+        self.frames.fetch_add(1, Relaxed);
+        self.dsp.tick(x)
+    }
+    fn keyed(&mut self, x: Frame, key: Frame) -> Frame {
+        self.frames.fetch_add(1, Relaxed);
+        self.dsp.keyed(x, key)
+    }
+    fn hears_key(&self) -> bool {
+        self.dsp.hears_key()
+    }
+    fn reset(&mut self) {
+        self.dsp.reset();
+    }
+    fn at_rest(&self) -> bool {
+        self.may_rest && self.dsp.at_rest()
+    }
+    fn seen(&mut self) -> Seen {
+        self.dsp.seen()
+    }
+}
+
+/// The track and its side chain pause together and come back. Nobody can hear whether the effect
+/// has slept. The maxima of a Compressor fall every 16 frames of those that it has heard, so it
+/// can let go a few frames earlier or later.
+#[test]
+fn an_effect_that_has_slept_beside_its_side_chain_sounds_the_same() {
+    const SECOND: usize = RATE as usize;
+    let sound = noise(SECOND / 2);
+    let play = |effect: Effect, knobs: &[(u16, f64)], may_rest: bool| {
+        let shared = create(effect, RATE, knobs).1.0;
+        let frames = Arc::<AtomicU64>::default();
+        macro_rules! watched {
+            ($dsp:expr) => {
+                processor(
+                    &shared,
+                    RATE,
+                    Watched {
+                        dsp: $dsp,
+                        may_rest,
+                        frames: frames.clone(),
+                    },
+                )
+            };
+        }
+        let mut device = match effect {
+            Effect::Compressor => watched!(crate::dynamics::Compressor::new(RATE, Arc::default())),
+            Effect::Gate => watched!(crate::dynamics::Gate::new(RATE)),
+            _ => watched!(crate::eq::Eq::new(RATE, shared.eq.clone())),
+        };
+        let mut heard = vec![];
+        // Not a whole number of blocks, so the key comes back within one.
+        for start in (0..11 * SECOND + 512).step_by(512) {
+            let place = |i: usize| (start + i) % (10 * SECOND + 100);
+            let block = |loud: f32| -> [f32; 512] {
+                std::array::from_fn(|i| loud * sound.get(place(i)).copied().unwrap_or(0.))
+            };
+            let (mut l, mut r, key) = (block(0.5), block(0.3), block(0.8));
+            device.side_chain(&key, &key);
+            process(&mut *device, &at(start), &mut l, &mut r);
+            heard.extend(l.into_iter().chain(r));
+        }
+        (heard, frames.load(Relaxed))
+    };
+    for (effect, most) in [
+        (Effect::Compressor, 2e-5),
+        (Effect::Gate, 0.),
+        (Effect::Eq, 0.),
+    ] {
+        let mut has_slept = false;
+        for (index, preset) in effect.presets().iter().enumerate() {
+            let knobs = effect.preset(index).unwrap();
+            let (awake, all) = play(effect, &knobs, false);
+            let (rested, some) = play(effect, &knobs, true);
+            let off = awake.iter().zip(&rested).map(|(a, b)| (a - b).abs());
+            let off = off.fold(0., f32::max);
+            assert!(off <= most, "{effect:?}, {}: {off:e}", preset.name);
+            has_slept |= some < all;
+        }
+        assert!(has_slept, "{effect:?}");
+    }
+}
+
 #[test]
 fn a_preset_names_only_numbers_that_its_effect_has() {
     for &effect in Effect::ALL {
