@@ -341,7 +341,7 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 
 ### Undo and history
 
-- Ordinary undo applies only to your own operations and handles each group as a whole. Moss refuses if someone later changes, moves or deletes an affected value or any region the step split or created. It also refuses if a surviving region needs a track, source, take or comp the step created, or if a region would return to a deleted track. Moss explains who changed what.
+- Ordinary undo applies only to your own operations and handles each group as a whole. Moss refuses if someone later changes, moves or deletes an affected value or any region the step split or created. It also refuses if a surviving region needs a track, source, take or comp the step created, or if a region would return to a track that has been deleted since. Moss explains who changed what.
 
   Redo uses the same checks. Redoing a join restores only the notes copied at the time, so new notes from someone else after undo block redo. Press ⌘Z again to leave a blocked step alone and undo your preceding step. A partial reversal could lose audio. If A splits a region and B trims the first half, a partial undo by A could remove the second half from the song.
 - Undoing a deletion puts the object where it would be today if it had stayed in the song. It follows its section to the same relative position. If the section is gone, it returns to the original time and the window explains why. Key and time signatures stay at their original times, also with an explanation.

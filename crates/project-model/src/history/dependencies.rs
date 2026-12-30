@@ -439,6 +439,22 @@ impl Editor {
         at < place && is_from_here || change.is_made_after(place, at, &steps[at])
     }
 
+    /// Whether this was already gone in the song in which the step was made.
+    pub(super) fn was_gone_before(&self, object: ObjectId, id: ChangeId) -> bool {
+        let Some(place) = self.history.place(id) else {
+            return false;
+        };
+        let steps = self.history.steps.iter().enumerate();
+        let known = steps.filter(|(at, _)| self.is_known(*at, place));
+        let writes = known.filter_map(|(_, step)| {
+            let mut writes = step.change.writes.iter();
+            let write = writes.find(|w| w.object == object && w.field == Field::DELETED)?;
+            Some((step.change.id, &write.value))
+        });
+        let last = writes.max_by_key(|(id, _)| *id);
+        last.is_some_and(|(_, value)| *value == Value::Flag(true))
+    }
+
     /// Where these stand that were deleted in the steps at the given places, and the step from
     /// which on each has not followed its section. Whoever did not know that it was gone can
     /// have moved it with the section later, or back to where it had been before.

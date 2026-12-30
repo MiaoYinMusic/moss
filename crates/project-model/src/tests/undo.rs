@@ -2285,6 +2285,54 @@ fn undo_and_redo_in_between_move_nothing() {
     band.sync_all();
 }
 
+/// Go Back also takes away what a deleted track had hidden before. Nobody has done anything
+/// since that could be in the way of its undo.
+#[test]
+fn go_back_after_a_track_was_deleted_can_be_undone() {
+    let mut e = editor(0);
+    e.add_track(TrackKind::Instrument, "Bass", None).unwrap();
+    let start = e.history().last().unwrap().id;
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.add_midi_clip(track, 0, BAR, "Riff").unwrap();
+    e.delete_tracks(&[track]).unwrap();
+    let deleted = e.history().last().unwrap().id;
+    e.go_back_to(start).unwrap();
+    // The other way round this one brings the hidden region back.
+    e.go_back_to(deleted).unwrap();
+    for _ in 0..2 {
+        assert_eq!(undo(&mut e).unwrap(), "Go Back");
+        assert_eq!(undo(&mut e).unwrap(), "Go Back");
+        undo(&mut e).unwrap();
+        assert_eq!(e.project().clip(clip).unwrap().track, track);
+        for _ in 0..3 {
+            redo(&mut e).unwrap();
+        }
+        assert!(e.project().clip(clip).is_none());
+    }
+}
+
+/// Ben has deleted the track after Anna had deleted the region, or at the same time.
+#[test]
+fn a_region_without_a_track_does_not_come_back_unnoticed() {
+    for knows in [true, false] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, BAR, "Riff").unwrap();
+        band.sync_all();
+        if knows {
+            band.editors[0].delete_clips(&[clip]).unwrap();
+            band.sync_all();
+            band.editors[1].delete_tracks(&[track]).unwrap();
+        } else {
+            band.editors[1].delete_tracks(&[track]).unwrap();
+            band.editors[0].rename_track(track, "Piano").unwrap();
+            band.editors[0].delete_clips(&[clip]).unwrap();
+        }
+        assert_blocked(&mut band);
+    }
+}
+
 /// Two steps in one undo: the older one had been there when the marker was deleted, so this
 /// undo has moved the border since then.
 #[test]

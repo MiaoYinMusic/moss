@@ -1599,7 +1599,8 @@ impl Editor {
                     Value::Placement(placement) => placement.track.0,
                     _ => clip.0,
                 };
-                if hiding.contains(&track) {
+                // Go Back also writes to regions that nobody has seen since their track went.
+                if hiding.contains(&track) || self.was_gone_before(track, id) {
                     continue;
                 }
                 let who = self.document.entry(track, Field::DELETED).map(|e| e.origin);
