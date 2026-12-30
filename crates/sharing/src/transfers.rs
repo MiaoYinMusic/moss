@@ -1188,6 +1188,78 @@ mod tests {
     }
 
     #[test]
+    fn a_download_that_made_way_goes_on_where_it_was() {
+        const CHUNK: u64 = CHUNK_SIZE as u64;
+        let temp = crate::tests::Temp::new();
+        let bytes = vec![7; 4 * CHUNK_SIZE];
+        let long = Hash::from(Sha256::digest(&bytes));
+        let settings = [[1; 32], [2; 32]];
+        let mut t = Transfers::default();
+        t.push(Job {
+            hash: long,
+            path: temp.0.join("in"),
+            upload: false,
+        });
+        for hash in settings {
+            let path = temp.0.join(hex(&hash));
+            fs::write(&path, [3; 5]).unwrap();
+            t.push(Job {
+                hash,
+                path,
+                upload: true,
+            });
+        }
+        let get = |t: &mut Transfers, n| {
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Get { hash, offset }))
+                if hash == long && offset == n * CHUNK),
+                "{n}"
+            );
+        };
+        let chunk = |t: &mut Transfers, n| {
+            let reply = Reply::Chunk {
+                hash: long,
+                total: 4 * CHUNK,
+                offset: n * CHUNK,
+                bytes: vec![7; CHUNK_SIZE],
+            };
+            assert!(t.receive(reply).unwrap().is_none());
+            crate::tests::disk_event(t)
+        };
+        let send = |t: &mut Transfers, file| {
+            assert!(matches!(t.request(), Some(Ok(Request::Offer { hash, .. })) if hash == file));
+            t.receive(Reply::Resume(file, 0)).unwrap();
+            assert!(matches!(t.request(), Some(Ok(Request::Put { hash, .. })) if hash == file));
+            t.receive(Reply::Uploaded(file)).unwrap();
+        };
+        get(&mut t, 0);
+        chunk(&mut t, 0);
+        get(&mut t, 1);
+        get(&mut t, 2);
+        t.turn_ends = Some(Instant::now());
+        for n in 1..3 {
+            // Replies come in the order of the requests, so all of them have to be in.
+            assert!(t.request().is_none());
+            chunk(&mut t, n);
+        }
+        send(&mut t, settings[0]);
+        // Its turn has only begun, so the other one waits.
+        get(&mut t, 3);
+        // A new connection asks again for what was on its way.
+        t.reconnect();
+        t.turn_ends = Some(Instant::now());
+        send(&mut t, settings[1]);
+        get(&mut t, 3);
+        let event = chunk(&mut t, 3);
+        let Event::FileReady { path, .. } = event else {
+            panic!("{event:?}");
+        };
+        assert!(fs::read(path).unwrap() == bytes);
+        assert!(t.request().is_none());
+        assert_eq!(t.outstanding(), 0);
+    }
+
+    #[test]
     fn an_upload_that_made_way_is_sent_again_only_once() {
         let temp = crate::tests::Temp::new();
         let path = temp.0.join("take");
