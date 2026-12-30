@@ -457,6 +457,8 @@ impl Clients {
         limit: Option<usize>,
         voice: bool,
     ) -> io::Result<()> {
+        // The text is for the log. A client gets one that it knows.
+        let refused = |reason| io::Error::new(io::ErrorKind::ConnectionRefused, reason);
         let pos = self
             .checking
             .iter()
@@ -473,10 +475,10 @@ impl Clients {
             if limit.is_some_and(|max| {
                 self.active.iter().filter(|(_, id)| *id == project).count() >= max
             }) {
-                return Err(io::ErrorKind::ConnectionRefused.into());
+                return Err(refused(wire::TOO_MANY_CONNECTIONS));
             }
             if self.active.len() >= wire::MAX_CLIENTS {
-                return Err(io::ErrorKind::ConnectionAborted.into());
+                return Err(refused(SERVER_BUSY));
             }
             self.active.push((socket.clone(), project));
         }
@@ -595,6 +597,7 @@ const DAMAGED_KEY: &str = "The key of this project on the sharing server is dama
 const NEED_KEY: &str =
     "This server needs its server key to share a new project. Enter it in Settings → Sharing.";
 const NO_KEY: &str = "This server has no server key, so it cannot list its sessions. Ask the owner to configure a server key or send a project invitation.";
+const SERVER_BUSY: &str = "All connections of this server are in use.";
 const LIST_BUSY: &str = "The sharing server is busy listing sessions. Try again in a moment.";
 const LIST_ERROR: &str =
     "Cannot list sessions. Ask the owner to check the server folder and its permissions.";
@@ -1121,8 +1124,9 @@ impl Live {
     }
 }
 
+/// When the log last named each reason, and how often it was left out since.
 #[derive(Default)]
-struct Refusals(HashMap<&'static str, (Instant, u64)>);
+struct Refusals(HashMap<String, (Instant, u64)>);
 
 impl Refusals {
     fn unknown_preface(&mut self, preface: &[u8; 6]) -> Reply {
@@ -1135,15 +1139,32 @@ impl Refusals {
         Reply::Refused(wire::VERSION_ERROR.into())
     }
 
-    fn report(&mut self, prefix: &str, reason: &'static str) {
-        if let Some(skipped) = self.record(Instant::now(), reason) {
+    fn report(&mut self, prefix: &str, reason: &str) {
+        self.report_as(reason, prefix, reason);
+    }
+
+    /// An error that ends a connection. Each damaged project has a line of its own, so that the
+    /// owner finds them all. All others count together: they come before anybody has shown an
+    /// invitation, and a stranger with invented projects must not fill the log.
+    fn failed(&mut self, prefix: &str, error: &io::Error) {
+        let reason = error.to_string();
+        match error.kind() {
+            io::ErrorKind::InvalidData => {
+                self.report_as(&format!("{prefix} {reason}"), prefix, &reason);
+            }
+            _ => self.report(prefix, &reason),
+        }
+    }
+
+    fn report_as(&mut self, kind: &str, prefix: &str, reason: &str) {
+        if let Some(skipped) = self.record(Instant::now(), kind) {
             report(format!(
                 "{prefix} refused: {reason} ({skipped} similar refusals omitted)"
             ));
         }
     }
 
-    fn record(&mut self, at: Instant, kind: &'static str) -> Option<u64> {
+    fn record(&mut self, at: Instant, kind: &str) -> Option<u64> {
         if let Some((last, skipped)) = self.0.get_mut(kind) {
             if at.duration_since(*last) < Duration::from_secs(60) {
                 *skipped += 1;
@@ -1152,7 +1173,7 @@ impl Refusals {
             *last = at;
             return Some(std::mem::take(skipped));
         }
-        self.0.insert(kind, (at, 0));
+        self.0.insert(kind.to_owned(), (at, 0));
         Some(0)
     }
 }
@@ -1239,6 +1260,10 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     }
     let prefix = hex(&hello.project[..4]);
     let deny = |reason| refuse(&prefix, reason);
+    let failed = |error: &io::Error| {
+        let mut refusals = projects.refusals.lock().expect("refusals");
+        refusals.failed(&prefix, error);
+    };
     if hello.person.name.len() > MAX_NAME || hello.person.status.len() > MAX_STATUS {
         return deny("Shorten the name or status and reconnect.");
     }
@@ -1252,11 +1277,20 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     }) {
         Ok(Ok(project)) => project,
         Ok(Err(reason)) => return deny(reason),
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-            return deny(wire::TOO_MANY_CONNECTIONS);
-        }
         Err(e) if storage_limits::full(&e) => return deny(storage_limits::reason(&e)),
-        Err(e) => return Err(e),
+        // The project is moving, and they find it by themselves.
+        Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => return Err(e),
+        Err(e) => {
+            failed(&e);
+            let reason = match e.kind() {
+                // All versions of Moss try again after exactly this text, and after no other.
+                io::ErrorKind::ConnectionRefused => wire::TOO_MANY_CONNECTIONS.into(),
+                io::ErrorKind::InvalidData => e.to_string(),
+                // The disk may work again in a moment.
+                _ => return Err(e),
+            };
+            return wire::write(socket.as_ref(), &Reply::Refused(reason));
+        }
     };
     if hello.seen == wire::CHECK_INVITE {
         return wire::write(socket.as_ref(), &Reply::Checked);
@@ -1267,7 +1301,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
         return deny(wire::MISSING_CHANGES);
     };
-    let mut file = File::open(project.folder.join("changes"))?;
+    let mut file = File::open(project.folder.join("changes")).inspect_err(&failed)?;
     file.seek(SeekFrom::Start(offset))?;
     let (wake, rx) = mpsc::sync_channel(1);
     let messages = Messages::default();
@@ -1718,6 +1752,20 @@ mod tests {
             log.record(now + Duration::from_secs(60), BAD_INVITE),
             Some(100)
         );
+    }
+
+    #[test]
+    fn a_stranger_cannot_fill_the_log_and_each_damaged_project_has_a_line() {
+        let mut refusals = Refusals::default();
+        let disk = io::Error::from(io::ErrorKind::PermissionDenied);
+        for n in 0..1000 {
+            refusals.failed(&format!("{n:08x}"), &disk);
+        }
+        assert_eq!(refusals.0.len(), 1);
+        for prefix in ["00000001", "00000002", "00000001"] {
+            refusals.failed(prefix, &invalid(DAMAGED_KEY));
+        }
+        assert_eq!(refusals.0.len(), 3);
     }
 
     #[test]
