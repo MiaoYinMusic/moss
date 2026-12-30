@@ -318,7 +318,10 @@ impl SharedPlayback {
         if self.command == Some(command) || !has_to_wait {
             return self.handle(core, client, command);
         }
-        (self.command, self.is_in_step, self.is_undecided) = (Some(command), false, true);
+        (self.command, self.is_in_step) = (Some(command), false);
+        // What I have pressed meanwhile is newer, until the server answers to it.
+        let is_answer = |it: &Pending| it.server_time_us == command.server_time_us;
+        self.is_undecided |= self.pending.as_ref().is_none_or(is_answer);
         if let Some((cycle, is_on)) = self.own_cycle.take() {
             core.set_cycle(cycle, is_on);
         }
