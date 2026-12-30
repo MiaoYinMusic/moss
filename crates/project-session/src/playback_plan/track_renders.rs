@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use moss_audio_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack};
 use moss_project_model::{
-    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, PRINT_RINGS_ON, Passage,
-    PassageSound, PrintJob, Printed, Project, Segment, SlotId, Ticks, TrackId, TrackKind,
+    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, Passage, PassageSound, PrintJob,
+    Printed, Project, Segment, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use super::{
@@ -436,6 +436,8 @@ impl PrintPlan {
     pub fn new(project: &Project, material: &impl Material, job: &PrintJob) -> Option<Self> {
         let passage = &job.passage;
         let sources = project.detector_tracks(&job.segment);
+        let input = job.input.and_then(|id| project.print(id));
+        let until = project.print_until(passage, &job.segment, input);
         let mut clips = Self::passage_clips(project, material, passage, job.input)?;
         let own = &job.segment.through[job.segment.before..];
         let notes_of_file = project.notes_of_file(job);
@@ -468,7 +470,6 @@ impl PrintPlan {
                 Self::inserts(project, id, &effects, &mut track);
                 tracks.push(track);
             }
-            let end = (clips.iter().map(|c| c.end)).fold(passage.end, Ticks::max);
             let mut main = PlanTrack {
                 key: key_of(passage.track),
                 clips: clips.into(),
@@ -492,8 +493,7 @@ impl PrintPlan {
                     bars: project.bars().clone(),
                     master_gain: 1.,
                 },
-                range: passage.start
-                    ..end + project.tempo().after_frames(end, PRINT_RINGS_ON).ceil() as Ticks,
+                range: passage.start..until,
             });
         }
         // It begins in the first bar, wherever it is, so that a copy sounds the same. What goes
@@ -544,13 +544,11 @@ impl PrintPlan {
         parameters.sort_by_key(|it| (it.slot, it.parameter));
         let start = passage.start - first.start;
         let has_notes = first_place == 0 || notes_of_file.is_some();
-        let (mut music, end) = if job.plays_instrument() {
-            let music = project.live_performance(passage)?;
-            (music, passage.end - first.start)
+        let mut music = if job.plays_instrument() {
+            project.live_performance(passage)?
         } else {
             // The place of the instrument stays empty.
-            let music = notes_of_file.unwrap_or_default();
-            (music, clips.iter().map(|clip| clip.end).max()?)
+            notes_of_file.unwrap_or_default()
         };
         for n in &mut music.notes {
             n.start -= first.start;
@@ -559,9 +557,6 @@ impl PrintPlan {
         for c in &mut music.controls {
             c.tick -= first.start;
         }
-        // The engine cuts everything short where playback ends.
-        let moment = tempo.after_frames(end, PRINT_RINGS_ON).ceil() as Ticks;
-        let end = end.max(passage.end - first.start) + moment;
         Some(Self {
             plan: Plan {
                 tracks: vec![PlanTrack {
@@ -581,7 +576,7 @@ impl PrintPlan {
                 bars,
                 master_gain: 1.0,
             },
-            range: start..end,
+            range: start..until - first.start,
         })
     }
 }

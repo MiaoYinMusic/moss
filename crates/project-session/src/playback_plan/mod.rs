@@ -1248,16 +1248,9 @@ pub(crate) fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
 }
 
 fn version_shape(project: &Project, version: &Version, zero: Ticks) -> Shape {
-    let target = project.tempo().from(zero, zero + version.length);
-    if let (Some(from), Some(to)) = (version.tempo.constant(), target.constant()) {
-        return Shape::faster(to.get() / from.get());
-    }
-    let mut shape = Shape::faster(1.);
-    if target != version.tempo {
-        let map =
-            FlexMap::default().retimed(&version.tempo, &target, version.beat_zero, version.frames);
-        shape.flex = Some((FlexMode::Polyphonic, map));
-    }
+    let (speed, flex) = project.version_stretch(version, zero);
+    let mut shape = Shape::faster(speed);
+    shape.flex = flex.map(|map| (FlexMode::Polyphonic, map));
     shape
 }
 

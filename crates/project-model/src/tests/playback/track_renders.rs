@@ -544,50 +544,6 @@ fn a_wave_synth_is_printed_in_each_place() {
     }
 }
 
-/// What a region cuts rings on for 50 ms, and the curves go on with it. For the older instruments
-/// the files that people have must still fit.
-#[test]
-fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
-    // How long that is at most, by the clock of the song or by the tempo of the region. A print
-    // without a side chain goes by the second.
-    for (bpm, moment) in [(60., BEAT / 10), (120., BEAT / 10), (240., BEAT / 5)] {
-        for (number, is_steered) in [(0, false), (0, true), (3, false), (3, true)] {
-            let mut e = editor(0);
-            let [lead, kick] = [number, 0].map(|number| {
-                let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
-                let name = "Synth".to_owned();
-                let device = Device::Instrument { number, name };
-                let slot = e.add_slot(track, device, None, None).unwrap();
-                e.chords(track, 0, BAR);
-                (track, slot)
-            });
-            let gate = plugin("Gate", false);
-            let gate = e.add_slot(lead.0, gate, None, None).unwrap();
-            if is_steered {
-                e.set_side_chain(&[gate], Some(kick.0)).unwrap();
-            }
-            e.add_points(Automated::Tempo, &[(BAR, bpm)]).unwrap();
-            let of = Automated::Knob(lead.1, 7);
-            // Level until a while after the end, and then up or down.
-            let mut recipe = |behind, value| {
-                e.group("Draw", |e| {
-                    e.delete_automation(&[of])?;
-                    let points = [(0, 0.5), (BAR + behind, 0.5), (BAR + behind + 1, value)];
-                    e.add_points(of, &points)
-                })
-                .unwrap();
-                let p = e.project();
-                p.print_recipe(&p.passages(lead.0)[0], &p.segments(lead.0)[0])
-                    .unwrap()
-            };
-            let what = format!("{number}, {is_steered}, {bpm} bpm");
-            let is_heard = recipe(moment - 2, 0.2) != recipe(moment - 2, 0.9);
-            assert_eq!(is_heard, number == 3, "{what}");
-            assert_eq!(recipe(moment + 2, 0.2), recipe(moment + 2, 0.9), "{what}");
-        }
-    }
-}
-
 #[test]
 fn a_cross_on_a_continuous_cut_changes_the_print_but_never_doubles_the_sound() {
     let (mut band, track, id, _) = duet();
@@ -1203,8 +1159,7 @@ fn two_people_who_cut_one_sample_at_once_can_take_one_cut_back() {
 }
 
 /// A recording through an effect that hears a bus. The fader of a track that goes there moves
-/// where logarithms count, and the ones of a Mac round both ends of the passage to another
-/// digit.
+/// where logarithms count, and the ones of a Mac round the start of the passage to another digit.
 fn ducked() -> (Editor, TrackId, ClipId) {
     let mut e = editor(0);
     let [(voice, clip), (kick, _)] = [1, 2].map(|file| {
@@ -1218,7 +1173,7 @@ fn ducked() -> (Editor, TrackId, ClipId) {
     let drums = e.add_track(TrackKind::Bus, "", None).unwrap();
     e.set_output(&[kick], drums).unwrap();
     e.set_side_chain(&[gate], Some(drums)).unwrap();
-    let line = [(0, -43.9), (4 * BAR, -57.4)];
+    let line = [(0, -43.8), (3 * BAR, -57.4)];
     e.add_points(Automated::Volume(kick), &line).unwrap();
     (e, voice, clip)
 }
@@ -1230,23 +1185,23 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
         panic!("one passage")
     };
     let hash = |text: &str| text.parse::<FileHash>().unwrap().0;
-    let recipes = [job.recipe, job.effects[0].1];
+    let recipes = [job.key.recipe, job.key.effects[0].1];
     assert_eq!(
         recipes,
         [
-            "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d",
-            "b9affddd403a9b8d5eb92bfb120771c1c869a2fd8684821087af3bda509d5f3d"
+            "c442b49c05dbcdafe4848caaa176b9500ef36ead9d045498d47178c06f3345fa",
+            "7a8304d294f26dad9e546d7bbf4a2ac82a760e81fe93de90644a4ead23965b7b"
         ]
         .map(hash)
     );
 
     // By the real 0.2.11 on a Mac. What it has printed is still right there.
-    [job.recipe, job.effects[0].1] = [
-        "eef23bb8fc6c4e5ac7886ed216817d814c0fd16d0f9d0b075cd5da86ce3b4813",
-        "55be5cdc16d67475b1399f2ea51cdb603cdd053068b686b8f919f475531be343",
+    [job.key.recipe, job.key.effects[0].1] = [
+        "2798948961ebf76a407a8a5eae9a65f3e051b541e37c05fb77b0456cdf9437ef",
+        "23fd767735852d3958a9f8aba51ee2314201334af6dee9d717988302ab25998e",
     ]
     .map(hash);
-    assert!(recipes[0] != job.recipe && recipes[1] != job.effects[0].1);
+    assert!(recipes[0] != job.key.recipe && recipes[1] != job.key.effects[0].1);
     publish(&mut e, job, 7);
     let is_mac = cfg!(target_os = "macos");
     assert_eq!(exact(&e, voice), [if is_mac { 7 } else { 0 }]);

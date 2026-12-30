@@ -766,15 +766,16 @@ fn of_equal_points_without_a_bend_the_first_stays() {
     assert_eq!(kinds, [101, 100, 6].map(ControlKind::Controller));
 }
 
-/// What the files of the three plug-ins were made from.
+/// What the files of the three plug-ins are kept under.
 fn recipes(e: &Editor) -> [String; 3] {
     let p = e.project();
     let tracks: Vec<_> = p.tracks_in_order().iter().map(|t| t.id).collect();
     let source = p.clips_on(tracks[0]).next().unwrap().source;
     let organ = p.recipe(source, tracks[0]).unwrap().full;
+    let jobs = p.print_jobs(e.me(), |_| true, |_| true, |_, _| false);
     let [echo, gate] = [tracks[1], tracks[2]].map(|track| {
-        p.print_recipe(&p.passages(track)[0], &p.segments(track)[0])
-            .unwrap()
+        let mut jobs = jobs.iter().filter(|job| job.passage.track == track);
+        jobs.next().unwrap().key.recipe
     });
     [organ, echo, gate].map(|recipe| FileHash(recipe).to_string())
 }

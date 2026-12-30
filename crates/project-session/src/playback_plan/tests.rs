@@ -21,6 +21,7 @@ const FRAMES_PER_BAR: u64 = 96_000;
 #[derive(Default)]
 struct Fake {
     files: HashMap<FileHash, Arc<[f32]>>,
+    stretched: HashMap<FileHash, Samples>,
     live: HashSet<TrackId>,
     /// On the disk, and not loaded.
     here: HashSet<FileHash>,
@@ -44,6 +45,9 @@ impl Fake {
 impl Material for Fake {
     fn samples(&self, file: FileHash, _: &Shape) -> Option<Samples> {
         self.asked.set(self.asked.get() + 1);
+        if let Some(samples) = self.stretched.get(&file) {
+            return Some(samples.clone());
+        }
         let data = self.files.get(&file)?.clone();
         Some(Samples {
             map: None,
@@ -1409,6 +1413,233 @@ fn what_steers_only_from_the_end_on_is_not_in_a_print() {
         assert_eq!(after.1, before.1, "{what}");
         assert_eq!(after.0, before.0, "{what}");
     }
+}
+
+#[test]
+fn a_print_plan_ends_where_its_curves_stop_and_covers_its_clips() {
+    use moss_project_model::PRINT_RINGS_ON;
+
+    let ben = Person {
+        id: PersonId::from_raw(2),
+        name: "Ben".into(),
+        colour: None,
+    };
+    for has_side_chain in [false, true] {
+        for (bpm, changes) in [
+            (120., vec![]),
+            (90., vec![]),
+            (120., vec![(2 * BAR, 90.)]),
+            (120., vec![(3 * BAR, 240.)]),
+        ] {
+            for source in ["live", "print", "version"] {
+                let mut e = editor();
+                e.introduce(&ben).unwrap();
+                let mut material = Fake::default();
+                let ends_at = 3 * BAR;
+                let mut version_file = None;
+                let track = if source == "version" {
+                    let (track, clip) = notes(&mut e);
+                    let instrument = e.project().instrument(track).unwrap().id;
+                    version_file = Some(publish(&mut e, track, &clip));
+                    e.hand_over_slot(instrument, ben.id).unwrap();
+                    track
+                } else {
+                    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+                    let synth = Device::Instrument {
+                        number: 0,
+                        name: "Synth".into(),
+                    };
+                    e.add_slot(track, synth, None, None).unwrap();
+                    let id = e.add_midi_clip(track, BAR, 2 * BAR, "").unwrap();
+                    let clip = e.project().clip(id).unwrap().clone();
+                    add_note(&mut e, &clip, 60);
+                    track
+                };
+                e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+                if !changes.is_empty() {
+                    e.add_points(Automated::Tempo, &changes).unwrap();
+                }
+                let plugin = || Device::Plugin(support::effect());
+                let next_job = |e: &Editor| {
+                    (e.project())
+                        .print_jobs(e.me(), |_| true, |_| false, |_, _| false)
+                        .into_iter()
+                        .find(|job| job.passage.track == track)
+                        .unwrap()
+                };
+                if source == "print" {
+                    let first = e.add_slot(track, plugin(), None, None).unwrap();
+                    e.hand_over_slot(first, ben.id).unwrap();
+                    let job = next_job(&e);
+                    let frames = 4 * FRAMES_PER_BAR;
+                    e.publish_print(&NewPrint {
+                        job,
+                        file: file(2),
+                        gain: 1.,
+                        bpm: Bpm::default(),
+                        frames,
+                    })
+                    .unwrap();
+                    material.add(file(2), frames);
+                }
+                let gate = e.add_slot(track, plugin(), None, None).unwrap();
+                if has_side_chain {
+                    // This version keeps going after the receiving print stops.
+                    let (kick, clip) = notes(&mut e);
+                    let kick_file = publish_as(&mut e, kick, &clip, file(3));
+                    material.add(kick_file, 100 + 3 * FRAMES_PER_BAR);
+                    e.set_side_chain(&[gate], Some(kick)).unwrap();
+                }
+                let job = next_job(&e);
+                let p = e.project();
+                let song = p.tempo();
+                let passage = &job.passage;
+                assert_eq!((passage.start, passage.end), (BAR, ends_at));
+                let input = job.input.map(|id| p.print(id).unwrap());
+                let mut old_clip_end = passage.end;
+                if let Some(input) = input {
+                    old_clip_end = passage.start
+                        + song.after_frames(passage.start, input.frames as f64).ceil() as Ticks;
+                } else if let Some(file) = version_file {
+                    let moss_project_model::PassageSound::Notes {
+                        version,
+                        zero,
+                        rings,
+                        ..
+                    } = passage.sound
+                    else {
+                        panic!("{passage:?}")
+                    };
+                    assert!(rings);
+                    let version = p.version(version).unwrap();
+                    let target = song.from(zero, zero + version.length);
+                    let (speed, map) = match (version.tempo.constant(), target.constant()) {
+                        (Some(from), Some(to)) => (to.get() / from.get(), None),
+                        _ if target != version.tempo => {
+                            let map = FlexMap::default().retimed(
+                                &version.tempo,
+                                &target,
+                                version.beat_zero,
+                                version.frames,
+                            );
+                            (1., Some(map))
+                        }
+                        _ => (1., None),
+                    };
+                    let output = |frame| {
+                        let frame = map.as_ref().map_or(frame, |map| map.output_frame(frame));
+                        (frame / speed).round() as u64
+                    };
+                    let frames = output(version.frames as f64);
+                    let first = output(version.beat_zero as f64);
+                    material.stretched.insert(
+                        file,
+                        Samples {
+                            data: vec![0.; 2 * frames as usize].into(),
+                            map,
+                            start: 0,
+                            speed,
+                        },
+                    );
+                    old_clip_end = if song.constant().is_some() {
+                        let per_tick = version.bpm.samples_per_tick(SAMPLE_RATE) / speed;
+                        let frames = version.frames as f64 - version.beat_zero as f64;
+                        zero + (frames / speed / per_tick).ceil() as Ticks
+                    } else {
+                        let left = (frames - first) as f64;
+                        passage.start + song.after_frames(passage.start, left).ceil() as Ticks
+                    };
+                }
+                let offset = if has_side_chain {
+                    0
+                } else {
+                    p.bars().at(passage.start).start
+                };
+                let end = if has_side_chain {
+                    let end = old_clip_end.max(passage.end);
+                    end + song.after_frames(end, PRINT_RINGS_ON).ceil() as Ticks
+                } else {
+                    let clock = song.from(offset, passage.end);
+                    let edge = passage.end - offset;
+                    let end = if old_clip_end > passage.end && song.constant().is_none() {
+                        let frames = song.frames_between(passage.end, old_clip_end);
+                        edge + clock.after_frames(edge, frames).ceil() as Ticks
+                    } else {
+                        old_clip_end - offset
+                    };
+                    end.max(edge) + clock.after_frames(end, PRINT_RINGS_ON).ceil() as Ticks
+                };
+                let print = PrintPlan::new(p, &material, &job).unwrap();
+                let until = p.print_until(passage, &job.segment, input);
+                assert_eq!(print.range, passage.start - offset..until - offset);
+                assert!(
+                    print.range.end.abs_diff(end) <= 1,
+                    "{source}, {changes:?}, {has_side_chain}"
+                );
+                // What steers may ring on for longer.
+                let main = (print.plan.tracks.iter())
+                    .find(|t| t.key == key_of(track))
+                    .unwrap();
+                assert!(main.clips.iter().all(|clip| clip.end <= print.range.end));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_synth_plays_its_older_print_while_the_new_curve_is_printed() {
+    let mut e = editor();
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let synth = Device::Instrument {
+        number: 0,
+        name: "Synth".into(),
+    };
+    let slot = e.add_slot(track, synth, None, None).unwrap();
+    let id = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let clip = e.project().clip(id).unwrap().clone();
+    add_note(&mut e, &clip, 60);
+    e.add_slot(track, Device::Plugin(support::effect()), None, None)
+        .unwrap();
+    let of = Automated::Knob(slot, 2014);
+    e.add_points(of, &[(0, 0.7), (BAR + BAR / 160, 0.7)])
+        .unwrap();
+    let job = e
+        .project()
+        .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+        .pop()
+        .unwrap();
+    let frames = FRAMES_PER_BAR + 2_400;
+    e.publish_print(&NewPrint {
+        job,
+        file: file(1),
+        gain: 1.,
+        bpm: Bpm::default(),
+        frames,
+    })
+    .unwrap();
+    e.add_points(of, &[(BAR + BAR / 80, 0.)]).unwrap();
+
+    let mut material = Fake::default().with_file(file(1), frames);
+    material.live.insert(track);
+    material.places.insert(slot, 0);
+    let p = e.project();
+    let mut planner = Planner::default();
+    let played = plan(&mut planner, &e, &material);
+    assert_eq!(
+        region_sound(p, &material, &clip, planner.behind(&clip)),
+        RegionSound::Older
+    );
+    let strip = played
+        .tracks
+        .iter()
+        .find(|strip| strip.key == key_of(track))
+        .unwrap();
+    assert!(strip.notes.is_empty());
+    assert_eq!(strip.clips.len(), 1);
+    assert!(Arc::ptr_eq(
+        &strip.clips[0].samples,
+        &material.files[&file(1)]
+    ));
 }
 
 #[test]

@@ -3963,6 +3963,60 @@ fn a_built_in_instrument_goes_through_a_steered_effect() {
 }
 
 #[test]
+fn a_synths_release_is_printed_again_with_its_changed_curve() {
+    use moss_project_session::Instrument;
+
+    let scenario = |value, move_point| {
+        let mut anna = Rig::new("Anna");
+        let track = anna
+            .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+            .unwrap();
+        let slot = anna.insert_instrument(track, Instrument::Synth).unwrap();
+        let clip = play_notes(&mut anna, track, 0, &[60, 62, 64, 65]);
+        play_notes(&mut anna, track, 4 * BAR, &[60]);
+        anna.edit(|e| e.turn_knobs(slot, &[(2009, Some(1000.))]))
+            .unwrap();
+        add_effect(&mut anna, track, effect(), 128);
+        let level = Automated::Knob(slot, 2014);
+        let points = [(0, 0.7), (BAR + BEAT / 40, 0.7), (BAR + BEAT / 20, value)];
+        anna.edit(|e| e.add_points(level, &points)).unwrap();
+        let mut ben = share(&mut anna);
+        let ready = |anna: &mut Rig, ben: &mut Rig| {
+            until([anna, ben], "Ben has the prints", |[anna, ben]| {
+                have_the_same(anna, ben) && is_complete(anna) && is_complete(ben)
+            });
+        };
+        ready(&mut anna, &mut ben);
+        let exact = |rig: &Rig| {
+            let p = rig.project();
+            p.exact_print(&p.passages(track)[0], &p.segments(track)[0])
+                .unwrap()
+                .file
+        };
+        let first = exact(&ben);
+        if move_point {
+            let mut point = anna.project().points(level)[2];
+            point.value = 0.;
+            anna.edit(|e| e.change_points(level, &[point], "Change Point"))
+                .unwrap();
+            anna.until("Anna has sent the point", |anna| anna.sharing().unsent == 0);
+            ben.until("Ben hears the older print", |ben| {
+                ben.region_sound(clip) == Some(RegionSound::Older)
+            });
+            ready(&mut anna, &mut ben);
+            assert_ne!(exact(&ben), first);
+        }
+        // The first release, up to half a bar after the region.
+        bounce(&mut ben)[192_000..288_000].to_vec()
+    };
+    let edited = scenario(0.7, true);
+    let fresh = scenario(0., false);
+    let old = scenario(0.7, false);
+    assert_same_sound(&edited, &fresh);
+    assert!(difference(&edited, &old) > 0.005);
+}
+
+#[test]
 fn nobody_prints_what_is_steered_through_an_effect_that_is_missing() {
     let mut anna = Rig::new("Anna");
     let (voice, _) = sing(&mut anna, 1);
