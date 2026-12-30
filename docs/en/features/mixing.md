@@ -73,7 +73,9 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 
 A very fast Release still follows the waves of a deep bass and roughens it. From 50 ms on it does not.
 
-Moss 0.2.13 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is silent until the side chain sounds.
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is quieter by the Range until the side chain sounds.
+
+**Update together if a third-party effect follows one of these four.** The files that Moss renders for others do not fit both versions. Whoever still has 0.2.13 or older hears the track without that effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
 
 ## Who can do what in a shared project
 
@@ -163,7 +165,7 @@ Moving or copying by whole bars, looping a region or splitting it in place can r
 
 **While a new render is pending**, after an edit or while the owner is offline, Moss tries these in order.
 
-1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name.
+1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name. Behind an instrument of Moss, it takes only a file with the notes and knobs of now, as one from Moss 0.2.13 can be.
 2. Audio without the missing effects. Later effects still run. Moss shows Without effects before the region name. Hover over the region to identify the missing plug-in. The region keeps playing.
 
 Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when it matches exactly, your plug-in windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.

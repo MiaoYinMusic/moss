@@ -356,7 +356,8 @@ impl Project {
     ///
     /// It is the same for copies in the same place of a bar.
     pub fn print_recipe(&self, passage: &Passage, segment: &Segment) -> Option<PrintRecipe> {
-        let found = self.print_hashes(passage, segment, Logarithms::SAME_EVERYWHERE);
+        let same = Logarithms::SAME_EVERYWHERE;
+        let found = self.print_hashes(passage, segment, same, Algorithms::Numbered);
         found.map(|found| found.0)
     }
 
@@ -365,11 +366,12 @@ impl Project {
         passage: &Passage,
         segment: &Segment,
         logarithms: Logarithms,
+        algorithms: Algorithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
         let (start, end) = (passage.start, passage.end);
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            let hash = self.effect_hash(slot, start, end, logarithms, Algorithms::Numbered)?;
+            let hash = self.effect_hash(slot, start, end, logarithms, algorithms)?;
             Some((*id, hash))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
@@ -846,9 +848,18 @@ impl Project {
 
     /// The print of a passage behind `segment`, as everything is now.
     pub fn exact_print(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
+        self.print_with(passage, segment, Algorithms::Numbered)
+    }
+
+    fn print_with(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        algorithms: Algorithms,
+    ) -> Option<&Print> {
         let mut accepted = self.accepted_logarithms(segment).iter();
         accepted.find_map(|logarithms| {
-            let (recipe, _) = self.print_hashes(passage, segment, *logarithms)?;
+            let (recipe, _) = self.print_hashes(passage, segment, *logarithms, algorithms)?;
             self.print(*self.prints.by_recipe.get(&recipe)?)
         })
     }
@@ -930,9 +941,11 @@ impl Project {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
-        // A stale print would hide somebody's new notes. Play them live.
+        // A stale print would hide somebody's new notes. Play them live. Only one from an older
+        // Moss has the notes and the settings of now.
         if matches!(passage.sound, PassageSound::Live { .. }) {
-            return None;
+            let print = self.print_with(passage, segment, Algorithms::LeftOut)?;
+            return is_here(print.file).then(|| vec![self.placed(passage, print)]);
         }
         let candidates = self.prints.by_effect.get(segment.through.last()?)?;
         let pieces = self.pieces(passage)?;
@@ -1082,7 +1095,8 @@ impl Project {
                 }
                 let mut input = None;
                 for segment in &segments {
-                    let hashes = self.print_hashes(&passage, segment, Logarithms::SAME_EVERYWHERE);
+                    let same = Logarithms::SAME_EVERYWHERE;
+                    let hashes = self.print_hashes(&passage, segment, same, Algorithms::Numbered);
                     let Some((recipe, effects)) = hashes else {
                         break;
                     };
@@ -1465,11 +1479,18 @@ mod tempo_tests {
         (e, track, segment)
     }
 
-    fn print(e: &mut Editor) {
-        let job = e
+    fn job(e: &Editor) -> PrintJob {
+        let mut jobs = e
             .project()
-            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
-            .remove(0);
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+        jobs.remove(0)
+    }
+
+    fn print(e: &mut Editor) {
+        publish(e, job(e));
+    }
+
+    fn publish(e: &mut Editor, job: PrintJob) {
         e.publish_print(&NewPrint {
             bpm: job.tempo.bpm_at(0.),
             frames: job
@@ -1635,5 +1656,58 @@ mod tempo_tests {
                 .unwrap();
             assert_eq!(FileHash(hash).to_string(), expected);
         }
+    }
+
+    /// Somebody else has printed the Echo with 0.2.13, where the Limiter sounded different. Until
+    /// they have a new Moss, there is nothing else from which everybody hears the Echo.
+    #[test]
+    fn a_print_with_the_old_sound_of_an_effect_stands_in_behind_a_live_instrument() {
+        let (mut e, track, _) = song(TrackKind::Instrument);
+        let synth = Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        let limiter = Device::BuiltIn(crate::BuiltIn {
+            effect: 5,
+            name: "Limiter".into(),
+        });
+        e.add_slot(track, synth, Some(0), None).unwrap();
+        let limiter = e.add_slot(track, limiter, Some(0), None).unwrap();
+        let clip = e.add_midi_clip(track, 0, 4 * Q, "").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        let note = |key| crate::NewNote {
+            start: 0,
+            length: Q,
+            key,
+            velocity: 100,
+            hold: Default::default(),
+        };
+        e.add_notes(source, &[note(60)]).unwrap();
+        let segment = e.project().segments(track).remove(0);
+        let mut old = job(&e);
+        assert!(matches!(old.passage.sound, PassageSound::Live { .. }));
+        let same = Logarithms::SAME_EVERYWHERE;
+        let hashes = (e.project()).print_hashes(&old.passage, &segment, same, Algorithms::LeftOut);
+        let now = old.recipe;
+        (old.recipe, old.effects) = hashes.unwrap();
+        assert_ne!(old.recipe, now);
+        publish(&mut e, old);
+
+        let older = |e: &Editor, is_here: bool| {
+            let p = e.project();
+            let passage = &p.passages(track)[0];
+            assert!(p.exact_print(passage, &segment).is_none());
+            p.older_print(passage, &segment, |_| true, |_| is_here)
+        };
+        let found = older(&e, true).unwrap();
+        assert_eq!((found[0].file, found[0].end), (FileHash([9; 32]), 4 * Q));
+        assert!(older(&e, false).is_none());
+        // It has the knobs and the notes of then, and would hide new ones.
+        e.turn_knobs(limiter, &[(0, Some(3.))]).unwrap();
+        assert!(older(&e, true).is_none());
+        e.turn_knobs(limiter, &[(0, None)]).unwrap();
+        assert!(older(&e, true).is_some());
+        e.add_notes(source, &[note(64)]).unwrap();
+        assert!(older(&e, true).is_none());
     }
 }
