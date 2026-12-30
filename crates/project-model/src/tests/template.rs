@@ -9,7 +9,7 @@ use super::*;
 use crate::project_file::REFUSED;
 use crate::{
     Automated, BuiltIn, ChangeKind, Choice, EditError, FolderError, InputChannels, NewMidiTake,
-    NewTake, NewTakes, ProjectFolder, Snapshot, UndoScope,
+    NewPrint, NewTake, NewTakes, ProjectFolder, Snapshot, UndoScope,
 };
 
 const LABEL: &str = "New from Template";
@@ -664,4 +664,51 @@ fn the_window_and_the_inputs_come_with_it() {
     );
     assert_eq!(local.inputs, [(voice, input)].into());
     assert_eq!((local.invite.as_ref(), local.person), (None, person(1).id));
+}
+
+/// The recipe of a print that hears a side chain names the newest file of that strip, also while an
+/// older one is right again.
+#[test]
+fn a_steered_print_finds_its_recipe_in_the_new_project() {
+    let mut e = editor(0);
+    let synth = || Device::Instrument {
+        number: 0,
+        name: "Synth".into(),
+    };
+    let [(key, level, _), (pad, _, gate)] = [0, 0].map(|start| {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        let synth = e.add_slot(track, synth(), None, None).unwrap();
+        e.chords(track, start, BAR);
+        let gate = e.add_slot(track, plugin("Gate", false), None, None);
+        (track, Automated::Knob(synth, 2014), gate.unwrap())
+    });
+    e.set_side_chain(&[gate], Some(key)).unwrap();
+    let mut print = |track, value: f64| {
+        e.delete_automation(&[level]).unwrap();
+        let points = [(0, 0.5), (BAR + BEAT / 40, 0.5), (BAR + BEAT / 20, value)];
+        e.add_points(level, &points).unwrap();
+        let jobs = e
+            .project()
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+        let job = jobs.into_iter().find(|job| job.passage.track == track);
+        let job = job.unwrap();
+        e.publish_print(&NewPrint {
+            file: FileHash(job.recipe),
+            job,
+            gain: 1.0,
+            bpm: e.project().bpm(),
+            frames: 100_000,
+        })
+        .unwrap();
+    };
+    print(key, 0.2);
+    print(key, 0.9);
+    // The first one is right again.
+    print(pad, 0.2);
+    let rack = Rack::new("steered");
+    rack.save(&e);
+    let again = rack.begin("Song", 1);
+    let p = again.project();
+    let found = p.exact_print(&p.passages(pad)[0], &p.segments(pad)[0]);
+    assert!(found.is_some());
 }

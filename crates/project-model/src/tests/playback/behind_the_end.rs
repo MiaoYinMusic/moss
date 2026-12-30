@@ -26,6 +26,13 @@ fn equalizer(e: &mut Editor, track: TrackId) -> SlotId {
     e.add_slot(track, eq, None, None).unwrap()
 }
 
+fn one_bar_of_audio(e: &mut Editor) -> TrackId {
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.trim_right(&[(clip, BAR)]).unwrap();
+    track
+}
+
 fn effect(e: &mut Editor, track: TrackId) -> SlotId {
     e.add_slot(track, plugin("Gate", false), None, None)
         .unwrap()
@@ -81,6 +88,13 @@ fn just_inside_and_outside(e: &mut Editor, track: TrackId, of: Automated, moment
         // At the end of the stretch it is still at the value it has at the end of the region.
         draw(e, of, &[(0, low), (first, low), (first + 1, high)]);
         assert_eq!(recipe(e, track, 0), level, "{of:?}");
+    }
+    // The effects die away with the value from where the stretch ends.
+    for (jump, counts) in [(BAR + moment, true), (BAR + moment + 1, false)] {
+        e.delete_automation(&[of]).unwrap();
+        let points = [(0, low), (jump, low), (jump, high)].map(|(at, to)| (at, to, Bend::STRAIGHT));
+        e.add_course(of, &points).unwrap();
+        assert_eq!(recipe(e, track, 0) != level, counts, "{of:?}");
     }
 }
 
@@ -141,9 +155,7 @@ fn a_curve_right_behind_the_end_counts_for_the_wave_synth() {
 #[test]
 fn a_curve_right_behind_the_end_counts_for_an_effect_on_audio() {
     counts_behind_the_end(|e| {
-        let track = e.audio_track();
-        let clip = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
-        e.trim_right(&[(clip, BAR)]).unwrap();
+        let track = one_bar_of_audio(e);
         (track, Automated::Knob(equalizer(e, track), 201))
     });
 }
@@ -306,48 +318,52 @@ fn copies_loop_passes_and_aliases_find_their_own_prints_in_either_order() {
     }
 }
 
-#[test]
-fn a_second_owners_curve_follows_the_file_that_goes_in() {
+/// `source` makes a region of one bar. The file of Anna's effect behind it is two bars long, and
+/// Ben has another effect behind that.
+fn counts_in_the_file_that_goes_in(source: impl Fn(&mut Editor) -> TrackId) {
     let mut band = Band::new(2);
     let anna = &mut band.editors[0];
-    let track = anna.audio_track();
-    let clip = anna.add_recording(track, two_bars(1), 0, 0, "").unwrap();
-    anna.trim_right(&[(clip, BAR)]).unwrap();
-    let first_eq = equalizer(anna, track);
+    let track = source(anna);
+    let first = Automated::Knob(equalizer(anna, track), 201);
     effect(anna, track);
-    let second_eq = equalizer(anna, track);
-    let first = Automated::Knob(first_eq, 201);
-    let second = Automated::Knob(second_eq, 201);
-    draw(anna, first, &[(0, 0.5)]);
-    draw(anna, second, &[(0, 0.5)]);
+    let second = Automated::Knob(equalizer(anna, track), 201);
+    let level = [(0, 0.5), (BAR, 0.5)];
+    draw(anna, first, &level);
+    draw(anna, second, &level);
     band.sync_all();
     effect(&mut band.editors[1], track);
     band.sync_all();
     let anna = &mut band.editors[0];
-    let input = jobs(anna).pop().unwrap();
+    let input = jobs(anna).remove(0);
     publish(anna, &input, 2, 2 * BAR_FRAMES);
-    let base = [recipe(anna, track, 0), recipe(anna, track, 1)];
-    draw(anna, second, &[(0, 0.5), (BAR, 0.5), (BAR + BAR / 2, 0.9)]);
-    assert_eq!(recipe(anna, track, 0), base[0]);
-    assert_ne!(recipe(anna, track, 1), base[1]);
-    draw(
-        anna,
-        second,
-        &[(0, 0.5), (2 * BAR, 0.5), (2 * BAR + BEAT / 20, 0.9)],
-    );
-    assert_ne!(recipe(anna, track, 1), base[1]);
-    draw(
-        anna,
-        second,
-        &[(0, 0.5), (2 * BAR + BEAT / 10, 0.5), (3 * BAR, 0.9)],
-    );
-    assert_eq!(recipe(anna, track, 1), base[1]);
-    draw(
-        anna,
-        first,
-        &[(0, 0.5), (BAR + BEAT / 5, 0.5), (BAR + BAR / 2, 0.9)],
-    );
-    assert_eq!([recipe(anna, track, 0), recipe(anna, track, 1)], base);
+    let recipes = |e: &Editor| [recipe(e, track, 0), recipe(e, track, 1)];
+    let base = recipes(anna);
+    let end = 2 * BAR + BEAT / 10;
+    for (from, to, counts) in [
+        (BAR + BEAT, BAR + 2 * BEAT, true),
+        (end - 2, end - 1, true),
+        (end, end + 1, false),
+    ] {
+        draw(anna, second, &[(0, 0.5), (from, 0.5), (to, 0.9)]);
+        let [before, behind] = recipes(anna);
+        assert_eq!((before, behind != base[1]), (base[0], counts), "{from}");
+    }
+    draw(anna, second, &level);
+    // Her own is only in her file, and that has followed the song for 50 ms.
+    draw(anna, first, &[(0, 0.5), (BAR + BEAT, 0.5), (2 * BAR, 0.9)]);
+    assert_eq!(recipes(anna), base);
+}
+
+#[test]
+fn a_second_owners_curve_follows_the_file_that_goes_in() {
+    counts_in_the_file_that_goes_in(one_bar_of_audio);
+    for number in [0, 3] {
+        counts_in_the_file_that_goes_in(|e| {
+            let (track, _) = instrument(e, number);
+            e.chords(track, 0, BAR);
+            track
+        });
+    }
 }
 
 #[test]
@@ -404,22 +420,22 @@ fn a_curve_follows_a_ringing_instrument_file_until_the_region_cuts_it() {
 }
 
 #[test]
-fn both_prints_keep_the_released_recipe_and_changing_back_finds_the_first() {
+fn both_prints_keep_the_recipe_of_a_level_curve_and_changing_back_finds_the_first() {
     let mut e = editor(0);
     let (track, slot) = instrument(&mut e, 0);
     e.chords(track, 0, BAR);
     effect(&mut e, track);
     let knob = Automated::Knob(slot, LEVEL_KNOBS[0]);
     draw(&mut e, knob, &moving_behind(0.5));
-    let legacy = recipe(&e, track, 0);
+    let level = recipe(&e, track, 0);
     let mut files = Vec::new();
     for (file, value) in [(1, 0.2), (2, 0.9)] {
         draw(&mut e, knob, &moving_behind(value));
         let todo = jobs(&e);
         assert_eq!(todo.len(), 1);
-        assert_ne!(todo[0].recipe, legacy);
+        assert_ne!(todo[0].recipe, level);
         let id = publish(&mut e, &todo[0], file, BAR_FRAMES + 2_400);
-        assert_eq!(e.project().print(id).unwrap().recipe, legacy);
+        assert_eq!(e.project().print(id).unwrap().recipe, level);
         files.push(id);
         assert!(jobs(&e).is_empty());
     }
@@ -435,7 +451,7 @@ fn both_prints_keep_the_released_recipe_and_changing_back_finds_the_first() {
 }
 
 #[test]
-fn a_print_from_an_older_moss_stands_in_until_the_curve_or_notes_are_printed() {
+fn a_print_with_another_end_stands_in_but_none_with_other_notes() {
     let mut band = Band::new(2);
     let anna = &mut band.editors[0];
     let (track, slot) = instrument(anna, 0);
@@ -544,29 +560,29 @@ fn others_go_on_with_the_file_that_its_owner_does_not_make_again() {
         let old = print(&mut band, 1, 2);
         draw(&mut band.editors[0], knob, &moving_behind(0.9));
         band.sync_all();
-        // Nothing of his is new, and she makes nothing.
+        let heard = |band: &Band| {
+            let p = band.editors[2].project();
+            let (passage, segments) = (&p.passages(his)[0], p.segments(his));
+            let last = segments.last().unwrap();
+            let is_exact = p.exact_print(passage, last).is_some();
+            let older = p.older_print(passage, last, |_| false, |_| true);
+            (is_exact, older.map(|parts| parts[0].print))
+        };
+        // Nothing of his is new, and she makes nothing. What others hear is older all the same.
         assert!(todo(&band, 1).is_empty(), "{steers}");
+        assert_eq!(heard(&band), (false, Some(old)));
         // Now something of his is.
         equalizer(&mut band.editors[1], his);
         effect(&mut band.editors[1], his);
         band.sync_all();
         let new = print(&mut band, 1, 3);
         assert!(todo(&band, 1).is_empty(), "{steers}");
-        let heard = |band: &Band| {
-            let p = band.editors[2].project();
-            let (passage, segments) = (&p.passages(his)[0], p.segments(his));
-            let last = segments.last().unwrap();
-            let exact = p.exact_print(passage, last).map(|print| print.id);
-            let older = p.older_print(passage, last, |_| false, |_| true);
-            exact.or_else(|| Some(older?[0].print))
-        };
-        assert_eq!(heard(&band), Some(new));
-        assert_ne!(old, new);
+        assert_eq!(heard(&band), (false, Some(new)));
 
         // As soon as she makes hers again, his follows once.
         print(&mut band, 0, 4);
         let last = print(&mut band, 1, 5);
         assert!([0, 1].iter().all(|who| todo(&band, *who).is_empty()));
-        assert_eq!(heard(&band), Some(last));
+        assert_eq!(heard(&band), (true, Some(last)));
     }
 }

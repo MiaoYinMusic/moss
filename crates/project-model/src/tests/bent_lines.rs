@@ -766,7 +766,8 @@ fn of_equal_points_without_a_bend_the_first_stays() {
     assert_eq!(kinds, [101, 100, 6].map(ControlKind::Controller));
 }
 
-/// What the files of the three plug-ins are kept under.
+/// What the files of the three plug-ins are kept under. The curves move on behind the regions, and
+/// that is not in it.
 fn recipes(e: &Editor) -> [String; 3] {
     let p = e.project();
     let tracks: Vec<_> = p.tracks_in_order().iter().map(|t| t.id).collect();

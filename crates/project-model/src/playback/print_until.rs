@@ -2,15 +2,16 @@
 
 use crate::{FlexMap, Passage, PassageSound, Print, Project, SAMPLE_RATE, Segment, Ticks, Version};
 
-/// For so many frames a print goes on behind the end of what goes in, because what is cut there
-/// rings on for a moment. The curves of the effects go on, too.
+/// For so many frames a print follows the song behind the end of its passage, or of the file that
+/// goes in if that ends later, because what is cut there rings on for a moment.
 pub const PRINT_RINGS_ON: f64 = 0.05 * SAMPLE_RATE;
 
 impl Project {
-    /// Where a file of `segment` stops following the song, in ticks of the song. Curves that move
-    /// later are not in it. `input` is the print that goes in.
+    /// Where a file of `segment` stops following the song, in ticks of the song. `input` is the
+    /// print that goes in.
     ///
-    /// Whoever renders it stops here, and the recipe takes the curves up to here.
+    /// Whoever renders it lets the song go on up to here, and then the effects only die away. The
+    /// recipe takes the curves up to here.
     pub fn print_until(
         &self,
         passage: &Passage,

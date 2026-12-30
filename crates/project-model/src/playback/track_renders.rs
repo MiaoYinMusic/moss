@@ -27,24 +27,31 @@ use crate::{
 pub(super) struct Stretch {
     start: Ticks,
     end: Ticks,
-    /// How far a curve counts that moves behind the end. `None` if none does, as in all versions
-    /// up to 0.2.13.
+    /// How far a curve counts that moves behind the end. `None` if only the time up to the end
+    /// counts, as in all versions up to 0.2.13.
     until: Option<Ticks>,
+    /// Of a strip that steers, an older print will do. Its owner may have an older Moss, which
+    /// does not make it again for what is behind the end.
+    takes_older: bool,
 }
 
 impl Stretch {
     pub(super) fn to_the_end(start: Ticks, end: Ticks) -> Self {
-        let until = None;
-        Self { start, end, until }
+        Self {
+            start,
+            end,
+            until: None,
+            takes_older: true,
+        }
     }
 }
 
 /// What a print is found by in the project.
 ///
 /// All versions up to 0.2.13 look for this recipe, so a curve counts in it up to the end of the
-/// passage. Only the hash of the last effect also says what is heard behind that. The others stay
-/// as those versions expect them where the print stands in for a newer one. The last effect is a
-/// plug-in, which hardly anybody has who needs the print.
+/// passage. Only the hash of the last effect also says what is heard behind that, and which older
+/// file has gone in. The others stay as those versions expect them where the print stands in for a
+/// newer one. The last effect is a plug-in, which hardly anybody has who needs the print.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrintKey {
     pub recipe: PrintRecipe,
@@ -389,8 +396,8 @@ impl Project {
         passages
     }
 
-    /// What the file behind `segment` is made of if somebody makes it now. `None` if what goes in
-    /// is not known.
+    /// What the file behind `segment` is made of if somebody makes it now, as a hash. `None` if
+    /// that is not known yet.
     ///
     /// It is the same for copies in the same place of a bar, except of what
     /// [goes with the song](Self::goes_with_the_song), and unless a curve moves right behind them.
@@ -420,8 +427,8 @@ impl Project {
         Some((input, key?))
     }
 
-    /// Each effect is only in the file of its own segment, and that follows the song for as long as
-    /// the file before it sounds.
+    /// Each effect is only in the file of its own segment, and that follows the song up to a moment
+    /// behind the file that goes in.
     fn origin(&self, passage: &Passage, segment: &Segment) -> Origin<'_> {
         let stretch = |segment: &Segment, input| Stretch {
             until: Some(self.print_until(passage, segment, input)),
@@ -436,7 +443,6 @@ impl Project {
                 stretches.resize(before.through.len(), stretch(before, input));
                 input = self.exact(passage, before, &stretches);
                 is_exact = input.is_some();
-                // Its owner may have an older Moss, which does not make it again.
                 input = input.or_else(|| self.common_print(passage, before, |_| true));
             }
         }
@@ -448,8 +454,8 @@ impl Project {
         }
     }
 
-    /// The keys of a print of which each effect hears so much of the song. `older` goes in and is not
-    /// as everything is now.
+    /// The key of a print in which each effect hears so much of the song. `older` is the file that
+    /// goes in if that is not as everything is now.
     fn print_key(
         &self,
         passage: &Passage,
@@ -464,11 +470,10 @@ impl Project {
         let heard =
             slots.map(|(id, stretch)| self.effect_hash(self.slot(*id)?, *stretch, logarithms));
         let mut heard = heard.collect::<Option<Vec<_>>>()?;
-        let older = older.iter().flat_map(|print| &print.effects);
-        heard
-            .iter_mut()
-            .zip(older)
-            .for_each(|(it, old)| *it = old.1);
+        if let Some(older) = older {
+            let in_file = heard.iter_mut().zip(&older.effects);
+            in_file.for_each(|(it, (_, old))| *it = *old);
+        }
         if !effects.iter().map(|(_, hash)| hash).eq(&heard) {
             let mut hash = Sha256::new();
             hash.update(b"behind the end 1");
@@ -712,8 +717,9 @@ impl Project {
         self.upstream(slots.iter().filter_map(|s| self.slot(*s)?.side_chain))
     }
 
-    /// The very files used by the recipe. Never substitute an older print
-    /// or render while making a permanent file for somebody else.
+    /// The very files used by the recipe. `None` if one of them is not there yet: something else
+    /// must not get into a permanent file for somebody else. Only for a print that differs in what
+    /// is behind its end, the newest one stands in.
     ///
     /// An instrument of Moss plays its own notes. Those that sound at `start`
     /// already are struck there, as at the left edge of a region.
@@ -723,12 +729,11 @@ impl Project {
         start: Ticks,
         end: Ticks,
     ) -> Option<Vec<(Passage, Option<Printed>)>> {
-        let exact = |p: &Passage, s: &Segment| {
+        let print_of = |p: &Passage, s: &Segment| {
             let exact = self.exact_print(p, s);
-            // Its owner may have an older Moss, which does not make it again.
             exact.or_else(|| self.common_print(p, s, |_| true))
         };
-        self.detector_passages_with(id, start, end, &exact)
+        self.detector_passages_with(id, start, end, &print_of)
     }
 
     fn detector_passages_with<'a>(
@@ -806,21 +811,19 @@ impl Project {
         Some(found)
     }
 
-    /// All curves count up to `until`. What plays counts up to `end`, because nothing that begins
-    /// later is in the print.
+    /// What begins to play at the end or later is not in the print. So only the curves count behind
+    /// it.
     fn detector_hash(
         &self,
         source: TrackId,
         stretch: Stretch,
         logarithms: Logarithms,
     ) -> Option<[u8; 32]> {
-        let Stretch { start, end, until } = stretch;
-        let passages = |id| match until {
-            Some(_) => self.detector_passages(id, start, end),
-            None => {
-                let common = |p: &Passage, s: &Segment| self.common_print(p, s, |_| true);
-                self.detector_passages_with(id, start, end, &common)
-            }
+        let Stretch { start, end, .. } = stretch;
+        let print_of = |p: &Passage, s: &Segment| {
+            let exact = stretch.until.and_then(|_| self.exact_print(p, s));
+            let common = || self.common_print(p, s, |_| true);
+            exact.or_else(|| stretch.takes_older.then(common)?)
         };
         let mut hash = Sha256::new();
         hash.update(b"side chain 1");
@@ -829,7 +832,7 @@ impl Project {
         for &id in &tracks {
             let t = self.track(id)?;
             self.hash_route(id, &tracks, stretch, logarithms, &mut hash)?;
-            for (p, print) in passages(id)? {
+            for (p, print) in self.detector_passages_with(id, start, end, &print_of)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
                     hash.update(print.file.0);
@@ -995,9 +998,14 @@ impl Project {
     }
 
     fn exact(&self, passage: &Passage, segment: &Segment, stretches: &[Stretch]) -> Option<&Print> {
+        let as_now = |stretch: &Stretch| Stretch {
+            takes_older: false,
+            ..*stretch
+        };
+        let stretches: Vec<_> = stretches.iter().map(as_now).collect();
         let mut accepted = self.accepted_logarithms(segment).iter();
         accepted.find_map(|&with| {
-            self.print_with(&self.print_key(passage, segment, stretches, None, with)?)
+            self.print_with(&self.print_key(passage, segment, &stretches, None, with)?)
         })
     }
 
@@ -1008,8 +1016,8 @@ impl Project {
         prints.find(|print| last(&print.effects) == last(&key.effects))
     }
 
-    /// The newest print that is exact for a Moss up to 0.2.13. Of what is heard behind the end of
-    /// the passage, it may be an older one.
+    /// The newest print that is exact for a Moss up to 0.2.13. What is heard behind the end of the
+    /// passage may be older.
     fn common_print(
         &self,
         passage: &Passage,
@@ -1063,7 +1071,8 @@ impl Project {
         }
     }
 
-    /// Parts of an older print that may stand in: the same recordings through the
+    /// An older print that may stand in. If only what is heard behind the end differs, it is the
+    /// whole one. Otherwise it is parts of one: the same recordings through the
     /// same effects, but trimmed in another way or with other settings. Effects for
     /// which `must_fit` must have the settings of now, because this computer could
     /// play them right.
@@ -1106,7 +1115,6 @@ impl Project {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
-        // Only what is heard behind the end can be another one.
         if let Some(print) = self.common_print(passage, segment, &is_here) {
             return Some(vec![self.placed(passage, print)]);
         }
@@ -1262,8 +1270,9 @@ impl Project {
                         break;
                     };
                     let is_mine = is_mine(segment);
-                    let is_there = self.exact_print(&passage, segment).is_some()
-                        || self.print_with(&key).is_some();
+                    // One that has older files in it is not exact, but nobody can make a better one.
+                    let is_there = self.print_with(&key).is_some()
+                        || self.exact_print(&passage, segment).is_some();
                     if is_there && !(is_mine && is_wanted_again(*track, &recipe)) {
                         continue;
                     }
@@ -1503,11 +1512,15 @@ impl Prints {
 /// A curve between two times, counted from the first. One that stays level is one
 /// value, wherever its points are.
 fn course(curve: &Curve, stretch: Stretch, logarithms: Logarithms) -> Vec<(Ticks, f64, Bend)> {
-    let Stretch { start, end, until } = stretch;
-    // Only what moves behind the end counts there, so that all other prints still fit. A point
-    // right where the file stops moves nothing any more.
-    let moves = |until: &Ticks| !curve.is_level(end as f64, *until as f64 - 0.5);
-    let end = until.filter(moves).unwrap_or(end);
+    let Stretch { start, end, .. } = stretch;
+    // Only a curve that moves behind the end counts there, so that all other prints still fit. The
+    // effects die away with the values from where the file stops following the song. So a jump
+    // right there counts, but not a line that leaves there.
+    let moves = |until: &Ticks| {
+        !curve.is_level(end as f64, *until as f64 - 0.5)
+            || curve.at(end as f64) != curve.at(*until as f64)
+    };
+    let end = stretch.until.filter(moves).unwrap_or(end);
     let (from, to) = (start as f64, end as f64);
     if curve.is_level(from, to) {
         return vec![(0, curve.at_with(from, logarithms), Bend::STRAIGHT)];

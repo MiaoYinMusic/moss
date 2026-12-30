@@ -1416,8 +1416,8 @@ fn what_steers_only_from_the_end_on_is_not_in_a_print() {
 }
 
 #[test]
-fn a_print_plan_ends_where_its_curves_stop_and_covers_its_clips() {
-    use moss_project_model::PRINT_RINGS_ON;
+fn a_print_plan_ends_where_its_curves_stop() {
+    use moss_project_model::{PRINT_RINGS_ON, PassageSound};
 
     let ben = Person {
         id: PersonId::from_raw(2),
@@ -1435,12 +1435,10 @@ fn a_print_plan_ends_where_its_curves_stop_and_covers_its_clips() {
                 let mut e = editor();
                 e.introduce(&ben).unwrap();
                 let mut material = Fake::default();
-                let ends_at = 3 * BAR;
-                let mut version_file = None;
                 let track = if source == "version" {
                     let (track, clip) = notes(&mut e);
                     let instrument = e.project().instrument(track).unwrap().id;
-                    version_file = Some(publish(&mut e, track, &clip));
+                    publish(&mut e, track, &clip);
                     e.hand_over_slot(instrument, ben.id).unwrap();
                     track
                 } else {
@@ -1492,102 +1490,52 @@ fn a_print_plan_ends_where_its_curves_stop_and_covers_its_clips() {
                 }
                 let job = next_job(&e);
                 let p = e.project();
-                let song = p.tempo();
                 let passage = &job.passage;
-                assert_eq!((passage.start, passage.end), (BAR, ends_at));
-                let input = job.input.map(|id| p.print(id).unwrap());
-                let mut old_clip_end = passage.end;
-                if let Some(input) = input {
-                    old_clip_end = passage.start
-                        + song.after_frames(passage.start, input.frames as f64).ceil() as Ticks;
-                } else if let Some(file) = version_file {
-                    let moss_project_model::PassageSound::Notes {
-                        version,
-                        zero,
-                        rings,
-                        ..
-                    } = passage.sound
-                    else {
-                        panic!("{passage:?}")
-                    };
-                    assert!(rings);
+                assert_eq!((passage.start, passage.end), (BAR, 3 * BAR));
+                if let PassageSound::Notes { version, zero, .. } = passage.sound {
                     let version = p.version(version).unwrap();
-                    let target = song.from(zero, zero + version.length);
-                    let (speed, map) = match (version.tempo.constant(), target.constant()) {
-                        (Some(from), Some(to)) => (to.get() / from.get(), None),
-                        _ if target != version.tempo => {
-                            let map = FlexMap::default().retimed(
-                                &version.tempo,
-                                &target,
-                                version.beat_zero,
-                                version.frames,
-                            );
-                            (1., Some(map))
-                        }
-                        _ => (1., None),
+                    let (speed, map) = p.version_stretch(version, zero);
+                    let end = version.frames as f64;
+                    let end = map.as_ref().map_or(end, |map| map.output_frame(end));
+                    let samples = Samples {
+                        data: vec![0.; 2 * (end / speed).round() as usize].into(),
+                        map,
+                        start: 0,
+                        speed,
                     };
-                    let output = |frame| {
-                        let frame = map.as_ref().map_or(frame, |map| map.output_frame(frame));
-                        (frame / speed).round() as u64
-                    };
-                    let frames = output(version.frames as f64);
-                    let first = output(version.beat_zero as f64);
-                    material.stretched.insert(
-                        file,
-                        Samples {
-                            data: vec![0.; 2 * frames as usize].into(),
-                            map,
-                            start: 0,
-                            speed,
-                        },
-                    );
-                    old_clip_end = if song.constant().is_some() {
-                        let per_tick = version.bpm.samples_per_tick(SAMPLE_RATE) / speed;
-                        let frames = version.frames as f64 - version.beat_zero as f64;
-                        zero + (frames / speed / per_tick).ceil() as Ticks
-                    } else {
-                        let left = (frames - first) as f64;
-                        passage.start + song.after_frames(passage.start, left).ceil() as Ticks
-                    };
+                    material.stretched.insert(version.file, samples);
                 }
-                let offset = if has_side_chain {
-                    0
-                } else {
-                    p.bars().at(passage.start).start
-                };
-                let end = if has_side_chain {
-                    let end = old_clip_end.max(passage.end);
-                    end + song.after_frames(end, PRINT_RINGS_ON).ceil() as Ticks
-                } else {
-                    let clock = song.from(offset, passage.end);
-                    let edge = passage.end - offset;
-                    let end = if old_clip_end > passage.end && song.constant().is_none() {
-                        let frames = song.frames_between(passage.end, old_clip_end);
-                        edge + clock.after_frames(edge, frames).ceil() as Ticks
-                    } else {
-                        old_clip_end - offset
-                    };
-                    end.max(edge) + clock.after_frames(end, PRINT_RINGS_ON).ceil() as Ticks
-                };
                 let print = PrintPlan::new(p, &material, &job).unwrap();
+                let input = job.input.and_then(|id| p.print(id));
                 let until = p.print_until(passage, &job.segment, input);
-                assert_eq!(print.range, passage.start - offset..until - offset);
-                assert!(
-                    print.range.end.abs_diff(end) <= 1,
+                assert_eq!(
+                    print.range.end - print.range.start,
+                    until - passage.start,
                     "{source}, {changes:?}, {has_side_chain}"
                 );
-                // What steers may ring on for longer.
-                let main = (print.plan.tracks.iter())
-                    .find(|t| t.key == key_of(track))
-                    .unwrap();
-                assert!(main.clips.iter().all(|clip| clip.end <= print.range.end));
+                // 50 ms behind whatever ends last on this strip. What steers may ring on for longer.
+                let mut tracks = print.plan.tracks.iter();
+                let strip = tracks.find(|t| t.key == key_of(track)).unwrap();
+                assert_eq!(strip.clips.len(), usize::from(source != "live"));
+                let end = print.range.start + passage.end - passage.start;
+                let end = strip
+                    .clips
+                    .iter()
+                    .map(|clip| clip.end)
+                    .fold(end, Ticks::max);
+                let moment = print.plan.tempo.after_frames(end, PRINT_RINGS_ON);
+                let expected = end + moment.ceil() as Ticks;
+                assert!(
+                    print.range.end.abs_diff(expected) <= 1,
+                    "{source}, {changes:?}, {has_side_chain}"
+                );
             }
         }
     }
 }
 
 #[test]
-fn a_synth_plays_its_older_print_while_the_new_curve_is_printed() {
+fn a_synth_plays_its_older_print_after_a_change_behind_the_end() {
     let mut e = editor();
     let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
     let synth = Device::Instrument {
