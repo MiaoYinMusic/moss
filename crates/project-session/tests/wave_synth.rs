@@ -1279,6 +1279,28 @@ fn load(rig: &mut Rig, slot: SlotId, name: &str) {
     rig.load_instrument_preset(slot, &preset).unwrap();
 }
 
+/// As with the presets of all other devices: what a hand has left does not go on over the new sound.
+#[test]
+fn a_sound_ends_what_goes_on_as_a_hand_has_left_it() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = lead(&mut rig);
+    let id = id(&rig, slot, "Filter Cutoff");
+    let cutoff = Automated::Knob(slot, id);
+    let stands = |rig: &Rig| Session::standing_knob(rig.project().slot(slot).unwrap(), id);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(200));
+    rig.set_value(cutoff, 0.123).unwrap();
+    rig.play_for(Duration::from_millis(200));
+    assert_ne!(rig.knob(slot, id), stands(&rig));
+    let preset = presets(&rig).all().swap_remove(0);
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    // It glides to the new value.
+    rig.play_for(Duration::from_secs(1));
+    let (heard, stands) = (rig.knob(slot, id).unwrap(), stands(&rig).unwrap());
+    assert!((heard / stands - 1.).abs() < 1e-6, "{heard}, not {stands}");
+}
+
 fn save(rig: &mut Rig, slot: SlotId, name: &str, replace: bool) -> Result<String, String> {
     let saved = rig.save_instrument_preset(slot, name, "Bass", replace);
     saved.map_err(|error| error.to_string())
