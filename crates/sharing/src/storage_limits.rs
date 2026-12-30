@@ -234,7 +234,7 @@ impl StorageLimits {
 }
 
 impl Usage {
-    // Only names immediately under the root identify projects. All
+    // Only directories immediately under the root identify projects. All
     // files still count towards the folder limit, even outside projects.
     fn count(&mut self) -> io::Result<()> {
         let now = SystemTime::now();
@@ -243,9 +243,12 @@ impl Usage {
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let mut failed = None;
-            let mut totals = count_entry(&entry, now, &mut failed)?;
+            let mut totals = count_entry(&entry, now, &mut failed);
             let name = entry.file_name();
-            let project = name.to_str().and_then(|s| crate::decode(s).ok());
+            let project = match entry.file_type()?.is_dir() {
+                true => name.to_str().and_then(|s| crate::decode(s).ok()),
+                false => None,
+            };
             if let Some(error) = failed {
                 // Whoever has the project open still writes into it, so what was known
                 // of it counts. Otherwise its limit would begin again with every count.
@@ -346,14 +349,35 @@ fn available(root: &Path) -> Option<u64> {
     Some(u64::try_from(bytes).unwrap_or(u64::MAX))
 }
 
-/// What can be read of a folder. If that is not all, `failed` says why.
-fn count_folder(folder: &Path, now: SystemTime, failed: &mut Option<io::Error>) -> Totals {
+/// What can be read of a file, or of a folder and everything in it. If that is not all,
+/// `failed` says why.
+fn count_entry(entry: &fs::DirEntry, now: SystemTime, failed: &mut Option<io::Error>) -> Totals {
     let mut totals = Totals::default();
     let mut count = || -> io::Result<()> {
-        for entry in fs::read_dir(folder)? {
-            let more = count_entry(&entry?, now, failed)?;
-            totals.bytes = totals.bytes.saturating_add(more.bytes);
-            totals.files += more.files;
+        let meta = entry.metadata()?;
+        let path = entry.path();
+        if meta.is_dir() {
+            for entry in fs::read_dir(path)? {
+                let nested = count_entry(&entry?, now, failed);
+                totals.bytes = totals.bytes.saturating_add(nested.bytes);
+                totals.files += nested.files;
+            }
+        } else if meta.is_file() {
+            let media = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            if media
+                && path.extension().is_some_and(|ext| ext == "part")
+                && now
+                    .duration_since(meta.modified()?)
+                    .is_ok_and(|age| age >= DAY)
+                && fs::remove_file(&path).is_ok()
+            {
+                return Ok(());
+            }
+            totals.bytes = meta.len();
+            totals.files = u64::from(media);
         }
         Ok(())
     };
@@ -361,38 +385,6 @@ fn count_folder(folder: &Path, now: SystemTime, failed: &mut Option<io::Error>) 
         *failed = Some(error);
     }
     totals
-}
-
-fn count_entry(
-    entry: &fs::DirEntry,
-    now: SystemTime,
-    failed: &mut Option<io::Error>,
-) -> io::Result<Totals> {
-    let meta = entry.metadata()?;
-    if meta.is_dir() {
-        return Ok(count_folder(&entry.path(), now, failed));
-    }
-    if !meta.is_file() {
-        return Ok(Totals::default());
-    }
-    let path = entry.path();
-    let media = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-    if media
-        && path.extension().is_some_and(|ext| ext == "part")
-        && now
-            .duration_since(meta.modified()?)
-            .is_ok_and(|age| age >= DAY)
-        && fs::remove_file(&path).is_ok()
-    {
-        return Ok(Totals::default());
-    }
-    Ok(Totals {
-        bytes: meta.len(),
-        files: u64::from(media),
-    })
 }
 
 #[cfg(test)]
@@ -440,11 +432,18 @@ mod tests {
 
         #[test]
         fn a_song_that_cannot_be_read_any_more_keeps_its_count() {
+            // Without the right to its names, and without the right to what they stand for.
+            for mode in [0o000, 0o400] {
+                keeps_its_count(mode);
+            }
+        }
+
+        fn keeps_its_count(mode: u32) {
             let (temp, song) = data();
             let space = StorageLimits::open(&temp.0, 1000, 0, 300).unwrap();
             let mut song_space = space.project(SONG);
             song_space.max_files = 1;
-            let Some(closed) = Closed::new(song) else {
+            let Some(closed) = Closed::with(song, mode) else {
                 return;
             };
             space.refresh().unwrap();

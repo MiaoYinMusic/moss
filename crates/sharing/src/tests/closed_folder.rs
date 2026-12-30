@@ -1,6 +1,7 @@
 //! A folder that nobody may read, as it can be after its files came back with `sudo`.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -10,9 +11,14 @@ pub struct Closed(PathBuf);
 impl Closed {
     /// None for root, who may read everything.
     pub fn new(folder: PathBuf) -> Option<Self> {
+        Self::with(folder, 0o000)
+    }
+
+    pub fn with(folder: PathBuf, mode: u32) -> Option<Self> {
         let closed = Self(folder);
-        closed.allow(0o000);
-        fs::read_dir(&closed.0).is_err().then_some(closed)
+        closed.allow(mode);
+        let inside = fs::metadata(closed.0.join("nothing")).unwrap_err();
+        (inside.kind() == io::ErrorKind::PermissionDenied).then_some(closed)
     }
 
     fn allow(&self, mode: u32) {
