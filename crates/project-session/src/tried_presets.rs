@@ -31,7 +31,8 @@ fn preview(
         Ok(()) => Ok(()),
         Err(error) => {
             problem = Some(error);
-            Err(EditError::Impossible("the preset could not be loaded"))
+            // Only ends the preview. The reason is in `problem`.
+            Err(EditError::NoSuchSlot(slot))
         }
     });
     if let Some(error) = problem {

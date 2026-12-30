@@ -2918,9 +2918,6 @@ msgstr "底鼓"
 msgid "Kind"
 msgstr "类型"
 
-msgid "Kit Level"
-msgstr "套鼓电平"
-
 msgid "Knee"
 msgstr "拐点"
 
