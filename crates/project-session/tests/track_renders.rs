@@ -4265,6 +4265,58 @@ fn missing_sampler_layer_is_reported_and_kept() {
 }
 
 #[test]
+fn missing_sampler_layer_fading_in_is_reported() {
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let low = rig.add_zone_from_recording(slot, source).unwrap();
+    let missing = FileHash([81; 32]);
+    rig.edit(|e| {
+        let mut zone = *e.project().zone(low).unwrap().1;
+        zone.velocities = (1, 63);
+        e.change_zone(low, zone)
+    })
+    .unwrap();
+    let mut high = moss_project_model::Zone::new(missing, 48000);
+    high.velocities = (64, 127);
+    rig.add_zone(slot, high).unwrap();
+    let clip = rig
+        .edit(|e| {
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(
+                source,
+                &[NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: BEAT / 2,
+                    key: 60,
+                    velocity: 60,
+                }],
+            )?;
+            Ok(clip)
+        })
+        .unwrap();
+    for (width, reported) in [(16., true), (0., false)] {
+        rig.edit(|e| e.turn_knobs(slot, &[(2048, Some(width))]))
+            .unwrap();
+        let clip = rig.project().clip(clip).unwrap();
+        let unavailable = rig.unavailable_audio(clip, 0..BAR);
+        assert_eq!(
+            unavailable.iter().any(|audio| audio.file == missing),
+            reported,
+            "{width}"
+        );
+    }
+}
+
+#[test]
 fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     let mut rig = Rig::new("Anna");
     let (a, _) = sing(&mut rig, 1);
