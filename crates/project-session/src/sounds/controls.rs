@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media_files::Peaks;
-use moss_project_model::{ClipId, Device, FileHash, Slot, SlotId, Ticks, TrackId};
+use moss_project_model::{ClipId, Device, FileHash, Project, Slot, SlotId, Ticks, TrackId};
 
 use super::Analysis;
 use crate::playback_plan::{self, Material, RegionSound, Shape};
@@ -68,6 +68,50 @@ pub enum BounceRange {
     Song,
     Cycle,
     Ticks(Ticks, Ticks),
+}
+
+/// The ranges of a bounce that have a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedRange {
+    Song,
+    /// Also while the cycle is off.
+    Cycle,
+    /// What is selected, from the first start to the last end.
+    Regions,
+}
+
+/// Where they are now. One that is not there is `None`, and none of them is empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NamedRanges {
+    song: Option<(Ticks, Ticks)>,
+    cycle: Option<(Ticks, Ticks)>,
+    regions: Option<(Ticks, Ticks)>,
+}
+
+impl NamedRanges {
+    pub fn of(project: &Project, cycle: Option<(Ticks, Ticks)>, regions: &[ClipId]) -> Self {
+        Self {
+            song: Some((0, project.end())).filter(|(start, end)| start < end),
+            cycle,
+            regions: range_of_regions(project, regions),
+        }
+    }
+
+    pub fn get(&self, name: NamedRange) -> Option<(Ticks, Ticks)> {
+        match name {
+            NamedRange::Song => self.song,
+            NamedRange::Cycle => self.cycle,
+            NamedRange::Regions => self.regions,
+        }
+    }
+}
+
+/// From the first start to the last end of these regions, with their loops.
+pub fn range_of_regions(project: &Project, regions: &[ClipId]) -> Option<(Ticks, Ticks)> {
+    let regions = regions.iter().filter_map(|&id| project.clip(id));
+    regions
+        .map(|clip| (clip.start, clip.repeats_until))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
 pub(crate) struct Import {

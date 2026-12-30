@@ -18,7 +18,7 @@ use moss_media_files::{Format, WRITES_M4A};
 use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
-use crate::{BounceRange, Session, SessionError};
+use crate::{BounceRange, NamedRange, NamedRanges, Session, SessionError};
 pub use names::NameTemplate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -638,9 +638,10 @@ impl Session {
     }
 
     fn bounce_range(&self, range: BounceRange) -> Result<(Ticks, Ticks), SessionError> {
+        let named = NamedRanges::of(self.project(), self.core.transport.cycle, &[]);
         let (start, end) = match range {
-            BounceRange::Song => (0, self.project().end()),
-            BounceRange::Cycle => self.core.transport.cycle.ok_or_else(|| {
+            BounceRange::Song => named.get(NamedRange::Song).unwrap_or_default(),
+            BounceRange::Cycle => named.get(NamedRange::Cycle).ok_or_else(|| {
                 SessionError::say("There is no cycle range. Drag one in the ruler first.")
             })?,
             BounceRange::Ticks(start, end) => (start, end),

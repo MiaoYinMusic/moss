@@ -306,11 +306,8 @@ impl Timeline {
     }
 
     pub fn selection_range(&self, cx: &Context<Self>) -> Option<(Ticks, Ticks)> {
-        let mut clips = self.document.read(cx).selected_regions();
-        let first = clips.next()?;
-        Some(clips.fold((first.start, first.repeats_until), |(a, b), c| {
-            (a.min(c.start), b.max(c.repeats_until))
-        }))
+        let w = self.document.read(cx);
+        moss_project_session::range_of_regions(w.project(), &w.selection().regions)
     }
 
     pub fn edit_selection(

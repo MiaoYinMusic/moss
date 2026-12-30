@@ -50,7 +50,9 @@ use moss_project_model::{
 };
 
 pub use audio_cache::{Analysis, Pitches};
-pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
+pub use controls::{
+    BounceRange, FileState, NamedRange, NamedRanges, SlotState, SlotStatus, range_of_regions,
+};
 pub use export::join::Joined;
 pub use export::levels::*;
 pub use file_overviews::FileOverview;
