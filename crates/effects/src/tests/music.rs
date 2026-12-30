@@ -414,17 +414,23 @@ pub fn song() -> Sound {
     ])
 }
 
-/// A guitar into a bad cable. `mains` is the tone of the socket.
+/// A bad cable alone. `mains` is the tone of the socket. Each of its ten overtones is 3 dB quieter
+/// than the one before.
 pub fn hum(mains: f64) -> Sound {
-    let tones = [(1., 0.02), (2., 0.012), (3., 0.01), (5., 0.006)];
-    let mut to = electric_guitar();
-    for (i, frame) in to.iter_mut().enumerate() {
+    let tones = (1..=11).map(f64::from);
+    let tones: Vec<_> = tones.map(|k| (k, 0.02 * 0.708_f64.powf(k - 1.))).collect();
+    let at = |i: usize| {
         let t = i as f64 / RATE;
-        let hum: f64 = tones
-            .iter()
-            .map(|(k, loud)| loud * (TAU * mains * k * t).sin())
-            .sum();
-        *frame = frame.map(|x| x + hum);
-    }
-    to
+        let tones = tones.iter();
+        tones
+            .map(|(k, loud)| loud * (TAU * mains * k * t + k).sin())
+            .sum()
+    };
+    (0..FRAMES).map(|i| [at(i); 2]).collect()
+}
+
+/// A guitar into it.
+pub fn guitar_and_hum(mains: f64) -> Sound {
+    let pairs = electric_guitar().into_iter().zip(hum(mains));
+    pairs.map(|(a, b)| [a[0] + b[0], a[1] + b[1]]).collect()
 }

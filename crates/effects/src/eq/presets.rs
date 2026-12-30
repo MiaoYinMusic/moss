@@ -290,16 +290,15 @@ pub const PRESETS: &[Preset] = &[
     },
 ];
 
-/// Narrow notches at the tone of the mains and its loudest overtones. A notch needs no gain, so
-/// Moss up to 0.2.13 plays nothing there.
-const fn hum(mains: f64) -> [(u16, f64); 12] {
-    let mut knobs = [(0, 0.); 12];
-    let times = [1., 2., 3., 5.];
+/// Narrow notches at the tone of the mains and its first overtones. A notch needs no gain, so
+/// Moss up to 0.2.13 plays nothing on these bands. On the first and the last, it would cut.
+const fn hum(mains: f64) -> [(u16, f64); 18] {
+    let mut knobs = [(0, 0.); 18];
     let mut i = 0;
-    while i < 4 {
-        let band = (i as u16 + 3) * 100;
+    while i < 6 {
+        let band = (i as u16 + 2) * 100;
         knobs[3 * i] = (band + 5, kind(Notch));
-        knobs[3 * i + 1] = (band + 1, mains * times[i]);
+        knobs[3 * i + 1] = (band + 1, mains * (i as f64 + 1.));
         knobs[3 * i + 2] = (band + 3, 30.);
         i += 1;
     }

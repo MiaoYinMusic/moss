@@ -19,8 +19,8 @@ fn music_for(name: &str) -> (Sound, Option<Sound>) {
         "Piano" => music::piano(),
         "Room for the Voice" => return (music::pad(), Some(music::voice())),
         "Mix Gentle" | "Mono Bass" => music::song(),
-        "Hum 50 Hz" => music::hum(50.),
-        "Hum 60 Hz" => music::hum(60.),
+        "Hum 50 Hz" => music::guitar_and_hum(50.),
+        "Hum 60 Hz" => music::guitar_and_hum(60.),
         _ => panic!("Choose the music for {name}"),
     };
     (sound, None)
@@ -94,6 +94,21 @@ fn a_bass_with_a_preset_keeps_its_peaks() {
             let higher = peak(&played) - peak(&sound);
             assert!(higher < 2., "{name}, {hz} Hz: {higher:+.1} dB");
         }
+    }
+}
+
+/// Each notch takes one overtone, and there are more of them than notches.
+#[test]
+fn a_preset_against_hum_takes_most_of_it_and_little_of_a_voice() {
+    for mains in [50., 60.] {
+        let knobs = preset(&format!("Hum {mains} Hz"));
+        let change = |sound: &Sound| {
+            let played = two_bars(&mut Playing::new(RATE, &knobs), sound);
+            loudness(&played) - loudness(sound)
+        };
+        let (hum, voice) = (change(&music::hum(mains)), change(&music::voice()));
+        assert!(hum < -15., "{mains} Hz: {hum:.1} dB");
+        assert!(voice > -0.6, "{mains} Hz: {voice:.1} dB");
     }
 }
 
