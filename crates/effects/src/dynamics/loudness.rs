@@ -16,7 +16,8 @@ pub struct Loudness {
     pub momentary: f64,
     pub short_term: f64,
     pub integrated: f64,
-    /// Linear, and never too low.
+    /// Linear. At most the ceiling, and with music never too low. Only noise that is loud right up
+    /// to half the rate can pass the ceiling between the samples, by 0.2 dB.
     pub true_peak: f32,
     /// dB, positive for attenuation.
     pub reduction: f32,

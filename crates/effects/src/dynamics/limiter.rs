@@ -1,4 +1,4 @@
-//! The Limiter: no true peak passes the ceiling, and the gain does not follow the wave of a bass.
+//! The Limiter: no true peak of music passes the ceiling, and the gain does not follow the wave of a bass.
 
 use super::loudness::{Board, Meter};
 use super::speed;
@@ -386,7 +386,7 @@ impl Dsp for Limiter {
         }
         let limit = f64::from(limit);
         let out = out.map(|v| v.clamp(-limit, limit));
-        // A true peak lies between what the detector finds of it and the ceiling.
+        // The true peak of music lies between what the detector finds and the ceiling.
         self.meter.add(out, found.min(ceiling), self.gain);
         out
     }
