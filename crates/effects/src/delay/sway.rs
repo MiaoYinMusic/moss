@@ -1,7 +1,7 @@
 //! What moves the heads all the time. It is a function of the place in the song, so that
 //! somebody who starts in the middle, and every bounce, hears the same.
 
-use super::glide::{Cell, Slope};
+use super::glide::{Cell, Slope, smooth};
 use moss_sound_kit::{scatter, sine};
 use std::f64::consts::TAU;
 
@@ -78,7 +78,7 @@ fn wander(at: f64) -> f64 {
         let number = (whole as i64 + next) as u32;
         f64::from(scatter(number)) / 2_f64.powi(31) - 1.
     });
-    a + (b - a) * t * t * (3. - 2. * t)
+    a + (b - a) * smooth(t)
 }
 
 impl Sway {

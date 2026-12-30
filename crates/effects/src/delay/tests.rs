@@ -1000,7 +1000,20 @@ fn characters_change_without_a_click() {
         ("Tape to Analog", &[TAPE], &[ANALOG], &[]),
         ("Analog to Digital", &[ANALOG], &[DIGITAL], &[]),
         ("Time in Analog", &[ANALOG], &[(2, 120.)], &[1000., 5000.]),
-        ("Feedback to 110", none, &[(3, 110.)], &[1000.]),
+        // What holds the loop has overtones of a tone, too.
+        ("Feedback to 110", none, &[(3, 110.)], &[220., 1000.]),
+        (
+            "Drive off in Analog",
+            &[ANALOG, (13, 24.), (10, 0.), (11, 100.)],
+            &[(13, 0.)],
+            &[220., 1000., 5000.],
+        ),
+        (
+            "Drive off in Tape",
+            &[TAPE, (13, 24.), (10, 0.), (11, 100.)],
+            &[(13, 0.)],
+            &[220., 1000., 5000.],
+        ),
     ] {
         assert_no_click(name, before, after, skipped);
     }

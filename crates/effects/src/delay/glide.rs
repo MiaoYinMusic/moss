@@ -41,6 +41,13 @@ impl Slope {
     }
 }
 
+/// From 0 to 1 without a corner at the ends. Under a deep tone, the corners of a straight line
+/// are heard as two clicks.
+#[inline(always)]
+pub(super) fn smooth(t: f64) -> f64 {
+    t * t * (3. - 2. * t)
+}
+
 /// Knobs that go to a new value together and arrive at the end of a cell.
 pub(super) struct Glide<const N: usize> {
     /// The frames that they take, whole cells.

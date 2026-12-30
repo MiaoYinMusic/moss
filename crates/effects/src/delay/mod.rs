@@ -20,7 +20,7 @@ use crate::{Dsp, Frame, Settings, ducker::Ducker};
 use cuts::{Cuts, Filter, Keeps};
 use diffusion::{Diffusion, Places};
 pub use echoes::{Echo, delay_echoes, delay_times};
-use glide::{CELL, Cell, Glide, Slope};
+use glide::{CELL, Cell, Glide, Slope, smooth};
 use heads::Heads;
 use line::Line;
 pub use presets::PRESETS;
@@ -433,7 +433,7 @@ impl Delay {
             }
         }
 
-        let machine = self.stage.presence.at(frame);
+        let machine = smooth(self.stage.presence.at(frame));
         let mut moving = [0.; 2];
         for i in 0..2 {
             moving[i] = heard[i] - self.constant[i];
@@ -478,8 +478,12 @@ impl Delay {
             .slopes
             .map_or([0.; 2], |sway| sway.map(|s| s.at(frame)));
         let at = [0, 1].map(|side| self.heads.slopes[side].at(frame) + sway[side]);
-        let next = (self.heads.fade.as_ref())
-            .map(|(next, fade)| ([next[0] + sway[0], next[1] + sway[1]], fade.at(frame)));
+        let next = (self.heads.fade.as_ref()).map(|(next, fade)| {
+            (
+                [next[0] + sway[0], next[1] + sway[1]],
+                smooth(fade.at(frame)),
+            )
+        });
         let read = |line: &Line, earlier: [f64; 2]| {
             [0, 1].map(|side| {
                 let read = |at: f64| line.between((at - earlier[side]).max(2.), side);
@@ -495,7 +499,7 @@ impl Delay {
         let earlier = self.diffusion.earlier.map(|slope| slope.at(frame));
         let washed = read(&self.line, earlier);
         let washed = self.diffusion.run(frame, washed);
-        let presence = self.diffusion.presence.at(frame);
+        let presence = smooth(self.diffusion.presence.at(frame));
         if presence == 1. {
             washed
         } else {
