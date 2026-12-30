@@ -324,6 +324,65 @@ fn a_bounce_plays_on_while_a_delay_holds_the_last_note() {
 }
 
 #[test]
+fn a_bounce_keeps_the_echo_that_a_late_hold_brings_back() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let synth = rig.insert_instrument(track, Instrument::Synth).unwrap();
+    rig.turn_knobs(synth, &[(2009, Some(20.))]).unwrap();
+    let delay = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    // At 60 BPM the first echo comes after a quarter of a second.
+    let knobs = [
+        (0, 1.),
+        (1, 7.),
+        (3, 0.),
+        (6, 20.),
+        (7, 20_000.),
+        (10, 0.),
+        (11, 100.),
+    ];
+    rig.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    let note = NewNote {
+        hold: Default::default(),
+        start: 13 * BEAT / 4,
+        length: 13 * BEAT / 20,
+        key: 60,
+        velocity: 100,
+    };
+    let on = BAR + 3 * BEAT;
+    let off = BAR + 5 * BEAT;
+    // After the short echo is over, a whole note can still reach the sound.
+    let times = [(on - 1, 7. / 20.), (on, 19. / 20.)];
+    let hold = [(on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    rig.edit(|e| {
+        e.group("Song", |e| {
+            e.set_bpm(Bpm::new(60.).unwrap())?;
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])?;
+            e.add_points(Automated::Knob(delay, 1), &times)?;
+            e.add_points(Automated::Knob(delay, 22), &hold)
+        })
+    })
+    .unwrap();
+    rig.tick();
+    rig.play_from(0);
+    let live = levels(&rig.play_for(Duration::from_secs(8)));
+    rig.stop();
+    assert!(live[12] < -70. && live[14] > -45., "{live:.1?}");
+
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = levels(&samples(&path));
+    let echo = bounce.get(14).copied().unwrap_or(-120.);
+    assert!(echo > -45., "{bounce:.1?}");
+}
+
+#[test]
 fn when_nothing_plays_a_fader_puts_one_point() {
     let mut rig = Rig::new("Anna");
     let track = steady(&mut rig, "Voice");

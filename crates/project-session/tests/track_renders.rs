@@ -5477,3 +5477,47 @@ fn somebody_without_the_plug_in_hears_a_hold_end_where_its_curve_ends() {
         }
     }
 }
+
+#[test]
+fn a_print_keeps_the_echo_that_a_late_hold_brings_back() {
+    let mut rig = Rig::new("Anna");
+    rig.edit(|e| e.set_bpm(moss_project_model::Bpm::new(60.).unwrap()))
+        .unwrap();
+    let (track, _) = sing(&mut rig, 1);
+    let delay = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    let knobs = [
+        (0, 1.),
+        (1, 7.),
+        (3, 0.),
+        (6, 20.),
+        (7, 20_000.),
+        (10, 0.),
+        (11, 100.),
+    ];
+    rig.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    let end = rig.project().passages(track)[0].end;
+    let (on, off) = (end + 3 * BEAT, end + 5 * BEAT);
+    // After the short echo is over, a whole note can still reach the sound.
+    let times = [(on - 1, 7. / 20.), (on, 19. / 20.)];
+    let hold = [(on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    rig.edit(|e| {
+        e.add_points(Automated::Knob(delay, 1), &times)?;
+        e.add_points(Automated::Knob(delay, 22), &hold)
+    })
+    .unwrap();
+    add_effect(&mut rig, track, effect(), 1);
+    rig.render_track(track).unwrap();
+    let printed = |s: &Session| {
+        let p = s.project();
+        p.exact_print(&p.passages(track)[0], &p.segments(track)[0])
+            .map(|print| print.file)
+    };
+    rig.until("the print is there", |s| printed(s).is_some());
+    let file = printed(&rig).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let path = store.path(&moss_media_files::Hash(file.0)).unwrap();
+    let sound = read(&path);
+    let echo = sound.get(11 * 48_000..).map_or(0., peak);
+    assert!(echo > 0.01, "late echo peak: {echo}");
+}

@@ -443,7 +443,7 @@ impl PrintPlan {
         let notes_of_file = project.notes_of_file(job);
         let until = project.print_end(passage, &job.segment);
         let tail = match until > passage.end {
-            true => Tail::Playing { may_return: false },
+            true => Tail::Playing { may_return: true },
             false => Tail::Stopped,
         };
         if !sources.is_empty() {
