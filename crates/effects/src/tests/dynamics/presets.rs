@@ -308,18 +308,22 @@ fn a_preset_of_a_gate_keeps_the_part_and_takes_what_is_between() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// On every beat, as in most music that pumps.
+fn kicks() -> Sound {
+    let kick = music::kick();
+    (0..FRAMES).map(|i| kick[i % BEAT]).collect()
+}
+
+const BEAT: usize = FRAMES / 8;
+
 /// They have nothing to make up for: the sound is as loud as before whenever the key is silent.
 #[test]
 fn a_preset_that_ducks_steps_back_for_the_key_and_returns() {
+    let mut wrong = vec![];
     for (effect, name, sound, key) in [
-        (
-            Compressor,
-            "Duck to Side Chain",
-            music::pad(),
-            music::kick(),
-        ),
-        (Gate, "Kick Ducks Bass", music::bass(), music::kick()),
-        (Gate, "Kick Ducks Pads", music::pad(), music::kick()),
+        (Compressor, "Duck to Side Chain", music::pad(), kicks()),
+        (Gate, "Kick Ducks Bass", music::bass(), kicks()),
+        (Gate, "Kick Ducks Pads", music::pad(), kicks()),
         (
             Gate,
             "Voice Ducks Music",
@@ -338,17 +342,22 @@ fn a_preset_that_ducks_steps_back_for_the_key_and_returns() {
             };
             10. * (power(&played.sound) / power(&sound)).log10()
         };
-        // Behind the last sound of the key, in the two bars.
-        let quiet = key.iter().rposition(|x| x[0].abs() > db(-50.)).unwrap();
-        println!(
-            "{name:18} at most {:.1} of {range} dB, {:+.1} dB in all, {:+.2} at the end, {:.0} ms after the key",
+        // The 20 ms before it steps back for the next beat.
+        let back = (1..=8).map(|beat| gain(beat * BEAT - 1200, 960));
+        let back = back.fold(0., f64::min);
+        let line = format!(
+            "{name:18} at most {:.1} of {range} dB, {:+.1} dB in all, {back:+.1} before a beat",
             played.most,
             loudness(&played.sound) - loudness(&sound),
-            gain(FRAMES - 960, 960),
-            (FRAMES - quiet) as f64 / 48.
         );
-        assert!((played.most - range).abs() < 0.2, "{name}: {}", played.most);
+        println!("{line}");
+        // Nobody sings on each beat.
+        let returns = back > -1.5 || name == "Voice Ducks Music";
+        if (played.most - range).abs() > 0.2 || !returns {
+            wrong.push(line);
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// With the same push over the ceiling, so that only the purpose makes the difference.
@@ -494,8 +503,7 @@ fn write_clips() {
         &bars.each_ref().map(Vec::as_slice),
     );
 
-    let (pad, kick, _) = part_for("Duck to Side Chain");
-    let kick = kick.unwrap();
+    let (pad, kick) = (music::pad(), kicks());
     let knobs = preset(Compressor, "Duck to Side Chain");
     let ducked = through(Compressor, &knobs, &pad, Some(&kick)).sound;
     let with_kick = |pad: &Sound| -> Sound {
