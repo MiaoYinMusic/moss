@@ -6,7 +6,7 @@ use super::*;
 use crate::commands::{Bounce, ExportTrack, Undo};
 use moss_project_model::{Automated, SlotId, UndoScope};
 use moss_project_session::instrument_presets::{InstrumentPreset, InstrumentPresets, Sound};
-use moss_project_session::{FactoryDevice, Instrument, wave_synth};
+use moss_project_session::{Changed, FactoryDevice, Instrument, wave_synth};
 
 const WAVE: FactoryDevice = FactoryDevice::Instrument(Instrument::WaveSynth);
 
@@ -614,47 +614,154 @@ fn bounce_and_export_dialogs_keep_the_trial_before_rendering(cx: &mut TestAppCon
     }
 }
 
+/// Chooses a preset whose tables are not there yet, and does something before they are.
+fn chosen_and(r: &mut Rig, then: impl FnOnce(&mut gpui::Window, &mut gpui::App)) -> String {
+    let all = files(r).all(WAVE);
+    let is_there = |preset: &InstrumentPreset| {
+        let mut values = preset.sound().unwrap().values.iter();
+        values.all(|(&id, &value)| wave_synth::is_prepared(id, value))
+    };
+    let next = all.iter().find(|preset| !is_there(preset)).unwrap();
+    r.cx.simulate_input(&next.name);
+    r.frames();
+    // None of these lets the tables be made.
+    r.cx.update(|w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    // The keys go back to the song after the first picture.
+    for _ in 0..2 {
+        r.cx.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    r.cx.update(then);
+    assert!(!is_there(next));
+    r.tick();
+    r.frames();
+    next.name.clone()
+}
+
 #[gpui::test]
-fn tables_that_are_ready_after_escape_or_undo_do_not_start_a_trial(cx: &mut TestAppContext) {
-    let test = "wave_presets::tables_that_are_ready_after_escape_or_undo_do_not_start_a_trial";
+fn a_preset_that_is_not_heard_yet_is_given_up_with_escape_undo_or_another_song(
+    cx: &mut TestAppContext,
+) {
+    let test = concat!(
+        "wave_presets::",
+        "a_preset_that_is_not_heard_yet_is_given_up_with_escape_undo_or_another_song",
+    );
     if !in_each(test, &["en"]) {
         return;
     }
     let (mut r, slot) = opened(cx);
     let before = sound(&mut r, slot);
-    let steps = steps_of(&mut r);
-    for with_undo in [false, true] {
+    let ways = [
+        "escape",
+        "undo",
+        "undo after an edit",
+        "undo with a trial",
+        "another song",
+    ];
+    for way in ways {
+        if way == "undo after an edit" {
+            r.edit(|e| {
+                e.add_track(TrackKind::Audio, "Vocals", None).unwrap();
+            });
+            r.tick();
+        }
+        let steps = steps_of(&mut r);
         click(&mut r, "preset-name");
-        if with_undo {
+        if way == "undo with a trial" {
             let kite = line(&r, "Paper Kite");
             click(&mut r, kite);
             assert_eq!(heard(&r, slot).name, "Paper Kite");
             press(&mut r, "cmd-f");
         }
-        let is_there = |preset: &InstrumentPreset| {
-            let mut values = preset.sound().unwrap().values.iter();
-            values.all(|(&id, &value)| wave_synth::is_prepared(id, value))
-        };
-        let all = files(&r).all(WAVE);
-        let next = all.iter().find(|preset| !is_there(preset)).unwrap();
-        r.cx.simulate_input(&next.name);
-        r.frames();
-        // Before the window can hear that the tables are ready.
-        r.cx.update(|w, cx| {
-            w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
-            if !with_undo {
+        let panels = (r.cx).read(|cx| r.shell.read(cx).effects.panels.clone());
+        chosen_and(&mut r, |w, cx| match way {
+            "escape" => {
                 w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
             }
+            "another song" => panels.update(cx, |panels, cx| panels.song_changed(cx)),
+            _ => w.dispatch_action(Box::new(Undo), cx),
         });
-        if with_undo {
-            r.document.update(r.cx, Workspace::undo);
+        assert_eq!(r.is_shown("search-presets"), way != "escape", "{way}");
+        assert_eq!(heard(&r, slot), before, "{way}");
+        assert_eq!(sound(&mut r, slot), before, "{way}");
+        assert_eq!(steps_of(&mut r), steps, "{way}");
+        if way != "escape" {
+            press(&mut r, "escape");
         }
-        r.tick();
-        r.frames();
-        assert_eq!(r.is_shown("search-presets"), with_undo);
-        assert_eq!(heard(&r, slot), before, "undo: {with_undo}");
-        assert_eq!(steps_of(&mut r), steps, "undo: {with_undo}");
     }
+}
+
+#[gpui::test]
+fn return_keeps_a_preset_whose_tables_come_later(cx: &mut TestAppContext) {
+    let test = "wave_presets::return_keeps_a_preset_whose_tables_come_later";
+    if !in_each(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let steps = steps_of(&mut r);
+    click(&mut r, "preset-name");
+    let name = chosen_and(&mut r, |w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    assert!(!r.is_shown("search-presets"));
+    assert_eq!(sound(&mut r, slot).name, name);
+    assert_eq!(steps_of(&mut r), steps + 1);
+}
+
+/// Then Save never writes it over the preset before.
+#[gpui::test]
+fn the_window_knows_a_trial_that_changes_only_the_slot(cx: &mut TestAppContext) {
+    let (mut r, slot) = opened(cx);
+    let kite = files(&r).named(WAVE, "Paper Kite").unwrap();
+    assert!(!said(&mut r).contains("Paper Kite"));
+    r.shell.update(r.cx, |shell, cx| {
+        shell.document.update(cx, |w, _| {
+            w.session_mut().try_preset(slot, Some(&kite)).unwrap();
+        });
+        let changed = Changed {
+            slots: [slot].into(),
+            ..Changed::default()
+        };
+        let document = shell.document.clone();
+        document.update(cx, |w, cx| shell.effects.changed(w.session(), &changed, cx));
+    });
+    r.frames();
+    assert!(said(&mut r).contains("Paper Kite"));
+}
+
+#[gpui::test]
+fn save_never_writes_a_trial_over_the_preset_before_it(cx: &mut TestAppContext) {
+    let (mut r, slot) = opened(cx);
+    turn(&mut r, slot, 4202, 700.);
+    click(&mut r, "preset-name");
+    click(&mut r, "preset-save-as");
+    r.cx.simulate_input("Copper");
+    press(&mut r, "enter");
+    let copper = files(&r).named(WAVE, "Copper").unwrap();
+    assert_eq!(sound(&mut r, slot).name, "Copper");
+    let kite = line(&r, "Paper Kite");
+    click(&mut r, kite);
+    click(&mut r, "preset-save");
+    assert!(r.is_shown("preset-ok"));
+    assert_eq!(files(&r).named(WAVE, "Copper").unwrap(), copper);
+}
+
+#[gpui::test]
+fn escape_gives_up_a_trial_after_a_click_on_play(cx: &mut TestAppContext) {
+    let (mut r, slot) = opened(cx);
+    let before = sound(&mut r, slot);
+    let steps = steps_of(&mut r);
+    click(&mut r, "preset-name");
+    let kite = line(&r, "Paper Kite");
+    click(&mut r, kite);
+    click(&mut r, "play");
+    assert!(r.is_playing());
+    assert_eq!(heard(&r, slot).name, "Paper Kite");
+    press(&mut r, "escape");
+    assert_eq!(heard(&r, slot), before);
+    assert_eq!(steps_of(&mut r), steps);
+    assert!(!r.is_shown("search-presets"));
 }
 
 #[gpui::test]

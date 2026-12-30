@@ -43,7 +43,7 @@ pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
 use moss_effects::Kind;
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
-pub(super) use presets::{PLACES, preset_category, preset_sketch};
+pub(super) use presets::{PLACES, preset_sketch};
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
 use widgets::Opening;

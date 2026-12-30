@@ -419,10 +419,30 @@ impl Panels {
         }
     }
 
+    /// Whether the tables of a chosen preset are still being made.
+    pub fn is_coming(&self, cx: &App) -> bool {
+        self.stack.iter().any(|f| f.panel.read(cx).is_coming())
+    }
+
+    /// Gives up such presets. Returns false if there are none.
+    pub fn cancel_coming(&self, cx: &mut App) -> bool {
+        let was_coming = self.is_coming(cx);
+        for f in self.stack.iter().filter(|_| was_coming) {
+            f.panel.update(cx, |p, cx| {
+                p.loading = None;
+                cx.notify();
+            });
+        }
+        was_coming
+    }
+
     /// The same samples can be in the other song.
     pub fn song_changed(&self, cx: &mut App) {
         for f in &self.stack {
-            f.panel.update(cx, |p, cx| p.stop_waiting(cx));
+            f.panel.update(cx, |p, cx| {
+                p.loading = None;
+                p.stop_waiting(cx);
+            });
         }
     }
 
@@ -686,10 +706,14 @@ impl Render for Panels {
                     w.prevent_default();
                 }))
                 .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let Some(panel) = this.get(slot).map(|f| f.panel.clone()) else {
+                        return;
+                    };
                     // Who tries a preset goes on when he starts the song in the bars above.
-                    let is_outside = !this.has_popup && e.position.y > px(BARS_HEIGHT);
-                    if let Some(f) = this.get(slot).filter(|_| is_outside) {
-                        f.panel.update(cx, Panel::keep_preset);
+                    if !this.has_popup && e.position.y > px(BARS_HEIGHT) {
+                        panel.update(cx, Panel::settle_preset);
+                    } else if panel.read(cx).is_browsing() {
+                        return;
                     }
                     if this.in_hand.take_if(|it| *it == slot).is_some() {
                         cx.notify();

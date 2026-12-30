@@ -53,7 +53,11 @@ impl Effects {
                 .update(cx, |p, cx| p.held_keys(session.held_keys(), cx));
         }
         let slots = self.slots(cx);
-        let is_same = changed.project.is_empty() && changed.files.is_empty() && !changed.tracks;
+        // A preset that somebody tries changes only the slot.
+        let is_same = changed.project.is_empty()
+            && changed.files.is_empty()
+            && !changed.tracks
+            && !slots.iter().any(|slot| changed.slots.contains(slot));
         if slots.is_empty() || is_same {
             return;
         }

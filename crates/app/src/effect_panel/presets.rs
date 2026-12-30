@@ -182,15 +182,11 @@ impl Shelf {
         }
     }
 
-    fn name(self, device: Face) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::All => t!("All"),
             Self::Favorites => t!("Favorites"),
             Self::Own => t!("My Presets"),
-            Self::Category(name) if device == Face::Instrument(Instrument::WaveSynth) => {
-                let wave = device.categories().iter().position(|it| *it == name);
-                wave.map_or_else(|| category_name(name), wave::preset_category)
-            }
             Self::Category(name) => category_name(name),
         }
     }
@@ -212,6 +208,16 @@ pub(super) fn category_name(english: &'static str) -> &'static str {
         "Drums" => t!("Drums" as category),
         "Guitar" => t!("Guitar" as category),
         "Mix" => t!("Mix" as category),
+        "Bass" => t!("Bass" as category),
+        "Lead" => t!("Lead" as category),
+        "Pad" => t!("Pad" as category),
+        "Keys" => t!("Keys" as category),
+        "Pluck" => t!("Pluck" as category),
+        "Strings" => t!("Strings" as category),
+        "Brass" => t!("Brass" as category),
+        "Bell" => t!("Bell" as category),
+        "FX" => t!("FX" as category),
+        "Other" => t!("Other" as category),
         _ => words::text("category", english),
     }
 }
@@ -416,9 +422,21 @@ impl Panel {
         }
     }
 
+    /// Whether the tables of a chosen preset are still being made.
+    pub(super) fn is_coming(&self) -> bool {
+        matches!(self.loading, Some((_, Some(_))))
+    }
+
+    /// Keeps the sound for somebody who goes on elsewhere. One that is still to come is not lost.
+    pub(super) fn settle_preset(&mut self, cx: &mut Context<Self>) {
+        if !self.is_coming() {
+            self.keep_preset(cx);
+        }
+    }
+
     pub(super) fn reset_browser(&mut self, cx: &mut Context<Self>) {
         if self.is_browsing() {
-            self.keep_preset(cx);
+            self.settle_preset(cx);
         }
         self.browser = Browser::default();
     }
@@ -1472,7 +1490,7 @@ impl Panel {
             Shelf::Own => Some(Icon::Folder),
             Shelf::Category(_) => None,
         };
-        let name = shelf.name(self.data.effect);
+        let name = shelf.name();
         let face = div()
             .flex()
             .items_center()
