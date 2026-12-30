@@ -787,8 +787,8 @@ impl Projects {
     fn open_log(&self, project: Id) -> io::Result<Log> {
         let path = self.root.join(hex(&project)).join("changes");
         let log = Log::open_in(&path, self.space.project(project))?;
-        if let Some(text) = &log.put_aside {
-            report(format!("{} {text}", hex(&project[..4])));
+        if let Some(notice) = &log.notice {
+            report(format!("{} {notice}", hex(&project[..4])));
         }
         Ok(log)
     }

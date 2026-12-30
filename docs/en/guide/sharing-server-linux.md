@@ -159,7 +159,7 @@ The service log says why the server refuses someone or loses a connection becaus
 
 The log has such a line, too, when the server cannot read one file of a project, or cannot write it although there is space. Everyone stays connected, and Moss tries that file again by itself.
 
-After a crash or a power failure, the log can say `1a2b3c4d put 40 bytes of an unfinished change into changes.damaged-1` when someone opens the project. The server had not confirmed this change to anyone, so Moss sends it again. If the server had not crashed, its disk may have damaged the end of the history. Then follow [these steps](#if-the-server-loses-data).
+After a crash or a power failure, the log can say `1a2b3c4d put 40 bytes of an unfinished change into changes.damaged-1` when someone opens the project. Normally nothing is lost: the server had not confirmed this change to anyone, and Moss sends it again. If the server had not crashed, its disk may have damaged confirmed changes. Then follow [these steps](#if-the-server-loses-data).
 
 The first time you open a project folder from someone else, Moss asks before connecting if the folder contains a remote invitation. Choose **Stay Offline** to work offline and confirm later in **Share**. Moss saves your choice locally by project ID and server address.
 

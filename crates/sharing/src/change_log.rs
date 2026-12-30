@@ -27,7 +27,7 @@ pub struct Log {
     // End of record n, including the empty prefix at index 0.
     ends: Vec<u64>,
     /// What the owner of the server should read about the opening.
-    pub put_aside: Option<String>,
+    pub notice: Option<String>,
     /// How often it has waited for the disk.
     #[cfg(test)]
     pub syncs: usize,
@@ -53,7 +53,7 @@ impl Log {
             file,
             numbers: HashMap::new(),
             ends: vec![0],
-            put_aside: None,
+            notice: None,
             #[cfg(test)]
             syncs: 0,
         };
@@ -112,7 +112,7 @@ impl Log {
         })?;
         self.file.set_len(end)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        self.put_aside = Some(format!(
+        self.notice = Some(format!(
             "put {bytes} bytes of an unfinished change into {name}"
         ));
         Ok(())
