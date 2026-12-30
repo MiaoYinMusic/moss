@@ -236,7 +236,10 @@ fn a_recording_of_an_alternative_that_is_not_in_the_folder_any_more_arrives_agai
         has(a, take) && a.sharing.files.knows_elsewhere(ChangeId::MAIN)
     });
     fs::remove_file(a.core.store.path(&media_hash(take)).unwrap()).unwrap();
-    assert_eq!((a.files_on_their_way(), a.files_missing_to_move()), (1, 1));
+    assert_eq!(
+        (a.files_on_their_way(), a.files_missing_to_move()),
+        (1, Some(1))
+    );
     a.sharing.files.look_again();
     until([&mut a, &mut b], "it is here again", |[a, _]| has(a, take));
 }
@@ -393,7 +396,9 @@ fn a_move_waits_for_a_recording_that_only_an_alternative_plays() {
     let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
     a.profile.set_tls_options(relay.options());
     (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
-    assert_eq!(a.files_missing_to_move(), 1);
+    until([&mut a, &mut b], "the thread has said it", |[a, _]| {
+        a.files_missing_to_move() == Some(1)
+    });
     a.move_to_server(true, 0).unwrap();
     let start = Instant::now();
     until([&mut a, &mut b], "some time", |_| {
@@ -541,7 +546,7 @@ fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
     render(editor, clip.unwrap(), slot, FileHash([7; 32]));
     editor.open_alternative(ChangeId::MAIN).unwrap();
     until([&mut a, &mut b], "she waits for it", |[a, _]| {
-        (a.files_on_their_way(), a.files_missing_to_move()) == (1, 1)
+        (a.files_on_their_way(), a.files_missing_to_move()) == (1, Some(1))
     });
 }
 
@@ -576,7 +581,7 @@ fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
             has(a, recorded) && a.sharing.files.knows_elsewhere(open)
         });
         let missing = (a.files_on_their_way(), a.files_missing_to_move());
-        assert_eq!(missing, (1, 1), "in Main: {}", open == ChangeId::MAIN);
+        assert_eq!(missing, (1, Some(1)), "in Main: {}", open == ChangeId::MAIN);
         // A template has only the open one.
         let rock = Template::named(a.profile.folder(), "Rock").unwrap();
         let copy = a.copy_for(&rock).unwrap();
@@ -659,7 +664,7 @@ fn a_move_right_after_a_change_waits_for_its_rendered_sound() {
     // This computer can be slow.
     a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
     until([&mut a, &mut b], "she knows of it", |[a, _]| {
-        a.files_missing_to_move() == 1
+        a.files_missing_to_move() == Some(1)
     });
     assert!(a.sharing().moving && a.sharing().is_host, "it has left");
     b.core.store.put_bytes(bytes, "wav").unwrap();
@@ -667,6 +672,104 @@ fn a_move_right_after_a_change_waits_for_its_rendered_sound() {
     until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
     assert_eq!(a.sharing().not_moved, None);
     assert!(!a.sharing().is_host && has(&a, file));
+}
+
+/// The window of Share asks for the number after each edit of others.
+#[test]
+fn how_many_files_are_missing_is_what_the_thread_has_said() {
+    let (mut a, mut b, _) = together();
+    let is_held = |a: &mut Rig, it: bool| {
+        a.sharing.files.pace.quiet = 2 * crate::support::LIMIT * u32::from(it);
+        a.sharing.files.pace.latest = 2 * crate::support::LIMIT;
+    };
+    is_held(&mut a, true);
+    assert_eq!(a.files_missing_to_move(), Some(0), "there is only Main");
+    let (take, _) = record_without_the_file(&mut b);
+    agree([&mut a, &mut b]);
+    assert_eq!(a.files_missing_to_move(), None);
+    is_held(&mut a, false);
+    until([&mut a, &mut b], "the thread has said it", |[a, _]| {
+        a.files_missing_to_move() == Some(1)
+    });
+
+    is_held(&mut a, true);
+    let editor = &mut b.core.editor;
+    let slow = editor.alternatives()[1].id;
+    editor.open_alternative(slow).unwrap();
+    let voice = editor.project().tracks_in_order()[0].id;
+    let second = NewRecording {
+        file: FileHash([7; 32]),
+        frames: 1_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, second, 0, 0, "Take").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(a.files_missing_to_move(), Some(1), "the window has read it");
+    // It comes, so there is one less, without a look.
+    b.core.store.put_bytes(b"only in there", "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "the first one is here", |[a, _]| {
+        has(a, take)
+    });
+    assert_eq!(a.files_missing_to_move(), Some(0));
+    is_held(&mut a, false);
+    until([&mut a, &mut b], "the thread has said more", |[a, _]| {
+        a.files_missing_to_move() == Some(1)
+    });
+}
+
+/// In a busy song the thread is always behind. When there is no more time, the window reads the
+/// alternatives once, also what an effect of somebody else has made there.
+#[test]
+fn a_move_that_is_late_does_not_leave_without_a_rendered_sound() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, voice) = together();
+    a.sharing.files.pace.quiet = 2 * crate::support::LIMIT;
+    a.sharing.files.pace.latest = 2 * crate::support::LIMIT;
+    b.plugins.uninstall(&effect());
+    let recorded = FileHash(b.core.store.put_bytes(b"a voice", "wav").unwrap().0);
+    let editor = &mut b.core.editor;
+    editor.new_alternative("Slow").unwrap();
+    (editor.add_slot(voice, Device::Plugin(effect()), None, None)).unwrap();
+    let take = NewRecording {
+        file: recorded,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, take, 0, 0, "Take").unwrap();
+    print(editor, FileHash([7; 32]));
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    b.sharing.files.look_again();
+    agree([&mut a, &mut b]);
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    a.core.store.put_bytes(b"a voice", "wav").unwrap();
+
+    // Save As asks the same.
+    assert_eq!(a.files_on_their_way(), 1);
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    until([&mut a, &mut b], "nothing has crossed", |[a, _]| {
+        a.sharing.settling.left(&a.core, false).is_empty()
+    });
+    a.sharing.moving.as_mut().unwrap().until = Instant::now();
+    until([&mut a, &mut b], "the time is up", |[a, _]| {
+        !a.sharing().moving
+    });
+    let why = a.sharing().not_moved.clone();
+    let expected = "One file has not arrived from the others yet.";
+    assert_eq!(why.as_deref(), Some(expected));
+    assert!(a.sharing().is_host, "it has left");
 }
 
 /// Stop Sharing has forgotten what the thread had said.
@@ -699,7 +802,7 @@ fn sharing_again_through_a_server_waits_for_the_rendered_sounds_of_alternatives(
     a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
     a.sharing.files.pace.quiet = Duration::from_millis(50);
     until([&mut a, &mut b], "she waits for it", |[a, b]| {
-        a.files_missing_to_move() == 1 && b.sharing().status == SharingStatus::Connected
+        a.files_missing_to_move() == Some(1) && b.sharing().status == SharingStatus::Connected
     });
     assert!(a.sharing().moving && a.sharing().is_host);
     b.core.store.put_bytes(bytes, "wav").unwrap();
@@ -909,7 +1012,7 @@ fn a_template_gives_up_when_the_song_goes_to_a_server() {
 #[test]
 fn a_copy_and_a_move_wait_for_the_settings_of_a_borrowed_instrument() {
     for is_open in [true, false] {
-        let (mut a, mut b, _) = together();
+        let (mut a, mut b, _) = together_and_quick();
         a.plugins.uninstall(&instrument());
         let add = |e: &mut Editor| {
             let [keys, empty] = ["Keys", "Empty"].map(|name| {
@@ -925,7 +1028,7 @@ fn a_copy_and_a_move_wait_for_the_settings_of_a_borrowed_instrument() {
         let (keys, track, clip) = a.edit(add).unwrap();
         agree([&mut a, &mut b]);
         let missing = |rig: &Rig| (rig.files_on_their_way(), rig.files_missing_to_move());
-        assert_eq!(missing(&a), (1, 1));
+        assert_eq!(missing(&a), (1, Some(1)));
 
         let editor = &mut b.core.editor;
         if !is_open {
@@ -940,7 +1043,10 @@ fn a_copy_and_a_move_wait_for_the_settings_of_a_borrowed_instrument() {
             editor.delete_tracks(&[keys]).unwrap();
         }
         agree([&mut a, &mut b]);
-        assert_eq!(missing(&a), (1, 1), "open: {is_open}");
+        assert_eq!(a.files_on_their_way(), 1, "open: {is_open}");
+        until([&mut a, &mut b], "the thread says so, too", |[a, _]| {
+            missing(a) == (1, Some(1))
+        });
     }
 }
 

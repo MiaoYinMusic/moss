@@ -1382,11 +1382,16 @@ impl Sharing {
     }
 
     /// The same for a project that goes from this Mac to a server, with those that have not
-    /// come the last time that it tried.
-    pub fn count_missing_to_move(&self, core: &Core) -> usize {
-        let mut missing = self.missing_in_all(core);
+    /// come the last time that it tried. Of the other alternatives, it is what the thread has said
+    /// the last time, and `None` before that: the window asks after each edit of others.
+    pub fn count_missing_to_move(&self, core: &Core) -> Option<usize> {
+        let mut files = self.files_of_the_open_one(core);
+        if core.editor.alternatives().len() > 1 {
+            files.extend(self.files.all_elsewhere()?);
+        }
+        let mut missing = not_here(core, files);
         missing.extend(self.files.still_wanted());
-        missing.len()
+        Some(missing.len())
     }
 
     /// Files that the project needs to go to a server, and that are not here. Those of the other
@@ -1395,12 +1400,7 @@ impl Sharing {
     /// back what they are for.
     pub fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
         let mut files = self.files_of_the_open_one(core);
-        // The thread also knows the rendered sounds, but not yet what came in the last moment. To
-        // read that here takes long in a large song.
-        files.extend(self.files.all_elsewhere());
-        if !self.files.knows_elsewhere(core.editor.alternative()) {
-            files.extend(core.editor.files_elsewhere());
-        }
+        files.extend(self.files.read_elsewhere(core));
         files.extend(
             at.iter()
                 .flat_map(|it| local_server::files_of(&core.profile, &it.project)),

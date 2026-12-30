@@ -1374,7 +1374,7 @@ fn only_the_requested_unused_recording_comes_after_a_reconnect() {
     b.fetch_file(Some(file));
     assert!(b.is_with_others(other) && !b.is_with_others(file));
     assert_eq!(b.file_state(file), FileState::Downloading(0.0));
-    assert_eq!(b.files_missing_to_move(), 0);
+    assert_eq!(b.files_missing_to_move(), Some(0));
     a.close();
     b.until("offline", is_offline);
     assert!(b.is_with_others(file));
@@ -3810,7 +3810,7 @@ fn a_file_goes_along_that_only_the_history_needs() {
             });
             assert_eq!(
                 a.files_missing_to_move(),
-                0,
+                Some(0),
                 "it comes when the project moves"
             );
             assert_eq!(path_of(&a, file), None);

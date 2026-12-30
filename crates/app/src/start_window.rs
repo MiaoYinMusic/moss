@@ -1969,7 +1969,7 @@ pub(crate) mod preview {
                             target,
                             from_here: is_host || name == "share-moving-new",
                             moving: name == "share-on-its-way",
-                            missing: if name == "share-ask-files" { 2 } else { 0 },
+                            missing: Some(if name == "share-ask-files" { 2 } else { 0 }),
                             not_moved: (name == "share-not-moved").then(|| {
                                 moss_ui_kit::words::say(&not_moved(
                                     "Could not reach studio.moss.test:8443. Check the server.",

@@ -48,8 +48,9 @@ pub struct ShareData {
     pub moving: bool,
     /// That it has not got there, and why.
     pub not_moved: Option<String>,
-    /// Files that it needs, and that the others have not sent yet.
-    pub missing: usize,
+    /// Files that it needs, and that the others have not sent yet. `None` until Moss has looked
+    /// into the other alternatives.
+    pub missing: Option<usize>,
 }
 
 impl ShareData {
@@ -410,15 +411,18 @@ impl ShareDialog {
             });
         };
         let others = self.data.people.iter().any(|person| !person.you);
-        let missing = (self.data.missing > 0).then(|| {
-            t!(
-                self.data.missing,
+        let missing = match self.data.missing {
+            // The move itself waits until Moss knows it.
+            None => Some(t!("Checking files…").to_owned()),
+            Some(0) => None,
+            Some(count) => Some(t!(
+                count,
                 "One file has not arrived from the others yet. Wait a moment, or go on without \
                  it. What uses it will be silent."
                     | "{n} files have not arrived from the others yet. Wait a moment, or go on \
                        without them. What uses them will be silent."
-            )
-        });
+            )),
+        };
         body.child(t!(
             "Moss sends this project to {address} and makes a new invitation, which also works \
              on other computers. The old one stops working.",
@@ -641,7 +645,7 @@ impl ShareDialog {
                             if this.question.take() == Some(Question::Move) {
                                 cx.emit(ShareEvent::MoveToServer {
                                     listed: this.will_list,
-                                    without: this.data.missing,
+                                    without: this.data.missing.unwrap_or(0),
                                 });
                                 cx.notify();
                             }
@@ -1027,8 +1031,9 @@ mod tests {
         data.not_moved = Some("The server is full.".into());
         show(&dialog, &data, cx);
         assert!(cx.debug_bounds("not-moved").is_some());
-        for (listed, without) in [(true, 0), (false, 2), (false, 0)] {
-            data.missing = without;
+        for (listed, missing) in [(true, Some(0)), (false, Some(2)), (false, None)] {
+            data.missing = missing;
+            let without = missing.unwrap_or(0);
             show(&dialog, &data, cx);
             click(cx, "move-to-server");
             if without > 0 {
@@ -1036,7 +1041,10 @@ mod tests {
                 click(cx, "show-session");
             }
             cx.run_until_parked();
-            assert_eq!(cx.debug_bounds("files-missing").is_some(), without > 0);
+            assert_eq!(
+                cx.debug_bounds("files-missing").is_some(),
+                missing != Some(0)
+            );
             click(cx, "confirm-move");
             assert_eq!(
                 events.try_recv().unwrap(),

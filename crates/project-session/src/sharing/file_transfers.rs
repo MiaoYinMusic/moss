@@ -6,6 +6,7 @@
 //! a long list. Another thread looks into the folder and puts there what has
 //! arrived, because both can take a while.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -76,6 +77,9 @@ pub(super) struct Files {
     is_looking_elsewhere: bool,
     /// It has answered once. With Main alone, nobody asks.
     has_looked_elsewhere: bool,
+    /// What the window has read itself because it could not wait for the thread, and what was open
+    /// and how many changes and alternatives there were.
+    read_here: RefCell<Option<((ChangeId, usize, usize), Vec<FileHash>)>>,
     /// The alternative that was open in the last tick.
     open: ChangeId,
     /// When to ask the thread what the other alternatives need.
@@ -152,9 +156,27 @@ impl Files {
         self.has_looked_elsewhere && is_new && self.open == open
     }
 
-    /// What the other alternatives need, here or not, as far as it is known.
-    pub fn all_elsewhere(&self) -> &[FileHash] {
-        &self.all_elsewhere
+    /// What the other alternatives need, here or not, as the thread has said it the last time.
+    pub fn all_elsewhere(&self) -> Option<&[FileHash]> {
+        self.has_looked_elsewhere.then_some(&self.all_elsewhere)
+    }
+
+    /// The same as it is now, for somebody who cannot wait. In a large song, that stops the window
+    /// for half a second after each change.
+    pub fn read_elsewhere(&self, core: &Core) -> Vec<FileHash> {
+        let editor = &core.editor;
+        let open = editor.alternative();
+        if self.knows_elsewhere(open) {
+            return self.all_elsewhere.clone();
+        }
+        let now = (open, editor.closed_changes(), editor.alternatives().len());
+        let mut read = self.read_here.borrow_mut();
+        if read.as_ref().is_none_or(|(of, _)| *of != now) {
+            let songs = editor.closed_songs().filter_map(|(_, song)| song);
+            let is_here = |file| core.store.contains(&media_hash(file));
+            *read = Some((now, files_elsewhere(songs, editor.me(), is_here)));
+        }
+        read.iter().flat_map(|(_, files)| files).copied().collect()
     }
 
     /// What the open one cannot play yet, because it was not here in the last tick.
@@ -743,6 +765,20 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
 /// What the other alternatives need than the open one, Main first. Also the deleted ones, which
 /// can come back. One that a newer Moss has edited cannot say it.
 fn files_elsewhere(
+    songs: impl Iterator<Item = Project>,
+    me: PersonId,
+    is_here: impl Fn(FileHash) -> bool,
+) -> Vec<FileHash> {
+    let files = songs.flat_map(|project| {
+        let mut files = files_of(&project);
+        files.extend(prints_of(&project, me, &is_here));
+        files
+    });
+    each_once(files.collect())
+}
+
+/// For the thread, which has only the folder of the song.
+fn read_files_elsewhere(
     song: &Path,
     open: ChangeId,
     me: PersonId,
@@ -750,15 +786,8 @@ fn files_elsewhere(
 ) -> Result<Vec<FileHash>, FolderError> {
     let all = AllSongs::read(song)?;
     let closed = all.last_changes().filter(|(id, _)| *id != open);
-    let mut files = Vec::new();
-    // One at a time, because a large one needs a lot of memory.
-    for (id, _) in closed {
-        if let Some(project) = all.song(id) {
-            files.extend(files_of(&project));
-            files.extend(prints_of(&project, me, &is_here));
-        }
-    }
-    Ok(each_once(files))
+    let songs = closed.filter_map(|(id, _)| all.song(id));
+    Ok(files_elsewhere(songs, me, is_here))
 }
 
 /// What the effects of others make of the regions, which do not run here. For the open song, the
@@ -882,7 +911,7 @@ impl Worker {
                         let here: HashSet<_> =
                             store.list().unwrap_or_default().into_iter().collect();
                         let is_here = |file| here.contains(&media_hash(file));
-                        Done::Elsewhere(files_elsewhere(&song, open, me, is_here))
+                        Done::Elsewhere(read_files_elsewhere(&song, open, me, is_here))
                     }
                     Task::Keep(file, path) => Done::Kept(file, keep(&store, file, &path)),
                     Task::Remember(file, outcome) => {
@@ -1107,7 +1136,7 @@ mod tests {
         // Hers can play in Main, too, but perhaps not on her other computer.
         let look = |editor: &Editor| {
             let song = editor.folder().unwrap().path();
-            let files = files_elsewhere(song, ChangeId::MAIN, editor.me(), |_| false).unwrap();
+            let files = read_files_elsewhere(song, ChangeId::MAIN, editor.me(), |_| false).unwrap();
             files.iter().map(|it| it.0[0]).collect::<Vec<_>>()
         };
         assert_eq!((look(&anna), look(&ben)), (vec![1, 12, 11], vec![1, 12]));
@@ -1141,7 +1170,7 @@ mod tests {
         for me in [PersonId::from_raw(1), ben.me()] {
             let look = |here: &[u8]| {
                 let is_here = |file: FileHash| here.contains(&file.0[0]);
-                let files = files_elsewhere(song, ChangeId::MAIN, me, is_here).unwrap();
+                let files = read_files_elsewhere(song, ChangeId::MAIN, me, is_here).unwrap();
                 files.iter().map(|it| it.0[0]).collect::<Vec<_>>()
             };
             assert_eq!(look(&[]), [22, 1, 12]);

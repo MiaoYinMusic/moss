@@ -1365,22 +1365,27 @@ fn a_file_that_a_closed_alternative_plays_is_used() {
     assert_eq!(used_by(&e), (0, vec![slow]));
 }
 
+fn needed_elsewhere(editor: &Editor) -> BTreeSet<FileHash> {
+    let songs = editor.closed_songs().filter_map(|(_, song)| song);
+    songs.flat_map(|song| song.files_needed()).collect()
+}
+
 #[test]
 fn a_closed_alternative_needs_its_recordings_and_the_settings_of_its_plugins() {
     let scratch = Scratch::new("alternative-needs");
     let mut e = create(&scratch.project(), 0);
     let track = e.audio_track();
-    assert_eq!(e.files_elsewhere(), BTreeSet::new());
+    assert_eq!(needed_elsewhere(&e), BTreeSet::new());
     let slow = e.new_alternative("Slow").unwrap();
     e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
     let tape = plugin("Tape", false);
     e.add_slot(track, tape, None, Some(hash(3))).unwrap();
-    assert_eq!(e.files_elsewhere(), BTreeSet::new(), "it is open");
+    assert_eq!(needed_elsewhere(&e), BTreeSet::new(), "it is open");
     e.open_alternative(ChangeId::MAIN).unwrap();
     let needed = BTreeSet::from([hash(1), hash(3)]);
-    assert_eq!(e.files_elsewhere(), needed);
+    assert_eq!(needed_elsewhere(&e), needed);
     e.delete_alternative(slow).unwrap();
-    assert_eq!(e.files_elsewhere(), needed, "it can come back");
+    assert_eq!(needed_elsewhere(&e), needed, "it can come back");
 }
 
 /// A shared song asks for the name of each file that arrives, on the thread of the window.
@@ -1418,12 +1423,12 @@ fn a_closed_alternative_needs_the_settings_of_a_borrowed_instrument() {
     anna.delete_tracks(&[keys]).unwrap();
     assert_eq!(anna.project().clip(clip).unwrap().sound_from, keys);
     anna.open_alternative(ChangeId::MAIN).unwrap();
-    assert_eq!(anna.files_elsewhere(), BTreeSet::from([hash(3)]));
+    assert_eq!(needed_elsewhere(anna), BTreeSet::from([hash(3)]));
 
     anna.open_alternative(slow).unwrap();
     anna.delete_clips(&[clip]).unwrap();
     anna.open_alternative(ChangeId::MAIN).unwrap();
-    assert_eq!(anna.files_elsewhere(), BTreeSet::new(), "nothing plays it");
+    assert_eq!(needed_elsewhere(anna), BTreeSet::new(), "nothing plays it");
 }
 
 /// Ben has not heard yet that Anna has deleted a region, and makes an alternative that has it.

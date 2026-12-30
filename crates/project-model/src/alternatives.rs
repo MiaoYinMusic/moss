@@ -308,7 +308,7 @@ pub(crate) struct Alternatives {
     /// Something in the open one cannot be read.
     locked: Option<ChangeError>,
     /// The files of the closed ones, and what was open and how many changes were closed and
-    /// alternatives there when they were looked up. See [`Editor::files_elsewhere`].
+    /// alternatives there when they were looked up. See [`Editor::files_of_closed`].
     pub files: RefCell<Option<FilesOfClosed>>,
 }
 
@@ -772,15 +772,24 @@ impl Editor {
         last_changes(&self.alternatives, changes.map(|it| it.change))
     }
 
-    /// What other alternatives need than the open one, also deleted ones, which can come back:
-    /// the files that they play, and the settings of their plug-ins. Nobody can say it of one
-    /// that a newer Moss has edited, so that one is left out.
+    /// The songs of the others than the open one, also of deleted ones, which can come back. `None`
+    /// for one that a newer Moss has edited.
     ///
-    /// After a change in one of them, it reads the whole history.
-    pub fn files_elsewhere(&self) -> BTreeSet<FileHash> {
-        let closed = self.files_of_closed();
-        let known = closed.iter().filter_map(|(_, files)| files.as_ref());
-        known.flatten().copied().collect()
+    /// Each reads the whole history, and a large one needs a lot of memory, so let it go before the
+    /// next.
+    pub fn closed_songs(&self) -> impl Iterator<Item = (ChangeId, Option<Project>)> + '_ {
+        let all = &self.alternatives;
+        let closed = all.ids().filter(|id| *id != all.open);
+        closed.map(|id| {
+            let changes = all.with(&self.history.steps).map(|it| it.change);
+            let song = Alternatives::song(id, changes).ok();
+            (id, song.map(|song| Project::of(&song)))
+        })
+    }
+
+    /// Another number says that a closed one has changed, also by what Moss settles there.
+    pub fn closed_changes(&self) -> usize {
+        self.alternatives.count()
     }
 
     fn files_of_closed(&self) -> Ref<'_, [(ChangeId, Option<BTreeSet<FileHash>>)]> {
@@ -790,12 +799,8 @@ impl Editor {
         // Whatever changes another one while this one is open is a change more, also what Moss
         // settles there.
         if is_old(&all.files.borrow()) {
-            let closed = all.ids().filter(|id| *id != key.0);
-            let files = closed.map(|id| {
-                let changes = all.with(&self.history.steps).map(|it| it.change);
-                let song = Alternatives::song(id, changes).ok();
-                (id, song.map(|song| Project::of(&song).files_needed()))
-            });
+            let closed = self.closed_songs();
+            let files = closed.map(|(id, song)| (id, song.map(|song| song.files_needed())));
             let files = files.collect();
             *all.files.borrow_mut() = Some((key, files));
         }

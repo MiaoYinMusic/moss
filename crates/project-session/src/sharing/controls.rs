@@ -270,8 +270,9 @@ impl Session {
     }
 
     /// What [`Session::move_to_server`] would have to wait for now. What only the history
-    /// needs is among it when it has not come in time once.
-    pub fn files_missing_to_move(&self) -> usize {
+    /// needs is among it when it has not come in time once. `None` until somebody has looked into
+    /// the other alternatives. What is new there counts two seconds later.
+    pub fn files_missing_to_move(&self) -> Option<usize> {
         self.sharing.count_missing_to_move(&self.core)
     }
 

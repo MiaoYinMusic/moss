@@ -1345,7 +1345,7 @@ fn settled() -> (
         anna.editor().awaited().is_empty()
             && anna.editor().document() == ben.editor().document()
             && ben.sharing().unsent == 0
-            && anna.files_missing_to_move() == 0
+            && anna.files_missing_to_move() == Some(0)
     });
     (anna, ben, server, relay)
 }
@@ -1418,7 +1418,7 @@ fn a_move_right_after_opening_waits_for_who_still_records() {
     let key = 60;
     ben.play_live(LiveEvent::NoteOn { key, velocity: 90 });
     crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
-        anna.sharing.people.is_recording(him) && anna.files_missing_to_move() == 0
+        anna.sharing.people.is_recording(him) && anna.files_missing_to_move() == Some(0)
     });
     anna.open();
     assert_eq!(anna.editor().awaited(), [him].into());
@@ -1538,7 +1538,7 @@ fn a_project_that_is_not_shared_any_more_does_not_come_back_to_this_mac() {
     }
     let (mut anna, mut ben, server, _relay) = crossed(false);
     crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
-        anna.files_missing_to_move() == 0
+        anna.files_missing_to_move() == Some(0)
     });
     ben.close();
     anna.stop_sharing().unwrap();
@@ -1561,7 +1561,7 @@ fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
     }
     let (mut anna, mut ben, _server, _relay) = crossed(true);
     crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
-        anna.files_missing_to_move() == 0
+        anna.files_missing_to_move() == Some(0)
     });
     anna.open();
     anna.until("connected", |s| {
@@ -1623,7 +1623,7 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
     assert_eq!(state.status, SharingStatus::Connecting);
     assert!(!state.moving);
     let missing = session.files_missing_to_move();
-    assert_eq!(missing, 1, "the next question says so, too");
+    assert_eq!(missing, Some(1), "the next question says so, too");
     rig.until("shared here as before", |s| {
         s.sharing().status == SharingStatus::Connected
     });
