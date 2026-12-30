@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use freezing::*;
+use moss_media_files::{WRITES_M4A, to_44100, write_wav};
 use moss_project_model::{
     Automated, Bend, BuiltIn, ClipTarget, Device, EditError, Editor, NewNote, Person, PersonId,
     SlotId, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
@@ -21,7 +22,8 @@ use moss_project_session::instrument_presets::{
 };
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
-    AutomationMode, BounceRange, Format, FreezeState, Instrument, RegionSound, Session,
+    AutomationMode, BounceRange, BounceResult, BounceSource, ExportOptions, FileFormat, FileKind,
+    FileRate, Format, FreezeState, Instrument, NameTemplate, Normalize, RegionSound, Session,
     SharingStatus, SlotStatus, built_in_parameters, modulations, offer_wave_synth,
 };
 use support::{Rig, difference, effect, peak, until};
@@ -77,6 +79,11 @@ fn assert_told(what: &str, edit: Edit) {
     let refused = finish(&mut rig, job.unwrap()).unwrap_err();
     assert!(refused.ends_with(UPDATE), "{what}: {refused}");
     assert!(!path.exists(), "{what}");
+    let stems = rig.folder().join("Stems");
+    std::fs::create_dir(&stems).unwrap();
+    let refused = export_named(&mut rig, track, &stems, ExportOptions::default()).unwrap_err();
+    assert!(refused.ends_with(UPDATE), "{what}: {refused}");
+    assert_eq!(std::fs::read_dir(&stems).unwrap().count(), 0, "{what}");
 
     rig.undo(UndoScope::Everything).unwrap();
     until_all_play(&mut rig, track);
@@ -879,6 +886,92 @@ fn the_end_of_a_bounce_leaves_no_hole() {
         let [song, frozen] = files(&[(4304, Some(1000.)), (effect, Some(1.))]);
         assert!(peak(part(&song, 0.5, 0.6)) > 0.01);
         assert!(song == frozen, "{effect}");
+    }
+}
+
+// ---- the kinds of files ---------------------------------------------------------------
+
+/// The track alone, in a file with a name of its own.
+fn export_named(
+    rig: &mut Rig,
+    track: TrackId,
+    folder: &Path,
+    options: ExportOptions,
+) -> Result<BounceResult, String> {
+    let template: NameTemplate = "{number} {name} Night Drive".parse().unwrap();
+    let source = BounceSource::Tracks(vec![track]);
+    let job = rig.export_named(source, folder, options, &template);
+    finish(rig, job.unwrap())
+}
+
+/// The table goes along a curve, and the reverb inside rings on behind the end.
+#[test]
+fn each_kind_of_file_has_the_sound_of_the_song() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = lead(&mut rig);
+    rig.edit(|e| {
+        let tables = [(0, 26.0 / 127.0), (BAR, 29.0 / 127.0)];
+        e.add_points(Automated::Knob(slot, TABLE), &tables)?;
+        let reverb = [(6400, 1.), (6404, 1.), (6408, 50.)];
+        e.turn_knobs(slot, &reverb.map(|(id, value)| (id, Some(value))))
+    })
+    .unwrap();
+    let folder = rig.folder().join("Files");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("Song.wav");
+    let bounce = |rig: &mut Rig, path: &Path, options: ExportOptions| {
+        let job = rig.bounce_as(path, options).unwrap();
+        let made = finish(rig, job).unwrap();
+        assert!(made.remarks.is_empty(), "{:?}", made.remarks);
+        made.levels[0]
+    };
+    let kind = |kind, rate| ExportOptions {
+        format: FileFormat { kind, rate },
+        ..ExportOptions::default()
+    };
+    let float = kind(FileKind::Wav(Format::Float32), FileRate::Hz48000);
+    bounce(&mut rig, &path, float);
+    let song = samples(&path);
+    assert!(peak(&song) > 0.02 && song.len() > BAR_SAMPLES + 48_000);
+
+    let slower = to_44100(&song, |_| true).unwrap();
+    let expected = folder.join("Expected.wav");
+    for format in [Format::Pcm16, Format::Pcm24, Format::Float32] {
+        for (rate, hz, sound) in [
+            (FileRate::Hz48000, 48_000., &song),
+            (FileRate::Hz44100, 44_100., &slower),
+        ] {
+            write_wav(&expected, sound, hz, 2, format).unwrap();
+            bounce(&mut rig, &path, kind(FileKind::Wav(format), rate));
+            let [made, expected] = [&path, &expected].map(|path| std::fs::read(path).unwrap());
+            assert!(made == expected, "{format:?}, {hz} Hz");
+        }
+    }
+
+    let mut loud = kind(FileKind::Wav(Format::Pcm16), FileRate::Hz44100);
+    loud.render.normalize = Normalize::On;
+    let top = bounce(&mut rig, &path, loud).true_peak_dbtp;
+    assert!((-0.005..=0.).contains(&top), "{top} dBTP");
+
+    let mut alone = float;
+    alone.render.include_tail = true;
+    alone.render.include_volume_pan = true;
+    let made = export_named(&mut rig, track, &folder, alone).unwrap();
+    let stem = folder.join("01 Lead Night Drive.wav");
+    assert_eq!(made.files, [stem.as_path()]);
+    let stem = samples(&stem);
+    assert_eq!(stem.len(), song.len());
+    assert!(difference(&stem, &song) < 1e-6);
+
+    if WRITES_M4A {
+        let path = folder.join("Song.m4a");
+        bounce(&mut rig, &path, kind(FileKind::M4a, FileRate::Hz48000));
+        let small = read(&path);
+        assert_eq!(small.len(), song.len());
+        let energy = |sound: &mut dyn Iterator<Item = f32>| sound.map(|x| x * x).sum::<f32>();
+        let lost = energy(&mut small.iter().zip(&song).map(|(a, b)| a - b));
+        let whole = energy(&mut song.iter().copied());
+        assert!(lost < 0.01 * whole, "{lost} of {whole}");
     }
 }
 
