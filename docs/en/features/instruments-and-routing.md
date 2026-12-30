@@ -99,7 +99,7 @@ Every effect has presets, from 12 to 20. Hold the pointer over one in the menu t
 
 A pattern of the Arpeggiator has six lanes. Each step plays the next note, a rest, a tie, the whole chord, the lowest or the highest note. The other lanes set its velocity, length, pitch, number of hits and chance. Steps sets the length of the pattern. Velocity Steps and Pitch Steps give these lanes a length of their own, so accents move against the rhythm.
 
-Restart decides when a pattern begins again: at each bar, every 2, 4 or 8 bars, never (Song), or with each new chord. If you have drawn a pattern that is longer than that, it first plays to its end, in whole bars.
+Restart decides when a pattern begins again: at each bar, every 2, 4 or 8 bars, only where a new time signature begins (Song), or with each new chord. If you have drawn a pattern that is longer than that, it first plays to its end, in whole bars.
 
 Catch helps hands that aren’t exactly on the beat. A chord that comes a little after a step still plays this step. A chord that begins a little before one waits up to 8 ms for its other keys, whatever the tempo. It also plays if you let go sooner. Catch 0 turns both off. Latch keeps the notes after you release the keys.
 
