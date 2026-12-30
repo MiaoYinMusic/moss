@@ -1,0 +1,130 @@
+//! What has crossed in an alternative that is closed here. The open one is settled in every tick.
+//! For the others, a thread reads the log, one after the other, and the song goes on meanwhile.
+//!
+//! What comes of it can be thrown away: it is only about the project as it was when the thread
+//! began. Then nothing has happened, and it is tried again.
+
+use std::collections::BTreeMap;
+
+use moss_project_model::{ChangeId, EditConflict, EditError, Look, Settled};
+
+use super::pace::Pace;
+use crate::sounds::Task;
+use crate::state::Core;
+
+#[derive(Default)]
+pub(super) struct Settling {
+    /// See [`moss_project_model::Editor::to_settle`].
+    pub looks: BTreeMap<ChangeId, Look>,
+    /// Never two: both would give the same ids to what they take back. And each needs as much
+    /// memory as an open song.
+    running: Option<Running>,
+    /// When to look again. A move does not wait for that.
+    pub pace: Pace,
+    /// The next thread waits for this before it reads.
+    #[cfg(test)]
+    pub gate: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+struct Running {
+    id: ChangeId,
+    look: Look,
+    task: Task<Result<Settled, EditError>>,
+}
+
+/// What the authors of edits here should know of a closed alternative.
+pub(crate) type Told = (ChangeId, Vec<EditConflict>);
+
+impl Settling {
+    /// Something has got a number.
+    pub fn project_changed(&mut self) {
+        self.pace.changed();
+    }
+
+    /// The closed ones that are still to be settled. Goes through the whole list of changes.
+    pub fn left(&self, core: &Core) -> Vec<ChangeId> {
+        core.editor.to_settle(&self.looks)
+    }
+
+    #[cfg(test)]
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Once in a tick. `at_once` is without a pause before the next one.
+    pub fn go_on(&mut self, core: &mut Core, is_recording: bool, at_once: bool) -> Option<Told> {
+        let mut told = None;
+        if let Some(running) = &self.running {
+            let result = running.task.poll()?;
+            let running = self.running.take()?;
+            told = match is_recording {
+                // The recording has begun since. It is compared with what has come when it ends.
+                true => self.try_again(),
+                false => self.keep(core, running, result.ok()),
+            };
+        }
+        let is_time = self.pace.is_due() || at_once && !self.pace.is_done();
+        // Not in a gesture either, and never in a project that is only to be read.
+        if is_time && !is_recording && core.editor.is_settled() {
+            self.begin(core);
+        }
+        told
+    }
+
+    fn begin(&mut self, core: &Core) {
+        let next = self.left(core).first().copied();
+        if !next.is_some_and(|id| self.start(core, id)) {
+            self.pace.done();
+        }
+    }
+
+    fn start(&mut self, core: &Core, id: ChangeId) -> bool {
+        let Ok(plan) = core.editor.plan_settling(id) else {
+            return false;
+        };
+        let look = plan.look.clone();
+        #[cfg(test)]
+        let gate = self.gate.take();
+        let task = Task::start(move |_| {
+            #[cfg(test)]
+            gate.map(|gate| gate.recv_timeout(crate::support::LIMIT));
+            Ok(plan.settle())
+        });
+        self.running = Some(Running { id, look, task });
+        true
+    }
+
+    /// `result` is none if the thread has come to a bad end.
+    fn keep(
+        &mut self,
+        core: &mut Core,
+        running: Running,
+        result: Option<Result<Settled, EditError>>,
+    ) -> Option<Told> {
+        let Running { id, look, .. } = running;
+        let kept = match result {
+            Some(Ok(settled)) => core.editor.keep_settled(settled),
+            Some(Err(error @ EditError::Unreadable(_))) => Err(error),
+            // It is damaged or too new, and stays so until something new belongs to it.
+            Some(Err(_)) | None => {
+                self.looks.insert(id, look);
+                return None;
+            }
+        };
+        match kept {
+            Ok(Some(kept)) => {
+                self.looks.insert(id, look);
+                Some((id, kept.told))
+            }
+            Ok(None) => self.try_again(),
+            Err(_) => self.try_again(),
+        }
+    }
+
+    /// After the next pause. Somebody works, and could be faster again and again.
+    fn try_again(&mut self) -> Option<Told> {
+        self.pace.done();
+        self.pace.changed();
+        None
+    }
+}

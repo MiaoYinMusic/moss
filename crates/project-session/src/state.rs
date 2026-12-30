@@ -9,8 +9,8 @@ use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
 use moss_plugin_host::KeyPress;
 use moss_project_model::{
-    Automated, ClipId, Dirty, EditError, Editor, FileHash, InputChannels, OverlappingAudio,
-    OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
+    Automated, ChangeId, ClipId, Dirty, EditError, Editor, FileHash, InputChannels,
+    OverlappingAudio, OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
@@ -469,6 +469,13 @@ impl Core {
     pub fn place(&self) -> Option<&Path> {
         let folder = self.editor.folder().map(|folder| folder.path());
         folder.or(self.temporary.as_deref())
+    }
+
+    /// Also of one that is closed or deleted.
+    pub fn alternative_name(&self, id: ChangeId) -> String {
+        let mut all = self.editor.alternatives().into_iter();
+        let it = all.find(|it| it.id == id);
+        it.map_or_else(String::new, |it| it.name)
     }
 
     /// For the files of the tracks that are frozen in this alternative.

@@ -2359,12 +2359,18 @@ msgstr "输入"
 msgid "In Curve"
 msgstr "渐强曲线"
 
+msgid "In Main: {why}"
+msgstr "在主版本中：{why}"
+
 msgctxt "preset"
 msgid "In Order"
 msgstr "按顺序"
 
 msgid "In a shared song, this version of Moss shows only Main."
 msgstr "在共享的歌曲中，这个版本的 Moss 只显示主版本。"
+
+msgid "In the alternative “{alternative}”: {why}"
+msgstr "在备选“{alternative}”中：{why}"
 
 msgid "In {key} instead of {main}"
 msgstr "{key}，主版本是 {main}"
@@ -6393,6 +6399,9 @@ msgstr "这个文件夹里现在是另一个项目。请从更新后的列表中
 
 msgid "This has been removed."
 msgstr "这一项已移除。"
+
+msgid "This has happened to {count} of its edits in all."
+msgstr "它一共有 {count} 个编辑遇到了这种情况。"
 
 msgid "This input has only one channel. Choose input 1 and a mono format."
 msgstr "这个输入只有一个通道。请选取输入 1 和单声道格式。"

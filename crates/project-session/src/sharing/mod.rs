@@ -10,6 +10,7 @@
 //! * `invite.rs`: reads invitations, and keeps them with the project.
 //! * `local_server.rs`: the server in this process.
 //! * `file_transfers.rs`: sends and fetches recordings, renders and settings.
+//! * `settling.rs`: takes back what has crossed in an alternative that is closed here.
 //! * `presence.rs`: who is there, and what they are doing.
 //! * `shared_playback.rs`: listening together.
 //!
@@ -23,6 +24,7 @@ mod invite;
 mod local_server;
 mod pace;
 mod presence;
+mod settling;
 mod shared_playback;
 mod upload_receipts;
 
@@ -48,6 +50,7 @@ use crate::{FileState, Job, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
 use presence::People;
+use settling::{Settling, Told};
 pub(crate) use shared_playback::lead;
 use shared_playback::{AfterRecording, SharedPlayback};
 
@@ -160,6 +163,7 @@ pub(crate) struct Sharing {
     // Cancel can be followed by another Close before the next tick.
     pending_settings: bool,
     files: Files,
+    settling: Settling,
     people: People,
     room: SharedPlayback,
 }
@@ -350,6 +354,7 @@ impl Sharing {
         self.client = Some(Client::join(Self::config(core, &invite)));
         self.client_number = next_number();
         self.start_files(core, &invite);
+        self.settling.project_changed();
         self.catch_up(core);
         Ok(())
     }
@@ -747,6 +752,7 @@ impl Sharing {
             self.room.others_have_set(&tempo, new_tempo.clone(), now);
         }
         self.files.project_changed();
+        self.settling.project_changed();
         if let Err(error) = received {
             self.give_up(
                 core,
@@ -769,6 +775,21 @@ impl Sharing {
             };
             self.give_up(core, SharingStatus::Refused(why.into()));
         }
+    }
+
+    /// Once in a tick, after the open alternative: takes back what has crossed in the closed ones,
+    /// and returns what the authors here should know of one of them. Never waits.
+    pub fn settle_elsewhere(&mut self, core: &mut Core, is_recording: bool) -> Option<Told> {
+        // After Stop Sharing, no number comes any more. A server that is new gives other numbers.
+        if !self.is_shared() || self.creating.is_some() {
+            return None;
+        }
+        let made = core.editor.outgoing().len();
+        let told = (self.settling).go_on(core, is_recording, self.moving.is_some());
+        if core.editor.outgoing().len() > made {
+            self.files.project_changed();
+        }
+        told
     }
 
     /// Files that have come into the store since the last call.

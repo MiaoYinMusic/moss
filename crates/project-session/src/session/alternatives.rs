@@ -309,6 +309,46 @@ mod tests {
         assert!(!rig.loops_failed);
     }
 
+    /// The numbers of its steps say nothing in the alternative that it is working in now.
+    #[test]
+    fn of_a_closed_alternative_only_the_person_hears_what_has_become_of_edits_of_an_agent() {
+        let mut rig = Rig::new("Anna");
+        let slow = rig.new_alternative("Slow").unwrap();
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        let agent = rig.agent_edit("Codex", "Look").agent;
+        let person = rig.editor().me();
+        let crossing = |number: usize, agent| EditConflict {
+            changes: Vec::new(),
+            author: moss_project_model::Author { person, agent },
+            outcome: Outcome::TakenBack,
+            text: format!("Edit {number}."),
+        };
+        let mut crossings = vec![crossing(0, None)];
+        crossings.extend((1..=5).map(|number| crossing(number, Some(agent.clone()))));
+
+        rig.tell(Some(slow), crossings.clone());
+        rig.tick();
+        let all = [
+            "In the alternative “Slow”: Edit 0.",
+            "For Codex: In the alternative “Slow”: Edit 1.",
+            "For Codex: In the alternative “Slow”: Edit 2.",
+            "For Codex: In the alternative “Slow”: Edit 3.",
+            "For Codex: In the alternative “Slow”: This has happened to 5 of its edits in all.",
+        ];
+        assert_eq!(rig.notices(), all);
+        assert_eq!(rig.take_crossings(9, |_| true), (Vec::new(), 0));
+
+        // It was in the song before that was split, so another one has the same.
+        rig.tell(Some(ChangeId::MAIN), crossings.clone());
+        rig.tick();
+        assert_eq!(rig.notices().len(), all.len());
+        // What is in front of everybody is always told, also to the agent.
+        rig.tell(None, crossings);
+        rig.tick();
+        assert_eq!(rig.notices()[all.len()], "Edit 0.");
+        assert_eq!(rig.take_crossings(9, |_| true).0.len(), 5);
+    }
+
     #[test]
     fn the_same_place_is_in_the_same_bar() {
         const BAR: Ticks = TICKS_PER_WHOLE;
