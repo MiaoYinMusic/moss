@@ -13,9 +13,9 @@ use crate::sounds::background_task::Task;
 use crate::state::{file_hash, media_hash};
 
 /// A change is saved once there was none for this long.
-const REST: Duration = Duration::from_secs(1);
+pub(super) const REST: Duration = Duration::from_secs(1);
 /// Some plugins report changes all the time. Those are saved this often.
-const LONGEST: Duration = Duration::from_secs(10);
+pub(super) const LONGEST: Duration = Duration::from_secs(10);
 
 /// Looks after one plugin, from the moment when it has its settings.
 pub(in crate::sounds) struct PluginStateSaver {
@@ -344,6 +344,16 @@ impl PluginStateSaver {
         (self.was_open || plugin.is_editor_open()) && !self.is_saved(plugin)
     }
 
+    /// Whether the last answer had nothing new in it, although it had reported a change.
+    pub fn is_restless(&self) -> bool {
+        self.is_restless
+    }
+
+    /// Whether it has reported changes for so long without a rest.
+    pub fn is_busy(&self, so_long: Duration, now: Instant) -> bool {
+        now < self.schedule.changed_at + REST && now >= self.schedule.busy_since + so_long
+    }
+
     pub fn has_failed(&self) -> bool {
         self.schedule.has_failed
     }
@@ -435,6 +445,8 @@ struct Schedule {
     saved: u32,
     seen: u32,
     changed_at: Instant,
+    /// The first change after the last rest.
+    busy_since: Instant,
     unsaved_since: Instant,
     retry_at: Instant,
     delay: Duration,
@@ -447,6 +459,7 @@ impl Schedule {
             saved: changes,
             seen: changes,
             changed_at: now,
+            busy_since: now,
             unsaved_since: now,
             retry_at: now,
             delay: REST,
@@ -460,6 +473,9 @@ impl Schedule {
         }
         if !self.is_unsaved() {
             self.unsaved_since = now;
+        }
+        if now >= self.changed_at + REST {
+            self.busy_since = now;
         }
         self.seen = changes;
         self.changed_at = now;

@@ -7,7 +7,11 @@ use std::rc::Rc;
 
 use moss_audio_engine::AudioProcessor;
 use moss_media_files::{Format, write_wav};
-use moss_plugin_host::{AudioConfig, Health, KeyPress, Timing};
+use moss_plugin_host::{
+    AudioConfig, Health, KeyPress,
+    ParameterEdit::{Moved, Released, Touched},
+    TimedEdit, Timing,
+};
 use moss_project_model::{
     ChangeId, Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
 };
@@ -843,6 +847,10 @@ impl LoadedPlugin for Moody {
         self.0.take_quit_request()
     }
 
+    fn take_edits(&self) -> Vec<TimedEdit> {
+        self.0.take_edits()
+    }
+
     fn latency(&self) -> u32 {
         self.0.latency()
     }
@@ -1091,6 +1099,141 @@ fn a_new_side_chain_does_not_wait_until_the_window_is_closed() {
         host.fakes.loads.get() == 2 || start.elapsed() > Duration::from_secs(15)
     });
     assert_eq!(host.fakes.loads.get(), 2, "the window is still open");
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// A big sampler can take two seconds to hand over its settings, and somebody goes on with it
+/// meanwhile.
+#[test]
+fn a_new_side_chain_keeps_a_knob_that_is_turned_while_the_settings_are_on_their_way() {
+    let ways = [(false, true), (true, true), (true, false)];
+    let knobs = ways.map(|(reports_all_the_time, is_turned_before)| {
+        let (host, mut stage) = moody();
+        let (slot, key) = effect_with_a_key(&mut stage);
+        host.mood.is_restless.set(reports_all_the_time);
+        let plugin = host.fakes.running().remove(0);
+        plugin.takes.set(Duration::from_millis(2_000));
+        let turn = |value| {
+            // Its window reports the hand, too.
+            plugin.gesture(0, Touched(7));
+            plugin.turn_knob(value);
+            plugin.gesture(0, Released(7));
+        };
+        if is_turned_before {
+            turn(5);
+            stage.tick(&[]);
+        }
+        (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+        stage.rest(2_500);
+        if is_turned_before {
+            turn(7);
+        }
+        stage.rest(1_700);
+        turn(9);
+        drop(plugin);
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9, 9]);
+}
+
+#[test]
+fn a_new_side_chain_waits_for_a_hand_that_does_not_rest() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let plugin = host.fakes.running().remove(0);
+    plugin.takes.set(Duration::from_millis(300));
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    let start = Instant::now();
+    let mut last = 0;
+    while start.elapsed() < Duration::from_secs(6) {
+        last = 1 + (start.elapsed().as_millis() / 25) as u8;
+        plugin.turn_knob(last);
+        stage.rest(25);
+    }
+    assert_eq!(host.fakes.loads.get(), 1, "the hand is on it");
+    drop(plugin);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), last);
+}
+
+#[test]
+fn a_new_side_chain_waits_until_a_knob_is_let_go() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let started = state(&stage.rig, slot);
+    let plugin = host.fakes.running().remove(0);
+    plugin.gesture(0, Touched(7));
+    plugin.gesture(0, Moved(7, 0.2));
+    stage.until("it is saved", |session| state(session, slot) != started);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(1_000);
+    assert_eq!(host.fakes.loads.get(), 1, "the hand is on it");
+    plugin.gesture(0, Moved(7, 0.4));
+    plugin.gesture(0, Released(7));
+    drop(plugin);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 102);
+}
+
+/// The first choice has asked for the settings, but the second one needs newer ones.
+#[test]
+fn a_side_chain_that_is_undone_does_not_hurry_the_next_one() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.mood.is_restless.set(true);
+    let plugin = host.fakes.running().remove(0);
+    plugin.takes.set(Duration::from_millis(1_000));
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(3_300);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], None))).unwrap();
+    stage.rest(1_500);
+    assert_eq!(host.fakes.loads.get(), 1, "nothing is new");
+    plugin.turn_knob(9);
+    drop(plugin);
+    stage.tick(&[]);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+#[test]
+fn a_new_side_chain_waits_for_a_knob_of_moss_that_is_still_turning() {
+    let mut stage = Stage::new();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    stage.rig.close_plugin_window(slot);
+    stage.until("its knobs are known", |session| {
+        session.plugin_parameters(slot).is_some()
+    });
+    let plugin = stage.rig.plugin();
+    plugin.delay_set.set(true);
+    stage.rig.set_plugin_parameter(slot, 7, 0.4).unwrap();
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(500);
+    let loads = stage.rig.plugins.clone();
+    assert_eq!(loads.loads.get(), 1, "it has not answered yet");
+    plugin.delay_set.set(false);
+    drop(plugin);
+    stage.until("another one is there", |session| {
+        loads.loads.get() == 2 && is_ready(session, slot)
+    });
+    assert_eq!(stage.rig.plugin().knob(), 102);
+}
+
+/// It has reported a change of its own, and there is nothing of anybody in it.
+#[test]
+fn an_untouched_plugin_that_cannot_be_saved_gets_its_side_chain() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    stage.rig.close_plugin_window(slot);
+    let started = state(&stage.rig, slot);
+    let plugin = host.fakes.running().remove(0);
+    plugin.turn_knob(9);
+    stage.until("it is saved", |session| state(session, slot) != started);
+    plugin.saving.set(Saving::Refused);
+    plugin.turn_knob(5);
+    drop(plugin);
+    stage.until("Moss says so", |session| {
+        let notices = &session.core.changed.notices;
+        notices.iter().any(|it| it.text.contains("cannot be saved"))
+    });
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
     assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
 }
 

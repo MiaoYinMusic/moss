@@ -11,7 +11,7 @@ use moss_project_model::{Device, FileHash, SlotId, TrackId};
 
 use super::built_in_effects::{self, BuiltInEffect};
 use super::processor_connection::{ProcessorConnection, ProcessorSlot};
-use super::state_saver::{PluginStateSaver, read_settings};
+use super::state_saver::{LONGEST, PluginStateSaver, REST, read_settings};
 use super::{LoadedPlugin, Reply, answer};
 use crate::sounds::background_task::Task;
 use crate::sounds::{SlotState, SlotStatus};
@@ -33,9 +33,9 @@ pub(in crate::sounds) struct Live {
     pub told_build: Option<Option<[u8; 16]>>,
     /// Since when it hands over its settings for another build.
     pub saving_build: Option<Instant>,
-    /// Since when it waits to start again for another side chain or output, and whether its
-    /// settings have been asked for without waiting for a rest.
-    pub saving_route: Option<(Instant, bool)>,
+    /// Since when it waits to start again for another side chain or output, and when its
+    /// settings were last asked for without waiting for a rest.
+    pub saving_route: Option<(Instant, Option<Instant>)>,
     pub counted: moss_plugin_host::Timing,
     pub hang_is_counted: bool,
     pub side_chain: bool,
@@ -357,22 +357,39 @@ impl Live {
         let Some(keeper) = running.keeper.as_mut().filter(|_| is_right) else {
             return true;
         };
-        if running.parameters.is_setting() || !keeper.is_settled() {
+        let (plugin, parameters) = (&*running.plugin, &running.parameters);
+        if parameters.is_setting() || !keeper.is_settled() {
             return false;
         }
-        let plugin = &*running.plugin;
         let (is_touched, has_failed) = (keeper.is_touched(plugin), keeper.has_failed());
-        let is_asked = self.saving_route.is_some_and(|(_, is_asked)| is_asked);
-        if keeper.is_saved(plugin) || is_asked && !has_failed || has_failed && !is_touched {
-            return true;
-        }
-        if self.saving_route.is_none() && is_touched {
+        let is_first = self.saving_route.is_none();
+        let (since, asked) = self.saving_route.get_or_insert((now, None));
+        if is_first && is_touched {
             keeper.complain_again();
         }
-        let (since, is_asked) = self.saving_route.get_or_insert((now, false));
-        // Some move a knob of their own all the time.
-        if !*is_asked && (has_failed || now > *since + RESTLESS) {
-            *is_asked = true;
+        let end = *since + LONGEST;
+        if parameters.hands.is_holding() && now < end {
+            return false;
+        }
+        if keeper.is_saved(plugin) || has_failed && !is_touched {
+            return true;
+        }
+        // One that rests is saved by itself. From here on it reports changes all the time, or a
+        // hand does not rest. If the last answer had nothing new in it, nobody is turning it.
+        let is_restless = keeper.is_restless() || keeper.is_busy(RESTLESS, now);
+        let is_due = match *asked {
+            None => has_failed || is_restless && now > *since + RESTLESS,
+            Some(_) if has_failed => false,
+            Some(at) => {
+                let is_touched = parameters.touched_at.is_some_and(|it| it >= at);
+                if keeper.is_restless() && !is_touched || at >= end {
+                    return true;
+                }
+                is_restless && now > at + REST
+            }
+        };
+        if is_due {
+            *asked = Some(now);
             keeper.hurry(plugin, now);
         }
         false
