@@ -845,10 +845,9 @@ impl Project {
         project
     }
 
-    /// A copy for playback with the settings of a tried preset.
-    pub fn with_slot(&self, slot: &Slot) -> Project {
-        let mut project = self.clone();
-        if let Some(current) = project.slots.get_mut(&slot.id)
+    /// For playback with the settings of a tried preset.
+    pub fn with_slot(mut self, slot: &Slot) -> Project {
+        if let Some(current) = self.slots.get_mut(&slot.id)
             && current.device == slot.device
         {
             let replace = |current: &mut Slot| {
@@ -858,7 +857,7 @@ impl Project {
             };
             replace(current);
             let track = current.track;
-            for strips in [&mut project.strips, &mut project.midi_strips] {
+            for strips in [&mut self.strips, &mut self.midi_strips] {
                 if let Some(slots) = strips.get_mut(&track)
                     && let Some(current) = slots.iter_mut().find(|item| item.id == slot.id)
                 {
@@ -866,7 +865,7 @@ impl Project {
                 }
             }
         }
-        project
+        self
     }
 
     /// All clips, in id order.

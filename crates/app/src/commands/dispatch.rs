@@ -240,6 +240,7 @@ impl ProjectWindow {
         let session = w.session();
         let editor = session.editor();
         let can_undo = session.slot_tried().is_some()
+            || self.effects.panels.read(cx).is_coming(cx)
             || session.transport().recording
             || !session.recording().is_empty()
             || editor.undo_label(UndoScope::Edits).is_some();
@@ -249,7 +250,12 @@ impl ProjectWindow {
             .when(can_undo, |root| {
                 root.on_action(in_shell::<Undo>(cx, |this, cx| {
                     this.timeline.update(cx, Timeline::cancel_before_history);
-                    this.document.update(cx, |document, cx| document.undo(cx));
+                    // A chosen preset that is not heard yet is given up before the song changes.
+                    let was_coming = (this.effects.panels).update(cx, |p, cx| p.cancel_coming(cx));
+                    let is_tried = this.document.read(cx).session().slot_tried().is_some();
+                    if !was_coming || is_tried {
+                        this.document.update(cx, |document, cx| document.undo(cx));
+                    }
                     this.timeline.update(cx, Timeline::follow_history);
                 }))
             })

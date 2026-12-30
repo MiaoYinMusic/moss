@@ -2,7 +2,6 @@
 
 use super::super::presets::{FormPlaces, Places, Shelves, Sizes, category_name};
 use super::*;
-use crate::widgets::words::Text;
 use moss_project_session::wave_synth::{is_prepared, prepare, table_sketch};
 
 pub(in crate::effect_panel) const PLACES: Places = Places {
@@ -25,24 +24,6 @@ pub(in crate::effect_panel) const PLACES: Places = Places {
 };
 pub(super) const NAME: Frame = (26., 56., 480., 32.);
 const MACRO: f32 = 90.;
-
-/// The categories of Wave Synth presets.
-const CATEGORIES: [Text; 10] = [
-    n!("Bass" as category),
-    n!("Lead" as category),
-    n!("Pad" as category),
-    n!("Keys" as category),
-    n!("Pluck" as category),
-    n!("Strings" as category),
-    n!("Brass" as category),
-    n!("Bell" as category),
-    n!("FX" as category),
-    n!("Other" as category),
-];
-
-pub(in crate::effect_panel) fn preset_category(index: usize) -> &'static str {
-    category_name(CATEGORIES[index].0)
-}
 
 pub(in crate::effect_panel) fn preset_sketch(values: &BTreeMap<u16, f64>) -> Vec<f32> {
     let [a, b] = [0, 1].map(oscillator_id);
@@ -92,6 +73,11 @@ impl Panel {
                             *tables = None;
                         }
                         cx.emit(event);
+                        // Somebody has left the browser with it.
+                        if !p.is_browsing() {
+                            let slot = p.data.slot;
+                            cx.emit(PanelEvent::KeepTried { slot });
+                        }
                     })
                     .ok();
             }))

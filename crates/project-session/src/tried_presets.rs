@@ -160,7 +160,7 @@ impl Session {
             project = Cow::Owned(project.with_clip_gains(&self.held_gains));
         }
         if let Some(tried) = &self.core.tried {
-            project = Cow::Owned(project.with_slot(&tried.heard));
+            project = Cow::Owned(project.into_owned().with_slot(&tried.heard));
         }
         project
     }
