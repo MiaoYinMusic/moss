@@ -172,6 +172,7 @@ impl Player {
             knobs: KNOBS.iter().map(|knob| Manual::new(knob, values)).collect(),
             wave: None,
             sampler: None,
+            drums: None,
         };
         let knobs = Knobs::new(|i| controls.knobs[i].get());
         let wear = Wear::new(&knobs);

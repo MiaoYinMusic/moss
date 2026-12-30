@@ -48,13 +48,44 @@ Only the owner of a third-party instrument can edit its notes and settings. Othe
 | --- | --- |
 | Sampler | Plays audio files. Use one file as in Logic’s Quick Sampler, or map several files to pitch and velocity zones as in Sampler. It has a filter with drive, three envelopes, two LFOs, round robins, glide and 17 presets |
 | Synth | Uses subtractive synthesis with two oscillators, noise, a filter, two envelopes and one LFO. Presets include bass, pad, electric piano, pluck and lead sounds |
-| Drums | Synthesizes kicks, snares, claps, hi-hats, toms and percussion on General MIDI keys. Each sound has pitch, length, tone, volume and pan controls |
+| Drums | Synthesizes 16 pads of kicks, snares, claps, hi-hats, toms, cymbals and percussion on General MIDI keys. Has 32 sounds to choose for each pad, a room for all of them and 14 kits |
 
 Synth and Drums generate sound in real time without samples. You can play immediately in an empty project without finding or licensing samples.
 
 When you stop, jump or cycle back, Synth and Sampler’s Classic mode release keys. Drums decay naturally. One Shot and Slice fade briefly. Playback restores the modulation wheel at the starting position. Starting midway through held notes brings them in, except for drums, One Shot and Slice.
 
 In Synth and Sampler, drag the first and last points of the Amp or Filter envelope sideways for attack and release. Drag the decay point sideways for decay and up or down for sustain. Drag the flat line to change only sustain. Double-click a value to type it. One Shot and Slice hide release and keep its value, unless Gate is on.
+
+### Use Drums
+
+Click Presets or the name of the kit in the panel header to load one of 14 kits. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
+
+In a song with these Drums, use the same version of Moss together. Older versions know only Tune, Decay, Tone, Level and Pan of each pad. A kit loaded there turns these five and leaves all other knobs, so what you hear is neither the old kit nor the new one. Load a kit here to set everything again.
+
+| Kit | Good for | Sound |
+| --- | --- | --- |
+| Studio | Any song | Natural drums in a small room. New Drums sound like this |
+| Dry Pocket | Funk and soul | Short and close, without a room |
+| Deep Room | Rock | Low toms that ring in a large room |
+| Brush Room | Ballads and jazz | Brushes, a soft kick and a long ride |
+| Soft Tape | Songwriters | Dark, warm and a little worn |
+| Long Low | Hip-hop | A long, deep kick, a wire snare and thin hats |
+| Sub Trap | Trap | A driven deep kick, very short hats and claps |
+| Bright Club | House | A tight kick and snare with bright open hats |
+| Warehouse | Techno | A hard kick in a dark room |
+| Dusty Crate | Boom bap | The Studio drums, as if sampled from an old record |
+| Tin Roof | Chiptune and small sounds | Thin and rough, without lows |
+| Gated Hall | 80s pop | Snare and toms in a hall that stops at once |
+| Zap Electro | Electro | A kick and toms that fall fast from high up |
+| Hand Drums | Percussion beside another kit | Congas, a block and shakers without a deep kick |
+
+- **Each pad has 20 knobs.** The panel shows Tune, Decay, Tone, Level and Pan of the chosen pad. You find the others in the menu of the automation lane, and an [agent](../agents/editing.md#drums) can turn all of them.
+- Sound chooses one of 32, for example a Deep Kick for the Kick pad or a Conga for a tom. The other knobs count from there.
+- A sound has up to three layers with a level each. Strike is the first contact, Body the skin or shell with its pitch, and Noise the wires, metal or air. Noise Decay changes the length of the noise alone.
+- Sweep starts the pitch that many semitones away and Sweep Time sets how fast it arrives. Attack fades a hit in and Hold keeps it up before it decays. Drive makes a pad denser and rougher. Filter takes highs away below 0 and lows above 0.
+- Room is how much of a pad goes to the room. Velocity is how many decibels a soft hit is quieter, and Vel Tone how much duller it is. Pads with the same Choke number end each other, as the hi-hats do.
+- **Eight knobs are for the whole kit.** Room Decay, Room Level and Room Gate shape the room. Glue holds the kit together like a compressor, Drive saturates it and Lo-Fi makes it sound like an old sampler. Level comes last.
+- Vary makes no two hits in a bar quite the same, as with a real drummer. The same bar always sounds the same, for everybody and in each bounce. At 0 all hits are equal.
 
 ### Use Sampler
 

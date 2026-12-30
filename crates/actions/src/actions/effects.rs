@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 const GROUP: &str = "Effects";
 /// Every parameter is saved on its own, which takes a moment.
 const TOGETHER: usize = 32;
-/// With more knobs than this, a preset is told by what differs from the default. A Sampler has 79.
+/// With more knobs than this, a preset is told by what differs from the default. A Sampler has 79,
+/// Drums have 328.
 const MANY: usize = 40;
 pub(super) const ACTIONS: &[Action] = &[
     action::<Add>(
@@ -425,14 +426,21 @@ pub(super) fn apply(
     }
     let is_named = |p: &&Parameter| seen.contains_key(&p.id);
     let is_long = parameters.len() > MANY;
-    let is_turned = |p: &Parameter| {
-        Session::knob_in(s.project(), id, p.id, None).is_some_and(|it| it != p.default)
-    };
-    let tells = |p: &Parameter| !is_long || is_turned(p) || is_moved(s, id, p);
+    let tells = |p: &Parameter| !is_long || super::drums::is_turned(s, id, p) || is_moved(s, id, p);
     Ok((parameters.iter())
         .filter(|p| is_named(p) || preset.is_some() && tells(p))
         .chain(modulations.iter().filter(is_named))
         .collect())
+}
+
+/// How a knob stands, for the answer.
+pub(super) fn one(s: &ActionContext, id: SlotId, p: &Parameter) -> Value {
+    let fixed = Session::knob_in(s.project(), id, p.id, None).unwrap_or(p.default);
+    let mut item = json!({"fixed":fixed,"text":p.text(fixed)});
+    if is_moved(s, id, p) {
+        item["heard"] = json!(heard(s, id, p.id));
+    }
+    item
 }
 
 /// By a curve or by somebody's hand.
@@ -457,12 +465,7 @@ fn settings(
                 ..e
             })?;
         for p in changed {
-            let fixed = Session::knob_in(s.project(), id, p.id, None).unwrap_or(p.default);
-            let mut item = json!({"fixed":fixed,"text":p.text(fixed)});
-            if is_moved(s, id, p) {
-                item["heard"] = json!(heard(s, id, p.id));
-            }
-            report.entry(name.clone()).or_insert_with(|| json!({}))[title(p)] = item;
+            report.entry(name.clone()).or_insert_with(|| json!({}))[title(p)] = one(s, id, p);
         }
         names.push(name);
     }

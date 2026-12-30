@@ -47,8 +47,8 @@ impl Controls {
 }
 
 /// What to say if this version cannot play one of Moss's own devices as the song wants it: it
-/// does not know the device, or for a Wave Synth or a Sampler one of its knobs or an item of a
-/// list. What it knows alone would be a wrong sound, so then the slot is silent.
+/// does not know the device, or for a Wave Synth, Drums or a Sampler one of its knobs or an item
+/// of a list. What it knows alone would be a wrong sound, so then the slot is silent.
 pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<String> {
     let has_knobs = slot.device.has_knobs() && slot.device.midi_effect().is_none();
     let knows = |id, value| parameter(slot, id).is_some_and(|it| it.knows(value));
@@ -63,6 +63,7 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
     // of a Sampler are up to 2040.
     let counts = |id| match instrument_of(&slot.device) {
         Some(Instrument::WaveSynth) => true,
+        Some(Instrument::Drums) => moss_instruments::drums::is_newer(id),
         Some(Instrument::Sampler) => id > 2040,
         _ => false,
     };
@@ -74,19 +75,25 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
     (has_knobs && !is_known).then(|| update_to_use(&slot.device))
 }
 
-/// The lowest and the highest table of a curve that chooses tables, by the id of its knob.
+/// The lowest and the highest table that a knob chooses, by its id.
 pub(in crate::sounds) type TableCurve = (u16, u16, u16);
 
+/// Those of all curves. A Wave Synth begins with the ones where its knobs are. The Drums have only
+/// two, which take so long that both come here, before anybody chooses a sound that needs one.
 pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<TableCurve> {
-    if instrument_of(&slot.device) != Some(Instrument::WaveSynth) {
-        return Vec::new();
+    match instrument_of(&slot.device) {
+        Some(Instrument::WaveSynth) => {}
+        Some(Instrument::Drums) => {
+            let values = moss_instruments::drums::values_with_tables();
+            return values.map(|(id, value)| (id, value, value)).collect();
+        }
+        _ => return Vec::new(),
     }
-    let curves = moss_instruments::wave::TABLES.into_iter().filter_map(|id| {
+    let curves = moss_instruments::wave::TABLES.iter().filter_map(|&id| {
+        let knob = parameter(slot, id)?;
         let curve = project.heard_curve(Automated::Knob(slot.id, id))?;
-        let table = |value| Some(parameter(slot, id)?.from_unit(value) as u16);
-        let tables: Option<Vec<_>> = (curve.points().iter()).map(|p| table(p.1)).collect();
-        let tables = tables?;
-        Some((id, *tables.iter().min()?, *tables.iter().max()?))
+        let tables = curve.points().iter().map(|p| knob.from_unit(p.1) as u16);
+        Some((id, tables.clone().min()?, tables.max()?))
     });
     curves.collect()
 }
@@ -96,7 +103,7 @@ pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<Tab
 pub(in crate::sounds) fn build_tables(curves: Vec<TableCurve>) -> Task<()> {
     Task::start(move |_| {
         for (id, first, last) in curves {
-            (first..=last).for_each(|table| moss_instruments::wave::prepare(id, table.into()));
+            (first..=last).for_each(|table| moss_instruments::prepare(id, table.into()));
         }
         Ok(())
     })

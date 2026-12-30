@@ -417,6 +417,10 @@ impl Sounds {
         self.slots.sampler_shown(slot)
     }
 
+    pub fn drums_shown(&self, slot: SlotId) -> Option<moss_instruments::drums::View> {
+        self.slots.drums_shown(slot)
+    }
+
     /// Opens the window of a plugin or brings it to the front.
     pub fn open_window(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
         self.slots.open_window(core, slot)

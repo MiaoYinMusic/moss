@@ -114,7 +114,7 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
             item["unknown"] = json!(why);
         }
         if slot.device.midi_effect() == Some(MidiEffect::Chord) {
-            item["chords"] = super::knobs(s, slot.id, 0)?["chords"].take();
+            item["chords"] = super::knobs(s, slot.id, None, 0)?["chords"].take();
         }
     } else {
         let is_here = match s.slot_state(slot.id).status {

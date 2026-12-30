@@ -3,6 +3,7 @@
 //! units and limits.
 
 mod automation;
+mod drums;
 pub(crate) mod effects;
 mod events;
 pub(crate) mod flex_markers;
@@ -121,6 +122,7 @@ pub fn all() -> &'static [Action] {
         global_tracks::ACTIONS,
         harmony::ACTIONS,
         effects::ACTIONS,
+        drums::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
         wave_synth::ACTIONS,
@@ -241,6 +243,7 @@ fn related(action: &str) -> &'static str {
         "reset_pitch" => "restore original vocal tuning flex",
         "notes_from_audio" => "convert melody vocal midi transcription transcribe recording",
         "move_effect" => "reorder midi inserts",
+        "set_pad" => "drums kit kick snare hat tom clap cymbal swap replace drum",
         "modulate" => {
             "assign matrix routing envelope wobble vibrato tremolo macro wheel aftertouch depth"
         }

@@ -1,6 +1,6 @@
 //! The presets of all devices that come with Moss: one list, and one way to write one.
 
-use moss_instruments::{sampler, wave::unpair};
+use moss_instruments::{drums, sampler, wave::unpair};
 use moss_project_model::{Device, EditError, Editor, SlotId};
 
 use crate::Instrument;
@@ -28,6 +28,7 @@ pub fn presets(device: &Device) -> Vec<Preset> {
         let presets = presets.map(|(index, name)| Preset {
             name,
             good_for: match instrument {
+                Instrument::Drums => drums::kit_purpose(index),
                 Instrument::Sampler => sampler::preset_purpose(index),
                 _ => None,
             },
