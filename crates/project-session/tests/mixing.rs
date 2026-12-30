@@ -988,6 +988,34 @@ fn a_preset_with_a_turned_knob_keeps_its_name_unless_a_new_device_is_as_close() 
     assert_eq!(preset_of(&rig, slot), None);
 }
 
+/// Many presets of the MIDI effects differ in one or two knobs. So one that is turned can be as
+/// close to another preset, and nobody has loaded that one.
+#[test]
+fn one_turned_knob_never_gives_a_preset_the_name_of_another_one() {
+    let mut rig = Rig::new("Anna");
+    let mut wrong = vec![];
+    for slot in rig.every_device() {
+        let mut slot = rig.project().slot(slot).unwrap().clone();
+        let all = presets(&slot.device);
+        for (index, preset) in all.iter().enumerate() {
+            slot.knobs = preset_knobs(&slot.device, index)
+                .unwrap()
+                .into_iter()
+                .collect();
+            for (id, value) in slot.knobs.clone() {
+                slot.knobs.insert(id, value + 1.);
+                let there = preset_there(rig.project(), &slot);
+                if let Some((other, true)) = there.filter(|there| there.0 != index) {
+                    let (device, other) = (slot.device.name(), all[other].name);
+                    wrong.push(format!("{device}: {}, {id}: {other}", preset.name));
+                }
+                slot.knobs.insert(id, value);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// On a bus that only gets sends, a preset puts Dry and Wet elsewhere.
 #[test]
 fn a_preset_on_a_bus_keeps_its_name_also_when_a_track_plays_into_it_later() {

@@ -54,7 +54,8 @@ pub fn preset_knobs(device: &Device, index: usize) -> Option<Vec<(u16, f64)>> {
 }
 
 /// The preset that the stored knobs of a device are, and whether some of them have been turned
-/// since. If none fits, it is the closest one, as long as that is closer than a new device.
+/// since. If none fits, it is the closest one, as long as no other one and no new device is as
+/// close: nobody has loaded that.
 /// Curves change nothing here. `None` for a Wave Synth, which stores the name of its preset.
 pub fn preset_there(project: &Project, slot: &Slot) -> Option<(usize, bool)> {
     let device = &slot.device;
@@ -91,9 +92,10 @@ pub fn preset_there(project: &Project, slot: &Slot) -> Option<(usize, bool)> {
     let mut closest = None;
     let all = (0..).map_while(|index| preset_knobs(device, index));
     for (index, knobs) in all.enumerate() {
-        match turned(&knobs, fewest.max(1)) {
+        match turned(&knobs, fewest + 1) {
             0 => return Some((index, false)),
             less if less < fewest => (fewest, closest) = (less, Some((index, true))),
+            same if same == fewest => closest = None,
             _ => {}
         }
     }
