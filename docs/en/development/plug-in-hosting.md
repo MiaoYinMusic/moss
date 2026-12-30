@@ -83,7 +83,7 @@ The main thread must get the processor back before deactivation, so deactivation
 
 A plug-in can request a restart after latency, port or parameter list changes. At a block boundary the audio thread stops processing and hands all port buffers to the main thread. The main thread deactivates the plug-in, reads the configuration again, activates it and returns the buffers. During playback the gap is silent. Neither thread waits for the other. Moss holds key releases and automation for delivery after restart.
 
-Offline rendering waits for restart so the file has no gaps. An idle `flush` delivers pending parameters so newly set values can go straight into saved state. Unused ports receive silence. Moss ignores or reports malformed replies about ports, parameters, events and state.
+Offline rendering waits for restart so the file has no gaps. An idle `flush` delivers pending parameters so newly set values can go straight into saved state. If the plug-in refuses that call, a knob of its own window comes again with the next one. Unused ports receive silence. Moss ignores or reports malformed replies about ports, parameters, events and state.
 
 Moss caps infinite tails at 30 seconds so a bounce can finish.
 

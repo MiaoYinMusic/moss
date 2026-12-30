@@ -58,6 +58,8 @@ pub struct Processor {
     played: HashMap<u32, usize>,
     output_parameters: ComWrapper<ParameterChanges>,
     edits: Consumer<Edit>,
+    /// Knobs of its window, until the plugin has accepted a call with them.
+    kept: Vec<Edit>,
     output_values: Producer<OutputValue>,
     /// The last block, see `HostedProcessor::has_refused`.
     pub refused: bool,
@@ -91,9 +93,10 @@ impl Processor {
             output_events: SentEvents::new(),
             sent: SentNotes::new(),
             played: HashMap::with_capacity(crate::MAX_PARAMETERS),
-            parameters: ParameterChanges::input(MAX_EDITS + BLOCK_EVENTS),
+            parameters: ParameterChanges::input(2 * MAX_EDITS + BLOCK_EVENTS),
             output_parameters: ParameterChanges::new(MAX_OUTPUT_PARAMETERS),
             edits,
+            kept: Vec::with_capacity(MAX_EDITS),
             output_values,
             refused: false,
         }
@@ -102,16 +105,39 @@ impl Processor {
     fn receive_edits(&mut self) -> bool {
         let mut from_app = false;
         self.parameters.clear();
+        let edits = &self.instance.handler.edits;
+        self.kept.retain(|edit| edits.is_current(edit));
+        for edit in &self.kept {
+            self.parameters.push(edit.id, 0, edit.value, false);
+        }
         for _ in 0..MAX_EDITS {
             let Ok(edit) = self.edits.pop() else {
                 break;
             };
             from_app |= edit.from_app;
-            if self.instance.handler.edits.is_current(&edit) {
-                self.parameters.push(edit.id, 0, edit.value, false);
+            if !edits.is_current(&edit) {
+                continue;
+            }
+            self.parameters.push(edit.id, 0, edit.value, false);
+            let known = self.kept.iter().position(|kept| kept.id == edit.id);
+            match known {
+                // The newest one counts. Moss tells a refusal of its own.
+                Some(index) => self.kept[index] = edit,
+                None if !edit.from_app && self.kept.len() < MAX_EDITS => self.kept.push(edit),
+                None => {}
             }
         }
         from_app
+    }
+
+    /// The plugin has got what [`receive_edits`](Self::receive_edits) has collected.
+    fn finish_edits(&mut self, from_app: bool, is_accepted: bool) {
+        if is_accepted {
+            self.kept.clear();
+        }
+        if from_app {
+            self.instance.handler.edits.finish(is_accepted);
+        }
     }
 
     /// With no stream, use the VST3 parameter flush on the same audio
@@ -137,9 +163,7 @@ impl Processor {
         data.outputParameterChanges = interface(&self.output_parameters);
         // SAFETY: all populated pointers live for this call.
         let result = unsafe { self.instance.processor.process(&mut data) };
-        if from_app {
-            self.instance.handler.edits.finish(result == kResultOk);
-        }
+        self.finish_edits(from_app, result == kResultOk);
     }
 }
 
@@ -216,9 +240,7 @@ impl AudioProcessor for Processor {
         let result = unsafe { self.instance.processor.process(&mut data) };
         self.output_events.finish(&mut self.sent);
 
-        if from_app {
-            self.instance.handler.edits.finish(result == kResultOk);
-        }
+        self.finish_edits(from_app, result == kResultOk);
         self.refused = result != kResultOk;
         if !self.refused {
             // One that only makes notes lets the sound pass.
@@ -761,6 +783,46 @@ pub(crate) mod tests {
         fixture.plugin.script().seen_points.clear();
         fixture.processor.flush_if_idle();
         assert!(fixture.plugin.script().seen_points.is_empty(), "only once");
+    }
+
+    /// Not every plug-in can take a call without buses.
+    #[test]
+    fn a_knob_of_the_window_that_is_refused_comes_with_the_next_call() {
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
+        let instance = fixture.instance.clone();
+        let edits = &instance.handler.edits;
+        let turn = |ring: &mut Producer<Edit>, id, value| {
+            edits.record(id, value);
+            edits.send(ring);
+        };
+        fixture.plugin.script().failing_call = Some("process");
+        turn(&mut fixture.edits, 1001, 0.25);
+        turn(&mut fixture.edits, 1002, 0.75);
+        let before = ALLOCATIONS.get();
+        fixture.processor.flush_if_idle();
+        assert_eq!(ALLOCATIONS.get(), before);
+        // What Moss has turned is refused for good, because it says so.
+        let of_moss = edits.app_edit(1003, 0.5);
+        fixture.edits.push(of_moss).unwrap();
+        turn(&mut fixture.edits, 1001, 0.5);
+        fixture.processor.flush_if_idle();
+        assert!(edits.take_refusal());
+
+        fixture.plugin.script().failing_call = None;
+        fixture.process(&[]);
+        let seen = std::mem::take(&mut fixture.plugin.script().seen_points);
+        assert_eq!(seen, [(1001, 0, 0.5), (1002, 0, 0.75)]);
+        fixture.process(&[]);
+        assert!(fixture.plugin.script().seen_points.is_empty(), "only once");
+
+        fixture.plugin.script().failing_call = Some("process");
+        turn(&mut fixture.edits, 1001, 0.125);
+        fixture.processor.flush_if_idle();
+        edits.discard();
+        fixture.plugin.script().failing_call = None;
+        fixture.process(&[]);
+        let seen = &fixture.plugin.script().seen_points;
+        assert!(seen.is_empty(), "it has other settings since then");
     }
 
     #[test]
