@@ -84,15 +84,47 @@ pub fn find_loop(samples: &[f32], steady: Range<usize>, period: Option<f64>) -> 
 /// From where it has become loud, the longest part that falls less than 12 dB and in a straight
 /// way. None for a hit.
 pub fn steady_part(samples: &[f32], part: Range<usize>) -> Option<Range<usize>> {
+    let (steps, _) = samples[2 * part.start..2 * part.end].as_chunks::<{ 2 * STEP }>();
+    let powers: Vec<_> = steps.iter().map(mean).collect();
+    let mut best = longest_line(&powers)?;
+    // 150 ms.
+    if best.len() * STEP < 7200 {
+        return None;
+    }
+    if best.len() * STEP < 48000 {
+        best = beating_part(&powers).unwrap_or(best);
+    }
+    Some(part.start + best.start * STEP..part.start + best.end * STEP)
+}
+
+fn mean(step: &[f32; 2 * STEP]) -> f64 {
+    let power = step.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
+    power / step.len() as f64
+}
+
+/// Several voices beat against each other, so one step of them says little, and a second says
+/// more. Two seconds or longer. None for beats and words, which have gaps.
+fn beating_part(powers: &[f64]) -> Option<Range<usize>> {
+    /// Half of a second.
+    const BESIDE: usize = 25;
+    /// 12 dB, and voices that beat stay above it.
+    const GAP: f64 = 16.;
+    let calm = powers.windows(2 * BESIDE + 1);
+    let calm: Vec<_> = (calm.map(|it| it.iter().sum::<f64>() / it.len() as f64)).collect();
+    let found = longest_line(&calm).filter(|found| found.len() >= 4 * BESIDE)?;
+    // Each of these stands for the step in its middle.
+    let steps = found.start + BESIDE..found.end + BESIDE;
+    let mut both = calm[found].iter().zip(&powers[steps.clone()]);
+    both.all(|(calm, power)| power * GAP > *calm)
+        .then_some(steps)
+}
+
+/// From these powers, one for each step.
+fn longest_line(powers: &[f64]) -> Option<Range<usize>> {
     /// 10 s are enough for a loop.
     const MOST: usize = 500;
-    let (steps, _) = samples[2 * part.start..2 * part.end].as_chunks::<{ 2 * STEP }>();
-    let levels: Vec<f64> = (steps.iter())
-        .map(|step| {
-            let power = step.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
-            10. * (power / step.len() as f64 + 1e-12).log10()
-        })
-        .collect();
+    let levels = powers.iter().map(|power| 10. * (power + 1e-12).log10());
+    let levels: Vec<f64> = levels.collect();
     let most = levels.iter().copied().max_by(f64::total_cmp)?;
     if most < -90. {
         return None;
@@ -123,9 +155,7 @@ pub fn steady_part(samples: &[f32], part: Range<usize>) -> Option<Range<usize>> 
             }
         }
     }
-    // 150 ms.
-    (best.len() * STEP >= 7200)
-        .then(|| part.start + best.start * STEP..part.start + best.end * STEP)
+    Some(best)
 }
 
 /// How alike the sound is around two places, up to 1, and how many decibels lie between them.
@@ -212,6 +242,40 @@ mod tests {
             assert!(found.end - found.start >= 24000, "{name}");
             assert!(found.fade >= 1000, "{name}");
         }
+    }
+
+    /// Five players are never quite in tune, so the loudness of 20 ms goes up and down.
+    fn ensemble() -> Vec<f32> {
+        sound(8., |t| {
+            let edge = (t / 0.4).min(1.) * ((8. - t) / 0.4).min(1.);
+            let voice = |cents: f64| {
+                let hz = 220. * (cents / 1200.).exp2();
+                let part = |n: f64| (TAU * hz * n * t + cents * n).sin() / n;
+                (1..=8).map(|n| part(f64::from(n))).sum::<f64>()
+            };
+            0.08 * edge * [-13., -6., 1., 5., 12.].map(voice).iter().sum::<f64>()
+        })
+    }
+
+    #[test]
+    fn an_ensemble_that_beats_has_a_long_loop() {
+        let samples = ensemble();
+        for hz in [None, Some(220.)] {
+            let found = search(&samples, 0..384_000, hz).unwrap();
+            let around = [found.start, found.end].map(|at| at as usize);
+            let (alike, louder) = compare(&samples, around[0], around[1], 480, 1);
+            println!("{hz:?}: {found:?}, {alike:.3}, {louder:.1} dB");
+            assert!(found.end - found.start > 96000, "{hz:?}: {found:?}");
+            assert!(alike > 0.8 && louder < 2., "{hz:?}: {alike}, {louder}");
+        }
+        // With pauses it is no longer one sound, so the loop stays between two of them.
+        let mut words = samples;
+        for (i, x) in words.iter_mut().enumerate() {
+            let is_pause = i / 2 % 28800 >= 24000;
+            *x *= if is_pause { 0.01 } else { 1. };
+        }
+        let steady = steady_part(&words, 0..384_000).unwrap();
+        assert!(steady.len() <= 28800, "{steady:?}");
     }
 
     #[test]
