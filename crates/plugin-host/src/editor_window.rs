@@ -1,11 +1,13 @@
 //! The native window around a plugin editor. Knows nothing about VST3.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+};
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSEventModifierFlags,
     NSEventType, NSResponder, NSText, NSTextField, NSTextInputClient, NSView, NSWindow,
@@ -22,6 +24,9 @@ const SPACE: u16 = 49;
 struct Keys {
     queue: &'static KeyQueue,
     offer: Box<dyn Fn(&KeyPress) -> bool>,
+    /// The last Space that Moss got no matter who used it. It can come back unused, from a web
+    /// page only later.
+    sent: RefCell<Option<Retained<NSEvent>>>,
 }
 
 define_class!(
@@ -67,7 +72,11 @@ define_class!(
                 && !self.firstResponder().is_some_and(|responder| {
                     responder.isKindOfClass(NSText::class()) || responder.isKindOfClass(NSTextField::class())
                         || has_caret(&responder)
-                });
+                })
+                && !self.has_sent(event);
+            if space {
+                self.ivars().sent.replace(Some(event.retain()));
+            }
             // SAFETY: forwards the original event to NSWindow exactly once.
             unsafe { let _: () = msg_send![super(self), sendEvent: event]; }
             if space {
@@ -85,10 +94,17 @@ impl PluginWindow {
             return;
         }
         let key = key_press(event);
-        // Space is forwarded once, after native dispatch, even if consumed.
-        if !(self.ivars().offer)(&key) && key.key_code != SPACE {
+        // Space is forwarded once, after native dispatch, even if consumed. If somebody seemed
+        // to type and it still comes back, it was not typed.
+        if !(self.ivars().offer)(&key) && !self.has_sent(event) {
             self.ivars().queue.push(&key);
         }
+    }
+
+    fn has_sent(&self, event: &NSEvent) -> bool {
+        let sent = self.ivars().sent.borrow();
+        sent.as_ref()
+            .is_some_and(|sent| std::ptr::eq(&**sent, event))
     }
 }
 
@@ -214,6 +230,7 @@ impl EditorWindow {
         let window = PluginWindow::alloc(main_thread).set_ivars(Keys {
             queue,
             offer: Box::new(offer),
+            sent: RefCell::default(),
         });
         // SAFETY: NSWindow's designated initialiser with valid arguments.
         let window: Retained<PluginWindow> = unsafe {

@@ -771,7 +771,11 @@ define_class!(
         }
 
         #[unsafe(method(keyDown:))]
-        fn key_down(&self, _event: &NSEvent) {
+        fn key_down(&self, event: &NSEvent) {
+            if self.ivars().passes_on.get() {
+                // SAFETY: NSView has this method.
+                return unsafe { msg_send![super(self), keyDown: event] };
+            }
             self.ivars().key_down();
         }
     }
@@ -874,6 +878,8 @@ define_class!(
 struct TextBox {
     has_caret: Cell<bool>,
     typed: Cell<u32>,
+    /// It has no use for keys, although it has a caret.
+    passes_on: Cell<bool>,
 }
 
 impl TextBox {
@@ -893,7 +899,27 @@ fn try_text_boxes(window: &NSWindow, parent: &NSView) -> bool {
     // SAFETY: as above.
     let old_view: Retained<OlderTextView> =
         unsafe { msg_send![super(old_view), initWithFrame: frame] };
-    type_text(window, parent, &view, &new) && type_text(window, parent, &old_view, &older)
+    type_text(window, parent, &view, &new)
+        && type_text(window, parent, &old_view, &older)
+        && pass_on(window, parent, &view, &new)
+}
+
+/// Presses Space and ⇧Space in a view that names a caret and does not use them.
+fn pass_on(window: &NSWindow, parent: &NSView, view: &NSView, text: &TextBox) -> bool {
+    parent.addSubview(view);
+    text.has_caret.set(true);
+    text.passes_on.set(true);
+    if !window.makeFirstResponder(Some(view)) {
+        return false;
+    }
+    for modifiers in [NSEventModifierFlags::empty(), NSEventModifierFlags::Shift] {
+        if let Some(space) = key_down(window, 49, " ", modifiers) {
+            window.sendEvent(&space);
+        }
+    }
+    window.makeFirstResponder(None);
+    view.removeFromSuperview();
+    true
 }
 
 /// Types Space into a text box, then R into the window, and then presses Space in the
@@ -959,7 +985,7 @@ impl IPlugViewTrait for View {
 
     unsafe fn onKeyDown(&self, key: char16, _code: int16, _modifiers: int16) -> tresult {
         // Consume C and Space. Only Space should still reach Moss.
-        if key == u16::from(b'c') || key == u16::from(b' ') {
+        if self.0 != DRAWS_TEXT && (key == u16::from(b'c') || key == u16::from(b' ')) {
             kResultTrue
         } else {
             kResultFalse

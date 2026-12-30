@@ -968,10 +968,16 @@ fn space_in_a_drawn_text_box_only_types(plugins: &Plugins) {
     let rig = plugins.load(DRAWS_TEXT).unwrap();
     wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
     let keys = rig.process.take_keys();
-    let keys: Vec<_> = keys.iter().map(|k| k.characters.as_str()).collect();
+    let shift = 0x2;
+    let keys = keys
+        .iter()
+        .map(|k| (k.characters.as_str(), k.modifiers >> 16 & shift));
+    let keys: Vec<_> = keys.collect();
     // In a view as JUCE has it now, and then in one as in its older versions. After R,
     // Space was pressed without a caret, so it starts and stops the song.
-    assert_eq!(keys, ["r", " ", "r", " "]);
+    assert_eq!(keys[..4], [("r", 0), (" ", 0), ("r", 0), (" ", 0)]);
+    // A view that names a caret, but does not use Space, and not ⇧Space either.
+    assert_eq!(keys[4..], [(" ", 0), (" ", shift)]);
 }
 
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
