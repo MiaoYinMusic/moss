@@ -71,6 +71,7 @@ impl Eq {
             room: Room {
                 rate,
                 glide: glide_frames(rate),
+                warm_up: (rate * 0.010) as usize,
                 step: 16 * (rate / 48000.).round().max(1.) as usize,
                 places: Places::default(),
             },

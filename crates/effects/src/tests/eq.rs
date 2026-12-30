@@ -424,12 +424,32 @@ fn a_change_of_shape_leaves_no_hole_and_no_thump() {
         let [least, most] = ends(&level_of_a_tone(1000., before, after));
         assert!(least > -1. && most < 0.5, "{least} to {most} dB");
     }
-    // Rumble under a cut that gets steeper: it came through with 26 dB more. The new filter
-    // still needs some milliseconds, at worst when it begins in a peak.
-    let cut = [(LOW_CUT, 1.), (LOW_CUT + 1, 120.), (LOW_CUT + 2, 1.)];
-    let levels = level_of_a_tone(50., &cut, &[(LOW_CUT + 2, 2.)]);
-    let [_, most] = ends(&levels);
-    assert!(most < levels[0] + 9., "{} dB, then {most} dB", levels[0]);
+    // Rumble under a cut that gets steeper: it came through with 26 dB more. A new filter runs
+    // for a while before anybody hears it, but such a low one needs longer.
+    for (hz, from, to) in [(50., 1., 2.), (40., 1., 2.), (40., 2., 1.)] {
+        let cut = [(LOW_CUT, 1.), (LOW_CUT + 1, 120.), (LOW_CUT + 2, from)];
+        let levels = level_of_a_tone(hz, &cut, &[(LOW_CUT + 2, to)]);
+        let (louder, [_, most]) = (levels[0].max(levels[47999]), ends(&levels));
+        assert!(
+            most < louder + 9.,
+            "{hz} Hz, {from} to {to}: {louder} dB, then {most} dB"
+        );
+    }
+}
+
+/// A cut of the whole sound stands in front of the bands, one of a single channel among them.
+#[test]
+fn a_cut_that_changes_its_channels_does_not_open() {
+    for (from, to) in [(0., 1.), (0., 3.), (1., 0.), (3., 0.)] {
+        let cut = [
+            (LOW_CUT, 1.),
+            (LOW_CUT + 1, 120.),
+            (LOW_CUT + 2, 2.),
+            (LOW_CUT + 7, from),
+        ];
+        let [_, most] = ends(&level_of_a_tone(40., &cut, &[(LOW_CUT + 7, to)]));
+        assert!(most < -25., "{from} to {to}: {most} dB");
+    }
 }
 
 /// A tone of 200 Hz at -6 dBFS that begins softly. Then the knobs change every 512 frames.
@@ -459,6 +479,23 @@ fn a_cut_begins_and_ends_without_a_click_beside_loud_bands() {
             knobs.extend([(id, on), (id + 1, hz)]);
             let click = click(&knobs, &[vec![(id, 1. - on)]]);
             assert!(click < -50., "{id} from {on}: {click} dB");
+        }
+    }
+}
+
+/// With the beginning of its new filters, it clicked at -50 dBFS, louder than up to 0.2.13.
+#[test]
+fn a_high_cut_that_changes_does_not_click() {
+    for q in [FRAC_1_SQRT_2, 5.] {
+        for (from, to) in [(0., 1.), (1., 0.), (1., 2.), (2., 1.)] {
+            let cut = [
+                (HIGH_CUT, 1.),
+                (HIGH_CUT + 1, 5000.),
+                (HIGH_CUT + 2, from),
+                (HIGH_CUT + 3, q),
+            ];
+            let click = click(&cut, &[vec![(HIGH_CUT + 2, to)]]);
+            assert!(click < -78., "Q {q}, {from} to {to}: {click} dB");
         }
     }
 }
@@ -494,8 +531,8 @@ fn the_last_of_many_changes_is_heard() {
     let played = device.play(24000, input);
     let mut other = Playing::new(RATE, &last);
     let wanted = other.play(from + 24000, input);
-    // 45 ms, and the time in which the new filter forgets how it began.
-    for (y, wanted) in played.iter().zip(&wanted[from..]).skip(2160 + 4800) {
+    // 65 ms, and the time in which the new filter forgets how it began.
+    for (y, wanted) in played.iter().zip(&wanted[from..]).skip(3120 + 4800) {
         assert!((y[0] - wanted[0]).abs() < 1e-5);
     }
 }

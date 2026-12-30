@@ -86,6 +86,8 @@ pub(super) struct Room {
     pub rate: f64,
     /// Frames in which something glides.
     pub glide: usize,
+    /// Frames in which new filters run before anybody hears them.
+    pub warm_up: usize,
     /// Frames from one step to the next.
     pub step: usize,
     pub places: Places,
@@ -146,9 +148,12 @@ pub(super) struct Band {
     /// The one that is heard, and the one before it while it fades.
     sets: [Set; 2],
     live: usize,
-    /// Frames until only the live one is heard.
+    /// Frames until only the live one is heard. Before the last `fade_length` of them, only the
+    /// other one is heard.
     fade: usize,
     fade_length: f64,
+    /// One of the two filters in front of the other bands, the other one among them.
+    changes_place: bool,
 }
 
 impl Band {
@@ -176,8 +181,11 @@ impl Band {
             if self.fade == 0 {
                 self.live ^= 1;
                 self.begin(room);
-                if !was_empty || !self.sets[self.live].row.is_empty() {
-                    self.fade = room.glide;
+                let [old, new] = [self.live ^ 1, self.live].map(|i| &self.sets[i]);
+                let is_empty = new.row.is_empty();
+                self.changes_place = !was_empty && !is_empty && old.is_front != new.is_front;
+                if !was_empty || !is_empty {
+                    self.fade = room.glide + if is_empty { 0 } else { room.warm_up };
                     self.fade_length = room.glide as f64;
                 }
             }
@@ -341,8 +349,9 @@ impl Band {
         }
     }
 
-    /// The old filters fade into the new ones. They run side by side, or one after the other if
-    /// only one of them is in front of the other bands: neither hears a jump then.
+    /// The old filters fade into the new ones, once these have forgotten how they began. They run
+    /// side by side, or one after the other if only one of them is in front of the other bands.
+    /// Then the new ones are all there before the old ones go, or a cut would open meanwhile.
     #[inline(never)]
     fn play_both(&mut self, x: Frame, is_front: bool) -> Frame {
         let [old, new] = [self.live ^ 1, self.live].map(|i| {
@@ -353,7 +362,11 @@ impl Band {
                 x
             }
         });
-        let share = 1. - self.fade as f64 / self.fade_length;
+        let mut share = (1. - self.fade as f64 / self.fade_length).max(0.);
+        if self.changes_place {
+            let is_new = self.sets[self.live].is_front == is_front;
+            share = if is_new { 2. * share } else { 2. * share - 1. }.clamp(0., 1.);
+        }
         if !is_front {
             self.fade -= 1;
         }
