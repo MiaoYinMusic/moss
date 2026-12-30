@@ -635,18 +635,25 @@ fn somebody_edits_in_main_all_the_time_and_the_song_still_moves() {
     give_time(&mut a);
     let (mut edits, mut last, mut is_looked_at) = (0, Instant::now(), false);
     until([&mut a, &mut b], "it moves", |[a, b]| {
-        if last.elapsed() > SOON / 2 {
+        if !is_looked_at && last.elapsed() > SOON / 2 {
             (edits, last) = (edits + 1, Instant::now());
             let name = format!("Voice {edits}");
             (b.edit(|e| e.add_track(TrackKind::Audio, &name, None))).unwrap();
         }
+        // The last look is the next one. An edit that comes just then would keep the song here.
+        let has_come = [&*a, &*b].iter().all(|rig| rig.sharing().unsent == 0)
+            && a.sharing.waiting.is_empty()
+            && a.editor().document() == b.editor().document();
         let settling = &a.sharing.settling;
         if !is_looked_at
+            && edits > 2
+            && has_come
             && settling.looks.contains_key(&slow)
             && settling.left(&a.core, false).is_empty()
         {
             is_looked_at = true;
-            a.sharing.moving.as_mut().unwrap().until = Instant::now();
+            let moving = a.sharing.moving.as_mut().unwrap();
+            (moving.look_at, moving.until) = (Instant::now(), Instant::now());
         }
         !a.sharing().moving
     });
