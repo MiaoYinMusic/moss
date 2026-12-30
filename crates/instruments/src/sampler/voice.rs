@@ -37,6 +37,8 @@ pub struct Patch {
     /// How much of its way a [`Smooth`] goes in a step.
     pub part: f64,
     pub knobs: Knobs,
+    /// Whether one was turned since the last [`Patch::follow`].
+    pub is_turned: bool,
     /// In semitones.
     pub bend: f64,
     /// Both from 0 to 1.
@@ -56,6 +58,7 @@ pub struct Patch {
 impl Patch {
     /// After the knobs have moved.
     pub fn follow(&mut self) {
+        self.is_turned = false;
         self.amounts.follow(&self.knobs);
         self.wear = Wear::new(&self.knobs);
         for (i, lfo) in self.lfos.iter_mut().enumerate() {

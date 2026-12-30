@@ -202,6 +202,7 @@ impl Player {
                 rate,
                 part: Smooth::part(rate),
                 knobs,
+                is_turned: false,
                 bend: 0.,
                 wheel: 0.,
                 pressure: 0.,
@@ -342,6 +343,14 @@ impl Player {
         } else {
             self.place.wrapping_add(1)
         };
+        let is_key = matches!(event.kind, NoteKind::On { .. } | NoteKind::Off);
+        if is_key && self.patch.is_turned {
+            // A note asks the LFOs where it begins, which can be before the next step. What
+            // sounds hears of it only then.
+            self.patch.follow();
+            let next = i64::from(event.offset) + (FRAMES - self.done) as i64;
+            self.patch.keep_time(transport, next);
+        }
         match event.kind {
             NoteKind::On { velocity } if velocity > 0. => {
                 self.key_down(key, f64::from(velocity.min(1.)));
@@ -350,6 +359,7 @@ impl Player {
             NoteKind::Parameter { id, value } => {
                 if let Ok(i) = KNOBS.binary_search_by_key(&id, |knob| knob.id.into()) {
                     self.patch.knobs.turn(i, plain(&KNOBS[i], value));
+                    self.patch.is_turned = true;
                 }
             }
             NoteKind::PitchBend(bend) => self.bend.goal = clean(f64::from(bend)).clamp(-1., 1.),
@@ -676,6 +686,7 @@ impl AudioProcessor for Player {
         for i in 0..KNOBS.len() {
             if let Some(value) = self.controls.knobs[i].changed(&mut self.revisions[i]) {
                 self.patch.knobs.turn(i, value);
+                self.patch.is_turned = true;
                 self.is_settled = false;
             }
         }

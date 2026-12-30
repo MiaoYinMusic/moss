@@ -264,3 +264,44 @@ fn the_third_envelope_has_its_own_times() {
         );
     }
 }
+
+#[test]
+fn a_new_note_hears_the_start_settings_of_its_frame() {
+    let mut held = steady(60);
+    held.0.zone.keys = (60, 60);
+    held.0.zone.pan = -1.;
+    let mut next = ramp(64);
+    next.0.id = ZoneId::from_raw(2);
+    next.0.zone.keys = (64, 64);
+    next.0.zone.pan = 1.;
+    let render = |block, shape, amount, change, strike| {
+        let knobs = [
+            (2047, 50.),
+            (2060, shape),
+            (2064, 1.),
+            (7004, amount),
+            (2074, 0.),
+            (7012, 12.),
+        ];
+        let mut player = Player::new(&knobs, vec![held.clone(), next.clone()]);
+        player.block = block;
+        let mut events = vec![on(0, 60)];
+        events.extend(change);
+        if strike {
+            events.push(on(100, 64));
+        }
+        player.play(1024, &events)
+    };
+    for block in [1, 64, 512] {
+        for (shape, amount, change) in [
+            (2., 40., turn(100, 2060, 3.)),
+            (3., 0., turn(100, 7004, 40.)),
+        ] {
+            let [left, right] = render(block, shape, amount, Some(change), true);
+            let [held_alone, _] = render(block, shape, amount, Some(change), false);
+            let [_, preset] = render(block, 3., 40., None, true);
+            assert_eq!(right[150..], preset[150..], "{block}, {shape}, {amount}");
+            assert_eq!(left, held_alone, "{block}, {shape}, {amount}");
+        }
+    }
+}

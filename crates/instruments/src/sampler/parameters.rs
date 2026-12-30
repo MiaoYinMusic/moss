@@ -222,7 +222,7 @@ impl Law {
         match (knob.id, knob.kind) {
             (2014 | 2051, _) => Self::Gain,
             (2001, _) => Self::Pitch,
-            (2015 | 2047 | 2048, _) => Self::Jump,
+            (2015 | 2047 | 2048 | 7004 | 7014 | 7024 | 7044 | 7064, _) => Self::Jump,
             (_, Kind::Range { unit, .. }) if unit != Milliseconds => Self::Own,
             _ => Self::Jump,
         }
