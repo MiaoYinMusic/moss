@@ -2361,6 +2361,33 @@ fn a_region_does_not_vanish_on_a_track_that_was_deleted_before() {
     }
 }
 
+/// The person has deleted the track to which an agent had moved the region. The agent takes its
+/// move back, alone or with a later step, so the region is there again. To redo that would lose it.
+#[test]
+fn a_region_does_not_vanish_when_an_agent_redoes_its_move() {
+    for with_later in [false, true] {
+        let mut e = editor(0);
+        let [bass, keys] =
+            ["Bass", "Keys"].map(|name| e.add_track(TrackKind::Instrument, name, None).unwrap());
+        let clip = e.add_midi_clip(bass, 0, BAR, "Riff").unwrap();
+        let (mut ids, _) = as_agent(&mut e, |e| e.move_clips(&[to(clip, keys, BAR)]).unwrap());
+        e.delete_tracks(&[keys]).unwrap();
+        if with_later {
+            ids.extend(as_agent(&mut e, |e| e.rename_track(bass, "Low").unwrap()).0);
+        }
+        e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+        let undo = e.history().last().unwrap().id;
+        let before = e.document().clone();
+        let error = e.undo_agent_changes(&[undo], agent(3), 2).unwrap_err();
+        assert!(
+            error.to_string().contains("deleted the track of"),
+            "{error}"
+        );
+        assert_eq!(*e.document(), before);
+        assert_eq!(e.project().clip(clip).unwrap().track, bass);
+    }
+}
+
 /// Two steps in one undo: the older one had been there when the marker was deleted, so this
 /// undo has moved the border since then.
 #[test]
