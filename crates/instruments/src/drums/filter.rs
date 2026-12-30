@@ -16,7 +16,7 @@ pub enum Pass {
 }
 
 /// How each of the filters is set.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape<const N: usize> {
     a: [[f32; N]; 3],
     /// How much of the input and of both states comes out.

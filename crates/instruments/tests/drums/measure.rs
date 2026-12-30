@@ -136,6 +136,23 @@ pub fn below(x: &[f32], hertz: f64, rate: f64) -> f64 {
         .log10()
 }
 
+/// Behind two filters with 12 dB in an octave.
+pub fn high(x: &[f32], hertz: f64, rate: f64) -> Vec<f32> {
+    let w = (0.5 * TAU * hertz / rate).tan();
+    [0.541, 1.307].into_iter().fold(x.to_vec(), |x, quality| {
+        let norm = 1. / (1. + w / quality + w * w);
+        let (a1, a2) = (2. * (w * w - 1.) * norm, (1. - w / quality + w * w) * norm);
+        let [mut s1, mut s2] = [0.; 2];
+        let next = |x: f32| {
+            let y = f64::from(x) * norm + s1;
+            s1 = -2. * norm * f64::from(x) - a1 * y + s2;
+            s2 = norm * f64::from(x) - a2 * y;
+            y as f32
+        };
+        x.into_iter().map(next).collect()
+    })
+}
+
 /// Seconds from the loudest 5 ms until everything later is softer by so many decibels.
 pub fn falls(x: &[f32], by: f64, rate: f64) -> f64 {
     let levels: Vec<_> = x.chunks((rate * 0.005) as usize).map(rms).collect();

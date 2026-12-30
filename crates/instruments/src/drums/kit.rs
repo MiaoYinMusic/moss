@@ -20,6 +20,15 @@ const MOVING: [All; 6] = [
     All::Level,
 ];
 
+/// Where a knob is, as it moves: a level as a gain, as in a voice.
+fn place(knobs: &Knobs, of: All) -> f64 {
+    let value = knobs.kit(of);
+    match of {
+        All::RoomLevel | All::Level => knob_gain(value).into(),
+        _ => value,
+    }
+}
+
 /// A stage that is not there at 0. When it comes or goes, the way with it and that without it
 /// change over within a moment, because the one with it is a little late.
 #[derive(Clone, Copy, Default)]
@@ -72,7 +81,7 @@ impl Kit {
     pub fn new(knobs: &Knobs, rate: f64) -> Self {
         let mut kit = Self {
             rate,
-            glides: Glides::new(MOVING.map(|of| knobs.kit(of)), rate),
+            glides: Glides::new(MOVING.map(|of| place(knobs, of)), rate),
             room: Room::new(rate),
             room_level: Line::default(),
             crush: Crush::default(),
@@ -102,17 +111,17 @@ impl Kit {
 
     /// Before the first hit after silence.
     pub fn wake(&mut self, knobs: &Knobs) {
-        self.glides = Glides::new(MOVING.map(|of| knobs.kit(of)), self.rate);
+        self.glides = Glides::new(MOVING.map(|of| place(knobs, of)), self.rate);
         let [_, room, _, drive, crush, level] = self.glides.now();
         self.room.silence();
-        self.room_level = Line::still(knob_gain(room));
+        self.room_level = Line::still(room as f32);
         self.crush = Crush::default();
         self.has_crush = Present::new(crush > 0., self.rate);
         self.glue = Glue::new(self.rate);
         self.drive = Drive::default();
         self.push = Push::still(drive);
         self.has_drive = Present::new(drive > 0., self.rate);
-        self.level = Line::still(knob_gain(level));
+        self.level = Line::still(level as f32);
         self.aim();
         self.done = 0;
         self.is_asleep = false;
@@ -143,7 +152,7 @@ impl Kit {
         self.crush.aim(crush * 0.01, self.rate);
         self.glue.aim(glue * 0.01);
         let more = curve::lift(drive) * octaves(self.glue.makeup / 6.020_599_913_279_624);
-        self.lift = more as f32 * knob_gain(level).max(1.);
+        self.lift = (more * level.max(1.)) as f32;
     }
 
     /// Before the first frame of a step. `sounds` says whether a pad still does.
@@ -154,7 +163,7 @@ impl Kit {
             self.is_asleep = true;
             return;
         }
-        self.glides.go_to(MOVING.map(|of| knobs.kit(of)));
+        self.glides.go_to(MOVING.map(|of| place(knobs, of)));
         let [.., drive, crush, level] = {
             if self.glides.next() {
                 self.aim();
@@ -162,11 +171,11 @@ impl Kit {
             self.glides.now()
         };
         let room = self.glides.now()[1];
-        self.room_level = self.room_level.then(knob_gain(room));
+        self.room_level = self.room_level.then(room as f32);
         self.has_crush.next(crush > 0.);
         self.push = self.push.then(drive);
         self.has_drive.next(drive > 0.);
-        self.level = self.level.then(knob_gain(level));
+        self.level = self.level.then(level as f32);
     }
 
     /// The next frames of a step: both sides, and what goes to the room.

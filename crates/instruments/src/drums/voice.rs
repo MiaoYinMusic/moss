@@ -38,6 +38,16 @@ const MOVING: [Of; 11] = [
     Of::Room,
 ];
 
+/// Where a knob is, as it moves: a level as a gain, because the first step up from silence would be
+/// much too large in decibels.
+fn place(knobs: &Knobs, pad: usize, of: Of) -> f64 {
+    let value = knobs.pad(pad, of);
+    match of {
+        Of::Level | Of::Body | Of::Noise => knob_gain(value).into(),
+        _ => value,
+    }
+}
+
 /// The way of some knobs, in equal parts for each step.
 #[derive(Clone, Copy)]
 pub struct Glides<const N: usize> {
@@ -120,6 +130,94 @@ enum Driven {
     Stereo(Drive<4>),
 }
 
+/// The filter of a pad. Under 0 it lets through what is low, over 0 what is high. One does not
+/// turn into the other: the first goes away before the second comes, which starts from nothing.
+struct PadFilter {
+    filters: Filters<2>,
+    shape: Shape<2>,
+    pass: Pass,
+    /// Where the knob was when the shape was made.
+    way: f64,
+    /// How much of the filter one hears, and how much more or less of it in a step.
+    wet: Line,
+    step: f32,
+    rate: f64,
+}
+
+impl PadFilter {
+    fn new(knob: f64, rate: f64) -> Self {
+        let mut filter = Self {
+            filters: Filters::default(),
+            shape: Shape::default(),
+            pass: Pass::Low,
+            way: 0.,
+            wet: Line::default(),
+            step: (FRAMES as f64 / (GLIDE * rate)).min(1.) as f32,
+            rate,
+        };
+        let way = knob * 0.01;
+        filter.set(way);
+        filter.wet = Line::still(Self::share(way));
+        filter
+    }
+
+    /// It comes with the first hundredths of the knob.
+    fn share(way: f64) -> f32 {
+        (way.abs() / 0.02).min(1.) as f32
+    }
+
+    fn set(&mut self, way: f64) {
+        if way == 0. || way == self.way {
+            return;
+        }
+        self.way = way;
+        let hertz = if way < 0. {
+            self.pass = Pass::Low;
+            18000. * octaves(log2(80. / 18000.) * -way)
+        } else {
+            self.pass = Pass::High;
+            20. * octaves(log2(300.) * way)
+        };
+        for side in 0..2 {
+            self.shape.set(side, self.pass, hertz, 0.8, self.rate);
+        }
+    }
+
+    fn render(&mut self, knob: f64, left: &mut Lane, right: &mut Lane) {
+        let way = knob * 0.01;
+        let now = self.wet.end();
+        if now == 0. {
+            self.filters = Filters::default();
+        }
+        let stays = now == 0. || way == 0. || (way < 0.) == (self.pass == Pass::Low);
+        let before = self.shape;
+        if stays {
+            self.set(way);
+        }
+        let has_moved = now > 0. && self.shape != before;
+        let mut old = self.filters;
+        let wanted = if stays { Self::share(way) } else { 0. };
+        let step = (wanted - now).clamp(-self.step, self.step);
+        self.wet = self.wet.then(now + step);
+        if self.wet.is_still_at(0.) {
+            return;
+        }
+        for i in 0..FRAMES {
+            let wet = self.wet.at(i);
+            let mut y = self.filters.next(&self.shape, [left[i], right[i]]);
+            // A high pass jumps with its numbers, so the old ones go while the new ones come.
+            if has_moved {
+                let was = old.next(&before, [left[i], right[i]]);
+                let share = i as f32 / FRAMES as f32;
+                y = [0, 1].map(|side| was[side] + (y[side] - was[side]) * share);
+            }
+            left[i] += (y[0] - left[i]) * wet;
+            right[i] += (y[1] - right[i]) * wet;
+        }
+        self.filters.settle();
+    }
+}
+
 /// What everybody who strikes a pad has to say.
 pub struct Hit<'a> {
     pub pad: usize,
@@ -161,10 +259,7 @@ pub struct Voice {
     loud: f32,
     /// Only one that is driven when it begins goes this way, which is 3.4 frames late.
     driven: Option<(Driven, Push)>,
-    filters: Filters<2>,
-    shape: Shape<2>,
-    /// How much of the filter one hears.
-    wet: Line,
+    filter: PadFilter,
     /// Both sides, and what goes to the room.
     out: [Line; 3],
     /// How much louder something quiet gets on its way out of the pad.
@@ -264,7 +359,7 @@ impl Voice {
             velocity,
             touch,
             drift,
-            glides: Glides::new(MOVING.map(knob), rate),
+            glides: Glides::new(MOVING.map(|of| place(knobs, pad, of)), rate),
             seen: knobs.changes(pad),
             body,
             noise: (sound.hiss.as_ref()).map(|hiss| Noise::new(hiss, chance, waits, rate)),
@@ -276,9 +371,7 @@ impl Voice {
             inside: (sound.drive > 0.).then(|| curve::ends(sound.drive)),
             loud: gain as f32,
             driven,
-            filters: Filters::default(),
-            shape: Shape::default(),
-            wet: Line::default(),
+            filter: PadFilter::new(knob(Of::Filter), rate),
             out: Default::default(),
             lift: 1.,
             attack,
@@ -293,7 +386,6 @@ impl Voice {
         // The first step does not come from anywhere else.
         voice.gains = voice.gains.map(|line| Line::still(line.end()));
         voice.out = voice.out.map(|line| Line::still(line.end()));
-        voice.wet = Line::still(voice.wet.end());
         voice
     }
 
@@ -309,7 +401,7 @@ impl Voice {
             noise,
             noise_decay,
             drive,
-            filter,
+            _,
             room,
         ] = self.glides.now();
         let (rate, soft) = (self.rate, 1. - self.velocity);
@@ -351,25 +443,13 @@ impl Voice {
             strike.aim(bright, rate);
         }
         self.gains = [
-            self.gains[0].then(knob_gain(body) * (self.drift.body * self.sound.body_gain) as f32),
-            self.gains[1].then(knob_gain(noise) * self.drift.noise as f32),
+            self.gains[0].then((body * self.drift.body * self.sound.body_gain) as f32),
+            self.gains[1].then((noise * self.drift.noise) as f32),
         ];
         if let Some((_, push)) = &mut self.driven {
             *push = push.then(drive);
         }
-        let way = filter * 0.01;
-        if way != 0. {
-            let (pass, hertz) = if way < 0. {
-                (Pass::Low, 18000. * octaves(log2(80. / 18000.) * -way))
-            } else {
-                (Pass::High, 20. * octaves(log2(300.) * way))
-            };
-            for side in 0..2 {
-                self.shape.set(side, pass, hertz, 0.8, rate);
-            }
-        }
-        self.wet = self.wet.then((way.abs() / 0.02).min(1.) as f32);
-        let level = knob_gain(level);
+        let level = level as f32;
         let pan = pan * 0.01;
         let room = (room * 0.01).powi(2) as f32;
         self.out = [
@@ -487,7 +567,8 @@ impl Voice {
     fn step(&mut self, knobs: &Knobs) {
         if self.seen != knobs.changes(self.pad) {
             self.seen = knobs.changes(self.pad);
-            self.glides.go_to(MOVING.map(|of| knobs.pad(self.pad, of)));
+            self.glides
+                .go_to(MOVING.map(|of| place(knobs, self.pad, of)));
         }
         if self.glides.next() {
             self.aim();
@@ -495,7 +576,6 @@ impl Voice {
             // What moved in the step before has arrived.
             self.gains = self.gains.map(|line| Line::still(line.end()));
             self.out = self.out.map(|line| Line::still(line.end()));
-            self.wet = Line::still(self.wet.end());
             if let Some((_, push)) = &mut self.driven {
                 *push = push.rest();
             }
@@ -535,15 +615,8 @@ impl Voice {
             Some((Driven::Mono(drive), push)) => drive.mono(&mut left, push),
             Some((Driven::Stereo(drive), push)) => drive.stereo(&mut left, &mut right, push, 0),
         }
-        if !self.wet.is_still_at(0.) {
-            for i in 0..FRAMES {
-                let wet = self.wet.at(i);
-                let y = self.filters.next(&self.shape, [left[i], right[i]]);
-                left[i] += (y[0] - left[i]) * wet;
-                right[i] += (y[1] - right[i]) * wet;
-            }
-            self.filters.settle();
-        }
+        let [.., filter, _] = self.glides.now();
+        self.filter.render(filter, &mut left, &mut right);
         if !is_wide {
             right = left;
         }

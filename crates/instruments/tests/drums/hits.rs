@@ -3,6 +3,7 @@
 use crate::measure::*;
 use crate::song::{BEAT, RATE, Song, on, turn};
 use crate::sounds::{NO_KIT, number};
+use moss_audio_engine::NoteKind;
 use moss_instruments::{PADS, drums::NAMES};
 
 const VARY: u16 = 2180;
@@ -159,54 +160,81 @@ fn attack_and_hold_come_before_all_that_falls() {
     }
 }
 
-/// While all pads ring, each knob goes from one end to the other and back.
+type Event = (usize, u8, NoteKind);
+
+const TURNS: [usize; 4] = [4817, 9643, 14439, 19211];
+
+fn turned(id: u16, ends: [f32; 2]) -> impl Iterator<Item = Event> {
+    let frames = TURNS.into_iter().enumerate();
+    frames.map(move |(n, frame)| turn(frame, id, ends[n % 2]))
+}
+
+/// The highest sample over 3 kHz in the 12 ms behind each turn, because a click is over at once.
+fn clicks(knobs: &[(u16, f64)], events: &[Event]) -> f64 {
+    let [sound, _] = Song::new(knobs).play(24000, events);
+    let new = high(&sound, 3000., RATE);
+    let parts = TURNS.map(|at| new[at..at + 576].iter().fold(0_f32, |m, x| m.max(x.abs())));
+    db(parts.into_iter().fold(0., f32::max).into())
+}
+
+/// While four pads ring, each knob jumps from one end to the other and back.
 #[test]
 fn no_knob_clicks() {
-    let keys = PADS.map(|pad| pad.0);
+    let mut rows = Rows::default();
     let table = moss_instruments::Instrument::Drums.parameters();
-    // Only skins and tones, so that all that is high is new.
-    let mut plain = NO_KIT.to_vec();
-    plain[1] = (2182, 0.);
-    for pad in 0..16 {
-        let sound = [13., 14., 15., 1.][pad as usize % 4];
-        plain.extend([(2200 + 20 * pad, sound), (2201 + 20 * pad, -60.)]);
-        plain.extend([(2203 + 20 * pad, -60.), (2214 + 20 * pad, 0.)]);
-        plain.push((2211 + 20 * pad, 50.));
+    let ends = (0..5).chain(80..88 + 15).map(|place| (place, [0., 1.]));
+    // From a filter that is only a little closed to one that is only a little open.
+    let ways: Vec<_> = ends.chain([(98, [0.4, 0.6])]).collect();
+    // Only tones, and skins, so that all that is high is new.
+    for sounds in [[16., 17., 18., 16.], [13., 14., 15., 1.]] {
+        let mut plain = NO_KIT.to_vec();
+        plain[1] = (2182, 0.);
+        for (pad, sound) in (0..).zip(sounds) {
+            plain.extend([(2200 + 20 * pad, sound), (2201 + 20 * pad, -60.)]);
+            plain.extend([(2203 + 20 * pad, -60.), (2214 + 20 * pad, 0.)]);
+            plain.push((2211 + 20 * pad, 50.));
+        }
+        for (place, ends) in &ways {
+            let knob = &table[*place];
+            let mut knobs = plain.clone();
+            // A Drive that begins at 0 comes only with the next hit.
+            if knob.id == 2209 {
+                knobs.push((2209, 1.));
+            }
+            let hits: Vec<_> = PADS[..4].iter().map(|pad| on(0, pad.0, 127)).collect();
+            let mut events = hits.clone();
+            events.extend(turned(knob.id, *ends));
+            let new = clicks(&knobs, &events);
+            // Some ends of a knob have more that is high, such as those of a Drive.
+            let still = ends.map(|end| {
+                knobs.retain(|(id, _)| *id != knob.id);
+                knobs.push((knob.id, knob.from_unit(end.into())));
+                clicks(&knobs, &hits)
+            });
+            let most = still.into_iter().fold(-53., f64::max) + 3.;
+            let what = format!("{} {} of {sounds:?}", knob.group, knob.name);
+            rows.near(&what, new, -300. ..=most);
+        }
     }
-    let high = |x: &[f32]| db(rms(x)) + above(x, 3000., RATE);
-    for place in (0..5).chain(80..88 + 15) {
-        let knob = &table[place];
-        let mut knobs = plain.clone();
-        // A Drive that begins at 0 comes only with the next hit.
-        if knob.id == 2209 {
-            knobs.push((2209, 1.));
-        }
-        let hits: Vec<_> = keys[..4].iter().map(|key| on(0, *key, 127)).collect();
-        let mut events = hits.clone();
-        for (n, frame) in [4817, 9643, 14439, 19211].into_iter().enumerate() {
-            events.push(turn(frame, knob.id, (n % 2) as f32));
-        }
-        let turned = Song::new(&knobs).play(24000, &events);
-        let from = 4800;
-        let new = high(&turned[0][from..]);
-        // Some ends of a knob have more that is high, such as those of a Drive.
-        let ends = [knob.default, knob.from_unit(0.), knob.from_unit(1.)];
-        let still = ends.map(|value| {
-            knobs.retain(|(id, _)| *id != knob.id);
-            knobs.push((knob.id, value));
-            Song::new(&knobs).play(24000, &hits)
-        });
-        let of_all = |of: &dyn Fn(&[f32]) -> f64| {
-            let each = still.iter().map(|sound| of(&sound[0][from..]));
-            each.fold(-300., f64::max)
-        };
-        let old = of_all(&high) + 3.;
-        let most = of_all(&|x| db(rms(x))) - 50.;
-        assert!(
-            new < old.max(most),
-            "{} {}: {new:.1} {old:.1} {most:.1}",
-            knob.group,
-            knob.name
-        );
+}
+
+/// From one end to the other, while the sound is as loud as it gets. On a way that is even in
+/// decibels, nearly all of the jump would fall into the last moment.
+#[test]
+fn a_level_that_jumps_up_from_silence_does_not_click() {
+    let mut rows = Rows::default();
+    let mut knobs = NO_KIT.to_vec();
+    knobs.extend([(2200, number("Deep Kick") as f64), (2208, 510.)]);
+    // The Body only to 0 dB, because more of it drives what is inside the sound.
+    for (name, id, end) in [
+        ("Level", 2103, 1.),
+        ("Body", 2202, 5. / 6.),
+        ("Level of the kit", 2187, 1.),
+    ] {
+        let events: Vec<_> = [on(0, 36, 127)]
+            .into_iter()
+            .chain(turned(id, [0., end]))
+            .collect();
+        rows.near(name, clicks(&knobs, &events), -300. ..=-50.);
     }
 }
