@@ -26,8 +26,9 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
     );
     Some(match part {
         Part::Amount => name,
-        Part::BothDirections => t!("{name} Both Directions", name),
-        Part::Via => t!("{name} Via", name),
+        // As in the menu and in the Matrix.
+        Part::BothWays => format!("{name} {}", t!("Both Ways")),
+        Part::Via => format!("{name} {}", t!("Via")),
     })
 }
 

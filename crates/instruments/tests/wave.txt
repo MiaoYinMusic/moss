@@ -498,69 +498,69 @@
 [Sources, each with its way to the first target]
 0|Env 1
 16384|Env 1 to Level||range -100 0 100 Percent|0
-16385|Env 1 to Level Both Directions||switch|0
+16385|Env 1 to Level Both Ways||switch|0
 16386|Env 1 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 1|Env 2
 17408|Env 2 to Level||range -100 0 100 Percent|0
-17409|Env 2 to Level Both Directions||switch|0
+17409|Env 2 to Level Both Ways||switch|0
 17410|Env 2 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 2|Env 3
 18432|Env 3 to Level||range -100 0 100 Percent|0
-18433|Env 3 to Level Both Directions||switch|0
+18433|Env 3 to Level Both Ways||switch|0
 18434|Env 3 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 3|LFO 1
 19456|LFO 1 to Level||range -100 0 100 Percent|0
-19457|LFO 1 to Level Both Directions||switch|1
+19457|LFO 1 to Level Both Ways||switch|1
 19458|LFO 1 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 4|LFO 2
 20480|LFO 2 to Level||range -100 0 100 Percent|0
-20481|LFO 2 to Level Both Directions||switch|1
+20481|LFO 2 to Level Both Ways||switch|1
 20482|LFO 2 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 5|LFO 3
 21504|LFO 3 to Level||range -100 0 100 Percent|0
-21505|LFO 3 to Level Both Directions||switch|1
+21505|LFO 3 to Level Both Ways||switch|1
 21506|LFO 3 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 6|LFO 4
 22528|LFO 4 to Level||range -100 0 100 Percent|0
-22529|LFO 4 to Level Both Directions||switch|1
+22529|LFO 4 to Level Both Ways||switch|1
 22530|LFO 4 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 7|Macro 1
 23552|Macro 1 to Level||range -100 0 100 Percent|0
-23553|Macro 1 to Level Both Directions||switch|0
+23553|Macro 1 to Level Both Ways||switch|0
 23554|Macro 1 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 8|Macro 2
 24576|Macro 2 to Level||range -100 0 100 Percent|0
-24577|Macro 2 to Level Both Directions||switch|0
+24577|Macro 2 to Level Both Ways||switch|0
 24578|Macro 2 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 9|Macro 3
 25600|Macro 3 to Level||range -100 0 100 Percent|0
-25601|Macro 3 to Level Both Directions||switch|0
+25601|Macro 3 to Level Both Ways||switch|0
 25602|Macro 3 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 10|Macro 4
 26624|Macro 4 to Level||range -100 0 100 Percent|0
-26625|Macro 4 to Level Both Directions||switch|0
+26625|Macro 4 to Level Both Ways||switch|0
 26626|Macro 4 to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 11|Velocity
 27648|Velocity to Level||range -100 0 100 Percent|0
-27649|Velocity to Level Both Directions||switch|0
+27649|Velocity to Level Both Ways||switch|0
 27650|Velocity to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 12|Key
 28672|Key to Level||range -100 0 100 Percent|0
-28673|Key to Level Both Directions||switch|1
+28673|Key to Level Both Ways||switch|1
 28674|Key to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 13|Mod Wheel
 29696|Mod Wheel to Level||range -100 0 100 Percent|0
-29697|Mod Wheel to Level Both Directions||switch|0
+29697|Mod Wheel to Level Both Ways||switch|0
 29698|Mod Wheel to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 14|Pitch Bend
 30720|Pitch Bend to Level||range -100 0 100 Percent|0
-30721|Pitch Bend to Level Both Directions||switch|1
+30721|Pitch Bend to Level Both Ways||switch|1
 30722|Pitch Bend to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 15|Pressure
 31744|Pressure to Level||range -100 0 100 Percent|0
-31745|Pressure to Level Both Directions||switch|0
+31745|Pressure to Level Both Ways||switch|0
 31746|Pressure to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 16|Random
 32768|Random to Level||range -100 0 100 Percent|0
-32769|Random to Level Both Directions||switch|1
+32769|Random to Level Both Ways||switch|1
 32770|Random to Level Via||list 33 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0

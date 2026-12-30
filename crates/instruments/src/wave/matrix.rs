@@ -42,8 +42,8 @@ struct Goal {
 }
 
 /// Songs depend on this rule for ever: a target is where its knob stands, plus source × via ×
-/// amount for each source, and only the sum is kept within the travel. A source that goes in
-/// both directions counts from its middle.
+/// amount for each source, and only the sum is kept within the travel. A source that goes both
+/// ways counts from its middle.
 pub struct Matrix {
     /// The three values of each pair, in the order of their ids.
     pairs: Box<[f64]>,
@@ -122,7 +122,7 @@ impl Matrix {
                 }
                 self.routes.push(Route {
                     source,
-                    middle: value(Part::BothDirections) * 0.5,
+                    middle: value(Part::BothWays) * 0.5,
                     via,
                     amount: value(Part::Amount) * 0.01,
                 });

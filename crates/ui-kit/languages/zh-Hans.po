@@ -9358,12 +9358,6 @@ msgstr "{name}  ·  位于  {position}"
 msgid "{name}   until  {position}"
 msgstr "{name}  ·  结束于  {position}"
 
-msgid "{name} Both Directions"
-msgstr "{name} 双向"
-
-msgid "{name} Via"
-msgstr "{name} 经由"
-
 msgctxt "why"
 msgid "{name} changed since you allowed it. Answer in the Moss window. After a decline, let it ask again in Settings → Agents"
 msgstr "{name} 在你允许之后有了改动。请在 Moss 窗口中回答。如果你拒绝了，可以在“设置 > 智能体”中允许它再次询问"

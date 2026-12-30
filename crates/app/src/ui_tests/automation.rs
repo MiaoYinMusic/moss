@@ -297,6 +297,10 @@ fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
     r.edit(|e| wave_synth::assign(e, slot, (8, cutoff.unwrap()), 40., None, None).unwrap());
     r.edit(|e| e.name_macro(slot, 1, "Up to Eleven").unwrap());
     r.add_points(second, &[(BEAT, 0.7)]);
+    // An agent can move this one. It has the name that it has in the menu and in the Matrix.
+    let both = wave_synth::pair(3, cutoff.unwrap(), wave_synth::Part::BothWays);
+    let both = Automated::Knob(slot, both);
+    r.add_points(both, &[(BEAT, 1.)]);
 
     r.press("a", false);
     let (track, lane) = (FIRST, 0);
@@ -322,16 +326,22 @@ fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
         assert!(items.contains(&name), "{name}");
     }
     assert!(!items.contains(&either("Macro 2", "宏 2")));
-    for (of, name) in [lfo, second, wobble].into_iter().zip(names) {
+    let both_ways = either(
+        "LFO 1 to Filter Cutoff Both Ways",
+        "LFO 1 到滤音器 截频 双向",
+    );
+    let amounts = [lfo, second, wobble].into_iter().zip(names);
+    for (of, name) in amounts.chain([(both, both_ways)]) {
         r.timeline
             .update(r.cx, |t, cx| t.show_in_lane(track, lane, of, cx));
         let said = r.timeline(|t| t.automation.name_of(of).0.to_owned());
         assert_eq!(said, name);
     }
 
-    r.press("cmd-z", false);
-    r.press("cmd-z", false);
-    r.press("cmd-z", false);
+    // The two points, the name and the second source.
+    for _ in 0..4 {
+        r.press("cmd-z", false);
+    }
     let said = r.cx.read(|cx| {
         let history = r.document.read(cx).session().history();
         let labels = history.iter().map(|entry| change_label(&entry.label));

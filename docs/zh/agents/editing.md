@@ -183,7 +183,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 
 | 操作 | 作用 |
 | --- | --- |
-| `modulate` | 让 LFO 1 这样的来源 `source` 推动 Filter Cutoff 这样的目标 `target`。`amount` 是旋钮行程的 −100 到 100 百分比。`both` 表示往旋钮两边动。`via` 写第二个来源，由它把调制量开大。已经分配过的，没写的几项不变。`remove:true` 取消分配 |
+| `modulate` | 让 LFO 1 这样的来源 `source` 推动 Filter Cutoff 这样的目标 `target`。`amount` 是旋钮行程的 −100 到 100 百分比。`both` 就是窗口里的“双向”，表示往旋钮两边动。`via` 写第二个来源，由它把调制量开大。已经分配过的，没写的几项不变。`remove:true` 取消分配 |
 | `draw_lfo` | 给 LFO 1 到 4（`lfo`）一个现成的形状 `shape`，或者用 1 到 16 个点 `points` 画一个周期，每个点有 `time`、`level` 和 `curve`。新的点取代原来的点 |
 | `move_effect_inside` | 把乐器里七个效果中的一个放到第 1 到 7 位（`position`）。结果列出新的次序 |
 | `save_preset` | 把 `slot` 的声音用 `name` 存成预置，放进类别 `category`，用户的所有项目都能用。名称已经存在时会失败，除非写 `replace:true` |

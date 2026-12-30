@@ -93,7 +93,7 @@ struct Modulate {
     /// Percent of the travel of the knob, from -100 to 100.
     #[schemars(range(min = -100, max = 100))]
     amount: Option<f64>,
-    /// Move the knob to both sides of where it stands. LFOs, Key, Pitch Bend and Random do unless you say false.
+    /// Both Ways: move the knob to both sides of where it stands. LFOs, Key, Pitch Bend and Random do unless you say false.
     both: Option<bool>,
     /// Another source that turns the amount up, e.g. Mod Wheel. Null for none.
     #[serde(default, deserialize_with = "nullable")]
@@ -198,7 +198,7 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
     };
     let mut text = format!("{}: {amount}", knob.name);
     if it.both {
-        text += ", both directions";
+        text += ", both ways";
     }
     if let Some(via) = it.via {
         text += &format!(", via {}", SOURCES[via]);

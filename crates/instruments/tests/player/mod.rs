@@ -51,10 +51,7 @@ pub fn route(from: &str, to: u16, amount: f64) -> (u16, f64) {
     (id(from, to, Part::Amount), amount)
 }
 pub fn both(from: &str, to: u16, is_on: bool) -> (u16, f64) {
-    (
-        id(from, to, Part::BothDirections),
-        f64::from(u8::from(is_on)),
-    )
+    (id(from, to, Part::BothWays), f64::from(u8::from(is_on)))
 }
 pub fn via(from: &str, to: u16, other: &str) -> (u16, f64) {
     (id(from, to, Part::Via), 1. + source(other) as f64)

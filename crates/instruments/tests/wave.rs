@@ -158,7 +158,7 @@ fn pairs_go_there_and_back() {
         names("LFO 1"),
         wanted([
             ("LFO 1 to Filter Cutoff", "0 %"),
-            ("LFO 1 to Filter Cutoff Both Directions", "On"),
+            ("LFO 1 to Filter Cutoff Both Ways", "On"),
             ("LFO 1 to Filter Cutoff Via", "Off"),
         ])
     );

@@ -148,8 +148,8 @@ fn an_agent_builds_a_wobble() {
         ])
     );
     let modulations = json!([
-        "LFO 1 to Filter Cutoff: 40 %, both directions",
-        "Macro 2 to Osc A Position: −20 %, both directions, via Mod Wheel",
+        "LFO 1 to Filter Cutoff: 40 %, both ways",
+        "Macro 2 to Osc A Position: −20 %, both ways, via Mod Wheel",
     ]);
     assert_eq!(done[4]["modulation"], modulations[0]);
     assert_eq!(done[5]["modulation"], modulations[1]);
@@ -193,7 +193,7 @@ fn an_agent_builds_a_wobble() {
     let answer = act(&mut d, &mut s, louder).unwrap();
     assert_eq!(
         answer["modulation"],
-        "Macro 2 to Osc A Position: 35 %, both directions"
+        "Macro 2 to Osc A Position: 35 %, both ways"
     );
     let remove = json!({"do":"modulate","slot":slot,"source":"LFO 1","target":"Filter Cutoff","remove":true});
     let answer = act(&mut d, &mut s, remove.clone()).unwrap();
@@ -374,7 +374,7 @@ fn an_agent_sets_tables_and_modulations_by_their_names() {
     let read = read(&mut d, &mut s, json!({"kind":"knobs","slots":[slot]}));
     assert_eq!(
         read["items"][0]["modulations"],
-        json!(["LFO 1 to Filter Cutoff: follows a curve, both directions, via Mod Wheel"])
+        json!(["LFO 1 to Filter Cutoff: follows a curve, both ways, via Mod Wheel"])
     );
 }
 

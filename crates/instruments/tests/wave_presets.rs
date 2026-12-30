@@ -21,7 +21,7 @@ fn sample() -> Preset {
         (4200, 1.),
         (4202, 1_234.567_890_123_456_7),
         (way("LFO 1", 4202, Part::Amount), 40.),
-        (way("LFO 1", 4202, Part::BothDirections), 0.),
+        (way("LFO 1", 4202, Part::BothWays), 0.),
         (way("LFO 1", 4202, Part::Via), 14.),
         // Assigned, although it does nothing yet.
         (way("Macro 1", 4202, Part::Amount), 0.),
@@ -191,7 +191,7 @@ fn a_file_with_something_that_no_knob_can_have_is_refused() {
 #[test]
 fn a_preset_holds_only_what_differs() {
     let assigned = way("LFO 2", 4204, Part::Amount);
-    let [both, via] = [Part::BothDirections, Part::Via].map(|part| way("LFO 2", 4204, part));
+    let [both, via] = [Part::BothWays, Part::Via].map(|part| way("LFO 2", 4204, part));
     let of = |knobs: &[(u16, f64)]| values_of(&knobs.iter().copied().collect());
     let only = |knobs: &[(u16, f64)]| Some(knobs.iter().copied().collect::<BTreeMap<_, _>>());
     // The usual values go, but not an amount of 0.

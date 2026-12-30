@@ -111,7 +111,7 @@ pub fn modulations(project: &Project, slot: SlotId) -> Vec<Modulation> {
             source,
             target,
             amount: value(Part::Amount),
-            both: value(Part::BothDirections) >= 0.5,
+            both: value(Part::BothWays) >= 0.5,
             via: (value(Part::Via) as usize).checked_sub(1),
         }
     };
@@ -140,7 +140,7 @@ pub fn assign(
     // All three, also those that are usual: the pair may be there with others.
     let knobs = [
         value(Part::Amount, Some(amount)),
-        value(Part::BothDirections, both.map(f64::from)),
+        value(Part::BothWays, both.map(f64::from)),
         value(Part::Via, Some(via.map_or(0.0, |via| via as f64 + 1.0))),
     ];
     let label = format!("Assign {name}");
@@ -188,7 +188,7 @@ pub fn reassign(
 
 /// Whether a source usually moves a knob around where it is, and not away from it.
 pub fn is_centred(source: usize) -> bool {
-    parameter(pair(source, 0, Part::BothDirections)).is_some_and(|knob| knob.default != 0.0)
+    parameter(pair(source, 0, Part::BothWays)).is_some_and(|knob| knob.default != 0.0)
 }
 
 const NO_PAIR: EditError = EditError::OutOfRange("choose a source and a target of the Wave Synth");

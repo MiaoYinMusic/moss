@@ -399,12 +399,12 @@ pub enum Part {
     /// How far the source moves the target, in the travel of its knob.
     Amount = 0,
     /// Around the knob instead of away from it.
-    BothDirections = 1,
+    BothWays = 1,
     /// A source that turns the amount up. 0 is none, 1 is the first of [`SOURCES`].
     Via = 2,
 }
 impl Part {
-    pub const ALL: [Self; 3] = [Self::Amount, Self::BothDirections, Self::Via];
+    pub const ALL: [Self; 3] = [Self::Amount, Self::BothWays, Self::Via];
 }
 
 const PAIRS: u16 = 16384;
@@ -449,7 +449,7 @@ pub fn pair_parameters() -> &'static [Parameter] {
                     let named = |more: &str| -> &'static str { format!("{name}{more}").leak() };
                     all.push(match part {
                         Part::Amount => signed(id, named("")),
-                        Part::BothDirections => switch(id, named(" Both Directions"), is_centred),
+                        Part::BothWays => switch(id, named(" Both Ways"), is_centred),
                         Part::Via => list(id, named(" Via"), &VIA, 33, 0.),
                     });
                 }
