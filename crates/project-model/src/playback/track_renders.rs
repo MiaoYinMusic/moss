@@ -1694,6 +1694,50 @@ mod tempo_tests {
         (e, track, clip, segment)
     }
 
+    /// Up to 0.2.12, Moss took the logarithms of the system for a fader that moves.
+    #[test]
+    fn what_a_mac_has_printed_with_its_logarithms_is_exact_there() {
+        for with in [Logarithms::SAME_EVERYWHERE, Logarithms::OF_THE_SYSTEM] {
+            let (mut e, voice, segment) = song(TrackKind::Audio);
+            let kick = e.add_track(TrackKind::Audio, "", None).unwrap();
+            let drums = e.add_track(TrackKind::Bus, "", None).unwrap();
+            e.set_output(&[kick], drums).unwrap();
+            e.set_side_chain(&segment.through, Some(drums)).unwrap();
+            for (track, file) in [(voice, 1), (kick, 2)] {
+                let recording = NewRecording {
+                    file: FileHash([file; 32]),
+                    frames: 192_000,
+                    beat_zero: 0,
+                    bpm: Some(Bpm::default()),
+                    follow_tempo: false,
+                };
+                e.add_recording(track, recording, 4 * Q, 0, "").unwrap();
+            }
+            // It begins in front of the region and ends with it.
+            let line = [(0, -43.8), (12 * Q, -57.4)];
+            e.add_points(Automated::Volume(kick), &line).unwrap();
+            let p = e.project();
+            let mut jobs = p.print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+            let mut job = jobs.remove(0);
+            let stretches = p.origin(&job.passage, &segment).stretches;
+            let key = p.print_key(&job.passage, &segment, &stretches, None, with);
+            let is_same = key.as_ref() == Some(&job.key);
+            job.key = key.unwrap();
+            let bpm = p.bpm();
+            let print = NewPrint {
+                job,
+                file: FileHash([9; 32]),
+                gain: 1.,
+                bpm,
+                frames: 192_000,
+            };
+            e.publish_print(&print).unwrap();
+            let p = e.project();
+            let found = p.exact_print(&p.passages(voice)[0], &segment);
+            assert_eq!(found.is_some(), is_same || cfg!(target_os = "macos"));
+        }
+    }
+
     #[test]
     fn trimmed_audio_reads_the_print_on_the_output_clock() {
         let (mut e, track, clip, segment) = audio(false);

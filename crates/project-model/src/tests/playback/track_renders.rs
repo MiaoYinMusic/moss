@@ -1159,7 +1159,8 @@ fn two_people_who_cut_one_sample_at_once_can_take_one_cut_back() {
 }
 
 /// A recording through an effect that hears a bus. The fader of a track that goes there moves
-/// where logarithms count, and the ones of a Mac round the start of the passage to another digit.
+/// where logarithms count, and the ones of a Mac round both ends of the passage to another
+/// digit.
 fn ducked() -> (Editor, TrackId, ClipId) {
     let mut e = editor(0);
     let [(voice, clip), (kick, _)] = [1, 2].map(|file| {
@@ -1173,7 +1174,7 @@ fn ducked() -> (Editor, TrackId, ClipId) {
     let drums = e.add_track(TrackKind::Bus, "", None).unwrap();
     e.set_output(&[kick], drums).unwrap();
     e.set_side_chain(&[gate], Some(drums)).unwrap();
-    let line = [(0, -43.8), (3 * BAR, -57.4)];
+    let line = [(0, -43.9), (4 * BAR, -57.4)];
     e.add_points(Automated::Volume(kick), &line).unwrap();
     (e, voice, clip)
 }
@@ -1185,27 +1186,21 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
         panic!("one passage")
     };
     let hash = |text: &str| text.parse::<FileHash>().unwrap().0;
-    let recipes = [job.key.recipe, job.key.effects[0].1];
-    assert_eq!(
-        recipes,
-        [
-            "c442b49c05dbcdafe4848caaa176b9500ef36ead9d045498d47178c06f3345fa",
-            "7a8304d294f26dad9e546d7bbf4a2ac82a760e81fe93de90644a4ead23965b7b"
-        ]
-        .map(hash)
-    );
+    let recipe = "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d";
+    assert_eq!(job.key.recipe, hash(recipe));
 
-    // By the real 0.2.11 on a Mac. What it has printed is still right there.
+    // By the real 0.2.11 on a Mac. What it has printed is still found there. But the fader moves on
+    // behind the end, and that version does not say what it did there.
     [job.key.recipe, job.key.effects[0].1] = [
-        "2798948961ebf76a407a8a5eae9a65f3e051b541e37c05fb77b0456cdf9437ef",
-        "23fd767735852d3958a9f8aba51ee2314201334af6dee9d717988302ab25998e",
+        "eef23bb8fc6c4e5ac7886ed216817d814c0fd16d0f9d0b075cd5da86ce3b4813",
+        "55be5cdc16d67475b1399f2ea51cdb603cdd053068b686b8f919f475531be343",
     ]
     .map(hash);
-    assert!(recipes[0] != job.key.recipe && recipes[1] != job.key.effects[0].1);
     publish(&mut e, job, 7);
     let is_mac = cfg!(target_os = "macos");
-    assert_eq!(exact(&e, voice), [if is_mac { 7 } else { 0 }]);
-    assert_eq!(jobs(&e).is_empty(), is_mac);
+    assert_eq!(exact(&e, voice), [0]);
+    assert_eq!(older(&e, voice).is_some(), is_mac);
+    assert_eq!(jobs(&e).len(), 1);
     e.set_clip_gain(&[clip], -6.0).unwrap();
     assert_eq!(exact(&e, voice), [0]);
     assert_eq!(older(&e, voice).is_some(), is_mac);
