@@ -89,10 +89,11 @@ impl BounceDialog {
                 }
             }));
             let focus = field.focus_handle(cx);
-            // Also when another program comes to the front. The other field may have waited for this.
-            let left = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                // The window can stay for a question after its project is closed.
-                if this.document.read(cx).is_closed() {
+            // The other field may have waited for this, too.
+            let left = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                // When another program comes to the front, somebody may go on typing afterwards.
+                // And the window can stay for a question after its project is closed.
+                if !window.is_window_active() || this.document.read(cx).is_closed() {
                     return;
                 }
                 for edge in Edge::BOTH {
