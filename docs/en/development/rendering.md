@@ -48,7 +48,9 @@ Automatic rendering lets a collaborator hear a plug-in they do not have. The tra
 
   The whole-source file lacks that release, so Moss also renders the cut range separately, keyed by both edges. Pinned regions skip this render. It is unnecessary if the excluded range contains no notes or relevant controllers and nothing such as a pedal remains held. Contiguous split halves need no extra render at their join. Aliases and loop passes with matching edges share a file. Changes to notes outside the edges do not invalidate it.
 
-  Until the file arrives, Moss plays the whole-source file without a tail after the cut and marks the region **Older sound**. Moss still renders the whole source so extending an edge reveals audio immediately. Version 0.2.3 understands only that file. The separate cut render stays out of the version menu.
+  The whole-source file ends with the last bar that has notes, and lets go of the pedal there. A region can be longer. If the pedal or a wheel is still held at that bar line, a controller or plug-in parameter moves behind it, or MIDI effects play on there, Moss renders the range of the region separately, too. Its recipe has the tempo up to its own right edge. Until that file arrives, the whole-source file counts as outdated, so a bounce waits. Versions up to 0.2.13 do not know this and go on playing the whole-source file. If the owner of the instrument still has one of them, nobody makes the other file, and the region stays **Older sound** for newer versions.
+
+  Until the file of a cut arrives, Moss plays the whole-source file without a tail after the cut and marks the region **Older sound**. Moss still renders the whole source so extending an edge reveals audio immediately. Version 0.2.3 understands only that file. The separate cut render stays out of the version menu.
 
 ### Render order and cost
 
@@ -79,7 +81,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 ## What collaborators hear: rendered audio
 
-- Instrument recipes replace a single BPM with the tempo map at this pass’s position, from source beat zero to the source end. Constant tempo must keep the old hash. Otherwise every older project would have to render again. The same rule applies to anything you add to a recipe. If a project does not use the new setting, its recipe must not change by a single byte. The tests `recipe_bytes_stay_compatible`, `constant_tempo_keeps_existing_render_and_print_keys` and `a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it` compare fixed hashes.
+- Instrument recipes replace a single BPM with the tempo map at this pass’s position, from source beat zero to the source end, or to the right edge of a region that [sounds on behind it](#how-moss-produces-sound). Constant tempo must keep the old hash. Otherwise every older project would have to render again. The same rule applies to anything you add to a recipe. If a project does not use the new setting, its recipe must not change by a single byte. The tests `recipe_bytes_stay_compatible`, `constant_tempo_keeps_existing_render_and_print_keys` and `a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it` compare fixed hashes.
 - Placing one source at two different tempos produces two recipes and two renders. Each loop pass follows the same rule. Identical recipes render once.
 - `Version` records the render tempo map in `Field::TEMPO` on the version object. If recipes differ, Moss combines both maps into a `FlexMap` and stretches the old file to the current tempo while the new render runs.
 - When bouncing a project with tempo changes, even the instrument owner uses the renders if every pass has a matching local render and the plug-in has no unsaved changes. If a loop starts between frames, different rounding orders could otherwise put the two computers one frame apart. Live playback still uses the instrument.

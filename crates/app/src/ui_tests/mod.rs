@@ -49,6 +49,7 @@ use crate::presenters::library::Library;
 use crate::presenters::support;
 use crate::presenters::together::{Me, Together};
 use crate::project_window::ProjectWindow;
+use crate::project_window::bounce_dialog::BounceDialog;
 use crate::project_window::control_bar_input::Subject;
 use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SIDE_WIDTH, Side};
 use crate::project_window::workspace::{Command, Workspace};
@@ -3328,6 +3329,73 @@ fn bounce_asks_for_a_range_and_gives_the_keys_back(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("bounce").is_none());
     r.press("space", false);
     assert!(r.is_playing());
+}
+
+/// The save panel can only ask about the name that is typed. Moss adds the ending after that.
+#[gpui::test]
+fn a_bounce_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
+    const EARLIER: &[u8] = b"the earlier mix";
+    let mut r = alternatives::song(&[], cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_midi_clip(keys, 0, TICKS_PER_QUARTER, "Phrase")
+        })
+        .unwrap();
+    });
+    r.tick();
+    let folder = r.parts.folder().to_owned();
+    let bounce_as = |r: &mut Rig, name: &str| {
+        if !r.is_shown("bounce") {
+            r.press("cmd-b", false);
+            r.frames();
+        }
+        r.click_and_draw("bounce-ok");
+        assert!(r.cx.did_prompt_for_new_path());
+        (r.cx).simulate_new_path_selection(|_| Some(folder.join(name)));
+        r.frames();
+        let is_busy = |w: &Workspace| w.session().bounce_jobs().next().is_some();
+        let start = std::time::Instant::now();
+        while r.document.read_with(r.cx, |w, _| is_busy(w)) {
+            assert!(start.elapsed() < support::LIMIT);
+            r.tick();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        r.frames();
+    };
+    let says = |r: &mut Rig| {
+        let dialog = r.shell(|shell| shell.bounce_dialog.clone())?;
+        let dialog = dialog.downcast::<BounceDialog>().unwrap();
+        (r.cx).read(|cx| dialog.read(cx).problem().map(str::to_owned))
+    };
+    let mut replaced = Vec::new();
+    for (typed, whole) in [("Mix 2", "Mix 2.wav"), ("Song 1.2", "Song 1.2.wav")] {
+        let file = folder.join(whole);
+        std::fs::write(&file, EARLIER).unwrap();
+        bounce_as(&mut r, typed);
+        if std::fs::read(&file).unwrap() != EARLIER {
+            replaced.push((typed, r.is_shown("bounce")));
+            std::fs::write(&file, EARLIER).unwrap();
+        }
+        let why = format!("There is already a file named “{whole}”. Choose another name.");
+        assert_eq!(says(&mut r), Some(why));
+        // The panel has asked about this one.
+        bounce_as(&mut r, whole);
+        assert!(!r.is_shown("bounce"), "{whole}");
+        assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+    }
+    // A link to a disk that is not there now is an earlier mix, too.
+    let (link, away) = (folder.join("Away.wav"), folder.join("not there.wav"));
+    if crate::links::symlink(&away, &link) {
+        bounce_as(&mut r, "Away");
+        if std::fs::read_link(&link).ok() != Some(away) {
+            replaced.push(("Away", r.is_shown("bounce")));
+        }
+    }
+    // A name that nobody has used needs no question.
+    bounce_as(&mut r, "Mix 3");
+    assert!(folder.join("Mix 3.wav").exists());
+    assert_eq!(replaced, [], "without a question");
 }
 
 #[gpui::test]
