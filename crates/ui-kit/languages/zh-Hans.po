@@ -331,6 +331,9 @@ msgstr "正在分析音高…"
 msgid "Analyzer"
 msgstr "分析器"
 
+msgid "Another alternative was opened while the Compressor listened. Match the loudness again."
+msgstr "Compressor 聆听时打开了另一个备选。请重新匹配响度。"
+
 msgid "Another choice has been made in Settings → Sharing."
 msgstr "“设置 > 共享”中的选择已经更改。"
 

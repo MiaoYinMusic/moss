@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use moss_effects::Slice;
 use moss_project_model::{
-    Automated, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Automated, ChangeId, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    UndoScope,
 };
 use moss_project_session::{Effect, Instrument, MatchLoudness, SessionError};
 use support::{Rig, TICK, peak};
@@ -287,6 +288,61 @@ fn match_loudness_refuses_if_the_compressor_is_turned_meanwhile() {
         let before = rig.project().clone();
         let error = matched(&mut rig, matching).unwrap_err().to_string();
         assert!(error.contains("changed the Compressor"), "{error}");
+        assert_eq!(rig.project(), &before);
+    }
+}
+
+#[test]
+fn match_loudness_refuses_if_the_compressor_is_automated_bypassed_or_moved() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let other = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+        .unwrap();
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let changes: [&dyn Fn(&mut Rig); 3] = [
+        &|rig| {
+            rig.edit(|e| e.add_points(Automated::Knob(slot, THRESHOLD), &[(0, 0.5)]))
+                .unwrap();
+        },
+        &|rig| rig.bypass_plugin(slot, true).unwrap(),
+        &|rig| rig.move_plugin(slot, other, 0).unwrap(),
+    ];
+    for change in changes {
+        let mut matching = half_matched(&mut rig, slot);
+        change(&mut rig);
+        let before = rig.project().clone();
+        let error = matching.poll(&mut rig).unwrap().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Somebody changed the Compressor while it listened. Match the loudness again."
+        );
+        assert_eq!(rig.project(), &before);
+        rig.undo(UndoScope::Everything).unwrap();
+    }
+}
+
+#[test]
+fn match_loudness_ends_when_another_alternative_opens() {
+    for in_both in [true, false] {
+        let mut rig = Rig::new("Anna");
+        let track = organ(&mut rig);
+        if !in_both {
+            rig.new_alternative("Other").unwrap();
+        }
+        let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+        if in_both {
+            rig.new_alternative("Other").unwrap();
+        }
+        let mut matching = half_matched(&mut rig, slot);
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        assert_eq!(rig.project().slot(slot).is_some(), in_both);
+        let before = rig.project().clone();
+        let error = matching.poll(&mut rig).unwrap().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Another alternative was opened while the Compressor listened. Match the loudness again."
+        );
         assert_eq!(rig.project(), &before);
     }
 }

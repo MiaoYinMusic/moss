@@ -2,7 +2,7 @@
 //! is as loud as without it.
 
 use moss_effects::{Effect, Piece, matching_makeup};
-use moss_project_model::{Automated, EditError, SlotId, TrackId};
+use moss_project_model::{Automated, ChangeId, Curve, EditError, SlotId, TrackId};
 
 use crate::effects::effect_of;
 use crate::session::job_edit;
@@ -23,6 +23,7 @@ const LISTENS: f64 = 5.0;
 /// [`Self::poll`] after each tick.
 pub struct MatchLoudness {
     slot: SlotId,
+    alternative: ChangeId,
     grip: Option<Grip>,
     pieces: Vec<Piece>,
     seen: u64,
@@ -33,16 +34,34 @@ pub struct MatchLoudness {
     by: Option<AgentEdit>,
 }
 
-/// What decides how far it turns down: the values of all other knobs, and the side chain.
-type Grip = (Vec<f64>, Option<TrackId>);
+/// What decides how far it turns down and which sound it hears.
+#[derive(PartialEq)]
+struct Grip {
+    knobs: Vec<(f64, Option<Curve>)>,
+    side_chain: Option<TrackId>,
+    track: TrackId,
+    bypassed: bool,
+}
 
 fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
-    let there = session.project().slot(slot)?;
-    let knobs = Effect::Compressor.parameters().iter();
-    let knobs = knobs.filter(|knob| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&knob.id));
-    let value = |knob: &moss_effects::Parameter| there.knobs.get(&knob.id).copied();
-    let values = knobs.map(|knob| value(knob).unwrap_or(knob.default));
-    Some((values.collect(), there.side_chain))
+    let project = session.project();
+    let there = project.slot(slot)?;
+    let knobs = Effect::Compressor
+        .parameters()
+        .iter()
+        .filter(|knob| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&knob.id))
+        .map(|knob| {
+            let value = there.knobs.get(&knob.id).copied().unwrap_or(knob.default);
+            let curve = project.heard_curve(Automated::Knob(slot, knob.id));
+            (value, curve.cloned())
+        })
+        .collect();
+    Some(Grip {
+        knobs,
+        side_chain: there.side_chain,
+        track: there.track,
+        bypassed: there.bypassed,
+    })
 }
 
 impl MatchLoudness {
@@ -57,6 +76,7 @@ impl MatchLoudness {
         }
         let mut matching = Self {
             slot,
+            alternative: session.editor().alternative(),
             grip: grip(session, slot),
             pieces: Vec::new(),
             seen: 0,
@@ -84,6 +104,11 @@ impl MatchLoudness {
 
     /// The new Makeup Gain in dB, as soon as it has heard enough or the song stands still.
     pub fn poll(&mut self, session: &mut Session) -> Option<Result<f64, SessionError>> {
+        if session.editor().alternative() != self.alternative {
+            return Some(Err(SessionError::say(
+                "Another alternative was opened while the Compressor listened. Match the loudness again.",
+            )));
+        }
         let at = place(session);
         let seeks = session.core.engine.seeks();
         // A seek plays nothing between the two positions. A cycle goes back.
