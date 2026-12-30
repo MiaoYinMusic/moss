@@ -180,7 +180,9 @@ impl Project {
         hash.update((passages.len() as u64).to_le_bytes());
         for passage in &passages {
             hash.update(passage.start.to_le_bytes());
-            hash.update(postcard::to_stdvec(&self.hashed_pieces(passage)?).ok()?);
+            hash.update(
+                postcard::to_stdvec(&self.hashed_pieces(passage, Algorithms::Numbered)?).ok()?,
+            );
             match &passage.sound {
                 // Another render of the same notes can be another performance.
                 PassageSound::Notes { version, .. } => {

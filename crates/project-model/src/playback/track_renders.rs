@@ -388,7 +388,7 @@ impl Project {
         let later = later.filter(|(at, _)| (start + 1..end).contains(at));
         let first = std::iter::once((bar.start, bar.signature));
         let ingredients = Ingredients {
-            pieces: self.hashed_pieces(passage)?,
+            pieces: self.hashed_pieces(passage, algorithms)?,
             length: passage.end - start,
             bpm: self.tempo.bpm_at(start as f64).get().to_bits(),
             signatures: first.chain(later).map(signature).collect(),
@@ -476,7 +476,11 @@ impl Project {
         Some(music)
     }
 
-    pub(super) fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
+    pub(super) fn hashed_pieces(
+        &self,
+        passage: &Passage,
+        algorithms: Algorithms,
+    ) -> Option<Vec<Piece>> {
         Some(match &passage.sound {
             PassageSound::Live { .. } => {
                 let music = self.live_performance(passage)?;
@@ -493,7 +497,8 @@ impl Project {
                         postcard::to_stdvec(&(c.tick - passage.start, c.kind, c.amount)).ok()?,
                     );
                 }
-                if self.goes_with_the_song(passage) {
+                // Nothing did so up to 0.2.13.
+                if algorithms == Algorithms::Numbered && self.goes_with_the_song(passage) {
                     let start = passage.start;
                     let frame = self.tempo.frames_at(start as f64);
                     let place = (start, frame, self.bars().at(start).index);
@@ -728,7 +733,7 @@ impl Project {
                     hash.update(print.file.0);
                     hash.update(print.gain.to_le_bytes());
                 } else {
-                    hash.update(postcard::to_stdvec(&self.hashed_pieces(&p)?).ok()?);
+                    hash.update(postcard::to_stdvec(&self.hashed_pieces(&p, algorithms)?).ok()?);
                     if let PassageSound::Notes { version, .. } = p.sound {
                         let v = self.version(version)?;
                         let file = match t.input {
@@ -1926,6 +1931,46 @@ mod tempo_tests {
             // Another knob of the instrument: nobody has a file of that.
             e.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
             assert_eq!(found(&e), (false, false), "{name}");
+        }
+    }
+
+    /// Up to 0.2.13, a Sampler had no LFOs, so its sound did not depend on the place in the song.
+    #[test]
+    fn an_old_print_behind_a_sampler_that_now_goes_with_the_song_stands_in() {
+        let (mut e, track, _) = song(TrackKind::Instrument);
+        let sampler = Device::Instrument {
+            number: 2,
+            name: "Sampler".into(),
+        };
+        let sampler = e.add_slot(track, sampler, Some(0), None).unwrap();
+        e.turn_knobs(sampler, &[(7000, Some(0.5))]).unwrap();
+        let clip = e.add_midi_clip(track, 0, 4 * Q, "").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        let note = crate::NewNote {
+            start: 0,
+            length: Q,
+            key: 60,
+            velocity: 100,
+            hold: Default::default(),
+        };
+        e.add_notes(source, &[note]).unwrap();
+        let mut old = job(&e);
+        assert!(e.project().goes_with_the_song(&old.passage));
+        let same = Logarithms::SAME_EVERYWHERE;
+        (old.recipe, old.effects) = (e.project())
+            .print_hashes(&old.passage, &old.segment, same, Algorithms::LeftOut)
+            .unwrap();
+        publish(&mut e, old);
+        for bar in [0, 1] {
+            let p = e.project();
+            let (passage, segment) = (&p.passages(track)[0], &p.segments(track)[0]);
+            assert_eq!(passage.start, bar * 4 * Q);
+            assert!(p.exact_print(passage, segment).is_none());
+            let older = p.older_print(passage, segment, |_| true, |_| true);
+            assert!(older.is_some(), "in bar {}", bar + 1);
+            let start = 4 * Q;
+            e.move_clips(&[crate::ClipTarget { clip, track, start }])
+                .unwrap();
         }
     }
 
