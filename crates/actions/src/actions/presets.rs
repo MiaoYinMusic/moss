@@ -93,7 +93,7 @@ impl PresetWork {
                 category,
                 replace,
             } => {
-                if !replace && let Ok(old) = presets.named(name.trim()) {
+                if !replace && let Some(old) = presets.in_the_way(name.trim()) {
                     return Err(Problem::new(format!(
                         r#"There is already a preset named “{}”. Choose another name, or ask the person and set "replace":true."#,
                         old.name

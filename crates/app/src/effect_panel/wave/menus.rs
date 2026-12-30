@@ -84,9 +84,9 @@ fn tables() -> Vec<Option<usize>> {
 impl Panel {
     /// The tables of this knob.
     pub(in crate::effect_panel) fn open_tables(&mut self, id: u16, cx: &mut Context<Self>) {
-        // One that only a newer Moss has is not in the menu.
-        let table = (self.value(id, cx) as usize).min(names().len() - 1);
-        self.open_menu(Of::Table(id), Some(cell(table)), cx);
+        // One that only a newer Moss has is not in the menu, and Return must not choose another.
+        let table = Some(self.value(id, cx) as usize).filter(|table| *table < names().len());
+        self.open_menu(Of::Table(id), table.map(cell), cx);
     }
 
     /// With a mark on this cell.

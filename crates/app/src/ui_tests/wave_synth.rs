@@ -575,6 +575,65 @@ fn a_new_row_a_new_source_and_remove(cx: &mut TestAppContext) {
     assert_eq!(all(&mut r), []);
 }
 
+#[gpui::test]
+fn the_via_of_a_newer_moss_is_unknown_and_stays(cx: &mut TestAppContext) {
+    let test = "wave_synth::the_via_of_a_newer_moss_is_unknown_and_stays";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    let pair = (3, target(4202));
+    let via = wave_synth::pair(pair.0, pair.1, wave_synth::Part::Via);
+    let unknown = wave_synth::SOURCES.len();
+    r.edit(|e| {
+        wave_synth::assign(e, slot, pair, 40., None, None).unwrap();
+        e.turn_knobs(slot, &[(via, Some(unknown as f64 + 1.))])
+            .unwrap();
+    });
+    r.tick();
+    let first = all(&mut r)[0];
+    assert_eq!(first.via, Some(unknown));
+
+    click(&mut r, "wave-Matrix");
+    assert!(said(&mut r).contains("Unknown"));
+    click(&mut r, "matrix-direction-0");
+    let turned = Modulation {
+        both: false,
+        ..first
+    };
+    assert_eq!(all(&mut r), [turned]);
+    click(&mut r, "matrix-source-0");
+    click(&mut r, "item-1");
+    let of_envelope = Modulation {
+        source: 1,
+        ..turned
+    };
+    assert_eq!(all(&mut r), [of_envelope]);
+
+    click(&mut r, "wave-Sound");
+    click(&mut r, "wave-Filter");
+    let knob = Popup::Knob(Automated::Knob(slot, 4202));
+    let at = r.center("knob-4202");
+    r.right_click(at);
+    r.frames();
+    assert_eq!(r.labels(knob)[2], "Via: Unknown");
+    r.choose(knob, "Both Ways");
+    let both = Modulation {
+        both: true,
+        ..of_envelope
+    };
+    assert_eq!(all(&mut r), [both]);
+    r.choose(knob, "Via: Unknown");
+    r.frames();
+    r.click_and_draw("Velocity");
+    let chosen = Modulation {
+        via: Some(11),
+        ..both
+    };
+    assert_eq!(all(&mut r), [chosen]);
+}
+
 /// X11 does not say that a key is held. The direction must not turn back again, and the lines
 /// below the one that goes must stay.
 #[cfg(target_os = "linux")]
