@@ -578,6 +578,41 @@ fn the_filters_of_the_detectors_do_what_their_curve_says() {
 }
 
 #[test]
+fn a_detector_low_cut_near_zero_lets_the_compressor_rest() {
+    let mut device = crate::dynamics::Compressor::new(RATE, Default::default());
+    let table = Compressor.parameters();
+    let mut values: Vec<_> = table.iter().map(|p| p.default).collect();
+    let low_cut = table.iter().position(|p| p.id == 12).unwrap();
+    values[0] = -60.;
+    values[4] = 5.;
+    values[low_cut] = 100.;
+    let mut settings = Settings {
+        rate: RATE,
+        bpm: 120.,
+        glide: 0,
+    };
+    device.configure(&values, settings);
+    let x = tone(SECOND, 31.5, 0.);
+    for &x in &x[..SECOND / 2] {
+        device.tick([f64::from(x); 2]);
+    }
+    values[low_cut] = 0.0001;
+    settings.glide = 960;
+    device.configure(&values, settings);
+    for &x in &x[SECOND / 2..] {
+        device.tick([f64::from(x); 2]);
+    }
+    assert!(device.seen().reduction > 0.);
+    for _ in 0..2 * SECOND {
+        device.tick([0.; 2]);
+    }
+    device.seen();
+    assert_eq!(device.tick([0.; 2]), [0.; 2]);
+    assert_eq!(device.seen().reduction, 0.);
+    assert!(device.at_rest());
+}
+
+#[test]
 fn a_reader_gets_every_slice_once_also_in_silence() {
     for effect in [Compressor, Gate, Limiter] {
         let (mut p, c) = create(effect, RATE, &[]);

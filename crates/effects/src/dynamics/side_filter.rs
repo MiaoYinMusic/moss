@@ -1,6 +1,6 @@
 //! The filters in front of the detectors, 12 dB for each octave.
 
-use crate::{Effect, Frame, Ramp, Settings, flush};
+use crate::{Effect, Frame, LOWEST_CUTOFF, Ramp, Settings, flush};
 use std::f64::consts::{PI, SQRT_2};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,7 +33,7 @@ impl SideFilter {
 
     pub fn set(&mut self, shape: Shape, hz: f64, s: Settings) {
         let is_first = s.glide == 0;
-        let mut tan = tangent(hz, s.rate);
+        let mut tan = tangent(hz.max(LOWEST_CUTOFF), s.rate);
         if shape == Shape::Off {
             // The frequency stays while it fades out.
             tan = self.params.value[0];
@@ -95,7 +95,7 @@ pub fn side_filter_response(values: &dyn Fn(u16) -> f64, sample_rate: f64, hz: f
         of.map_or(0., |p| p.clamp(values(id)))
     };
     let at = tangent(hz, sample_rate);
-    let below = |cut: f64| (at / tangent(cut, sample_rate)).powi(4);
+    let below = |cut: f64| (at / tangent(cut.max(LOWEST_CUTOFF), sample_rate)).powi(4);
     let low_cut = |cut| -10. * (1. / below(cut)).ln_1p() / std::f64::consts::LN_10;
     let first = value(12);
     let first = if first == 0. { 0. } else { low_cut(first) };

@@ -1,6 +1,6 @@
 //! The Gain: the level of a strip, and what repairs a stereo recording.
 
-use crate::{Dsp, Frame, Preset, Ramp, Settings, db, flush, pole};
+use crate::{Dsp, Frame, LOWEST_CUTOFF, Preset, Ramp, Settings, db, flush, pole};
 
 /// What a strip or a recording needs now and then. They leave the loudness as it is, except where
 /// the purpose says something else.
@@ -187,7 +187,7 @@ impl Dsp for Gain {
         // Without a sound to change, the numbers of the filter need no glide.
         let glide = if self.has_filters() { s.glide } else { 0 };
         let step = if is_on {
-            pole(bass_mono, s.rate)
+            pole(bass_mono.max(LOWEST_CUTOFF), s.rate)
         } else {
             self.sides.target[4]
         };

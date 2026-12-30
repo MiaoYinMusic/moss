@@ -67,23 +67,69 @@ fn filters_keep_every_other_knob_true() {
     let l = noise(4096);
     let mut r = l.clone();
     r.reverse();
+    let mut bass = 0.;
+    let step = pole(120., RATE);
+    let (mono_l, mono_r): (Vec<_>, Vec<_>) = l
+        .iter()
+        .zip(&r)
+        .map(|(&l, &r)| {
+            let (l, r) = (f64::from(l), f64::from(r));
+            bass += step * ((l - r) * 0.5 - bass);
+            ((l - bass) as f32, (r + bass) as f32)
+        })
+        .unzip();
     for bits in 0..64 {
         let mut knobs: Vec<(u16, f64)> =
             (0..4).map(|i| (3 + i, f64::from(bits >> i & 1))).collect();
-        knobs.extend([
-            (7, f64::from(bits >> 4 & 3).min(2.)),
-            (1, 30.),
-            (2, 150.),
-            (9, 4.),
-        ]);
-        let plain = play(&knobs, &l, &r);
-        // So low that nothing is left of it.
-        knobs.push((10, 1e-6));
+        let channel = f64::from(bits >> 4 & 3).min(2.);
+        knobs.extend([(7, channel), (1, 30.), (2, 150.), (9, 4.)]);
+        let (a, b) = if channel == 0. {
+            (&mono_l, &mono_r)
+        } else {
+            (&l, &r)
+        };
+        let plain = play(&knobs, a, b);
+        knobs.push((10, 120.));
         let filtered = play(&knobs, &l, &r);
         for (a, b) in plain.iter().flatten().zip(filtered.iter().flatten()) {
             assert!((a - b).abs() < 2e-5, "{knobs:?}: {a} {b}");
         }
     }
+}
+
+#[test]
+fn bass_mono_near_zero_leaves_no_offset_in_silence() {
+    let mut device = crate::gain::Gain::default();
+    let mut values: Vec<_> = Effect::Gain
+        .parameters()
+        .iter()
+        .map(|p| p.default)
+        .collect();
+    let mut settings = Settings {
+        rate: RATE,
+        bpm: 120.,
+        glide: 0,
+    };
+    values[10] = 120.;
+    device.configure(&values, settings);
+    let second = RATE as usize;
+    // End near the zero crossing of the separate 5 Hz offset filter.
+    let note = |i| [(TAU * 31.5 * i as f64 / RATE + 1.415).sin(), 0.];
+    for i in 0..second / 2 {
+        device.tick(note(i));
+    }
+    values[10] = 0.0001;
+    settings.glide = 960;
+    device.configure(&values, settings);
+    for i in second / 2..second {
+        device.tick(note(i));
+    }
+    assert!(!device.at_rest());
+    for _ in 0..2 * second {
+        device.tick([0.; 2]);
+    }
+    assert_eq!(device.tick([0.; 2]), [0.; 2]);
+    assert!(device.at_rest());
 }
 
 #[test]

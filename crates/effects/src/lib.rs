@@ -567,6 +567,10 @@ fn db(x: f64) -> f64 {
 fn millis(ms: f64, rate: f64) -> usize {
     (ms * 0.001 * rate).round() as usize
 }
+
+/// Lower cutoffs let a filter ring in silence for minutes.
+const LOWEST_CUTOFF: f64 = 10.;
+
 fn pole(hz: f64, rate: f64) -> f64 {
     1. - (-std::f64::consts::TAU * hz / rate).exp()
 }
