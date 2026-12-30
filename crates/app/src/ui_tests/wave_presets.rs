@@ -48,6 +48,11 @@ fn turn(r: &mut Rig, slot: SlotId, knob: u16, value: f64) {
     r.frames();
 }
 
+/// What the song says about a knob.
+fn knob(r: &mut Rig, slot: SlotId, id: u16) -> Option<f64> {
+    r.project(|p| p.slot(slot).unwrap().knobs.get(&id).copied())
+}
+
 /// Types a name into the form and presses Return.
 fn save_as(r: &mut Rig, name: &str) {
     click(r, "preset-save-as");
@@ -109,6 +114,87 @@ fn search_star_load_and_go_back(cx: &mut TestAppContext) {
     click(&mut r, "preset-name");
     press(&mut r, "escape");
     assert_eq!(steps_of(&mut r), steps + 2);
+}
+
+/// `turn` is what somebody else does: it does not come from the window.
+#[gpui::test]
+fn escape_takes_back_nothing_of_others(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_presets::escape_takes_back_nothing_of_others", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    // Anna only looks.
+    click(&mut r, "preset-name");
+    turn(&mut r, slot, 4202, 700.);
+    let steps = steps_of(&mut r);
+    press(&mut r, "escape");
+    assert!(r.is_shown("preset-name"));
+    assert_eq!(knob(&mut r, slot, 4202), Some(700.));
+
+    // Ben goes on with the sound that she has loaded.
+    click(&mut r, "preset-name");
+    let kite = line(&r, "Paper Kite");
+    click(&mut r, kite);
+    turn(&mut r, slot, 4202, 900.);
+    let of_both = sound(&mut r, slot);
+    press(&mut r, "escape");
+    assert_eq!(sound(&mut r, slot), of_both);
+    assert_eq!(steps_of(&mut r), steps + 2);
+
+    // Back from the next one she comes to what he has made of it.
+    click(&mut r, "preset-name");
+    let floor = line(&r, "Rubber Floor");
+    click(&mut r, floor);
+    press(&mut r, "escape");
+    assert_eq!(sound(&mut r, slot), of_both);
+}
+
+#[gpui::test]
+fn what_is_undone_on_the_page_stays_undone(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_presets::what_is_undone_on_the_page_stays_undone",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let first = sound(&mut r, slot);
+    r.edit(|e| {
+        wave_synth::assign(e, slot, (3, 0), 40., None, None).unwrap();
+    });
+    r.tick();
+    click(&mut r, "preset-name");
+    let kite = line(&r, "Paper Kite");
+    click(&mut r, kite);
+    press(&mut r, "cmd-z");
+    press(&mut r, "cmd-z");
+    assert_eq!(sound(&mut r, slot), first);
+    press(&mut r, "escape");
+    assert_eq!(sound(&mut r, slot), first);
+}
+
+/// Who tries a sound also turns its macros.
+#[gpui::test]
+fn escape_goes_back_after_a_macro_was_tried(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_presets::escape_goes_back_after_a_macro_was_tried",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    turn(&mut r, slot, 4202, 700.);
+    let before = sound(&mut r, slot);
+    click(&mut r, "preset-name");
+    let kite = line(&r, "Paper Kite");
+    click(&mut r, kite);
+    let macro_1 = r.center("knob-4010");
+    r.drag(macro_1, macro_1 - point(px(0.), px(40.)));
+    r.tick();
+    r.frames();
+    assert!(knob(&mut r, slot, 4010).is_some_and(|value| value > 0.));
+    press(&mut r, "escape");
+    assert_eq!(sound(&mut r, slot), before);
 }
 
 #[gpui::test]

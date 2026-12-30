@@ -100,8 +100,10 @@ pub(in crate::effect_panel) struct Browser {
     search: Option<Field>,
     /// Whether what somebody types now goes there.
     is_searching: bool,
-    /// The sound of the slot when the page opened. Escape brings it back.
+    /// The last sound of the slot that does not come from this page. Escape brings it back.
     before: Option<Sound>,
+    /// The one that somebody tries here, with the macros as this window has turned them.
+    tried: Option<Sound>,
     form: Option<Form>,
     /// Why something did not happen.
     problem: Option<String>,
@@ -114,6 +116,42 @@ impl Browser {
         let form = self.form.as_ref().map(|form| &form.name);
         let mut fields = [form, self.search.as_ref()].into_iter().flatten();
         fields.find(|field| field.field.focus_handle(cx).is_focused(w))
+    }
+
+    /// What this window does to the sound.
+    pub(in crate::effect_panel) fn note(&mut self, event: &PanelEvent) {
+        if let PanelEvent::LoadPreset { preset, .. } = event {
+            self.tried = preset.to_sound().ok();
+        }
+        let Some(tried) = &mut self.tried else { return };
+        match event {
+            PanelEvent::Turn {
+                knobs,
+                finished: true,
+                ..
+            } => {
+                for &(id, value) in knobs {
+                    let knob = parameter(id);
+                    match knob.clamp(value) {
+                        value if value == knob.default => tried.knobs.remove(&id),
+                        value => tried.knobs.insert(id, value),
+                    };
+                }
+            }
+            PanelEvent::Reset { knobs, .. } => tried.knobs.retain(|id, _| !knobs.contains(id)),
+            PanelEvent::NameMacro { n, name, .. } => tried.macros[*n] = name.trim().into(),
+            PanelEvent::NamePreset { name, .. } => tried.name.clone_from(name),
+            _ => {}
+        }
+    }
+
+    /// The slot has another sound. If it is not the one that is tried here, somebody else has
+    /// changed it, or an undo, and Escape must not take that back.
+    pub(in crate::effect_panel) fn follow(&mut self, sound: &Sound) {
+        if self.before.is_some() && self.tried.as_ref() != Some(sound) {
+            self.before = Some(sound.clone());
+            self.tried = None;
+        }
     }
 
     /// Before each picture.
@@ -319,7 +357,7 @@ impl Panel {
     }
 
     /// What Escape does on the page: it closes the form, or brings back the sound that was there
-    /// before. Returns false if there is none.
+    /// before somebody tried others. Returns false if there is no form.
     pub(super) fn cancel_presets(&mut self, cx: &mut Context<Self>) -> bool {
         if self.browser.form.take().is_some() {
             self.browser.problem = None;
@@ -328,8 +366,10 @@ impl Panel {
         }
         self.loading = None;
         let before = self.browser.before.take();
-        let before = before.filter(|before| *before != self.data.wave.sound);
-        if let Some(before) = before {
+        if let Some(before) = before.filter(|before| {
+            let tried = self.browser.tried.as_ref();
+            tried.is_some_and(|tried| tried != before)
+        }) {
             cx.emit(PanelEvent::PutSound {
                 slot: self.data.slot,
                 sound: Box::new(before),
@@ -440,7 +480,7 @@ impl Panel {
             replace,
         });
         // What is saved is not lost any more, so Escape does not bring back an older sound.
-        self.browser.before = None;
+        self.browser.tried = None;
         self.browser.form = None;
         self.browser.problem = None;
         cx.notify();

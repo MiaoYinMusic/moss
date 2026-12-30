@@ -99,6 +99,16 @@ impl InstrumentPreset {
         })
     }
 
+    /// What a slot has once this is loaded.
+    pub fn to_sound(&self) -> Result<Sound, SessionError> {
+        let sound = self.sound()?;
+        Ok(Sound {
+            name: self.name.clone(),
+            macros: sound.macros.clone(),
+            knobs: sound.values.clone(),
+        })
+    }
+
     /// Whether each of these words is in the name or the category. `category` is what the window
     /// calls it in its language.
     pub fn is_found(&self, words: &str, category: &str) -> bool {
@@ -141,13 +151,7 @@ pub fn load(
     slot: SlotId,
     preset: &InstrumentPreset,
 ) -> Result<(), SessionError> {
-    let sound = preset.sound()?;
-    let sound = Sound {
-        name: preset.name.clone(),
-        macros: sound.macros.clone(),
-        knobs: sound.values.clone(),
-    };
-    put(editor, slot, &sound)
+    put(editor, slot, &preset.to_sound()?)
 }
 
 /// The same with a sound that a slot had.

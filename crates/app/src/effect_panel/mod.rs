@@ -760,6 +760,8 @@ impl Panel {
         })
         .detach();
         cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_self(|p, event: &PanelEvent, _| p.browser.note(event))
+            .detach();
         let monitor = match data.effect {
             Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter) => {
                 Some(cx.new(|cx| Monitor::new(data.effect, parameters.read(cx).values())))
@@ -884,6 +886,9 @@ impl Panel {
         self.sync_amounts(&mut data, cx);
         self.loading.take_if(|(_, tables)| tables.is_none());
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
+        if self.data.wave.sound != data.wave.sound {
+            self.browser.follow(&data.wave.sound);
+        }
         if self.data != data || changed {
             self.sync_zones(&data.zones);
             self.data = data;
