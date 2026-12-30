@@ -504,8 +504,9 @@ impl Performance {
         if block.is_stopped
             && self.keyboard.down == 0
             && self.deferred.is_empty()
-            && player.is_idle()
+            // Before the player looks at all of its voices. Most blocks have no key.
             && let Some(strike) = live.iter().find(strike)
+            && player.is_idle()
             && let Some(start) = score.free_start(place as Ticks)
         {
             // Half a tick less, because a tick is rounded up.
