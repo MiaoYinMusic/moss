@@ -157,7 +157,13 @@ struct Settings {
     playing: bool,
     /// Zero means initialise immediately, including after a transport reset.
     glide: usize,
+    /// Somebody has given it other settings as a whole, such as a preset. Nobody has turned a
+    /// knob then, so nothing goes on a way that is heard.
+    is_other: bool,
 }
+
+/// No hand turns so many knobs at the same moment.
+const AS_A_WHOLE: usize = 4;
 
 trait Dsp: Send {
     /// Settings count from the next multiple of this many frames. Above 1, `run` works in place
@@ -242,6 +248,7 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
             bpm: 0.,
             playing: false,
             glide: 0,
+            is_other: false,
         },
         detector: matches!(shared.effect, Effect::Compressor | Effect::Gate)
             .then(|| Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2])),
@@ -266,13 +273,16 @@ impl<D: Dsp> Processor<D> {
         let mut change = self.settings.glide == 0 || moved && self.dsp.listens(&self.values);
         self.settings.bpm = bpm;
         self.settings.playing = t.playing;
+        let mut turned = 0;
         for (i, k) in self.shared.knobs.iter().enumerate() {
             if let Some(value) = k.manual.changed(&mut self.revisions[i]) {
                 k.heard.store(value.to_bits(), Relaxed);
-                change |= self.values[i] != value;
+                turned += usize::from(self.values[i] != value);
                 self.values[i] = value;
             }
         }
+        change |= turned > 0;
+        self.settings.is_other |= turned >= AS_A_WHOLE;
         change
     }
 
@@ -357,6 +367,7 @@ impl<D: Dsp> Processor<D> {
                 if std::mem::take(&mut self.waiting) {
                     self.dsp.configure(&self.values, self.settings);
                     self.settings.glide = (self.settings.rate * 0.020).round() as usize;
+                    self.settings.is_other = false;
                 }
             }
             let to = l.len().min(from + D::CELL - at);
@@ -460,6 +471,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
             if dirty {
                 self.dsp.configure(&self.values, self.settings);
                 self.settings.glide = (self.settings.rate * 0.020).round() as usize;
+                self.settings.is_other = false;
                 self.quiet = 0;
                 dirty = false;
             }

@@ -132,6 +132,8 @@ pub(super) struct Delay {
     is_playing: bool,
     /// The song has started, stopped or jumped since the last cell began.
     is_elsewhere: bool,
+    /// All settings are others since then, such as those of a preset.
+    is_other: bool,
     /// So many frames of this cell are over, and so many it has.
     done: usize,
     frames: usize,
@@ -169,6 +171,7 @@ impl Delay {
             is_new: true,
             is_playing: false,
             is_elsewhere: false,
+            is_other: false,
             done: 0,
             frames: 0,
             landed: 0,
@@ -221,8 +224,8 @@ impl Delay {
         self.stage.begin_cell(frames);
         let at = self.heads.at();
         self.sway.begin_cell(cell, knobs.movement, is_turned, at);
-        self.heads
-            .begin_cell(frames, knobs.glides, cell.is_elsewhere);
+        let is_jump = cell.is_elsewhere || std::mem::take(&mut self.is_other);
+        self.heads.begin_cell(frames, knobs.glides, is_jump);
         let sway = self
             .sway
             .slopes
@@ -335,6 +338,7 @@ impl Dsp for Delay {
         let value = |id: u16| v[usize::from(if id < 19 { id } else { id - 1 })];
         self.knobs = Knobs::new(&value, s.bpm);
         self.is_turned = true;
+        self.is_other |= s.is_other;
         self.is_new |= s.glide == 0;
     }
 

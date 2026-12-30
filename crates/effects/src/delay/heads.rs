@@ -94,10 +94,11 @@ impl Heads {
         self.next.is_none() && self.at == self.goal
     }
 
-    /// `glides`: like a tape. `is_elsewhere`: the song has just started or jumped. A change that
-    /// comes with it belongs to the new place, so there is no way to it that could be heard.
-    pub fn begin_cell(&mut self, frames: usize, glides: bool, is_elsewhere: bool) {
-        self.listen(glides, is_elsewhere);
+    /// `glides`: like a tape. `is_jump`: the song has just started or jumped, or somebody has
+    /// loaded a preset. A change that comes with it belongs to the new place or sound, so there is
+    /// no way to it that could be heard.
+    pub fn begin_cell(&mut self, frames: usize, glides: bool, is_jump: bool) {
+        self.listen(glides, is_jump);
         self.since += frames as f64;
         if self.next.is_none() && std::mem::take(&mut self.is_jump) && self.at != self.goal {
             self.next = Some((self.goal, 0));
@@ -136,7 +137,7 @@ impl Heads {
     }
 
     /// Tells a change that moves the head from one that is a jump.
-    fn listen(&mut self, glides: bool, is_elsewhere: bool) {
+    fn listen(&mut self, glides: bool, is_jump: bool) {
         if self.goal == self.seen {
             return;
         }
@@ -144,7 +145,7 @@ impl Heads {
         let by = far(0).max(far(1));
         let share = (far(0) / self.seen[0]).max(far(1) / self.seen[1]);
         let moves = by <= SMALL * self.rate || share <= PART && self.since <= SOON * self.rate;
-        self.is_jump |= is_elsewhere || !glides && !moves;
+        self.is_jump |= is_jump || !glides && !moves;
         // The next step of a stair comes about as soon as this one did.
         self.left = self.since.clamp(self.way as f64, SOON * self.rate);
         self.since = 0.;

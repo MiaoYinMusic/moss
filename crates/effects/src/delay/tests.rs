@@ -321,6 +321,26 @@ fn a_time_that_changes_with_a_jump_of_the_song_does_not_glide() {
     assert!((waits[48 * 23] - 1000.).abs() < 0.01);
 }
 
+/// A preset is another sound and no hand on Time.
+#[test]
+fn a_loaded_preset_does_not_glide() {
+    let load = |knobs: &[(u16, f64)]| {
+        let mut song = Song::new(&[(0, 0.), (2, 250.), (3, 0.), (9, 0.)]);
+        let mut clock = Clock(0);
+        clock.waits(&mut song, SECOND);
+        for (id, value) in knobs {
+            song.controls.set(*id, *value);
+        }
+        clock.waits(&mut song, SECOND)[0].clone()
+    };
+    // None of the others changes what is heard here.
+    let waits = load(&[(2, 500.), (14, 1.), (18, 300.), (24, 500.)]);
+    assert!((waits[48 * 23] - 500.).abs() < 0.01, "{}", waits[48 * 23]);
+    // Two hands can turn three knobs.
+    let waits = load(&[(2, 500.), (14, 1.), (24, 500.)]);
+    assert!(waits[48 * 100] < 350., "{}", waits[48 * 100]);
+}
+
 /// The place where a wave, in an endless tone, does not go on as it did.
 fn click_beside(sound: &[f32], hz: f64, above: bool) -> f64 {
     const N: usize = 1 << 17;
@@ -799,6 +819,7 @@ fn every_machine_comes_to_rest() {
             bpm: 120.,
             glide: 0,
             playing: false,
+            is_other: false,
         };
         let mut delay = Delay::new(RATE);
         delay.configure(&values, settings);
