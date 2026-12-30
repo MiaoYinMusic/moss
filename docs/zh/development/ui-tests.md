@@ -200,7 +200,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 电脑随时可能卡住半秒，GitHub 上的虚拟 Mac 更常见。测试不能靠电脑够快才通过。
 
 - 故事里要等什么就写什么，用 `wait-for`、`wait-state`、`wait-recorded`、`agree()` 或 `player.until(文字)`。`wait` 只用来表示演奏多长时间。
-- Rust 测试自己拨时钟。离线引擎用 `Session::advance`，几个人在同一个房间时用 `crates/sharing/src/test_relay.rs` 里的 `Clock`。
+- Rust 测试自己拨时钟。离线引擎用 `Session::advance`，几个人在同一个房间时用 `crates/sharing/src/test_relay.rs` 里的 `Clock`。测试如果用 `crates/project-session/tests/support.rs` 的 `until` 等待，会话工作时声卡是停住的。把那里的 `GOES_ON` 设成 `test_relay.rs` 的 `pass`，服务器的时钟就会和声卡一起等，做法见 `crates/project-session/tests/sharing.rs` 的 `agree`。
 - 整个测试或故事至少要留 30 秒，Rust 测试等待某件事发生时也一样。性能指标另算。如果测的就是某个时限，就保持它的真实值。点击后，驱动只等几秒，让窗口来得及更新。需要多等一会儿，就在 `wait-for`、`wait-gone` 或 `wait-state` 后写上秒数，例如 `wait-for #play 30`。
 - 测实际耗时用 `crates/test-support/timing.rs` 里的 `timing::check`。只有没达到计时目标，而且监测线程在这次测试中有过至少 5 毫秒的停顿，才会重试。算上第一次，最多跑五次。
 

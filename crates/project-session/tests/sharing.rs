@@ -78,6 +78,7 @@ fn is_offline(session: &Session) -> bool {
 
 /// Waits until both are connected, and have everything of each other.
 fn agree(a: &mut Rig, b: &mut Rig) {
+    support::GOES_ON.set(moss_sharing::test_relay::pass);
     until([a, b], "both have the same project", |rigs| {
         let [a, b] = rigs;
         let is_done = |rig: &Rig| is_connected(rig) && rig.sharing().unsent == 0;
@@ -175,36 +176,23 @@ fn distance(rigs: &[&mut Rig; 2]) -> f64 {
 fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
     // They play already while they wait at `from` for the moment to begin.
     let has_begun = |at: f64| at > from as f64 && at < to as f64;
-    for () in support::attempts() {
-        (a.stood_still, b.stood_still) = Default::default();
-        until([a, b], "both play", |rigs| {
-            rigs.iter()
-                .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
-                && distance(rigs) < 50.0
-        });
-        let start = Instant::now();
-        let mut is_together = true;
-        until([a, b], "they play on", |rigs| {
-            let apart = distance(rigs);
-            is_together = apart < 50.0;
-            // That much can come from the sound cards of the test. Then Moss has to bring them
-            // together again.
-            let by_test = rigs.iter().map(|rig| rig.stood_still).sum::<Duration>();
-            assert!(
-                apart < 50.0 + by_test.as_secs_f64() * 1000.0,
-                "{apart} ms apart, {by_test:?} by the test"
-            );
-            !is_together || start.elapsed() > Duration::from_millis(400)
-        });
-        if is_together {
-            return;
-        }
-    }
-    panic!("they do not stay together");
+    until([a, b], "both play", |rigs| {
+        rigs.iter()
+            .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
+            // After a new tempo they are apart until they begin in it together, the more the longer
+            // it was on its way. The engines play blocks of 5.3 ms, so the same distance can be
+            // 10.7 ms more in another moment.
+            && distance(rigs) < 50.0 - 11.0
+    });
+    let start = Instant::now();
+    until([a, b], "they play on", |rigs| {
+        let apart = distance(rigs);
+        assert!(apart < 50.0, "{apart} ms apart");
+        start.elapsed() > Duration::from_millis(400)
+    });
 }
 
-/// Goes on until `done`, and returns who has jumped meanwhile, from which beat to which one. What
-/// the test itself has held up is no jump, nor what a sound card is away from the clock.
+/// Goes on until `done`, and returns who has jumped meanwhile, from which beat to which one.
 fn jumps_until(
     rigs: [&mut Rig; 2],
     what: &str,
@@ -212,17 +200,17 @@ fn jumps_until(
 ) -> Vec<(usize, f64, f64)> {
     let beat = |rig: &Rig| rig.playhead() / TICKS_PER_QUARTER as f64;
     let mut last = [beat(rigs[0]), beat(rigs[1])];
-    let mut at = Instant::now();
+    // What a round has lost after the engines went on only sounds in the next one.
+    let mut rounds = [Instant::now(); 2];
     let mut jumps = Vec::new();
     until(rigs, what, |rigs| {
-        let passed = at.elapsed().as_secs_f64();
-        at = Instant::now();
+        // Nothing here is faster than 200 BPM.
+        let most = rounds[0].elapsed().as_secs_f64() * 200. / 60.;
+        rounds = [rounds[1], Instant::now()];
         for (nth, rig) in rigs.iter().enumerate() {
-            // Nothing here is faster than 200 BPM.
-            let beats = |seconds: f64| seconds * 200. / 60.;
-            let by_test = beats(rig.stood_still.as_secs_f64()) + 0.25;
             let now = beat(rig);
-            if now < last[nth] - by_test || now > last[nth] + beats(passed) + by_test {
+            // Less than that can be the time in which a start is a little late.
+            if now < last[nth] - 0.25 || now > last[nth] + most + 0.25 {
                 jumps.push((nth, last[nth], now));
             }
             last[nth] = now;
@@ -2096,7 +2084,10 @@ fn an_old_command_does_not_start_anything() {
     });
     b.close();
     a.until("Ben is gone", |a| !person(a, "Ben").is_online);
-    std::thread::sleep(Duration::from_millis(1_100));
+    let start = Instant::now();
+    a.until("his command is old", |_| {
+        start.elapsed() > Duration::from_millis(1_100)
+    });
     a.follow(true);
     b.open();
     until([&mut a, &mut b], "Ben is there", |[_, b]| {
@@ -2571,6 +2562,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 impl FarAway {
     /// The clock of the server is `ahead`. Whoever has just connected does not know that yet.
     fn new(ahead: Duration) -> Self {
+        support::GOES_ON.set(moss_sharing::test_relay::pass);
         let folder = TempFolder::new("far-away");
         let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
         let line = || Relay::with_fast_clock(server.address(), ahead);

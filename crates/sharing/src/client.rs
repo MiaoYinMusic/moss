@@ -661,6 +661,8 @@ impl Client {
         let offset = self.shared.offset.load(Ordering::Relaxed);
         #[cfg(feature = "test-relay")]
         crate::test_relay::OFFSET.set(self.clock_correction().map(|_| offset));
+        #[cfg(feature = "test-relay")]
+        let now = || (crate::test_relay::NOW.get()).map_or_else(now, |it| it / 1_000);
         now().saturating_add(offset)
     }
 
