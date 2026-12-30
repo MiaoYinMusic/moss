@@ -306,5 +306,6 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `takes` | 录音、分段菜单、文件夹遮挡、末圈波形和补录 | during.png、menu.png、overlap.png、loop.png、punched.png |
 | `templates` | 把歌曲存成模板、替换模板、从启动窗口开始项目、在那里改名、移到废纸篓前先问 | dialog.png、begun.png、start.png、menu.png、rename.png |
 | `tracks` | 多选、移动、推子联动、接线、录音启用和导出 | selected.png、moved.png、faders.png、routed.png、armed.png、export.png |
+| `who-is-where` | A 去另一个备选。B 在“成员”里看到她在哪里，点“前往”就打开它，歌曲继续播放。“一起”在那里是灰色的，回到主版本又能用。A 删除 B 所在的备选，B 从消息里恢复它 | one-song.png、main.png、away.png、ben/card.png、gray.png、help.png、deleted.png、restored.png、narrow.png |
 | `window-size` | 关闭并重新打开一首歌十次，故事自己检查窗口每次都一样大。改了项目窗口以后，还要在 Mac 上加 `MOSS_DRIVE_VISIBLE=1` 跑一次，因为隐藏的窗口没有标题栏 | first.png、last.png |
 | `zoom` | 用 ⌘+、⌘−、在标尺里拖动，以及用缩放工具在轨道区和钢琴卷帘里缩放，再退回来。故事自己按点到了什么检查画面 | hint.png、ruler.png、drag.png、zoomed.png、notes-drag.png、notes.png |

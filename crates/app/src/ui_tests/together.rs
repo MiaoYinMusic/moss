@@ -757,7 +757,7 @@ fn outside_main_both_halves_are_gray_and_do_nothing(cx: &mut TestAppContext) {
         let shape = rig.cx.debug_bounds(id).unwrap();
         let is_near = |one: Pixels, other: Pixels| (one - other).abs() <= px(1.0);
         let color = rig.cx.update(|window, _| {
-            let quads = window.painted_quads().into_iter().filter_map(|quad| {
+            let mut quads = window.painted_quads().into_iter().filter_map(|quad| {
                 let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
                 let is_it = is_near(bounds.left(), shape.left())
                     && is_near(bounds.right(), shape.right())
@@ -765,7 +765,7 @@ fn outside_main_both_halves_are_gray_and_do_nothing(cx: &mut TestAppContext) {
                     && is_near(bounds.bottom(), shape.bottom());
                 quad.background.as_solid().filter(|_| is_it)
             });
-            quads.last()
+            quads.next_back()
         });
         color.expect("it is drawn")
     };
