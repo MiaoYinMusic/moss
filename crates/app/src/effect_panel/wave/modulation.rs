@@ -91,6 +91,13 @@ impl Rings {
         self.carry.take().is_some()
     }
 
+    /// Another page opens. The source stays in the hand, until the pointer reaches something there.
+    pub(super) fn leave(&mut self) {
+        if let Some(carry) = &mut self.carry {
+            (carry.over, carry.door) = (None, None);
+        }
+    }
+
     /// The target at this place. The one that the pointer has reached stays longer, because the
     /// pointer goes up and down there, but not over another knob.
     fn target_at(&self, at: Pos, now: Option<usize>) -> Option<usize> {

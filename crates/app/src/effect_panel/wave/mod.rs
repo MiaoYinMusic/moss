@@ -500,7 +500,8 @@ impl Panel {
         self.data.effect == Face::Instrument(Instrument::WaveSynth)
     }
 
-    /// Opens a page. What somebody was turning on the last one is done.
+    /// Opens a page. What somebody was turning on the last one is done, and what the hand holds
+    /// has nothing below it any more.
     fn go(&mut self, open: Open, cx: &mut Context<Self>) {
         let ids = |all: &[Parameter]| all.iter().map(|p| p.id).collect::<Vec<_>>();
         let knobs = ids(self.data.effect.parameters());
@@ -524,6 +525,12 @@ impl Panel {
         self.browser = Browser::default();
         self.menu = None;
         self.refused = None;
+        if open.page != Page::Effects {
+            self.moved = None;
+        }
+        if let Some(rings) = &self.rings {
+            rings.update(cx, |rings, _| rings.leave());
+        }
         self.follow(cx);
         cx.notify();
     }

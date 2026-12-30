@@ -624,6 +624,46 @@ fn an_effect_moves_and_one_step_takes_it_back(cx: &mut TestAppContext) {
     assert_eq!(order(&mut r), first);
 }
 
+/// Ctrl-Tab opens another page under the hand.
+#[gpui::test]
+fn nothing_happens_on_a_page_that_is_closed(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_synth::nothing_happens_on_a_page_that_is_closed",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let order = |r: &mut Rig| r.project(|p| wave_synth::effects_inside(p, slot).join(" "));
+    let first = order(&mut r);
+    // A source stays in the hand, but the knob is not below it any more.
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    click(&mut r, "wave-Osc-A");
+    let [grip, knob] = ["grip-3", "knob-4102"].map(|it| r.center(it));
+    r.cx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
+    pull(&mut r, grip, knob);
+    r.press("ctrl-tab", false);
+    r.frames();
+    assert!(!r.is_shown("knob-4102"));
+    r.cx.simulate_mouse_up(knob, MouseButton::Left, Modifiers::none());
+    r.tick();
+    let assigned = all(&mut r);
+
+    click(&mut r, "wave-Effects");
+    let [reverb, drive] = ["wave-effect-6400", "wave-effect-6000"].map(|it| r.center(it));
+    r.cx.simulate_mouse_down(reverb, MouseButton::Left, Modifiers::none());
+    pull(&mut r, reverb, drive);
+    r.press("ctrl-tab", false);
+    r.frames();
+    r.cx.simulate_mouse_up(drive, MouseButton::Left, Modifiers::none());
+    r.press("ctrl-shift-tab", false);
+    r.frames();
+    let place = r.center("wave-effect-6400");
+    r.cx.simulate_mouse_move(drive, None, Modifiers::none());
+    r.tick();
+    assert_eq!((assigned, order(&mut r), place), (vec![], first, reverb));
+}
+
 #[gpui::test]
 fn keys_move_it_as_well(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_synth::keys_move_it_as_well", &["en"]) {
