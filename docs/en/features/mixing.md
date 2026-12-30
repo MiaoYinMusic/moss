@@ -66,7 +66,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 | --- | --- |
 | Digital | Does what the knobs say. The gain stands still between the crests of a bass note, so low notes stay clean |
 | Opto | Soft, and slower to let go after a long loud part. For voices and bass |
-| VCA | The louder the hit, the faster it grips. For drums and buses. Between the hits it is the same as Digital, so on even sounds you hear no difference |
+| VCA | The louder the hit, the faster it grips. Behind it, the level that it measures falls at an even pace, by 10 dB in the time of Release. So it lets go sooner than Digital after most hits. For drums, buses and picked bass |
 
 - **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
 - **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
