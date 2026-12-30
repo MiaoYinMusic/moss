@@ -6,7 +6,7 @@ use moss_audio_engine::{
     NoteKind::{self, *},
     Transport,
 };
-use moss_instruments::wave::{Part, SOURCES, TARGETS, pair};
+use moss_instruments::wave::{Part, Response, SOURCES, TARGETS, pair};
 use moss_instruments::{Controls, Instrument, create};
 use std::time::Instant;
 
@@ -51,13 +51,22 @@ pub fn route(from: &str, to: u16, amount: f64) -> (u16, f64) {
     (id(from, to, Part::Amount), amount)
 }
 pub fn both(from: &str, to: u16, is_on: bool) -> (u16, f64) {
-    (
-        id(from, to, Part::BothDirections),
-        f64::from(u8::from(is_on)),
-    )
+    (id(from, to, Part::BothWays), f64::from(u8::from(is_on)))
 }
 pub fn via(from: &str, to: u16, other: &str) -> (u16, f64) {
     (id(from, to, Part::Via), 1. + source(other) as f64)
+}
+
+/// The filter alone, for a note on C3.
+pub fn filter_of(kind: usize, cutoff: f64, resonance: f64) -> Response {
+    Response {
+        kind,
+        cutoff,
+        resonance,
+        key_track: 0.,
+        mix: 100.,
+        up: 0.,
+    }
 }
 
 /// A Wave Synth in a song, on the audio thread.
@@ -74,8 +83,14 @@ pub struct Player {
 }
 
 impl Player {
+    /// Osc A plays a sine if the knobs do not say where it stands, because a sine tells most
+    /// about what happens to it.
     pub fn new(knobs: &[(u16, f64)]) -> Self {
-        Self::at(RATE, knobs)
+        let mut knobs = knobs.to_vec();
+        if knobs.iter().all(|(id, _)| *id != 4102) {
+            knobs.push((4102, 0.));
+        }
+        Self::at(RATE, &knobs)
     }
 
     pub fn at(rate: f64, knobs: &[(u16, f64)]) -> Self {

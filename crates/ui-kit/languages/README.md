@@ -123,6 +123,7 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | tick | `音位` |
 | Tune and Tone of a drum | `音高`, `音色` |
 | Latch of the Arpeggiator | `保持`. As an automation mode it stays English |
+| Poly, Mono, Legato: how a synthesizer plays notes | `复音`, `单音`, `连奏` |
 | section of the Arrangement track | `段落` |
 | tempo point, ramp | `速度点`, `渐变` |
 | Expression, Channel Pressure | `表达式`, `通道压力` |

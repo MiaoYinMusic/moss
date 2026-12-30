@@ -1,11 +1,17 @@
 //! All knobs of the Wave Synth, and an amount for each pair of a source and a target.
-//! Songs hold these numbers: what is here never changes, and more goes to the end.
+//! Songs hold these numbers: what is here never changes, and more goes to the end. Each menu
+//! is a list with room, because the points of a curve count its places.
+//!
+//! A range has no room. An older Moss would play what lies beyond its end like the end and say
+//! nothing, and each point of a curve, which is a share of the range, would mean another value.
+//! So a wider range is a new knob with an id of its own. A default stays as well, because songs
+//! and presets hold only what differs from it.
 
 use super::{osc::Warp, tables};
 use moss_sound_kit::{
     Parameter,
     Unit::{self, *},
-    choice, list, percent, range, switch,
+    list, percent, range, switch,
 };
 use std::sync::OnceLock;
 
@@ -52,8 +58,8 @@ pub(crate) const NOTES: &[&str] = &[
 
 const GLOBAL: [Parameter; 11] = [
     linear(4000, "Level", Decibels, -60., 6., -12.),
-    linear(4001, "Voices", Factor, 1., 16., 16.),
-    choice(4002, "Play Mode", &["Poly", "Mono", "Legato"], 0.),
+    linear(4001, "Voices", Count, 1., 16., 16.),
+    list(4002, "Play Mode", &["Poly", "Mono", "Legato"], 16, 0.),
     range(4003, "Glide", Milliseconds, 0., 200., 6600., 0.),
     linear(4004, "Bend Range", Semitones, 0., 24., 2.),
     percent(4005, "Velocity", 65.),
@@ -68,13 +74,15 @@ const fn oscillator(id: u16, is_on: bool) -> [Parameter; 16] {
     [
         switch(id, "On", is_on),
         list(id + 1, "Table", &tables::NAMES, 128, 0.),
-        percent(id + 2, "Position", 0.),
+        // A new one plays a saw, so all that shapes it is heard at once. Osc B stays a sine,
+        // which is what FM is mostly made with.
+        percent(id + 2, "Position", if id == 4100 { 200. / 3. } else { 0. }),
         list(id + 3, "Warp", &Warp::NAMES, 16, 0.),
         signed(id + 4, "Warp Amount"),
-        linear(id + 5, "Octave", Factor, -4., 4., 0.),
-        linear(id + 6, "Semitone", Semitones, -12., 12., 0.),
+        linear(id + 5, "Octave", Count, -4., 4., 0.),
+        linear(id + 6, "Semitone", WholeSemitones, -12., 12., 0.),
         linear(id + 7, "Fine", Cents, -100., 100., 0.),
-        linear(id + 8, "Unison", Factor, 1., 16., 1.),
+        linear(id + 8, "Unison", Count, 1., 16., 1.),
         linear(id + 9, "Detune", Cents, 0., 100., 12.),
         percent(id + 10, "Blend", 100.),
         percent(id + 11, "Width", 50.),
@@ -87,13 +95,19 @@ const fn oscillator(id: u16, is_on: bool) -> [Parameter; 16] {
 
 const SUB: [Parameter; 4] = [
     switch(4160, "On", false),
-    choice(4161, "Shape", &["Sine", "Triangle", "Saw", "Square"], 0.),
-    linear(4162, "Octave", Factor, -3., 0., -1.),
+    list(
+        4161,
+        "Shape",
+        &["Sine", "Triangle", "Saw", "Square"],
+        16,
+        0.,
+    ),
+    linear(4162, "Octave", Count, -3., 0., -1.),
     percent(4163, "Level", 50.),
 ];
 const NOISE: [Parameter; 3] = [
     switch(4170, "On", false),
-    choice(4171, "Color", &["White", "Pink", "Brown"], 0.),
+    list(4171, "Color", &["White", "Pink", "Brown"], 16, 0.),
     percent(4172, "Level", 25.),
 ];
 const FILTERS: &[&str] = &[
@@ -154,11 +168,11 @@ const POINTS: [[&str; 4]; 16] = points!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);
 
 const fn lfo(n: u16) -> [Parameter; 70] {
     let id = 4400 + 100 * (n - 1);
-    let mut all = [choice(id, "Shape", SHAPES, 0.); 70];
+    let mut all = [list(id, "Shape", SHAPES, 32, 0.); 70];
     all[1] = range(id + 1, "Rate", Hertz, 0., 2., 34., 2.);
     all[2] = switch(id + 2, "Sync", false);
-    all[3] = choice(id + 3, "Note", NOTES, 13.);
-    all[4] = choice(id + 4, "Mode", &["Free", "Retrigger", "Once"], 1.);
+    all[3] = list(id + 3, "Note", NOTES, 32, 13.);
+    all[4] = list(id + 4, "Mode", &["Free", "Retrigger", "Once"], 16, 1.);
     all[5] = linear(id + 5, "Phase", Degrees, 0., 360., 0.);
     let mut k = 0;
     while k < POINTS.len() {
@@ -180,18 +194,22 @@ const fn place(id: u16, default: f64) -> Parameter {
 const DRIVE: [Parameter; 6] = [
     switch(6000, "On", false),
     place(6001, 10.),
-    choice(6002, "Type", &["Soft", "Hard", "Fold"], 0.),
+    list(6002, "Type", &["Soft", "Hard", "Fold"], 16, 0.),
     linear(6003, "Amount", Decibels, 0., 24., 12.),
     percent(6004, "Tone", 50.),
     percent(6005, "Mix", 100.),
 ];
-const CHORUS: [Parameter; 6] = [
+const CHORUS: [Parameter; 7] = [
     switch(6100, "On", false),
     place(6101, 20.),
     slow(6102),
     percent(6103, "Depth", 40.),
     percent(6104, "Feedback", 0.),
     percent(6105, "Mix", 50.),
+    // There the echoes are half as loud. At a Mix of 100 % the sides of a bass are 17 dB softer
+    // than its middle under 120 Hz, and 11 dB if Depth is at 100 %, too. With 200 Hz these would
+    // be 20 and 13, but a low chord would lose more of its width.
+    range(6106, "Low Cut", Hertz, 20., 240., 2000., 160.),
 ];
 const PHASER: [Parameter; 7] = [
     switch(6200, "On", false),
@@ -207,7 +225,7 @@ const DELAY: [Parameter; 10] = [
     switch(6300, "On", false),
     place(6301, 60.),
     switch(6302, "Sync", true),
-    choice(6303, "Note", NOTES.split_at(21).0, 10.),
+    list(6303, "Note", NOTES.split_at(21).0, 32, 10.),
     range(6304, "Time", Milliseconds, 1., 250., 2000., 250.),
     range(6305, "Feedback", Percent, 0., 55., 110., 35.),
     switch(6306, "Ping-Pong", false),
@@ -218,10 +236,11 @@ const DELAY: [Parameter; 10] = [
 const REVERB: [Parameter; 9] = [
     switch(6400, "On", false),
     place(6401, 70.),
-    choice(
+    list(
         6402,
         "Type",
         &["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"],
+        16,
         1.,
     ),
     range(6403, "Size", Percent, 25., 100., 175., 100.),
@@ -268,8 +287,8 @@ const fn put(
 }
 
 /// In the order of their ids.
-pub static KNOBS: [Parameter; 410] = {
-    let mut all = [GLOBAL[0]; 410];
+pub static KNOBS: [Parameter; 411] = {
+    let mut all = [GLOBAL[0]; 411];
     let mut at = put(&mut all, 0, "", &GLOBAL);
     at = put(&mut all, at, "Osc A", &oscillator(4100, true));
     at = put(&mut all, at, "Osc B", &oscillator(4130, false));
@@ -315,6 +334,15 @@ impl Values {
         self.0[number(id)]
     }
 
+    /// The same, but the last item of a menu for one that only a newer Moss has. A synth with
+    /// such an item falls silent, and a curve can be here a moment earlier.
+    #[inline(always)]
+    pub fn known(&self, id: u16) -> f64 {
+        let at = number(id);
+        let last = KNOBS[at].items().map(|items| (items.len() - 1) as f64);
+        self.0[at].min(last.unwrap_or(f64::INFINITY))
+    }
+
     /// All at their defaults but these.
     #[cfg(test)]
     pub fn with(knobs: &[(u16, f64)]) -> Self {
@@ -332,7 +360,7 @@ pub fn number(id: u16) -> usize {
     usize::from(PLACES[usize::from(id - KNOBS[0].id)])
 }
 
-/// What can move a knob. There is room for 32.
+/// What can move a knob. There is room for 47, because the ids of knobs end at 64535.
 pub const SOURCES: [&str; 17] = [
     "Env 1",
     "Env 2",
@@ -355,7 +383,7 @@ pub const SOURCES: [&str; 17] = [
 
 /// The knobs that a source can move. There is room for 256.
 #[rustfmt::skip]
-pub const TARGETS: [u16; 84] = [
+pub const TARGETS: [u16; 85] = [
     4000, 4003, 4006,
     4102, 4104, 4107, 4109, 4110, 4111, 4114, 4115, // Osc A
     4132, 4134, 4137, 4139, 4140, 4141, 4144, 4145, // Osc B
@@ -373,6 +401,7 @@ pub const TARGETS: [u16; 84] = [
     6502, 6503, 6504, 6505, 6506, 6507,
     6602, 6603, 6604, 6605, 6606, 6607,
     4405, 4505, 4605, 4705, // Where the LFOs begin
+    6106,
 ];
 
 /// The three values of a pair.
@@ -381,12 +410,12 @@ pub enum Part {
     /// How far the source moves the target, in the travel of its knob.
     Amount = 0,
     /// Around the knob instead of away from it.
-    BothDirections = 1,
+    BothWays = 1,
     /// A source that turns the amount up. 0 is none, 1 is the first of [`SOURCES`].
     Via = 2,
 }
 impl Part {
-    pub const ALL: [Self; 3] = [Self::Amount, Self::BothDirections, Self::Via];
+    pub const ALL: [Self; 3] = [Self::Amount, Self::BothWays, Self::Via];
 }
 
 const PAIRS: u16 = 16384;
@@ -431,8 +460,8 @@ pub fn pair_parameters() -> &'static [Parameter] {
                     let named = |more: &str| -> &'static str { format!("{name}{more}").leak() };
                     all.push(match part {
                         Part::Amount => signed(id, named("")),
-                        Part::BothDirections => switch(id, named(" Both Directions"), is_centred),
-                        Part::Via => list(id, named(" Via"), &VIA, 33, 0.),
+                        Part::BothWays => switch(id, named(" Both Ways"), is_centred),
+                        Part::Via => list(id, named(" Via"), &VIA, 48, 0.),
                     });
                 }
             }

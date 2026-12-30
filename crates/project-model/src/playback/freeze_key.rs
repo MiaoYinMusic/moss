@@ -244,7 +244,8 @@ impl Project {
         hash.update(self.settings_hash(&slot, 0, end, Algorithms::Numbered)?);
         if let Device::Instrument { number: 3, .. } = slot.device {
             // The Wave Synth. Versions that do not know it froze silence under the key without
-            // this. Another number if Moss plays the same settings in another way.
+            // this. Another number if Moss plays the same settings in another way, also if only one
+            // of the effects of the mixer does that it plays inside.
             hash.update(b"wave 1");
         }
         if let Some(source) = slot.side_chain {

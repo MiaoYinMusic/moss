@@ -11,19 +11,23 @@ mod noise;
 mod osc;
 pub(crate) mod parameters;
 mod picture;
+pub mod preset;
 mod shown;
 pub(crate) mod step;
 mod tables;
 mod transform;
 pub(crate) mod voice;
 
-pub use filter::filter_response;
+pub use envelope::envelope_level;
+pub use filter::Response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
-pub use picture::{Wave, cycle, table_picture};
+pub use picture::{Wave, cycle, filtered, noise, table_picture, table_sketch};
 pub(crate) use shown::Numbers;
 pub use shown::{Passing, Stage, View};
+pub use tables::CATEGORIES;
+pub use voice::{level_gain, unison};
 
 use crate::{Controls, db, plain};
 use effects::Effects;
@@ -48,15 +52,21 @@ use std::{
 };
 use step::{FRAMES, Ramp, STEP};
 pub(crate) use transform::transform;
-use voice::{Sound, Start, Voice, scatter};
+use voice::{Sound, Start, Voice, above_c3, scatter};
 
 /// The knobs that choose a table.
 pub const TABLES: [u16; 2] = [4101, 4131];
 
-pub(crate) fn prepare(id: u16, value: f64) {
+/// Before a knob turns, but not on the audio thread: builds the table that it chooses.
+pub fn prepare(id: u16, value: f64) {
     if TABLES.contains(&id) {
         tables::build(value as usize);
     }
+}
+
+/// Whether [`prepare`] has nothing to build for it.
+pub fn is_prepared(id: u16, value: f64) -> bool {
+    !TABLES.contains(&id) || tables::ready(value as usize).is_some()
 }
 
 /// What the player and those who turn its knobs both know.
@@ -209,6 +219,21 @@ impl Player {
         }
     }
 
+    /// The same before the notes of a frame. They can end those that sound, or take them over.
+    fn follow_now(&mut self) {
+        if self.is_stale {
+            self.follow();
+            for voice in &mut self.voices {
+                voice.hear(&self.sound, &mut self.matrix);
+            }
+            if self.voices.is_empty() {
+                // The effects ask what they get, also if no voice has said it.
+                let sources = self.newest.sources(0., &self.sound, &self.matrix);
+                self.matrix.moved(&sources);
+            }
+        }
+    }
+
     /// Whether the song begins to play here, or has jumped. Nobody says so when a bounce goes
     /// back to its start, after it has given plug-ins the time to get ready.
     fn is_elsewhere(&self, transport: &Transport) -> bool {
@@ -240,8 +265,12 @@ impl Player {
     /// Nothing that was played before counts, so an LFO in Hertz has come from the beginning of
     /// the song as fast as it is before a note. When the song stops, they go on.
     fn start(&mut self, transport: &Transport) {
-        self.follow();
+        self.follow_now();
         self.sound.free = [0; 4];
+        if !self.voices.iter().any(Voice::is_kept) {
+            // The first note does not glide from a key that somebody has tried.
+            self.last = None;
+        }
         self.newest = nobody(&self.sound, &mut self.matrix);
         let gone = transport.position_samples.rem_euclid(FRAMES as i64);
         // What still sounds would jump with the steps. After silence all begins anew, so that a
@@ -322,6 +351,9 @@ impl Player {
 
     fn event(&mut self, event: &NoteEvent, transport: &Transport) {
         let key = event.key.min(127);
+        if !matches!(event.kind, NoteKind::Parameter { .. }) {
+            self.follow_now();
+        }
         match event.kind {
             NoteKind::On { velocity } if velocity > 0. => {
                 self.key_down(key, f64::from(velocity.min(1.)), transport, event.offset);
@@ -410,7 +442,6 @@ impl Player {
                 .map_or(f64::from(key), |(_, pitch)| pitch),
             late: self.left() as u32,
         };
-        self.follow();
         self.choose_tables();
         let voice = Voice::new(&start, &self.sound, &mut self.matrix);
         self.last = Some((self.pressed, voice.pitch));
@@ -477,14 +508,20 @@ impl Player {
             shown.end();
             return;
         }
-        let amp = self.voices.last().map(Voice::passing);
-        let ([second, third], lfos) = self.newest.passing(&self.sound);
+        let newest = self.voices.last();
+        let amp = newest.map(Voice::passing);
+        let up = |voice: &Voice| above_c3(self.matrix.last(), &self.sound, voice.pitch);
+        let ([second, third], lfos, random) = self.newest.passing(&self.sound);
         let voices = self.voices.iter().filter(|voice| !voice.is_replaced());
+        let keys = voices.clone().map(|voice| 1_u128 << voice.mover.key);
         shown.write(&View {
             moved: self.matrix.places(),
             envelopes: [amp.unwrap_or(SILENT), second, third],
             lfos,
+            random,
+            up: newest.map_or(0., up) as f32,
             voices: voices.count(),
+            keys: keys.fold(0, |all, key| all | key),
         });
     }
 
@@ -535,6 +572,8 @@ impl AudioProcessor for Player {
         self.started = 0;
         self.sound.free = [0; 4];
         self.newest = nobody(&self.sound, &mut self.matrix);
+        // While its slot is off, no block comes that would tell a window that nothing sounds.
+        self.shared.shown.end();
     }
 
     fn reset(&mut self) {

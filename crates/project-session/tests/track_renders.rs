@@ -587,6 +587,27 @@ fn render_for_others_says_what_there_is_to_do() {
 }
 
 #[test]
+fn render_for_others_names_what_a_side_chain_lacks() {
+    let mut anna = Rig::new("Anna");
+    let tracks = [(TrackKind::Instrument, "Pad"), (TrackKind::Bus, "Key")];
+    let [pad, key] =
+        tracks.map(|(kind, name)| (anna.edit(|e| e.add_track(kind, name, None))).unwrap());
+    let synth = moss_project_session::Instrument::Synth;
+    anna.insert_instrument(pad, synth).unwrap();
+    play_notes(&mut anna, pad, 0, &[60]);
+    let gain = add_effect(&mut anna, pad, effect(), 0);
+    add_effect(&mut anna, key, bens_effect(), 0);
+    anna.edit(|e| e.set_side_chain(&[gain], Some(key))).unwrap();
+    anna.render_track(pad).unwrap();
+    anna.until("it is printed", |anna| anna.jobs().is_empty());
+    assert_eq!(anna.notices().pop().unwrap(), "“Pad” is rendered.");
+    anna.plugins.uninstall(&bens_effect());
+    let error = anna.render_track(pad).unwrap_err().to_string();
+    let why = "“Ben's Gain” on “Key” does not run. “Ben's Gain” is not installed on this ";
+    assert!(error.starts_with(why), "{error}");
+}
+
+#[test]
 fn a_pinned_render_does_not_go_through_its_effects_again() {
     let mut anna = Rig::new("Anna");
     let (track, organ) = anna.add_instrument("Organ");
@@ -3760,7 +3781,8 @@ fn a_print_refuses_an_unknown_drums_sound_in_its_side_chain() {
             .is_some()
     };
     let refused = anna.render_track(main).unwrap_err();
-    assert_eq!(refused.to_string(), "Update Moss to use “Drums”.");
+    let why = "“Drums” on “Beat” does not run. Update Moss to use “Drums”.";
+    assert_eq!(refused.to_string(), why);
     assert!(!has_print(&anna));
 
     let set_sound = |anna: &mut Rig, sound| {

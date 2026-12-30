@@ -80,7 +80,7 @@ impl Effect for Borrowed {
     fn next(&mut self, now: &Moment, _: bool) {
         if self.is_due {
             for (own, twin) in self.knobs {
-                let value = now.knobs.of(*own);
+                let value = now.knobs.known(*own);
                 // Each turn begins a new glide.
                 if value != self.controls.get(*twin) {
                     self.controls.set(*twin, value);
@@ -118,6 +118,7 @@ mod tests {
     use crate::wave::parameters::parameter;
 
     /// A knob of the synth has the range of the one that it turns, so its value means the same.
+    /// Its menus have the same items, and room for more.
     #[test]
     fn knobs_have_twins_and_nothing_is_late() {
         for (kind, effect, count) in [
@@ -130,7 +131,11 @@ mod tests {
             assert_eq!(effect.knobs.len(), count);
             for (own, twin) in effect.knobs {
                 let [own, twin] = [parameter(*own), kind.parameter(*twin)].map(Option::unwrap);
-                assert_eq!(own.kind, twin.kind, "{} {}", own.group, own.name);
+                let menus = [own.items(), twin.items()];
+                assert_eq!(menus[0], menus[1], "{} {}", own.group, own.name);
+                if menus[0].is_none() {
+                    assert_eq!(own.kind, twin.kind, "{} {}", own.group, own.name);
+                }
                 // The others are where the mixer has them.
                 if kind != Kind::Eq {
                     assert_eq!((own.name, own.default), (twin.name, twin.default));

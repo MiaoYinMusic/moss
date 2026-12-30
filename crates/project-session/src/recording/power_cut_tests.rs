@@ -1483,10 +1483,11 @@ fn an_edit_that_waits_for_the_disk_is_not_sent() {
     let mut player = Player::new(What::Notes, How::Straight);
     let (_server, mut partner) = share(&mut player);
     player.rig.tick();
-    assert_eq!(player.rig.sharing().unsent, 0);
+    // Moss can have written something by itself, such as the settings of a plug-in at rest.
+    let by_itself = player.rig.sharing().unsent;
     let song = edit(&mut player, 9);
     player.rig.tick();
-    assert_eq!(player.rig.sharing().unsent, 1);
+    assert!(player.rig.sharing().unsent > by_itself);
     player.disk.let_go();
     send_to(&mut player, &mut partner, &song);
     player.until("the server has it", |s| s.sharing().unsent == 0);
@@ -1686,9 +1687,13 @@ fn many_edits_ask_the_disk_only_now_and_then() {
     }
     let asked = player.disk.lengths().len();
     assert!((1..=5).contains(&asked), "{asked}");
+    // On a busy computer the last answer comes late, and then the pause behind it is longer.
+    player.until("the disk has answered", |s| {
+        !s.recording.copies.is_flushing()
+    });
     let song = edit(&mut player, 9);
     player.rig.tick();
-    player.rig.advance(Duration::from_millis(300));
+    player.rig.advance(Duration::from_secs(1));
     send_to(&mut player, &mut partner, &song);
     assert_eq!(partner.project().track(track).unwrap().volume_db, -10.);
 }

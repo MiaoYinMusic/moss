@@ -3,7 +3,9 @@ use crate::{
     editor_paint::path,
     icons::{Icon, icon},
 };
-use gpui::{Bounds, CursorStyle, Hsla, MouseDownEvent, Size, Stateful, fill, point, size};
+use gpui::{
+    Bounds, CursorStyle, Hsla, MouseDownEvent, Size, Stateful, deferred, fill, point, size,
+};
 use std::rc::Rc;
 
 type Rect = Bounds<Pixels>;
@@ -22,6 +24,10 @@ pub trait Handle: 'static {
     }
     fn double_click(&self) -> Option<(u16, f64)> {
         None
+    }
+    /// Whether a press is for this handle. It leaves the others to its owner.
+    fn takes(&self, _: &MouseDownEvent) -> bool {
+        true
     }
     fn drag(&self) -> Box<Movement>;
 }
@@ -49,6 +55,9 @@ impl Parameters {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(&target, Target::Handle(h) if !h.takes(e)) {
+            return;
+        }
         let id = target.id();
         let p = self.parameter(id);
         if widgets::wants_menu(e) {
@@ -77,15 +86,9 @@ impl Parameters {
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 {
-            self.open_field(id, value_of(p, value), w, cx, move |this, text, cx| {
-                let Some(v) = typed(p, text) else {
-                    return false;
-                };
-                this.turn(vec![(id, v)], true, cx);
-                true
-            });
+            self.type_value(id, w, cx);
         } else if p.items().is_some() && self.choice_position.is_none() {
-            self.open_choices(id);
+            self.open_choices(id, cx);
             cx.notify();
         } else {
             let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
@@ -123,6 +126,31 @@ impl Parameters {
             });
             cx.notify();
         }
+    }
+
+    /// A press on something that the owner has drawn himself. Whoever draws the panel of these
+    /// parameters follows the pointer. Panics for an unknown parameter ID.
+    pub fn grab(
+        &mut self,
+        h: impl Handle,
+        e: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.press(Target::Handle(Rc::new(h)), e, w, cx);
+    }
+
+    /// Opens the field for a value. Panics for an unknown parameter ID.
+    pub fn type_value(&mut self, id: u16, w: &mut Window, cx: &mut Context<Self>) {
+        let p = self.parameter(id);
+        let text = value_of(p, self.value(id));
+        self.open_field(id, text, w, cx, move |this, text, cx| {
+            let Some(v) = typed(p, text) else {
+                return false;
+            };
+            this.turn(vec![(id, v)], true, cx);
+            true
+        });
     }
 
     /// Panics for an empty ID list or an unknown parameter, including in a movement.
@@ -199,6 +227,16 @@ impl Parameters {
 
     /// Panics for an unknown parameter ID.
     pub fn control(&self, id: u16, compact: bool) -> Div {
+        self.sized(id, compact, 42.)
+    }
+
+    /// A knob whose ring is so wide, with its name and its value.
+    /// Panics for an unknown parameter ID.
+    pub fn dial(&self, id: u16, ring: f32) -> Div {
+        self.sized(id, false, ring)
+    }
+
+    fn sized(&self, id: u16, compact: bool, width: f32) -> Div {
         let p = self.parameter(id);
         let value = self.value(id);
         let root = centered().relative().size_full().flex_col();
@@ -263,14 +301,25 @@ impl Parameters {
             Kind::Range { .. } if compact => face
                 .cursor(CursorStyle::ResizeUpDown)
                 .bg(theme::control())
+                .children(self.place(id))
                 .child(p.text(value)),
             Kind::Range { .. } => {
                 let unit = p.to_unit(value) as f32;
+                let gap = if self.places.is_some() { 6. } else { 2. };
                 face.flex_col()
                     .cursor(CursorStyle::ResizeUpDown)
-                    .gap(px(2.))
+                    .gap(px(gap))
                     .child(label())
-                    .child(canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, w)).size(px(42.)))
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(width))
+                            .child(
+                                canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, 3., w))
+                                    .size_full(),
+                            )
+                            .children(self.place(id)),
+                    )
                     .child(
                         div()
                             .text_size(px(12.))
@@ -395,9 +444,13 @@ impl Parameters {
     }
 
     pub fn panel(&self, frame: Div, extent: Size<Pixels>) -> Div {
-        frame
-            .children(self.choices.as_ref().map(|open| self.menu(open, extent)))
-            .children(self.tracker())
+        let menu = self.choices.as_ref().map(|open| self.menu(open, extent));
+        // Not below what lies on the knobs.
+        let menu = menu.map(|menu| match self.places.is_some() {
+            true => deferred(menu).into_any_element(),
+            false => menu.into_any_element(),
+        });
+        frame.children(menu).children(self.tracker())
     }
 }
 pub fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
@@ -418,12 +471,19 @@ pub fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
     w.paint_quad(fill(b, color).corner_radii(px(r)));
 }
 
-fn ring(b: Rect, unit: f32, w: &mut Window) {
-    let at = |t: f32, r: f32| {
-        let (s, cos) = (std::f32::consts::PI * (0.75 + 1.5 * t)).sin_cos();
-        b.center() + point(px(r * cos), px(r * s))
-    };
-    circle(w, b.center(), 15., theme::control());
+/// Where something is around the middle of a knob, from 0 at the bottom left to 1 at the bottom
+/// right.
+pub fn around(b: Rect, unit: f32, radius: f32) -> Pos {
+    let (sin, cos) = (std::f32::consts::PI * (0.75 + 1.5 * unit)).sin_cos();
+    b.center() + point(px(radius * cos), px(radius * sin))
+}
+
+/// A knob as wide as `b` with an arc as thick as `line`.
+pub fn ring(b: Rect, unit: f32, line: f32, w: &mut Window) {
+    let at = |t: f32, r: f32| around(b, t, r);
+    let radius = f32::from(b.size.width) * 0.5 - line * 0.5 - 1.;
+    let body = radius - line * 0.5 - 2.;
+    circle(w, b.center(), body, theme::control());
     for (end, color) in [
         (1., theme::text_dim().opacity(0.38)),
         (unit, theme::accent()),
@@ -431,13 +491,14 @@ fn ring(b: Rect, unit: f32, w: &mut Window) {
         if end > 0. {
             path(
                 w,
-                (0..=48).map(|i| at(end * i as f32 / 48., 18.5)),
-                3.,
+                (0..=48).map(|i| at(end * i as f32 / 48., radius)),
+                line,
                 color,
             );
         }
     }
-    path(w, [at(unit, 6.), at(unit, 14.)], 2., theme::text());
+    let hand = [at(unit, body * 0.4), at(unit, body - 1.)];
+    path(w, hand, line * 2. / 3., theme::text());
 }
 
 pub fn area(x: f32, y: f32, w: f32, h: f32) -> Div {

@@ -1,9 +1,9 @@
 //! Six filters that only shift the wave. Mixed with the sound from before, they take away three
 //! tones, which move.
 
-use super::{super::step::Ramp, Effect, Moment, swing::Swing};
+use super::{super::step::Ramp, Effect, Moment, closer, swing::Swing};
 use moss_audio_engine::Transport;
-use moss_sound_kit::{log2, octaves, sine};
+use moss_sound_kit::{octaves, sine};
 
 pub struct Phaser {
     rate: f64,
@@ -43,11 +43,10 @@ impl Effect for Phaser {
         // 100 % are two octaves up and down.
         let depth = now.knobs.of(6203) * 0.02;
         let center = now.knobs.of(6204);
-        // It glides as the other knobs do, but in octaves. A jump would be loud.
         self.center = if is_silent {
             center
         } else {
-            self.center * octaves(0.125 * log2(center / self.center))
+            closer(self.center, center)
         };
         let through = self.swing.at(0).map(|swing| {
             let hz = (self.center * octaves(depth * swing)).min(0.45 * self.rate);

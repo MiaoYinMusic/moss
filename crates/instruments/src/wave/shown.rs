@@ -4,7 +4,7 @@
 pub use super::envelope::Stage;
 use super::parameters::TARGETS;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
 
@@ -17,8 +17,14 @@ pub struct View {
     pub envelopes: [Passing; 3],
     /// How much of its cycle each LFO has behind it, from 0 to 1.
     pub lfos: [f32; 4],
+    /// The level that the shape Random has in this cycle of each LFO, from 0 to 1.
+    pub random: [f32; 4],
+    /// How many semitones it is above C3 while it glides and bends. The filter follows it.
+    pub up: f32,
     /// How many notes sound.
     pub voices: usize,
+    /// A bit for the key of each of them.
+    pub keys: u128,
 }
 
 /// Where an envelope is.
@@ -40,7 +46,10 @@ pub struct Shown {
     ways: Numbers<3>,
     levels: Numbers<3>,
     lfos: Numbers<4>,
+    random: Numbers<4>,
+    up: Numbers<1>,
     voices: AtomicU32,
+    keys: [AtomicU64; 2],
 }
 
 impl Shown {
@@ -60,7 +69,11 @@ impl Shown {
                 level: levels[i],
             }),
             lfos: self.lfos.read(),
+            random: self.random.read(),
+            up: self.up.read()[0],
             voices: self.voices.load(Relaxed) as usize,
+            keys: (self.keys.iter())
+                .fold(0, |all, half| all << 64 | u128::from(half.load(Relaxed))),
         })
     }
 
@@ -78,11 +91,17 @@ impl Shown {
             .write(&view.envelopes.map(|envelope| envelope.way));
         (self.levels).write(&view.envelopes.map(|envelope| envelope.level));
         self.lfos.write(&view.lfos);
+        self.random.write(&view.random);
+        self.up.write(&[view.up]);
         self.voices.store(view.voices as u32, Relaxed);
+        for (half, shift) in self.keys.iter().zip([64, 0]) {
+            half.store((view.keys >> shift) as u64, Relaxed);
+        }
         self.is_there.store(true, Release);
     }
 
-    /// Nobody has looked for a while, and the next one shall not see what is old.
+    /// The next one who looks shall not see what is old: nobody has looked for a while, or nothing
+    /// is written for some time.
     pub fn end(&self) {
         self.is_there.store(false, Relaxed);
     }
@@ -124,7 +143,10 @@ mod tests {
             moved: [1.; _],
             envelopes: [passing; 3],
             lfos: [1.; 4],
+            random: [1.; 4],
+            up: 1.,
             voices: 1,
+            keys: !0,
         };
         for _ in 0..3000 {
             let shown = Shown::default();

@@ -24,6 +24,10 @@ use crate::{
     PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
 };
 
+/// For so many frames a print goes on behind the end of its passage, because what is cut there
+/// rings on for a moment. The curves of the effects go on, too.
+pub const PRINT_RINGS_ON: f64 = 0.05 * SAMPLE_RATE;
+
 /// Neighbouring effects with one owner, and Moss's own effects in front of them
 /// and between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,10 +378,11 @@ impl Project {
         logarithms: Logarithms,
         algorithms: Algorithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
-        let (start, end) = (passage.start, self.hashed_end(passage, segment, algorithms));
+        let start = passage.start;
+        let (end, until) = self.hashed_ends(passage, segment, algorithms);
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            let hash = self.effect_hash(slot, start, end, logarithms, algorithms)?;
+            let hash = self.effect_hash(slot, start, end, until, logarithms, algorithms)?;
             Some((*id, hash))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
@@ -400,6 +405,14 @@ impl Project {
         hash.update(postcard::to_stdvec(&ingredients).ok()?);
         self.tempo.from(start, end).hash_changes(&mut hash);
         Some((hash.finalize().into(), effects))
+    }
+
+    /// The most that [`PRINT_RINGS_ON`] can be behind this end. A print without a side chain keeps
+    /// the tempo of its end.
+    fn moment_after(&self, start: Ticks, end: Ticks) -> Ticks {
+        let of_the_song = self.tempo.after_frames(end, PRINT_RINGS_ON);
+        let own = (self.tempo.from(start, end)).after_frames(end - start, PRINT_RINGS_ON);
+        of_the_song.max(own).ceil() as Ticks
     }
 
     /// Whether an instrument plays that sounds different in each place of the song. In a Wave
@@ -712,11 +725,14 @@ impl Project {
         Some(found)
     }
 
+    /// All curves count up to `until`. What plays counts up to `end`, because nothing that begins
+    /// later is in the print.
     fn detector_hash(
         &self,
         source: TrackId,
         start: Ticks,
         end: Ticks,
+        until: Ticks,
         logarithms: Logarithms,
         algorithms: Algorithms,
     ) -> Option<[u8; 32]> {
@@ -726,7 +742,7 @@ impl Project {
         let tracks = self.upstream([source]);
         for &id in &tracks {
             let t = self.track(id)?;
-            self.hash_route(id, &tracks, start, end, logarithms, &mut hash)?;
+            self.hash_route(id, &tracks, start, until, logarithms, &mut hash)?;
             for (p, print) in self.detector_passages_with(id, start, end, algorithms)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
@@ -746,7 +762,7 @@ impl Project {
                 }
             }
             for slot in self.detector_effects(id) {
-                hash.update(self.settings_hash(slot, start, end, algorithms)?);
+                hash.update(self.settings_hash(slot, start, until, algorithms)?);
                 hash.update(slot.side_chain.map_or(0, TrackId::raw).to_le_bytes());
             }
         }
@@ -814,21 +830,23 @@ impl Project {
         Some(())
     }
 
+    /// `until` is `end`, or how far a print rings on behind it, see [`Self::detector_hash`].
     fn effect_hash(
         &self,
         slot: &Slot,
         start: Ticks,
         end: Ticks,
+        until: Ticks,
         logarithms: Logarithms,
         algorithms: Algorithms,
     ) -> Option<[u8; 32]> {
-        let settings = self.settings_hash(slot, start, end, algorithms)?;
+        let settings = self.settings_hash(slot, start, until, algorithms)?;
         let Some(source) = slot.side_chain else {
             return Some(settings);
         };
         let mut hash = Sha256::new();
         hash.update(settings);
-        hash.update(self.detector_hash(source, start, end, logarithms, algorithms)?);
+        hash.update(self.detector_hash(source, start, end, until, logarithms, algorithms)?);
         Some(hash.finalize().into())
     }
 
@@ -914,11 +932,21 @@ impl Project {
         self.prints.all.get(&id).map(|(_, print)| print)
     }
 
-    /// Up to 0.2.13, a print knew nothing of the song behind its end.
-    fn hashed_end(&self, passage: &Passage, segment: &Segment, algorithms: Algorithms) -> Ticks {
-        match algorithms {
-            Algorithms::Numbered => self.print_end(passage, segment),
-            Algorithms::LeftOut => passage.end,
+    /// Where a recipe ends, and how far its curves go: what goes with the song rings on for a
+    /// moment behind its end. Up to 0.2.13, a print knew nothing of the song there.
+    fn hashed_ends(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        algorithms: Algorithms,
+    ) -> (Ticks, Ticks) {
+        if algorithms == Algorithms::LeftOut {
+            return (passage.end, passage.end);
+        }
+        let end = self.print_end(passage, segment);
+        match self.goes_with_the_song(passage) {
+            true => (end, end + self.moment_after(passage.start, end)),
+            false => (end, end),
         }
     }
 
@@ -1033,7 +1061,7 @@ impl Project {
         let start = passage.start;
         let mut now = HashMap::new();
         let algorithms = [Algorithms::Numbered, Algorithms::LeftOut]
-            .map(|algorithms| (algorithms, self.hashed_end(passage, segment, algorithms)));
+            .map(|algorithms| (algorithms, self.hashed_ends(passage, segment, algorithms)));
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
             // Behind the end, a curve can move a slot that has no number, too.
@@ -1041,10 +1069,10 @@ impl Project {
                 || slot.side_chain.is_some()
                 || self.algorithm(slot).is_some();
             let mut hashes = Vec::new();
-            for &(algorithms, end) in &algorithms[..1 + usize::from(has_two)] {
+            for &(algorithms, (end, until)) in &algorithms[..1 + usize::from(has_two)] {
                 for with in accepted {
                     // A detector may have a print for only one of these recipes.
-                    hashes.extend(self.effect_hash(slot, start, end, *with, algorithms));
+                    hashes.extend(self.effect_hash(slot, start, end, until, *with, algorithms));
                 }
             }
             now.insert(*id, hashes);

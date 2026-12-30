@@ -454,7 +454,7 @@ fn sums_are_clamped_once() {
 }
 
 #[test]
-fn both_directions_is_centred() {
+fn both_ways_is_centred() {
     let there = |turned: f64, amount: f64, is_both: bool| {
         let knobs = [
             (PAN, 20.),
@@ -680,10 +680,7 @@ fn moving() -> Vec<(u16, f64)> {
         let (source, target) = (i % SOURCES.len(), (i * 11 + 3) % 45);
         let amount = [30., -20., 15., -45.][i % 4];
         knobs.push((pair(source, target, Part::Amount), amount));
-        knobs.push((
-            pair(source, target, Part::BothDirections),
-            (i % 3 / 2) as f64,
-        ));
+        knobs.push((pair(source, target, Part::BothWays), (i % 3 / 2) as f64));
         let via = if i % 5 == 0 {
             1 + (i * 7) % SOURCES.len()
         } else {

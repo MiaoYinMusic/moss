@@ -23,7 +23,7 @@ pub(super) const MODES: [AutomationMode; 4] = [
 ];
 
 /// One that opens another menu in its place.
-fn further(label: impl Into<SharedString>, checked: bool, popup: Popup) -> Item {
+pub(super) fn further(label: impl Into<SharedString>, checked: bool, popup: Popup) -> Item {
     Item {
         key: "▸".into(),
         ..choice(label, checked, move |shell, cx| {
@@ -426,10 +426,10 @@ impl ProjectWindow {
             (shell.timeline).update(cx, |t, cx| t.delete_curves(&[of], cx));
         });
         let has_curve = w.project().curve(of).is_some();
-        vec![
-            (!fixed).then_some(show).into_iter().collect(),
-            has_curve.then_some(delete).into_iter().collect(),
-        ]
+        let mut sections = self.modulation_items(of, cx);
+        sections.push((!fixed).then_some(show).into_iter().collect());
+        sections.push(has_curve.then_some(delete).into_iter().collect());
+        sections
     }
 
     /// Brings the curve of a knob into view. Also gives a bus a row for it.

@@ -1,6 +1,7 @@
 use super::*;
 use gpui::{Entity, Modifiers, MouseDownEvent, TestAppContext, VisualTestContext, point, size};
 use moss_sound_kit::{Unit::*, choice, list, range};
+use std::{cell::Cell, rc::Rc};
 
 const TABLE: &[Parameter] = &[
     range(2006, "Attack", Milliseconds, 0., 200., 6600., 6.),
@@ -71,7 +72,7 @@ fn double(cx: &mut VisualTestContext, id: &'static str) {
 #[gpui::test]
 fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
-    let mut events = cx.events(&view);
+    let mut events = cx.events::<Edit, _>(&view);
     let none = Modifiers::none();
     for (id, knob) in [
         ("envelope-2006-decay", 2007),
@@ -112,7 +113,7 @@ fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
         4.,
     )];
     let view = cx.new(|cx| Parameters::new(NOTES, None, cx));
-    let mut events = cx.events(&view);
+    let mut events = cx.events::<Edit, _>(&view);
     let press = |key: &'static str, cx: &mut TestAppContext| {
         let event = KeyDownEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
@@ -135,9 +136,9 @@ fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
         ("up up left enter", 0.),
         ("space delete escape", 4.),
     ] {
-        view.update(cx, |p, _| {
+        view.update(cx, |p, cx| {
             p.put(1, 4.);
-            p.open_choices(1);
+            p.open_choices(1, cx);
         });
         for key in keys.split(' ') {
             assert!(press(key, cx), "{keys}");
@@ -151,6 +152,29 @@ fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
         }
         assert!(events.try_recv().is_err());
     }
+}
+
+#[gpui::test]
+fn the_owner_can_show_a_list_itself(cx: &mut TestAppContext) {
+    const TWO: &[Parameter] = &[
+        choice(1, "Table", &["Saw", "Bow"], 0.),
+        choice(2, "Shape", &["Sine", "Saw"], 0.),
+    ];
+    let view = cx.new(|cx| Parameters::new(TWO, None, cx));
+    let own = Rc::new(Cell::new(0));
+    let id = own.clone();
+    cx.update(|cx| {
+        cx.subscribe(&view, move |_, list: &OwnList, _| id.set(list.0))
+            .detach();
+    });
+    view.update(cx, |p, cx| {
+        p.set_own_lists(&[1]);
+        p.open_choices(1, cx);
+        assert!(!p.has_menu());
+        p.open_choices(2, cx);
+        assert!(p.has_menu());
+    });
+    assert_eq!(own.get(), 1);
 }
 
 #[gpui::test]
@@ -236,7 +260,7 @@ fn a_drag_and_the_wheel_go_through_six_items_in_order(cx: &mut TestAppContext) {
     cx.simulate_click(tab, none);
     assert_eq!(value(cx), 0.4);
     view.update(cx, |p, cx| {
-        p.open_choices(1);
+        p.open_choices(1, cx);
         for key in ["down", "enter"] {
             let event = KeyDownEvent {
                 keystroke: gpui::Keystroke::parse(key).unwrap(),
@@ -253,7 +277,7 @@ fn a_drag_and_the_wheel_go_through_six_items_in_order(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_later_vertical_move_starts_at_the_sustain_now_on_screen(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
-    let mut events = cx.events(&view);
+    let mut events = cx.events::<Edit, _>(&view);
     let none = Modifiers::none();
     let start = center(cx, "envelope-2006-decay");
     let to = start + point(px(20.), px(0.));
@@ -277,7 +301,7 @@ fn losing_the_button_or_window_finishes_once(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         cx.update(|w, _| w.activate_window());
         cx.run_until_parked();
-        let mut events = cx.events(&view);
+        let mut events = cx.events::<Edit, _>(&view);
         let from = center(cx, "knob-2007");
         let to = from - point(px(0.), px(20.));
         let none = Modifiers::none();
@@ -311,7 +335,7 @@ fn losing_the_button_or_window_finishes_once(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_tab_cancels_text_before_switching_and_restores_focus(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
-    let mut events = cx.events(&view);
+    let mut events = cx.events::<Edit, _>(&view);
     let previous = cx.update(|w, cx| w.focused(cx).unwrap());
     double(cx, "knob-2007");
     cx.simulate_input("125 ms");
@@ -330,7 +354,7 @@ fn a_tab_cancels_text_before_switching_and_restores_focus(cx: &mut TestAppContex
 #[gpui::test]
 fn hiding_the_second_axis_finishes_once(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
-    let mut events = cx.events(&view);
+    let mut events = cx.events::<Edit, _>(&view);
     let at = center(cx, "envelope-2006-decay");
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(

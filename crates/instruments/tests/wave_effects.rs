@@ -43,6 +43,13 @@ fn turn(frame: usize, id: u16, value: f32) -> NoteEvent {
     event(frame, 0, Parameter { id, value })
 }
 
+/// So far along the travel of a knob. That of a menu ends at the last item that there is.
+fn along(id: u16, way: f64) -> f64 {
+    let p = Instrument::WaveSynth.parameter(id).unwrap();
+    let end = p.items().map(|items| p.to_unit((items.len() - 1) as f64));
+    way * end.unwrap_or(1.)
+}
+
 /// A processor in a song at 120 BPM, on the audio thread.
 struct Player {
     processor: Box<dyn AudioProcessor>,
@@ -62,7 +69,9 @@ impl Player {
     }
 
     fn new(knobs: Knobs) -> Self {
-        let (synth, _) = create(Instrument::WaveSynth, RATE as f64, knobs, vec![]);
+        // Osc A plays a sine, as in `Player::new`.
+        let knobs = [&[(4102, 0.)], knobs].concat();
+        let (synth, _) = create(Instrument::WaveSynth, RATE as f64, &knobs, vec![]);
         Self::of(synth)
     }
 
@@ -137,7 +146,7 @@ fn turned(effects: &[u16]) -> Vec<(u16, f64)> {
     let mut all: Vec<_> = knobs
         .map(|p| match p.name {
             "On" => (p.id, f64::from(u8::from(effects.contains(&p.id)))),
-            _ => (p.id, p.from_unit(0.35)),
+            _ => (p.id, p.from_unit(along(p.id, 0.35))),
         })
         .collect();
     // Louder than the default, to be heard.
@@ -512,7 +521,8 @@ fn nothing_is_louder_on_its_way() {
     for amount in [12., 24.] {
         for (sound, room) in [(&[][..], &echo[..]), (&saws, &echo), (&saws, &reverb)] {
             let knobs = [sound, room, &[(DRIVE, 1.), (6003, amount)]].concat();
-            for (id, value) in [(DRIVE + 1, 1.), (6002, 0.5), (6002, 1.)] {
+            for (id, way) in [(DRIVE + 1, 1.), (6002, 0.5), (6002, 1.)] {
+                let value = along(id, way) as f32;
                 check(&format!("a drive of {amount} dB"), &knobs, id, value);
             }
         }
@@ -523,7 +533,7 @@ fn nothing_is_louder_on_its_way() {
 fn a_new_type_does_not_click() {
     // Soft bends the tone, and Hard leaves it as it is.
     let knobs = [&TONE[..], &[(DRIVE, 1.), (6003, 0.)]].concat();
-    let hard = |frame| vec![turn(frame, 6002, 0.5)];
+    let hard = |frame| vec![turn(frame, 6002, along(6002, 0.5) as f32)];
     check_for_clicks("a new type", &knobs, hard);
     let there = play(&knobs, 12000, &[vec![on(0, 40)], hard(0)].concat());
     let knobs = [&knobs[..], &[(6002, 1.)]].concat();
@@ -634,6 +644,15 @@ fn loud_feedback_stays_in_bounds() {
 /// Alike on both sides, and with nothing in it that beats.
 const MONO: [(u16, f64); 3] = [(4000, 0.), (4102, 200. / 3.), (4113, 0.)];
 
+fn middle_and_difference([left, right]: &Sound) -> Sound {
+    [1., -1.].map(|sign| {
+        let sides = left.iter().zip(right);
+        sides
+            .map(|(left, right)| 0.5 * (left + sign * right))
+            .collect()
+    })
+}
+
 #[test]
 fn chorus_is_wide_and_mono_safe() {
     let dry = play(&MONO, 10 * RATE, &chord(10 * RATE));
@@ -641,13 +660,7 @@ fn chorus_is_wide_and_mono_safe() {
     for (depth, feedback) in [(40., 0.), (100., 0.), (40., 100.), (100., 100.)] {
         let own = [(CHORUS, 1.), (6103, depth), (6104, feedback)];
         let sound = play(&[&MONO[..], &own].concat(), 10 * RATE, &chord(10 * RATE));
-        let both = |sign: f32| -> Vec<f32> {
-            let sides = sound[0].iter().zip(&sound[1]);
-            sides
-                .map(|(left, right)| 0.5 * (left + sign * right))
-                .collect()
-        };
-        let [middle, difference] = [both(1.), both(-1.)];
+        let [middle, difference] = middle_and_difference(&sound);
         let wide = decibels(rms(&difference) / rms(&middle));
         // A tenth of a second at a time.
         let parts = middle.chunks(RATE / 10).zip(dry[0].chunks(RATE / 10));
@@ -656,6 +669,29 @@ fn chorus_is_wide_and_mono_safe() {
         let name = format!("{depth} % {feedback} %");
         assert!(lost > -6., "{name}: {lost:.1} dB");
         assert!(wide > -10., "{name}: {wide:.1} dB");
+    }
+}
+
+/// What differs between the sides down there gets lost in many rooms. So a bass stays in the
+/// middle on all its keys, and about as loud as it is.
+#[test]
+fn chorus_leaves_the_lows_in_the_middle() {
+    // A sine on each key, up to 117 Hz.
+    let heard = |key, knobs: Knobs| {
+        let sound = play(&[&TONE[..], knobs].concat(), 4 * RATE, &[on(0, key)]);
+        middle_and_difference(&sound).map(|part| rms(&part))
+    };
+    for (depth, softer) in [(40., 13.), (100., 7.)] {
+        let strong = [(CHORUS, 1.), (6103, depth), (6105, 100.)];
+        for key in 28..=46 {
+            let [[dry, _], [middle, difference]] = [heard(key, &[]), heard(key, &strong)];
+            let [wide, louder] = [decibels(difference / middle), decibels(middle / dry)];
+            let name = format!("{depth} %, key {key}");
+            assert!(wide < -softer, "{name}: {wide:.1} dB");
+            assert!(louder.abs() < 4., "{name}: {louder:.1} dB");
+        }
+        let [middle, difference] = heard(72, &strong);
+        assert!(decibels(difference / middle) > -6., "{depth} %");
     }
 }
 
@@ -723,7 +759,10 @@ fn storm() -> Vec<NoteEvent> {
             match (i + n) % 4 {
                 0 => events.push(turn(frame, effect, value.round())),
                 1 => events.push(turn(frame, effect + 1, value)),
-                knob => events.push(turn(frame, effect + knob as u16, value)),
+                knob => {
+                    let id = effect + knob as u16;
+                    events.push(turn(frame, id, along(id, value.into()) as f32));
+                }
             }
         }
     }

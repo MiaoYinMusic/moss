@@ -28,10 +28,10 @@ fn number_3_answers_only_after_somebody_has_asked_for_it() {
 fn every_id_is_free_and_named_once() {
     let knobs = WaveSynth.parameters();
     let pairs = pair_parameters();
-    assert_eq!([knobs.len(), pairs.len()], [410, 17 * 84 * 3]);
+    assert_eq!([knobs.len(), pairs.len()], [411, 17 * 85 * 3]);
     let all = || knobs.iter().chain(pairs);
     assert!(all().map(|p| p.id).is_sorted_by(|a, b| a < b));
-    assert_eq!(all().map(title).collect::<BTreeSet<_>>().len(), 410 + 4284);
+    assert_eq!(all().map(title).collect::<BTreeSet<_>>().len(), 411 + 4335);
     for p in all() {
         // A song keeps a knob in the field 1000 + id, which ends at 65535. The other
         // instruments and the MIDI effects have the ids from 2000 to 3999.
@@ -85,6 +85,33 @@ fn songs_find_everything_where_they_left_it() {
     assert_eq!(table.len(), expected.len());
 }
 
+/// A point of a curve counts the places of a menu. If a menu had only as many as it has items,
+/// one more would move every point to another item.
+#[test]
+fn every_menu_has_room_for_more_items() {
+    let mut menus = 0;
+    for p in WaveSynth.parameters().iter().chain(pair_parameters()) {
+        let Some(items) = p.items() else {
+            continue;
+        };
+        let Kind::List { room, .. } = p.kind else {
+            panic!("{} can never get another item", title(p));
+        };
+        // Via has one place for each of the 47 sources whose pairs have ids, and one for none.
+        let is_via = p.name.ends_with(" Via");
+        assert!(if is_via {
+            room == 48
+        } else {
+            room.is_power_of_two()
+        });
+        assert!(items.len() < room.into(), "{} is full", title(p));
+        menus += usize::from(!is_via);
+    }
+    // Play Mode, two each of the oscillators, Sub, Noise, Filter, three each of the LFOs, Drive,
+    // Delay and Reverb.
+    assert_eq!(menus, 1 + 2 * 2 + 3 + 3 * 4 + 3);
+}
+
 /// The audio thread knows the way from a position to a value only for these. Effects of the
 /// mixer get the position and find the value themselves.
 #[test]
@@ -101,8 +128,8 @@ fn curved_ranges_have_a_ratio_of_a_power_of_two() {
             assert!(ratio.log2().fract() == 0., "{} has {ratio}", title(p));
         }
     }
-    // Glide, Cutoff, Center, four times three envelopes, four LFOs, Chorus and Phaser.
-    assert_eq!(curved, 3 + 12 + 4 + 2);
+    // Glide, Cutoff, Center, four times three envelopes, four LFOs, two of the Chorus, and Phaser.
+    assert_eq!(curved, 3 + 12 + 4 + 3);
 }
 
 #[test]
@@ -131,7 +158,7 @@ fn pairs_go_there_and_back() {
         names("LFO 1"),
         wanted([
             ("LFO 1 to Filter Cutoff", "0 %"),
-            ("LFO 1 to Filter Cutoff Both Directions", "On"),
+            ("LFO 1 to Filter Cutoff Both Ways", "On"),
             ("LFO 1 to Filter Cutoff Via", "Off"),
         ])
     );
@@ -141,10 +168,10 @@ fn pairs_go_there_and_back() {
     assert_eq!(via.parse("Env 1"), Some(1.));
     assert_eq!(via.parse("Random"), Some(17.));
     // What comes later has its place.
-    for (source, target) in [(17, 0), (31, 255), (0, 84)] {
+    for (source, target) in [(17, 0), (46, 255), (0, 85)] {
         assert_eq!(unpair(pair(source, target, Part::Amount)), None);
     }
-    assert!(pair(31, 255, Part::Via) < 64536);
+    assert!(pair(46, 255, Part::Via) < 64536);
 }
 
 #[test]
@@ -162,14 +189,15 @@ fn every_range_is_a_target_or_on_the_list_of_exceptions() {
         "Random Phase",
         "Place",
     ];
-    // Where an LFO begins came later, so it is behind the others.
-    let phases = [4405, 4505, 4605, 4705];
+    // Where an LFO begins and the Low Cut of the Chorus came later, so they are behind the others.
+    let later = [4405, 4505, 4605, 4705, 6106];
     let targets: Vec<_> = (WaveSynth.parameters().iter())
         .filter(|p| matches!(p.kind, Kind::Range { .. }))
         .filter(|p| !never.contains(&p.name))
         .filter(|p| !p.name.starts_with("Macro ") && !p.name.starts_with("Point "))
         .map(|p| p.id)
-        .chain(phases)
+        .filter(|id| !later.contains(id))
+        .chain(later)
         .collect();
     assert_eq!(targets, TARGETS);
 }

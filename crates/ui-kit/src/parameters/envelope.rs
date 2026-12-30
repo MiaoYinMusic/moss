@@ -9,7 +9,8 @@ use widgets::envelope::{Envelope, Handle};
 
 #[derive(Clone, Copy)]
 struct Grip {
-    ids: [u16; 4],
+    /// Of attack, decay, sustain, release and, if there is one, hold.
+    ids: [u16; 5],
     handle: Handle,
     shape: Envelope,
 }
@@ -21,11 +22,15 @@ impl Grip {
     }
 
     fn key(self) -> String {
-        let name = ["attack", "decay", "sustain", "release"][self.handle as usize];
+        let name = ["attack", "decay", "sustain", "release", "hold"][self.handle as usize];
         format!("envelope-{}-{name}", self.ids[0])
     }
 
     fn moved(&mut self, delta: Pos, data: &Parameters, held: &[(u16, f64)]) -> Vec<(u16, f64)> {
+        if self.handle == Handle::Hold {
+            let p = data.parameter(self.ids[4]);
+            return vec![(p.id, p.from_unit(self.shape.held(delta)))];
+        }
         let mut turns = Vec::new();
         let first = self.handle as usize;
         for axis in first..first + self.knobs().len() {
@@ -71,6 +76,24 @@ pub struct EnvelopeKnobs {
 }
 
 impl Parameters {
+    /// What a hand moves in a drawing of an envelope: attack, decay, sustain, release and hold.
+    /// Panics for an unknown parameter ID.
+    pub fn envelope_handles(
+        &self,
+        shape: Envelope,
+        [attack, decay, sustain, release]: [u16; 4],
+        hold: Option<u16>,
+        color: gpui::Hsla,
+    ) -> Vec<gpui::Stateful<Div>> {
+        let ids = [attack, decay, sustain, release, hold.unwrap_or(attack)];
+        let handle = |handle| {
+            let grip = Grip { ids, handle, shape };
+            let face = shape.handle(handle, self.active(&grip.key()), color);
+            self.handle(face, grip)
+        };
+        shape.handles().map(handle).collect()
+    }
+
     /// Panics for an unknown parameter ID.
     pub fn envelope_card(
         &self,
@@ -85,26 +108,20 @@ impl Parameters {
             release,
             level,
         } = knobs;
+        let units = ids.map(|id| self.parameter(id).to_unit(self.value(id)));
         let shape = Envelope {
-            units: ids.map(|id| self.parameter(id).to_unit(self.value(id))),
-            width: 419.,
-            height: 76.,
-            release,
             level,
+            ..Envelope::adsr(units, 419., 76., release)
         };
-        let mut drawing = shape
+        let drawing = shape
             .drawing(dim)
             .id(("envelope", ids[0] as usize))
             .role(gpui::Role::Group)
             .aria_label(name)
             .debug_selector(move || {
                 format!("envelope-{}-{}", ids[0], if dim { "dim" } else { "on" })
-            });
-        for handle in shape.handles() {
-            let grip = Grip { ids, handle, shape };
-            let active = self.active(&grip.key());
-            drawing = drawing.child(self.handle(shape.handle(handle, active), grip));
-        }
+            })
+            .children(self.envelope_handles(shape, ids, None, theme::accent()));
         let mut row = div()
             .flex()
             .w_full()

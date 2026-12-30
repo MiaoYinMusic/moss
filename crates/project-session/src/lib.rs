@@ -22,6 +22,7 @@ mod automation;
 pub mod drums;
 mod effects;
 pub mod eq_bands;
+pub mod instrument_presets;
 mod voice_chat;
 pub mod wave_synth;
 pub use effects::{

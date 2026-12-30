@@ -1,3 +1,5 @@
+//! Check that the warps add no wrong tones, constant parts or thumps.
+
 use super::*;
 use crate::wave::{tables::build, transform::transform};
 use moss_sound_kit::Half;

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
+use moss_project_session::instrument_presets::PresetsOfSlots;
 use moss_project_session::{Session, SlotStatus, preset_knobs, presets, wave_synth::is_off_point};
 use serde_json::{Map, Value, json};
 
@@ -37,8 +38,9 @@ pub(super) fn read(s: &Session, names: &mut ShortIds, q: &super::Query) -> Resul
     };
     let skip = q.skip;
     let found = slots.iter().filter_map(|&id| p.slot(id));
+    let presets = PresetsOfSlots::new(s.instrument_presets());
     let items = (found.skip(skip).take(super::MOST))
-        .map(|slot| one(s, names, slot))
+        .map(|slot| one(s, &presets, names, slot))
         .collect::<Result<Vec<_>, _>>()?;
     let more = slots.len().saturating_sub(skip.saturating_add(super::MOST));
     Ok(json!({
@@ -48,7 +50,12 @@ pub(super) fn read(s: &Session, names: &mut ShortIds, q: &super::Query) -> Resul
     }))
 }
 
-fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem> {
+fn one(
+    s: &Session,
+    known: &PresetsOfSlots,
+    names: &mut ShortIds,
+    slot: &Slot,
+) -> Result<Value, Problem> {
     let mut item = json!({"slot":names.of(Thing::Slot(slot.id)), "name":slot.device.name()});
     if let Some(id) = slot.side_chain {
         item["side_chain"] = json!(names.of(Thing::Track(id)));
@@ -91,6 +98,11 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
         if let Some(drawn) = drawn {
             item["pattern"] = drawn;
         }
+        // It does say it for a Wave Synth.
+        if let Some(preset) = known.of(slot) {
+            let values = preset.sound()?.values.iter();
+            shown = turned(&values.map(|(id, value)| (*id, *value)).collect::<Vec<_>>());
+        }
         for k in parameters {
             if is_off_point(&slot.device, &slot.knobs, k.id) {
                 continue;
@@ -111,7 +123,7 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
                 knobs.insert(title(more), json!(setting));
             }
         }
-        describe(s, slot, &mut item);
+        describe(s, known, slot, &mut item);
         if let SlotStatus::Crashed(why) = s.slot_state(slot.id).status {
             item["unknown"] = json!(why);
         }

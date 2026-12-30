@@ -3,19 +3,30 @@
 
 #[path = "support/freezing.rs"]
 mod freezing;
+#[path = "../../test-support/links.rs"]
+mod links;
 mod support;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use freezing::*;
+use moss_effects::Kind;
+use moss_media_files::{WRITES_M4A, to_44100, write_wav};
 use moss_project_model::{
     Automated, Bend, BuiltIn, ClipTarget, Device, EditError, Editor, NewNote, Person, PersonId,
     SlotId, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
+use moss_project_session::instrument_presets::{
+    CATEGORIES, InstrumentPreset, InstrumentPresets, PresetsOfSlots, Sound, changes, next_to,
+    values_of,
+};
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
-    AutomationMode, BounceRange, Format, FreezeState, Instrument, RegionSound, SharingStatus,
-    SlotStatus, built_in_parameters, modulations, offer_wave_synth,
+    AutomationMode, BounceRange, BounceResult, BounceSource, ExportOptions, FileFormat, FileKind,
+    FileRate, Format, FreezeState, Instrument, NameTemplate, Normalize, RegionSound, Session,
+    SharingStatus, SlotStatus, built_in_parameters, modulations, offer_wave_synth,
 };
 use support::{Rig, difference, effect, peak, until};
 
@@ -70,6 +81,12 @@ fn assert_told(what: &str, edit: Edit) {
     let refused = finish(&mut rig, job.unwrap()).unwrap_err();
     assert!(refused.ends_with(UPDATE), "{what}: {refused}");
     assert!(!path.exists(), "{what}");
+    let stems = rig.folder().join("Stems");
+    std::fs::create_dir(&stems).unwrap();
+    let source = BounceSource::Tracks(vec![track]);
+    let refused = export_named(&mut rig, source, &stems, ExportOptions::default()).unwrap_err();
+    assert!(refused.ends_with(UPDATE), "{what}: {refused}");
+    assert_eq!(std::fs::read_dir(&stems).unwrap().count(), 0, "{what}");
 
     rig.undo(UndoScope::Everything).unwrap();
     until_all_play(&mut rig, track);
@@ -91,10 +108,61 @@ fn an_unknown_table_is_told_and_not_frozen() {
     });
 }
 
+/// The first place without an item in each menu, on the knob and in a curve.
+#[test]
+fn a_new_item_of_each_menu_is_told() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let menus = Instrument::WaveSynth.parameters().iter();
+    for menu in menus.filter(|it| it.items().is_some()) {
+        let last = menu.items().unwrap().len() as f64 - 1.0;
+        for is_curve in [false, true] {
+            let mut status = |item: f64| {
+                rig.edit(|e| {
+                    if !is_curve {
+                        return e.turn_knobs(slot, &[(menu.id, Some(item))]);
+                    }
+                    e.set_knob_end(|_, _| 1.0);
+                    let points = [(0, menu.to_unit(item)), (BAR, 0.0)];
+                    e.add_points(Automated::Knob(slot, menu.id), &points)
+                        .map(drop)
+                })
+                .unwrap();
+                rig.tick();
+                let status = rig.slot_state(slot).status;
+                rig.undo(UndoScope::Everything).unwrap();
+                rig.tick();
+                status
+            };
+            let what = format!("{} {}, on a curve: {is_curve}", menu.group, menu.name);
+            assert_eq!(status(last + 1.0), told(), "{what}");
+            assert_ne!(status(last), told(), "{what}");
+        }
+    }
+}
+
+/// The ids of knobs end before those of a 48th source.
+#[test]
+fn via_has_room_for_every_source_that_a_song_can_hold() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let mut holds = |source| {
+        let last = pair(source, 255, Part::Via);
+        rig.edit(|e| e.turn_knobs(slot, &[(last, Some(1.0))]))
+            .is_ok()
+    };
+    let sources = (0..48).filter(|source| holds(*source)).count();
+    let via = Instrument::WaveSynth.parameter(pair(0, 0, Part::Via));
+    let Kind::List { room, .. } = via.unwrap().kind else {
+        panic!("a menu");
+    };
+    assert_eq!(usize::from(room), 1 + sources);
+}
+
 #[test]
 fn an_unknown_id_is_told() {
     assert_told("a knob", |e, slot| e.turn_knobs(slot, &[(4999, Some(1.0))]));
-    // Source 30 of 32.
+    // A source of a later Moss.
     assert_told("a modulation", |e, slot| {
         e.turn_knobs(slot, &[(16384 + 30 * 1024, Some(1.0))])
     });
@@ -277,6 +345,45 @@ fn who_lacks_an_effect_hears_each_bar_as_it_is() {
     }
 }
 
+/// This version cannot play what presses the pad down, so its file would be wrong for everybody.
+/// Whoever asks for one learns why there is none.
+#[test]
+fn what_only_a_newer_moss_plays_steers_no_file() {
+    let mut rig = Rig::new("Anna");
+    let (lead, slot) = lead(&mut rig);
+    let pad = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    rig.insert_instrument(pad, Instrument::Synth).unwrap();
+    play_notes(&mut rig, pad, 0, BAR);
+    let gain = rig.insert_plugin(pad, effect(), None).unwrap();
+    wait_for(&mut rig, gain);
+    rig.edit(|e| e.set_side_chain(&[gain], Some(lead))).unwrap();
+    let choose = |rig: &mut Rig, table| {
+        rig.edit(|e| e.turn_knobs(slot, &[(TABLE, table)])).unwrap();
+    };
+    let has_file = |rig: &mut Rig| {
+        rig.until("the file is there, or none is made", |rig| {
+            rig.jobs().is_empty()
+        });
+        let project = rig.project();
+        let print = project.exact_print(&project.passages(pad)[0], &project.segments(pad)[0]);
+        print.is_some()
+    };
+    // The table comes when the file is ordered already.
+    rig.render_track(pad).unwrap();
+    choose(&mut rig, Some(100.0));
+    assert!(!has_file(&mut rig));
+    let why = rig.render_track(pad).unwrap_err().to_string();
+    assert_eq!(
+        why,
+        format!("“Wave Synth” on “Lead” does not run. {UPDATE}")
+    );
+    choose(&mut rig, None);
+    rig.render_track(pad).unwrap();
+    assert!(has_file(&mut rig));
+}
+
 // ---- curves on lists ----------------------------------------------------------------
 
 /// The last table that this version knows, as a place on a curve.
@@ -387,8 +494,8 @@ fn on_a_curve_and_fixed(table: f64, play: fn(&mut Rig, TrackId) -> Vec<f32>) -> 
     [on_curve, play(&mut rig, track)]
 }
 
-// A table that is not there sounds like the one before it. These two use tables that no other
-// test here has, because they stay once they are built.
+// A table that is not there sounds like the one before it. These use tables that no other test
+// here has, because they stay once they are built.
 
 #[test]
 fn no_table_is_built_while_playing() {
@@ -403,6 +510,38 @@ fn no_table_is_built_while_playing() {
 fn a_bounce_builds_its_tables_first() {
     let [on_curve, fixed] = on_a_curve_and_fixed(31.0, |rig, _| bounce(rig));
     assert_same("the table of the curve", &on_curve, &fixed);
+}
+
+/// So close to the border of two tables, only the rounding decides which of them it is.
+#[test]
+fn a_point_between_two_tables_plays_the_same_one_each_time() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let of = Automated::Knob(slot, TABLE);
+    // The audio thread gets it in single precision, and there it belongs to the next one.
+    let below = |table: f64| (table + 0.5) / 127.0 - 1e-10;
+    rig.edit(|e| e.add_points(of, &[(0, below(36.0))])).unwrap();
+    let path = rig.folder().join("Song.wav");
+    let mut play = || {
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        finish(&mut rig, job.unwrap()).unwrap();
+        samples(&path)
+    };
+    let first = play();
+    for table in [36.0, 37.0] {
+        moss_instruments::wave::prepare(TABLE, table);
+    }
+    assert!(peak(&first) > 0.02 && first == play());
+
+    // Only a newer Moss has one behind the last.
+    let last = last_table(&rig, slot) * 127.0;
+    rig.edit(|e| {
+        e.set_knob_end(|_, _| 1.0);
+        e.add_points(of, &[(0, below(last.round()))]).map(drop)
+    })
+    .unwrap();
+    rig.tick();
+    assert_eq!(rig.slot_state(slot).status, told());
 }
 
 // ---- one step to take back -----------------------------------------------------------
@@ -598,6 +737,73 @@ fn only_what_is_there_can_be_assigned_drawn_and_moved() {
         assert!(rig.edit(|e| wrong(e)).is_err(), "{number}");
     }
     assert_eq!(rig.editor().history().len(), count);
+}
+
+#[test]
+fn another_source_takes_the_amount_along_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let of = |source| places(source, "Filter Cutoff");
+    let velocity = Some(places("Velocity", "Filter Cutoff").0);
+    rig.edit(|e| wave_synth::assign(e, slot, of("LFO 1"), 40.0, Some(false), velocity))
+        .unwrap();
+    rig.edit(|e| wave_synth::assign(e, slot, of("Env 2"), 10.0, None, None))
+        .unwrap();
+    let all = |rig: &Rig| wave_synth::modulations(rig.project(), slot);
+    let before = all(&rig);
+    let count = rig.editor().history().len();
+
+    // Another LFO usually moves around the knob.
+    rig.edit(|e| wave_synth::reassign(e, slot, of("LFO 1"), of("LFO 2")))
+        .unwrap();
+    let (source, target) = of("LFO 2");
+    let moved = Modulation {
+        source,
+        target,
+        amount: 40.0,
+        both: true,
+        via: velocity,
+    };
+    assert_eq!(all(&rig), [before[0], moved]);
+    assert_eq!(rig.editor().history().len(), count + 1);
+    // Another target changes nothing else.
+    let pitch = (source, places("LFO 2", "Osc A Position").1);
+    rig.edit(|e| wave_synth::assign(e, slot, (source, target), 40.0, Some(false), velocity))
+        .unwrap();
+    rig.edit(|e| wave_synth::reassign(e, slot, (source, target), pitch))
+        .unwrap();
+    let there = all(&rig);
+    let there = there.iter().find(|m| (m.source, m.target) == pitch);
+    assert!(there.is_some_and(|m| !m.both && m.amount == 40.0));
+    // Not where another one is.
+    let taken = |e: &mut Editor| wave_synth::reassign(e, slot, pitch, of("Env 2"));
+    let now = all(&rig);
+    assert!(rig.edit(taken).is_err());
+    assert_eq!(all(&rig), now);
+}
+
+/// Cmd-W does not wait until the hand lets go of the arc around a knob.
+#[test]
+fn a_song_that_closes_keeps_the_amount_in_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let to = places("LFO 1", "Filter Cutoff");
+    let wheel = SOURCES.iter().position(|it| *it == "Mod Wheel");
+    rig.edit(|e| wave_synth::assign(e, slot, to, 40.0, Some(false), wheel))
+        .unwrap();
+    let before = wave_synth::modulations(rig.project(), slot);
+    let amount = pair(to.0, to.1, Part::Amount);
+    rig.turn_by_hand(slot, &[(amount, -30.0)], false).unwrap();
+    assert_eq!(wave_synth::modulations(rig.project(), slot), before);
+    rig.open();
+    let now = wave_synth::modulations(rig.project(), slot);
+    let amount = now[0].amount;
+    assert!((amount + 30.0).abs() < 1e-9, "{amount}");
+    let turned = Modulation {
+        amount,
+        ..before[0]
+    };
+    assert_eq!(now, [turned]);
 }
 
 #[test]
@@ -872,5 +1078,817 @@ fn the_end_of_a_bounce_leaves_no_hole() {
         let [song, frozen] = files(&[(4304, Some(1000.)), (effect, Some(1.))]);
         assert!(peak(part(&song, 0.5, 0.6)) > 0.01);
         assert!(song == frozen, "{effect}");
+    }
+}
+
+// ---- the kinds of files ---------------------------------------------------------------
+
+/// Each track or region alone, in a file with a name of its own.
+fn export_named(
+    rig: &mut Rig,
+    source: BounceSource,
+    folder: &Path,
+    options: ExportOptions,
+) -> Result<BounceResult, String> {
+    let template: NameTemplate = "{number} {name} Night Drive".parse().unwrap();
+    let job = rig.export_named(source, folder, options, &template);
+    finish(rig, job.unwrap())
+}
+
+/// The table goes along a curve, and the reverb inside rings on behind the end.
+#[test]
+fn each_kind_of_file_has_the_sound_of_the_song() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = lead(&mut rig);
+    rig.edit(|e| {
+        let tables = [(0, 26.0 / 127.0), (BAR, 29.0 / 127.0)];
+        e.add_points(Automated::Knob(slot, TABLE), &tables)?;
+        let reverb = [(6400, 1.), (6404, 1.), (6408, 50.)];
+        e.turn_knobs(slot, &reverb.map(|(id, value)| (id, Some(value))))
+    })
+    .unwrap();
+    let folder = rig.folder().join("Files");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("Song.wav");
+    let bounce = |rig: &mut Rig, path: &Path, options: ExportOptions| {
+        let job = rig.bounce_as(path, options).unwrap();
+        let made = finish(rig, job).unwrap();
+        assert!(made.remarks.is_empty(), "{:?}", made.remarks);
+        made.levels[0]
+    };
+    let kind = |kind, rate| ExportOptions {
+        format: FileFormat { kind, rate },
+        ..ExportOptions::default()
+    };
+    let float = kind(FileKind::Wav(Format::Float32), FileRate::Hz48000);
+    bounce(&mut rig, &path, float);
+    let song = samples(&path);
+    assert!(peak(&song) > 0.02 && song.len() > BAR_SAMPLES + 48_000);
+
+    let slower = to_44100(&song, |_| true).unwrap();
+    let expected = folder.join("Expected.wav");
+    for format in [Format::Pcm16, Format::Pcm24, Format::Float32] {
+        for (rate, hz, sound) in [
+            (FileRate::Hz48000, 48_000., &song),
+            (FileRate::Hz44100, 44_100., &slower),
+        ] {
+            write_wav(&expected, sound, hz, 2, format).unwrap();
+            bounce(&mut rig, &path, kind(FileKind::Wav(format), rate));
+            let [made, expected] = [&path, &expected].map(|path| std::fs::read(path).unwrap());
+            assert!(made == expected, "{format:?}, {hz} Hz");
+        }
+    }
+
+    let mut loud = kind(FileKind::Wav(Format::Pcm16), FileRate::Hz44100);
+    loud.render.normalize = Normalize::On;
+    let top = bounce(&mut rig, &path, loud).true_peak_dbtp;
+    assert!((-0.005..=0.).contains(&top), "{top} dBTP");
+
+    let mut alone = float;
+    alone.render.include_tail = true;
+    alone.render.include_volume_pan = true;
+    let source = BounceSource::Tracks(vec![track]);
+    let made = export_named(&mut rig, source, &folder, alone).unwrap();
+    let stem = folder.join("01 Lead Night Drive.wav");
+    assert_eq!(made.files, [stem.as_path()]);
+    let stem = samples(&stem);
+    assert_eq!(stem.len(), song.len());
+    assert!(difference(&stem, &song) < 1e-6);
+
+    if WRITES_M4A {
+        let path = folder.join("Song.m4a");
+        bounce(&mut rig, &path, kind(FileKind::M4a, FileRate::Hz48000));
+        let small = read(&path);
+        assert_eq!(small.len(), song.len());
+        let energy = |sound: &mut dyn Iterator<Item = f32>| sound.map(|x| x * x).sum::<f32>();
+        let lost = energy(&mut small.iter().zip(&song).map(|(a, b)| a - b));
+        let whole = energy(&mut song.iter().copied());
+        assert!(lost < 0.01 * whole, "{lost} of {whole}");
+    }
+}
+
+/// A free LFO and a curve go by the place in the song, so a file from the middle has to begin
+/// where they are. The files of the tracks are together that of the song.
+#[test]
+fn files_from_the_middle_sound_as_the_song_does_there() {
+    let mut rig = Rig::new("Anna");
+    let (lead, lead_slot) = lead(&mut rig);
+    let pad = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    let pad_slot = rig.insert_instrument(pad, Instrument::WaveSynth).unwrap();
+    for (track, bar) in [(pad, 0), (lead, 2), (pad, 3), (lead, 5)] {
+        play_notes(&mut rig, track, bar * BAR, BAR);
+    }
+    let wobble = places("LFO 1", "Filter Cutoff");
+    // Mode is Free, and no bar begins with the same phase as another.
+    let knobs = [(4200, 1.), (4202, 900.), (4404, 0.), (4401, 1.3)];
+    let knobs = knobs.map(|(id, value)| (id, Some(value)));
+    for slot in [lead_slot, pad_slot] {
+        rig.edit(|e| {
+            e.turn_knobs(slot, &knobs)?;
+            wave_synth::assign(e, slot, wobble, 60., None, None)?;
+            let tables = [(0, 26. / 127.), (6 * BAR, 29. / 127.)];
+            e.add_points(Automated::Knob(slot, TABLE), &tables)
+        })
+        .unwrap();
+    }
+    for track in [lead, pad] {
+        until_all_play(&mut rig, track);
+    }
+    let folder = rig.folder().join("Files");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("Song.wav");
+    let mut options = ExportOptions {
+        format: Format::Float32.into(),
+        ..ExportOptions::default()
+    };
+    options.render.include_tail = true;
+    options.render.include_volume_pan = true;
+    let bounce = |rig: &mut Rig, options: ExportOptions| {
+        let job = rig.bounce_as(&path, options).unwrap();
+        finish(rig, job).unwrap();
+        samples(&path)
+    };
+    let song = bounce(&mut rig, options);
+    let bars = |from: usize, to: usize| &song[from * BAR_SAMPLES..to * BAR_SAMPLES];
+    // The same notes sound otherwise in another bar.
+    assert!(difference(bars(2, 3), bars(5, 6)) > 0.01);
+
+    options.range = BounceRange::Ticks(2 * BAR, 4 * BAR);
+    let mix = bounce(&mut rig, options);
+    assert!(difference(&mix[..2 * BAR_SAMPLES], bars(2, 4)) < 1e-6);
+    let source = BounceSource::Tracks(vec![lead, pad]);
+    let made = export_named(&mut rig, source, &folder, options).unwrap();
+    assert!(made.remarks.is_empty(), "{:?}", made.remarks);
+    let [a, b] = [0, 1].map(|n| samples(&made.files[n]));
+    assert_eq!([a.len(), b.len()], [mix.len(); 2]);
+    let both: Vec<_> = a.iter().zip(&b).map(|(a, b)| a + b).collect();
+    assert!(difference(&both, &mix) < 1e-6);
+
+    let last = rig.project().clips_on(lead).find(|c| c.start == 5 * BAR);
+    let source = BounceSource::Regions(vec![last.unwrap().id]);
+    options.range = BounceRange::Song;
+    options.render.include_tail = false;
+    let made = export_named(&mut rig, source, &folder, options).unwrap();
+    assert!(difference(&samples(&made.files[0]), bars(5, 6)) < 1e-6);
+}
+
+// ---- presets --------------------------------------------------------------------------
+
+fn presets(rig: &Rig) -> InstrumentPresets {
+    InstrumentPresets::of(rig.profile.folder())
+}
+
+fn file(rig: &Rig, name: &str) -> PathBuf {
+    let folder = rig.profile.folder().join("Presets/Wave Synth");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.join(format!("{name}.mosspreset"))
+}
+
+/// Something of each kind that a sound can have.
+fn growl(rig: &mut Rig, slot: SlotId) {
+    let wobble = places("LFO 1", "Filter Cutoff");
+    let still = places("Macro 2", "Filter Cutoff");
+    rig.edit(|e| {
+        let knobs = [(4002, 1.0), (TABLE, 33.0), (4200, 1.0), (4202, 123.456)];
+        e.turn_knobs(slot, &knobs.map(|(id, value)| (id, Some(value))))?;
+        wave_synth::assign(e, slot, wobble, 40.0, Some(false), Some(2))?;
+        wave_synth::assign(e, slot, still, 0.0, None, None)?;
+        e.name_macro(slot, 1, "Wobble")
+    })
+    .unwrap();
+}
+
+/// What is heard and what the macros are called.
+fn sound(rig: &Rig, slot: SlotId) -> (BTreeMap<u16, f64>, [String; 4]) {
+    let slot = rig.project().slot(slot).unwrap();
+    (values_of(&slot.knobs).unwrap(), slot.macro_names.clone())
+}
+
+fn sound_of(rig: &Rig, slot: SlotId) -> Sound {
+    Sound::of(rig.project().slot(slot).unwrap())
+}
+
+fn preset_of(rig: &Rig, slot: SlotId) -> &str {
+    &rig.project().slot(slot).unwrap().preset
+}
+
+fn load(rig: &mut Rig, slot: SlotId, name: &str) {
+    let preset = presets(rig).named(name).unwrap();
+    rig.load_instrument_preset(slot, &preset).unwrap();
+}
+
+fn save(rig: &mut Rig, slot: SlotId, name: &str, replace: bool) -> Result<String, String> {
+    let saved = rig.save_instrument_preset(slot, name, "Bass", replace);
+    saved.map_err(|error| error.to_string())
+}
+
+fn names(rig: &Rig) -> Vec<String> {
+    presets(rig).all().into_iter().map(|it| it.name).collect()
+}
+
+#[test]
+fn save_quit_and_load() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    let saved = sound(&rig, slot);
+    let label = rig.editor().undo_label(UndoScope::Edits).map(str::to_owned);
+    assert_eq!(
+        save(&mut rig, slot, " My Growl.mosspreset ", false).unwrap(),
+        "My Growl"
+    );
+    assert_eq!(preset_of(&rig, slot), "My Growl");
+    // Cmd-Z takes back what somebody did to the song.
+    assert_eq!(rig.editor().undo_label(UndoScope::Edits), label.as_deref());
+    let other = rig.folder().join("Other.moss");
+    rig.close();
+    Session::create(&other, rig.setup())
+        .unwrap()
+        .close()
+        .unwrap();
+    rig.restart();
+
+    rig.open_song(&other);
+    let (_, slot) = lead(&mut rig);
+    load(&mut rig, slot, "My Growl");
+    assert_eq!(sound(&rig, slot), saved);
+    assert_eq!(preset_of(&rig, slot), "My Growl");
+    rig.open();
+    let track = rig.project().tracks_in_order()[0].id;
+    let slot = rig.project().instrument(track).unwrap().id;
+    assert_eq!(preset_of(&rig, slot), "My Growl", "in the first song");
+
+    // Somebody sends the file.
+    let ben = Rig::new("Ben");
+    std::fs::copy(file(&rig, "My Growl"), file(&ben, "From Anna")).unwrap();
+    let list = presets(&ben).all();
+    let own: Vec<_> = list.iter().filter(|it| it.is_own()).collect();
+    assert_eq!((own.len(), own[0].name.as_str()), (1, "From Anna"));
+    assert_eq!(own[0].category(), "Bass");
+    assert_eq!(own[0].sound().unwrap().values, saved.0);
+}
+
+#[test]
+fn loading_clears_what_was_there() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = lead(&mut rig);
+    let ours = presets(&rig).all().remove(0);
+    let is = ours.sound().unwrap().clone();
+    load(&mut rig, slot, &ours.name);
+    assert_eq!(sound(&rig, slot), (is.values.clone(), is.macros.clone()));
+
+    growl(&mut rig, slot);
+    let curve = Automated::Knob(slot, 4202);
+    rig.edit(|e| {
+        // One that only a newer Moss has, and a table that only it has.
+        e.turn_knobs(slot, &[(4999, Some(1.0)), (TABLE, Some(100.0))])?;
+        e.name_macro(slot, 3, "Another")?;
+        e.add_points(curve, &[(0, 0.5)]).map(drop)
+    })
+    .unwrap();
+    rig.tick();
+    assert_eq!(rig.slot_state(slot).status, told());
+    assert_eq!(save(&mut rig, slot, "Half", false).unwrap_err(), UPDATE);
+    assert!(!names(&rig).contains(&"Half".into()));
+
+    load(&mut rig, slot, &ours.name);
+    let now = rig.project().slot(slot).unwrap();
+    assert_eq!((&now.knobs, &now.macro_names), (&is.values, &is.macros));
+    assert!(rig.project().curve(curve).is_some(), "curves stay");
+    until_all_play(&mut rig, track);
+}
+
+/// The amount can be on a curve alone, and the rest of the assignment belongs to the preset.
+#[test]
+fn a_modulation_on_a_curve_keeps_its_via_and_both_ways() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let to = places("LFO 1", "Osc A Level");
+    let amount = pair(to.0, to.1, Part::Amount);
+    let wheel = SOURCES.iter().position(|it| *it == "Mod Wheel");
+    rig.edit(|e| {
+        wave_synth::assign(e, slot, to, 40.0, Some(false), wheel)?;
+        e.add_points(Automated::Knob(slot, amount), &[(0, 0.7)])?;
+        e.turn_knobs(slot, &[(amount, None)])
+    })
+    .unwrap();
+    let before = wave_synth::modulations(rig.project(), slot);
+    assert_eq!((before[0].both, before[0].via), (false, wheel));
+    save(&mut rig, slot, "Curved", false).unwrap();
+    load(&mut rig, slot, "Curved");
+    assert_eq!(wave_synth::modulations(rig.project(), slot), before);
+}
+
+#[test]
+fn cmd_z_brings_the_old_sound_back() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "Growl", false).unwrap();
+    let ours = presets(&rig)
+        .all()
+        .into_iter()
+        .find(|it| !it.is_own())
+        .unwrap();
+    let before = rig.project().clone();
+    let steps = rig.editor().history().len();
+    load(&mut rig, slot, &ours.name);
+    assert_eq!(rig.editor().history().len(), steps + 1);
+    assert_eq!(
+        rig.editor().undo_label(UndoScope::Edits),
+        Some("Load Preset")
+    );
+    assert_ne!(rig.project(), &before);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.project(), &before);
+    assert_eq!(preset_of(&rig, slot), "Growl");
+}
+
+#[test]
+fn the_name_stays_when_a_knob_is_turned() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "Growl", false).unwrap();
+    let preset = presets(&rig).named("growl").unwrap();
+    let is_edited = |rig: &Rig| preset.differs_from(&sound_of(rig, slot));
+    load(&mut rig, slot, "Growl");
+    assert!(!is_edited(&rig));
+    rig.turn_knobs(slot, &[(4205, Some(20.0))]).unwrap();
+    assert!(is_edited(&rig));
+    assert_eq!(preset_of(&rig, slot), "Growl");
+    rig.turn_knobs(slot, &[(4205, Some(0.0))]).unwrap();
+    assert!(!is_edited(&rig));
+    rig.edit(|e| e.name_macro(slot, 0, "Other")).unwrap();
+    assert!(is_edited(&rig));
+}
+
+/// Also what only a newer Moss knows.
+#[test]
+fn a_sound_comes_back_as_it_was_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    let changed = changes();
+    save(&mut rig, slot, "Growl", false).unwrap();
+    assert!(changes() > changed);
+    let of_newer = 6900;
+    let knobs = [(4205, Some(20.0)), (of_newer, Some(1.0))];
+    rig.edit(|e| e.turn_knobs(slot, &knobs)).unwrap();
+    let before = sound_of(&rig, slot);
+    assert_eq!(before.name, "Growl");
+    let ours = presets(&rig).all().into_iter().find(|it| !it.is_own());
+    load(&mut rig, slot, &ours.unwrap().name);
+    assert_ne!(sound_of(&rig, slot), before);
+    let steps = rig.editor().history().len();
+    rig.put_instrument_sound(slot, &before).unwrap();
+    assert_eq!(sound_of(&rig, slot), before);
+    assert_eq!(rig.editor().history().len(), steps + 1);
+}
+
+#[test]
+fn a_name_that_exists_asks_first() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "Growl", false).unwrap();
+    // A newer Moss has written more into it.
+    let path = file(&rig, "Growl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replace("\nend\n", "\ncolor 3\nend\n");
+    std::fs::write(&path, &text).unwrap();
+    rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
+    rig.edit(|e| e.name_preset(slot, "Before")).unwrap();
+    let refused = save(&mut rig, slot, "growl", false).unwrap_err();
+    assert_eq!(
+        refused,
+        "There is already a preset named “Growl”. Choose another name."
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(preset_of(&rig, slot), "Before");
+
+    assert_eq!(save(&mut rig, slot, "growl", true).unwrap(), "Growl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("\n4202 5000\n") && text.contains("\ncolor 3\n"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
+
+    // One of ours: theirs takes its place until it goes.
+    let all = names(&rig);
+    let ours = presets(&rig)
+        .all()
+        .into_iter()
+        .find(|it| !it.is_own())
+        .unwrap();
+    let refused = save(&mut rig, slot, &ours.name, false).unwrap_err();
+    assert!(refused.starts_with("There is already a preset named"));
+    save(&mut rig, slot, &ours.name, true).unwrap();
+    assert_eq!(names(&rig), all);
+    assert_eq!(
+        presets(&rig)
+            .named(&ours.name)
+            .unwrap()
+            .sound()
+            .unwrap()
+            .values,
+        sound(&rig, slot).0
+    );
+    let trash = |path: &Path| std::fs::remove_file(path).map_err(|error| error.to_string());
+    presets(&rig).delete(&ours.name, trash).unwrap();
+    assert_eq!(presets(&rig).named(&ours.name).unwrap(), ours);
+    let refused = presets(&rig).delete(&ours.name, trash).unwrap_err();
+    assert!(refused.to_string().contains("comes with Moss"), "{refused}");
+
+    let mut say = |name: &str| save(&mut rig, slot, name, true).unwrap_err();
+    assert_eq!(say(" "), "Enter a name for the preset.");
+    assert!(say("AC/DC").starts_with("Enter a name without a slash"));
+    assert_eq!(
+        say(".hidden"),
+        "Enter a preset name that does not begin with a period."
+    );
+    assert_eq!(say(&"é".repeat(129)), "Enter a shorter preset name.");
+    let refused = rig.save_instrument_preset(slot, "Name", "Sounds", false);
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "Choose a category for the preset."
+    );
+}
+
+/// How many files there are.
+fn count(rig: &Rig) -> usize {
+    let folder = file(rig, "").parent().unwrap().to_owned();
+    std::fs::read_dir(folder).unwrap().count()
+}
+
+/// A Mac takes an accent for the same, whether it is a part of its letter or behind it, and "ss"
+/// for "ß". On Linux these are two files each.
+#[test]
+fn what_the_disk_takes_for_the_same_name_asks_first() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "Other", false).unwrap();
+    let other = std::fs::read(file(&rig, "Other")).unwrap();
+    rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
+    for (there, typed) in [
+        ("Cafe\u{301}", "Caf\u{e9}"),
+        ("\u{1112}\u{1161}\u{11ab}", "\u{d55c}"),
+        ("Groß", "GROSS"),
+        ("Loud", "LOUD"),
+    ] {
+        let path = file(&rig, there);
+        std::fs::write(&path, &other).unwrap();
+        let is_same = file(&rig, typed).exists();
+        let files = count(&rig);
+        let refused = save(&mut rig, slot, typed, false).err();
+        assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
+        if !is_same {
+            continue;
+        }
+        let say = format!("There is already a preset named “{there}”. Choose another name.");
+        assert_eq!(refused.as_ref(), Some(&say));
+        let refused = presets(&rig).rename("Other", typed).unwrap_err();
+        assert_eq!(refused.to_string(), say);
+        assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
+        assert_eq!(presets(&rig).named(typed).unwrap().name, there);
+
+        assert_eq!(save(&mut rig, slot, typed, true).unwrap(), there);
+        assert_ne!(std::fs::read(&path).unwrap(), other, "{typed}");
+        assert_eq!(count(&rig), files);
+        // Its own name can be written in another way.
+        assert_eq!(presets(&rig).rename(there, typed).unwrap(), typed);
+        assert_eq!(count(&rig), files);
+    }
+}
+
+/// Somebody else has named these files.
+#[test]
+fn a_file_is_the_preset_whatever_is_around_its_name() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "Other", false).unwrap();
+    let other = std::fs::read(file(&rig, "Other")).unwrap();
+    rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
+    let files = [("Loud", "Loud.MOSSPRESET"), ("Wide", " Wide .mosspreset")];
+    for (name, written) in files {
+        let path = file(&rig, "").with_file_name(written);
+        std::fs::write(&path, &other).unwrap();
+        load(&mut rig, slot, name);
+        assert_eq!(preset_of(&rig, slot), name);
+        rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
+        let refused = save(&mut rig, slot, name, false).unwrap_err();
+        assert!(refused.contains(&format!("already a preset named “{name}”")));
+        assert_eq!(std::fs::read(&path).unwrap(), other);
+        save(&mut rig, slot, name, true).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), other);
+        assert_eq!(count(&rig), 2);
+        presets(&rig).rename(name, "New").unwrap();
+        assert!(!path.exists() && count(&rig) == 2);
+        std::fs::remove_file(file(&rig, "New")).unwrap();
+    }
+}
+
+#[test]
+fn a_star_goes_with_its_preset() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    for name in ["Growl", "Other", "Third"] {
+        save(&mut rig, slot, name, false).unwrap();
+    }
+    let ours = presets(&rig)
+        .all()
+        .into_iter()
+        .find(|it| !it.is_own())
+        .unwrap();
+    let starred = |rig: &Rig| {
+        let all = presets(rig).all().into_iter();
+        let mut names: Vec<_> = all.filter(|it| it.is_starred).map(|it| it.name).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(starred(&rig), [""; 0]);
+    presets(&rig).star("growl", true).unwrap();
+    presets(&rig).star(&ours.name, true).unwrap();
+    presets(&rig).star("Third", true).unwrap();
+    presets(&rig).star("Third", false).unwrap();
+    let mut wanted = ["Growl".into(), ours.name.clone()];
+    wanted.sort();
+    assert_eq!(starred(&rig), wanted);
+    let refused = presets(&rig).star("Nothing", true).unwrap_err();
+    assert_eq!(refused.to_string(), "There is no preset named “Nothing”.");
+
+    // The favorites of plug-ins stay as they are, and lines of a newer Moss, too.
+    assert!(!rig.profile.folder().join("plug-in-favorites.txt").exists());
+    let list = rig.profile.folder().join("Presets/favorites.txt");
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, text.replace("end\n", "color = red\nend\n")).unwrap();
+
+    let refused = presets(&rig).rename("Growl", "other").unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("already a preset named “Other”")
+    );
+    assert!(presets(&rig).rename(&ours.name, "Mine").is_err());
+    assert_eq!(presets(&rig).rename("Growl", "growl").unwrap(), "growl");
+    assert_eq!(presets(&rig).rename("growl", "Snarl").unwrap(), "Snarl");
+    assert!(file(&rig, "Snarl").exists() && !file(&rig, "growl").exists());
+    let mut wanted = ["Snarl".into(), ours.name.clone()];
+    wanted.sort();
+    assert_eq!(starred(&rig), wanted);
+    assert!(
+        std::fs::read_to_string(&list)
+            .unwrap()
+            .contains("color = red\n")
+    );
+
+    // It stays if the Trash refuses it.
+    let refused = presets(&rig).delete("Snarl", |_| Err("No Trash.".into()));
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "“Snarl” is still where it was. No Trash."
+    );
+    assert_eq!(starred(&rig), wanted);
+    let trash = |path: &Path| std::fs::remove_file(path).map_err(|error| error.to_string());
+    presets(&rig).delete("Snarl", trash).unwrap();
+    assert_eq!(starred(&rig), [ours.name.as_str()]);
+    save(&mut rig, slot, "Snarl", false).unwrap();
+    assert_eq!(starred(&rig), [ours.name]);
+}
+
+#[test]
+fn an_unreadable_file_is_left_alone() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "A", false).unwrap();
+    save(&mut rig, slot, "C", false).unwrap();
+    let whole = std::fs::read(file(&rig, "A")).unwrap();
+    let newer = [b"moss preset 2\n", &whole[14..]].concat();
+    let torn = whole[..whole.len() - 9].to_vec();
+    for (bytes, say) in [
+        (
+            newer,
+            "“B” comes from a newer version of Moss. Update Moss and try again.",
+        ),
+        (torn, "“B” is damaged. Move it to the Trash."),
+        (vec![0xff; 9], "“B” is damaged. Move it to the Trash."),
+    ] {
+        let path = file(&rig, "B");
+        std::fs::write(&path, &bytes).unwrap();
+        let all = presets(&rig).all();
+        let preset = all.iter().find(|it| it.name == "B").unwrap();
+        assert_eq!(preset.sound().unwrap_err().to_string(), say);
+        let before = rig.project().clone();
+        let refused = rig.load_instrument_preset(slot, preset).unwrap_err();
+        assert_eq!(refused.to_string(), say);
+        assert_eq!(save(&mut rig, slot, "B", true).unwrap_err(), say);
+        let refused = presets(&rig).rename("B", "D").unwrap_err();
+        assert_eq!(refused.to_string(), say);
+        assert_eq!(rig.project(), &before);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        // It is no step on the way from one to the next.
+        let next = |name, back| next_to(&all, name, back).unwrap().name.as_str();
+        assert_eq!([next("A", false), next("C", true)], ["C", "A"]);
+        for it in &all {
+            assert!(next(&it.name, false) != "B" && next(&it.name, true) != "B");
+        }
+    }
+    // Somebody can have broken the list of stars, and all sounds are there without it.
+    let list = rig.profile.folder().join("Presets/favorites.txt");
+    std::fs::write(&list, "star").unwrap();
+    assert!(names(&rig).contains(&"C".into()));
+    let refused = presets(&rig).star("C", true).unwrap_err().to_string();
+    assert!(refused.contains("favorites is damaged"), "{refused}");
+    assert_eq!(std::fs::read(&list).unwrap(), b"star");
+}
+
+/// An agent often reads the knobs of a hundred slots, and few of them have a preset.
+#[test]
+fn the_presets_of_many_slots_are_read_at_most_once() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let known = PresetsOfSlots::new(presets(&rig));
+    let name = |known: &PresetsOfSlots, rig: &Rig| {
+        let preset = known.of(rig.project().slot(slot).unwrap());
+        preset.map(|it| it.name.clone())
+    };
+    assert_eq!(name(&known, &rig), None);
+    // Nothing has been read for a slot without a name, or this one would be missing.
+    save(&mut rig, slot, "One", false).unwrap();
+    assert_eq!(name(&known, &rig).as_deref(), Some("One"));
+    save(&mut rig, slot, "Two", false).unwrap();
+    assert_eq!(name(&known, &rig), None, "read again");
+    let known = PresetsOfSlots::new(presets(&rig));
+    assert_eq!(name(&known, &rig).as_deref(), Some("Two"));
+}
+
+#[test]
+fn the_list_has_an_order_and_is_searched_by_words() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    for (name, category) in [
+        ("Low 10", "Bass"),
+        ("low 9", "Bass"),
+        ("Air", "FX"),
+        ("Zoo", "Bass"),
+    ] {
+        rig.save_instrument_preset(slot, name, category, false)
+            .unwrap();
+    }
+    // A category of a newer Moss is among the others.
+    let text = std::fs::read_to_string(file(&rig, "Zoo")).unwrap();
+    std::fs::write(file(&rig, "Zoo"), text.replace("Bass", "Animals")).unwrap();
+    // These are no presets.
+    for name in ["Notes.txt", ".hidden.mosspreset", ".moss-1.tmp"] {
+        std::fs::write(file(&rig, "Zoo").with_file_name(name), "moss preset 1").unwrap();
+    }
+    let all = presets(&rig).all();
+    let own: Vec<_> = all.iter().filter(|it| it.is_own()).collect();
+    let row = |it: &&InstrumentPreset| (it.name.clone(), it.category());
+    let wanted = [
+        ("low 9", "Bass"),
+        ("Low 10", "Bass"),
+        ("Air", "FX"),
+        ("Zoo", "Other"),
+    ];
+    assert_eq!(
+        own.iter().map(row).collect::<Vec<_>>(),
+        wanted.map(|(a, b)| (a.into(), b))
+    );
+    let place = |it: &InstrumentPreset| CATEGORIES.iter().position(|name| *name == it.category());
+    assert!(all.iter().map(place).is_sorted());
+
+    let last = all.len() - 1;
+    let next = |name: &str, back| next_to(&all, name, back).unwrap().name.as_str();
+    assert_eq!(next(&all[last].name, false), all[0].name);
+    assert_eq!(next(&all[0].name, true), all[last].name);
+    assert_eq!(next("low 9", false), "Low 10");
+    assert_eq!(next("Low 10", true), "low 9");
+    // The song has a sound that is not here.
+    assert_eq!(
+        [next("", false), next("", true)],
+        [&all[0].name, &all[last].name].map(String::as_str)
+    );
+    assert!(next_to(&[], "low 9", false).is_none());
+
+    let found = |words: &str| {
+        let in_chinese = |it: &InstrumentPreset| {
+            if it.category() == "Bass" {
+                "贝斯"
+            } else {
+                ""
+            }
+        };
+        let found = own.iter().filter(|it| it.is_found(words, in_chinese(it)));
+        found.map(|it| it.name.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(found(" "), ["low 9", "Low 10", "Air", "Zoo"]);
+    assert_eq!(found("LOW bas"), ["low 9", "Low 10"]);
+    assert_eq!(found("贝斯 10"), ["Low 10"]);
+    assert_eq!(found("low fx"), [""; 0]);
+}
+
+/// A disk can be away, or a file can belong to somebody else.
+#[test]
+fn a_file_that_cannot_be_opened_is_listed_and_left_alone() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    save(&mut rig, slot, "Other", false).unwrap();
+    std::fs::create_dir(file(&rig, "Folder")).unwrap();
+    let mut closed = vec!["Folder"];
+    if links::symlink(Path::new("absent"), &file(&rig, "Away")) {
+        closed.push("Away");
+    }
+    for name in closed {
+        let say = format!("Moss couldn’t read “{name}”. Check the permissions of its file.");
+        let all = presets(&rig).all();
+        let preset = all.iter().find(|it| it.name == name).unwrap();
+        assert_eq!(preset.sound().unwrap_err().to_string(), say);
+        let refused = rig.load_instrument_preset(slot, preset).unwrap_err();
+        assert_eq!(refused.to_string(), say);
+        for replace in [false, true] {
+            assert_eq!(save(&mut rig, slot, name, replace).unwrap_err(), say);
+        }
+        assert!(presets(&rig).rename("Other", name).is_err());
+        let kind = file(&rig, name).symlink_metadata().unwrap().file_type();
+        assert!(!kind.is_file());
+    }
+    assert!(file(&rig, "Other").is_file());
+}
+
+/// As on a full disk.
+#[test]
+fn a_preset_whose_star_cannot_move_keeps_its_name() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    save(&mut rig, slot, "Growl", false).unwrap();
+    presets(&rig).star("Growl", true).unwrap();
+    // The list is written into this file first.
+    let new = rig.profile.folder().join("Presets/favorites.new");
+    std::fs::create_dir(&new).unwrap();
+    let refused = presets(&rig).rename("Growl", "Snarl").unwrap_err();
+    assert!(refused.to_string().contains("save the favorites"));
+    assert!(presets(&rig).named("Growl").unwrap().is_starred);
+    assert!(presets(&rig).named("Snarl").is_err());
+
+    std::fs::remove_dir(&new).unwrap();
+    presets(&rig).rename("Growl", "Snarl").unwrap();
+    assert!(presets(&rig).named("Snarl").unwrap().is_starred);
+    let list = rig.profile.folder().join("Presets/favorites.txt");
+    assert!(!std::fs::read_to_string(list).unwrap().contains("Growl"));
+}
+
+/// Each knob is as one of the two wants it, and so is the name.
+#[test]
+fn two_people_load_two_presets() {
+    let (mut a, mut b) = together();
+    let (track, slot) = lead(&mut a);
+    growl(&mut a, slot);
+    let ours = presets(&a)
+        .all()
+        .into_iter()
+        .find(|it| !it.is_own())
+        .unwrap();
+    save(&mut a, slot, "Growl", false).unwrap();
+    std::fs::copy(file(&a, "Growl"), file(&b, "Growl")).unwrap();
+    // Neither has what is there now.
+    a.edit(|e| {
+        let knobs = [4304, 4999].map(|id| (id, Some(50.0)));
+        e.turn_knobs(slot, &knobs)?;
+        e.name_macro(slot, 2, "Old")
+    })
+    .unwrap();
+    agree(&mut a, &mut b);
+    load(&mut a, slot, "Growl");
+    load(&mut b, slot, &ours.name);
+    let own = [sound(&a, slot), sound(&b, slot)];
+    assert_ne!(own[0], own[1]);
+    agree(&mut a, &mut b);
+
+    let now = b.project().slot(slot).unwrap();
+    let ids: BTreeSet<_> = own
+        .iter()
+        .flat_map(|it| it.0.keys())
+        .chain(now.knobs.keys())
+        .collect();
+    for id in ids {
+        let of_one = own.each_ref().map(|it| it.0.get(id));
+        assert!(of_one.contains(&now.knobs.get(id)), "{id}");
+    }
+    for (n, name) in now.macro_names.iter().enumerate() {
+        assert!(own.each_ref().map(|it| &it.1[n]).contains(&name), "{name}");
+    }
+    assert!(["Growl", ours.name.as_str()].contains(&now.preset.as_str()));
+    for rig in [&mut a, &mut b] {
+        until_all_play(rig, track);
     }
 }

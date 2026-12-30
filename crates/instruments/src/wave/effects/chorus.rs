@@ -1,9 +1,15 @@
 //! Two echoes on each side, so short and unsteady that they sound like more voices.
+//!
+//! The sides differ, and what differs in the lows gets lost in many rooms. So these pass as they
+//! are. The filter that keeps them out of the echoes is flat, 12 dB in an octave: with a steeper
+//! one the lows and the rest are out of step, and too loud where they meet.
 
-use super::{super::step::Ramp, Effect, Moment, swing::Swing};
+use super::{super::step::Ramp, Effect, Moment, closer, swing::Swing};
 use moss_audio_engine::Transport;
+use moss_sound_kit::sine;
 
 pub struct Chorus {
+    rate: f64,
     /// Frames in 5 ms, which is how far the echoes swing. One is 5 to 15 ms late, and the other
     /// 15 to 25 ms.
     way: f64,
@@ -12,6 +18,12 @@ pub struct Chorus {
     depth: Ramp,
     feedback: Ramp,
     level: Ramp,
+    /// In Hertz.
+    low_cut: f64,
+    /// How far the lows follow the sound in a frame.
+    follows: Ramp,
+    /// For each side the two filters in a row that find them.
+    lows: [[f32; 2]; 2],
     /// Both sides, in a ring whose length is a power of two.
     line: Box<[[f32; 2]]>,
     /// Where the next frame goes.
@@ -25,11 +37,15 @@ impl Chorus {
         let way = 0.005 * rate;
         let length = (5. * way) as usize + 4;
         Self {
+            rate,
             way,
             swing: Swing::new(rate),
             depth: Ramp::default(),
             feedback: Ramp::default(),
             level: Ramp::default(),
+            low_cut: 0.,
+            follows: Ramp::default(),
+            lows: Default::default(),
             line: vec![[0.; 2]; length.next_power_of_two()].into(),
             at: 0,
             quiet: usize::MAX,
@@ -57,9 +73,25 @@ impl Effect for Chorus {
         let level = (1. - 0.5 * feedback * feedback).sqrt();
         // Upside down, or the lowest tones would pile up and others would go.
         let (feedback, level) = (-0.5 * feedback as f32, level as f32);
+        for x in self.lows.iter_mut().flatten() {
+            if x.abs() < 1e-15 {
+                *x = 0.;
+            }
+        }
+        let low_cut = now.knobs.of(6106);
+        self.low_cut = if is_silent {
+            low_cut
+        } else {
+            closer(self.low_cut, low_cut)
+        };
+        let half = 0.5 * self.low_cut / self.rate;
+        let [sine, cosine] = [half, half + 0.25].map(sine);
+        let follows = (sine / (sine + cosine)) as f32;
         if is_silent {
             [self.depth, self.feedback, self.level] = [depth, feedback, level].map(Ramp::still);
+            self.follows = Ramp::still(follows);
         } else {
+            self.follows = self.follows.to(follows);
             // A quick turn would be heard as a squeak, so the echoes take 10 ms.
             let before = self.depth.at(super::super::step::STEP);
             self.depth = self.depth.to(before + 0.07 * (depth - before));
@@ -74,6 +106,15 @@ impl Effect for Chorus {
             let at = 2 * (done + i);
             let far = self.way * f64::from(self.depth.at(at));
             let (feedback, level) = (self.feedback.at(at), self.level.at(at));
+            let follows = self.follows.at(at);
+            let highs: [f32; 2] = std::array::from_fn(|side| {
+                self.lows[side].iter_mut().fold(frame[side], |x, kept| {
+                    let way = follows * (x - *kept);
+                    let low = *kept + way;
+                    *kept = low + way;
+                    x - low
+                })
+            });
             let mut echoes = [0.; 2];
             for ((side, echo), swing) in echoes.iter_mut().enumerate().zip(self.swing.at(done + i))
             {
@@ -83,7 +124,7 @@ impl Effect for Chorus {
                 *echo = first + second;
             }
             let next: [f32; 2] = std::array::from_fn(|side| {
-                let x = frame[side] + feedback * echoes[side];
+                let x = highs[side] + feedback * echoes[side];
                 if x.abs() < 1e-15 { 0. } else { x }
             });
             self.quiet = if next == [0.; 2] {
@@ -93,19 +134,21 @@ impl Effect for Chorus {
             };
             self.line[self.at] = next;
             self.at = (self.at + 1) & (self.line.len() - 1);
-            [*left, *right] = echoes.map(|echo| echo * level);
+            [*left, *right] =
+                std::array::from_fn(|side| frame[side] - highs[side] + echoes[side] * level);
         }
     }
 
     fn silence(&mut self) {
         if !self.is_empty() {
             self.line.fill([0.; 2]);
+            self.lows = Default::default();
             self.quiet = usize::MAX;
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.quiet >= self.line.len()
+        self.quiet >= self.line.len() && self.lows == [[0.; 2]; 2]
     }
 }
 
@@ -119,7 +162,7 @@ mod tests {
     fn answer(depth: f64, feedback: f64) -> [Vec<f32>; 2] {
         let mut chorus = Chorus::new(48000.);
         let now = Moment {
-            knobs: &Values::with(&[(6102, 0.), (6103, depth), (6104, feedback)]),
+            knobs: &Values::with(&[(6102, 0.), (6103, depth), (6104, feedback), (6106, 20.)]),
             song: Some(0),
         };
         let mut answer = [vec![], vec![]];
@@ -144,7 +187,8 @@ mod tests {
     #[test]
     fn echoes_come_when_and_as_loud_as_they_should() {
         // At 10 and 20 ms, each up to 5 ms nearer to the other or further away.
-        let near = |a: f32, b: f64| (f64::from(a) - b).abs() < 1e-3;
+        // The Low Cut takes a little from each frame, also where it is lowest.
+        let near = |a: f32, b: f64| (f64::from(a) - b).abs() < 0.01;
         for (depth, first, second) in [(0., 480, 960), (40., 576, 864), (100., 720, 720)] {
             let [left, right] = answer(depth, 0.);
             let both = if first == second { 2. } else { 1. };

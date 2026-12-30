@@ -24,6 +24,15 @@ pub const NAMES: [&str; 40] = [
     "Grain",
 ];
 
+/// The groups in this order, and where each begins.
+pub const CATEGORIES: [(&str, usize); 5] = [
+    ("Analog", 0),
+    ("Digital", 9),
+    ("Vocal", 22),
+    ("Metal", 26),
+    ("Texture", 32),
+];
+
 pub const FRAMES: usize = 64;
 pub const LEVELS: usize = 10;
 
@@ -123,6 +132,21 @@ pub fn ready(number: usize) -> Option<&'static Table> {
 pub fn build(number: usize) -> Option<&'static Table> {
     let table = TABLES.get(number)?;
     Some(table.get_or_init(|| recipes::make(NAMES[number])))
+}
+
+/// One cycle for a small picture, in so many points, which have to be a power of two. It leaves
+/// the table alone: one takes 2 MB, and a menu shows all of them.
+pub fn sketch(number: usize, position: f64, points: usize) -> Vec<f32> {
+    let spectrum = recipes::recipe(NAMES.get(number).unwrap_or(&NAMES[0]))(position);
+    let mut wave = vec![[0.; 2]; points];
+    for (k, [cosine, sine]) in spectrum.into_iter().enumerate().take(points / 2).skip(1) {
+        wave[k] = [cosine, -sine];
+    }
+    transform(&mut wave, 1.);
+    let loudest = wave
+        .iter()
+        .fold(1e-9, |most: f64, [x, _]| most.max(x.abs()));
+    wave.iter().map(|[x, _]| (x / loudest) as f32).collect()
 }
 
 #[cfg(test)]

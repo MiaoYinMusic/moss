@@ -504,6 +504,7 @@ impl ActionRunner {
             .check_note_edit()
             .err()
             .map(|why| (why, session.project().clone()));
+        let presets = session.instrument_presets();
         let result = session.edit_with_analysis(|editor, hits, pitches, frames| {
             editor.set_agent(Some(by.agent.clone()));
             if request.actions.len() > 1 {
@@ -518,6 +519,7 @@ impl ActionRunner {
                     editor.begin_action(action["do"].as_str().unwrap_or_default());
                     let mut stage = ActionContext {
                         catalog: &catalog,
+                        presets: &presets,
                         work: &mut work,
                         editor,
                         names: &mut names,

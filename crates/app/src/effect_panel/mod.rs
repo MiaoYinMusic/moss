@@ -6,10 +6,14 @@ mod controls;
 mod instrument;
 mod preview;
 pub use preview::SamplePreview;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(crate) use wave::measure as measure_wave_synth;
+pub use wave::{WaveView, install_presets, refresh_presets};
 mod midi;
 use instrument::Selection;
 use moss_project_model::{BuiltIn, Device, MidiEffect};
 use moss_project_session::Instrument;
+use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
@@ -89,7 +93,9 @@ impl PartialEq for ZoneView {
 mod eq;
 mod layout;
 mod paint;
+mod reveal;
 mod spectrum;
+mod wave;
 
 #[cfg(feature = "capture")]
 mod capture;
@@ -112,7 +118,7 @@ use crate::project_window::layout::BELOW_TITLE_ROW;
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
-use widgets::parameters::{Edit, Parameters, area, centered};
+use widgets::parameters::{Edit, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +134,7 @@ pub struct PanelData {
     pub values: BTreeMap<u16, f64>,
     /// Parameters with project automation curves.
     pub automated: BTreeSet<u16>,
+    pub wave: WaveView,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,9 +161,70 @@ pub enum PanelEvent {
         slot: u128,
         knobs: Vec<u16>,
     },
+    /// Gives an LFO of a Wave Synth these points. The first is 0.
+    DrawLfo {
+        slot: u128,
+        lfo: usize,
+        points: Vec<moss_project_session::wave_synth::LfoPoint>,
+        /// A hand has bent a shape from the menu into them.
+        from_menu: bool,
+    },
+    /// Lets a source of a Wave Synth move a knob, or gives the pair other values.
+    Assign {
+        slot: u128,
+        modulation: moss_project_session::wave_synth::Modulation,
+    },
+    /// Takes the source off the target. Both as in `Modulation`.
+    Unassign {
+        slot: u128,
+        pair: (usize, usize),
+    },
+    /// Gives a pair another source or target.
+    Reassign {
+        slot: u128,
+        old: (usize, usize),
+        new: (usize, usize),
+    },
+    /// Puts an effect inside a Wave Synth at this place among all.
+    MoveEffect {
+        slot: u128,
+        effect: &'static str,
+        place: usize,
+    },
+    LoadPreset {
+        slot: u128,
+        preset: Box<InstrumentPreset>,
+    },
+    /// Gives a Wave Synth a sound that it had.
+    PutSound {
+        slot: u128,
+        sound: Box<Sound>,
+    },
+    SavePreset {
+        slot: u128,
+        name: String,
+        category: &'static str,
+        replace: bool,
+    },
+    /// The preset of the slot has another name now.
+    NamePreset {
+        slot: u128,
+        name: String,
+    },
+    /// What a hand was turning is gone.
+    LetGo {
+        slot: u128,
+        knob: u16,
+    },
     Bypass {
         slot: u128,
         bypassed: bool,
+    },
+    /// Gives a macro of a Wave Synth a name, or takes it away. The first is 0.
+    NameMacro {
+        slot: u128,
+        n: usize,
+        name: String,
     },
     Close {
         slot: u128,
@@ -181,7 +249,13 @@ pub struct Panels {
     held_keys: u128,
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
+    /// Counts the pictures of [`Self::set_waves`].
+    turn: usize,
     moving: Option<(u128, Pos)>,
+    /// The one that was opened or touched last, until a press outside.
+    in_hand: Option<u128>,
+    /// What was open in the windows of Wave Synths that are closed.
+    left: BTreeMap<u128, wave::Open>,
 }
 
 struct Floating {
@@ -211,15 +285,19 @@ impl Panels {
 
     pub fn open(&mut self, data: PanelData, cx: &mut Context<Self>) {
         let PanelData { slot, effect, .. } = data;
+        self.in_hand = Some(slot);
         if let Some(view) = self.get(slot) {
             if view.effect == effect {
                 view.panel.update(cx, |p, cx| p.sync(data, cx));
                 self.raise(slot, cx);
+                // The keys are for it now, also if it was in front already.
+                cx.notify();
                 return;
             }
             self.close(slot, cx);
         }
-        let panel = cx.new(|cx| Panel::new(data, cx));
+        let open = self.left.remove(&slot).unwrap_or_default();
+        let panel = cx.new(|cx| Panel::new(data, open, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
             if let PanelEvent::Close { slot } = event {
                 this.close(*slot, cx);
@@ -259,11 +337,17 @@ impl Panels {
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
-            if let Some(event) = view
-                .panel
-                .update(cx, |p, cx| p.parameters.update(cx, |p, _| p.finish()))
-            {
-                cx.emit(PanelEvent::edit(slot, event));
+            self.left.insert(slot, view.panel.read(cx).wave.left());
+            if let Some(event) = view.panel.update(cx, |p, cx| {
+                let edit = p.parameters.update(cx, |p, _| p.finish());
+                edit.map(|edit| p.event(edit, cx))
+            }) {
+                cx.emit(event);
+            }
+            let amounts = view.panel.read(cx).amounts.clone();
+            let edit = amounts.and_then(|p| p.update(cx, |p, _| p.finish()));
+            if let Some(edit) = edit {
+                cx.emit(PanelEvent::edit(slot, edit));
             }
             // Nobody else hears that the button comes up.
             if let Some(key) = view.panel.update(cx, |p, _| p.selection.playing.take()) {
@@ -295,7 +379,7 @@ impl Panels {
     /// Whether the presets of a panel are open, or the list of a parameter.
     pub fn has_menu(&self, cx: &App) -> bool {
         let mut panels = self.stack.iter().map(|f| f.panel.read(cx));
-        panels.any(|p| p.has_menu(cx) || p.parameters.read(cx).has_menu())
+        panels.any(|p| p.has_menu(cx) || p.menu.is_some() || p.parameters.read(cx).has_menu())
     }
 
     /// Returns false if none is. Then the key is for somebody else.
@@ -304,9 +388,68 @@ impl Panels {
         panels.any(|panel| {
             panel.update(cx, |p, cx| {
                 p.menu_key(event, window, cx)
+                    || p.wave_menu_key(event, window, cx)
                     || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
             })
         })
+    }
+
+    fn front_in_hand(&self) -> Option<&Floating> {
+        self.in_hand.and_then(|slot| self.get(slot))
+    }
+
+    /// Whether the plain keys are for the open page of a Wave Synth. The last press was there.
+    pub fn takes_keys(&self, cx: &App) -> bool {
+        let front = self.front_in_hand();
+        front.is_some_and(|front| front.panel.read(cx).takes_keys())
+    }
+
+    /// Whether the last press was in the window of a Wave Synth.
+    pub fn has_wave_in_hand(&self) -> bool {
+        let front = self.front_in_hand();
+        front.is_some_and(|front| front.effect == Face::Instrument(Instrument::WaveSynth))
+    }
+
+    /// Puts the cursor into the search of the presets there, and opens them first.
+    pub fn search(&self, window: &mut Window, cx: &mut App) {
+        if let Some(front) = self.front_in_hand().filter(|_| self.has_wave_in_hand()) {
+            front.panel.update(cx, |p, cx| p.search(window, cx));
+        }
+    }
+
+    /// Returns false if the key is for somebody else.
+    pub fn page_key(
+        &self,
+        event: &KeyDownEvent,
+        is_typing: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let front = self.front_in_hand().map(|front| front.panel.clone());
+        let press =
+            |p: &mut Panel, cx: &mut Context<Panel>| p.page_key(event, is_typing, window, cx);
+        front.is_some_and(|panel| panel.update(cx, press))
+    }
+
+    /// Puts back what a hand has taken from a Wave Synth, or closes its open part, or its window.
+    /// Returns false if the last press was somewhere else.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(front) = self.front_in_hand() else {
+            return false;
+        };
+        let (slot, panel) = (front.slot, front.panel.clone());
+        let Some(rings) = panel.read(cx).rings.clone() else {
+            return false;
+        };
+        let was_held = rings.update(cx, |rings, cx| rings.put_back(cx))
+            || panel.update(cx, |p, cx| p.put_effect_back(cx));
+        if was_held {
+            return true;
+        }
+        if !panel.update(cx, |p, cx| p.close_part(cx)) {
+            self.close(slot, cx);
+        }
+        true
     }
 
     /// The same samples can be in the other song.
@@ -320,9 +463,24 @@ impl Panels {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.close_menu(window, cx);
+                p.close_wave_menu(cx);
                 p.parameters.update(cx, |p, cx| p.close_menu(cx));
             });
         }
+    }
+
+    /// A place on the arc that shows how far a source moves a target of a Wave Synth.
+    #[cfg(test)]
+    pub fn on_arc(&self, slot: u128, pair: (usize, usize), cx: &App) -> Pos {
+        let panel = self.get(slot).unwrap().panel.read(cx);
+        panel.rings.as_ref().unwrap().read(cx).on_arc(pair)
+    }
+
+    /// The pair whose line has the mark in the Matrix.
+    #[cfg(test)]
+    pub fn marked_pair(&self, slot: u128, cx: &App) -> Option<(usize, usize)> {
+        let panel = self.get(slot).unwrap().panel.read(cx);
+        panel.matrix.marked_pair()
     }
 
     /// In stacking order, with the front panel last.
@@ -386,6 +544,25 @@ impl Panels {
         }
     }
 
+    /// What the notes of the open Wave Synths do now. The window in front moves in each picture,
+    /// and of those behind it one after the other: ten at once would take longer than a frame.
+    pub fn set_waves(
+        &mut self,
+        view: impl Fn(u128) -> Option<moss_project_session::wave_synth::View>,
+        cx: &mut App,
+    ) {
+        let is_wave = |f: &&Floating| f.panel.read(cx).live.is_some();
+        let mut waves: Vec<_> = self.stack.iter().filter(is_wave).collect();
+        let front = waves.pop();
+        self.turn = self.turn.wrapping_add(1);
+        let behind = waves.get(self.turn % waves.len().max(1)).copied();
+        let moving = [front, behind].into_iter().flatten();
+        let moving: Vec<_> = moving.map(|f| (f.slot, f.panel.clone())).collect();
+        for (slot, panel) in moving {
+            panel.update(cx, |p, cx| p.hear(view(slot), cx));
+        }
+    }
+
     /// A snapshot of the most recent output, oldest sample first.
     pub fn set_sound(&mut self, slot: u128, sound: &[f32], sample_rate: f64, cx: &mut App) {
         if let Some(f) = self.get(slot)
@@ -411,7 +588,8 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
         Face::Midi(MidiEffect::Chord) => (612., 296.),
         Face::Midi(_) => (492., 202.),
-        Face::Instrument(Instrument::Synth | Instrument::WaveSynth) => (900., 520.),
+        Face::Instrument(Instrument::Synth) => (900., 520.),
+        Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
@@ -426,6 +604,16 @@ fn dimensions(effect: Face) -> Size<Pixels> {
 }
 
 const TITLE: f32 = 34.;
+
+/// Whether a press here in the title moves the panel. Its buttons are beside.
+fn holds_panel(effect: Face, x: Pixels) -> bool {
+    let end = match effect {
+        Face::Instrument(Instrument::WaveSynth) => return wave::holds_panel(x),
+        Face::Instrument(_) | Face::Midi(_) => 250.,
+        Face::Fx(_) => 38.,
+    };
+    x > px(42.) && x < dimensions(effect).width - px(end)
+}
 
 /// Below the title of the window. A panel that is higher scrolls.
 fn room(window: &Window) -> Pixels {
@@ -446,7 +634,7 @@ impl Render for Panels {
             );
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
-            let instrument = matches!(f.effect, Face::Instrument(_) | Face::Midi(_));
+            let effect = f.effect;
             let frame = div()
                 .absolute()
                 .left(at.x)
@@ -463,16 +651,23 @@ impl Render for Panels {
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
+                    if this.in_hand.replace(slot) != Some(slot) {
+                        cx.notify();
+                    }
                     let local = e.position - at;
                     if e.button == MouseButton::Left
                         && local.y < px(TITLE)
-                        && local.x > px(42.)
-                        && local.x < extent.width - px(if instrument { 250. } else { 38. })
+                        && holds_panel(effect, local.x)
                     {
                         this.moving = Some((slot, local));
                         cx.notify();
                     }
                     w.prevent_default();
+                }))
+                .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                    if this.in_hand.take_if(|it| *it == slot).is_some() {
+                        cx.notify();
+                    }
                 }))
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -489,12 +684,13 @@ impl Render for Panels {
             });
             // Keep live displays in a sibling cache unless they must scroll with the controls.
             let full = StyleRefinement::default().size_full();
+            let has_room = extent.height <= room(window);
+            let panel = f.panel.read(cx);
             layer = layer.child(
                 frame
-                    .when(extent.height <= room(window), |d| {
-                        d.child(f.panel.read(cx).displays())
-                    })
-                    .child(f.panel.clone().cached(full)),
+                    .when(has_room, |d| d.child(panel.displays()))
+                    .child(f.panel.clone().cached(full))
+                    .children(panel.above().filter(|_| has_room)),
             );
         }
         if let Some((slot, offset)) = self.moving {
@@ -535,6 +731,22 @@ struct Panel {
     band: usize,
 
     selection: Selection,
+    wave: wave::Open,
+    live: Option<Entity<wave::Live>>,
+    rings: Option<Entity<wave::Rings>>,
+    /// How far each source moves each knob.
+    amounts: Option<Entity<Parameters>>,
+    matrix: wave::Matrix,
+    moved: Option<wave::Moved>,
+    browser: wave::Browser,
+    /// The name of the last preset that somebody chose here, until `data` has it. The task builds
+    /// its tables.
+    loading: Option<(String, Option<gpui::Task<()>>)>,
+    motion: wave::Motion,
+    reveal: reveal::Reveal,
+    menu: Option<wave::WaveMenu>,
+    /// Why the last press did nothing.
+    refused: Option<&'static str>,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -565,7 +777,7 @@ impl PanelEvent {
 }
 
 impl Panel {
-    fn new(mut data: PanelData, cx: &mut Context<Self>) -> Self {
+    fn new(mut data: PanelData, wave: wave::Open, cx: &mut Context<Self>) -> Self {
         let parameters = cx.new(|cx| {
             let mut p = Parameters::new(
                 data.effect.parameters(),
@@ -575,12 +787,18 @@ impl Panel {
             data.sync_parameters(&mut p);
             p
         });
+        cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
+            p.open_tables(list.0, cx)
+        })
+        .detach();
         cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
             this.changed(cx);
-            cx.emit(PanelEvent::edit(this.data.slot, edit.clone()));
+            cx.emit(this.event(edit.clone(), cx));
         })
         .detach();
         cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_self(|p, event: &PanelEvent, _| p.browser.note(event))
+            .detach();
         let monitor = match data.effect {
             Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter) => {
                 Some(cx.new(|cx| Monitor::new(data.effect, parameters.read(cx).values())))
@@ -589,12 +807,40 @@ impl Panel {
         };
         let spectrum =
             (data.effect == Face::Fx(Effect::Eq)).then(|| cx.new(|_| Spectrum::default()));
+        let motion = wave::Motion::default();
+        let live = (data.effect == Face::Instrument(Instrument::WaveSynth)).then(|| {
+            let opening = motion.opening.clone();
+            cx.new(|cx| wave::Live::new(parameters.read(cx).values(), wave, &data.wave, opening))
+        });
+        let rings = live.clone().map(|live| {
+            wave::watch_presets(cx);
+            let places = parameters.update(cx, |p, _| {
+                p.set_own_lists(wave::TABLES);
+                p.say_places()
+            });
+            cx.observe_self(|p, cx| p.follow_rings(cx)).detach();
+            let rings = cx.new(|cx| wave::Rings::new(live, places, cx));
+            cx.subscribe(&rings, |p, _, carried, cx| p.carried(carried, cx))
+                .detach();
+            rings
+        });
+        let amounts = rings.is_some().then(|| {
+            let amounts = cx.new(|cx| {
+                let mut p = Parameters::new(wave::amounts(), None, cx);
+                p.sync(&wave::amounts_of(&data.wave), &data.automated);
+                p
+            });
+            cx.subscribe(&amounts, |p, _, edit: &Edit, cx| p.turned(edit, cx))
+                .detach();
+            cx.observe(&amounts, |_, _, cx| cx.notify()).detach();
+            amounts
+        });
         let rate = 48000.;
         let mut curves = eq::Curves::default();
         if spectrum.is_some() {
             curves.update(parameters.read(cx).values(), rate);
         }
-        Self {
+        let panel = Self {
             data,
             preview: None,
             rate,
@@ -605,7 +851,26 @@ impl Panel {
             band: 2,
             parameters,
             selection: Selection::default(),
-        }
+            wave,
+            live,
+            rings,
+            amounts,
+            matrix: wave::Matrix::default(),
+            moved: None,
+            browser: wave::Browser::default(),
+            loading: None,
+            motion,
+            reveal: reveal::Reveal::default(),
+            menu: None,
+            refused: None,
+        };
+        panel.follow_rings(cx);
+        panel
+    }
+
+    fn event(&self, edit: Edit, cx: &App) -> PanelEvent {
+        self.drawing_done(&edit, cx)
+            .unwrap_or_else(|| PanelEvent::edit(self.data.slot, edit))
     }
 
     fn open_field(
@@ -631,6 +896,7 @@ impl Panel {
         div()
             .absolute()
             .inset_0()
+            .children(self.live.clone().map(|live| live.cached(full.clone())))
             .when_some(self.monitor.clone(), |d, m| {
                 d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
             })
@@ -645,12 +911,24 @@ impl Panel {
             })
     }
 
+    /// What lies above the controls.
+    fn above(&self) -> Option<Div> {
+        let rings = self.rings.clone()?;
+        let full = StyleRefinement::default().size_full();
+        Some(div().absolute().inset_0().child(rings.cached(full)))
+    }
+
     fn value(&self, id: u16, cx: &App) -> f64 {
         self.parameters.read(cx).value(id)
     }
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
+        self.sync_amounts(&mut data, cx);
+        self.loading.take_if(|(_, tables)| tables.is_none());
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
+        if self.data.wave.sound != data.wave.sound {
+            self.browser.follow(&data.wave.sound);
+        }
         if self.data != data || changed {
             self.sync_zones(&data.zones);
             self.data = data;
@@ -679,6 +957,7 @@ impl Panel {
             self.parameters
                 .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
+        self.follow(cx);
         cx.notify();
     }
 }

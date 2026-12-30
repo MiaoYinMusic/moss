@@ -14,7 +14,7 @@ use moss_project_model::{
     Automated, BuiltIn, Device, DrawnSteps, MIDI_STEPS, MidiEffect, NoteName, Slot, SlotId,
     StepLane, TrackId,
 };
-use moss_project_session::wave_synth::stored;
+use moss_project_session::wave_synth::{is_wave_synth, stored};
 use moss_project_session::{Instrument, ParameterInfo, Session, eq_bands, preset_knobs, presets};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -196,9 +196,9 @@ pub(crate) fn info(p: &Parameter) -> Value {
                 Unit::Seconds => "s",
                 Unit::Percent => "%",
                 Unit::Ratio => ":1",
-                Unit::Factor => "x",
+                Unit::Factor | Unit::Count => "x",
                 Unit::Degrees => "°",
-                Unit::Semitones => "st",
+                Unit::Semitones | Unit::WholeSemitones => "st",
                 Unit::Cents => "ct",
                 Unit::Beats => "beats",
                 Unit::Ticks => "ticks, 960 in a quarter note",
@@ -389,6 +389,16 @@ pub(super) fn apply(
     knobs: Option<&Knobs>,
     new: bool,
 ) -> Result<Vec<&'static Parameter>, Problem> {
+    let slot = s.project().slot(id);
+    let is_wave_synth = slot.is_some_and(|slot| is_wave_synth(&slot.device));
+    // Its presets are files, and one of them writes a whole sound by itself.
+    let preset = match preset {
+        Some(name) if is_wave_synth => {
+            super::presets::load(s, id, name)?;
+            None
+        }
+        _ => preset,
+    };
     let slot = s
         .project()
         .slot(id)
@@ -659,12 +669,14 @@ impl Act for Set {
                 s.editor.bypass_slot(id, b)?;
             }
         }
+        let result = settings(s, &ids, self.preset, self.knobs)?;
+        // The preset has brought names of its own.
         if let Some(names) = self.macro_names {
             for &id in &ids {
                 super::wave_synth::name_macros(s, id, &names)?;
             }
         }
-        settings(s, &ids, self.preset, self.knobs)
+        Ok(result)
     }
 }
 

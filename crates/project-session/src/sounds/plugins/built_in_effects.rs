@@ -33,6 +33,13 @@ impl Controls {
         }
     }
 
+    fn set_all(&self, knobs: &[(u16, f64)]) {
+        match self {
+            Self::Effect(c) => knobs.iter().for_each(|(id, v)| c.set(*id, *v)),
+            Self::Instrument(c) => c.set_all(knobs),
+        }
+    }
+
     fn tick(&self) {
         if let Self::Instrument(c) = self {
             c.tick();
@@ -55,7 +62,7 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
     let knows_curve = |of| match (of, project.heard_curve(of)) {
         (Automated::Knob(_, id), Some(curve)) => parameter(slot, id).is_some_and(|it| {
             let mut points = curve.points().iter();
-            it.items().is_none() || points.all(|point| it.knows(it.from_unit(point.1)))
+            it.items().is_none() || points.all(|point| it.knows(heard(it, point.1)))
         }),
         _ => true,
     };
@@ -75,6 +82,12 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
     (has_knobs && !is_known).then(|| update_to_use(&slot.device))
 }
 
+/// What the device hears of a point. The engine sends it in single precision, and that can put it
+/// on the other side of the border between two items.
+fn heard(knob: &Parameter, value: f64) -> f64 {
+    knob.from_unit(f64::from(value as f32))
+}
+
 /// The lowest and the highest table that a knob chooses, by its id.
 pub(in crate::sounds) type TableCurve = (u16, u16, u16);
 
@@ -92,7 +105,8 @@ pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<Tab
     let curves = moss_instruments::wave::TABLES.iter().filter_map(|&id| {
         let knob = parameter(slot, id)?;
         let curve = project.heard_curve(Automated::Knob(slot.id, id))?;
-        let tables = curve.points().iter().map(|p| knob.from_unit(p.1) as u16);
+        let table = |value| heard(knob, value) as u16;
+        let tables = curve.points().iter().map(|p| table(p.1));
         Some((id, tables.clone().min()?, tables.max()?))
     });
     curves.collect()
@@ -169,6 +183,7 @@ impl BuiltInEffect {
             Automated::Knob(of, id) if *of == slot.id => Some(*id),
             _ => None,
         }));
+        let mut turned = Vec::new();
         for parameter in ids.into_iter().filter_map(|id| parameter(slot, id)) {
             let of = Automated::Knob(slot.id, parameter.id);
             let held = core.mix.held.get(&of);
@@ -183,13 +198,14 @@ impl BuiltInEffect {
                 continue;
             }
             match wanted {
-                Some(value) => self.controls.set(parameter.id, value),
+                Some(value) => turned.push((parameter.id, value)),
                 None => drop(self.taken.remove(&parameter.id)),
             }
             if old == Some(None) {
                 self.taken.insert(parameter.id, now + OLD_PLAN);
             }
         }
+        self.controls.set_all(&turned);
     }
 
     pub fn tick(&mut self, now: Instant) {

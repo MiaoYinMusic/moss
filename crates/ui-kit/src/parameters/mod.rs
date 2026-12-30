@@ -1,16 +1,20 @@
 //! Plain values and gestures shared by parameter panels.
 use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    App, Bounds, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use moss_sound_kit::{Kind, Parameter};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 type Pos = Point<Pixels>;
 type Values = BTreeMap<u16, f64>;
 type ChoicePosition = fn(u16, f32) -> (f32, f32);
 type Changes = Vec<(u16, f64)>;
+/// Where the rings and the fields of numbers were drawn last, for somebody who draws on them.
+pub type Places = Rc<RefCell<BTreeMap<u16, gpui::Bounds<Pixels>>>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -18,6 +22,9 @@ pub enum Edit {
     Reset(Vec<u16>),
     Menu { id: u16, at: Pos },
 }
+
+/// A click on a choice that shows a list of its own.
+pub struct OwnList(pub u16);
 
 struct Editing {
     id: u16,
@@ -60,10 +67,13 @@ pub struct Parameters {
     choices: Option<Choices>,
     watching: bool,
     choice_position: Option<ChoicePosition>,
+    own_lists: &'static [u16],
+    places: Option<Places>,
     view: gpui::WeakEntity<Self>,
 }
 
 impl EventEmitter<Edit> for Parameters {}
+impl EventEmitter<OwnList> for Parameters {}
 
 /// The name of a parameter of Moss in the language of the window. A plug-in of another maker
 /// can have the same one, but keeps its own words.
@@ -107,7 +117,7 @@ fn item_of(p: &Parameter, item: &'static str) -> &'static str {
         () if is_channel && item == "Left" => crate::t!("Left" as channel),
         () if is_channel && item == "Right" => crate::t!("Right" as channel),
         // One note at a time, and not one channel.
-        () if p.name == "Play Mode" && item == "Mono" => crate::t!("Mono" as voices),
+        () if p.name == "Play Mode" && item == "Mono" => crate::t!("Mono" as notes),
         // How the notes of a chord lie, and not what one does with a window.
         () if is_voicing && item == "Close" => crate::t!("Close" as voicing),
         () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
@@ -157,6 +167,8 @@ impl Parameters {
             choices: None,
             watching: false,
             choice_position,
+            own_lists: &[],
+            places: None,
             view: cx.weak_entity(),
         }
     }
@@ -280,10 +292,21 @@ impl Parameters {
         })
     }
 
+    /// What a hand turns.
+    pub fn in_hand(&self) -> Option<u16> {
+        self.drag.as_ref().map(|drag| drag.id)
+    }
+
+    /// Somebody else has taken away what a hand turns. Nothing more comes of it.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        cx.notify();
+    }
+
     fn release(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.drag else { return };
         if d.key.is_none() && d.turns.is_empty() && self.parameter(d.id).items().is_some() {
-            self.open_choices(d.id);
+            self.open_choices(d.id, cx);
         }
         if let Some(edit) = self.finish() {
             cx.emit(edit);
@@ -291,12 +314,44 @@ impl Parameters {
         cx.notify();
     }
 
-    fn open_choices(&mut self, id: u16) {
+    fn open_choices(&mut self, id: u16, cx: &mut Context<Self>) {
+        if self.own_lists.contains(&id) {
+            cx.emit(OwnList(id));
+            return;
+        }
         let keys = MenuKeys::at(self.parameter(id).item(self.value(id)));
         self.choices = Some(Choices { id, keys });
     }
 
-    fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
+    /// For these choices the owner shows the list when [`OwnList`] comes, and calls
+    /// [`Self::choose`].
+    pub fn set_own_lists(&mut self, ids: &'static [u16]) {
+        self.own_lists = ids;
+    }
+
+    /// From now on each knob says where it is, and has room around its ring. The owner takes out
+    /// those that are not drawn any more.
+    pub fn say_places(&mut self) -> Places {
+        self.places.get_or_insert_default().clone()
+    }
+
+    /// Lies on something that turns this knob, and says where that is.
+    pub fn place(&self, id: u16) -> Option<gpui::Canvas<()>> {
+        let places = self.places.clone()?;
+        let note = canvas(
+            |_, _, _| (),
+            move |b: Bounds<Pixels>, (), w, _| {
+                // It may be covered, or on a page that opens only now.
+                if w.content_mask().bounds.contains(&b.center()) {
+                    places.borrow_mut().insert(id, b);
+                }
+            },
+        );
+        Some(note.absolute().inset_0())
+    }
+
+    /// Panics for an unknown parameter ID.
+    pub fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
         self.choices = None;
         self.turn(vec![(id, self.parameter(id).value_of(item))], true, cx);
     }
@@ -476,7 +531,7 @@ impl Parameters {
 }
 
 mod controls;
-pub use controls::{Handle, area, button, centered, circle};
+pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
 pub use envelope::EnvelopeKnobs;

@@ -35,7 +35,11 @@ impl MenuKeys {
     }
 
     pub fn has_mark(&self) -> bool {
-        self.marked.get().is_some()
+        self.marked().is_some()
+    }
+
+    pub fn marked(&self) -> Option<usize> {
+        self.marked.get()
     }
 
     /// For the next time that the menu opens.

@@ -6,6 +6,11 @@ use std::hash::{BuildHasher, RandomState};
 
 use moss_effects::Parameter;
 pub use moss_instruments::wave::{Part, SOURCES, TARGETS, pair, unpair};
+// What the window draws comes from the code that sounds.
+pub use moss_instruments::wave::{
+    CATEGORIES, Passing, Points, Response, Stage, View, Wave, cycle, envelope_level, filtered,
+    is_prepared, level_gain, lfo_value, noise, prepare, table_sketch, unison,
+};
 use moss_project_model::{Automated, Device, EditError, Editor, Project, Slot, SlotId};
 
 use crate::Instrument;
@@ -46,7 +51,7 @@ pub fn is_wave_synth(device: &Device) -> bool {
     instrument_of(device) == Some(Instrument::WaveSynth)
 }
 
-fn synth(project: &Project, slot: SlotId) -> Result<&Slot, EditError> {
+pub(crate) fn synth(project: &Project, slot: SlotId) -> Result<&Slot, EditError> {
     let slot = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
     match is_wave_synth(&slot.device) {
         true => Ok(slot),
@@ -106,7 +111,7 @@ pub fn modulations(project: &Project, slot: SlotId) -> Vec<Modulation> {
             source,
             target,
             amount: value(Part::Amount),
-            both: value(Part::BothDirections) >= 0.5,
+            both: value(Part::BothWays) >= 0.5,
             via: (value(Part::Via) as usize).checked_sub(1),
         }
     };
@@ -135,7 +140,7 @@ pub fn assign(
     // All three, also those that are usual: the pair may be there with others.
     let knobs = [
         value(Part::Amount, Some(amount)),
-        value(Part::BothDirections, both.map(f64::from)),
+        value(Part::BothWays, both.map(f64::from)),
         value(Part::Via, Some(via.map_or(0.0, |via| via as f64 + 1.0))),
     ];
     let label = format!("Assign {name}");
@@ -157,6 +162,33 @@ pub fn unassign(
         editor.turn_knobs(slot, &ids.map(|id| (id, None)))?;
         editor.delete_automation(&curves)
     })
+}
+
+/// Gives a modulation another source or another target. The amount and what turns it up go along,
+/// and with another source the directions that are usual for it. Its curves go.
+pub fn reassign(
+    editor: &mut Editor,
+    slot: SlotId,
+    old: (usize, usize),
+    new: (usize, usize),
+) -> Result<(), EditError> {
+    let all = modulations(editor.project(), slot);
+    let of = |pair| all.iter().find(|m| (m.source, m.target) == pair);
+    let name = pair_name(synth(editor.project(), slot)?, new.0, new.1)?;
+    let moved = *of(old).ok_or(NO_PAIR)?;
+    if of(new).is_some() {
+        return Err(EditError::Impossible("this source already moves this knob"));
+    }
+    let both = (old.0 == new.0).then_some(moved.both);
+    editor.group(&format!("Assign {name}"), |editor| {
+        unassign(editor, slot, old)?;
+        assign(editor, slot, new, moved.amount, both, moved.via)
+    })
+}
+
+/// Whether a source usually moves a knob around where it is, and not away from it.
+pub fn is_centred(source: usize) -> bool {
+    parameter(pair(source, 0, Part::BothWays)).is_some_and(|knob| knob.default != 0.0)
 }
 
 const NO_PAIR: EditError = EditError::OutOfRange("choose a source and a target of the Wave Synth");
@@ -202,6 +234,18 @@ fn lfo_id(lfo: usize) -> u16 {
 
 pub fn lfo_shape(lfo: usize) -> &'static Parameter {
     parameter(lfo_id(lfo)).expect("each LFO has a shape")
+}
+
+/// The place of Drawn among the shapes.
+fn drawn(lfo: usize) -> f64 {
+    let mut shapes = lfo_shape(lfo).items().unwrap_or_default().iter();
+    let place = shapes.position(|it| *it == "Drawn");
+    place.expect("a shape can be drawn") as f64
+}
+
+/// Whether the song has a drawing there, and no shape from the menu.
+pub fn is_drawn(project: &Project, slot: SlotId, lfo: usize) -> bool {
+    synth(project, slot).is_ok_and(|slot| stands(slot, lfo_id(lfo)) == drawn(lfo))
 }
 
 /// Whether this belongs to a point that is off. A Wave Synth has 64, and most of them are.
@@ -264,10 +308,7 @@ pub fn draw_lfo(
     });
     let mut free = free.into_iter();
 
-    let shape = lfo_shape(lfo);
-    let shapes = shape.items().unwrap_or_default();
-    let drawn = shapes.iter().position(|it| *it == "Drawn");
-    let mut knobs = vec![(shape.id, drawn.expect("a shape can be drawn") as f64)];
+    let mut knobs = vec![(lfo_id(lfo), drawn(lfo))];
     for point in points {
         let number = point.number.or_else(|| free.next());
         let ids = point_ids(lfo, number.expect("there are 16 for at most 16"));

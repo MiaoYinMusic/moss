@@ -324,6 +324,15 @@ impl Voice {
         self.sounded = 0;
     }
 
+    /// Knobs have changed in the frame in which it may be let go or get another key. How long it
+    /// falls or glides then counts at once, all else from the next step.
+    pub fn hear(&mut self, sound: &Sound, matrix: &mut Matrix) {
+        let values = matrix.moved(&self.mover.sources(self.amp.level(), sound, matrix));
+        self.amp.hear(Stages::new(values, 4300, sound.rate));
+        self.mover.hear(values, sound);
+        self.glide = glide_frames(values, sound.rate);
+    }
+
     pub fn key_up(&mut self, has_pedal: bool) {
         if self.state == State::Held {
             self.state = State::Sustained;
@@ -383,10 +392,15 @@ fn loudness(values: &Values, sound: &Sound, velocity: f64) -> f32 {
     ((1. - (1. - velocity) * values.of(4005) * 0.01) * level) as f32
 }
 
-/// Level is a square law, and nothing while the switch is off.
+/// How loud a Level in percent makes a sound: a square law, and 1 at 100 %.
+pub fn level_gain(level: f64) -> f64 {
+    let level = level * 0.01;
+    level * level
+}
+
+/// Nothing while the switch is off.
 fn level(values: &Values, switch: u16, level: u16) -> f32 {
-    let level = values.of(level) * 0.01;
-    (values.of(switch) * level * level) as f32
+    (values.of(switch) * level_gain(values.of(level))) as f32
 }
 
 /// How much of an oscillator goes to the left and to the right.
@@ -413,7 +427,7 @@ fn through(values: &Values) -> [f32; 4] {
 }
 
 /// Of all that sounds, in semitones.
-fn above_c3(values: &Values, sound: &Sound, pitch: f64) -> f64 {
+pub fn above_c3(values: &Values, sound: &Sound, pitch: f64) -> f64 {
     pitch + shift(values, sound) - 60.
 }
 
@@ -453,7 +467,7 @@ fn sub_aim(values: &Values, sound: &Sound, pitch: f64) -> Aim {
     let own = 12. * values.of(4162).round();
     let hz = hertz(pitch + shift(values, sound) + own);
     // Sine, triangle, saw and square are the corners of the table.
-    let position = values.of(4161) as f32 * ((tables::FRAMES - 1) / 3) as f32;
+    let position = values.known(4161) as f32 * ((tables::FRAMES - 1) / 3) as f32;
     let increment = [increment(hz, sound.rate); UNISON];
     Aim {
         table: sound.shapes,
@@ -467,6 +481,25 @@ fn sub_aim(values: &Values, sound: &Sound, pitch: f64) -> Aim {
         other_position: position,
         other_increment: increment,
     }
+}
+
+/// The unison voices of an oscillator for the window, from the lowest to the highest: how many
+/// cents above the note, and how loud on the left and on the right. The knobs are in their units.
+pub fn unison(voices: usize, detune: f64, blend: f64, width: f64) -> Vec<(f64, [f32; 2])> {
+    let count = voices.clamp(1, UNISON);
+    let unison = Unison::new(
+        count,
+        UnisonKnobs {
+            detune,
+            blend: blend * 0.01,
+            width: width * 0.01,
+        },
+    );
+    let voice = |u: usize| {
+        let cents = 1200. * unison.ratio[u].log2();
+        (cents, [unison.left[u], unison.right[u]])
+    };
+    (0..count).map(voice).collect()
 }
 
 /// The unison voices of an oscillator: how much higher than the note, and how loud.

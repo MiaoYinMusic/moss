@@ -401,25 +401,35 @@ fn a_start_does_not_click_in_an_echo() {
     }
 }
 
+fn all_sound_off(frame: usize) -> Event {
+    let (controller, value) = (120, 0.);
+    event(frame, 0, Control { controller, value })
+}
+
 /// It can come in the middle of a step, and a new note right behind it.
 #[test]
 fn after_all_sound_off_the_effects_go_on() {
     let knobs = [(4000, 0.), (DELAY, 1.), (6303, 13.), (DELAY_MIX, 100.)];
     for frame in [1024, 1000, 1040] {
-        let controller = 120;
-        let off = event(
-            frame,
-            0,
-            Control {
-                controller,
-                value: 0.,
-            },
-        );
-        let notes = [on(0, 60), off, on(frame + 1, 60)];
+        let notes = [on(0, 60), all_sound_off(frame), on(frame + 1, 60)];
         // The echo is half a second late.
         let sound = Player::new(&knobs).play(frame + 24000, &notes);
         assert_eq!(loudest(&sound[0]), 0., "{frame}");
     }
+}
+
+/// While nothing sounds, no voice says what the sources make of their knobs.
+#[test]
+fn after_all_sound_off_the_sources_still_move_the_effects() {
+    const AMOUNT: u16 = 6003;
+    let macro_1 = [(4010, 100.), route("Macro 1", AMOUNT, 100.)];
+    let knobs = [&[(DRIVE, 1.), (AMOUNT, 0.)], &macro_1[..]].concat();
+    // The rate of an LFO that moves nothing, in the same step or long before.
+    let sound = |turned| {
+        let note = [turn(turned, 4501, 0.3), all_sound_off(3210), on(3210, 48)];
+        Player::new(&knobs).play(9600, &note)
+    };
+    assert_eq!(between(&sound(3205), &sound(2000)), 0.);
 }
 
 /// All seven, and each target moved by some of the sources.

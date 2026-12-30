@@ -199,6 +199,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     })
     .detach();
     crate::favorites::install(profile.clone(), cx);
+    crate::effect_panel::install_presets(&profile, cx);
     plugins_tab::install(&args, &store.profile, cx);
     let library = Rc::new(Library::new(system, cx));
     cx.set_global(Application {

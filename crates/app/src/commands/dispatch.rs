@@ -181,6 +181,9 @@ impl ProjectWindow {
                 this.toggle_side(Side::Audio, window, cx);
             }))
             .on_action(in_window::<SearchProjectAudio>(cx, Self::search_audio))
+            .on_action(in_window::<SearchPresets>(cx, |this, window, cx| {
+                (this.effects.panels).update(cx, |panels, cx| panels.search(window, cx));
+            }))
             .on_action(in_shell::<PlayProjectAudio>(cx, Self::play_audio))
             .on_action(in_window::<TogglePeople>(cx, |this, window, cx| {
                 this.toggle_side(Side::People, window, cx);

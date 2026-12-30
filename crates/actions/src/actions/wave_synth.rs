@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use moss_effects::Parameter;
 use moss_project_model::{Automated, Project, Slot, SlotId};
+use moss_project_session::instrument_presets::{PresetsOfSlots, Sound};
 use moss_project_session::wave_synth::{
     self, LFO_POINTS, LFOS, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair,
 };
@@ -14,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::effects::{nearest, title};
+use super::presets::{EditPreset, SavePreset};
 use super::{Act, Action, action, nullable};
 use crate::{Problem, action_context::ActionContext, short_ids::Thing};
 
@@ -33,6 +35,16 @@ pub(super) const ACTIONS: &[Action] = &[
         "move_effect_inside",
         GROUP,
         r#"{"slot":"s1","effect":"Reverb","position":1}"#,
+    ),
+    action::<SavePreset>(
+        "save_preset",
+        GROUP,
+        r#"{"slot":"s1","name":"Slow Wobble","category":"Bass"}"#,
+    ),
+    action::<EditPreset>(
+        "edit_preset",
+        GROUP,
+        r#"{"preset":"Slow Wobble","starred":true}"#,
     ),
 ];
 
@@ -81,7 +93,7 @@ struct Modulate {
     /// Percent of the travel of the knob, from -100 to 100.
     #[schemars(range(min = -100, max = 100))]
     amount: Option<f64>,
-    /// Move the knob to both sides of where it stands. LFOs, Key, Pitch Bend and Random do unless you say false.
+    /// Both Ways: move the knob to both sides of where it stands. LFOs, Key, Pitch Bend and Random do unless you say false.
     both: Option<bool>,
     /// Another source that turns the amount up, e.g. Mod Wheel. Null for none.
     #[serde(default, deserialize_with = "nullable")]
@@ -140,7 +152,7 @@ fn assigned(s: &ActionContext, slot: SlotId, to: (usize, usize)) -> Option<Modul
     all.into_iter().find(|it| (it.source, it.target) == to)
 }
 
-fn synth(s: &ActionContext, name: &str) -> Result<SlotId, Problem> {
+pub(super) fn synth(s: &ActionContext, name: &str) -> Result<SlotId, Problem> {
     let slot = s.slot(name)?;
     match wave_synth::is_wave_synth(&slot.device) {
         true => Ok(slot.id),
@@ -186,7 +198,7 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
     };
     let mut text = format!("{}: {amount}", knob.name);
     if it.both {
-        text += ", both directions";
+        text += ", both ways";
     }
     if let Some(via) = it.via {
         text += &format!(", via {}", SOURCES[via]);
@@ -195,7 +207,19 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
 }
 
 /// What `read knobs` says of a Wave Synth beside its knobs.
-pub(crate) fn describe(s: &Session, slot: &Slot, item: &mut Value) {
+pub(crate) fn describe(s: &Session, presets: &PresetsOfSlots, slot: &Slot, item: &mut Value) {
+    if !slot.preset.is_empty() {
+        item["preset"] = json!(slot.preset);
+        match presets.of(slot) {
+            Some(preset) if preset.differs_from(&Sound::of(slot)) => item["edited"] = json!(true),
+            Some(_) => {}
+            None => {
+                item["preset_note"] = json!(
+                    "This preset is not here or cannot be read, so compare with the defaults and not with it."
+                );
+            }
+        }
+    }
     let modulations = wave_synth::modulations(s.project(), slot.id);
     if !modulations.is_empty() {
         item["modulations"] = (modulations.iter())

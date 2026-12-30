@@ -13,7 +13,7 @@ use moss_project_model::{Device, project_file};
 use crate::{SessionError, SystemPlugins};
 
 /// Next to `profile.txt`. Moss before 0.2.11 never opens it.
-const FILE: &str = "plug-in-favorites.txt";
+pub(crate) const FILE: &str = "plug-in-favorites.txt";
 /// The last line, without which a part of the file is missing.
 const END: &str = "end";
 const MAX_GROUPS: usize = 64;
@@ -224,20 +224,20 @@ fn set(keys: &mut BTreeSet<String>, key: &str, on: bool) {
 
 /// The favorites of a profile and where they are kept.
 pub struct FavoritesFile {
-    folder: PathBuf,
+    path: PathBuf,
     current: RefCell<Rc<PluginFavorites>>,
     problem: RefCell<Option<String>>,
 }
 
 impl FavoritesFile {
     /// Moss works without them if they cannot be read. See [`Self::problem`].
-    pub(crate) fn open(folder: &Path) -> Self {
-        let (current, problem) = match read(folder) {
+    pub(crate) fn open(path: PathBuf) -> Self {
+        let (current, problem) = match read(&path) {
             Ok(favorites) => (favorites, None),
             Err(error) => (PluginFavorites::default(), Some(error.to_string())),
         };
         Self {
-            folder: folder.to_owned(),
+            path,
             current: RefCell::new(Rc::new(current)),
             problem: RefCell::new(problem),
         }
@@ -259,11 +259,11 @@ impl FavoritesFile {
         change: impl FnOnce(&mut PluginFavorites) -> Result<T, SessionError>,
     ) -> Result<T, SessionError> {
         // Somebody may have repaired or replaced the file.
-        let before = read(&self.folder)?;
+        let before = read(&self.path)?;
         let mut after = before.clone();
         let result = change(&mut after)?;
         if after != before {
-            write(&self.folder, &after)
+            write_safely(&self.path, &after.encode())
                 .map_err(|error| SessionError::Io("Moss couldn’t save the favorites", error))?;
         }
         if after != **self.current.borrow() {
@@ -274,9 +274,8 @@ impl FavoritesFile {
     }
 }
 
-fn read(folder: &Path) -> Result<PluginFavorites, SessionError> {
-    let path = folder.join(FILE);
-    let bytes = match fs::read(&path) {
+fn read(path: &Path) -> Result<PluginFavorites, SessionError> {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(error) => {
@@ -288,20 +287,31 @@ fn read(folder: &Path) -> Result<PluginFavorites, SessionError> {
     };
     let text = std::str::from_utf8(&bytes).ok();
     text.and_then(PluginFavorites::parse).ok_or_else(|| {
-        SessionError::say(format!(
-            "The list of favorite plug-ins is damaged. Move {} aside to start a new list.",
-            path.display()
-        ))
+        let is_of_plugins = path.ends_with(FILE);
+        let path = path.display();
+        SessionError::say(match is_of_plugins {
+            true => format!(
+                "The list of favorite plug-ins is damaged. Move {path} aside to start a new list."
+            ),
+            // Those of the presets.
+            false => {
+                format!("The list of favorites is damaged. Move {path} aside to start a new list.")
+            }
+        })
     })
 }
 
-fn write(folder: &Path, favorites: &PluginFavorites) -> io::Result<()> {
-    // In two steps, so that a crash leaves the old file or the new one.
-    let new = folder.join("plug-in-favorites.new");
-    let mut file = File::create(&new)?;
-    file.write_all(favorites.encode().as_bytes())?;
-    file.sync_all()?;
-    project_file::replace(&new, &folder.join(FILE))
+/// In two steps, so that a crash leaves the old file or the new one.
+pub(crate) fn write_safely(path: &Path, text: &str) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let write = || {
+        let mut file = File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        project_file::replace(&new, path)
+    };
+    // On a full disk only a part of it can be there.
+    write().inspect_err(|_| drop(fs::remove_file(&new)))
 }
 
 #[cfg(test)]
@@ -406,7 +416,8 @@ mod tests {
             let (profile, _) = Profile::open(folder.path()).unwrap();
             let file = profile.plugin_favorites();
             let problem = file.problem().unwrap();
-            assert!(problem.contains("damaged") && problem.contains(FILE));
+            let what = "The list of favorite plug-ins is damaged.";
+            assert!(problem.starts_with(what) && problem.contains(FILE));
             let star = |f: &mut PluginFavorites| {
                 f.set_starred(EQ, true);
                 Ok(())
@@ -443,11 +454,21 @@ mod tests {
     }
 
     #[test]
+    fn what_could_not_be_saved_leaves_no_half_file_behind() {
+        let folder = TempFolder::new("full-disk");
+        // Something is in the way that no file can replace.
+        let path = folder.path().join(FILE);
+        fs::create_dir(&path).unwrap();
+        assert!(write_safely(&path, "end\n").is_err());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_change_keeps_what_another_moss_has_written_meanwhile() {
         let folder = TempFolder::new("two-favorites");
         let (one, other) = (
-            FavoritesFile::open(folder.path()),
-            FavoritesFile::open(folder.path()),
+            FavoritesFile::open(folder.path().join(FILE)),
+            FavoritesFile::open(folder.path().join(FILE)),
         );
         one.change(|f| f.add_group("Vocals")).unwrap();
         other.change(|f| f.add_group("Drums")).unwrap();

@@ -2,7 +2,9 @@
 
 use moss_project_model::Slot;
 use moss_project_session::Instrument;
-use moss_project_session::wave_synth::{Part, SOURCES, TARGETS, called, is_effect_inside, unpair};
+use moss_project_session::wave_synth::{
+    Part, SOURCES, TARGETS, called, is_effect_inside, pair, unpair,
+};
 use moss_ui_kit::{parameters, t, words};
 
 /// Such as "Filter Cutoff" or "LFO 1 to Filter Cutoff". `None` for what no Wave Synth has. A
@@ -12,32 +14,49 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
         let english = Instrument::WaveSynth.parameter(id)?.name;
         let given = called(slot, english);
         return if given == english {
-            of_knob(id)
+            knob_title(id)
         } else {
             Some(given.into())
         };
     };
-    let own = SOURCES[source];
-    let given = called(slot, own);
-    let source = if given == own {
-        words::text("", own)
-    } else {
-        given
-    };
     let name = t!(
         "{source} to {target}",
-        source,
-        target = of_knob(TARGETS[target])?
+        source = source_name(slot, source),
+        target = knob_title(TARGETS[target])?
     );
     Some(match part {
         Part::Amount => name,
-        Part::BothDirections => t!("{name} Both Directions", name),
-        Part::Via => t!("{name} Via", name),
+        // As in the menu and in the Matrix.
+        Part::BothWays => format!("{name} {}", t!("Both Ways")),
+        Part::Via => format!("{name} {}", t!("Via")),
     })
 }
 
-/// With its group.
-fn of_knob(id: u16) -> Option<String> {
+/// How far a source moves a knob when somebody brings them together, in percent.
+pub const FIRST_AMOUNT: f64 = 25.0;
+
+/// Such as “LFO 1”, or the name that somebody gave a macro.
+pub fn source_name(slot: &Slot, source: usize) -> String {
+    let own = SOURCES[source];
+    match called(slot, own) {
+        given if given == own => words::text("", own).into(),
+        given => given.into(),
+    }
+}
+
+/// How far a source moves a knob, such as “+25 %”.
+pub fn amount_text(amount: f64) -> String {
+    let knob = Instrument::WaveSynth.parameter(pair(0, 0, Part::Amount));
+    let text = knob.map_or_else(String::new, |knob| knob.text(amount));
+    if amount > 0. {
+        format!("+{text}")
+    } else {
+        text
+    }
+}
+
+/// With its group, such as “Filter Cutoff”.
+pub fn knob_title(id: u16) -> Option<String> {
     let knob = Instrument::WaveSynth.parameter(id)?;
     let point = knob.name.strip_prefix("Point ");
     let name = match point.and_then(|it| it.split_once(' ')) {
@@ -52,10 +71,18 @@ fn of_knob(id: u16) -> Option<String> {
     };
     Some(match knob.group {
         "" => name,
-        // Names of effects are English in every language.
-        group if is_effect_inside(group) => format!("{group} {name}"),
-        group => format!("{} {name}", words::text("", group)),
+        group => format!("{} {name}", group_name(group)),
     })
+}
+
+/// The name of knobs that belong together, such as “Filter”. Those of effects are English in
+/// every language.
+pub fn group_name(group: &'static str) -> &'static str {
+    if is_effect_inside(group) {
+        group
+    } else {
+        words::text("", group)
+    }
 }
 
 /// What a change is called in the history.
@@ -86,7 +113,7 @@ fn of_pair(english: &str) -> Option<String> {
         let knob = Instrument::WaveSynth.parameter(**id);
         knob.is_some_and(|it| format!("{} {}", it.group, it.name).trim_start() == target)
     };
-    let target = of_knob(*TARGETS.iter().find(is_meant)?)?;
+    let target = knob_title(*TARGETS.iter().find(is_meant)?)?;
     let own = SOURCES.iter().find(|it| **it == source);
     let source = own.map_or(source, |own| words::text("", own));
     Some(t!("{source} to {target}", source, target))

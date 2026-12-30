@@ -136,35 +136,81 @@ struct Setting {
     resonance: f64,
 }
 
-/// How loud a tone comes out of the filter, in decibels, in a song at 48 kHz. `kind` is the
-/// place in the menu Type, `cutoff` is in Hertz and `resonance` in percent.
-pub fn filter_response(kind: usize, cutoff: f64, resonance: f64, hertz: f64) -> f64 {
+/// What a window knows about the filter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Response {
+    /// The place in the menu Type.
+    pub kind: usize,
+    /// In Hertz. The others are in percent, as their knobs.
+    pub cutoff: f64,
+    pub resonance: f64,
+    pub key_track: f64,
+    pub mix: f64,
+    /// How many semitones the note is above C3.
+    pub up: f64,
+}
+
+impl Response {
+    fn setting(&self) -> (Type, Setting) {
+        let kind = *Type::ALL.get(self.kind).unwrap_or(&Type::Off);
+        let setting = Setting {
+            cutoff: self.cutoff,
+            follow: follow(self.up, self.key_track),
+            resonance: self.resonance * 0.01,
+        };
+        (kind, setting)
+    }
+
+    /// Where the key puts Cutoff. In a Formant it chooses the vowel, and that stays.
+    pub fn heard_cutoff(&self) -> f64 {
+        match self.setting() {
+            (Type::Formant, _) => self.cutoff,
+            (_, setting) => setting.cutoff * setting.follow,
+        }
+    }
+
+    /// How loud a tone comes out, in decibels, in a song at 48 kHz.
+    pub fn at(&self, hertz: f64) -> f64 {
+        let (kind, setting) = self.setting();
+        let [x, y] = passed(kind, &setting, hertz);
+        // Mix goes from the sound in front of the filter to the one behind it.
+        let mix = self.mix * 0.01;
+        10. * size([1. + (x - 1.) * mix, y * mix]).max(1e-20).log10()
+    }
+}
+
+/// The size of a complex number, squared.
+fn size([x, y]: [f64; 2]) -> f64 {
+    x * x + y * y
+}
+
+fn product([a, b]: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
+    [a * x - b * y, a * y + b * x]
+}
+
+fn quotient(a: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
+    product(a, [x, -y]).map(|part| part / size([x, y]))
+}
+
+/// What becomes of a tone in the filter, as a complex number: how strong it is, and how late.
+fn passed(kind: Type, setting: &Setting, hertz: f64) -> [f64; 2] {
     const RATE: f64 = 48000.;
-    let kind = *Type::ALL.get(kind).unwrap_or(&Type::Off);
-    let setting = Setting {
-        cutoff,
-        follow: 1.,
-        resonance: resonance * 0.01,
-    };
-    let shape = kind.shape(&setting, RATE).map(f64::from);
+    let shape = kind.shape(setting, RATE).map(f64::from);
     let angle = std::f64::consts::PI * hertz / RATE;
-    // The size of a complex number, squared.
-    let size = |[x, y]: [f64; 2]| x * x + y * y;
-    let power = match kind {
-        Type::Off => 1.,
+    match kind {
+        Type::Off => [1., 0.],
         Type::Pass(pass, stages) => {
             let w = (angle * 0.5).tan() / shape[0];
             let through = match pass {
-                Pass::Low => 1.,
-                Pass::High => w * w,
-                Pass::Band => w,
-                Pass::Notch => 1. - w * w,
+                Pass::Low => [1., 0.],
+                Pass::High => [-w * w, 0.],
+                Pass::Band => [0., w],
+                Pass::Notch => [1. - w * w, 0.],
             };
-            let of_stage = |stage| {
+            (0..stages).fold([1., 0.], |tone, stage| {
                 let damping = f64::from(damping(stage, stages, shape[1] as f32));
-                through * through / size([1. - w * w, w * damping])
-            };
-            (0..stages).map(of_stage).product()
+                quotient(product(tone, through), [1. - w * w, w * damping])
+            })
         }
         Type::Comb(_) => {
             let [delay, back, ..] = shape;
@@ -176,21 +222,19 @@ pub fn filter_response(kind: usize, cutoff: f64, resonance: f64, hertz: f64) -> 
             let [a, b] = turned(1.).map(|x| -(1. - dark) * x);
             let below = [1. + a, b];
             let gain = 1. - dark * back.abs();
-            gain * gain * size(below) / size([below[0] - x, below[1] - y])
+            quotient(below.map(|part| gain * part), [below[0] - x, below[1] - y])
         }
         Type::Formant => {
             let mut sum = [0.; 2];
             for (g, loudness) in shape.iter().zip(LOUDNESS) {
                 let w = (angle * 0.5).tan() / g;
                 let [x, y] = [1. - w * w, w * shape[3]];
-                // i y / (x + i y)
-                let share = f64::from(loudness) * y / size([x, y]);
-                sum = [sum[0] + share * y, sum[1] + share * x];
+                let part = quotient([0., f64::from(loudness) * y], [x, y]);
+                sum = [sum[0] + part[0], sum[1] + part[1]];
             }
-            size(sum)
+            sum
         }
-    };
-    10. * power.max(1e-20).log10()
+    }
 }
 
 /// The longest echo of a comb in samples.
@@ -402,9 +446,14 @@ fn kind(values: &Values) -> Type {
 fn setting(values: &Values, up: f64) -> Setting {
     Setting {
         cutoff: values.of(4202),
-        follow: octaves(up / 12. * values.of(4205) * 0.01),
+        follow: follow(up, values.of(4205)),
         resonance: values.of(4203) * 0.01,
     }
+}
+
+/// How much higher everything is for a note so many semitones above C3. Key Track in percent.
+fn follow(up: f64, key_track: f64) -> f64 {
+    octaves(up / 12. * key_track * 0.01)
 }
 
 /// A soft clip, from none to 24 dB.

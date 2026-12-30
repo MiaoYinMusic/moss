@@ -16,6 +16,9 @@ msgctxt "list"
 msgid " and "
 msgstr "、"
 
+msgid "(Edited)"
+msgstr "（已编辑）"
+
 msgid "(you)"
 msgstr "（你）"
 
@@ -79,6 +82,11 @@ msgstr "音与音之间滑动的 808 低音"
 msgid "80s pop"
 msgstr "80 年代流行"
 
+# The time of Attack stands behind it. English has only room for the letter.
+msgctxt "attack"
+msgid "A"
+msgstr "起音"
+
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 
@@ -93,6 +101,9 @@ msgstr "“补偿增益”、“自动增益”或“混合”有曲线，所以
 
 msgid "A curve moves this Threshold. Delete the curve first."
 msgstr "有曲线在推动这个阈值。请先删除曲线。"
+
+msgid "A drawn LFO needs at least one point."
+msgstr "手绘的 LFO 至少需要一个点。"
 
 msgid "A file could not be sent to the others. “{name}” — {reason}"
 msgstr "有一个文件无法发送给其他人。“{name}”：{reason}"
@@ -415,6 +426,9 @@ msgstr "振幅释音"
 
 msgid "Amp Sustain"
 msgstr "振幅延音"
+
+msgid "An LFO can have 16 points. Remove one with a right-click first."
+msgstr "一个 LFO 最多有 16 个点。请先右键点按一个点来移除它。"
 
 msgid "An agent is importing a file or listening to samples. Try again when that is done."
 msgstr "有智能体正在导入文件或分析采样。请在完成后再试一次。"
@@ -756,6 +770,10 @@ msgstr "每分钟的拍数，从 20 到 400"
 msgid "Bell"
 msgstr "钟形"
 
+msgctxt "category"
+msgid "Bell"
+msgstr "钟铃"
+
 msgid "Bell Groups"
 msgstr "钟群"
 
@@ -822,6 +840,9 @@ msgstr "箱体声过重，琴弦更清楚"
 msgid "Border"
 msgstr "边界"
 
+msgid "Both Ways"
+msgstr "双向"
+
 msgid "Bounce"
 msgstr "并轨"
 
@@ -862,6 +883,10 @@ msgstr "弓奏弦乐"
 
 msgid "Box Kick"
 msgstr "小盒底鼓"
+
+msgctxt "category"
+msgid "Brass"
+msgstr "铜管"
 
 msgctxt "preset"
 msgid "Breath"
@@ -1328,6 +1353,9 @@ msgstr "请选取 EQ 的一个频段。"
 msgid "Choose a built-in instrument or effect."
 msgstr "请选取一个内建乐器或效果。"
 
+msgid "Choose a category for the preset."
+msgstr "请为预置选取一个类别。"
+
 msgid "Choose a file to upload."
 msgstr "请选取要上传的文件。"
 
@@ -1490,6 +1518,9 @@ msgstr "节拍器"
 
 msgid "Click the star of a plug-in to add it here."
 msgstr "点按插件旁的星标，把它添加到这里。"
+
+msgid "Click the star of a preset to add it here."
+msgstr "点按预置旁的星标，把它添加到这里。"
 
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
@@ -2122,6 +2153,9 @@ msgstr "数码"
 msgid "Direct connection to the server."
 msgstr "与服务器直接连接。"
 
+msgid "Direction"
+msgstr "方向"
+
 msgid "Disc quota exceeded (os error {n})"
 msgstr "磁盘配额已用完（错误 {n}）"
 
@@ -2242,6 +2276,9 @@ msgstr "绘制 {controller} 事件"
 
 msgid "Drawbars"
 msgstr "拉杆"
+
+msgid "Drawings"
+msgstr "现成图形"
 
 msgid "Drawn"
 msgstr "手绘"
@@ -2407,6 +2444,9 @@ msgstr "编辑采样"
 msgid "Editor"
 msgstr "编辑器"
 
+msgid "Effects"
+msgstr "效果"
+
 msgid "Effects: echoes that come closer and closer"
 msgstr "音效：越来越密的回声"
 
@@ -2452,6 +2492,9 @@ msgstr "请输入有效的数值。"
 msgid "Enter a name for the plug-in group."
 msgstr "请输入插件组的名称。"
 
+msgid "Enter a name for the preset."
+msgstr "请输入预置的名称。"
+
 msgid "Enter a name for the template."
 msgstr "请输入模板的名称。"
 
@@ -2473,6 +2516,9 @@ msgstr "请为“目标电平”输入一个数字。"
 msgid "Enter a parameter value from 0 to 1."
 msgstr "请输入 0 到 1 之间的参数值。"
 
+msgid "Enter a preset name that does not begin with a period."
+msgstr "请输入不以句点开头的预置名称。"
+
 msgid "Enter a project name."
 msgstr "请输入项目名称。"
 
@@ -2484,6 +2530,9 @@ msgstr "请输入 1 到 128 字节的项目名称，不要含有控制字符。"
 
 msgid "Enter a shorter name. A plug-in group can have up to {n} characters."
 msgstr "请输入更短的名称。插件组的名称最多 {n} 个字符。"
+
+msgid "Enter a shorter preset name."
+msgstr "请输入较短的预置名称。"
 
 msgid "Enter a shorter template name."
 msgstr "请输入较短的模板名称。"
@@ -2633,6 +2682,10 @@ msgstr "FM 2:1"
 msgid "FM Feedback"
 msgstr "FM 反馈"
 
+msgctxt "category"
+msgid "FX"
+msgstr "效果音"
+
 msgid "Fade"
 msgstr "渐变"
 
@@ -2644,6 +2697,10 @@ msgstr "渐强"
 
 msgid "Fade Out"
 msgstr "渐弱"
+
+msgctxt "drawing"
+msgid "Fall"
+msgstr "下降"
 
 msgctxt "preset"
 msgid "Falling Eighths"
@@ -2907,6 +2964,10 @@ msgstr "增益工具。上下拖移音频片段来更改它的音量"
 
 msgid "Gate"
 msgstr "门"
+
+msgctxt "drawing"
+msgid "Gate"
+msgstr "门控"
 
 msgctxt "search"
 msgid "Gate"
@@ -3616,6 +3677,10 @@ msgstr "键盘移调，用于 MIDI 键盘和音乐键入。连按可还原"
 msgid "Keys"
 msgstr "按键"
 
+msgctxt "category"
+msgid "Keys"
+msgstr "键盘"
+
 msgid "Keys that move little from chord to chord"
 msgstr "和弦之间移动很小的键盘"
 
@@ -3700,6 +3765,10 @@ msgstr "稍后"
 
 msgid "Layer Fade"
 msgstr "力度层渐变"
+
+msgctxt "category"
+msgid "Lead"
+msgstr "主音"
 
 msgctxt "preset"
 msgid "Lead Dotted"
@@ -3821,6 +3890,9 @@ msgstr "青柠色"
 msgctxt "search"
 msgid "Limiter"
 msgstr "限制器 限幅器 压限"
+
+msgid "Line after Point {n}"
+msgstr "第 {n} 个点之后的线"
 
 msgid "Link or Address"
 msgstr "链接或地址"
@@ -4066,6 +4138,9 @@ msgstr "宏 3"
 msgid "Macro 4"
 msgstr "宏 4"
 
+msgid "Macros"
+msgstr "宏"
+
 msgctxt "alternatives"
 msgid "Main"
 msgstr "主版本"
@@ -4170,6 +4245,9 @@ msgctxt "advice"
 msgid "Match them"
 msgstr "请让它们一致"
 
+msgid "Matrix"
+msgstr "矩阵"
+
 msgid "Maximum"
 msgstr "最大"
 
@@ -4210,6 +4288,9 @@ msgstr "消息太大。"
 
 msgid "Messages"
 msgstr "消息"
+
+msgid "Metal"
+msgstr "金属"
 
 msgid "Method"
 msgstr "依据"
@@ -4366,6 +4447,12 @@ msgctxt "music"
 msgid "Mode"
 msgstr "调式"
 
+msgid "Modulate With"
+msgstr "调制源"
+
+msgid "Modulate with {source}"
+msgstr "用“{source}”调制"
+
 msgid "Modulation"
 msgstr "调制"
 
@@ -4388,7 +4475,7 @@ msgstr "监听已静音，因为 Mac 的麦克风和扬声器之间可能产生�
 msgid "Mono"
 msgstr "单声道"
 
-msgctxt "voices"
+msgctxt "notes"
 msgid "Mono"
 msgstr "单音"
 
@@ -4523,6 +4610,9 @@ msgstr "Moss 无法检查 {path}。请选取其他文件夹。{error}"
 
 msgid "Moss couldn’t read {path}. Check the folder permissions. {error}"
 msgstr "Moss 无法读取 {path}。请检查文件夹的权限。{error}"
+
+msgid "Moss couldn’t read “{name}”. Check the permissions of its file."
+msgstr "Moss 无法读取“{name}”。请检查这个文件的权限。"
 
 msgid "Moss couldn’t remember this folder. Choose a folder with a Unicode name."
 msgstr "Moss 无法记住这个文件夹。请选取名称为 Unicode 的文件夹。"
@@ -4758,6 +4848,9 @@ msgstr "请将音符往前移，使其不超出项目范围。"
 msgid "Move the playhead to the start of the MIDI region or later."
 msgstr "请将播放头移到 MIDI 片段的开头或之后。"
 
+msgid "Move the preset “{name}” to the Trash?"
+msgstr "要将预置“{name}”移到废纸篓吗？"
+
 msgid "Move the project “{name}” to the Trash?"
 msgstr "要将项目“{name}”移到废纸篓吗？"
 
@@ -4825,6 +4918,9 @@ msgstr "运动"
 msgid "Movement in a bass without mud"
 msgstr "让贝斯动起来，又不浑浊"
 
+msgid "Moves nothing yet"
+msgstr "还没有控制任何参数"
+
 msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
 msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和录下的都是移调后的音符。"
 
@@ -4883,6 +4979,9 @@ msgstr "并轨结果中没有来源最新的声音，所以只将来源静音，
 msgid "My Info"
 msgstr "我的简介"
 
+msgid "My Presets"
+msgstr "我的预置"
+
 msgid "Name"
 msgstr "名称"
 
@@ -4892,6 +4991,9 @@ msgstr "名字"
 
 msgid "Name Macro"
 msgstr "给宏命名"
+
+msgid "Name Preset"
+msgstr "给预置命名"
 
 msgid "Name Recording"
 msgstr "给录音命名"
@@ -5019,6 +5121,9 @@ msgstr "最新的在前"
 msgid "New…"
 msgstr "新建…"
 
+msgid "Next Preset"
+msgstr "下一个预置"
+
 msgctxt "preset"
 msgid "Ninth in Key"
 msgstr "调内九和弦"
@@ -5102,6 +5207,9 @@ msgstr "没有匹配的插件"
 
 msgid "No matching plug-ins."
 msgstr "没有匹配的插件。"
+
+msgid "No matching presets"
+msgstr "没有匹配的预置"
 
 msgid "No notes found. Try a solo voice or bass, or transpose the whole region."
 msgstr "没有找到音符。请换成单独的人声或贝斯，或者对整个片段移调。"
@@ -5392,6 +5500,9 @@ msgctxt "preset"
 msgid "One Shot"
 msgstr "单次"
 
+msgid "One Way"
+msgstr "单向"
+
 msgid "One bus mixes all tracks."
 msgstr "一条总线混合所有轨道。"
 
@@ -5576,9 +5687,16 @@ msgstr "振荡器 A"
 msgid "Osc B"
 msgstr "振荡器 B"
 
+msgid "Oscillator"
+msgstr "振荡器"
+
 msgid "Oscillators"
 msgstr "振荡器"
 
+msgid "Other"
+msgstr "其他"
+
+msgctxt "category"
 msgid "Other"
 msgstr "其他"
 
@@ -5676,6 +5794,10 @@ msgstr "自定音"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
+
+msgctxt "category"
+msgid "Pad"
+msgstr "铺底"
 
 msgctxt "preset"
 msgid "Pad Bed"
@@ -5974,11 +6096,18 @@ msgstr "播放位置在这个分段之外。请停止播放，或将播放头移
 msgid "Playback starts a moment later, so everyone starts at the same time."
 msgstr "播放会晚一点点开始，这样大家才能同时开始。"
 
+msgid "Playing"
+msgstr "播放中"
+
 msgid "Playing alone"
 msgstr "正在单独播放"
 
 msgid "Playing together"
 msgstr "正在一起播放"
+
+msgctxt "category"
+msgid "Pluck"
+msgstr "弹拨"
 
 msgid "Plucks and short leads"
 msgstr "拨弦和短促的主音"
@@ -5998,6 +6127,9 @@ msgstr "插件"
 
 msgid "Podcast and narration"
 msgstr "播客和旁白"
+
+msgid "Point {n}"
+msgstr "第 {n} 个点"
 
 msgid "Point {n} {what}"
 msgstr "点 {n} {what}"
@@ -6071,6 +6203,9 @@ msgstr "{key} 的压力（{pressure}）"
 
 msgid "Preview   ·   {file}    {duration}    ·    Drop to load"
 msgstr "预览   ·   {file}    {duration}    ·    松开以载入"
+
+msgid "Previous Preset"
+msgstr "上一个预置"
 
 msgid "Process"
 msgstr "处理方式"
@@ -6394,6 +6529,9 @@ msgstr "移除 {name}"
 msgid "Remove {n} Sections"
 msgstr "移除 {n} 个段落"
 
+msgid "Remove {pair}"
+msgstr "移除 {pair}"
+
 msgid "Rename"
 msgstr "重新命名"
 
@@ -6444,6 +6582,9 @@ msgstr "给轨道重新命名…"
 
 msgid "Rename Version"
 msgstr "给版本重新命名"
+
+msgid "Rename {name}"
+msgstr "给 {name} 重新命名"
 
 msgid "Rename {n} Regions"
 msgstr "给 {n} 个片段重新命名"
@@ -6502,6 +6643,9 @@ msgstr "替换"
 
 msgid "Replace the linked file with a private copy."
 msgstr "请将链接的文件换成单独的副本。"
+
+msgid "Replace the preset “{name}”?"
+msgstr "要替换预置“{name}”吗？"
 
 msgid "Replace the symbolic link with a regular file to share it."
 msgstr "要共享它，请将符号链接换成普通文件。"
@@ -6654,6 +6798,10 @@ msgstr "右侧到两边"
 msgid "Rim"
 msgstr "鼓边"
 
+msgctxt "drawing"
+msgid "Rise"
+msgstr "上升"
+
 msgctxt "preset"
 msgid "Riser"
 msgstr "上升音效"
@@ -6756,6 +6904,9 @@ msgstr "仍要保存为新项目吗？"
 msgid "Save As…"
 msgstr "保存为…"
 
+msgid "Save Preset"
+msgstr "保存预置"
+
 msgid "Save Without It"
 msgstr "不带此文件保存"
 
@@ -6840,6 +6991,9 @@ msgstr "搜索参数"
 
 msgid "Search Plug-ins"
 msgstr "搜索插件"
+
+msgid "Search Presets"
+msgstr "搜索预置"
 
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
@@ -7513,6 +7667,9 @@ msgstr "歌曲调"
 msgid "Songs for streaming services"
 msgstr "在流媒体发布的歌"
 
+msgid "Songs that use it keep their sound."
+msgstr "使用它的歌曲不受影响。"
+
 msgid "Songwriters"
 msgstr "唱作人"
 
@@ -7525,7 +7682,14 @@ msgstr "松开持音踏板（{value}）"
 msgid "Sound"
 msgstr "声音"
 
+msgctxt "synth"
+msgid "Sound"
+msgstr "音色"
+
 msgid "Source"
+msgstr "来源"
+
+msgid "Sources"
 msgstr "来源"
 
 msgid "Sources edited during the bounce were left in place."
@@ -7608,6 +7772,18 @@ msgstr "步进"
 
 msgid "Steps"
 msgstr "步数"
+
+msgctxt "drawing"
+msgid "Steps 16"
+msgstr "16 步"
+
+msgctxt "drawing"
+msgid "Steps 4"
+msgstr "4 步"
+
+msgctxt "drawing"
+msgid "Steps 8"
+msgstr "8 步"
 
 msgid "Steps back for the kick or voice in Side Chain"
 msgstr "给侧链里的底鼓或人声让位"
@@ -7709,6 +7885,10 @@ msgctxt "preset"
 msgid "String Section"
 msgstr "弦乐组"
 
+msgctxt "category"
+msgid "Strings"
+msgstr "弦乐"
+
 msgctxt "preset"
 msgid "Strings"
 msgstr "弦乐"
@@ -7744,6 +7924,9 @@ msgstr "录音室小军鼓"
 
 msgid "Sub"
 msgstr "低音"
+
+msgid "Sub + Noise"
+msgstr "低音 + 噪声"
 
 msgctxt "preset"
 msgid "Sub Mono"
@@ -7794,6 +7977,10 @@ msgstr "扫频"
 msgid "Sweep Time"
 msgstr "扫频时间"
 
+msgid "Swing"
+msgstr "摇摆"
+
+msgctxt "drawing"
 msgid "Swing"
 msgstr "摇摆"
 
@@ -7886,6 +8073,9 @@ msgstr "铃鼓"
 
 msgid "Tape"
 msgstr "磁带"
+
+msgid "Target"
+msgstr "目标"
 
 msgid "Target Level"
 msgstr "目标电平"
@@ -8161,6 +8351,9 @@ msgstr "电平保持不变。"
 msgid "The list of favorite plug-ins is damaged. Move {path} aside to start a new list."
 msgstr "插件的个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
 
+msgid "The list of favorites is damaged. Move {path} aside to start a new list."
+msgstr "个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
+
 msgid "The loop ends where the comp changes takes. Move the end of the loop a little, then try again."
 msgstr "循环的结尾正好在合成切换分段的位置。请稍微移动循环的结尾，再试一次。"
 
@@ -8238,6 +8431,12 @@ msgstr "插件已插入。请检查最近使用的插件列表的权限。{error
 
 msgid "The plug-ins on “{name}” made no sound when its notes were rendered, so others hear nothing there. Check the instrument, and then choose Track > Render Track for Others."
 msgstr "渲染“{name}”的音符时，插件没有发出声音，所以其他人在那里什么也听不到。请检查乐器，然后选取“轨道 > 为其他人渲染轨道”。"
+
+msgid "The preset could not be renamed"
+msgstr "无法给预置重新命名"
+
+msgid "The preset could not be saved"
+msgstr "无法存储预置"
 
 msgid "The process cannot access the file because it is being used by another process. (os error {n})"
 msgstr "另一个程序正在使用这个文件（错误 {n}）"
@@ -8473,6 +8672,9 @@ msgstr "已经有名为“{name}”的文件。请选取其他名称。"
 msgid "There is already a plug-in group named “{name}”. Enter another name."
 msgstr "已经有名为“{name}”的插件组。请输入其他名称。"
 
+msgid "There is already a preset named “{name}”. Choose another name."
+msgstr "已经有名为“{name}”的预置。请换一个名称。"
+
 msgid "There is already a template named “{name}”. Choose another name."
 msgstr "已经有名为“{name}”的模板。请换一个名称。"
 
@@ -8496,6 +8698,9 @@ msgstr "没有循环范围。请先在标尺中拖出一个。"
 
 msgid "There is no plug-in group named “{name}”."
 msgstr "没有名为“{name}”的插件组。"
+
+msgid "There is no preset named “{name}”."
+msgstr "没有名为“{name}”的预置。"
 
 msgid "There is no sound in it."
 msgstr "其中没有声音。"
@@ -8816,6 +9021,9 @@ msgstr "在播放头处更改拍号…"
 
 msgid "Time Signature at Bar {bar}"
 msgstr "第 {bar} 小节的拍号"
+
+msgid "Time {time}, Level {level}"
+msgstr "时间 {time}，电平 {level}"
 
 msgctxt "why"
 msgid "Timed out"
@@ -9220,11 +9428,20 @@ msgstr "版本"
 msgid "Version {number}"
 msgstr "版本 {number}"
 
+msgid "Via"
+msgstr "经由"
+
+msgid "Via: {name}"
+msgstr "经由：{name}"
+
 msgid "Vibrato  {percent}%"
 msgstr "颤音  {percent}%"
 
 msgid "View"
 msgstr "显示"
+
+msgid "Vocal"
+msgstr "人声"
 
 msgctxt "preset"
 msgid "Vocal Chamber"
@@ -9456,6 +9673,9 @@ msgstr "显示屏显示的内容。\n收到 MIDI 时，圆点会亮起。"
 msgid "What this track records from"
 msgstr "这个轨道的录音来源"
 
+msgid "What you save with Save As… is here."
+msgstr "用“保存为…”保存的预置在这里。"
+
 msgid "What's New in Moss"
 msgstr "Moss 新功能"
 
@@ -9624,8 +9844,8 @@ msgstr "你监听的输入不经过此插件。录好的片段会使用其所有
 msgid "You monitor this input without {items}. Only recorded regions can use another person’s plug-ins."
 msgstr "你监听的输入不经过{items}。只有录好的片段才能使用其他人的插件。"
 
-msgid "You moved {thing} into {stack}"
-msgstr "你后来将 {thing} 移到了 {stack:thing} 中"
+msgid "You moved {track} into {stack}"
+msgstr "你后来将 {track:thing} 移到了 {stack:thing} 中"
 
 msgid "You play on alone. You join at the next start."
 msgstr "你在单独继续播放。下次播放时你会加入。"
@@ -10917,6 +11137,9 @@ msgstr "这个发送已移除"
 msgid "this slot needs a newer Moss"
 msgstr "这个插槽需要更高版本的 Moss"
 
+msgid "this source already moves this knob"
+msgstr "这个来源已经在控制这个旋钮"
+
 msgid "this step is not in the history of the project"
 msgstr "项目的历史记录中没有这个步骤"
 
@@ -11282,12 +11505,6 @@ msgstr "{name}  ·  位于  {position}"
 msgid "{name}   until  {position}"
 msgstr "{name}  ·  结束于  {position}"
 
-msgid "{name} Both Directions"
-msgstr "{name} 双向"
-
-msgid "{name} Via"
-msgstr "{name} 经由"
-
 msgctxt "why"
 msgid "{name} changed since you allowed it. Answer in the Moss window. After a decline, let it ask again in Settings → Agents"
 msgstr "{name} 在你允许之后有了改动。请在 Moss 窗口中回答。如果你拒绝了，可以在“设置 > 智能体”中允许它再次询问"
@@ -11544,8 +11761,8 @@ msgstr "{who} 接手了“{track}”上的{items}。"
 msgid "{who} is recording on “{track}”. Wait until the recording is finished."
 msgstr "{who} 正在“{track}”上录音。请等录音结束。"
 
-msgid "{who} moved {thing} into {stack}"
-msgstr "{who} 后来将 {thing} 移到了 {stack:thing} 中"
+msgid "{who} moved {track} into {stack}"
+msgstr "{who} 后来将 {track:thing} 移到了 {stack:thing} 中"
 
 msgctxt "moved"
 msgid "{who} removed its section"
@@ -11609,6 +11826,12 @@ msgstr "第 {bar} 小节的“{name}”"
 
 msgid "“{name}” clipped. Try Overload Protection Only."
 msgstr "“{name}”削波了。请试试“仅过载保护”。"
+
+msgid "“{name}” comes from a newer version of Moss. Update Moss and try again."
+msgstr "“{name}”来自更高版本的 Moss。请更新 Moss，然后再试一次。"
+
+msgid "“{name}” comes with Moss. Save it under another name to change it."
+msgstr "“{name}”是 Moss 自带的。要更改它，请用另一个名称存储。"
 
 msgid "“{name}” could not be prepared in time. Try again."
 msgstr "“{name}”没有及时准备好。请再试一次。"
@@ -11682,6 +11905,9 @@ msgstr "“{name}”已损坏"
 
 msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
 msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is damaged. Move it to the Trash."
+msgstr "“{name}”已损坏。请将它移到废纸篓。"
 
 msgid "“{name}” is frozen already."
 msgstr "“{name}”已经冻结。"

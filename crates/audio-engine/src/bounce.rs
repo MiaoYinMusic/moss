@@ -309,7 +309,7 @@ impl Job {
 
 #[cfg(test)]
 mod tests {
-    use moss_project_model::TICKS_PER_QUARTER as BEAT;
+    use moss_project_model::{Bpm, TICKS_PER_QUARTER as BEAT, TempoMap, TimeSignature};
 
     use super::*;
     use crate::engine::playback_plan::{Fade, PlanClip, PlanNote, PlanTrack};
@@ -413,7 +413,7 @@ mod tests {
 
     /// Frames per beat of [`song`].
     fn beat(rate: f64) -> f64 {
-        moss_project_model::Bpm::default().samples_per_tick(rate) * BEAT as f64
+        Bpm::default().samples_per_tick(rate) * BEAT as f64
     }
 
     /// Some plugins wake up with a timer, some time after the first blocks.
@@ -466,7 +466,8 @@ mod tests {
     /// An LFO that keeps time with the song would be heard to jump in an echo.
     #[test]
     fn the_transport_goes_on_behind_the_song() {
-        struct Clock(Arc<std::sync::Mutex<Vec<i64>>>);
+        type Heard = (i64, f64, (u8, u8));
+        struct Clock(Arc<std::sync::Mutex<Vec<Heard>>>);
         impl AudioProcessor for Clock {
             fn process(
                 &mut self,
@@ -476,18 +477,30 @@ mod tests {
                 left: &mut [f32],
                 _: &mut [f32],
             ) {
-                self.0.lock().unwrap().push(transport.position_samples);
+                let Transport {
+                    position_samples,
+                    bpm,
+                    time_signature,
+                    ..
+                } = *transport;
+                let heard = (position_samples, bpm, time_signature);
+                self.0.lock().unwrap().push(heard);
                 left.fill(1.0);
             }
         }
         let mut song = song();
         song.tracks.remove(0);
-        for start in [0, 2 * BEAT] {
+        // Both are told in their frame, also there.
+        let mut changing = song.clone();
+        changing.bars.set(4 * BEAT, TimeSignature::new(3, 4));
+        let faster = Bpm::new(150.).unwrap();
+        changing.tempo = TempoMap::new(Bpm::default(), [(5 * BEAT + 1234, faster, None)]);
+        for (song, start) in [(&song, 0), (&song, 2 * BEAT), (&changing, 2 * BEAT)] {
             let render = |tail| {
                 let heard = Arc::default();
                 let clock: Box<dyn AudioProcessor> = Box::new(Clock(Arc::clone(&heard)));
                 let range = start..start + BEAT;
-                render_offline_with(&song, vec![(2, 0, clock)], range, tail, RATE, go_on);
+                render_offline_with(song, vec![(2, 0, clock)], range, tail, RATE, go_on);
                 Arc::into_inner(heard).unwrap().into_inner().unwrap()
             };
             let played = render(Tail::Playing { may_return: false });

@@ -2,9 +2,12 @@
 //! table, so not on the audio thread.
 
 use super::{
+    filter::Response,
+    noise::Noise,
     osc::{Aim, Oscillator, Room, UNISON, Warp},
     step::STEP,
     tables::{self, FRAMES, Table},
+    transform::transform,
 };
 use moss_sound_kit::octaves;
 
@@ -69,4 +72,34 @@ pub fn table_picture(table: usize, frames: usize, points: usize) -> Vec<Vec<f32>
     };
     let picture = |frame| cycle(wave(frame), 0, 0., wave(frame), points);
     (0..frames).map(picture).collect()
+}
+
+/// A wave of a table at a position in percent, for a list of all: it is not built for that. Its
+/// loudest point is 1, and the number of points has to be a power of two.
+pub fn table_sketch(table: usize, position: f64, points: usize) -> Vec<f32> {
+    tables::sketch(table, position * 0.01, points)
+}
+
+/// The noise of a voice in so many points. `color` is the place in the menu.
+pub fn noise(color: usize, points: usize) -> Vec<f32> {
+    let mut noise = Noise::new(5);
+    (0..points).map(|_| noise.sample(color)).collect()
+}
+
+/// What the filter makes of a cycle that comes so many times in a second. The number of its
+/// points has to be a power of two.
+pub fn filtered(cycle: &[f32], filter: &Response, hertz: f64) -> Vec<f32> {
+    let points = cycle.len();
+    let mut wave: Vec<_> = cycle.iter().map(|x| [f64::from(*x), 0.]).collect();
+    transform(&mut wave, -1.);
+    for k in 0..=points / 2 {
+        let loud = filter.at(hertz * k as f64);
+        let gain = octaves(loud / (20. * std::f64::consts::LOG10_2)) / points as f64;
+        wave[k] = wave[k].map(|x| x * gain);
+        if k > 0 && k < points / 2 {
+            wave[points - k] = wave[points - k].map(|x| x * gain);
+        }
+    }
+    transform(&mut wave, 1.);
+    wave.iter().map(|[x, _]| *x as f32).collect()
 }

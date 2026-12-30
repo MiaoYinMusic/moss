@@ -70,7 +70,7 @@ fn with_shift(key: &str) -> Option<char> {
 ///
 /// Ctrl alone, or with Shift, is Command. Ctrl with Alt is a Control key, since that is how the
 /// Control keys of Logic are pressed here. So is a key with Super, which belongs to the desktop:
-/// no view has a Control key of its own.
+/// hardly any view has a Control key of its own.
 pub(crate) fn as_mac(m: Modifiers) -> Modifiers {
     let is_command = m.control && !m.alt && !m.platform;
     Modifiers {

@@ -35,6 +35,7 @@ use crate::{widgets, widgets::theme};
 mod alternatives;
 mod global_tracks;
 mod mixing;
+mod modulation;
 
 const COLOURS: [(Text, Option<u32>); 8] = [
     (n!("Default"), None),
@@ -127,6 +128,17 @@ pub enum Popup {
     },
     /// A knob, for its automation.
     Knob(Automated),
+    /// The sources of a Wave Synth for one of its targets.
+    Modulate {
+        slot: SlotId,
+        target: usize,
+    },
+    /// What turns up how far a source moves a target.
+    Via {
+        slot: SlotId,
+        source: usize,
+        target: usize,
+    },
     /// Which global tracks one sees.
     GlobalTracks,
     /// The selected sections of the song.
@@ -189,6 +201,8 @@ impl Popup {
                 | Self::Knobs { .. }
                 | Self::Curve { .. }
                 | Self::Knob(_)
+                | Self::Modulate { .. }
+                | Self::Via { .. }
                 | Self::GlobalTracks
                 | Self::Sections
                 | Self::Markers { .. }
@@ -232,6 +246,8 @@ impl Popup {
             Self::Parameters { .. } | Self::Knobs { .. } => "menu-parameters",
             Self::Curve { .. } => "menu-curve",
             Self::Knob(_) => "menu-knob",
+            Self::Modulate { .. } => "menu-modulate",
+            Self::Via { .. } => "menu-via",
             Self::GlobalTracks => "menu-global-tracks",
             Self::Sections => "menu-sections",
             Self::Markers { .. } => "menu-markers",
@@ -328,7 +344,7 @@ fn dimmed(label: impl Into<SharedString>) -> Item {
     }
 }
 
-fn heading(label: &'static str) -> Item {
+fn heading(label: impl Into<SharedString>) -> Item {
     Item {
         is_heading: true,
         ..choice(label, false, |_, _| {})
@@ -989,6 +1005,12 @@ impl ProjectWindow {
             Popup::Knobs { track, lane, slot } => self.knob_items(track, lane, slot, cx),
             Popup::Curve { track, of, at } => self.curve_items(track, of, at, cx),
             Popup::Knob(of) => self.knob_menu(of, cx),
+            Popup::Modulate { slot, target } => self.source_items(slot, target, cx),
+            Popup::Via {
+                slot,
+                source,
+                target,
+            } => self.via_items(slot, (source, target), cx),
             Popup::GlobalTracks => self.global_items(cx),
             Popup::GlobalColour => self.global_colours(cx),
             Popup::Signatures(at) => self.signature_items(at, cx),

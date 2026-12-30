@@ -64,6 +64,17 @@ impl Controls {
         }
     }
 
+    /// Several at once, such as a whole sound. A table can take many milliseconds, so none of
+    /// them turns before all tables are there.
+    pub fn set_all(&self, knobs: &[(u16, f64)]) {
+        for (id, value) in knobs {
+            prepare(*id, *value);
+        }
+        for (id, value) in knobs {
+            self.set(*id, *value);
+        }
+    }
+
     /// What the newest note of a Wave Synth does. A window asks for each of its pictures, and
     /// the first time the answer is still `None`.
     pub fn shown(&self) -> Option<wave::View> {

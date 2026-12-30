@@ -2,15 +2,15 @@
 //! and the two halves with the light that slides between them.
 
 use gpui::{
-    AnimationPhase, AnyView, App, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, Rgba,
-    Stateful, StyleRefinement, Window, div, prelude::*, px,
+    AnyView, App, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, Rgba, Stateful,
+    StyleRefinement, Window, div, prelude::*, px,
 };
 use moss_project_session::{Session, SharingStatus};
 use moss_ui_kit::words;
 
 use crate::presenters::people;
 use crate::project_window::people_panel::PersonData;
-use crate::{widgets, widgets::theme};
+use crate::widgets::{self, mix, theme};
 
 /// Between the parts of the capsule.
 pub const GAP: f32 = 2.0;
@@ -533,11 +533,6 @@ impl Light {
         let part = ((width * self.way - x + 3.0) / 8.0).clamp(0.0, 1.0);
         mix(color, self.color(), part * part * (3.0 - 2.0 * part))
     }
-}
-
-/// Without the detour through other hues that `Hsla` would make.
-fn mix(from: impl Into<Rgba>, to: impl Into<Rgba>, part: f32) -> Rgba {
-    AnimationPhase(part).interpolate(from.into(), to.into())
 }
 
 fn label(on: bool) -> &'static str {
