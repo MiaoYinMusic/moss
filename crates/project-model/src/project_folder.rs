@@ -113,9 +113,9 @@ impl Disk {
         }
         self.asked = until;
         for folder in &self.folders {
-            project_file::if_possible(folder.sync_all())?;
+            project_file::if_possible(project_file::sync_names(folder))?;
         }
-        self.log.sync_data()?;
+        project_file::sync_log(&self.log)?;
         self.folders.clear();
         self.confirmed = until;
         Ok(())
@@ -597,7 +597,9 @@ impl ProjectFolder {
         }
     }
 
-    /// A new folder with the same files, these changes, and no invitation.
+    /// A new folder with the same files, these changes, and no invitation. The disk has confirmed
+    /// all of it, except for the window and the inputs, which a power cut may take, and on a Mac
+    /// the name of the folder itself, see [`Self::create`].
     pub(crate) fn copy_to<'a>(
         &self,
         path: &Path,
@@ -609,7 +611,11 @@ impl ProjectFolder {
         let copied = copy_files(&self.files(), &copy.files())
             .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
-            .and_then(|()| copy.with_changes(changes, open));
+            .and_then(|()| copy.with_changes(changes, open))
+            .and_then(|mut copy| match copy.flush() {
+                Ok(()) => Ok(copy),
+                Err(error) => Err(FolderError::Io(path.to_owned(), error)),
+            });
         if copied.is_err() {
             // Half a copy is of no use, and it would be in the way of the next
             // attempt. There was nothing here before.
@@ -690,14 +696,37 @@ impl ProjectFolder {
     }
 
     pub(crate) fn append(&mut self, change: &Change, local: bool) -> io::Result<()> {
-        // Otherwise an immediate acknowledgement looks just like a
-        // change received from another computer of the same person.
+        if local {
+            self.append_session(change)?;
+        }
+        self.append_record(0, &change.to_bytes())
+    }
+
+    /// The same for an edit of one's own. The next start takes it as a sign that all before it
+    /// has been looked at. If that is not so, `told` says how far, as in [`Self::told`], and the
+    /// disk takes both or none.
+    pub(crate) fn append_with_note(
+        &mut self,
+        change: &Change,
+        told: Option<(ChangeId, ChangeId)>,
+    ) -> io::Result<()> {
+        let Some((alternative, through)) = told else {
+            return self.append(change, true);
+        };
+        self.append_session(change)?;
+        let note = told_record(alternative, through)?;
+        self.append_records(vec![record(0, &change.to_bytes())?, note])
+    }
+
+    /// Otherwise an immediate acknowledgement looks just like a change received from another
+    /// computer of the same person.
+    fn append_session(&mut self, change: &Change) -> io::Result<()> {
         let session = change.id.session;
-        if local && self.session != Some(session) {
+        if self.session != Some(session) {
             self.append_record(2, &session.to_le_bytes())?;
             self.session = Some(session);
         }
-        self.append_record(0, &change.to_bytes())
+        Ok(())
     }
 
     /// What has come from the server at once: the number of each change, and the change itself if
@@ -746,14 +775,9 @@ impl ProjectFolder {
         self.write(&[])
     }
 
-    /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
-    /// a record of its own.
+    /// See [`Logged::Told`].
     pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
-        let through = through.to_bytes();
-        match alternative {
-            ChangeId::MAIN => self.append_record(3, &through),
-            _ => self.append_record(6, &[alternative.to_bytes(), through].concat()),
-        }
+        self.append_records(vec![told_record(alternative, through)?])
     }
 
     /// See [`Logged::Going`]. Versions up to 0.2.13 skip this. Never write more behind it: a
@@ -825,13 +849,17 @@ impl ProjectFolder {
     }
 
     fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
-        let record = record(kind, payload)?;
+        self.append_records(vec![record(kind, payload)?])
+    }
+
+    /// The disk takes all of these or none.
+    fn append_records(&mut self, records: Vec<Vec<u8>>) -> io::Result<()> {
         match &mut self.held {
             Some(held) => {
-                held.push(record);
+                held.extend(records);
                 Ok(())
             }
-            None => self.write(&[record]),
+            None => self.write(&together(records)?),
         }
     }
 
@@ -860,15 +888,15 @@ impl ProjectFolder {
         self.append_record(kind, contents).unwrap();
     }
 
-    /// Makes all writes to the log fail, as on a full disk.
-    #[cfg(test)]
-    pub(crate) fn break_log(&mut self) {
+    /// Makes all writes to the log fail, as on a full disk. For tests.
+    #[doc(hidden)]
+    pub fn break_log(&mut self) {
         self.log = File::open(self.path.join(LOG)).unwrap();
     }
 
     /// The disk has room again.
-    #[cfg(test)]
-    pub(crate) fn mend_log(&mut self) {
+    #[doc(hidden)]
+    pub fn mend_log(&mut self) {
         let mut options = File::options();
         let log = options.read(true).write(true).open(self.path.join(LOG));
         self.log = log.unwrap();
@@ -884,6 +912,12 @@ impl ProjectFolder {
         let log = std::mem::replace(&mut disk.log, File::open(nothing).unwrap());
         assert!(disk.flush(self.log_length).is_err());
         disk.log = log;
+    }
+
+    /// So much of the log is on the disk itself. For tests.
+    #[doc(hidden)]
+    pub fn confirmed(&self) -> u64 {
+        lock_disk(&self.disk).confirmed
     }
 
     /// Waits until everything is on the disk itself, so that it would survive a
@@ -971,8 +1005,10 @@ fn lock(path: &Path) -> Result<FolderLock, FolderError> {
     }
 }
 
+/// The disk gets all of them with their names, and has them after the next flush of a log there.
 fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
     project_file::check_directory(from)?;
+    let mut files = Vec::new();
     for file in fs::read_dir(from)? {
         let file = file?;
         let name = file.file_name();
@@ -985,10 +1021,11 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
             fs::create_dir(&to)?;
             copy_files(&file.path(), &to)?;
         } else {
-            project_file::copy(&file.path(), &to)?;
+            files.push((file.path(), to));
         }
     }
-    Ok(())
+    project_file::copy_all(&files)?;
+    project_file::if_possible(project_file::sync_folder(to))
 }
 
 fn unused_name(path: &Path) -> PathBuf {
@@ -1102,6 +1139,16 @@ fn together(mut records: Vec<Vec<u8>>) -> io::Result<Vec<Vec<u8>>> {
         records.insert(0, record(8, &sums)?);
     }
     Ok(records)
+}
+
+/// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has a
+/// record of its own.
+fn told_record(alternative: ChangeId, through: ChangeId) -> io::Result<Vec<u8>> {
+    let through = through.to_bytes();
+    match alternative {
+        ChangeId::MAIN => record(3, &through),
+        _ => record(6, &[alternative.to_bytes(), through].concat()),
+    }
 }
 
 fn is_change(record: &[u8]) -> bool {

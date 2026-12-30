@@ -212,6 +212,7 @@ impl Session {
         let moved = missing.into_iter().map(|(slot, _)| slot).collect();
         self.sounds.song_changed(&mut self.core, &moved);
         self.crossings.clear();
+        self.sharing.forget_take_backs(&mut self.core);
         self.agent_seen = None;
         self.loops_failed = false;
         let here = self.core.engine.playhead().max(0.0) as Ticks;

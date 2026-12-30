@@ -1442,6 +1442,30 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_an_m4a_file_is_known_before() {
+        let file = TemporaryFile::new("part");
+        for (rate, hz) in RATES {
+            for seconds in [5, 60] {
+                let mut seed = 1_u32;
+                let mut song = tone(&[(-12.0, seconds)]);
+                // An encoder needs all its bits for noise.
+                for sample in &mut song {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    *sample += 0.05 * (seed as i32 as f32 / i32::MAX as f32);
+                }
+                let (chosen, off) = (format(FileKind::M4a, rate), Normalize::Off);
+                write(file.path(), &mut song, chosen, None, off, true, |_| true).unwrap();
+                let bytes = fs::metadata(file.path()).unwrap().len() as f64;
+                let share = bytes / chosen.expected_bytes(f64::from(seconds as u32));
+                assert!(
+                    (0.93..1.07).contains(&share),
+                    "{hz} Hz, {seconds} s: {share}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_m4a_file_says_its_levels_and_reaches_its_target() {
         let file = TemporaryFile::new("part");
         for (rate, hz) in RATES {

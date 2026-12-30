@@ -1,0 +1,109 @@
+# scripts/ui-tests/run-one-window.sh target/bounce-range scripts/ui-tests/bounce-range.txt --demo --clips 60
+# What a bounce contains: chosen by name, dragged in the picture, moved with the keys and typed.
+window main
+size 1440,928
+wait-idle
+
+# Without a cycle it is the whole song. Selected regions are offered and never proposed.
+click 521,250
+wait-idle
+key cmd-b
+wait-for #bounce-ok
+wait-for #bounce-start "1 1 1 1"
+wait-idle
+shot whole.png
+click #bounce-selected
+wait-idle
+shot selected.png
+text selected.txt
+key escape
+wait-gone #bounce-ok
+
+# U makes a cycle of the selected region, and then the window begins with it.
+key u
+wait-state "on true"
+key cmd-b
+wait-for #bounce-ok
+wait-idle
+shot cycle.png
+text cycle.txt
+
+# Both edges and the middle go with the pointer, by whole bars.
+click #bounce-song
+wait-idle
+down #bounce-out
+move #bounce-out+-120,0
+wait-idle
+shot dragging.png
+up #bounce-out+-120,0
+wait-idle
+drag #bounce-in #bounce-in+60,0
+drag #bounce-range #bounce-range+30,0
+move 20,888
+wait-idle
+shot dragged.png
+text dragged.txt
+
+# A wrong text stays, says so and bounces nothing. Then a right one.
+click #bounce-end
+key cmd-a
+type x
+wait-for #bounce-problem "Enter a bar"
+shot wrong.png
+key cmd-a
+type 7
+key tab
+wait-for #bounce-end "7 1 1 1"
+click #bounce-start
+key cmd-a
+type 3 2
+key tab
+wait-for #bounce-start "3 2 1 1"
+wait-idle
+shot typed.png
+
+# From here to the file without the mouse: back over Start and the names to both edges.
+key shift-tab
+key shift-tab
+key shift-tab
+key left
+wait-for #bounce-end "6 1 1 1"
+key shift-tab
+key left
+wait-for #bounce-start "3 1 1 1"
+shot keys.png
+choose Range.wav
+key enter
+wait-state "Bounced to “Range.wav”" 60
+
+# Frame by frame, as the edges go to another range.
+key cmd-b
+wait-for #bounce-ok
+wait-idle
+motion on
+click #bounce-song
+shot motion-0.png
+wait 0.016
+shot motion-1.png
+wait 0.064
+shot motion-2.png
+wait 0.08
+shot motion-3.png
+wait 0.4
+shot motion-4.png
+motion reduced
+click #bounce-cycle
+shot reduced.png
+motion off
+key escape
+wait-gone #bounce-ok
+
+# The lowest window that macOS allows.
+size 1120,508
+key cmd-b
+wait-for #bounce-ok
+wait-idle
+shot lowest.png
+key escape
+wait-gone #bounce-ok
+quit

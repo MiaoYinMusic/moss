@@ -4,7 +4,9 @@
 //! No Moss can share alternatives yet. So the model of Ben's does here what his window will do
 //! one day.
 
-use moss_media_files::{Format, Sound, write_wav};
+use std::collections::BTreeSet;
+
+use moss_media_files::{Format, Sound, Store, write_wav};
 use moss_project_model::{
     AllSongs, Alternative, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
     NewNote, NewPrint, NewRecording, NewVersion, PersonId, Project, SlotId, TICKS_PER_QUARTER,
@@ -14,12 +16,13 @@ use moss_sharing::{Client, ClientConfig};
 use serde::Serialize;
 
 use super::*;
+use crate::MissingFiles;
 use crate::PersonState;
 use crate::sharing::CREATION;
 use crate::sharing::file_transfers::Pace;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
-use crate::{BounceRange, RegionSound, SAMPLE_RATE, SlotStatus, Template};
+use crate::{BounceRange, RegionSound, SAMPLE_RATE, Session, SlotStatus, Template, TemplateCopy};
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
 fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
@@ -437,6 +440,65 @@ fn a_copy_waits_for_a_recording_that_only_an_alternative_plays() {
     }
 }
 
+/// Whoever is there can still be sending it, and Moss knows of that only when it has come. So it
+/// says of no file too early that nobody has it: the copy would be silent there for good.
+#[test]
+fn a_file_that_nobody_has_is_told_apart() {
+    let (mut a, mut b, voice) = together_and_quick();
+    b.sharing.files.pace.quiet = Duration::from_millis(50);
+    let (take, bytes) = record_without_the_file(&mut b);
+    let is_absent = |rig: &Rig| rig.sharing.files.is_absent(take);
+    until([&mut a, &mut b], "the server does not have it", |[a, b]| {
+        is_everywhere(&[a, b]) && is_absent(a) && is_absent(b)
+    });
+    let missing = |coming: &[FileHash], nobody: &[FileHash]| MissingFiles {
+        coming: coming.iter().copied().collect(),
+        nobody: nobody.iter().copied().collect(),
+        received: None,
+    };
+    assert_eq!(a.missing_files(), missing(&[take], &[]));
+    b.close();
+    a.until("Ben is gone", |s| s.sharing.people.online().is_empty());
+    assert_eq!(a.missing_files(), missing(&[], &[take]));
+
+    // This one the server has.
+    sing(&mut a, voice, 0, 220.0);
+    a.until("it is there", |s| s.sharing().uploads == Some(0));
+    let clips = a.project().clips_on(voice);
+    let sung = clips.filter_map(|clip| a.project().recording(clip.source));
+    let sung = sung.last().unwrap().file;
+    fs::remove_file(a.core.store.path(&media_hash(sung)).unwrap()).unwrap();
+    assert_eq!(a.missing_files(), missing(&[sung], &[take]));
+    a.sharing.files.look_again();
+    a.until("it is here again", |s| s.missing_files().coming.is_empty());
+    assert_eq!(a.missing_files(), missing(&[], &[take]));
+
+    b.open();
+    b.core.store.put_bytes(&bytes, "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "it comes after all", |[a, _]| {
+        a.missing_files() == MissingFiles::default()
+    });
+}
+
+/// It is often there again after a moment, and then somebody can still have it.
+#[test]
+fn without_a_connection_nobody_knows_who_has_a_file() {
+    let (mut a, mut b, _) = together();
+    b.sharing.files.pace.quiet = Duration::from_millis(50);
+    let (take, _) = record_without_the_file(&mut b);
+    until([&mut a, &mut b], "the server does not have it", |[_, b]| {
+        b.sharing.files.is_absent(take)
+    });
+    a.close();
+    b.until("Anna’s server is gone", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    let missing = b.missing_files();
+    assert_eq!(missing.coming, [take].into());
+    assert!(missing.nobody.is_empty());
+}
+
 /// An instrument of Ben’s.
 fn add_keys(editor: &mut Editor) -> (TrackId, SlotId) {
     let keys = (editor.add_track(TrackKind::Instrument, "Keys", None)).unwrap();
@@ -461,6 +523,19 @@ fn render(editor: &mut Editor, clip: ClipId, slot: SlotId, file: FileHash) {
         length: 4 * TICKS_PER_QUARTER,
     };
     editor.publish_version(version).unwrap();
+}
+
+/// The same with what his effect makes of the only recording that goes through it.
+fn print(editor: &mut Editor, file: FileHash) {
+    let jobs = (editor.project()).print_jobs(editor.me(), |_| true, |_| true, |_, _| false);
+    let print = NewPrint {
+        job: jobs[0].clone(),
+        file,
+        gain: 1.0,
+        bpm: editor.project().bpm(),
+        frames: 48_000,
+    };
+    editor.publish_print(&print).unwrap();
 }
 
 /// Whoever does not have the plug-in hears nothing without them.
@@ -498,15 +573,7 @@ fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
         follow_tempo: false,
     };
     editor.add_recording(voice, take, 0, 0, "Take").unwrap();
-    let jobs = (editor.project()).print_jobs(editor.me(), |_| true, |_| true, |_, _| false);
-    let print = NewPrint {
-        job: jobs[0].clone(),
-        file: FileHash([7; 32]),
-        gain: 1.0,
-        bpm: editor.project().bpm(),
-        frames: 48_000,
-    };
-    editor.publish_print(&print).unwrap();
+    print(editor, FileHash([7; 32]));
     editor.open_alternative(ChangeId::MAIN).unwrap();
     b.sharing.files.look_again();
     agree([&mut a, &mut b]);
@@ -635,6 +702,174 @@ fn a_template_does_not_wait_for_other_alternatives() {
     let rock = Template::named(a.profile.folder(), "Rock").unwrap();
     let copy = a.copy_for(&rock).unwrap();
     assert!(copy.missing() == 1 && a.can_complete(&copy));
+}
+
+/// Ben sings through an effect that only he has, and nobody renders by itself. Returns the effect.
+fn sing_through_an_effect(a: &mut Rig, b: &mut Rig, voice: TrackId, sounds: [&Late; 2]) -> SlotId {
+    for rig in [a, &mut *b] {
+        rig.plugins.uninstall(&effect());
+    }
+    let editor = &mut b.core.editor;
+    let slot = editor.add_slot(voice, Device::Plugin(effect()), None, None);
+    let take = NewRecording {
+        file: sounds[0].file,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, take, 0, 0, "Take").unwrap();
+    print(editor, sounds[1].file);
+    slot.unwrap()
+}
+
+/// A file of Ben’s that arrives only after everybody knows of it.
+struct Late {
+    file: FileHash,
+    bytes: Vec<u8>,
+}
+
+impl Late {
+    fn new(ben: &Rig, bytes: &[u8]) -> Self {
+        // Not in the folder of the song yet.
+        let aside = Store::open(ben.folder().join("aside")).unwrap();
+        Self {
+            file: FileHash(aside.put_bytes(bytes, "wav").unwrap().0),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    fn send(&self, ben: &mut Rig) {
+        ben.core.store.put_bytes(&self.bytes, "wav").unwrap();
+        ben.sharing.files.look_again();
+    }
+}
+
+/// A template that waits only for this file.
+fn template_that_waits_for(late: &Late, a: &mut Rig, b: &mut Rig) -> TemplateCopy {
+    until([&mut *a, b], "she misses only this one", |[a, _]| {
+        a.sharing.missing(&a.core) == BTreeSet::from([late.file])
+    });
+    let rock = Template::named(a.profile.folder(), "Rock").unwrap();
+    let copy = a.copy_for(&rock).unwrap();
+    assert_eq!(copy.missing(), 1);
+    copy
+}
+
+/// It never gives up, and in the end it has everything.
+fn waits_until_it_is_there(copy: TemplateCopy, late: &Late, a: &mut Rig, b: &mut Rig) {
+    until([a, b], "the file is here for the template", |[a, _]| {
+        let is_whole = copy.missing() == 0;
+        assert!(is_whole || a.can_complete(&copy), "it gives up");
+        is_whole
+    });
+    let folder = copy.write(false).unwrap().path.join("files");
+    let store = Store::open(folder).unwrap();
+    assert!(store.contains(&media_hash(late.file)));
+}
+
+#[test]
+fn a_template_waits_on_in_another_alternative() {
+    for is_effect in [false, true] {
+        let (mut a, mut b, voice) = together_and_quick();
+        let slow = b.core.editor.new_alternative("Slow").unwrap();
+        b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+        let sounds = [&b"a voice"[..], b"what the effect makes of it"];
+        let [first, second] = &sounds.map(|bytes| Late::new(&b, bytes));
+        sing_through_an_effect(&mut a, &mut b, voice, [first, second]);
+        let (soon, late) = match is_effect {
+            true => (first, second),
+            false => (second, first),
+        };
+        soon.send(&mut b);
+        let copy = template_that_waits_for(late, &mut a, &mut b);
+        a.core.editor.open_alternative(slow).unwrap();
+        assert!(a.can_complete(&copy), "right after she has gone there");
+        a.sharing.files.project_changed();
+        until(
+            [&mut a, &mut b],
+            "her Moss knows what Slow needs",
+            |[a, _]| {
+                assert!(a.can_complete(&copy), "it gives up");
+                a.sharing.files.knows_elsewhere(slow)
+            },
+        );
+        late.send(&mut b);
+        waits_until_it_is_there(copy, late, &mut a, &mut b);
+    }
+}
+
+/// Nobody needs the first sound any more then, but the template has the song from before.
+#[test]
+fn a_template_waits_on_when_the_effect_is_changed_again() {
+    let (mut a, mut b, voice) = together_and_quick();
+    let sounds = [&b"a voice"[..], b"what the effect made first"];
+    let [take, first] = sounds.map(|bytes| Late::new(&b, bytes));
+    let slot = sing_through_an_effect(&mut a, &mut b, voice, [&take, &first]);
+    take.send(&mut b);
+    let copy = template_that_waits_for(&first, &mut a, &mut b);
+    let settings = b.core.store.put_bytes(b"other settings", "state").unwrap();
+    let editor = &mut b.core.editor;
+    editor.set_slot_state(slot, FileHash(settings.0)).unwrap();
+    let second = FileHash([8; 32]);
+    print(editor, second);
+    until([&mut a, &mut b], "she waits for the new sound", |[a, _]| {
+        assert!(a.can_complete(&copy), "it gives up");
+        let missing = a.sharing.missing(&a.core);
+        missing.contains(&second) && !missing.contains(&first.file)
+    });
+    first.send(&mut b);
+    waits_until_it_is_there(copy, &first, &mut a, &mut b);
+}
+
+/// Ben sings, and deletes the region before a file of it has arrived. Only a template waits for it.
+fn template_of_a_deleted_region() -> (Rig, Rig, TemplateCopy, Late) {
+    let (mut a, mut b, voice) = together_and_quick();
+    let sounds = [&b"a voice"[..], b"what the effect makes of it"];
+    let [take, late] = sounds.map(|bytes| Late::new(&b, bytes));
+    sing_through_an_effect(&mut a, &mut b, voice, [&take, &late]);
+    take.send(&mut b);
+    let copy = template_that_waits_for(&late, &mut a, &mut b);
+    let clip = b.project().clips().next().unwrap().id;
+    b.core.editor.delete_clips(&[clip]).unwrap();
+    until([&mut a, &mut b], "her song needs nothing", |[a, _]| {
+        a.project().clips().len() == 0 && a.sharing.missing(&a.core).is_empty()
+    });
+    (a, b, copy, late)
+}
+
+/// The new client has not been told what the last one was to fetch.
+#[test]
+fn a_template_gets_what_the_song_does_not_need_also_after_a_lost_connection() {
+    let (mut a, mut b, copy, late) = template_of_a_deleted_region();
+    let session: &mut Session = &mut a;
+    session.sharing.connect(&mut session.core);
+    until([&mut a, &mut b], "she is back", |[a, _]| {
+        a.sharing().status == SharingStatus::Connected
+    });
+    late.send(&mut b);
+    waits_until_it_is_there(copy, &late, &mut a, &mut b);
+}
+
+/// The song does not need the file, so it moves without it. Ben stays behind with it.
+#[test]
+fn a_template_gives_up_when_the_song_goes_to_a_server() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, copy, _) = template_of_a_deleted_region();
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    assert!(a.can_complete(&copy));
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    until([&mut a, &mut b], "it has moved", |[a, _]| {
+        !a.sharing().is_host && a.sharing().status == SharingStatus::Connected
+    });
+    assert!(copy.missing() == 1 && !a.can_complete(&copy));
 }
 
 /// A region that somebody has moved to an empty track goes on with its instrument, also when the

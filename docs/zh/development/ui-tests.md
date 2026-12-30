@@ -266,6 +266,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `autopunch` | 用假的麦克风在一段音里自动插入，没到范围就停，从范围后面开始，录按住的键，把范围之前弹的也留下来，再重新打开这首歌。punched.wav 里只有第 2 到 6 秒是新的音 | strip.png、inside.png、punched.png、nothing.png、refused.png、notes.png、captured.png、reopened.png |
 | `bounce-kinds` | 并轨成 CD 用的 WAV，在通知里看响度。下一次并轨又从平常的格式开始 | wav-24.png、wav-16.png、done.png、again.png |
 | `bounce-m4a` | 在 Mac 上并轨成 M4A，在通知里看响度 | m4a.png、done.png |
+| `bounce-range` | 选择并轨的范围：按名称、拖移两端和中间、用按键、输入位置。位置写错时不并轨。两端滑动过去，打开“减弱动态效果”时立刻到达 | whole.png、selected.png、cycle.png、dragging.png、dragged.png、wrong.png、typed.png、keys.png、motion-0.png 到 motion-4.png、reduced.png、lowest.png |
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
 | `chain` | 导入合成底鼓和贝斯，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
@@ -290,6 +291,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
 | `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及智能体准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
+| `pending-take-back` | 乙录音时，两人同时移动段落，乙的那一步还不能收回。甲只收到一次提示，“成员”里一直有一行字，乙退出以后、甲重新打开歌曲以后也在。乙回来以后就消失 | before.png、pending.png、offline.png、reopened.png、settled.png |
 | `play-together` | 每个人都选一次“一起”把对方带进来，再两个人同时选。气泡或说明打开时，空格键仍为两个人播放。有人离开时说明会跟着变。谁在一起听由故事自己检查 | ben/alone.png、together.png、invited.png、help-alone.png、anna/brought-in.png、help-together.png、narrow-brought-in.png、narrow-help.png、people.png |
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |

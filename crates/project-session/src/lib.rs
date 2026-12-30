@@ -52,17 +52,17 @@ pub use profile::{Profile, SavedServer};
 pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
-    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
-    SharingStatus,
+    FollowState, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy,
+    SharingState, SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
     FileFormat, FileImport, FileKind, FileLevels, FileOverview, FileRate, FileState,
     FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
     Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, NO_BOUNCE_IN_PLACE,
-    NameTemplate, Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget,
-    SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio,
-    has_regions, recorded_tempos, slice_tempo,
+    NameTemplate, NamedRange, NamedRanges, Normalize, Pitches, PluginHost, RegionLevels,
+    RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus, SourceAction,
+    SystemPlugins, UnavailableAudio, has_regions, range_of_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,

@@ -39,7 +39,7 @@ pub(crate) const MOST_LANES: usize = 32;
 /// Regions behind these notes stay plain.
 const MOST_NOTES: usize = 8_000;
 /// The width is that of the song, but never of fewer bars.
-const LEAST_BARS: i64 = 8;
+pub(crate) const LEAST_BARS: i64 = 8;
 /// Of a small picture.
 pub(crate) const CORNER: f32 = 4.;
 /// Over the width of a song. In a window of the usual size, there are two for each point.
@@ -125,6 +125,7 @@ impl Picture {
             status: String::new(),
             online: false,
             together: false,
+            has_to_take_back: false,
             voice: None,
         });
         Self {

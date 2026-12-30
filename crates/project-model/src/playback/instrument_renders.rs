@@ -197,17 +197,23 @@ impl Project {
         let controls = self.controls(source);
         let behind = controls.partition_point(|c| c.tick <= end);
         let mut last = (controls.iter().enumerate().rev()).take_while(|(_, c)| c.tick >= end);
+        let before = |i: usize, kind| controls[..i].iter().rfind(|b| b.kind == kind);
         is_any_held(&controls[..behind])
             || last.any(|(i, c)| match c.kind {
                 // The line to it can begin before the end, and lead out of the region.
                 kind if kind.is_parameter() => {
-                    let before = || controls[..i].iter().rfind(|b| b.kind == kind);
-                    let moves = || before().is_some_and(|b| b.tick < to && b.amount != c.amount);
+                    let moves =
+                        || before(i, kind).is_some_and(|b| b.tick < to && b.amount != c.amount);
                     !ignored && c.tick > end && moves()
                 }
                 // Nothing is held at the end, so whatever goes up behind it is up already.
                 kind if kind.is_held() => c.tick > end && c.tick < to && c.amount != 0.0,
-                _ => c.tick < to,
+                // The same amount again does something here: a value for the parameter that was
+                // chosen before it, one more step up or down, or a reset.
+                ControlKind::Controller(6 | 38 | 96..=101 | 120..) => c.tick < to,
+                // Many keyboards send the same amount again and again. What an instrument does
+                // before the first one is not known.
+                kind => c.tick < to && before(i, kind).is_none_or(|b| b.amount != c.amount),
             })
             || midi_notes.is_some_and(|notes| notes.iter().any(|note| note.end - zero > end))
     }

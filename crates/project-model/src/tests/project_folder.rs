@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::*;
-use crate::project_file::links::symlink;
+use crate::project_file::{REFUSED, links::symlink};
 use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
@@ -734,6 +734,70 @@ fn save_as_makes_a_project_of_its_own() {
     assert_eq!(e.project().name(), "Copy");
     let sound = e.folder().unwrap().files().join("sub/a.caf");
     assert_eq!(fs::read(sound).unwrap(), b"sound");
+}
+
+/// Otherwise a power cut could take it, although Moss has said that it is there.
+#[test]
+fn save_as_asks_the_disk_for_all_of_the_copy() {
+    let scratch = Scratch::new("save-as-and-the-disk");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let files = e.folder().unwrap().files();
+    fs::create_dir(files.join("sub")).unwrap();
+    for name in ["a.caf", "sub/b.caf"] {
+        fs::write(files.join(name), b"sound").unwrap();
+    }
+    e.save().unwrap();
+    let copy = scratch.0.join("Copy.moss");
+    let count = (1..).find(|nth| {
+        REFUSED.set(Some(*nth));
+        let saved = e.save_as(&copy);
+        if REFUSED.take().is_some() {
+            saved.unwrap();
+            return true;
+        }
+        assert!(matches!(saved, Err(FolderError::Io(..))), "{saved:?}");
+        assert!(!copy.exists(), "{nth}");
+        assert_eq!(e.folder().unwrap().path(), scratch.project());
+        e.rename_project(&format!("Song {nth}")).unwrap();
+        let there = ProjectFolder::glance(&scratch.project()).unwrap();
+        assert_eq!(there.project.name(), format!("Song {nth}"));
+        false
+    });
+    assert_eq!(e.folder().unwrap().path(), copy);
+    // The folders are that of the copy, `files`, the one in there and, except on a Mac, the one
+    // around the copy.
+    let folders = match () {
+        () if cfg!(windows) => 0,
+        () if cfg!(target_os = "macos") => 3,
+        () => 4,
+    };
+    assert_eq!(count, Some(2 + folders + 1 + 1));
+}
+
+/// The title is the last that goes into the copy.
+#[test]
+fn the_copy_has_its_title_on_the_disk() {
+    let scratch = Scratch::new("save-as-title");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    e.audio_track();
+    let copy = scratch.0.join("Copy.moss");
+    e.save_as(&copy).unwrap();
+    let confirmed = e.folder().unwrap().confirmed();
+    drop(e);
+    let log = fs::File::options()
+        .write(true)
+        .open(copy.join("changes.log"));
+    log.unwrap().set_len(confirmed.max(8)).unwrap();
+    let mut copy = open(&copy);
+    assert_eq!(copy.project().name(), "Copy");
+    // One that has the name already gets it only once.
+    let count = copy.history().len();
+    let folder = scratch.0.join("Other");
+    fs::create_dir(&folder).unwrap();
+    copy.save_as(&folder.join("Copy.moss")).unwrap();
+    assert_eq!(copy.history().len(), count);
+    copy.save_as(&folder.join("Another.moss")).unwrap();
+    assert_eq!(copy.history().len(), count + 1);
 }
 
 #[test]

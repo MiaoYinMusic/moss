@@ -527,7 +527,7 @@ impl RangeDrag {
     }
 }
 
-fn nearest_bar_line(tick: f64, bars: &moss_project_model::Bars) -> Ticks {
+pub(crate) fn nearest_bar_line(tick: f64, bars: &moss_project_model::Bars) -> Ticks {
     let grid = Grid {
         snap: Snap::Bar,
         ..Grid::default()

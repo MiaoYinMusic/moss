@@ -52,7 +52,9 @@ use crate::presenters::together::{Me, Together};
 use crate::project_window::ProjectWindow;
 use crate::project_window::bounce_dialog::BounceDialog;
 use crate::project_window::control_bar_input::Subject;
-use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SIDE_WIDTH, Side};
+use crate::project_window::layout::{
+    BELOW_TITLE_ROW, INSPECTOR_WIDTH, MENUS_HEIGHT, SIDE_WIDTH, Side,
+};
 use crate::project_window::workspace::{Command, Workspace};
 use crate::settings_window::{self, SettingsWindow};
 use crate::timeline::Timeline;
@@ -2883,6 +2885,8 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             makes_takes: false,
             new_region: false,
             previous: None,
+            passes: vec![(0, end + BAR)],
+            complete_until: None,
         });
         cx.notify();
         assert_eq!(w.project().end(), end);
@@ -3075,6 +3079,62 @@ fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) 
     assert!(list.right() <= px(1120.0), "{list:?}");
     pretend(&mut rig, &[], None, false);
     assert!(rig.cx.debug_bounds("busy-list").is_none());
+}
+
+/// Shows this notice with each panel, in the smallest window and in a large one. It has to lie over
+/// the tracks, with everything that belongs to it.
+fn notice_lies_over_the_tracks(rig: &mut Rig, notice: &moss_project_session::Notice) {
+    let sides = [None].into_iter().chain(Side::ALL.map(Some));
+    let places = sides.flat_map(|side| [(side, true), (side, false)]);
+    for (side, inspector) in places {
+        for window in [MIN_WINDOW, size(px(1920.), px(1000.))] {
+            rig.cx.simulate_resize(window);
+            rig.shell.clone().update(rig.cx, |shell, cx| {
+                shell.layout.inspector = inspector;
+                shell.layout.side = side;
+                cx.notify();
+            });
+            let (document, shown) = (rig.document.clone(), notice.clone());
+            document.update(rig.cx, |w, cx| w.complain(shown, cx));
+            rig.frames();
+            let mut at = |id| rig.cx.debug_bounds(id);
+            let place = format!("{side:?}, inspector {inspector}, {window:?}");
+            let left = px(if inspector { INSPECTOR_WIDTH } else { 0. });
+            let right = at("side").map_or(window.width, |side| side.left());
+            assert_eq!(side.is_some(), right < window.width, "{place}");
+            let whole = at("notice").unwrap();
+            assert!(
+                left <= whole.left() && whole.right() <= right,
+                "{place}: {whole:?}"
+            );
+            let offer = at("unfreeze");
+            assert_eq!(notice.offer.is_some(), offer.is_some(), "{place}");
+            let parts = [at("notice-text"), offer, at("dismiss-notice")];
+            for part in parts.into_iter().flatten() {
+                let is_inside = whole.left() <= part.left() && part.right() <= whole.right();
+                assert!(is_inside, "{place}: {part:?} in {whole:?}");
+            }
+        }
+    }
+}
+
+const LONG_NOTICES: [&str; 3] = [
+    "The server is missing part of this project's history. Stop using the old invitation. Compare \
+     everyone's copies for missing edits and recordings that haven't arrived. In a verified copy, \
+     choose File → Save As… and share the new project. Send a new invitation.",
+    "服务器缺少这个项目的部分历史记录。请不要再使用旧的邀请。请比较大家的副本，看看有没有缺少的编辑\
+     和没有传到的录音。然后在核对过的副本中选取“文件 > 保存为…”，共享新的项目，并发送新的邀请。",
+    // Nowhere to break.
+    "Vocals_of_the_second_chorus_with_the_other_microphone_before_the_break_and_after_it_take_0001\
+     .wav could not be sent to the others.",
+];
+
+#[gpui::test]
+fn a_long_notice_lies_between_the_panels(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for text in LONG_NOTICES.into_iter().chain(["Record something first."]) {
+        notice_lies_over_the_tracks(&mut rig, &text.into());
+    }
 }
 
 #[gpui::test]
@@ -3317,6 +3377,33 @@ fn the_count_in_button_changes_the_settings(cx: &mut TestAppContext) {
     assert_eq!(bars(&mut r), 0);
     r.click_widget("count-in");
     assert_eq!(bars(&mut r), 1);
+}
+
+/// Musical Typing would play the letters, and Space the song.
+#[gpui::test]
+fn no_key_reaches_the_song_behind_the_bounce_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    r.press("cmd-b", false);
+    let before = r.project(|p| p.clone());
+    // Once through the whole window, and beside all that takes keys.
+    for _ in 0..11 {
+        for key in ["a", "space", "delete", "r", "c"] {
+            r.press(key, false);
+            r.tick();
+            let is_heard =
+                r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60));
+            assert!(!is_heard && !r.is_playing(), "{key}");
+        }
+        if r.cx.did_prompt_for_new_path() {
+            r.cx.simulate_new_path_selection(|_| None);
+        }
+        r.press("tab", false);
+    }
+    assert!(r.cx.debug_bounds("bounce").is_some());
+    assert_eq!(r.project(|p| p.clone()), before);
 }
 
 #[gpui::test]

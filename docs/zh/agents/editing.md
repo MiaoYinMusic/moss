@@ -278,6 +278,7 @@
 - `export` 的 `tracks` 给了几轨时，各文件跟混音一样长，给了 `from` 和 `to` 也算上尾音。混音结束后还响着的轨道（如静音的）更长。只给一轨时以它自己的尾音为止。
 - 要把它们加回混音，选直接进 Stereo Out 的通道条，包括混响、延迟的返回，别再加送进总线的原轨。Stereo Out 自己的处理不在分轨里。点名静音的轨道会单独导出，`remarks` 说明它没进混音。因没插乐器而听不到的轨道另列一行，写明轨道名。
 - `export` 写 48 kHz、32 位浮点的 WAV，音量与歌曲一致。可选 `bits`（16 或 24）、`sample_rate`（44100），或 `file:"m4a"`（AAC，256 kbit/s，不给 `bits`，只有 Mac 能写）。`normalize:"on"` 把真峰值调到 0 dBTP，M4A 是 -1。`"overload_protection"` 只调低超过它的。结果里的 `levels` 按 `files` 的顺序给出每个文件的 `loudness_lufs` 和 `true_peak_dbtp`，静音为 `null`。数值与 `measure` 相同，但混音和 `tracks` 的文件包含尾音，`measure` 不算；范围之前的余音，文件算 30 秒，`measure` 算 10 秒。所以有声音还在响时，两者可能不同。
+- `export` 写整首歌，或 `from` 到 `to` 之间的一段。也可以不给它们，改用 `range`，选项与窗口里**文件 → 并轨**的相同：`"song"` 是整首歌，`"cycle"` 是循环范围，循环关着也能用，`"selected"` 是用户所选片段从最早的开头到最晚的结尾这段时间，文件仍是这段时间的完整混音。`regions:"selected"` 是另一回事，给每个所选片段各写一个文件。
 - 给了 `tracks` 或 `regions` 时，`name` 决定 `export` 每个文件的名称，例如 `"{number} {name} Night Drive"`。`{name}` 是轨道或片段的名称，`{number}` 是轨道旁边显示的编号，至少两位。没有显示在那里的总线接着往后编。默认是 `{name}`。两个文件重名时，第二个加上 2。结果里的 `files` 有路径。混音总是叫 `Mix`。
 - `export` 加上 `"include_tempo":true` 时，WAV 文件写入速度、四分音符的数量和拍号，放在 `acid` 块里，有些循环软件会读。带尾音或长度不是整拍的文件，标成不重复的。文件中的速度有变化时不写，`remarks` 会说明。M4A 没有地方放。
 - 导出写入项目内新的 `Export N` 目录。取消后若目录为空就删掉。点名的轨道没有可导出的片段，或点名的片段在范围外，整次不做。成批选片段时，范围外的列在 `left_out`。

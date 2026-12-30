@@ -799,12 +799,11 @@ fn what_cannot_be_recorded_is_refused_with_a_reason() {
     let voice = add(&mut rig, TrackKind::Audio, "Voice");
     rig.select_track(Some(voice));
     refuse(&mut rig, "Arm");
-    // There is no device, and Windows does not even look for one yet.
+    // There is no device, and only the Mac looks for one yet.
     rig.arm_track(voice, true);
-    let why = if cfg!(windows) {
-        "on Windows yet"
-    } else {
-        "input"
+    let why = match cfg!(target_os = "macos") {
+        true => "input",
+        false => "is not available on",
     };
     refuse(&mut rig, why);
     rig.disarm_tracks();

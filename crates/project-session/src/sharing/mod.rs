@@ -23,6 +23,7 @@ mod invite;
 mod local_server;
 mod presence;
 mod shared_playback;
+mod take_backs;
 mod upload_receipts;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,8 +37,8 @@ use moss_project_model::{
 use moss_sharing::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use controls::{
-    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
-    SharingStatus,
+    FollowState, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy,
+    SharingState, SharingStatus,
 };
 
 use crate::plugin_ownership::Belongings;
@@ -49,6 +50,7 @@ use local_server::{Closed, LocalServer};
 use presence::People;
 pub(crate) use shared_playback::lead;
 use shared_playback::{AfterRecording, SharedPlayback};
+use take_backs::TakeBacks;
 
 /// After an error that has ended the client.
 const RETRY: Duration = Duration::from_secs(5);
@@ -160,6 +162,7 @@ pub(crate) struct Sharing {
     pending_settings: bool,
     files: Files,
     people: People,
+    take_backs: TakeBacks,
     room: SharedPlayback,
 }
 
@@ -375,12 +378,17 @@ impl Sharing {
         self.state.uploads = None;
     }
 
-    /// What is new since the last tick goes at the end of this one, or later: a take can still
-    /// wait for the disk.
+    /// What is new since the last tick goes at the end of this one, or later: it can still wait
+    /// for the disk.
     fn catch_up(&mut self, core: &mut Core) {
         let new: BTreeSet<_> = core.editor.outgoing().iter().map(|it| it.id).collect();
         let unsent = core.editor.unsent().filter(|it| !new.contains(&it.id));
-        let unsent = unsent.cloned().collect();
+        let unsent: Vec<_> = unsent.cloned().collect();
+        if let Some(folder) = core.editor.folder().filter(|_| !unsent.is_empty()) {
+            // While nobody else had the song, or before a crash, nobody has asked the disk for
+            // these. If it refuses, they go all the same, as after two seconds of an edit.
+            folder.flush_later().run().ok();
+        }
         // The client keeps them until it is connected.
         self.unsent.clear();
         self.send_changes(core, unsent);
@@ -810,12 +818,14 @@ impl Sharing {
             self.state.upload_errors = errors;
         }
         let uploads = self.files.uploads();
-        if self.unsent.is_empty() && uploads == Some(0) && self.state.upload_errors.is_empty() {
+        // With those that still wait for the disk here.
+        let unsent = self.unsent.len() + core.editor.outgoing().len();
+        if unsent == 0 && uploads == Some(0) && self.state.upload_errors.is_empty() {
             self.pending_settings = false;
         }
-        if self.state.unsent != self.unsent.len() || self.state.uploads != uploads {
+        if self.state.unsent != unsent || self.state.uploads != uploads {
             self.state.uploads = uploads;
-            self.state.unsent = self.unsent.len();
+            self.state.unsent = unsent;
             core.changed.sharing = true;
         }
     }
@@ -1296,6 +1306,18 @@ impl Sharing {
         }
     }
 
+    /// The server has them, or gets them from whoever has sent that they exist. So they come even
+    /// if the song does not need them any more.
+    pub fn fetch_for_copy(&mut self, files: &Arc<BTreeSet<FileHash>>) {
+        self.files.fetch_for_copy(files);
+    }
+
+    /// Whether they can still come. Not after Stop Sharing, and not on another server: the others
+    /// stay behind with what they have not sent.
+    pub fn fetches_for_copy(&self, files: &Arc<BTreeSet<FileHash>>) -> bool {
+        self.files.fetches_for_copy(files)
+    }
+
     /// With what the effects of others make of it.
     fn files_of_the_open_one(&self, core: &Core) -> Vec<FileHash> {
         let mut files = file_transfers::files_of(core.editor.project());
@@ -1311,6 +1333,21 @@ impl Sharing {
         }
     }
 
+    /// The same, sorted by whether they can still come. The server says when it does not have a
+    /// file, but whoever is there can be sending it: all upload what they have, the small files
+    /// first.
+    pub fn missing_files(&self, core: &Core) -> MissingFiles {
+        // Without a connection, nobody knows.
+        let is_alone = self.people.nobody_else_is_online();
+        let missing = self.missing_in_all(core).into_iter();
+        let (nobody, coming) = missing.partition(|file| is_alone && self.files.is_absent(*file));
+        MissingFiles {
+            coming,
+            nobody,
+            received: self.files.received(),
+        }
+    }
+
     /// The same for a project that goes from this Mac to a server, with those that have not
     /// come the last time that it tried.
     pub fn count_missing_to_move(&self, core: &Core) -> usize {
@@ -1323,7 +1360,7 @@ impl Sharing {
     /// alternatives are among them: what somebody still sends would never arrive. With the
     /// invitation to this Mac, also the others that the server here has got: an undo can bring
     /// back what they are for.
-    fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
+    pub fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
         let mut files = self.files_of_the_open_one(core);
         // The thread also knows the rendered sounds, but not yet what came in the last moment. To
         // read that here takes long in a large song.
@@ -1391,7 +1428,11 @@ impl Sharing {
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {
-        (self.people).list(core, self.is_connected(), self.room.is_following())
+        let mut people = (self.people).list(core, self.is_connected(), self.room.is_following());
+        for person in &mut people {
+            person.has_to_take_back = self.take_backs.people.contains(&person.id);
+        }
+        people
     }
 
     /// A file that is on its way.
@@ -1491,6 +1532,28 @@ impl Sharing {
     pub fn seek(&mut self, core: &mut Core, tick: Ticks) -> bool {
         let client = connected(&self.client, &self.state);
         self.room.seek(core, client, tick)
+    }
+
+    /// Whether somebody begins to play in a tempo that the others do not have yet. They cannot
+    /// begin without it. `is_new` is as in [`Self::look_at_time`].
+    pub fn begins_in_new_tempo(&self, is_new: bool) -> bool {
+        (is_new || self.room.waits_for.is_some()) && self.room.begins()
+    }
+
+    /// Call it in each tick, when the edits that go to the others now are out of the editor.
+    /// `is_new` says that the tempo may be another one. The room hears of it only together with
+    /// the edit: if the others counted on with the old one, one of them would take the lead.
+    pub fn look_at_time(&mut self, core: &mut Core, is_new: bool) {
+        let held = core.editor.outgoing();
+        let waits_for = &mut self.room.waits_for;
+        if is_new {
+            *waits_for = held.last().map(|edit| edit.id);
+        } else if waits_for.is_none_or(|edit| held.iter().any(|it| it.id == edit)) {
+            return;
+        } else {
+            *waits_for = None;
+        }
+        self.song_changed(core);
     }
 
     /// The tempo or the cycle are different, so that the position in the room is

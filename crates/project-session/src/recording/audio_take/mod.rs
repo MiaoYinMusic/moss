@@ -556,32 +556,23 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     // If somebody has changed the tempo, it still begins where it was sung, and lasts
     // as long, which is another number of beats now. A punch still ends at its right edge.
     let tempo = editor.project().tempo();
-    let takes = stretches.iter().enumerate().map(|(i, stretch)| {
-        // After a dropout, the same pass goes on.
-        let next = stretches.get(i + 1).filter(|s| s.pass == stretch.pass);
-        let end = next.map_or(stretch.end, |next| next.start.min(stretch.end));
+    let takes = stretches.iter().map(|stretch| {
+        let (start, end) = (stretch.start, stretch.end);
         let length = match (tempo.constant(), facts.tempo.constant()) {
-            (Some(now), Some(old)) => (end - stretch.start) as f64 * (now.get() / old.get()),
-            _ => tempo.after_frames(
-                stretch.start,
-                facts.tempo.frames_between(stretch.start, end),
-            ),
+            (Some(now), Some(old)) => (end - start) as f64 * (now.get() / old.get()),
+            _ => tempo.after_frames(start, facts.tempo.frames_between(start, end)),
         };
-        let end = stretch.start + length.round() as Ticks;
+        let end = start + length.round() as Ticks;
         NewTake {
-            start: stretch.start,
+            start,
             end: facts.punch.map_or(end, |punch| end.min(punch.right)),
             frame: stretch.frame * SAMPLE_RATE / facts.rate,
         }
     });
     let takes: Vec<_> = takes.collect();
     let sung_until = stretches.iter().map(|it| it.end).max().unwrap_or(0);
-    // The pass that goes on furthest can be stopped although an earlier one is complete.
-    let passes = stretches.iter().zip(&takes);
-    let complete = passes.filter(|(s, _)| facts.punch.is_some() && facts.is_complete(s));
-    // Without one, nothing is complete behind the left edge, and it is a punch all the same.
-    let complete_until =
-        (complete.map(|(_, take)| take.end).max()).or(facts.punch.map(|punch| punch.left));
+    let ends = takes.iter().map(|take| take.end);
+    let complete_until = facts.complete_until(stretches.iter().zip(ends));
     let takes = (takes.into_iter()).filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
     let new = NewTakes {
         file: written.file,

@@ -201,6 +201,35 @@ fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
     panic!("they do not stay together");
 }
 
+/// Goes on until `done`, and returns who has jumped meanwhile, from which beat to which one. What
+/// the test itself has held up is no jump, nor what a sound card is away from the clock.
+fn jumps_until(
+    rigs: [&mut Rig; 2],
+    what: &str,
+    mut done: impl FnMut(&mut [&mut Rig; 2]) -> bool,
+) -> Vec<(usize, f64, f64)> {
+    let beat = |rig: &Rig| rig.playhead() / TICKS_PER_QUARTER as f64;
+    let mut last = [beat(rigs[0]), beat(rigs[1])];
+    let mut at = Instant::now();
+    let mut jumps = Vec::new();
+    until(rigs, what, |rigs| {
+        let passed = at.elapsed().as_secs_f64();
+        at = Instant::now();
+        for (nth, rig) in rigs.iter().enumerate() {
+            // Nothing here is faster than 200 BPM.
+            let beats = |seconds: f64| seconds * 200. / 60.;
+            let by_test = beats(rig.stood_still.as_secs_f64()) + 0.25;
+            let now = beat(rig);
+            if now < last[nth] - by_test || now > last[nth] + beats(passed) + by_test {
+                jumps.push((nth, last[nth], now));
+            }
+            last[nth] = now;
+        }
+        done(rigs)
+    });
+    jumps
+}
+
 /// Enough for whatever is on its way to arrive.
 fn pass_time<const N: usize>(rigs: [&mut Rig; N]) {
     let start = Instant::now();
@@ -1050,6 +1079,116 @@ fn sharing_ends_and_begins_again() {
     assert_eq!(a.sharing().invite.as_ref(), Some(&invite));
     agree(&mut a, &mut b);
     assert_eq!(track_names(&a), ["Alone", "Alone, too"]);
+}
+
+/// Somebody who has never seen the song comes with an invitation that was copied before. It holds
+/// a key, so nothing here may print it.
+fn come(name: &str, old: &str) -> Result<Rig, String> {
+    let mut rig = Rig::without_project(name);
+    come_with(&mut rig, old).map(|()| rig)
+}
+
+fn come_with(rig: &mut Rig, old: &str) -> Result<(), String> {
+    let joined = Session::join(old, &rig.song(), rig.setup()).map(drop);
+    joined.map_err(|error| error.to_string())?;
+    rig.open();
+    Ok(())
+}
+
+/// Anna shares a song with one track. Returns its invitation.
+fn share_a_lead(a: &mut Rig) -> String {
+    add_track(a, "Lead");
+    a.begin_share().unwrap();
+    a.until("everything is on the server", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+    invite(a)
+}
+
+/// She stops, or closes the song and moves it to the Trash, which moves its folder.
+fn stop_or_trash(a: &mut Rig, is_trashed: bool) {
+    if is_trashed {
+        a.close();
+        fs::rename(a.song(), a.folder().join("In the Trash.moss")).unwrap();
+    } else {
+        a.stop_sharing().unwrap();
+    }
+}
+
+#[test]
+fn an_old_invitation_opens_nothing_when_nothing_is_shared_any_more() {
+    for is_trashed in [false, true] {
+        let mut a = Rig::new("Anna");
+        let old = share_a_lead(&mut a);
+        stop_or_trash(&mut a, is_trashed);
+        drop(take_port(&old));
+        // Not with which words: a server of another test can have the port now.
+        assert!(come("Ben", &old).is_err(), "in the Trash: {is_trashed}");
+    }
+}
+
+/// The server inside Moss goes on for the other song, and knows this one, too. Only programs on the
+/// same computer reach it.
+#[test]
+fn an_old_invitation_still_opens_a_stopped_song_while_another_is_shared() {
+    for is_trashed in [false, true] {
+        let mut a = Rig::new("Anna");
+        let old = share_a_lead(&mut a);
+        let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
+        other.share().unwrap();
+        stop_or_trash(&mut a, is_trashed);
+        let mut c = come("Cleo", &old).unwrap();
+        c.until("she sees the song", |c| {
+            is_connected(c) && c.project().tracks_in_order().len() == 1
+        });
+        assert_eq!(track_names(&c), ["Lead"]);
+        if !is_trashed {
+            add_track(&mut c, "Hers");
+            c.until("the server has it", |c| c.sharing().unsent == 0);
+            assert_eq!(track_names(&a), ["Lead"], "Anna is not connected");
+            a.share().unwrap();
+            assert!(invite(&a) == old, "another invitation");
+            agree(&mut a, &mut c);
+            assert_eq!(track_names(&a), ["Hers", "Lead"]);
+        }
+    }
+}
+
+/// The others go on there without her.
+#[test]
+fn a_server_lets_in_an_old_invitation_after_the_owner_has_left() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    for (is_trashed, is_listed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let folder = TempFolder::new("relay");
+        let server = moss_sharing::Server::start_with_key(folder.path(), 0, Some([0x12; 32]));
+        let server = server.unwrap();
+        let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+        let link = moss_sharing::ServerLink {
+            address: relay.address().to_string().parse().unwrap(),
+            key: [0x12; 32],
+        };
+        let listed = || moss_sharing::list_sessions(&link, &relay.options()).unwrap();
+        let mut a = Rig::new("Anna");
+        a.profile.set_tls_options(relay.options());
+        choose(&a, &relay);
+        a.tick();
+        a.set_listed(is_listed).unwrap();
+        let old = share_a_lead(&mut a);
+        a.until("it is listed as she wants", |a| {
+            a.sharing().listed == Some(is_listed) && listed().len() == usize::from(is_listed)
+        });
+        stop_or_trash(&mut a, is_trashed);
+        let mut c = Rig::without_project("Cleo");
+        c.profile.set_tls_options(relay.options());
+        come_with(&mut c, &old).unwrap();
+        c.until("she sees the song", |c| {
+            is_connected(c) && c.project().tracks_in_order().len() == 1
+        });
+        assert_eq!(track_names(&c), ["Lead"]);
+        assert_eq!(listed().len(), usize::from(is_listed));
+    }
 }
 
 #[test]
@@ -2445,6 +2584,84 @@ fn who_is_back_before_who_plays_joins_her_then() {
         far.her_line.cut(false);
         play_together(&mut far.a, &mut rig, 40 * BAR, 60 * BAR);
     }
+}
+
+/// Ben plays on without a line and changes something there. That is his alone: when the line is back,
+/// he goes where Anna is, and not she where he is.
+#[test]
+fn what_somebody_changes_without_a_line_takes_nobody_away() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        Cycle,
+        CycleAndBack,
+        Tempo,
+    }
+    const BEAT: f64 = TICKS_PER_QUARTER as f64;
+    let mut wrong = Vec::new();
+    for (change, ben_leads) in [
+        (Change::Cycle, false),
+        (Change::Cycle, true),
+        (Change::CycleAndBack, false),
+        (Change::Tempo, false),
+        (Change::Tempo, true),
+    ] {
+        let case = format!("{change:?}, Ben leads: {ben_leads}");
+        let mut far = FarAway::new(Duration::ZERO);
+        let mut b = far.person("Ben");
+        b.join(&invite(&far.a));
+        agree(&mut far.a, &mut b);
+        b.follow(true);
+        until([&mut far.a, &mut b], "both are in", |[a, _]| is_in(a));
+        match ben_leads {
+            true => b.play_from(0),
+            false => far.a.play_from(0),
+        }
+        play_together(&mut far.a, &mut b, 0, 40 * BAR);
+        far.line.cut(true);
+        until([&mut far.a, &mut b], "Ben notices", |[_, b]| is_offline(b));
+
+        let here = b.playhead();
+        if change == Change::Tempo {
+            let next = (here / BAR as f64) as i64 + 1;
+            b.edit(|e| e.add_tempo_point(next * BAR, Bpm::new(200.)))
+                .unwrap();
+            let far_behind = ((next + 2) * BAR) as f64;
+            let moved = jumps_until([&mut far.a, &mut b], "Ben plays on", |[_, b]| {
+                b.playhead() > far_behind
+            })
+            .into_iter();
+            wrong.extend(moved.map(|it| format!("{case}, alone: {it:?}")));
+        } else {
+            // It ends in a beat, and then he is at its beginning.
+            let end = (here / BEAT) as i64 + 2;
+            let range = Some((0, end * TICKS_PER_QUARTER));
+            b.set_cycle(range, true);
+            until([&mut far.a, &mut b], "Ben is back at 0", |[_, b]| {
+                b.playhead() < here - BEAT / 2.
+            });
+            b.set_cycle(range, change == Change::Cycle);
+        }
+
+        far.line.cut(false);
+        let mut together_since = None;
+        let moved = jumps_until([&mut far.a, &mut b], "he is back", |rigs| {
+            let is_near = is_connected(rigs[1]) && distance(rigs) < 50.;
+            let since = is_near.then(|| *together_since.get_or_insert_with(Instant::now));
+            together_since = since;
+            // Whoever does not lead takes the lead after 1.5 s.
+            since.is_some_and(|it| it.elapsed() > Duration::from_millis(2500))
+        });
+        let hers = moved.into_iter().filter(|(nth, ..)| *nth == 0);
+        wrong.extend(hers.map(|it| format!("{case}, back: {it:?}")));
+        let cycles = [&far.a, &b].map(|rig| rig.transport().active_cycle());
+        if cycles != [None, None] {
+            wrong.push(format!("{case}: {cycles:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Anna has pressed Play again without a line, and nobody can know where. She says that she plays
@@ -4133,4 +4350,68 @@ fn play_and_stop() -> bool {
         stopped.elapsed() >= Duration::from_millis(1300)
     });
     on_time
+}
+
+/// Until the answer comes, the last command is still the old one, and Anna tells the room more than
+/// once where she is. Each time, that is another place.
+#[test]
+fn nobody_goes_back_when_the_time_changes_far_from_the_server() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    type Change = fn(&mut Rig);
+    fn set_bpm(rig: &mut Rig, bpm: f64) {
+        rig.edit(|e| e.set_bpm(Bpm::new(bpm).unwrap())).unwrap();
+    }
+    let cases: [(&str, &[Change]); 4] = [
+        ("one tempo", &[|a| set_bpm(a, 130.)]),
+        ("two tempos", &[|a| set_bpm(a, 140.), |a| set_bpm(a, 150.)]),
+        (
+            "two cycles",
+            &[
+                |a| a.set_cycle(Some((0, 400 * BAR)), true),
+                |a| a.set_cycle(Some((0, 500 * BAR)), true),
+            ],
+        ),
+        (
+            "back from a rest",
+            &[|a| {
+                a.follow(false);
+                a.stop();
+                set_bpm(a, 160.);
+                a.follow(true);
+            }],
+        ),
+    ];
+    let (_folder, _server, relay, mut a) = far_from_the_server();
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_tls_options(relay.options());
+    a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    a.follow(true);
+    b.follow(true);
+    a.play_from(0);
+    let mut wrong = Vec::new();
+    for (case, changes) in cases {
+        play_together(&mut a, &mut b, 0, 400 * BAR);
+        let mut moved = Vec::new();
+        for change in changes {
+            change(&mut a);
+            // The next one comes long before the answer.
+            let start = Instant::now();
+            moved.extend(jumps_until([&mut a, &mut b], case, |_| {
+                start.elapsed() > Duration::from_millis(250)
+            }));
+        }
+        // What was told last begins 2 s later.
+        let start = Instant::now();
+        moved.extend(jumps_until([&mut a, &mut b], case, |_| {
+            start.elapsed() > Duration::from_millis(4500)
+        }));
+        let back = moved.into_iter().filter(|(_, from, to)| to < from);
+        wrong.extend(back.map(|it| format!("{case}: {it:?}")));
+        assert_eq!(b.follow_state().leader, Some(a.editor().me()), "{case}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
