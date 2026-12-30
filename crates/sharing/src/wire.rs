@@ -438,6 +438,12 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How long the computer has slept, in microseconds.
+    pub static SLEPT: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
 pub fn now() -> i64 {
     // Calendar time gives timestamps a useful origin. Use elapsed time after
     // that so a change to the computer's clock cannot move the playhead.

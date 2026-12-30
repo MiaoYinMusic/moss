@@ -2141,6 +2141,44 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_has_slept_tells_the_real_time() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = Arc::new(listener.accept().unwrap().0);
+        projects.clients.lock().unwrap().add(accepted.clone());
+        let deadline = Instant::now() + GREETING;
+        let night = 9 * 3600 * 1_000_000;
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                wire::SLEPT.set(night);
+                serve(&accepted, &projects, deadline)
+            });
+            let reply = wire::greet(&socket, &hello(), deadline).unwrap();
+            assert!(matches!(reply, Reply::Welcome), "{reply:?}");
+            let asked = wire::now();
+            wire::write(&socket, &Request::Ping { t0: 1 }).unwrap();
+            let time = loop {
+                if let Reply::Pong { time, .. } = wire::read(&socket, 8192, deadline).unwrap() {
+                    break time;
+                }
+            };
+            socket.shutdown(Shutdown::Both).unwrap();
+            // Both clocks were first looked at a moment apart.
+            let real = asked + night - 100_000..=wire::now() + night + 100_000;
+            assert!(
+                real.contains(&time),
+                "{} hours",
+                (time - asked) / 3_600_000_000
+            );
+        });
+    }
+
+    #[test]
     fn a_busy_folder_stays_exclusive_until_the_server_releases_it() {
         let temp = crate::tests::Temp::new();
         let guard = File::create(temp.0.join("server.lock")).unwrap();
