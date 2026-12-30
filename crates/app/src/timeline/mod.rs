@@ -42,7 +42,7 @@ use crate::timeline::global_tracks::{BoxDrag, ChordDrag, Globals, Selected, Temp
 use crate::timeline::grid::Grid;
 use crate::timeline::paint::TimelineElement;
 use crate::timeline::region_clipboard::Clipboard;
-use crate::timeline::regions::{Band, Pasted, RegionDrag};
+use crate::timeline::regions::{Band, Pasted, Preview, RegionDrag};
 use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
@@ -55,6 +55,10 @@ pub const RULER_HEIGHT: f32 = 38.0;
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
+
+/// From this far aside, a drag of regions, notes, flex markers or points is about time or length.
+/// Closer, it is one up or down, or a slip. Global tracks and the Cycle range have no such rule.
+pub const SIDEWAYS: f32 = 4.0;
 
 /// What a press in the lanes does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,7 +83,7 @@ pub struct Timeline {
     pub areas: Areas,
     pub levels: HashMap<TrackId, [f32; 2]>,
     pub files: Option<files::FileDrag>,
-    pub preview: Vec<Clip>,
+    pub preview: Preview,
     pub clipboard: Clipboard,
     /// Since the last copy, in this order.
     pub pasted: Vec<Pasted>,
@@ -283,7 +287,7 @@ impl Timeline {
             areas: Areas::default(),
             levels: HashMap::new(),
             files: None,
-            preview: Vec::new(),
+            preview: Preview::default(),
             clipboard: Clipboard::default(),
             pasted: Vec::new(),
             before_drag: Selection::default(),
@@ -431,10 +435,9 @@ impl Timeline {
         }
         // The rows can have moved under a still pointer, and those of the lanes are only laid out
         // after this if the same change also selected something.
-        if let Some(Gesture::Region(drag)) = self.gesture {
+        if matches!(self.gesture, Some(Gesture::Region(_))) {
             self.layout_lanes(cx);
-            let drag = self.move_region(drag, drag.now, drag.modifiers, cx);
-            self.gesture = Some(Gesture::Region(drag));
+            self.follow_pointer(cx);
         }
         self.check_selected_global(cx);
         self.offer_first_track(cx);
@@ -542,6 +545,10 @@ impl Timeline {
         let is_moving = self.playing || std::mem::take(&mut self.has_jumped);
         if self.catch && is_moving && self.gesture.is_none() && self.bench.is_none() {
             self.viewport.follow(playhead, extent);
+        }
+        // Whatever has scrolled or zoomed it, what one sees is what lands.
+        if matches!(self.gesture, Some(Gesture::Region(drag)) if drag.view != self.viewport) {
+            self.follow_pointer(cx);
         }
     }
 

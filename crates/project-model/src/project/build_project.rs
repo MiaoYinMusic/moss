@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::change_table::Record;
+use crate::playback::Halves;
 use crate::project::flex::FlexMarker;
 use crate::project::mixing::{Group, MainOutput, send};
 use crate::project::takes::{folder_of, source_of_take};
 use crate::project::value::{Birth, Placement, VersionBirth};
-use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
+use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB, Placed};
 use crate::{
     Automated, Bend, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
     ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Hold, Loop, MAX_TIME,
@@ -852,6 +853,8 @@ impl Project {
 
     /// Finds out where loops end, which depends on other clips.
     fn refresh_loops(&mut self, dirty: &mut Dirty) {
+        #[cfg(test)]
+        super::LOOP_REFRESHES.set(super::LOOP_REFRESHES.get() + 1);
         let own_end = |clip: &Clip| match clip.looped {
             Loop::Until(tick) => tick.clamp(clip.end(), MAX_TIME),
             Loop::Off | Loop::UntilNext => clip.end(),
@@ -892,6 +895,31 @@ impl Project {
             if until != clip.repeats_until {
                 clip.repeats_until = until;
                 dirty.tracks.insert(clip.track);
+            }
+        }
+
+        let mut by_track: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for clip in self.clips.values() {
+            if dirty.tracks.contains(&clip.track) {
+                by_track.entry(clip.track).or_default().push(clip);
+            }
+        }
+        self.placed.retain(|track, _| !dirty.tracks.contains(track));
+        self.joined
+            .retain(|(track, _, _), _| !dirty.tracks.contains(track));
+        for (track, mut clips) in by_track {
+            self.placed
+                .insert(track, Placed::in_time(clips.iter().copied()));
+            clips.retain(|c| c.kind == TrackKind::Instrument);
+            let key = |c: &Clip| (c.sound_from, c.source);
+            clips.sort_by_key(|c| key(c));
+            for group in clips.chunk_by(|a, b| key(a) == key(b)) {
+                // One alone goes on nowhere.
+                if group.len() > 1 {
+                    let (sound_from, source) = key(group[0]);
+                    let halves = Halves::of(group.iter().copied());
+                    self.joined.insert((track, sound_from, source), halves);
+                }
             }
         }
     }

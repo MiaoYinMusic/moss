@@ -347,15 +347,7 @@ fn the_table_menu_has_all_categories_and_keys(cx: &mut TestAppContext) {
     open(cx, "Osc A");
     let turns = turns(&layer, cx);
     let has_menu = |cx: &mut VisualTestContext| layer.read_with(cx, |l, cx| l.has_menu(cx));
-    let press = |key: &'static str, cx: &mut VisualTestContext| {
-        let event = KeyDownEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        assert!(cx.update(|w, cx| layer.update(cx, |layer, cx| layer.menu_key(&event, w, cx))));
-        cx.run_until_parked();
-    };
+    let press = |key, cx: &mut VisualTestContext| menu_key(&layer, key, cx);
     click(cx, "knob-4101");
     assert!(has_menu(cx));
     let panel = find(cx, format!("effect-{SLOT}")).unwrap();
@@ -583,7 +575,9 @@ fn formant_and_comb_have_a_curve(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_item_that_is_not_there_breaks_no_picture(cx: &mut TestAppContext) {
     let (layer, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
     let live = live(&layer, cx);
+    let turns = turns(&layer, cx);
     let b = Rect::new(point(px(0.), px(0.)), size(px(492.), px(144.)));
     // Each menu so many places behind its last item, with everything on and in time.
     let mut lines = |more: usize| {
@@ -593,13 +587,63 @@ fn an_item_that_is_not_there_breaks_no_picture(cx: &mut TestAppContext) {
             None if ["On", "Sync"].contains(&p.name) => Some((p.id, 1.)),
             None => None,
         });
-        show(&layer, &values.collect::<Vec<_>>(), cx);
+        // A macro as the source, because it says what it moves.
+        let modulations = [1, 7].map(|source| Modulation {
+            source,
+            target: 0,
+            amount: 10.,
+            both: false,
+            via: Some(SOURCES.len() - 1 + more),
+        });
+        let wave = WaveView {
+            modulations: modulations.into(),
+            ..WaveView::default()
+        };
+        let data = PanelData {
+            values: values.collect(),
+            wave,
+            ..data()
+        };
+        layer.update(cx, |layer, cx| layer.set_data(vec![data], cx));
+        cx.run_until_parked();
         for page in PAGES {
             open(cx, page);
+            let menus = knobs_of_menus(cx);
+            for id in menus {
+                click(cx, format!("knob-{id}"));
+                // Return takes what is marked, and nothing here is what the song has.
+                menu_key(&layer, "enter", cx);
+                let chosen = turns.take();
+                assert!(more == 0 || chosen.is_empty(), "{chosen:?}");
+                if layer.read_with(cx, |layer, cx| layer.has_menu(cx)) {
+                    menu_key(&layer, "escape", cx);
+                }
+            }
         }
+        let via = read(cx).into_iter().filter(|it| it[1] == "Unknown").count();
+        assert_eq!(via, 2 * more, "on the page Matrix");
+        click(cx, "matrix-via-0");
+        menu_key(&layer, "escape", cx);
         live.read_with(cx, |live, _| [live.sub_line(b), live.noise_line(b)])
     };
     assert_eq!(lines(0), lines(1));
+}
+
+/// The knobs of this page that open a menu.
+fn knobs_of_menus(cx: &mut VisualTestContext) -> Vec<u16> {
+    let ids = knobs(cx).into_iter().map(|(id, _)| id);
+    ids.filter(|id| parameter(*id).items().is_some()).collect()
+}
+
+/// A menu is open and takes it.
+fn menu_key(layer: &Entity<Panels>, key: &'static str, cx: &mut VisualTestContext) {
+    let event = KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    assert!(cx.update(|w, cx| layer.update(cx, |layer, cx| layer.menu_key(&event, w, cx))));
+    cx.run_until_parked();
 }
 
 /// What the panel wants an LFO to become.

@@ -201,7 +201,8 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
         text += ", both ways";
     }
     if let Some(via) = it.via {
-        text += &format!(", via {}", SOURCES[via]);
+        let via = SOURCES.get(via).unwrap_or(&"a source of a newer Moss");
+        text += &format!(", via {via}");
     }
     text
 }

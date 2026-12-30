@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -76,7 +76,6 @@ mod linux {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::Path;
 
     fn denied<T>(result: io::Result<T>) {
         assert_eq!(
@@ -824,5 +823,179 @@ fn direct_peers_die_together_and_keep_their_keys_private() {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(TcpStream::connect(addr).is_err());
+    }
+}
+
+/// What is broken in the project on the server, and what the reason in the log begins with, or
+/// the whole line if nobody is refused.
+struct Fault {
+    reason: &'static str,
+    /// Before the server starts.
+    damage: fn(&Path),
+    /// Once Ben is there. Nobody gets that far if the project does not open.
+    then: Option<fn(&Client, &Path)>,
+    /// Only Carl notices, who comes after that and needs the history.
+    is_noticed_late: bool,
+}
+
+const SOUND: Hash = [0xcd; 32];
+
+/// With the real program, because its owner has nothing but this log.
+#[test]
+fn the_log_says_why_somebody_is_refused_and_names_nobody() {
+    let damaged = "The server is missing part of the project history.";
+    // A folder in the place of a file cannot be read, also not by root.
+    let folder_for_a_sound: fn(&Path) =
+        |project| fs::create_dir(project.join("cd".repeat(32))).unwrap();
+    let faults = [
+        Fault {
+            reason: damaged,
+            damage: |project| {
+                let path = project.join("changes");
+                let mut bytes = fs::read(&path).unwrap();
+                bytes[20] ^= 1;
+                fs::write(path, bytes).unwrap();
+            },
+            then: None,
+            is_noticed_late: false,
+        },
+        Fault {
+            reason: "The key of this project on the sharing server is damaged.",
+            damage: |project| fs::write(project.join("key"), [1; 5]).unwrap(),
+            then: None,
+            is_noticed_late: false,
+        },
+        Fault {
+            reason: "put 7 bytes of an unfinished change into changes.damaged-1",
+            damage: |project| {
+                let path = project.join("changes");
+                let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
+                log.write_all(&[0, 0, 0, 40, 4, 3, 2]).unwrap();
+            },
+            then: None,
+            is_noticed_late: false,
+        },
+        Fault {
+            reason: "",
+            damage: folder_for_a_sound,
+            then: Some(|ben, project| ben.download(SOUND, project.join("../../in"))),
+            is_noticed_late: false,
+        },
+        Fault {
+            reason: "",
+            damage: folder_for_a_sound,
+            then: Some(|ben, project| ben.upload(SOUND, project.join("../../sound"))),
+            is_noticed_late: false,
+        },
+        Fault {
+            reason: damaged,
+            damage: |_| (),
+            then: Some(|ben, project| {
+                fs::write(project.join("changes"), []).unwrap();
+                ben.send(edit(2)).unwrap();
+            }),
+            is_noticed_late: false,
+        },
+        Fault {
+            reason: damaged,
+            damage: |_| (),
+            then: Some(|_, project| fs::write(project.join("changes"), []).unwrap()),
+            is_noticed_late: true,
+        },
+        Fault {
+            reason: "",
+            damage: |_| (),
+            then: Some(|_, project| fs::remove_file(project.join("changes")).unwrap()),
+            is_noticed_late: true,
+        },
+    ];
+    for (n, fault) in faults.iter().enumerate() {
+        let temp = Temp::new(&format!("log-{n}"));
+        let data = temp.0.join("data");
+        fs::write(temp.0.join("sound"), b"sound").unwrap();
+        let guest = |address: SocketAddr, name: &str| ClientConfig {
+            address: address.into(),
+            tls: TlsOptions::default(),
+            key: None,
+            project: [3; 16],
+            secret: [0xab; 32],
+            person: [name.len() as u8; 16],
+            name: name.into(),
+            colour: 1,
+            seen: 0,
+        };
+        let server = moss_sharing::Server::start(&data, 0).unwrap();
+        let anna = Client::create(guest(server.address(), "Anna"));
+        anna.send(edit(1)).unwrap();
+        wait_for(&anna, |e| matches!(e, Event::Acknowledged { .. }));
+        drop((anna, server));
+        let project = data.join("03".repeat(16));
+        (fault.damage)(&project);
+
+        let (mut server, address) = start(
+            Command::new(SERVER)
+                .arg(&data)
+                .args([LOCAL, "--reserve-gb", "1"])
+                .stderr(Stdio::piped()),
+        );
+        let mut log = BufReader::new(server.0.stderr.take().unwrap());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut line = String::new();
+            while log.read_line(&mut line).unwrap() > 0 {
+                let _ = tx.send(std::mem::take(&mut line));
+            }
+        });
+        let ben = Client::join(guest(address, "Ben"));
+        if let Some(then) = fault.then {
+            wait_for(&ben, |e| *e == Event::Connected);
+            then(&ben, &project);
+        }
+        let carl = fault
+            .is_noticed_late
+            .then(|| Client::join(guest(address, "Carl")));
+        let mut lines = Vec::new();
+        let is_told = |line: &str| line.contains("refused") || line.contains(" put ");
+        while !lines.iter().any(|line: &String| is_told(line)) {
+            lines.push(rx.recv_timeout(WAIT).expect("no line in the log"));
+        }
+        drop((ben, carl, server));
+        lines.extend(rx);
+        let all = lines.concat();
+        // At most one a minute, however often he tries again.
+        let told: Vec<_> = all.lines().filter(|line| is_told(line)).collect();
+        let [line] = told[..] else {
+            panic!("{n}: {all}");
+        };
+        let reason = line
+            .strip_prefix("03030303 refused: ")
+            .and_then(|line| line.strip_suffix(" (0 similar refusals omitted)"));
+        assert!(
+            reason.is_some_and(|reason| match fault.reason {
+                // Only what the system says.
+                "" => reason.contains(" (os error "),
+                expected => reason.starts_with(expected),
+            }) || line.strip_prefix("03030303 ") == Some(fault.reason),
+            "{n}: {all}"
+        );
+        let private = [
+            &"ab".repeat(32),
+            &"cd".repeat(32),
+            &"03".repeat(16),
+            "Anna",
+            "Ben",
+            "Carl",
+            LOCAL.strip_suffix('0').unwrap(),
+            &temp.0.to_string_lossy(),
+        ];
+        assert!(!private.iter().any(|it| all.contains(it)), "{n}: {all}");
+    }
+}
+
+fn edit(n: u8) -> Change {
+    Change {
+        id: [n; 16],
+        author: [1; 16],
+        bytes: vec![n; 64],
     }
 }

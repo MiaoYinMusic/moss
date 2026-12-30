@@ -6,6 +6,7 @@
 //! emitted, so the number of quads follows the window width. On top of that,
 //! the lane index skips regions that cannot intersect the screen.
 
+use std::collections::HashMap;
 use std::panic::Location;
 use std::time::Instant;
 
@@ -17,8 +18,8 @@ use gpui::{
     fill, point, px, relative, size,
 };
 use moss_project_model::{
-    Clip, Loop, NewNote, Note, OverlappingAudio, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind,
-    gain_of,
+    Clip, ClipId, Loop, NewNote, Note, OverlappingAudio, Placed, Project, TICKS_PER_SHOWN_TICK,
+    Ticks, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::RecordingPreview;
 
@@ -27,6 +28,7 @@ use crate::project_window::workspace::Workspace;
 use crate::timeline::automation;
 use crate::timeline::global_tracks;
 use crate::timeline::grid::{Line, bars_between};
+use crate::timeline::regions::Preview;
 use crate::timeline::ruler::Strip;
 use crate::timeline::takes;
 use crate::timeline::track_header;
@@ -528,26 +530,31 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         }
     }
     painter.clipped(lanes, |painter| {
+        let mut rows = HashMap::new();
+        let mut shadows = None;
         for (row, track) in tracks.iter().enumerate() {
             let mut lane = timeline.lane_bounds(row);
             lane.size.height += px(timeline.lanes_below(row));
             if !lane.intersects(&lanes) {
                 continue;
             }
+            rows.insert(track.id, row);
             if w.session().closed(track.id, false) {
-                paint_overview(timeline, w, row, track, painter);
+                let shadows = shadows.get_or_insert_with(|| shadows_in_stacks(timeline, w));
+                paint_overview(timeline, w, row, track, shadows, painter);
             }
             painter.first_label = painter.labels.len();
             for clip in w.between(track.id, from, to) {
-                if !copying && timeline.preview.iter().any(|c| c.id == clip.id) {
+                if !copying && timeline.preview.get(clip.id).is_some() {
                     continue;
                 }
                 paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter, cx);
             }
         }
         painter.first_label = 0;
-        for clip in &timeline.preview {
-            if let Some(row) = tracks.iter().position(|t| t.id == clip.track) {
+        let dragged = timeline.preview.iter();
+        for clip in dragged.filter(|c| c.start < to && c.repeats_until > from) {
+            if let Some(&row) = rows.get(&clip.track) {
                 paint_clip(timeline, w, clip, row, true, painter, cx);
             }
         }
@@ -604,7 +611,9 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     });
     match timeline.gesture {
         Some(Gesture::Band(band)) => {
-            painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
+            if let Some(area) = timeline.band_bounds(band) {
+                painter.rect(area.intersect(&lanes), theme::text().opacity(0.16));
+            }
         }
         Some(Gesture::Zoom { pressed, now }) => {
             let area = widgets::area_between(pressed, now).intersect(&lanes);
@@ -722,6 +731,8 @@ fn paint_clip(
     p: &mut Painter,
     cx: &App,
 ) {
+    #[cfg(test)]
+    super::regions::PAINTED.set(super::regions::PAINTED.get() + 1);
     let lane = t.lane_bounds(row);
     let project = w.project();
     let Some(track) = project.track(c.track) else {
@@ -827,11 +838,32 @@ fn paint_clip(
     }
 }
 
+/// What can be seen of closed stacks. A block is at least two pixels wide.
+fn range_of_blocks(t: &Timeline) -> (Ticks, Ticks) {
+    let width = t.areas.lanes.size.width;
+    let to = t.viewport.tick_at(width.into()).ceil();
+    (t.viewport.tick_at(-2.).floor() as Ticks, to as Ticks)
+}
+
+/// The dragged regions that are seen in closed stacks, by the tracks on which they still are.
+fn shadows_in_stacks(t: &Timeline, w: &Workspace) -> HashMap<TrackId, Vec<(Ticks, ClipId)>> {
+    let (from, to) = range_of_blocks(t);
+    let moved = t.preview.iter();
+    let moved = moved.filter(|c| c.start < to && c.repeats_until > from);
+    let mut shadows = HashMap::<_, Vec<_>>::new();
+    for clip in moved.filter_map(|c| w.project().clip(c.id)) {
+        let on_track = shadows.entry(clip.track).or_default();
+        on_track.push((clip.start, clip.id));
+    }
+    shadows
+}
+
 fn paint_overview(
     t: &Timeline,
     w: &Workspace,
     row: usize,
     main: &moss_project_model::Track,
+    shadows: &HashMap<TrackId, Vec<(Ticks, ClipId)>>,
     p: &mut Painter,
 ) {
     let lane = t.lane_bounds(row);
@@ -843,18 +875,30 @@ fn paint_overview(
             point(x(end).max(x(start) + px(2.)), lane.bottom() - px(4.)),
         )
     };
-    let children: Vec<_> = w
-        .project()
-        .descendants(main.id)
-        .filter(|&id| w.project().clips_on(id).next().is_some())
-        .collect();
+    let overview = w.overview(main.id);
+    let children = &overview.children;
+    let project = w.project();
+    let (from, to) = range_of_blocks(t);
+    let mut shown = Vec::new();
+    for id in children {
+        let clips = Placed::between(project.placed_on(*id), from, to);
+        shown.extend(clips.map(|c| (c.start, c.id)));
+        shown.extend(shadows.get(id).into_iter().flatten());
+    }
+    shown.sort_unstable();
+    shown.dedup();
+    let mut shown = shown.into_iter().peekable();
     let step = f32::from(lane.size.height - px(16.)) / children.len().max(1) as f32;
-    for block in w.overview(main.id) {
+    let first = overview.blocks.partition_point(|b| b.end <= from);
+    let blocks = overview.blocks[first..].iter().take_while(|b| b.start < to);
+    for block in blocks {
+        // Those whose shadow is seen, but whose block is not.
+        while shown.next_if(|(start, _)| *start < block.start).is_some() {}
         let rect = bounds(block.start, block.end).intersect(&lane);
         if rect.is_empty() {
             continue;
         }
-        let selected = block.clips.iter().any(|&id| w.is_selected(id));
+        let selected = block.is_selected;
         p.rounded(
             rect,
             4.,
@@ -864,7 +908,10 @@ fn paint_overview(
                 palette.body
             },
         );
-        for id in block.clips {
+        let in_block = std::iter::from_fn(|| shown.next_if(|(start, _)| *start <= block.end));
+        for (_, id) in in_block {
+            #[cfg(test)]
+            super::regions::OVERVIEW_LOOKS.set(super::regions::OVERVIEW_LOOKS.get() + 1);
             let Some(clip) = w.project().clip(id) else {
                 continue;
             };
@@ -925,7 +972,7 @@ fn paint_overview(
                     }
                 }
             }
-            if let Some(moved) = t.preview.iter().find(|c| c.id == id) {
+            if let Some(moved) = t.preview.get(id) {
                 let shadow = bounds(moved.start, moved.repeats_until).intersect(&lane);
                 if !shadow.is_empty() {
                     p.rounded(shadow, 3., palette.wave.opacity(0.4));
@@ -1318,7 +1365,7 @@ impl Body<'_> {
         }
     }
 
-    fn fades(&self, c: &Clip, start: Ticks, w: &Workspace, preview: &[Clip], p: &mut Painter) {
+    fn fades(&self, c: &Clip, start: Ticks, w: &Workspace, preview: &Preview, p: &mut Painter) {
         let b = self.bounds;
         let tempo = w.project().tempo();
         let visible = b.intersect(&self.lanes);
@@ -1584,7 +1631,7 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     let w = t.document.read(cx);
     let project = w.project();
     let (at, text, guess) = if let Some(Gesture::Region(d)) = t.gesture
-        && let Some(c) = t.preview.iter().find(|c| c.id == d.target())
+        && let Some(c) = t.preview.get(d.target())
     {
         let position = Position::of(c.start, project.bars(), t.grid.division_length());
         let length = (c.repeats_until - c.start) / TICKS_PER_SHOWN_TICK;

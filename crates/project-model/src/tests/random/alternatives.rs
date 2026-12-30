@@ -593,6 +593,7 @@ impl Versions {
             let others = (self.s.below(12) == 0).then(|| documents(&self.s.editors[who]));
             let path = self.paths[who].clone();
             self.act(who);
+            check_lists(self.s.editors[who].project());
             // A copy has a new name in each.
             let others = others.filter(|_| self.paths[who] == path);
             if let Some(mut others) = others {
@@ -607,6 +608,7 @@ impl Versions {
             }
             if self.s.is_online[who] {
                 self.meet(who, false);
+                check_lists(self.s.editors[who].project());
             }
             if self.expects && self.s.below(20) == 0 {
                 self.compare_what_all_expect();

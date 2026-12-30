@@ -3,13 +3,14 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, PointId,
-    Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, Placed,
+    PointId, Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     Changed, FileState, FinishedRecording, Notice, Offer, RecordingPreview, RegionSound, Session,
@@ -61,10 +62,20 @@ impl EventEmitter<Recorded> for Workspace {}
 /// The length of the cycle range before anybody has changed it.
 const CYCLE_BARS: i64 = 4;
 
+/// A block in a closed stack: regions without a gap between them.
+#[derive(Clone)]
 pub(crate) struct Overview {
     pub start: Ticks,
     pub end: Ticks,
     pub clips: Vec<ClipId>,
+    pub is_selected: bool,
+}
+
+/// What one sees of a closed stack.
+pub(crate) struct Overviews {
+    /// The tracks in the stack that have regions.
+    pub children: Vec<TrackId>,
+    pub blocks: Vec<Overview>,
 }
 
 pub struct Workspace {
@@ -78,7 +89,9 @@ pub struct Workspace {
     pub notices: Notices,
     /// My step that undo has just refused, and the alternative.
     blocked_undo: Option<(ChangeId, ChangeId)>,
-    lanes: HashMap<TrackId, Vec<Entry>>,
+    /// Of closed stacks. Filled when somebody asks. `refresh`, `select` and `with_session`
+    /// forget them.
+    overviews: RefCell<HashMap<TrackId, Rc<Overviews>>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
     people: HashMap<PersonId, Hsla>,
@@ -98,14 +111,6 @@ pub struct Workspace {
     /// The state of a file, and whether somebody else may have it.
     #[cfg(any(test, feature = "capture"))]
     pub example_files: HashMap<FileHash, (FileState, bool)>,
-}
-
-/// Sorted by start. The running end also finds regions that began off screen.
-struct Entry {
-    id: ClipId,
-    start: Ticks,
-    end: Ticks,
-    through: Ticks,
 }
 
 /// A region that does not sound as it looks.
@@ -172,7 +177,7 @@ impl Workspace {
             before_name_click: None,
             notices: Notices::default(),
             blocked_undo: None,
-            lanes: HashMap::new(),
+            overviews: RefCell::default(),
             locked: HashMap::new(),
             aliases: HashSet::new(),
             people: HashMap::new(),
@@ -355,6 +360,7 @@ impl Workspace {
         let mut selected = HashSet::new();
         regions.retain(|id| project.clip(*id).is_some() && selected.insert(*id));
         self.selected = selected;
+        self.overviews.get_mut().clear();
         let was_armed = self.armed_by_key.filter(|id| track != Some(*id));
         if let Some(id) = was_armed
             && !self.session().transport().recording
@@ -556,6 +562,8 @@ impl Workspace {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Session) -> R,
     ) -> R {
+        // The end of a recording adds regions, and the window can be drawn before the next tick.
+        self.overviews.get_mut().clear();
         cx.notify();
         run(self.session_mut())
     }
@@ -571,29 +579,43 @@ impl Workspace {
 
     /// The same connected intervals are painted and hit-tested, even
     /// when the first or last region is off screen.
-    pub(crate) fn overview(&self, main: TrackId) -> Vec<Overview> {
-        let mut clips: Vec<_> = self
-            .project()
+    pub(crate) fn overview(&self, main: TrackId) -> Rc<Overviews> {
+        self.overviews
+            .borrow_mut()
+            .entry(main)
+            .or_insert_with(|| Rc::new(self.find_overview(main)))
+            .clone()
+    }
+
+    fn find_overview(&self, main: TrackId) -> Overviews {
+        let project = self.project();
+        let children: Vec<_> = project
             .descendants(main)
-            .flat_map(|id| self.project().clips_on(id))
+            .filter(|&id| !project.placed_on(id).is_empty())
             .collect();
-        clips.sort_by_key(|c| (c.start, c.id));
+        let mut clips: Vec<_> = children
+            .iter()
+            .flat_map(|&id| project.placed_on(id))
+            .collect();
+        clips.sort_unstable_by_key(|c| (c.start, c.id));
         let mut blocks: Vec<Overview> = Vec::new();
         for clip in clips {
             if let Some(last) = blocks.last_mut()
                 && last.end >= clip.start
             {
-                last.end = last.end.max(clip.repeats_until);
+                last.end = last.end.max(clip.end);
                 last.clips.push(clip.id);
+                last.is_selected |= self.is_selected(clip.id);
             } else {
                 blocks.push(Overview {
                     start: clip.start,
-                    end: clip.repeats_until,
+                    end: clip.end,
                     clips: vec![clip.id],
+                    is_selected: self.is_selected(clip.id),
                 });
             }
         }
-        blocks
+        Overviews { children, blocks }
     }
 
     pub fn stack_target(&self) -> Option<TrackId> {
@@ -1061,8 +1083,8 @@ impl Workspace {
             .regions
             .retain(|id| project.clip(*id).is_some());
         self.selected.retain(|id| project.clip(*id).is_some());
+        self.overviews.get_mut().clear();
         self.sounds.get_mut().clear();
-        self.lanes.clear();
         self.locked.clear();
         self.aliases.clear();
         self.people = (project.people())
@@ -1070,12 +1092,6 @@ impl Workspace {
             .collect();
         let mut shared = HashMap::new();
         for c in project.clips() {
-            self.lanes.entry(c.track).or_default().push(Entry {
-                id: c.id,
-                start: c.start,
-                end: c.repeats_until,
-                through: 0,
-            });
             if let Some(owner) = project
                 .instrument(c.sound_from)
                 .and_then(|slot| editor.slot_locked_by(slot.id))
@@ -1097,14 +1113,6 @@ impl Workspace {
                     }
                 }
                 others.push(c);
-            }
-        }
-        for lane in self.lanes.values_mut() {
-            lane.sort_by_key(|entry| entry.start);
-            let mut through = 0;
-            for entry in lane {
-                through = through.max(entry.end);
-                entry.through = through;
             }
         }
     }
@@ -1216,7 +1224,7 @@ impl Workspace {
     pub fn can_split(&self) -> bool {
         let at = self.playhead() as Ticks;
         // Without a selection, Split works across all tracks.
-        self.lanes.keys().any(|&track| {
+        self.project().tracks_with_clips().any(|track| {
             self.between(track, at, at + 1).any(|clip| {
                 clip.can_split_at(at) && (self.selected.is_empty() || self.is_selected(clip.id))
             })
@@ -1231,14 +1239,9 @@ impl Workspace {
         from: Ticks,
         to: Ticks,
     ) -> impl DoubleEndedIterator<Item = &Clip> {
-        let lane = self.lanes.get(&track).map_or(&[][..], Vec::as_slice);
-        let first = lane.partition_point(|e| e.through <= from);
-        let last = lane.partition_point(|e| e.start < to);
-        let mut clips: Vec<_> = lane[first.min(last)..last]
-            .iter()
-            .filter(|e| e.end > from)
-            .filter_map(|e| self.project().clip(e.id))
-            .collect();
+        let project = self.project();
+        let lane = Placed::between(project.placed_on(track), from, to);
+        let mut clips: Vec<_> = lane.filter_map(|placed| project.clip(placed.id)).collect();
         clips.sort_by_key(|c| c.height());
         clips.into_iter()
     }

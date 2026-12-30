@@ -281,6 +281,13 @@ impl Server {
         self.address
     }
 
+    #[cfg(test)]
+    pub fn reasons_in_log(&self) -> Vec<String> {
+        let projects = self.projects.upgrade().expect("running server");
+        let refusals = projects.refusals.lock().expect("refusals");
+        refusals.0.keys().cloned().collect()
+    }
+
     /// How many changes a project has at the moment, if somebody works on it.
     pub fn count_changes(&self, project: Id) -> Option<u64> {
         self.projects.upgrade()?.count_published(project)
@@ -457,6 +464,8 @@ impl Clients {
         limit: Option<usize>,
         voice: bool,
     ) -> io::Result<()> {
+        // The text is for the log. A client gets one that it knows.
+        let refused = |reason| io::Error::new(io::ErrorKind::ConnectionRefused, reason);
         let pos = self
             .checking
             .iter()
@@ -473,10 +482,10 @@ impl Clients {
             if limit.is_some_and(|max| {
                 self.active.iter().filter(|(_, id)| *id == project).count() >= max
             }) {
-                return Err(io::ErrorKind::ConnectionRefused.into());
+                return Err(refused(wire::TOO_MANY_CONNECTIONS));
             }
             if self.active.len() >= wire::MAX_CLIENTS {
-                return Err(io::ErrorKind::ConnectionAborted.into());
+                return Err(refused(SERVER_BUSY));
             }
             self.active.push((socket.clone(), project));
         }
@@ -591,9 +600,11 @@ struct Registry {
     checking: HashMap<Id, Weak<ProjectSlot>>,
 }
 
+const DAMAGED_KEY: &str = "The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup.";
 const NEED_KEY: &str =
     "This server needs its server key to share a new project. Enter it in Settings → Sharing.";
 const NO_KEY: &str = "This server has no server key, so it cannot list its sessions. Ask the owner to configure a server key or send a project invitation.";
+const SERVER_BUSY: &str = "All connections of this server are in use.";
 const LIST_BUSY: &str = "The sharing server is busy listing sessions. Try again in a moment.";
 const LIST_ERROR: &str =
     "Cannot list sessions. Ask the owner to check the server folder and its permissions.";
@@ -627,10 +638,7 @@ impl ProjectSlot {
         if cached.is_none() {
             match fs::read(&path) {
                 Ok(bytes) => {
-                    *cached =
-                        Some(bytes.try_into().map_err(|_| {
-                            invalid("Damaged project key. Restore the server backup.")
-                        })?);
+                    *cached = Some(bytes.try_into().map_err(|_| invalid(DAMAGED_KEY))?);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound && hello.create => {
                     if !unclaimed(folder)? {
@@ -737,7 +745,7 @@ impl Projects {
         if let Some(project) = &*entry {
             return Ok(Ok(project.clone()));
         }
-        let log = Log::open_in(&folder.join("changes"), space.clone())?;
+        let log = self.open_log(hello.project)?;
         // Welcome covers the project directory, its key and the new history.
         // Retry both syncs even if the names survived a previous failed attempt.
         space.sync_folder(&folder)?;
@@ -772,8 +780,17 @@ impl Projects {
         match fs::metadata(&changes) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
             Err(e) => Err(e),
-            Ok(_) => Ok(Log::open_in(&changes, self.space.project(project))?.count()),
+            Ok(_) => Ok(self.open_log(project)?.count()),
         }
+    }
+
+    fn open_log(&self, project: Id) -> io::Result<Log> {
+        let path = self.root.join(hex(&project)).join("changes");
+        let log = Log::open_in(&path, self.space.project(project))?;
+        if let Some(notice) = &log.notice {
+            report(format!("{} {notice}", hex(&project[..4])));
+        }
+        Ok(log)
     }
 
     fn list(&self, wait: Duration) -> Result<Vec<ListedSession>, &'static str> {
@@ -1123,8 +1140,9 @@ impl Live {
     }
 }
 
+/// When the log last named each reason, and how often it was left out since.
 #[derive(Default)]
-struct Refusals(HashMap<&'static str, (Instant, u64)>);
+struct Refusals(HashMap<String, (Instant, u64)>);
 
 impl Refusals {
     fn unknown_preface(&mut self, preface: &[u8; 6]) -> Reply {
@@ -1137,15 +1155,33 @@ impl Refusals {
         Reply::Refused(wire::VERSION_ERROR.into())
     }
 
-    fn report(&mut self, prefix: &str, reason: &'static str) {
-        if let Some(skipped) = self.record(Instant::now(), reason) {
+    fn report(&mut self, prefix: &str, reason: &str) {
+        self.report_as(reason, prefix, reason);
+    }
+
+    /// An error that ends a connection, or stops one file. Each damaged project has a line of its
+    /// own, so that the owner finds them all. All others count together: they can come before
+    /// anybody has shown an invitation, and a stranger with invented projects must not fill the
+    /// log.
+    fn failed(&mut self, prefix: &str, error: &io::Error) {
+        let reason = error.to_string();
+        match error.kind() {
+            io::ErrorKind::InvalidData => {
+                self.report_as(&format!("{prefix} {reason}"), prefix, &reason);
+            }
+            _ => self.report(prefix, &reason),
+        }
+    }
+
+    fn report_as(&mut self, kind: &str, prefix: &str, reason: &str) {
+        if let Some(skipped) = self.record(Instant::now(), kind) {
             report(format!(
                 "{prefix} refused: {reason} ({skipped} similar refusals omitted)"
             ));
         }
     }
 
-    fn record(&mut self, at: Instant, kind: &'static str) -> Option<u64> {
+    fn record(&mut self, at: Instant, kind: &str) -> Option<u64> {
         if let Some((last, skipped)) = self.0.get_mut(kind) {
             if at.duration_since(*last) < Duration::from_secs(60) {
                 *skipped += 1;
@@ -1154,7 +1190,7 @@ impl Refusals {
             *last = at;
             return Some(std::mem::take(skipped));
         }
-        self.0.insert(kind, (at, 0));
+        self.0.insert(kind.to_owned(), (at, 0));
         Some(0)
     }
 }
@@ -1241,6 +1277,10 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     }
     let prefix = hex(&hello.project[..4]);
     let deny = |reason| refuse(&prefix, reason);
+    let failed = |error: &io::Error| {
+        let mut refusals = projects.refusals.lock().expect("refusals");
+        refusals.failed(&prefix, error);
+    };
     if hello.person.name.len() > MAX_NAME || hello.person.status.len() > MAX_STATUS {
         return deny("Shorten the name or status and reconnect.");
     }
@@ -1254,11 +1294,20 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     }) {
         Ok(Ok(project)) => project,
         Ok(Err(reason)) => return deny(reason),
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-            return deny(wire::TOO_MANY_CONNECTIONS);
-        }
         Err(e) if storage_limits::full(&e) => return deny(storage_limits::reason(&e)),
-        Err(e) => return Err(e),
+        // The project is moving, and they find it by themselves.
+        Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => return Err(e),
+        Err(e) => {
+            failed(&e);
+            let reason = match e.kind() {
+                // All versions of Moss try again after exactly this text, and after no other.
+                io::ErrorKind::ConnectionRefused => wire::TOO_MANY_CONNECTIONS.into(),
+                io::ErrorKind::InvalidData => e.to_string(),
+                // The disk may work again in a moment.
+                _ => return Err(e),
+            };
+            return wire::write(socket.as_ref(), &Reply::Refused(reason));
+        }
     };
     if hello.seen == wire::CHECK_INVITE {
         return wire::write(socket.as_ref(), &Reply::Checked);
@@ -1269,7 +1318,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
         return deny(wire::MISSING_CHANGES);
     };
-    let mut file = File::open(project.folder.join("changes"))?;
+    let mut file = File::open(project.folder.join("changes")).inspect_err(&failed)?;
     file.seek(SeekFrom::Start(offset))?;
     let (wake, rx) = mpsc::sync_channel(1);
     let messages = Messages::default();
@@ -1302,6 +1351,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
                 hello.seen,
                 messages,
                 rx,
+                &failed,
             );
             wire::hang_up(socket);
         });
@@ -1311,8 +1361,9 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         let upload_tx = tx.clone();
         let upload_project = &project;
         let stopped = &closed;
+        let failed = &failed;
         let uploader = thread::Builder::new().spawn_scoped(scope, move || {
-            if upload_loop(upload_project, &upload_tx, requests, stopped).is_err() {
+            if upload_loop(upload_project, &upload_tx, requests, stopped, failed).is_err() {
                 wire::hang_up(socket);
             }
         });
@@ -1370,6 +1421,7 @@ fn write_loop(
     mut seen: u64,
     messages: Messages,
     rx: mpsc::Receiver<()>,
+    failed: &(dyn Fn(&io::Error) + Sync),
 ) -> io::Result<()> {
     // Keep the first Pong ahead of history, even if Welcome takes a
     // round trip to answer. Passive readers still get replay after a bound.
@@ -1396,7 +1448,20 @@ fn write_loop(
         }
         if seen < project.published.load(Ordering::Acquire) {
             seen += 1;
-            wire::write(socket, &Reply::Change(seen, change_log::read(&mut file)?))?;
+            let reply = match change_log::read_published(&mut file) {
+                Ok(change) => Reply::Change(seen, change),
+                Err(e) => {
+                    failed(&e);
+                    if e.kind() != io::ErrorKind::InvalidData {
+                        return Err(e);
+                    }
+                    // Nothing can follow. The client hangs up when it has read this. If the
+                    // server did, a client that is sending could find the broken line first.
+                    seen = u64::MAX;
+                    Reply::Refused(e.to_string())
+                }
+            };
+            wire::write(socket, &reply)?;
         } else if message.is_none() && rx.recv().is_err() {
             return Ok(());
         }
@@ -1411,6 +1476,10 @@ fn read_loop(
     uploads: mpsc::SyncSender<Request>,
     refusals: &Mutex<Refusals>,
 ) -> io::Result<()> {
+    let failed = |error: &io::Error| {
+        let prefix = hex(&hello.project[..4]);
+        refusals.lock().expect("refusals").failed(&prefix, error);
+    };
     let mut reader = wire::Reader::new(socket);
     let mut read_already = None;
     let mut refused = None;
@@ -1428,7 +1497,7 @@ fn read_loop(
                     tx,
                     Reply::Pong {
                         t0: t0.saturating_abs(),
-                        time: wire::now(),
+                        time: wire::server_time(),
                     },
                 )?;
                 if first_ping {
@@ -1473,12 +1542,21 @@ fn read_loop(
                 let numbers = {
                     let mut log = project.log.lock().expect("change log");
                     let numbers = match log.append(&changes) {
-                        Err(e) if storage_limits::full(&e) => {
-                            enqueue(tx, Reply::Refused(storage_limits::reason(&e).into()))?;
+                        Ok(numbers) => numbers,
+                        Err(e) => {
+                            let reason = if storage_limits::full(&e) {
+                                storage_limits::reason(&e).into()
+                            } else {
+                                failed(&e);
+                                if e.kind() != io::ErrorKind::InvalidData {
+                                    return Err(e);
+                                }
+                                e.to_string()
+                            };
+                            enqueue(tx, Reply::Refused(reason))?;
                             refused = Some(changes[0].id);
                             continue;
                         }
-                        result => result?,
                     };
                     refused = None;
                     project.published.store(log.count(), Ordering::Release);
@@ -1525,7 +1603,10 @@ fn read_loop(
                 } else {
                     crate::CHUNK_SIZE
                 };
-                let reply = project.files.get(hash, offset, limit)?;
+                let reply = project.files.get(hash, offset, limit).unwrap_or_else(|e| {
+                    failed(&e);
+                    Reply::BadHash(hash)
+                });
                 let missing = matches!(reply, Reply::Missing(_));
                 enqueue(tx, reply)?;
                 // A rename and broadcast could have raced the Missing reply.
@@ -1538,8 +1619,11 @@ fn read_loop(
     }
 }
 
-fn upload_refusal(hash: crate::Hash, reason: &str) -> Reply {
-    if reason == storage_limits::PROJECT_FULL {
+fn upload_refusal(hash: crate::Hash, error: &io::Error) -> Reply {
+    if !storage_limits::full(error) {
+        // All versions of Moss name the file and offer it again later.
+        Reply::Missing(hash)
+    } else if storage_limits::reason(error) == storage_limits::PROJECT_FULL {
         Reply::ProjectFull(hash)
     } else {
         Reply::UploadFull(hash)
@@ -1551,6 +1635,7 @@ fn upload_loop(
     tx: &Outbox,
     requests: mpsc::Receiver<Request>,
     closed: &AtomicBool,
+    failed: &(dyn Fn(&io::Error) + Sync),
 ) -> io::Result<()> {
     let mut upload = None;
     let mut refused = None;
@@ -1575,11 +1660,11 @@ fn upload_loop(
                 bytes,
             } => {
                 // Account for every request in a pipelined transfer, even
-                // if the first chunk exhausted the remaining space.
-                if let Some((h, reason)) = refused
-                    && h == hash
+                // if the first chunk could not be written.
+                if let Some((h, error)) = &refused
+                    && *h == hash
                 {
-                    enqueue(tx, upload_refusal(hash, reason))?;
+                    enqueue(tx, upload_refusal(hash, error))?;
                     continue;
                 }
                 if upload.take() != Some((hash, total, offset)) {
@@ -1601,10 +1686,13 @@ fn upload_loop(
             _ => return Err(invalid("Expected an upload request.")),
         };
         match result {
-            Err(e) if storage_limits::full(&e) => {
-                let reason = storage_limits::reason(&e);
-                refused = Some((hash, reason));
-                enqueue(tx, upload_refusal(hash, reason))?;
+            // Only what the disk says, not that somebody has left or sent nonsense.
+            Err(e) if storage_limits::full(&e) || e.raw_os_error().is_some() => {
+                if !storage_limits::full(&e) {
+                    failed(&e);
+                }
+                enqueue(tx, upload_refusal(hash, &e))?;
+                refused = Some((hash, e));
             }
             result => enqueue(tx, result?)?,
         }
@@ -1720,6 +1808,20 @@ mod tests {
             log.record(now + Duration::from_secs(60), BAD_INVITE),
             Some(100)
         );
+    }
+
+    #[test]
+    fn a_stranger_cannot_fill_the_log_and_each_damaged_project_has_a_line() {
+        let mut refusals = Refusals::default();
+        let disk = io::Error::from(io::ErrorKind::PermissionDenied);
+        for n in 0..1000 {
+            refusals.failed(&format!("{n:08x}"), &disk);
+        }
+        assert_eq!(refusals.0.len(), 1);
+        for prefix in ["00000001", "00000002", "00000001"] {
+            refusals.failed(prefix, &invalid(DAMAGED_KEY));
+        }
+        assert_eq!(refusals.0.len(), 3);
     }
 
     #[test]
@@ -2141,6 +2243,44 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_has_slept_tells_the_real_time() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = Arc::new(listener.accept().unwrap().0);
+        projects.clients.lock().unwrap().add(accepted.clone());
+        let deadline = Instant::now() + GREETING;
+        let night = 9 * 3600 * 1_000_000;
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                wire::SLEPT.set(night);
+                serve(&accepted, &projects, deadline)
+            });
+            let reply = wire::greet(&socket, &hello(), deadline).unwrap();
+            assert!(matches!(reply, Reply::Welcome), "{reply:?}");
+            let asked = wire::now();
+            wire::write(&socket, &Request::Ping { t0: 1 }).unwrap();
+            let time = loop {
+                if let Reply::Pong { time, .. } = wire::read(&socket, 8192, deadline).unwrap() {
+                    break time;
+                }
+            };
+            socket.shutdown(Shutdown::Both).unwrap();
+            // Both clocks were first looked at a moment apart.
+            let real = asked + night - 100_000..=wire::now() + night + 100_000;
+            assert!(
+                real.contains(&time),
+                "{} hours",
+                (time - asked) / 3_600_000_000
+            );
+        });
+    }
+
+    #[test]
     fn a_busy_folder_stays_exclusive_until_the_server_releases_it() {
         let temp = crate::tests::Temp::new();
         let guard = File::create(temp.0.join("server.lock")).unwrap();
@@ -2474,7 +2614,8 @@ mod tests {
             let _ = socket.shutdown(Shutdown::Both);
         });
         let project = projects.get(&hello, || Ok(())).unwrap().unwrap();
-        assert!(project.log.lock().unwrap().syncs <= 3);
+        // One of them for the opening.
+        assert!(project.log.lock().unwrap().syncs <= 4);
         fs::remove_dir_all(root).unwrap();
     }
 }

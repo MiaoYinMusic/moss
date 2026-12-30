@@ -269,6 +269,172 @@ fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_slip_of_the_pencil_draws_a_whole_note(cx: &mut TestAppContext) {
+    const FREE: Modifiers = Modifiers {
+        control: true,
+        shift: true,
+        ..CMD
+    };
+    let mut r = Rig::new(cx);
+    r.roll.update(r.cx, |r, _| r.last_length = 480 * T);
+    let slip = |x, y| point(px(x), px(y));
+    for (what, tick, slip, m) in [
+        ("down", 2430, slip(0., 5.), CMD),
+        ("up", 2430, slip(0., -5.), CMD),
+        ("left", 2430, slip(-4., 0.), CMD),
+        ("far left", 2430, slip(-20., 0.), CMD),
+        // To the next line of the grid, where the note begins.
+        ("right, up to a line", 2385, slip(4., 0.), CMD),
+        // Without the grid, each pixel is a length.
+        ("down and a little right", 2430, slip(2., 5.), FREE),
+    ] {
+        let at = r.at(tick * T, 61);
+        r.drag(at, at + slip, m);
+        r.cx.simulate_click(at, CMD);
+        let lengths: Vec<_> = (r.edits().into_iter())
+            .map(|event| match event {
+                RollEvent::Add { length, .. } => length / T,
+                other => panic!("{what}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(lengths, [480, 480], "{what}, and a click after it");
+    }
+    // A way to the right is a length, and coming back takes it away again.
+    let (a, b) = (r.at(2430 * T, 61), r.at(3120 * T, 61));
+    for (to, length) in [(b, 720), (a, 480)] {
+        r.roll.update(r.cx, |r, _| r.last_length = 480 * T);
+        r.cx.simulate_mouse_down(a, MouseButton::Left, CMD);
+        for at in [b, to] {
+            r.cx.simulate_mouse_move(at, MouseButton::Left, CMD);
+        }
+        r.cx.simulate_mouse_up(to, MouseButton::Left, CMD);
+        let edits = r.edits();
+        let is_right = matches!(edits[..], [RollEvent::Add { length: l, .. }] if l == length * T);
+        assert!(is_right, "{length}: {edits:?}");
+    }
+}
+
+#[gpui::test]
+fn a_note_off_the_grid_keeps_its_time_on_another_key(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    c.notes = Arc::from([RollNote {
+        hold: Default::default(),
+        id: 9,
+        start: 1000 * T,
+        length: 500 * T,
+        key: 60,
+        velocity: 90,
+    }]);
+    r.set(Some(c));
+    let from = r.at(1200 * T, 60);
+    let up = r.at(1200 * T, 62);
+    for aside in [0., 1., -3.] {
+        r.drag(from, up + point(px(aside), px(0.)), NONE);
+        let moved = RollEvent::Move {
+            ids: vec![9],
+            ticks: 0,
+            keys: 2,
+        };
+        assert_eq!(r.edits(), [moved], "{aside} pixels aside");
+    }
+    // Both edges lie off the grid.
+    for edge in [1010, 1490] {
+        let from = r.at(edge * T, 60);
+        r.drag(from, from + point(px(1.), px(5.)), NONE);
+        assert_eq!(r.edits(), [], "the edge at {edge}");
+    }
+    // A drag aside goes to the grid.
+    r.drag(from, from + point(px(5.), px(0.)), NONE);
+    let edits = r.edits();
+    let [RollEvent::Move { ticks, keys: 0, .. }] = edits[..] else {
+        panic!("{edits:?}");
+    };
+    assert_ne!(ticks, 0);
+    assert_eq!((1000 * T + ticks) % (60 * T), 0);
+}
+
+/// No line pulls at it then, so the last pixels count as much as the first.
+#[gpui::test]
+fn without_a_grid_a_note_can_go_a_little_aside(cx: &mut TestAppContext) {
+    const FREE: Modifiers = Modifiers {
+        control: true,
+        shift: true,
+        ..NONE
+    };
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    c.notes = Arc::from([RollNote {
+        hold: Default::default(),
+        id: 9,
+        start: 1000 * T + 3,
+        length: 500 * T,
+        key: 60,
+        velocity: 90,
+    }]);
+    r.set(Some(c));
+    let from = r.at(1200 * T, 60);
+    let per_px = r.roll.read_with(r.cx, |r, _| r.viewport.ticks_per_px());
+    for (first, aside) in [(10., 1.), (10., 2.), (-10., 3.), (10., 0.), (3., 3.)] {
+        r.cx.simulate_mouse_down(from, MouseButton::Left, NONE);
+        for x in [first, aside] {
+            let at = from + point(px(x), px(0.));
+            r.cx.simulate_mouse_move(at, MouseButton::Left, FREE);
+        }
+        let to = from + point(px(aside), px(0.));
+        r.cx.simulate_mouse_up(to, MouseButton::Left, FREE);
+        let edits = r.edits();
+        // Three pixels are a slip as long as it was never further.
+        if aside == 0. || first == aside {
+            assert_eq!(edits, [], "{first} pixels, and back to {aside}");
+            continue;
+        }
+        let [RollEvent::Move { ticks, keys: 0, .. }] = edits[..] else {
+            panic!("{first} pixels, and back to {aside}: {edits:?}");
+        };
+        let wanted = f64::from(aside) * per_px;
+        assert!(
+            (ticks as f64 - wanted).abs() <= T as f64,
+            "{aside}: {ticks}"
+        );
+    }
+}
+
+/// Songs from earlier versions have some. Another one like it would be heard as a click.
+#[gpui::test]
+fn a_note_too_short_to_see_is_no_model_for_the_pencil(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    c.notes = Arc::from([RollNote {
+        hold: Default::default(),
+        id: 9,
+        start: 960 * T,
+        length: 1,
+        key: 60,
+        velocity: 90,
+    }]);
+    r.set(Some(c));
+    r.roll.update(r.cx, |r, _| r.last_length = 480 * T);
+    // It is one pixel wide.
+    let short = r.at(960 * T, 60) + point(px(0.5), px(0.));
+    let up = short + (r.at(960 * T, 62) - r.at(960 * T, 60));
+    let place = r.at(2430 * T, 61);
+    let strip = r.roll.read_with(r.cx, |r, _| r.areas.strip);
+    for what in ["click", "move", "velocity"] {
+        match what {
+            "click" => r.cx.simulate_click(short, NONE),
+            "move" => r.drag(short, up, NONE),
+            _ => r.cx.simulate_click(point(short.x, strip.center().y), NONE),
+        }
+        assert_eq!(r.edits().len(), usize::from(what != "click"), "{what}");
+        r.cx.simulate_click(place, CMD);
+        let edits = r.edits();
+        let is_whole = matches!(edits[..], [RollEvent::Add { length, .. }] if length == 480 * T);
+        assert!(is_whole, "{what}: {edits:?}");
+    }
+}
+
+#[gpui::test]
 fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let a = r.at(1200 * T, 60);

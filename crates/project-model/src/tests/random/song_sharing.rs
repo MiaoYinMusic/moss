@@ -351,9 +351,11 @@ fn song(seed: u64, steps: usize) {
         if let Err(error) = result {
             explained(error);
         }
+        check_lists(s.editors[who].project());
         if s.is_online[who] {
             s.upload(who);
             s.deliver(who, false);
+            check_lists(s.editors[who].project());
         }
         if step % 100 == 0 {
             s.exchange();

@@ -385,10 +385,11 @@ crates/project-session/src/voice_chat/mod.rs "moss call"
 
 # Only the log and the terminal of the server program say these, and what a server tells another
 # program. People on a server see why it refuses something, and that has entries.
+crates/sharing/src/change_log.rs "put {bytes} bytes of an unfinished change into {name}"
+crates/sharing/src/server.rs "All connections of this server are in use."
 crates/sharing/src/server.rs "Check the server folder and its permissions."
 crates/sharing/src/server.rs "Choose between 1 and {} connections per project."
 crates/sharing/src/server.rs "Client stopped reading."
-crates/sharing/src/server.rs "Damaged project key. Restore the server backup."
 crates/sharing/src/server.rs "Direct connections are unavailable."
 crates/sharing/src/server.rs "Expected an upload request."
 crates/sharing/src/server.rs "Invalid room, status or change."

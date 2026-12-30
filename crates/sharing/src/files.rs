@@ -1,6 +1,6 @@
 //! Verify and store transferred file chunks.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -61,7 +61,9 @@ pub struct Store {
     // Uploads of the same hash share the partial file. Downloads only
     // open published names and never take this lock.
     uploads: Mutex<HashMap<Hash, Weak<Mutex<()>>>>,
-    verified: Mutex<VecDeque<(Hash, Stamp)>>,
+    // Every client offers all its files again after each connection, so none
+    // may be forgotten. Only files in the folder get in.
+    verified: Mutex<HashMap<Hash, Stamp>>,
     space: StorageLimits,
 }
 
@@ -100,12 +102,7 @@ impl Store {
     }
 
     fn remember(&self, hash: Hash, stamp: Stamp) {
-        let mut verified = self.verified.lock().expect("verified");
-        verified.retain(|(h, _)| *h != hash);
-        if verified.len() >= 256 {
-            verified.pop_front();
-        }
-        verified.push_back((hash, stamp));
+        self.verified.lock().expect("verified").insert(hash, stamp);
     }
 
     pub fn exists(&self, hash: Hash) -> io::Result<bool> {
@@ -119,12 +116,7 @@ impl Store {
         let path = self.folder.join(hex(&hash));
         if path.try_exists()? {
             let stamp = Self::stamp(&path)?;
-            if self
-                .verified
-                .lock()
-                .expect("verified")
-                .contains(&(hash, stamp))
-            {
+            if self.verified.lock().expect("verified").get(&hash) == Some(&stamp) {
                 return Ok(Reply::Uploaded(hash));
             }
             if verify(&path, hash, &self.stop)? {

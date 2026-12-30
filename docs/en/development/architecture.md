@@ -149,7 +149,7 @@ The project stores [channel strip groups](project-model.md#channel-strip-groups)
 
 - The timeline is a custom GPUI `Element`. It draws only visible regions.
 - Moss precomputes several levels of waveform minima and maxima (a mipmap). It picks a level with at least one peak per pixel. At maximum zoom it uses the finest level, where a peak can span several pixels. Screen width determines the drawing cost regardless of zoom or region length.
-- `Workspace` keeps a time-sorted index per track so each frame visits only visible regions. Drawing a visible MIDI region still visits all its notes.
+- `Project` keeps the regions of each track in the order of time (`placed_on`), so each frame visits only visible regions, also in closed track stacks. `Workspace` keeps the blocks of a closed stack from frame to frame. An edit, a selection and most commands, such as Play, make it find them again. During a drag, each frame also goes through the dragged regions. Drawing a visible MIDI region still visits all its notes.
 - Zoom keeps the time under the pointer at the same pixel unless that would scroll past either end of the project.
 
 ## Measurements

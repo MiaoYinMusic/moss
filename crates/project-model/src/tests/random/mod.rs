@@ -944,9 +944,11 @@ impl Session {
                 }
                 _ => drop(act(self, who)),
             }
+            check_lists(self.editors[who].project());
             if self.is_online[who] {
                 self.send(who);
                 self.deliver(who, false);
+                check_lists(self.editors[who].project());
             }
             if step % 5 == 0 {
                 check(&self.editors[who]);
@@ -1205,6 +1207,7 @@ fn walk_through_steps(seed: u64) {
                 let _ = s.perform(0, action);
             }
             let e = &s.editors[0];
+            check_lists(e.project());
             match e.history_len() - len {
                 0 => {}
                 1 if undone(e) == steps + 1 => songs.push(before),
@@ -1218,12 +1221,14 @@ fn walk_through_steps(seed: u64) {
             e.undo(UndoScope::Everything).unwrap();
             let [now, was] = [e.project(), &songs[i]].map(what_stands_where);
             assert_eq!(now, was, "undo of step {i} of {count}");
+            check_lists(e.project());
             songs[i] = e.project().clone();
         }
         for (i, song) in songs.iter().enumerate().skip(1) {
             e.redo(UndoScope::Everything).unwrap();
             let [now, was] = [e.project(), song].map(what_stands_where);
             assert_eq!(now, was, "redo of step {i} of {count}");
+            check_lists(e.project());
         }
         for i in (0..count).rev() {
             e.undo(UndoScope::Everything).unwrap();

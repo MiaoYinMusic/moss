@@ -782,6 +782,100 @@ fn another_source_takes_the_amount_along_in_one_step() {
     assert_eq!(all(&rig), now);
 }
 
+/// It is behind the last source of this Moss, so nothing here can say its name.
+#[test]
+fn the_via_of_a_newer_moss_stays_until_somebody_chooses_another() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let [first, second, third] = ["LFO 1", "LFO 2", "LFO 3"].map(|it| places(it, "Filter Cutoff"));
+    let via = |to: (usize, usize)| pair(to.0, to.1, Part::Via);
+    let stands = |rig: &Rig, to| (rig.project().slot(slot).unwrap().knobs.get(&via(to))).copied();
+    for number in [SOURCES.len() + 1, 47] {
+        let unknown = Some(number as f64);
+        rig.edit(|e| {
+            wave_synth::assign(e, slot, first, 40.0, None, None)?;
+            e.turn_knobs(slot, &[(via(first), unknown)])
+        })
+        .unwrap();
+        rig.tick();
+        assert_eq!(rig.slot_state(slot).status, told());
+        let now = wave_synth::modulations(rig.project(), slot)[0];
+        assert_eq!((now.amount, now.via), (40.0, Some(number - 1)));
+
+        // As the window and agents change the amount and the direction.
+        rig.edit(|e| wave_synth::assign(e, slot, first, -10.0, Some(false), now.via))
+            .unwrap();
+        assert_eq!(stands(&rig, first), unknown);
+        let count = rig.editor().history().len();
+        rig.edit(|e| wave_synth::reassign(e, slot, first, second))
+            .unwrap();
+        assert_eq!(rig.editor().history().len(), count + 1);
+        assert_eq!((stands(&rig, first), stands(&rig, second)), (None, unknown));
+        let moved = wave_synth::modulations(rig.project(), slot);
+        assert_eq!((moved.len(), moved[0].amount), (1, -10.0));
+        // Nobody can choose it for another pair.
+        let other = |e: &mut Editor| wave_synth::assign(e, slot, third, 1.0, None, now.via);
+        assert!(rig.edit(other).is_err());
+
+        rig.edit(|e| wave_synth::assign(e, slot, second, -10.0, None, Some(2)))
+            .unwrap();
+        rig.tick();
+        assert_ne!(rig.slot_state(slot).status, told());
+        rig.edit(|e| wave_synth::unassign(e, slot, second)).unwrap();
+    }
+}
+
+/// Somebody with a newer Moss has chosen the next item of each menu, and a source and a target
+/// that are new.
+#[test]
+fn nothing_here_stumbles_over_the_items_of_a_newer_moss() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    let device = rig.project().slot(slot).unwrap().device.clone();
+    let all = || (built_in_parameters(&device).unwrap().iter()).chain(modulations(&device));
+    let next = |knob: &moss_effects::Parameter| Some((knob.id, Some(knob.items()?.len() as f64)));
+    let mut knobs: Vec<_> = all().filter_map(next).collect();
+    assert!(knobs.len() > SOURCES.len() * TARGETS.len());
+    knobs.push((pair(SOURCES.len(), 0, Part::Amount), Some(1.0)));
+    knobs.push((pair(0, TARGETS.len(), Part::Amount), Some(1.0)));
+    rig.edit(|e| e.turn_knobs(slot, &knobs)).unwrap();
+    rig.tick();
+    assert_eq!(rig.slot_state(slot).status, told());
+
+    let project = rig.project();
+    let found = wave_synth::modulations(project, slot);
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|it| it.via == Some(SOURCES.len())));
+    assert_eq!(wave_synth::effects_inside(project, slot).len(), 7);
+    let own = project.slot(slot).unwrap();
+    assert_eq!(values_of(&own.knobs), None);
+    for knob in all() {
+        let is_named = !wave_synth::name_of(own, knob).is_empty();
+        assert!(
+            is_named
+                && !knob
+                    .text(knob.items().map_or(0.0, |it| it.len() as f64))
+                    .is_empty()
+        );
+        wave_synth::is_off_point(&device, &own.knobs, knob.id);
+    }
+    assert!(save(&mut rig, slot, "New", false).is_err());
+    for lfo in 0..wave_synth::LFOS {
+        assert!(!wave_synth::is_drawn(rig.project(), slot, lfo));
+        assert_eq!(wave_synth::lfo_points(rig.project(), slot, lfo), []);
+        rig.edit(|e| wave_synth::draw_lfo(e, slot, lfo, &[point(0.0, 50.0)]))
+            .unwrap();
+        assert!(wave_synth::is_drawn(rig.project(), slot, lfo));
+    }
+    rig.edit(|e| wave_synth::move_inside(e, slot, "Reverb", 0))
+        .unwrap();
+    for to in found.iter().map(|it| (it.source, it.target)) {
+        rig.edit(|e| wave_synth::unassign(e, slot, to)).unwrap();
+    }
+    assert_eq!(wave_synth::modulations(rig.project(), slot), []);
+}
+
 /// Cmd-W does not wait until the hand lets go of the arc around a knob.
 #[test]
 fn a_song_that_closes_keeps_the_amount_in_the_hand() {
@@ -1461,7 +1555,7 @@ fn a_name_that_exists_asks_first() {
     std::fs::write(&path, &text).unwrap();
     rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
     rig.edit(|e| e.name_preset(slot, "Before")).unwrap();
-    let refused = save(&mut rig, slot, "growl", false).unwrap_err();
+    let refused = save(&mut rig, slot, "Growl", false).unwrap_err();
     assert_eq!(
         refused,
         "There is already a preset named “Growl”. Choose another name."
@@ -1469,7 +1563,7 @@ fn a_name_that_exists_asks_first() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert_eq!(preset_of(&rig, slot), "Before");
 
-    assert_eq!(save(&mut rig, slot, "growl", true).unwrap(), "Growl");
+    assert_eq!(save(&mut rig, slot, "Growl", true).unwrap(), "Growl");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
         text.contains("\n4202 5000\n") && text.contains("\ncolor 3\n"),
@@ -1550,6 +1644,17 @@ fn what_the_disk_takes_for_the_same_name_asks_first() {
         let refused = save(&mut rig, slot, typed, false).err();
         assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
         if !is_same {
+            // Both are there, and each is found by its own name.
+            assert_eq!((refused, count(&rig)), (None, files + 1), "{typed}");
+            assert_eq!(presets(&rig).named(there).unwrap().name, there);
+            assert_eq!(presets(&rig).named(typed).unwrap().name, typed);
+            std::fs::remove_file(file(&rig, typed)).unwrap();
+            // Somebody has answered a question about one that is gone meanwhile.
+            assert!(presets(&rig).delete(typed, |_| Ok(())).is_err());
+            assert!(presets(&rig).rename(typed, "New").is_err());
+            assert_eq!(presets(&rig).rename("Other", typed).unwrap(), typed);
+            assert_eq!(presets(&rig).rename(typed, "Other").unwrap(), "Other");
+            assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
             continue;
         }
         let say = format!("There is already a preset named “{there}”. Choose another name.");
@@ -1631,7 +1736,7 @@ fn a_star_goes_with_its_preset() {
     let text = std::fs::read_to_string(&list).unwrap();
     std::fs::write(&list, text.replace("end\n", "color = red\nend\n")).unwrap();
 
-    let refused = presets(&rig).rename("Growl", "other").unwrap_err();
+    let refused = presets(&rig).rename("Growl", "Other").unwrap_err();
     assert!(
         refused
             .to_string()

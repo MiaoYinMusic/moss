@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase, Window,
-    point, prelude::*, px, size,
+    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
+    Subscription, TouchPhase, Window, point, prelude::*, px, size,
 };
 use moss_media_files::{Channel, Peaks};
 use moss_project_model::{
@@ -223,6 +223,8 @@ struct Held {
     is_new: bool,
     /// When it was heard before.
     tick: f64,
+    /// See [`Grid::goes_aside`].
+    was_aside: bool,
     /// Where it can go between its neighbours.
     room: Option<(i64, i64)>,
     /// All markers of the recording, as they are now.
@@ -276,6 +278,11 @@ pub struct AudioEditor {
     selected: Vec<ClipId>,
     /// The marker that was pressed last.
     marker: Option<(ClipId, i64)>,
+    /// The key that has deleted a marker is still down, and has nothing to do with anything else.
+    delete_is_down: bool,
+    /// Whether the last key that went down was that one, and not Enter in a menu.
+    last_key_deletes: bool,
+    _keys: Subscription,
     /// The marker at the pointer when a double click began.
     first_click: Option<(ClipId, i64)>,
     viewport: Viewport,
@@ -294,14 +301,31 @@ pub struct AudioEditor {
     pointer_inside: bool,
 }
 
+fn deletes(key: &Keystroke) -> bool {
+    matches!(key.key.as_str(), "backspace" | "delete")
+}
+
 impl AudioEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+            let _ = this.update(cx, |editor, cx| {
+                editor.last_key_deletes = deletes(&event.keystroke);
+                // Only the last key repeats.
+                if !editor.last_key_deletes {
+                    editor.end_delete(cx);
+                }
+            });
+        });
         Self {
             pitch: Default::default(),
             focus: cx.focus_handle(),
             content: None,
             selected: Vec::new(),
             marker: None,
+            delete_is_down: false,
+            last_key_deletes: false,
+            _keys: keys,
             first_click: None,
             viewport: Viewport::default(),
             former: FormerViews::default(),
@@ -595,6 +619,7 @@ impl AudioEditor {
             frame,
             is_new: there.is_none(),
             tick: region.tick_of(map, frame),
+            was_aside: false,
             room: flex_room(frame, before, after),
             map: map.with(region.edges, &points)?,
             points,
@@ -763,13 +788,19 @@ impl AudioEditor {
         else {
             return;
         };
-        let wanted = held.tick + self.tick(to.x) - self.tick(from.x);
-        let scale = self.viewport.ticks_per_px();
-        let tick = self.grid.snap(wanted, &c.bars, scale, modifiers);
-        let heard_at = region.heard_at(tick as f64).round() as i64;
+        let way = (to.x - from.x).into();
+        let heard_at = if (self.grid).goes_aside(way, modifiers, &mut held.was_aside) {
+            let wanted = held.tick + self.tick(to.x) - self.tick(from.x);
+            let scale = self.viewport.ticks_per_px();
+            let tick = self.grid.snap(wanted, &c.bars, scale, modifiers);
+            let heard_at = region.heard_at(tick as f64).round() as i64;
+            heard_at.clamp(low, high)
+        } else {
+            region.flex.heard_at(held.frame as f64).round() as i64
+        };
         let mut points = held.points.clone();
         for point in points.iter_mut().filter(|p| p.frame == held.frame) {
-            point.heard_at = heard_at.clamp(low, high);
+            point.heard_at = heard_at;
         }
         if let Some(map) = region.flex.with(region.edges, &points) {
             (held.points, held.map) = (points, map);
@@ -831,9 +862,30 @@ impl AudioEditor {
         cx.emit(AudioEvent::Quantize(grid));
     }
 
-    fn delete_marker(&mut self, cx: &mut Context<Self>) {
+    /// Not while the mouse holds it. A menu has no key that comes up, see `by_key`.
+    fn delete_marker(&mut self, by_key: bool, cx: &mut Context<Self>) {
+        let is_repeat = by_key && self.delete_is_down;
+        if self.gesture.is_some() || is_repeat {
+            return;
+        }
         if let Some((clip, frame)) = self.marker.take() {
+            self.delete_is_down = by_key;
             cx.emit(AudioEvent::DeleteMarker { clip, frame });
+            cx.notify();
+        }
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if deletes(&event.keystroke) {
+            self.end_delete(cx);
+        }
+    }
+
+    /// The key has come up, or it can do so unseen.
+    fn end_delete(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.delete_is_down) {
+            // Until it is drawn again, the next press would still end here.
+            cx.notify();
         }
     }
 

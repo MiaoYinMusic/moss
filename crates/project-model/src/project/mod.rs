@@ -17,6 +17,7 @@ pub(super) mod value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::playback::Halves;
 use crate::playback::track_renders::Prints;
 use crate::project::flex::FlexMarker;
 use crate::project::mixing::{MainOutput, Points};
@@ -604,6 +605,11 @@ pub struct Project {
     /// What has been chosen for each comp, one thing over the other.
     pub(crate) comp_parts: BTreeMap<CompId, BTreeSet<ObjectId>>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
+    /// The clips by track and time, made again for each track on which one has changed. Tracks
+    /// without clips are not in it.
+    placed: BTreeMap<TrackId, Vec<Placed>>,
+    /// Regions that can play on into each other, by region track, instrument track and source.
+    pub(super) joined: BTreeMap<(TrackId, TrackId, SourceId), Halves>,
     /// Older MIDI loops still following their source, with the end each shows.
     pub(crate) open_loops: Vec<(ClipId, Ticks)>,
     /// Clips whose track is deleted, or whose track or source has not arrived.
@@ -612,6 +618,48 @@ pub struct Project {
     pub(crate) prints: Prints,
     pub(crate) people: BTreeMap<PersonId, Person>,
     pub(crate) end: Ticks,
+}
+
+/// Where a region is, in the list of its track. See [`Project::placed_on`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub id: ClipId,
+    pub start: Ticks,
+    /// With its loops.
+    pub end: Ticks,
+    /// The latest end of this one and all before it.
+    pub through: Ticks,
+}
+
+impl Placed {
+    /// In the order of their starts, and as they come where they start together.
+    pub fn in_time<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Self> {
+        let mut lane: Vec<_> = clips
+            .into_iter()
+            .map(|clip| Self {
+                id: clip.id,
+                start: clip.start,
+                end: clip.repeats_until,
+                through: 0,
+            })
+            .collect();
+        lane.sort_by_key(|placed| placed.start);
+        let mut through = 0;
+        for placed in &mut lane {
+            through = through.max(placed.end);
+            placed.through = through;
+        }
+        lane
+    }
+
+    /// The regions in the list that overlap this range.
+    pub fn between(lane: &[Self], from: Ticks, to: Ticks) -> impl Iterator<Item = &Self> {
+        let first = lane.partition_point(|placed| placed.through <= from);
+        let last = lane.partition_point(|placed| placed.start < to);
+        lane[first.min(last)..last]
+            .iter()
+            .filter(move |placed| placed.end > from)
+    }
 }
 
 /// What edits may have changed, for whoever keeps something computed from it.
@@ -638,9 +686,16 @@ impl Dirty {
     }
 }
 
+#[cfg(any(test, feature = "clip-visits"))]
+thread_local! {
+    /// How many regions have been looked at.
+    pub static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 thread_local! {
-    pub(crate) static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PASS_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Project {
@@ -848,9 +903,38 @@ impl Project {
     /// All clips, in id order.
     pub fn clips(&self) -> impl ExactSizeIterator<Item = &Clip> {
         let clips = self.clips.values();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "clip-visits"))]
         let clips = clips.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
         clips
+    }
+
+    /// The regions of a track by start, and by id where they start together.
+    pub fn placed_on(&self, track: TrackId) -> &[Placed] {
+        self.placed.get(&track).map_or(&[], Vec::as_slice)
+    }
+
+    /// Where the next region on the track starts, up to which this one can loop.
+    pub fn next_start(&self, clip: &Clip) -> Option<Ticks> {
+        let lane = self.placed_on(clip.track);
+        let next = lane.partition_point(|placed| placed.start <= clip.start);
+        lane.get(next).map(|placed| placed.start)
+    }
+
+    /// Regions that start at this tick, in id order.
+    pub(crate) fn starting_at(&self, track: TrackId, start: Ticks) -> impl Iterator<Item = &Clip> {
+        let lane = self.placed_on(track);
+        let first = lane.partition_point(|placed| placed.start < start);
+        let placed = lane[first..]
+            .iter()
+            .take_while(move |placed| placed.start == start);
+        #[cfg(any(test, feature = "clip-visits"))]
+        let placed = placed.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
+        placed.filter_map(move |placed| self.clip(placed.id))
+    }
+
+    /// In the order of their ids.
+    pub fn tracks_with_clips(&self) -> impl Iterator<Item = TrackId> {
+        self.placed.keys().copied()
     }
 
     pub fn clips_on(&self, track: TrackId) -> impl Iterator<Item = &Clip> {
