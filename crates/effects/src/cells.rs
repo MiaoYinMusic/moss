@@ -119,7 +119,11 @@ impl Ring {
     /// Readings may be `longest` samples old.
     pub fn new(longest: f64) -> Self {
         let len = longest.ceil() as usize + CELL + 4;
-        Self(vec![0.; len.next_power_of_two()].into_boxed_slice())
+        let mut ring = vec![0.; len.next_power_of_two()];
+        // Linux gives out memory when it is first written, and that takes its time. It shall not
+        // happen on the audio thread.
+        std::hint::black_box(&mut ring).fill(0.);
+        Self(ring.into_boxed_slice())
     }
 
     #[inline(always)]
