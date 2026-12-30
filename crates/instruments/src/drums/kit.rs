@@ -303,6 +303,9 @@ impl Glue {
     }
 
     fn aim(&mut self, amount: f64) {
+        if amount == 0. && self.amount != 0. && self.gain.is_still_at(1.) {
+            self.forget();
+        }
         self.amount = amount;
         self.makeup = 10. * amount;
         let attack = Slope::of_time_constant(0.02 - 0.015 * amount, self.rate);
@@ -321,8 +324,20 @@ impl Glue {
             *r *= gain;
         }
         if first + left.len() == FRAMES {
-            self.follow();
+            if self.amount == 0. && self.gain.end() == 1. {
+                // The next step is dry. Nothing the compressor heard should survive it.
+                self.gain = Line::still(1.);
+                self.forget();
+            } else {
+                self.follow();
+            }
         }
+    }
+
+    fn forget(&mut self) {
+        self.ear = Filters::default();
+        self.power = 0.;
+        (self.peak, self.reduction) = (0., 0.);
     }
 
     /// At the end of a step.
@@ -362,6 +377,36 @@ impl Glue {
 mod tests {
     use super::*;
     use crate::wave::transform;
+
+    #[test]
+    fn glue_starts_afresh_after_it_has_been_off() {
+        let step = |glue: &mut Glue, peak: f32| {
+            let mut wave: Lane = std::array::from_fn(|i| if i % 2 == 0 { peak } else { -peak });
+            let mut right = wave;
+            glue.render(&mut wave, &mut right, 0);
+            wave
+        };
+        let mut used = Glue::new(48000.);
+        used.aim(1.);
+        for _ in 0..32 {
+            step(&mut used, 1.);
+        }
+        assert!(used.reduction > 10.);
+        used.aim(0.);
+        for _ in 0..4 {
+            step(&mut used, 0.);
+        }
+        assert_eq!(used.reduction, 0.);
+
+        let mut fresh = Glue::new(48000.);
+        for glue in [&mut fresh, &mut used] {
+            glue.aim(1.);
+        }
+        for _ in 0..4 {
+            assert_eq!(step(&mut used, 0.01), step(&mut fresh, 0.01));
+            assert_eq!(used.reduction, fresh.reduction);
+        }
+    }
 
     /// A tone of 5 kHz that is held at 26 kHz has images at 21 kHz, at 31, 47 and so on. Those over
     /// 24 kHz would fold back to where no sampler had them. Up to 16 kHz they must be gone; that at
