@@ -61,10 +61,10 @@ Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a
 - **Channels** limits a band to Left, Right, Mid or Side, for example to cut the low notes only at the sides.
 - **Range** lets a bell or a shelf follow the sound. The louder its own frequencies are, the further the band moves, up to the whole Range. A Range below 0 dB turns a sharp or booming note down only while it is there. Threshold sets how loud that is. Attack and Release set how fast the band moves.
 - **Side Chain** in the header lets another track move the bands that have a Range. The bass can make room for the kick at 60 Hz only.
-- **Auto Gain** makes up for the loudness that the bands add or take, so that you hear their tone and not their level. It follows the knobs, not the sound.
+- **Auto Gain** makes up for the loudness that the bands add or take, so that you hear their tone and not their level. It follows the knobs, not the sound, and counts on the spectrum of a full mix. On a single voice or a bass, a few dB can remain.
 - **Amount** scales what all bells, shelves and tilts do. At 0% only cuts and notches remain, and 200% doubles the gains.
 
-Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Auto Gain, Amount, Channels, Range or the new kinds of bands.
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Auto Gain, Amount, Channels or Range. A band of another type sounds there like the band it was at first: a bell on Band 1 becomes a low cut.
 
 ## Who can do what in a shared project
 
