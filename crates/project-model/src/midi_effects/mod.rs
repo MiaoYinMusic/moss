@@ -629,6 +629,26 @@ impl Stage {
             && (self.values[more] == transpose::SONG_KEY || is_moved())
     }
 
+    fn can_hear_bars(&self) -> bool {
+        let reaches = |index: usize, least: i32| {
+            let Some((_, curve)) = self.curves.iter().find(|(of, _)| *of == index) else {
+                return self.values[index] >= least;
+            };
+            // A curve replaces the standing value, and never goes beyond its points.
+            let p = &self.effect.knobs()[index];
+            curve.points().iter().any(|&(_, value, _)| {
+                let v = p.min as f64 + value * (p.max - p.min) as f64;
+                v.round() as i32 >= least
+            })
+        };
+        match self.effect {
+            MidiEffect::Arpeggiator => true,
+            MidiEffect::Chord => reaches(chord::STRUM, 1) && reaches(chord::DIRECTION, 2),
+            MidiEffect::Randomizer => reaches(random::EVERY, 1),
+            _ => false,
+        }
+    }
+
     fn luck(&self, seed: usize, tick: Ticks) -> numbers::Luck {
         numbers::Luck {
             seed: self.value(seed, tick),
@@ -699,6 +719,13 @@ impl Project {
         slots
             .filter_map(|slot| self.midi_stage(slot, &|_| None, None))
             .any(|stage| stage.can_hear_key())
+    }
+    /// Whether a new time signature can change the notes of a track.
+    pub fn can_hear_bars(&self, track: TrackId) -> bool {
+        let slots = self.midi_slots(track).iter().filter(|slot| !slot.bypassed);
+        slots
+            .filter_map(|slot| self.midi_stage(slot, &|_| None, None))
+            .any(|stage| stage.can_hear_bars())
     }
     pub fn midi_chain(&self, track: TrackId) -> Option<MidiChain> {
         self.midi_chain_with(track, |_| None, None)

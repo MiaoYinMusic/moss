@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use freezing::*;
 use moss_plugin_host::Timing;
 use moss_project_model::{
-    Bpm, ChangeId, ClipTarget, KeySignature, MidiEffect, SlotId, TrackId, TrackKind, UndoScope,
-    Zone,
+    Automated, Bpm, ChangeId, ClipTarget, KeySignature, MidiEffect, SlotId, TimeSignature, TrackId,
+    TrackKind, UndoScope, Zone,
 };
 use moss_project_session::{
     BounceResult, BounceSource, FileState, FreezeState, InPlaceOptions, Instrument, JobId, JobKind,
@@ -210,6 +210,48 @@ fn a_bounce_keeps_its_region_if_the_key_changes_meanwhile() {
         });
         e_major(&mut rig);
         rig.plugins.holds_renders.store(false, Relaxed);
+        finish(&mut rig, job).unwrap();
+        assert_eq!(rig.project().clip(clip).unwrap().muted, !follows);
+    }
+}
+
+#[test]
+fn a_bounce_keeps_its_region_if_a_meter_change_changes_the_strum() {
+    for (direction, curve, follows) in [
+        (None, None, false),
+        (Some(0.), None, false),
+        (Some(2.), Some(0.), false),
+        (Some(2.), None, true),
+        (Some(0.), Some(2. / 3.), true),
+    ] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = bass(&mut rig);
+        if let Some(direction) = direction {
+            let slot = rig
+                .insert_midi_effect(track, MidiEffect::Chord, None)
+                .unwrap();
+            rig.turn_knobs(slot, &[(4256, Some(96.)), (4257, Some(direction))])
+                .unwrap();
+            if let Some(value) = curve {
+                rig.edit(|e| e.add_points(Automated::Knob(slot, 4257), &[(0, value)]))
+                    .unwrap();
+            }
+        }
+        let clip = rig.project().clips_on(track).next().unwrap().id;
+        let before = rig.project().performance(track).notes;
+        rig.plugins.holds_renders.store(true, Relaxed);
+        let source = BounceSource::Regions(vec![clip]);
+        let job = rig
+            .bounce_in_place(source, InPlaceOptions::default())
+            .unwrap();
+        rig.until("it renders", |rig| {
+            let mut jobs = rig.bounce_jobs();
+            jobs.any(|(id, state)| id == job && state.fraction.is_some())
+        });
+        rig.edit(|e| e.set_signature(0, TimeSignature::new(3, 8)))
+            .unwrap();
+        rig.plugins.holds_renders.store(false, Relaxed);
+        assert_eq!(rig.project().performance(track).notes != before, follows);
         finish(&mut rig, job).unwrap();
         assert_eq!(rig.project().clip(clip).unwrap().muted, !follows);
     }

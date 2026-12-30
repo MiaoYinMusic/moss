@@ -366,9 +366,10 @@ impl Snapshot {
     }
 
     /// The same for everything but the chosen regions and the tempo, which the
-    /// recording follows. A strip that is not printed carries its current
-    /// fader to the new track. Whatever feeds a bus or a side chain was
-    /// rendered with its regions, and with its mix if that was heard.
+    /// recording follows. The Arpeggiator's Catch can then differ by less than 1/120 s.
+    /// A strip that is not printed carries its current fader to the new track.
+    /// Whatever feeds a bus or a side chain was rendered with its regions,
+    /// and with its mix if that was heard.
     fn same_mix(&self, now: &Project, piece: &Piece, options: RenderOptions) -> bool {
         let before = &self.project;
         let roots = &piece.tracks;
@@ -425,6 +426,7 @@ impl Snapshot {
             };
             self.same_slots(now, id)
                 && (before.keys() == now.keys() || !now.can_hear_key(id))
+                && (before.bars() == now.bars() || !now.can_hear_bars(id))
                 && old.input == new.input
                 && (!mix
                     || (old.volume_db, old.pan, old.output) == (new.volume_db, new.pan, new.output)
