@@ -1547,7 +1547,7 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     let ben = ben(&mut stage);
     let slow = stage.rig.new_alternative("Slow").unwrap();
     stage.rig.open_alternative(ChangeId::MAIN).unwrap();
-    let (track, slot, _) = stage.add_song("Keys", 1);
+    let (_, slot, _) = stage.add_song("Keys", 1);
     (stage.rig.edit(|editor| editor.hand_over_slot(slot, ben))).unwrap();
     stage.rig.plugins.uninstall(&instrument());
     let mut whose = |alternative| {
@@ -1575,11 +1575,12 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     );
 
     // Nothing is on its way, so a bounce does not wait for it.
-    let place = (stage.rig)
-        .bounce_in_place(BounceSource::Tracks(vec![track]), Default::default())
+    let path = stage.rig.folder().join("Song.wav");
+    let job = (stage.rig)
+        .bounce(&path, BounceRange::Song, Format::Float32)
         .unwrap();
     stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
-    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    let result = stage.rig.take_finished_job(job).unwrap().unwrap();
     let remarks = result.remarks.concat();
     assert!(remarks.contains("the sound is missing here"), "{remarks}");
 }
@@ -1779,7 +1780,7 @@ mod linux {
     use std::path::Path;
 
     use moss_plugin_host::{PluginError, PluginLibrary, default_plugin_dirs};
-    use moss_project_model::NewRecording;
+    use moss_project_model::{NewRecording, NewTake, NewTakes};
 
     use super::*;
     use crate::support::TempFolder;
@@ -1796,40 +1797,179 @@ mod linux {
         assert_ne!(key("/Songs/Take.wav"), key("/songs/Take.wav"));
     }
 
-    #[test]
-    fn a_region_whose_file_is_here_is_unreadable_and_silent_with_one_notice() {
-        let mut rig = Rig::new("Anna");
+    /// A good file in the folder of the project.
+    fn store(rig: &Rig, level: f32) -> NewRecording {
         let path = rig.folder().join("Take.wav");
-        write_wav(&path, &[0.25; 96_000], SAMPLE_RATE, 2, Format::Float32).unwrap();
-        let file = file_hash(rig.core.store.put_file(&path).unwrap());
-        let recording = NewRecording {
-            file,
+        write_wav(&path, &[level; 96_000], SAMPLE_RATE, 2, Format::Float32).unwrap();
+        NewRecording {
+            file: file_hash(rig.core.store.put_file(&path).unwrap()),
             frames: 48_000,
             beat_zero: 0,
             bpm: None,
             follow_tempo: false,
-        };
+        }
+    }
+
+    fn cannot_read() -> String {
+        format!("Audio files can't be read on {SYSTEM} yet.")
+    }
+
+    #[test]
+    fn a_region_whose_file_is_here_is_silent_with_one_notice_and_not_called_damaged() {
+        let mut rig = Rig::new("Anna");
+        let recording = store(&rig, 0.25);
+        let file = recording.file;
         let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
         let track = track.unwrap();
-        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
-            .unwrap();
+        let clip = rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"));
+        let clip = clip.unwrap();
         assert!(rig.core.store.contains(&media_hash(file)));
 
         rig.until("it cannot be read", |s| {
-            s.file_state(file) == FileState::Damaged
+            matches!(s.file_state(file), FileState::Unsupported(_))
         });
         rig.play_from(0);
         let heard = rig.play_for(Duration::from_millis(500));
 
         assert!(!heard.is_empty());
         assert_eq!(peak(&heard), 0.0);
-        assert_eq!(rig.file_state(file), FileState::Damaged);
+        let silent = format!("“Take” is silent. {}", cannot_read());
+        assert_eq!(rig.notices().join("\n"), silent);
+        assert_eq!(rig.file_state(file).state_name(), "unsupported");
+        let why = rig.play_file(file, 0).unwrap_err().to_string();
+        assert_eq!(why, cannot_read());
+        let clip = rig.project().clip(clip).unwrap();
+        let [audio] = &rig.unavailable_audio(clip, 0..BAR)[..] else {
+            panic!("one file is silent");
+        };
+        assert_eq!(audio.message(), silent);
+    }
+
+    /// Its source would be muted for a print that is silent.
+    #[test]
+    fn a_bounce_in_place_that_nobody_can_hear_is_refused() {
+        let mut rig = Rig::new("Anna");
+        let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Beat", None));
+        let track = track.unwrap();
+        rig.insert_instrument(track, crate::Instrument::Drums)
+            .unwrap();
+        let clip = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Beat"));
+        let source = BounceSource::Regions(vec![clip.unwrap()]);
+        let why = rig.bounce_in_place(source, Default::default()).unwrap_err();
         assert_eq!(
-            rig.notices(),
-            [format!(
-                "“Take” is silent. Audio files can't be read on {SYSTEM} yet."
-            )]
+            why.to_string(),
+            format!("Bounce in Place is not available on {SYSTEM} yet. Export to a file instead.")
         );
+        assert!(rig.bounce_jobs().next().is_none());
+    }
+
+    #[test]
+    fn a_bounce_does_not_call_a_file_absent_that_cannot_be_read_here() {
+        let mut rig = Rig::new("Anna");
+        let recording = store(&rig, 0.25);
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
+            .unwrap();
+        let path = rig.folder().join("Song.wav");
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        let job = job.unwrap();
+        rig.until("it is bounced", |s| s.bounce_jobs().next().is_none());
+        let result = rig.take_finished_job(job).unwrap().unwrap();
+        let remarks = result.remarks.join(" ");
+        let why = format!("Not in it: “Take”. {}", cannot_read());
+        assert!(remarks.contains(&why), "{remarks}");
+        assert!(!remarks.contains("missing"), "{remarks}");
+    }
+
+    #[test]
+    fn a_take_that_cannot_be_read_here_is_not_called_damaged() {
+        let mut rig = Rig::new("Anna");
+        let file = store(&rig, 0.25).file;
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        let takes = [0., 24_000.].map(|frame| NewTake {
+            start: 0,
+            end: BAR / 4,
+            frame,
+        });
+        let takes = NewTakes {
+            file,
+            frames: 48_000,
+            bpm: rig.project().bpm(),
+            takes: takes.into(),
+        };
+        rig.edit(|e| e.record_takes(track, &takes, "Take")).unwrap();
+        rig.until("Moss has tried to read it", |s| {
+            matches!(s.file_state(file), FileState::Unsupported(_))
+        });
+        let clip = rig.project().clips_on(track).next().unwrap();
+        let take = rig.project().takes_of(clip).unwrap().takes[0].id;
+        let clip = clip.id;
+        let why = rig.audition_take(clip, take, None, true).unwrap_err();
+        let silent = format!("is silent. {}", cannot_read());
+        assert!(why.to_string().ends_with(&silent), "{why}");
+    }
+
+    #[test]
+    fn a_file_that_nothing_uses_says_at_once_that_it_cannot_be_read_here() {
+        let mut rig = Rig::new("Anna");
+        let file = store(&rig, 0.25).file;
+        rig.open();
+        assert_eq!(rig.file_state(file).state_name(), "unsupported");
+        let why = rig.play_file(file, 0).unwrap_err().to_string();
+        assert_eq!(why, cannot_read());
+        assert!(rig.listening().is_none());
+    }
+
+    #[test]
+    fn play_ends_for_a_file_that_cannot_be_read_here() {
+        let mut rig = Rig::new("Anna");
+        let recording = store(&rig, 0.25);
+        let file = recording.file;
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
+            .unwrap();
+        rig.until("the song reads it", |s| {
+            matches!(s.file_state(file), FileState::Loading(_))
+        });
+        rig.play_file(file, 0).unwrap();
+        rig.until("it ends", |s| s.listening().is_none());
+        assert_eq!(rig.file_state(file).state_name(), "unsupported");
+        assert_eq!(rig.notices().len(), 1, "{:?}", rig.notices());
+    }
+
+    #[test]
+    fn a_join_and_a_render_do_not_wait_for_a_file_that_cannot_be_read_here() {
+        let mut stage = Stage::new();
+        let rig = &mut stage.rig;
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        let mut files = Vec::new();
+        let clips = [(0.25, 0), (0.5, 2 * BAR)].map(|(level, at)| {
+            let recording = store(rig, level);
+            files.push(recording.file);
+            let clip = rig.edit(|e| e.add_recording(track, recording, at, at, "Take"));
+            clip.unwrap()
+        });
+        let effect = rig.insert_plugin(track, effect(), None).unwrap();
+        stage.tick(&files);
+        stage.until("the effect is ready", |s| {
+            is_ready(s, effect) && state(s, effect).is_some() && s.jobs().is_empty()
+        });
+
+        let why = stage.rig.join_regions(&clips, None).err().unwrap();
+        let silent = format!("“Take” is silent. {}", cannot_read());
+        assert_eq!(why.to_string(), silent);
+
+        stage.rig.core.changed.notices.clear();
+        stage.rig.render_track(track).unwrap();
+        stage.until("the render gives up", |s| {
+            !s.core.changed.notices.is_empty() && !s.sounds.renders.is_rendering()
+        });
+        let notices = format!("{:?}", stage.rig.core.changed.notices);
+        assert!(notices.contains(&cannot_read()), "{notices}");
     }
 
     #[test]

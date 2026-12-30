@@ -361,7 +361,7 @@ impl NewTrack {
             }
             "tab" => return self.next_field(modifiers.shift, window, cx),
             "down" => {
-                if !event.is_held {
+                if !widgets::is_held(event, cx) {
                     self.open_setting(window, cx);
                 }
                 return true;
@@ -374,7 +374,7 @@ impl NewTrack {
                 _ => return false,
             },
         };
-        if !event.is_held {
+        if !widgets::is_held(event, cx) {
             self.choose_card(card, cx);
             if creates {
                 self.create(window, cx);
@@ -425,7 +425,7 @@ impl NewTrack {
             return false;
         };
         let choices = self.choices(list, cx);
-        match self.menu_keys.press(event, &vec![true; choices.len()]) {
+        match self.menu_keys.press(event, &vec![true; choices.len()], cx) {
             Some(MenuKey::Choose(line)) => self.choose(choices[line].0, cx),
             Some(MenuKey::Close) => self.close_menu(cx),
             None => cx.notify(),

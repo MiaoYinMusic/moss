@@ -397,8 +397,8 @@ impl TextField {
         }
         let end = self.text().len();
         let to = match key {
-            "enter" if !event.is_held => return cx.emit(TextFieldEvent::Confirmed),
-            "escape" if !event.is_held => return cx.emit(TextFieldEvent::Cancelled),
+            "enter" if !crate::is_held(event, cx) => return cx.emit(TextFieldEvent::Confirmed),
+            "escape" if !crate::is_held(event, cx) => return cx.emit(TextFieldEvent::Cancelled),
             "backspace" | "delete" => return self.delete(key == "delete", m, window, cx),
             "home" | "up" => 0,
             "end" | "down" => end,

@@ -2515,6 +2515,63 @@ fn damaged_audio_is_not_pending_analysis() {
     assert!(error.text.contains("damaged"), "{error}");
 }
 
+/// Linux and Windows read no audio files yet. An agent must not wait for that, nor ask for
+/// another copy of a good file.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn audio_that_cannot_be_read_here_is_neither_damaged_nor_pending() {
+    use moss_project_model::{FileHash, NewRecording, TrackKind};
+
+    let mut rig = Rig::new("Anna");
+    let [used, unused] = [0.25, 0.5].map(|level| {
+        let path = rig.folder().join("Take.wav");
+        moss_media_files::write_wav(&path, &[level; 96_000], 48_000., 1, Format::Float32).unwrap();
+        let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
+        NewRecording {
+            file: FileHash(store.put_file(&path).unwrap().0),
+            frames: 96_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        }
+    });
+    let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = track.unwrap();
+    rig.edit(|e| e.add_recording(track, used, 0, 0, "Take"))
+        .unwrap();
+    let clip = rig.edit(|e| e.add_recording(track, unused, 8 * BEAT, 8 * BEAT, "Idea"));
+    let clip = clip.unwrap();
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    rig.open();
+
+    let mut desk = ActionRunner::new("Claude");
+    let is_the_reason = |text: &str| {
+        text.contains("Audio files can't be read on") && !text.to_lowercase().contains("damaged")
+    };
+    let list = read(&mut desk, &mut rig, json!({"kind":"audio"}));
+    let rows = list["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{list}");
+    for row in rows {
+        // One of them is in no region, and nothing has tried to read it.
+        let add = json!([{"do":"add_audio","recording":row["recording"],"at":"9"}]);
+        let error = perform(&mut desk, &mut rig, &request(add)).unwrap_err();
+        assert!(is_the_reason(&error.text), "{error}");
+    }
+    let list = read(&mut desk, &mut rig, json!({"kind":"audio"}));
+    for row in list["items"].as_array().unwrap() {
+        assert_eq!(row["state"], "unsupported", "{row}");
+    }
+    let slice = request(json!([{"do":"slice_at_hits","regions":"all"}]));
+    let answer = perform(&mut desk, &mut rig, &slice).unwrap();
+    let why = &answer["done"][0]["left_out"][0]["reason"];
+    assert!(is_the_reason(why.as_str().unwrap()), "{answer}");
+    let flex = request(json!([{"do":"set_strip","track":"Voice","flex":"pitch"}]));
+    perform(&mut desk, &mut rig, &flex).unwrap();
+    let correct = json!([{"do":"correct_pitch","region":"r1","scale":"A minor"}]);
+    let error = perform(&mut desk, &mut rig, &request(correct)).unwrap_err();
+    assert!(is_the_reason(&error.text), "{error}");
+}
+
 #[test]
 fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
     let mut rig = Rig::new("Anna");

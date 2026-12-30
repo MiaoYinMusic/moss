@@ -3475,7 +3475,7 @@ fn sampler_counts_missing_recordings_in_a_comp() {
     done(&mut rig);
     let why = rig.take_finished_job(job).unwrap().unwrap_err();
     assert!(
-        why.contains("Recording “Verse”") && why.contains("2 files are not here, see read check."),
+        why.contains("Recording “Verse”") && why.contains("2 files are affected, see read check."),
         "{why}"
     );
 }

@@ -1200,9 +1200,10 @@ fn a_recording_undone_at_once_is_still_here() {
     assert_eq!(rig.project().clips().len(), 0);
     let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
     let file = FileHash(store.list().unwrap()[0].0);
+    // Linux and Windows have it, too, but cannot read it yet.
     assert!(matches!(
         rig.file_state(file),
-        FileState::OnDisk | FileState::Ready
+        FileState::OnDisk | FileState::Ready | FileState::Unsupported(_)
     ));
 }
 

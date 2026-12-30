@@ -336,19 +336,20 @@ fn muting_silences_the_speakers_but_not_the_meters() {
     assert!(meters.levels[0] > 0.1 && meters.load > 0.0);
 }
 
-/// Opens the real output, muted. Run it with
-/// Windows tells the latency of an output only once it plays.
+/// Only the Mac tells the latency of an output before it plays.
 #[test]
 fn the_latency_that_the_callback_measures_is_that_of_the_output() {
     let mut engine = Engine::offline(song(&[1]), 48_000.0);
     // Micros, and what is known then.
     for (measured, known) in [(0, 0), (3_000, 3_000), (32_000, 32_000), (32_900, 32_000)] {
-        engine.shared.heard_after.store(measured * 1_000, Relaxed);
+        let after = Duration::from_micros(measured);
+        engine.shared.set_heard_after(after);
         assert!(engine.poll().is_empty());
         assert_eq!(engine.output().latency, Duration::from_micros(known));
     }
 }
 
+/// Opens the real output, muted. Run it with
 /// `cargo test -p moss-audio-engine -- --ignored --nocapture real_output`.
 #[test]
 #[ignore = "needs a sound card"]
@@ -577,5 +578,48 @@ mod without_a_sink {
         drop(engine.poll());
         drop(engine.poll());
         assert_eq!(engine.problem(), Some(no_output().as_str()));
+    }
+
+    #[test]
+    fn an_input_beside_any_output_is_a_risk() {
+        let _host = test_host::install(&[MIC, SINK]);
+        let engine = start(None);
+        let input = engine.open_input(None).unwrap();
+        assert!(engine.feedback_risk(&input));
+    }
+
+    /// PipeWire says when a cycle begins, and how long the sound then takes to the device.
+    #[test]
+    fn the_way_to_the_device_counts() {
+        const WAY: u64 = 20_000_000;
+        let _host = test_host::install(&[MIC, SINK]);
+        let mut engine = start(None);
+        engine.play();
+        let start = crate::now_nanos();
+        for buffer in 0..4 {
+            test_host::play_a_buffer(start + nanos_of(256 * buffer, RATE), WAY);
+        }
+        drop(engine.poll());
+        assert_eq!(engine.output().latency, Duration::from_nanos(WAY));
+        let tick = |after: u64| {
+            let at = crate::host_time_from_nanos(start + after);
+            engine.heard_at(at).map_or(0.0, |heard| heard.tick)
+        };
+        assert_eq!(tick(WAY / 2), 0.0, "it is still on its way");
+        assert!(tick(WAY + 10_000_000) > 0.0);
+    }
+
+    /// PipeWire moves a stream from Bluetooth to an output that takes no time at all.
+    #[test]
+    fn the_way_to_the_last_device_does_not_count_for_the_next() {
+        const WAY: u64 = 200_000_000;
+        let _host = test_host::install(&[MIC, SINK]);
+        let mut engine = start(None);
+        let start = crate::now_nanos();
+        for (buffer, way) in [WAY, 0].into_iter().enumerate() {
+            test_host::play_a_buffer(start + nanos_of(256 * buffer as u64, RATE), way);
+            drop(engine.poll());
+            assert_eq!(engine.output().latency, Duration::from_nanos(way));
+        }
     }
 }

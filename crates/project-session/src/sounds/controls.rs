@@ -60,8 +60,11 @@ pub enum FileState {
     /// Neither on this computer nor, so far, on the server.
     #[default]
     Missing,
-    /// Moss cannot read it.
+    /// It is broken, so it needs a good copy.
     Damaged,
+    /// Moss reads no audio files on this system yet, and this is the sentence that says so. The
+    /// file may be fine, so nobody should replace it.
+    Unsupported(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -562,6 +562,12 @@ msgstr[0] "原位并轨 {n} 个轨道"
 msgid "Bounce in Place"
 msgstr "原位并轨"
 
+msgid "Bounce in Place is not available on Linux yet. Export to a file instead."
+msgstr "在 Linux 上还不能使用原位并轨。请改为导出成文件。"
+
+msgid "Bounce in Place is not available on Windows yet. Export to a file instead."
+msgstr "在 Windows 上还不能使用原位并轨。请改为导出成文件。"
+
 msgid "Bounced in place."
 msgstr "已原位并轨。"
 
@@ -658,6 +664,12 @@ msgstr "CPU"
 
 msgid "Call Input"
 msgstr "通话输入"
+
+msgid "Can't be read yet"
+msgstr "还不能读取"
+
+msgid "Can't be read yet · "
+msgstr "还不能读取 · "
 
 msgid "Cancel"
 msgstr "取消"
@@ -3836,6 +3848,9 @@ msgstr "找不到"
 
 msgid "Not in it, because the sound is missing here: {items}."
 msgstr "以下内容不在其中，因为这里缺少它们的声音：{items}。"
+
+msgid "Not in it: {items}. {reason}"
+msgstr "以下内容不在其中：{items}。{reason}"
 
 msgid "Not in {name}"
 msgstr "不在“{name}”中"

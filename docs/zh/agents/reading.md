@@ -45,7 +45,7 @@
 - `uses` 是用到这个文件的片段 `regions` 和 Sampler 采样区域 `zones` 的总数。这两项和轨道 `tracks` 都列短编号。一个分段文件夹里，同一文件只算一次。没选来听的分段也算。
 - `uses` 是 0，而其他[备选](mcp.md#用户打开另一个备选时)用到这个文件时，`used_in` 列出它们，删掉的也算。有人用更高版本的 Moss 改过的备选也会列出，因为这个版本看不出它们用到什么。这样的文件不算 `unused`。
 - `seconds` 是整个文件的秒数。只知道采样区域的起止位置时为 `null`。Moss 读过文件概况后，还列出格式 `format`、采样率 `sample_rate`（Hz）、位深 `bits`（已知时）、声道数 `channels` 和字节数 `bytes`。
-- 没用到的文件在本机磁盘上，`state` 也是 `ready`。其他状态有 `loading`、`downloading`（这两种都给进度 `percent`）、`damaged`、`missing` 和 `with others`。最后一种表示别人可能有这个文件。读清单不会下载。用 [`add_audio`](editing.md#写入片段) 把它加到歌里就会取回来。
+- 没用到的文件在本机磁盘上，`state` 也是 `ready`。其他状态有 `loading`、`downloading`（这两种都给进度 `percent`）、`damaged`、`unsupported`、`missing` 和 `with others`。最后一种表示别人可能有这个文件。`unsupported` 表示这个 Moss 在 Linux 或 Windows 上运行，在那里还不能读取音频文件。文件本身可能完好，不要替换它。读清单不会下载。用 [`add_audio`](editing.md#写入片段) 把它加到歌里就会取回来。
 
 ## 个人收藏和插件分组
 
@@ -131,7 +131,7 @@
 - `cut_by_sections`：段落边界切过的片段。弱起的片段也会列出，不一定是错。
 - `unavailable_audio`：范围内还没到或读不出的声音。同一轨上的同一份文件只列一行，给出轨道、录音编号、名字、种类、状态、已到的百分数（不详时为 `null`）和用到它的片段编号。
 
-  种类有 `recording`、`sample`（只算实际触发的采样区域）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏。
+  种类有 `recording`、`sample`（只算实际触发的采样区域）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏，`unsupported` 表示 Moss 在这个系统上还不能读取音频文件。
 - `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、录音还在下载或缺失、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
 - `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。如果打开的文件太多导致插件无法启动，请移除不用的插件，正在导出混音时也可以等它结束，再在插槽中选择“重启”。旁通插件不会关闭它的进程。
 - `unmapped_notes`：自带 Drums 没有对应鼓垫或 Sampler 没有匹配音高和力度的采样区域。按轨列出第一次的位置、次数和音名，算上循环和 MIDI 效果。已列在 `not_heard` 里的片段不算。

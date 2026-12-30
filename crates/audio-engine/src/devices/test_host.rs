@@ -1,6 +1,6 @@
 //! A PipeWire-shaped host for tests: the devices it lists are made up, and its
-//! streams play nothing. Installed per thread, so tests in parallel do not see
-//! each other's devices.
+//! streams play only what a test asks for. Installed per thread, so tests in parallel
+//! do not see each other's devices.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -9,12 +9,17 @@ use cpal::platform::CustomHost;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
     Data, DeviceDescription, DeviceDescriptionBuilder, DeviceDirection, DeviceId, Error, ErrorKind,
-    FrameCount, HostId, InputCallbackInfo, OutputCallbackInfo, SampleFormat, StreamConfig,
-    StreamInstant, SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange,
+    FrameCount, HostId, InputCallbackInfo, OutputCallbackInfo, OutputStreamTimestamp, SampleFormat,
+    StreamConfig, StreamInstant, SupportedBufferSize, SupportedStreamConfig,
+    SupportedStreamConfigRange,
 };
+
+type OutputCallback = Box<dyn FnMut(&mut Data, &OutputCallbackInfo) + Send>;
 
 thread_local! {
     static DEVICES: RefCell<Option<Vec<FakeDevice>>> = const { RefCell::new(None) };
+    /// Of the output that was opened last.
+    static OUTPUT: RefCell<Option<OutputCallback>> = const { RefCell::new(None) };
 }
 
 /// The id of a device that is listed, but that another program keeps for itself.
@@ -44,7 +49,26 @@ pub(crate) struct Installed;
 impl Drop for Installed {
     fn drop(&mut self) {
         DEVICES.with(|devices| *devices.borrow_mut() = None);
+        OUTPUT.with(|output| *output.borrow_mut() = None);
     }
+}
+
+/// Asks the output that was opened last for a buffer, as PipeWire does: `at` is when the cycle
+/// begins, and `delay` how long the sound takes from there to the device, both in nanoseconds.
+pub(crate) fn play_a_buffer(at: u64, delay: u64) {
+    let timestamp = OutputStreamTimestamp {
+        callback: StreamInstant::from_nanos(at),
+        playback: StreamInstant::from_nanos(at + delay),
+    };
+    let mut samples = vec![0f32; 2 * BUFFER_FRAMES as usize];
+    let (start, length) = (samples.as_mut_ptr().cast(), samples.len());
+    // SAFETY: these are as many samples of this format, and nobody else has them.
+    let mut data = unsafe { Data::from_parts(start, length, SampleFormat::F32) };
+    OUTPUT.with(|output| {
+        let mut output = output.borrow_mut();
+        let callback = output.as_mut().expect("an open output");
+        callback(&mut data, &OutputCallbackInfo::new(timestamp));
+    });
 }
 
 pub(super) fn installed() -> Option<cpal::Host> {
@@ -96,6 +120,7 @@ impl fmt::Display for FakeDevice {
 }
 
 const RATE: u32 = 48_000;
+const BUFFER_FRAMES: FrameCount = 256;
 const BUFFER: SupportedBufferSize = SupportedBufferSize::Range {
     min: 32,
     max: 4_096,
@@ -185,7 +210,7 @@ impl DeviceTrait for FakeDevice {
         &self,
         _: StreamConfig,
         _: SampleFormat,
-        _: D,
+        callback: D,
         _: E,
         _: Option<std::time::Duration>,
     ) -> Result<FakeStream, Error>
@@ -196,11 +221,12 @@ impl DeviceTrait for FakeDevice {
         if self.id == BUSY {
             return Err(Error::new(ErrorKind::DeviceBusy));
         }
+        OUTPUT.with(|output| *output.borrow_mut() = Some(Box::new(callback)));
         Ok(FakeStream)
     }
 }
 
-/// Never calls back.
+/// Calls back only in [`play_a_buffer`].
 struct FakeStream;
 
 impl StreamTrait for FakeStream {
@@ -213,7 +239,7 @@ impl StreamTrait for FakeStream {
     }
 
     fn buffer_size(&self) -> Result<FrameCount, Error> {
-        Ok(256)
+        Ok(BUFFER_FRAMES)
     }
 
     fn now(&self) -> StreamInstant {

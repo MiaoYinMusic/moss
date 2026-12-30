@@ -3,9 +3,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{Div, KeyDownEvent, Point, ScrollHandle, Stateful, prelude::*};
+use gpui::{App, Div, KeyDownEvent, Point, ScrollHandle, Stateful, prelude::*};
 
-use crate::theme;
+use crate::{is_held, theme};
 
 /// Which line of an open menu is marked. As on the Mac, the arrow keys move the
 /// mark, and so does the pointer.
@@ -46,8 +46,8 @@ impl MenuKeys {
 
     /// `enabled` has an entry for each line. The mark skips those that cannot be
     /// chosen. Whoever calls this must keep the key from everybody else.
-    pub fn press(&self, event: &KeyDownEvent, enabled: &[bool]) -> Option<MenuKey> {
-        self.press_in_columns(event, enabled, 1)
+    pub fn press(&self, event: &KeyDownEvent, enabled: &[bool], cx: &App) -> Option<MenuKey> {
+        self.press_in_columns(event, enabled, 1, cx)
     }
 
     /// The same for a list that runs in rows of `columns` items, in which Left and
@@ -57,6 +57,7 @@ impl MenuKeys {
         event: &KeyDownEvent,
         enabled: &[bool],
         columns: usize,
+        cx: &App,
     ) -> Option<MenuKey> {
         let marked = self.marked.get();
         let can_choose = |line: &usize| enabled.get(*line) == Some(&true);
@@ -72,7 +73,7 @@ impl MenuKeys {
         let next = match event.keystroke.key.as_str() {
             "escape" => return Some(MenuKey::Close),
             // A held key must not go on in the menu that a line opens.
-            "enter" if !event.is_held => {
+            "enter" if !is_held(event, cx) => {
                 return marked.filter(can_choose).map(MenuKey::Choose);
             }
             "down" => after(columns),

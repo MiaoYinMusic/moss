@@ -314,3 +314,18 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
     cx.simulate_keystrokes(&pressed("cmd-c"));
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 }
+
+#[gpui::test]
+fn a_held_enter_or_escape_answers_once(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "Voice");
+    let mut events = cx.events(&field);
+    for key in ["enter", "escape"] {
+        cx.simulate_keystrokes(key);
+        assert!(events.try_recv().is_ok(), "{key}");
+        // As X11 sends it, which does not say that the key repeats.
+        cx.update(|_, cx| cx.set_global(crate::Repeats(true)));
+        cx.simulate_keystrokes(key);
+        assert!(events.try_recv().is_err(), "{key}");
+        cx.update(|_, cx| cx.set_global(crate::Repeats(false)));
+    }
+}

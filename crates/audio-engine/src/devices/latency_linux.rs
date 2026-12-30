@@ -1,5 +1,6 @@
-//! Device latency on Linux and Windows. Not read from PipeWire or WASAPI yet, so it is
-//! unknown, and no output is known to be the computer's own speakers.
+//! Device latency on Linux and Windows. Nobody can ask for it here. The callback of an output tells
+//! it (see [`Shared::heard_after`](super::output::Shared::heard_after)), and that of an input is
+//! unknown. No output is known to be the computer's own speakers, and none is known not to be.
 
 use std::time::Duration;
 
@@ -30,8 +31,10 @@ pub fn plays_on_speakers(_output_id: &str) -> bool {
     false
 }
 
+/// Always `true`: any output may be a speaker, so whoever listens to an input has to decide, as on
+/// a Mac with a device that it does not know.
 pub(crate) fn feedback_risk(_input: &str, _output: &str) -> bool {
-    false
+    true
 }
 
 /// Whether the device with this id can be opened now.
@@ -60,7 +63,7 @@ mod tests {
             assert_eq!(of_device(Some("Moss: no such device"), direction), None);
         }
         assert!(!plays_on_speakers("Moss: no such device"));
-        assert!(!feedback_risk(
+        assert!(feedback_risk(
             "Moss: no such device",
             "Moss: no such device"
         ));
