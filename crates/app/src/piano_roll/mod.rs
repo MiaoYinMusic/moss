@@ -1032,7 +1032,7 @@ impl PianoRoll {
             }
         } else if self.areas.lanes.contains(&p) {
             if let Some((note, part)) = self.hit(p) {
-                self.last_length = note.length;
+                self.draw_like(note.length);
                 if !self.selected(note.id) {
                     if !m.shift {
                         self.selected.clear();
@@ -1317,7 +1317,7 @@ impl PianoRoll {
                     copy,
                     ..
                 } = edit;
-                self.last_length = edit.apply(edit.anchor).length;
+                self.draw_like(edit.apply(edit.anchor).length);
                 cx.emit(match part {
                     Part::Body if copy => RollEvent::Copy { ids, ticks, keys },
                     Part::Body => RollEvent::Move { ids, ticks, keys },
@@ -1334,7 +1334,7 @@ impl PianoRoll {
                     let item = &self.notes.sorted[self.notes.by_id[id]];
                     (self.stem_x(item.note.start, item.chord_slot) - g.now.x).abs()
                 }) {
-                    self.last_length = self.notes.sorted[self.notes.by_id[&id]].note.length;
+                    self.draw_like(self.notes.sorted[self.notes.by_id[&id]].note.length);
                     self.last_velocity = velocity.max(1);
                 }
                 cx.emit(RollEvent::SetVelocity {
@@ -1342,6 +1342,13 @@ impl PianoRoll {
                 });
             }
             _ => {}
+        }
+    }
+
+    /// The next note of the pencil gets this length, unless it is too short to see.
+    fn draw_like(&mut self, length: Ticks) {
+        if length >= TICKS_PER_SHOWN_TICK {
+            self.last_length = length;
         }
     }
 

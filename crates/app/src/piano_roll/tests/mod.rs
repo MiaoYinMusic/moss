@@ -400,6 +400,40 @@ fn without_a_grid_a_note_can_go_a_little_aside(cx: &mut TestAppContext) {
     }
 }
 
+/// Songs from earlier versions have some. Another one like it would be heard as a click.
+#[gpui::test]
+fn a_note_too_short_to_see_is_no_model_for_the_pencil(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    c.notes = Arc::from([RollNote {
+        hold: Default::default(),
+        id: 9,
+        start: 960 * T,
+        length: 1,
+        key: 60,
+        velocity: 90,
+    }]);
+    r.set(Some(c));
+    r.roll.update(r.cx, |r, _| r.last_length = 480 * T);
+    // It is one pixel wide.
+    let short = r.at(960 * T, 60) + point(px(0.5), px(0.));
+    let up = short + (r.at(960 * T, 62) - r.at(960 * T, 60));
+    let place = r.at(2430 * T, 61);
+    let strip = r.roll.read_with(r.cx, |r, _| r.areas.strip);
+    for what in ["click", "move", "velocity"] {
+        match what {
+            "click" => r.cx.simulate_click(short, NONE),
+            "move" => r.drag(short, up, NONE),
+            _ => r.cx.simulate_click(point(short.x, strip.center().y), NONE),
+        }
+        assert_eq!(r.edits().len(), usize::from(what != "click"), "{what}");
+        r.cx.simulate_click(place, CMD);
+        let edits = r.edits();
+        let is_whole = matches!(edits[..], [RollEvent::Add { length, .. }] if length == 480 * T);
+        assert!(is_whole, "{what}: {edits:?}");
+    }
+}
+
 #[gpui::test]
 fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
