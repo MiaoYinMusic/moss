@@ -1151,6 +1151,26 @@ fn too_many_echoes_never_silence_a_track() {
     }
 }
 
+/// A knob that somebody turns makes it anew each time.
+#[test]
+fn a_prepared_song_is_small_also_with_many_echoes() {
+    let preset = |effect: MidiEffect, name| {
+        let mut names = effect.presets().iter().map(|preset| preset.name);
+        loaded(effect, names.position(|n| n == name).unwrap())
+    };
+    let chords = (0..128)
+        .flat_map(|i| [48, 55, 60, 64].map(|key| note(i * Q / 2, i * Q / 2 + 7000, key, 100)));
+    let stages = vec![
+        preset(Chord, "Slow Harp"),
+        preset(NoteRepeater, "Dropped Ball"),
+    ];
+    let score = chain(stages).score(&music(chords.collect()), [16 * BAR]);
+    let events = score.notes().len() * 2;
+    assert!(events > 20_000, "{events}");
+    // An event has 48 bytes itself.
+    assert!(score.kept() < 200 * events, "{} bytes", score.kept());
+}
+
 /// The delay of a note of the Randomizer that is struck there, in shown ticks.
 fn late(values: &[(u16, i32)], at: Ticks, key: u8) -> i64 {
     let score = chain(vec![stage(Randomizer, values)]);

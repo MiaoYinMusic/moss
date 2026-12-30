@@ -173,7 +173,9 @@ impl MidiChain {
         let mut work = 0;
         while player.keys.cursor < score.input.len() {
             let at = player.next(&score, true);
-            if work >= 128 {
+            // As much work as the checkpoint is long. So all of them together stay in proportion
+            // to the notes, however many echoes wait.
+            if work >= 128 + player.waiting() {
                 score.checkpoints.push(player.snapshot(at));
                 work = 0;
             }
@@ -250,6 +252,19 @@ impl MidiChain {
                 .controls
                 .retain(|c| c.kind != ControlKind::Controller(64));
         }
+    }
+}
+
+#[cfg(test)]
+impl MidiScore {
+    /// The size of all checkpoints in bytes.
+    pub(super) fn kept(&self) -> usize {
+        let size = |c: &Checkpoint| {
+            size_of::<Checkpoint>()
+                + size_of_val(c.voices.as_slice())
+                + size_of_val(c.pending.as_slice())
+        };
+        self.checkpoints.iter().map(size).sum()
     }
 }
 
