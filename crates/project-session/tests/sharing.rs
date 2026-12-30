@@ -3309,6 +3309,56 @@ fn a_full_project_reports_the_upload_refusal_and_stays_connected() {
     assert!(!rig.sharing().upload_errors.is_empty());
 }
 
+/// The disk of the server refuses one file. All else goes on, and the file comes later.
+#[test]
+fn a_file_that_the_server_cannot_keep_costs_neither_edits_nor_other_files() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("relay");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let relay = Relay::start(server.address(), false);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    let address = relay.address().to_string();
+    a.profile.set_server(&address, "").unwrap();
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    let project = fs::read_dir(folder.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let [good, bad] = [1, 2].map(|seed| add_file(&mut a, seed, 5_000));
+    // Nothing can be written there, also not by root.
+    let in_its_way = project.join(format!("{bad}.part"));
+    fs::create_dir(&in_its_way).unwrap();
+    add_region(&mut a, bad, 5_000);
+    until([&mut a, &mut b], "the refusal", |[a, _]| {
+        !a.sharing().upload_errors.is_empty()
+    });
+    add_region(&mut a, good, 5_000);
+    agree(&mut a, &mut b);
+    until([&mut a, &mut b], "the other file", |[_, b]| {
+        path_of(b, good).is_some()
+    });
+    assert_same_file(&a, &b, good);
+    assert_eq!(path_of(&b, bad), None);
+    assert_eq!(b.files_on_their_way(), 1);
+    assert!(is_connected(&a) && is_connected(&b));
+
+    fs::remove_dir(in_its_way).unwrap();
+    a.begin_share().unwrap();
+    until([&mut a, &mut b], "the file after all", |[_, b]| {
+        path_of(b, bad).is_some()
+    });
+    assert_same_file(&a, &b, bad);
+    assert!(a.sharing().upload_errors.is_empty());
+}
+
 #[test]
 fn shorter_server_history_while_a_recording_is_on_its_way() {
     if !moss_sharing::test_relay::available() {

@@ -1282,6 +1282,68 @@ fn the_others_get_an_edit_from_a_slow_disk_after_two_seconds() {
     assert_eq!(player.disk.asked(), 2);
 }
 
+/// While its log is damaged, the server says no to everybody. When its owner has put it back,
+/// the disk here still decides whether the others can have the edit already.
+#[test]
+fn an_edit_that_waits_for_the_disk_outlasts_a_server_that_says_no() {
+    #[derive(Clone, Copy, Debug)]
+    enum Disk {
+        SaysYesMeanwhile,
+        TakesTooLongMeanwhile,
+        SaysYesAfterwards,
+    }
+    for disk in [
+        Disk::SaysYesMeanwhile,
+        Disk::TakesTooLongMeanwhile,
+        Disk::SaysYesAfterwards,
+    ] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        let (server, mut partner) = share(&mut player);
+        let before = player.before.clone();
+        let song = edit(&mut player, 9);
+        stays(&mut player, &mut partner, &before);
+
+        let mut whole = Vec::new();
+        server.meanwhile(|project| {
+            let log = project.join("changes");
+            whole = fs::read(&log).unwrap();
+            let mut damaged = whole.clone();
+            damaged[20] ^= 1;
+            fs::write(log, damaged).unwrap();
+        });
+        let both = [&mut player.rig, &mut partner];
+        wait_for_message(both, "the server says no", |rigs| {
+            let is_no = |rig: &Rig| matches!(rig.sharing().status, SharingStatus::Refused(_));
+            rigs.iter().all(|rig| is_no(rig))
+        });
+        match disk {
+            Disk::SaysYesMeanwhile => player.answer(true),
+            Disk::TakesTooLongMeanwhile => drop(player.rig.advance(Duration::from_secs(3))),
+            Disk::SaysYesAfterwards => {}
+        }
+        player.rig.tick();
+        assert_eq!(player.rig.sharing().unsent, 1, "{disk:?}");
+
+        server.meanwhile(|project| fs::write(project.join("changes"), whole).unwrap());
+        for rig in [&mut player.rig, &mut partner] {
+            rig.begin_share().unwrap();
+        }
+        let both = [&mut player.rig, &mut partner];
+        wait_for_message(both, "both are there again", |rigs| {
+            let is_there = |rig: &Rig| rig.sharing().status == SharingStatus::Connected;
+            rigs.iter().all(|rig| is_there(rig))
+        });
+        if matches!(disk, Disk::SaysYesAfterwards) {
+            stays(&mut player, &mut partner, &before);
+            player.answer(true);
+        }
+        send_to(&mut player, &mut partner, &song);
+        player.until("the server has it", |s| s.sharing().unsent == 0);
+        let [here, there] = [&player.rig, &partner].map(|rig| rig.editor().document());
+        assert_eq!(here, there, "{disk:?}");
+    }
+}
+
 /// Until Moss has asked it again, the others get each edit late, and have it before the disk.
 #[test]
 fn a_disk_that_is_well_again_is_soon_asked_for_edits() {

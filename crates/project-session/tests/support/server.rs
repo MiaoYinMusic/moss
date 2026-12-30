@@ -4,6 +4,9 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::Path;
 use std::rc::Rc;
 
 use moss_project_session::SavedServer;
@@ -17,9 +20,10 @@ pub struct TestServer {
     tls: Option<moss_sharing::TlsOptions>,
     /// What Settings → Sharing has.
     saved: SavedServer,
-    server: moss_sharing::Server,
+    server: RefCell<Option<moss_sharing::Server>>,
+    address: SocketAddr,
     // Last, so that it goes when nothing uses it any more.
-    _folder: TempFolder,
+    folder: TempFolder,
 }
 
 impl TestServer {
@@ -33,8 +37,9 @@ impl TestServer {
             tls: Some(relay.options()),
             relay: RefCell::new(Some(relay)),
             saved,
-            server,
-            _folder: folder,
+            address: server.address(),
+            server: RefCell::new(Some(server)),
+            folder,
         })
     }
 
@@ -51,14 +56,28 @@ impl TestServer {
             relay: RefCell::default(),
             tls: None,
             saved: link.into(),
-            server,
-            _folder: folder,
+            address: server.address(),
+            server: RefCell::new(Some(server)),
+            folder,
         })
     }
 
     /// Nobody reaches the server behind TLS any more, as when the internet is away.
     pub fn stop(&self) {
         assert!(self.relay.take().is_some(), "only one behind TLS can stop");
+    }
+
+    /// The server stops, this happens to the folder of its only project, and it starts again.
+    /// Not on loopback, where it would need its key.
+    pub fn meanwhile(&self, change: impl FnOnce(&Path)) {
+        drop(self.server.take());
+        let all = fs::read_dir(self.folder.path()).unwrap();
+        let mut projects = all.map(|it| it.unwrap().path()).filter(|it| it.is_dir());
+        let project = projects.next().unwrap();
+        assert_eq!(projects.next(), None);
+        change(&project);
+        let server = moss_sharing::Server::start(self.folder.path(), self.address).unwrap();
+        self.server.replace(Some(server));
     }
 }
 
