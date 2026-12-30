@@ -166,7 +166,8 @@ impl Session {
         index: usize,
     ) -> Result<(), EditError> {
         let found = editor.project().slot(slot);
-        let Slot { device, track, .. } = found.ok_or(EditError::NoSuchSlot(slot))?;
+        let there = found.ok_or(EditError::NoSuchSlot(slot))?;
+        let Slot { device, track, .. } = there;
         if device.midi_effect().is_some() {
             return editor.load_midi_preset(slot, index);
         }
@@ -179,6 +180,14 @@ impl Session {
                 if let (Some(knob), Some(value)) = (knob, value) {
                     knob.1 = value;
                 }
+            }
+            let stands = |id| {
+                let usual = || parameter(there, id).map(|knob| knob.default);
+                there.knobs.get(&id).copied().or_else(usual)
+            };
+            // What is there already is no step for Cmd-Z.
+            if knobs.iter().all(|(id, value)| stands(*id) == Some(*value)) {
+                return Ok(());
             }
             let knobs: Vec<_> = knobs.into_iter().map(|(id, v)| (id, Some(v))).collect();
             return editor.group("Load Preset", |e| e.set_knobs(slot, &knobs));

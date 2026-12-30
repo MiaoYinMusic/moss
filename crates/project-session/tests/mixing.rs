@@ -648,6 +648,8 @@ fn a_preset_of_an_effect_sets_every_knob_in_one_step() {
     assert!(knobs(&rig, slot).into_iter().eq(wanted.iter().copied()));
     // A curve goes on moving its knob.
     assert_eq!(rig.project().points(thrown).len(), 1);
+    // The same once more is no step of its own.
+    rig.load_preset(slot, throw.unwrap()).unwrap();
     assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
     assert_eq!(knobs(&rig, slot), before);
 
