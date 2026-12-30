@@ -89,7 +89,8 @@ pub struct Workspace {
     pub notices: Notices,
     /// My step that undo has just refused, and the alternative.
     blocked_undo: Option<(ChangeId, ChangeId)>,
-    /// Of closed stacks. Filled when somebody asks, and forgotten with each edit and selection.
+    /// Of closed stacks. Filled when somebody asks. `refresh`, `select` and `with_session`
+    /// forget them.
     overviews: RefCell<HashMap<TrackId, Rc<Overviews>>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
