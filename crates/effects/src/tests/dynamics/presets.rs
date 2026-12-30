@@ -98,7 +98,12 @@ fn a_preset_of_a_compressor_reduces_as_it_says_and_keeps_the_volume() {
             preset.name, played.reduction, played.most
         );
         println!("{line}");
-        let is_even = key.is_some() || louder.abs() <= 0.5;
+        let is_even = match preset.name {
+            "Duck to Side Chain" => true,
+            // What is gone are the S sounds, and nobody wants them back.
+            "De-Ess" => (-1.5..=0.).contains(&louder),
+            _ => louder.abs() <= 0.5,
+        };
         if !aim.contains(&played.reduction) || !is_even || peak > -1. {
             wrong.push(line);
         }
@@ -306,6 +311,52 @@ fn a_preset_of_a_gate_keeps_the_part_and_takes_what_is_between() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn louder_by(sound: &Sound, level: f64) -> Sound {
+    let frames = sound.iter().map(|frame| frame.map(|x| x * db(level)));
+    frames.collect()
+}
+
+/// A part is rarely as loud as the one that a Threshold was chosen with.
+#[test]
+fn a_preset_still_works_on_a_quieter_part() {
+    let mut wrong = vec![];
+    for (name, sound, least) in [
+        ("Drum Bus", music::drums(), 1.),
+        ("De-Ess", music::voice(), 2.),
+    ] {
+        let quiet = louder_by(&sound, -6.);
+        let found = through(Compressor, &preset(Compressor, name), &quiet, None);
+        let line = format!("{name}: {:.2} dB off", found.reduction);
+        println!("{line}");
+        if found.reduction < least {
+            wrong.push(line);
+        }
+    }
+    let take = takes::hi_hat();
+    let quiet = louder_by(&take.all(), -12.);
+    let played = through(Gate, &preset(Gate, "Hi-Hat"), &quiet, None).sound;
+    let [loud, first, rests] = change(&take, &louder_by(&played, 12.), 10);
+    let line =
+        format!("Hi-Hat: the part {loud:+.2}, its first 5 ms {first:+.2}, rests {rests:+.1}");
+    println!("{line}");
+    if loud < -0.3 || first < -0.5 || rests > -9. {
+        wrong.push(line);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// With Makeup Gain, the S sounds that it does not reach would come out louder than before.
+#[test]
+fn a_de_esser_makes_nothing_louder() {
+    let knobs = preset(Compressor, "De-Ess");
+    for sound in [music::voice(), music::choir(), music::electric_guitar()] {
+        let played = through(Compressor, &knobs, &sound, None).sound;
+        for (before, after) in sound.chunks(480).zip(played.chunks(480)) {
+            assert!(clips::peak(after) < clips::peak(before).max(-60.) + 0.01);
+        }
+    }
 }
 
 /// On every beat, as in most music that pumps.

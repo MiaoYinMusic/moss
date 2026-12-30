@@ -15,8 +15,9 @@ const HIGH_CUT: f64 = 2.;
 const MS_1: f64 = 1.;
 const MS_5: f64 = 2.;
 
-/// Makeup Gain brings each back to the loudness of the sound without it. Only Duck to Side Chain
-/// has none: it is as loud as before while nothing plays in its side chain.
+/// Makeup Gain brings each back to the loudness of the sound without it. Two have none. Duck to
+/// Side Chain is as loud as before while nothing plays there. De-Ess takes only the S sounds, and
+/// would lift those that it does not reach.
 pub const COMPRESSOR: &[Preset] = {
     const THRESHOLD: u16 = 0;
     const RATIO: u16 = 1;
@@ -65,15 +66,14 @@ pub const COMPRESSOR: &[Preset] = {
             name: "De-Ess",
             purpose: "Sharp S sounds in a voice",
             knobs: &[
-                (THRESHOLD, -16.),
+                (THRESHOLD, -19.),
                 (RATIO, 6.),
                 (ATTACK, 0.5),
                 (RELEASE, 60.),
                 (FILTER, LOW_CUT),
-                (FREQUENCY, 5500.),
-                (RANGE, 8.),
+                (FREQUENCY, 6500.),
+                (RANGE, 6.),
                 (LOOKAHEAD, MS_1),
-                (MAKEUP, 0.8),
             ],
         },
         Preset {
@@ -81,12 +81,14 @@ pub const COMPRESSOR: &[Preset] = {
             purpose: "All drums together, still punchy",
             knobs: &[
                 (CHARACTER, VCA),
-                (THRESHOLD, -19.),
+                (THRESHOLD, -23.),
+                (RATIO, 2.),
+                (KNEE, 12.),
                 (ATTACK, 30.),
                 (RELEASE, 100.),
                 (AUTO_RELEASE, 1.),
                 (DETECTOR_LOW_CUT, 60.),
-                (MAKEUP, 2.3),
+                (MAKEUP, 3.),
             ],
         },
         Preset {
@@ -358,12 +360,12 @@ pub const GATE: &[Preset] = {
             name: "Hi-Hat",
             purpose: "Hi-hat without snare and kick",
             knobs: &[
-                (THRESHOLD, -24.),
+                (THRESHOLD, -28.),
                 (ATTACK, 0.2),
                 (RELEASE, 60.),
                 (RANGE, 15.),
                 (FILTER, LOW_CUT),
-                (FREQUENCY, 5000.),
+                (FREQUENCY, 9000.),
                 (LOOKAHEAD, MS_1),
             ],
         },
