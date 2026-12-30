@@ -7405,6 +7405,9 @@ msgstr "拍号不能放在项目范围之外"
 msgid "a track"
 msgstr "某个轨道"
 
+msgid "about {size}"
+msgstr "约 {size}"
+
 msgid "an alternative needs a name"
 msgstr "备选需要名称"
 

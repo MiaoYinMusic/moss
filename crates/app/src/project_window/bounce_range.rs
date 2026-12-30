@@ -4,6 +4,7 @@ use moss_project_model::{Bars, TICKS_PER_WHOLE, TempoMap, Ticks};
 use moss_project_session::{NamedRange, NamedRanges};
 
 use crate::musical_time::{Position, parse_position};
+use crate::song_picture::clock_text;
 
 const DIVISION: Ticks = TICKS_PER_WHOLE / 16;
 /// In the order of the buttons. If two ranges are the same, the first one is lit.
@@ -76,6 +77,26 @@ pub fn read(text: &str, exact: &[Ticks], bars: &Bars, bpm: &TempoMap) -> Option<
         .or_else(|| parse_position(text, bars, DIVISION, bpm))
 }
 
+/// For a range that the fields do not say, or that is not there.
+pub const UNKNOWN: &str = "—";
+
+pub fn length_text(seconds: f64) -> String {
+    match seconds < 1.0 {
+        true => "< 0:01".into(),
+        false => clock_text(seconds.round() as u64),
+    }
+}
+
+pub fn size_text(bytes: f64) -> String {
+    let tenths = |unit: f64| (10.0 * bytes / unit).round() / 10.0;
+    let size = match (bytes / 1e3).round().max(1.0) {
+        kb if kb < 1e3 => format!("{kb} KB"),
+        _ if tenths(1e6) < 1e3 => format!("{:.1} MB", tenths(1e6)),
+        _ => format!("{:.1} GB", tenths(1e9)),
+    };
+    t!("about {size}", size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +139,30 @@ mod tests {
         let nothing = NamedRanges::default();
         for range in [Range::Ticks(0, 0), Range::Named(NamedRange::Song)] {
             assert_eq!((range.place(&nothing), range.lit(&nothing)), (None, None));
+        }
+    }
+
+    #[test]
+    fn lengths_and_sizes_are_short() {
+        for (seconds, text) in [
+            (0.0, "< 0:01"),
+            (0.99, "< 0:01"),
+            (19.98, "0:20"),
+            (61.2, "1:01"),
+            (3_600.0, "1:00:00"),
+        ] {
+            assert_eq!(length_text(seconds), text);
+        }
+        for (bytes, text) in [
+            (12.0, "about 1 KB"),
+            (640_400.0, "about 640 KB"),
+            (999_700.0, "about 1.0 MB"),
+            (5_760_000.0, "about 5.8 MB"),
+            (999_940_000.0, "about 999.9 MB"),
+            (999_970_000.0, "about 1.0 GB"),
+            (1_382_400_000.0, "about 1.4 GB"),
+        ] {
+            assert_eq!(size_text(bytes), text);
         }
     }
 

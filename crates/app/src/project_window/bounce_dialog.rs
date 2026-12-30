@@ -6,14 +6,16 @@ use gpui::{
     App, Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use moss_project_model::{ClipId, Ticks};
+use moss_project_model::{ClipId, SAMPLE_RATE, Ticks};
 use moss_project_session::{
     BounceRange, ExportOptions, FileFormat, FileKind, FileRate, Format, NamedRange, NamedRanges,
     Normalize, RenderOptions, WRITES_M4A,
 };
 use moss_ui_kit::words;
 
-use crate::project_window::bounce_range::{Edge, NAMES, Range, read, text_of};
+use crate::project_window::bounce_range::{
+    Edge, NAMES, Range, UNKNOWN, length_text, read, size_text, text_of,
+};
 use crate::project_window::workspace::Workspace;
 use crate::widgets::Floating;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
@@ -192,9 +194,32 @@ impl BounceDialog {
         self.set_wav(true);
     }
 
+    /// What gets into the file now.
+    fn ready(&self) -> Option<(Ticks, Ticks)> {
+        self.place().filter(|_| !self.is_unread)
+    }
+
+    /// How long the range is and how large its file gets, without the tail.
+    fn length_and_size(&self, cx: &App) -> [String; 2] {
+        let Some((start, end)) = self.ready() else {
+            return [UNKNOWN; 2].map(Into::into);
+        };
+        let tempo = self.document.read(cx).project().tempo();
+        let seconds = tempo.frames_between(start, end) / SAMPLE_RATE;
+        [
+            length_text(seconds),
+            size_text(self.format.expected_bytes(seconds)),
+        ]
+    }
+
+    /// The one thing that somebody has to know before anything else.
+    fn refusal(&self) -> Option<SharedString> {
+        let nothing = || t!("There is nothing to bounce. Add a region, or choose a valid range.");
+        (self.problem.clone()).or_else(|| self.place().is_none().then(|| nothing().into()))
+    }
+
     fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let place = self.place().filter(|_| !self.is_unread);
-        let Some((start, end)) = place else {
+        let Some((start, end)) = self.ready() else {
             return;
         };
         let range = BounceRange::Ticks(start, end);
@@ -400,6 +425,7 @@ impl Render for BounceDialog {
         ];
         let set = |this: &mut Self, normalize| this.normalize = normalize;
         let normalize = self.choices(normalize, self.normalize, set, cx);
+        let [length, size] = self.length_and_size(cx);
         let dialog = div()
             .debug_selector(|| "bounce".into())
             .occlude()
@@ -413,8 +439,16 @@ impl Render for BounceDialog {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(t!("Bounce")),
+                    .flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(t!("Bounce")),
+                    )
+                    .child(widgets::text("bounce-length", length))
+                    .child(widgets::text("bounce-size", size).text_color(theme::text_dim())),
             )
             .child(row(t!("Range"), self.ranges(cx)))
             .child(row(t!("Start"), self.start.clone()))
@@ -426,12 +460,12 @@ impl Render for BounceDialog {
             .child(
                 div()
                     .text_xs()
-                    .text_color(match self.problem {
+                    .text_color(match self.refusal() {
                         Some(_) => theme::alarm(),
                         None => theme::text_dim(),
                     })
-                    .child(match &self.problem {
-                        Some(problem) => div().child(problem.clone()),
+                    .child(match self.refusal() {
+                        Some(problem) => div().child(problem),
                         None => self.description(),
                     }),
             )
@@ -444,10 +478,11 @@ impl Render for BounceDialog {
                         widgets::button("bounce-cancel", t!("Cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
-                    .child(
-                        widgets::primary("bounce-ok", t!("Bounce…"))
+                    .child(match self.ready() {
+                        None => widgets::placeholder("bounce-ok", t!("Bounce…")),
+                        Some(_) => widgets::primary("bounce-ok", t!("Bounce…"))
                             .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
-                    ),
+                    }),
             );
         div()
             .absolute()
@@ -858,6 +893,60 @@ pub(super) mod tests {
         click(cx, "bounce-song");
         assert_eq!(texts(&dialog, cx), ["1 1 1 1", "9 1 1 1"]);
         assert_eq!(problem(cx), None);
+        assert!(asks_for_a_file(cx));
+    }
+
+    #[gpui::test]
+    fn length_and_size_are_those_of_the_file(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let shown = |cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).length_and_size(cx));
+        // Eight bars of two seconds, with 48,000 times 6 bytes.
+        assert_eq!(shown(cx), ["0:16", "about 4.6 MB"]);
+        click(cx, "bounce-16");
+        click(cx, "bounce-44");
+        assert_eq!(shown(cx), ["0:16", "about 2.8 MB"]);
+        click(cx, "bounce-32");
+        click(cx, "bounce-48");
+        assert_eq!(shown(cx), ["0:16", "about 6.1 MB"]);
+        click(cx, "bounce-cycle");
+        assert_eq!(shown(cx), ["0:04", "about 1.5 MB"]);
+        // Half as fast from bar 6 on, which is in the middle of the range.
+        document.update(cx, |w, cx| {
+            w.edit(cx, |e| e.add_tempo_point(5 * BAR, Bpm::new(60.)));
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ["0:06", "about 2.3 MB"]);
+        enter(&dialog, Edge::End, "x", cx);
+        assert_eq!(shown(cx), ["—", "—"]);
+        if WRITES_M4A {
+            click(cx, "bounce-song");
+            click(cx, "bounce-m4a");
+            assert!(shown(cx)[1].ends_with("KB"));
+        }
+    }
+
+    #[gpui::test]
+    fn an_empty_song_says_why_it_cannot_be_bounced(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |w, regions, cx| {
+            w.edit(cx, |e| e.delete_clips(&regions));
+        });
+        let refusal = |cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).refusal());
+        assert!(
+            refusal(cx)
+                .unwrap()
+                .starts_with("There is nothing to bounce")
+        );
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "1 1 1 1"]);
+        assert!(!asks_for_a_file(cx));
+        // The range has been the whole song all along.
+        document.update(cx, |w, cx| {
+            let track = w.project().tracks_in_order()[0].id;
+            w.edit(cx, |e| e.add_midi_clip(track, BAR, BAR, ""));
+        });
+        cx.run_until_parked();
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "3 1 1 1"]);
+        assert_eq!(refusal(cx), None);
         assert!(asks_for_a_file(cx));
     }
 

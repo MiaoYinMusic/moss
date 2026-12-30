@@ -109,6 +109,23 @@ impl FileFormat {
         }
     }
 
+    /// How large a file of this length gets. Exact for WAV, but for its header. The encoder of an
+    /// M4A file begins with more than its rate and needs less for a thin sound, down to two
+    /// thirds for a single tone. This is measured with a dense one.
+    pub fn expected_bytes(self, seconds: f64) -> f64 {
+        let frames = seconds
+            * match self.rate {
+                FileRate::Hz44100 => 44_100.0,
+                FileRate::Hz48000 => 48_000.0,
+            };
+        match self.kind {
+            FileKind::Wav(Format::Pcm16) => frames * 4.0,
+            FileKind::Wav(Format::Pcm24) => frames * 6.0,
+            FileKind::Wav(Format::Float32) => frames * 8.0,
+            FileKind::M4a => 60_000.0 + 32_500.0 * seconds,
+        }
+    }
+
     /// The highest true peak that Overload Protection leaves alone. On brings it there, but for
     /// what rounding adds.
     pub fn highest_dbtp(self) -> f64 {

@@ -17,8 +17,9 @@ use moss_project_model::{
     TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AudioConfig, BounceRange, FileState, Format, JobKind, KeyPress, LoadedPlugin, NamedRange,
-    NamedRanges, PluginHost, RegionSound, Reply, SAMPLE_RATE, Session, SlotStatus,
+    AudioConfig, BounceRange, ExportOptions, FileFormat, FileKind, FileRate, FileState, Format,
+    JobKind, KeyPress, LoadedPlugin, NamedRange, NamedRanges, PluginHost, RegionSound,
+    RenderOptions, Reply, SAMPLE_RATE, Session, SlotStatus,
 };
 use support::{FakePlugins, Rig, difference, effect, instrument, peak};
 
@@ -1190,6 +1191,39 @@ fn a_bounce_can_be_shorter_and_can_be_stopped() {
         rig.bounce(&nowhere, BounceRange::Song, Format::Pcm24)
             .is_err()
     );
+}
+
+/// The window says it before, so a wrong number would show only beside the file.
+#[test]
+fn the_size_of_a_file_is_known_before() {
+    let mut rig = Rig::new("Anna");
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+        e.add_midi_clip(track, 0, 5 * BAR, "")
+    })
+    .unwrap();
+    let path = rig.folder().join("Song.wav");
+    let (start, end) = (BAR, 4 * BAR + 7_331);
+    let tempo = rig.project().tempo();
+    let seconds = tempo.frames_between(start, end) / SAMPLE_RATE;
+    for format in [Format::Pcm16, Format::Pcm24, Format::Float32] {
+        for rate in [FileRate::Hz44100, FileRate::Hz48000] {
+            let kind = FileKind::Wav(format);
+            let format = FileFormat { kind, rate };
+            let options = ExportOptions {
+                range: BounceRange::Ticks(start, end),
+                format,
+                include_tempo: false,
+                render: RenderOptions::default(),
+            };
+            rig.bounce_as(&path, options).unwrap();
+            rig.until("it is done", |session| !has_job(session));
+            let bytes = std::fs::metadata(&path).unwrap().len() as f64;
+            let expected = format.expected_bytes(seconds);
+            let header = bytes - expected;
+            assert!((0.0..1_000.0).contains(&header), "{format:?}: {header}");
+        }
+    }
 }
 
 #[test]
