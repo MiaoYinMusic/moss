@@ -3934,3 +3934,46 @@ fn a_record_that_is_damaged_later_is_told() {
     }
     assert_eq!(wrong, []);
 }
+
+#[test]
+fn a_small_file_arrives_during_a_long_upload() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server = temp.server();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = temp.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        (Hash::from(Sha256::digest(bytes)), path)
+    };
+    let mut ben = Guest::create(server.address(), 2);
+    let (small, path) = file("small", &[3; 50_000]);
+    ben.client.upload(small, &path);
+    ben.wait(|e| matches!(e, Event::Uploaded { .. }));
+    // At least six seconds on this line.
+    let bytes: Vec<u8> = (0..1_500_000u32).map(|n| (n % 251) as u8).collect();
+    let (take, path) = file("take", &bytes);
+    let relay = test_relay::Relay::delayed(server.address(), Duration::from_millis(75));
+    let mut anna = Guest::with(Client::join(ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        ..config(server.address(), 1)
+    }));
+    anna.wait(|e| matches!(e, Event::Connected));
+    anna.client.upload(take, &path);
+    anna.wait(|e| matches!(e, Event::FileProgress { uploading: true, done, .. } if *done > 0));
+    anna.client.download(small, temp.0.join("in"));
+    let is_over = |e: &Event| {
+        use Event::{FileError, FileReady, Uploaded};
+        matches!(e, Uploaded { .. } | FileReady { .. } | FileError { .. })
+    };
+    let first = anna.wait(is_over);
+    assert!(
+        matches!(first, Event::FileReady { hash, .. } if hash == small),
+        "{first:?}"
+    );
+    assert_eq!(anna.wait(is_over), Event::Uploaded { hash: take });
+    let arrived = fs::read(temp.folder().join(hex(&take))).unwrap();
+    assert!(arrived == bytes);
+}
