@@ -3595,6 +3595,50 @@ fn side_chain_print_changes_only_with_what_the_detector_hears() {
 }
 
 #[test]
+fn a_print_refuses_an_unknown_drums_sound_in_its_side_chain() {
+    use moss_project_session::Instrument;
+
+    let mut anna = Rig::new("Anna");
+    let (main, _) = sing(&mut anna, 1);
+    let key = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Beat", None))
+        .unwrap();
+    let drums = anna.insert_instrument(key, Instrument::Drums).unwrap();
+    play_notes(&mut anna, key, 0, &[36; 4]);
+    let compressor = add_effect(&mut anna, main, effect(), 64);
+    let kick = moss_instruments::drums::sound_knobs().next().unwrap();
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[compressor], Some(key))?;
+        e.turn_knobs(drums, &[(kick, Some(100.))])
+    })
+    .unwrap();
+    let has_print = |s: &Session| {
+        let p = s.project();
+        p.exact_print(&p.passages(main)[0], &p.segments(main)[0])
+            .is_some()
+    };
+    let refused = anna.render_track(main).unwrap_err();
+    assert_eq!(refused.to_string(), "Update Moss to use “Drums”.");
+    assert!(!has_print(&anna));
+
+    let set_sound = |anna: &mut Rig, sound| {
+        anna.edit(|e| e.turn_knobs(drums, &[(kick, Some(sound))]))
+            .unwrap();
+    };
+    // The detector can also change after the request and before the render starts.
+    set_sound(&mut anna, 1.);
+    anna.render_track(main).unwrap();
+    set_sound(&mut anna, 100.);
+    anna.until("the request is no longer queued", |s| s.jobs().is_empty());
+    assert!(!has_print(&anna));
+
+    set_sound(&mut anna, 1.);
+    anna.render_track(main).unwrap();
+    anna.until("the known detector is printed", has_print);
+}
+
+#[test]
 fn side_chain_solo_export_and_bounce_in_place_keep_the_detector_private() {
     let mut rig = Rig::new("Anna");
     let (main, clip) = sing(&mut rig, 1);

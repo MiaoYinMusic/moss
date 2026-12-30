@@ -11,7 +11,7 @@ use moss_audio_engine::{
 use moss_media_files::{Format, Store, write_wav};
 use moss_project_model::{
     Bars, Bpm, ChangeId, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId,
-    PrintJob, Project, RenderJob, SlotId, SourceKind, Ticks, TrackId, TrackKind,
+    PrintJob, Project, RenderJob, Segment, SlotId, SourceKind, Ticks, TrackId, TrackKind,
 };
 
 use super::background_task::{Signals, Task};
@@ -383,6 +383,7 @@ impl Renders {
                     let segment = &job.segment;
                     // What comes before is in a file already.
                     segment.through[segment.before..].iter().all(matches_build)
+                        && unknown_detector(project, segment).is_none()
                 }
             })
             .collect()
@@ -644,6 +645,12 @@ impl Renders {
         let of_notes = project.first_segment(track);
         let of_notes: Vec<_> = of_notes.iter().map(|slot| slot.id).collect();
         let later = project.segments(track);
+        if let Some(why) = later
+            .iter()
+            .find_map(|segment| unknown_detector(project, segment))
+        {
+            return Err(SessionError::Say(why));
+        }
         if found.kind == TrackKind::Instrument
             && of_notes.is_empty()
             && !project
@@ -929,6 +936,15 @@ impl Render {
         };
         Ok(None)
     }
+}
+
+/// A detector can play its own instrument in the render, just as the printed track can.
+fn unknown_detector(project: &Project, segment: &Segment) -> Option<String> {
+    project
+        .detector_tracks(segment)
+        .into_iter()
+        .flat_map(|track| project.detector_effects(track))
+        .find_map(|slot| unknown_in(slot, project))
 }
 
 /// The regions that a track plays, whether they have a file or not, without those that
