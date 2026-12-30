@@ -10,6 +10,7 @@ mod conflicts;
 mod editing;
 mod landing;
 mod limits;
+mod many_regions;
 mod multitrack_takes;
 mod playback;
 mod project_folder;

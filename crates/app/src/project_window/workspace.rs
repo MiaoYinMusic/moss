@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, PointId,
-    Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, Placed,
+    PointId, Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     Changed, FileState, FinishedRecording, Notice, Offer, RecordingPreview, RegionSound, Session,
@@ -78,7 +78,6 @@ pub struct Workspace {
     pub notices: Notices,
     /// My step that undo has just refused, and the alternative.
     blocked_undo: Option<(ChangeId, ChangeId)>,
-    lanes: HashMap<TrackId, Vec<Entry>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
     people: HashMap<PersonId, Hsla>,
@@ -98,14 +97,6 @@ pub struct Workspace {
     /// The state of a file, and whether somebody else may have it.
     #[cfg(any(test, feature = "capture"))]
     pub example_files: HashMap<FileHash, (FileState, bool)>,
-}
-
-/// Sorted by start. The running end also finds regions that began off screen.
-struct Entry {
-    id: ClipId,
-    start: Ticks,
-    end: Ticks,
-    through: Ticks,
 }
 
 /// A region that does not sound as it looks.
@@ -172,7 +163,6 @@ impl Workspace {
             before_name_click: None,
             notices: Notices::default(),
             blocked_undo: None,
-            lanes: HashMap::new(),
             locked: HashMap::new(),
             aliases: HashSet::new(),
             people: HashMap::new(),
@@ -1057,7 +1047,6 @@ impl Workspace {
             .retain(|id| project.clip(*id).is_some());
         self.selected.retain(|id| project.clip(*id).is_some());
         self.sounds.get_mut().clear();
-        self.lanes.clear();
         self.locked.clear();
         self.aliases.clear();
         self.people = (project.people())
@@ -1065,12 +1054,6 @@ impl Workspace {
             .collect();
         let mut shared = HashMap::new();
         for c in project.clips() {
-            self.lanes.entry(c.track).or_default().push(Entry {
-                id: c.id,
-                start: c.start,
-                end: c.repeats_until,
-                through: 0,
-            });
             if let Some(owner) = project
                 .instrument(c.sound_from)
                 .and_then(|slot| editor.slot_locked_by(slot.id))
@@ -1092,14 +1075,6 @@ impl Workspace {
                     }
                 }
                 others.push(c);
-            }
-        }
-        for lane in self.lanes.values_mut() {
-            lane.sort_by_key(|entry| entry.start);
-            let mut through = 0;
-            for entry in lane {
-                through = through.max(entry.end);
-                entry.through = through;
             }
         }
     }
@@ -1211,7 +1186,7 @@ impl Workspace {
     pub fn can_split(&self) -> bool {
         let at = self.playhead() as Ticks;
         // Without a selection, Split works across all tracks.
-        self.lanes.keys().any(|&track| {
+        self.project().tracks_with_clips().any(|track| {
             self.between(track, at, at + 1).any(|clip| {
                 clip.can_split_at(at) && (self.selected.is_empty() || self.is_selected(clip.id))
             })
@@ -1226,14 +1201,9 @@ impl Workspace {
         from: Ticks,
         to: Ticks,
     ) -> impl DoubleEndedIterator<Item = &Clip> {
-        let lane = self.lanes.get(&track).map_or(&[][..], Vec::as_slice);
-        let first = lane.partition_point(|e| e.through <= from);
-        let last = lane.partition_point(|e| e.start < to);
-        let mut clips: Vec<_> = lane[first.min(last)..last]
-            .iter()
-            .filter(|e| e.end > from)
-            .filter_map(|e| self.project().clip(e.id))
-            .collect();
+        let project = self.project();
+        let lane = Placed::between(project.placed_on(track), from, to);
+        let mut clips: Vec<_> = lane.filter_map(|placed| project.clip(placed.id)).collect();
         clips.sort_by_key(|c| c.height());
         clips.into_iter()
     }

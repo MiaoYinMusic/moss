@@ -81,8 +81,8 @@ pub use project::value::{
 };
 pub use project::{
     Clip, Control, Dirty, DragMode, FadeType, Hold, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB,
-    MIN_VOLUME_DB, Note, Person, Project, Recording, RenderFingerprint, Slot, Source, SourceKind,
-    TempoPoint, Track, Version,
+    MIN_VOLUME_DB, Note, Person, Placed, Project, Recording, RenderFingerprint, Slot, Source,
+    SourceKind, TempoPoint, Track, Version,
 };
 pub use project_folder::{
     Flush, FolderError, FolderLock, Glance, InputChannels, Local, ProjectFolder,

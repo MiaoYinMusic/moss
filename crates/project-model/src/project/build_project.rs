@@ -13,7 +13,7 @@ use crate::project::flex::FlexMarker;
 use crate::project::mixing::{Group, MainOutput, send};
 use crate::project::takes::{folder_of, source_of_take};
 use crate::project::value::{Birth, Placement, VersionBirth};
-use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
+use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB, Placed};
 use crate::{
     Automated, Bend, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
     ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Hold, Loop, MAX_TIME,
@@ -864,6 +864,17 @@ impl Project {
                 clip.repeats_until = until;
                 dirty.tracks.insert(clip.track);
             }
+        }
+
+        let mut by_track: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for clip in self.clips.values() {
+            if dirty.tracks.contains(&clip.track) {
+                by_track.entry(clip.track).or_default().push(clip);
+            }
+        }
+        self.placed.retain(|track, _| !dirty.tracks.contains(track));
+        for (track, clips) in by_track {
+            self.placed.insert(track, Placed::in_time(clips));
         }
     }
 }
