@@ -489,10 +489,14 @@ fn delta_and_the_output_add_up_to_the_input() {
         let [y, delta] = [0., 1.].map(|d| play(Limiter, &[(0, 12.), (26, ahead), (28, d)], &x));
         let late = [96, 288][ahead as usize];
         for i in late..SECOND {
-            // The ceiling holds for Delta, too.
-            let most = db(-1.) as f32;
+            // It is never louder than the output, so the ceiling holds for it, too.
             let taken = db(12.) as f32 * x[i - late] - y[i];
-            assert!((delta[i] - taken.clamp(-most, most)).abs() < 1e-6, "{i}");
+            let wanted = if taken.abs() > y[i].abs() {
+                y[i]
+            } else {
+                taken
+            };
+            assert!((delta[i] - wanted).abs() < 1e-6, "{i}");
         }
     }
 }
@@ -732,6 +736,20 @@ fn the_ceiling_holds_while_everything_changes() {
                 assert!(peak <= -1., "{i} +{drive}, changing: {peak}");
             }
         }
+    }
+}
+
+#[test]
+fn delta_of_a_limiter_is_not_cut_off_at_the_ceiling() {
+    for drive in [6., 9., 12., 18.] {
+        let knobs = [(0, drive), (1, -1.), (28, 1.)];
+        let x = tone(2 * SECOND, 220., 0.);
+        let y = play(Limiter, &knobs, &x);
+        let rest = gain_and_rest(&x[SECOND - 96..2 * SECOND - 96], &y[SECOND..]).1;
+        assert!(rest < -100., "+{drive}: {rest}");
+        let y = play(Limiter, &knobs, &drums(2 * SECOND));
+        let peak = 20. * reconstructed_peak(&y).log10();
+        assert!(peak <= -1., "+{drive}: {peak}");
     }
 }
 

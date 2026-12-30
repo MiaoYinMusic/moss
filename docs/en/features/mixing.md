@@ -66,7 +66,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 
 - **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
 - **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
-- **Delta** plays only what the Compressor or Limiter takes away. **Listen** plays what steers it.
+- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it.
 - **Limiter**: raise Input Gain until the song is loud enough. No peak passes the Ceiling, also not between the samples, and it stays 0.1 to 0.2 dB below. With Auto Release a short peak is forgotten at once and a loud part is not. A lookahead of 6 ms is cleaner on deep bass.
 - **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
 - **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.

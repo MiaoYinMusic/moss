@@ -368,7 +368,15 @@ impl Dsp for Limiter {
         self.lowest = self.lowest.min(self.gain);
         if delta > 0. {
             for i in 0..2 {
-                out[i] += delta * (late[i] - 2. * out[i]);
+                // From 6 dB of reduction on more is taken away than left. That would pass the
+                // ceiling, and cut off there it would be a distortion that the Limiter has not.
+                let taken = late[i] - out[i];
+                let taken = if taken.abs() > out[i].abs() {
+                    out[i]
+                } else {
+                    taken
+                };
+                out[i] += delta * (taken - out[i]);
             }
         }
         // Round inward at the f32 boundary, also during ceiling automation.
