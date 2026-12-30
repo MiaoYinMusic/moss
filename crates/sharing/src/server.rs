@@ -1428,7 +1428,7 @@ fn read_loop(
                     tx,
                     Reply::Pong {
                         t0: t0.saturating_abs(),
-                        time: wire::now(),
+                        time: wire::server_time(),
                     },
                 )?;
                 if first_ping {
