@@ -373,6 +373,15 @@ impl FileImport {
                     "The project changed. Import the sample again.",
                 ));
             }
+            let project = session.project();
+            let target = project.slot(slot).ok_or_else(|| {
+                SessionError::say("Choose another Sampler and import the sample again.")
+            })?;
+            if project.track(target.track).is_none() {
+                return Err(SessionError::say(
+                    "The Sampler track was deleted. Choose another Sampler and import the sample again.",
+                ));
+            }
             let Content::Audio(mut files) = content else {
                 return Err(SessionError::say("Choose an audio file."));
             };

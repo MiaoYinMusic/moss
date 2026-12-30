@@ -8,7 +8,7 @@ use std::f64::consts::TAU;
 use std::path::PathBuf;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
-use moss_project_model::{FileHash, NewRecording, TrackKind, Zone};
+use moss_project_model::{FileHash, NewRecording, TrackKind, UndoScope, Zone};
 use moss_project_session::{Format, Instrument, SAMPLE_RATE};
 use serde_json::{Value, json};
 use support::Rig;
@@ -30,7 +30,10 @@ fn act((d, s): &mut Band, actions: Value) -> Result<Value, Problem> {
 /// What a job of its own says at its end.
 fn job(band: &mut Band, action: Value) -> Value {
     let number = act(band, json!([action])).unwrap()["job"].as_u64().unwrap();
-    let (d, s) = band;
+    finish_job(band, number)
+}
+
+fn finish_job((d, s): &mut Band, number: u64) -> Value {
     for () in support::attempts() {
         s.tick();
         let answer = d.job(s, number).unwrap();
@@ -220,6 +223,42 @@ fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
     let (d, s) = &mut band;
     d.undo(s, step).unwrap();
     assert_eq!(zones(&mut band), before);
+}
+
+#[test]
+fn an_import_does_not_add_a_sample_to_a_deleted_track() {
+    for (action, target, id) in [
+        ("add_zone", "slot", "s1"),
+        ("add_round_robin", "zone", "z1"),
+    ] {
+        let mut band = start();
+        let before = zones(&mut band);
+        let track = band
+            .1
+            .project()
+            .strips_in_order()
+            .into_iter()
+            .find(|track| track.kind == TrackKind::Instrument)
+            .unwrap()
+            .id;
+        let path = tone(&band.1, "New.wav", 64.);
+        let mut request = json!({"do":action,"path":path});
+        request[target] = json!(id);
+        let number = act(&mut band, json!([request])).unwrap()["job"]
+            .as_u64()
+            .unwrap();
+        band.1.edit(|e| e.delete_tracks(&[track])).unwrap();
+        let steps = band.1.history().len();
+        let done = finish_job(&mut band, number);
+        assert_eq!(
+            done["error"],
+            "The Sampler track was deleted. Choose another Sampler and import the sample again.",
+            "{action}: {done}"
+        );
+        assert_eq!(band.1.history().len(), steps);
+        band.1.undo(UndoScope::Edits).unwrap();
+        assert_eq!(zones(&mut band), before);
+    }
 }
 
 #[test]
