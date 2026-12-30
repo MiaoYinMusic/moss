@@ -16,8 +16,9 @@ use moss_project_model::{
 
 use moss_plugin_host::ParameterInfo;
 
-use crate::effects::{parameters, set, standing_at};
+use crate::effects::{modulations, parameter, parameters, set, standing_at};
 use crate::state::Core;
+use crate::wave_synth::{self, Part, pair};
 use crate::{Session, SessionError};
 
 /// What happens to the curves of a track when its faders and knobs are moved. Each
@@ -287,7 +288,7 @@ impl Automation {
         });
         ride.lead = lead;
         ride.is_held = is_held;
-        let value = of.limit(value);
+        let value = core.editor.limit(of, value);
         if core.transport.playing
             && (0.0..MAX_TIME as f64).contains(&here)
             && core.mix.writes(core.editor.project(), of)
@@ -484,16 +485,25 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
         let Some(params) = parameters(&slot.device) else {
             continue;
         };
-        let name = |parameter: &moss_effects::Parameter| match parameter.group {
-            "" => parameter.name.to_owned(),
-            group => format!("{group} {}", parameter.name),
-        };
-        let knobs = params.iter();
+        // All modulations are too many for a list. In it are the ones that are assigned or have a
+        // curve.
+        let assigned = wave_synth::modulations(project, slot.id).into_iter();
+        let assigned = assigned.map(|it| pair(it.source, it.target, Part::Amount));
+        let with_curve = automated.iter().filter_map(|of| match *of {
+            Automated::Knob(of, id) if of == slot.id => Some(id),
+            _ => None,
+        });
+        let ids: BTreeSet<_> = assigned.chain(with_curve).collect();
+        let modulations = (modulations(&slot.device).iter()).filter(|it| ids.contains(&it.id));
+        let knobs = params.iter().chain(modulations);
         found.push(Movable {
             group: format!("{} {}", index + 1, slot.device.name()),
             slot: Some(slot.id),
             items: knobs
-                .map(|knob| (Automated::Knob(slot.id, knob.id), name(knob)))
+                .map(|knob| {
+                    let name = wave_synth::name_of(slot, knob);
+                    (Automated::Knob(slot.id, knob.id), name)
+                })
                 .collect(),
         });
     }
@@ -631,11 +641,8 @@ impl Session {
                 .parameter_text(slot, id, value)
                 .unwrap_or_else(|| format!("{:.0}%", 100.0 * value)),
             Automated::Knob(slot, id) => {
-                let parameter = self
-                    .project()
-                    .slot(slot)
-                    .and_then(|s| parameters(&s.device))
-                    .and_then(|list| list.iter().find(|p| p.id == id));
+                let slot = self.project().slot(slot);
+                let parameter = slot.and_then(|slot| parameter(slot, id));
                 parameter.map_or_else(String::new, |it| it.text(it.from_unit(value)))
             }
         }
@@ -751,7 +758,7 @@ impl Session {
                 MIN_VOLUME_DB
             }
             _ if !value.is_finite() => return Err(SessionError::say("Enter a finite value.")),
-            _ => of.limit(value),
+            _ => self.editor().limit(of, value),
         };
         if let Automated::Parameter(slot, id) = of {
             self.hold_parameter(slot, id, value)?;

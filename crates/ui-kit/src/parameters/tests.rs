@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{Entity, Modifiers, MouseDownEvent, TestAppContext, VisualTestContext, point, size};
-use moss_sound_kit::{Unit::*, choice, range};
+use moss_sound_kit::{Unit::*, choice, list, range};
 
 const TABLE: &[Parameter] = &[
     range(2006, "Attack", Milliseconds, 0., 200., 6600., 6.),
@@ -147,6 +147,44 @@ fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
             assert_eq!(events.try_recv().unwrap(), turn(1, wanted, true));
         }
         assert!(events.try_recv().is_err());
+    }
+}
+
+#[gpui::test]
+fn nobody_gets_beyond_the_last_item_of_a_list(cx: &mut TestAppContext) {
+    const TABLE: &[Parameter] = &[list(1, "Table", &["Saw", "Glass", "Bow"], 128, 0.)];
+    struct One(Entity<Parameters>);
+    impl Render for One {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            p.panel(
+                div().size_full().child(p.control(1, true)),
+                size(px(90.), px(90.)),
+            )
+        }
+    }
+    // Its own place for the menu leaves the field free to drag.
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let p = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
+        cx.observe(&p, |_, _, cx| cx.notify()).detach();
+        One(p)
+    });
+    let view = cx.read(|cx| view.read(cx).0.clone());
+    let at = center(cx, "knob-1");
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    for (up, item) in [(24., 1.), (48., 2.), (480., 2.), (456., 1.)] {
+        cx.simulate_mouse_move(at - point(px(0.), px(up)), MouseButton::Left, none);
+        cx.read(|cx| assert_eq!(view.read(cx).value(1), item, "{up}"));
+    }
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    for item in [2., 2.] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(9.))),
+            ..Default::default()
+        });
+        cx.read(|cx| assert_eq!(view.read(cx).value(1), item));
     }
 }
 

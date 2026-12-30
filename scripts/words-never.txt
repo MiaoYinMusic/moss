@@ -115,6 +115,7 @@ crates/effects/src/parameter.rs "48 dB/oct"
 crates/effects/src/parameter.rs "RMS"
 crates/sound-kit/src/lib.rs " Hz"
 crates/sound-kit/src/lib.rs " beats"
+crates/sound-kit/src/lib.rs " ct"
 crates/sound-kit/src/lib.rs " dB"
 crates/sound-kit/src/lib.rs " kHz"
 crates/sound-kit/src/lib.rs " ms"
@@ -309,6 +310,17 @@ crates/project-session/src/automation.rs "Main"
 crates/project-session/src/automation.rs "{value} BPM"
 crates/project-session/src/automation.rs "−{:.1} dB"
 crates/project-session/src/automation.rs "−∞ dB"
+
+# Names of effects.
+crates/instruments/src/wave/parameters.rs "Chorus"
+crates/instruments/src/wave/parameters.rs "Phaser"
+
+# The names of modulations, which the window puts together in its language.
+crates/app/src/presenters/wave_synth.rs "Assign "
+crates/app/src/presenters/wave_synth.rs "Remove "
+crates/instruments/src/wave/parameters.rs " Both Directions"
+crates/instruments/src/wave/parameters.rs " Via"
+crates/instruments/src/wave/parameters.rs "{from} to {} {}"
 
 # Names in the song and of people, also where one is missing.
 crates/project-session/src/profile.rs "Musician"

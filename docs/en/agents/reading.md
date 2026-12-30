@@ -114,7 +114,9 @@ With `track` or `slots`, `read knobs` gives one entry per device. The `side_chai
 
 `knobs` lists only differences from the defaults or, when `preset` appears, from that preset. The project doesn’t remember which preset you loaded. Moss reports the preset that needs the fewest knob changes, and only if it needs fewer changes than the defaults. Knobs with curves appear by name only in `automated`.
 
-For built-in instruments and effects, pass `preset` and `knobs` straight to `set_effect`. Values round to display precision. Use `set_parameter` for external plug-ins. AU, VST3 and CLAP summaries list up to 100 knobs per slot. `more_knobs` counts the rest. If the plug-in isn’t running locally, `unknown` explains why. `owner` identifies the owner when someone else controls it.
+A Wave Synth also has `modulations`, one line for each, as in `"LFO 1 to Filter Cutoff: 40 %, both directions, via Mod Wheel"`. An amount with a curve reads `follows a curve`. `macro_names` has the macros that somebody named. Points of drawn LFOs that are off are left out.
+
+For built-in instruments and effects, pass `preset` and `knobs` straight to `set_effect`. Values round to display precision. Use `set_parameter` for external plug-ins. AU, VST3 and CLAP summaries list up to 100 knobs per slot. `more_knobs` counts the rest. If the plug-in isn’t running locally, `unknown` explains why. It also does for a Wave Synth that is silent because a newer Moss has changed it. `owner` identifies the owner when someone else controls it.
 
 ## read check
 

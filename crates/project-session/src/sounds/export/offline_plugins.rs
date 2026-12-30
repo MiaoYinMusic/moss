@@ -10,7 +10,7 @@ use moss_project_model::{Device, FileHash};
 
 use crate::SAMPLE_RATE;
 use crate::sounds::background_task::Task;
-use crate::sounds::plugins::built_in_effects;
+use crate::sounds::plugins::built_in_effects::{self, TableCurve};
 use crate::sounds::plugins::live_instance::{Loaded, reason};
 use crate::sounds::plugins::slots::{STARTING, config};
 use crate::sounds::plugins::state_saver::read_settings;
@@ -35,6 +35,7 @@ pub(in crate::sounds) struct Part {
     /// Frozen along with the knobs when a bounce is queued.
     pub zones: Vec<moss_project_model::Zone>,
     pub knobs: Vec<(u16, f64)>,
+    pub tables: Vec<TableCurve>,
 }
 
 /// Why a render cannot go on.
@@ -59,6 +60,7 @@ struct Member {
 
 enum Step {
     Waiting,
+    Building(Task<()>),
     Starting(Reply<Loaded>),
     Reading(Task<Option<Vec<u8>>>),
     Loading(Reply<()>),
@@ -163,7 +165,10 @@ impl Member {
                 );
                 let ((plugin, processor), _) = loaded.map_err(Problem::Failed)?;
                 (self.plugin, self.processor) = (Some(plugin), Some(processor));
-                Step::Ready
+                match self.part.tables.as_slice() {
+                    [] => Step::Ready,
+                    tables => Step::Building(built_in_effects::build_tables(tables.to_vec())),
+                }
             }
         };
         Ok(())
@@ -178,6 +183,11 @@ impl Member {
                     let why = format!("“{name}” takes too long to start.");
                     return Err(Problem::Failed(why));
                 }
+                Step::Building(task) => match task.poll() {
+                    None => return Ok(()),
+                    Some(Ok(())) => Step::Ready,
+                    Some(Err(why)) => return Err(Problem::Failed(why.to_string())),
+                },
                 Step::Starting(reply) => match answer(reply) {
                     None => return Ok(()),
                     Some(Err(error)) => {

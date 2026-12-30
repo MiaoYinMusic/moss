@@ -12,7 +12,7 @@ use moss_project_model::{
     Automated, Bars, Choice, Chord, Clip, ControlKind, KeySignature, Loop, NoteName, Project,
     SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
-use moss_project_session::{FreezeState, Session};
+use moss_project_session::{FreezeState, Session, wave_synth::is_off_point};
 use serde_json::{Value, json};
 
 use crate::action_context::{Pointing, Regions};
@@ -1782,18 +1782,22 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
 
 fn defaults(device: &moss_project_model::Device, skip: usize) -> Value {
     let parameters = moss_project_session::built_in_parameters(device).unwrap_or_default();
+    let none = Default::default();
+    let parameters = parameters.iter();
     let mut result = page(
         skip,
-        parameters.iter().map(|k| {
-            let spec = info(k);
-            let name = title(k);
-            if spec["choices"].is_array() {
-                json!([name, spec["choices"], k.text(k.default)])
-            } else {
-                let default = (k.default * 1e6).round() / 1e6;
-                json!([name, spec["range"], default, spec["unit"]])
-            }
-        }),
+        parameters
+            .filter(|k| !is_off_point(device, &none, k.id))
+            .map(|k| {
+                let spec = info(k);
+                let name = title(k);
+                if spec["choices"].is_array() {
+                    json!([name, spec["choices"], k.text(k.default)])
+                } else {
+                    let default = (k.default * 1e6).round() / 1e6;
+                    json!([name, spec["range"], default, spec["unit"]])
+                }
+            }),
     );
     result["columns"] = json!(["name", "range or choices", "default", "unit if numeric"]);
     knob_notes(device, &mut result);
@@ -1804,9 +1808,11 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
     if let Some(slot) = s.project().slot(id)
         && let Some(parameters) = moss_project_session::built_in_parameters(&slot.device)
     {
+        let is_shown =
+            |k: &&moss_effects::Parameter| !is_off_point(&slot.device, &slot.knobs, k.id);
         let mut result = page(
             skip,
-            parameters.iter().map(|k| {
+            parameters.iter().filter(is_shown).map(|k| {
                 let v = s.knob(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
@@ -1818,6 +1824,10 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         );
         result["presets"] = json!(presets(&slot.device));
         knob_notes(&slot.device, &mut result);
+        crate::actions::wave_synth::describe(s, slot, &mut result);
+        if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {
+            result["remarks"] = json!([why]);
+        }
         if slot.device.midi_effect() == Some(moss_project_model::MidiEffect::Chord) {
             result["chords"] = (0..=127)
                 .filter_map(|key| {

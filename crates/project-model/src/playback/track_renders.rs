@@ -353,7 +353,8 @@ impl Project {
     /// What was made of a passage by everything through `segment`. `None` if what
     /// goes in is not known.
     ///
-    /// It is the same for copies in the same place of a bar.
+    /// It is the same for copies in the same place of a bar, except of what
+    /// [goes with the song](Self::goes_with_the_song).
     pub fn print_recipe(&self, passage: &Passage, segment: &Segment) -> Option<PrintRecipe> {
         let found = self.print_hashes(passage, segment, Logarithms::SAME_EVERYWHERE);
         found.map(|found| found.0)
@@ -390,6 +391,14 @@ impl Project {
         hash.update(postcard::to_stdvec(&ingredients).ok()?);
         self.tempo.from(start, end).hash_changes(&mut hash);
         Some((hash.finalize().into(), effects))
+    }
+
+    /// Whether an instrument plays that sounds different in each place of the song. In a Wave
+    /// Synth the LFOs and the phases of the waves are where the song says.
+    pub fn goes_with_the_song(&self, passage: &Passage) -> bool {
+        let slot = self.instrument(passage.track);
+        matches!(passage.sound, PassageSound::Live { .. })
+            && slot.is_some_and(|slot| matches!(slot.device, Device::Instrument { number: 3, .. }))
     }
 
     /// The same window and carried controllers feed the hash and the print.
@@ -457,6 +466,13 @@ impl Project {
                     hash.update(
                         postcard::to_stdvec(&(c.tick - passage.start, c.kind, c.amount)).ok()?,
                     );
+                }
+                if self.goes_with_the_song(passage) {
+                    let start = passage.start;
+                    let frame = self.tempo.frames_at(start as f64);
+                    let place = (start, frame, self.bars().at(start).index);
+                    hash.update(b"place");
+                    hash.update(postcard::to_stdvec(&place).ok()?);
                 }
                 vec![Piece {
                     file: FileHash(hash.finalize().into()),

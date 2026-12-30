@@ -255,6 +255,8 @@ impl Panel {
                 ))
             }
             Instrument::Sampler => self.sampler(body, cx),
+            // Its panel does not open yet.
+            Instrument::WaveSynth => body,
         }
     }
     fn play(&mut self, key: u8, cx: &mut Context<Self>) {

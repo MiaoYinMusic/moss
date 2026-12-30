@@ -63,7 +63,7 @@ The owner of the plug-ins renders. While the owner is offline or [in another alt
 3. Render with the same settings in a separate set of plug-in processes so playback continues. `AudioProcessor::lead_in` gives the plug-ins a 0.5-second warm-up in real time. Run them together without notes, advance the transport, jump back to the start and discard the output. After loading, BA-1 needs to process 85 ms of audio and wait a little longer before it sounds. Its timers do not speed up for offline rendering.
 
    Some plug-ins, such as Repro-1, make a thump if the first note comes within 0.25 seconds of the transport starting.
-4. Remove plug-in latency. After 2 continuous seconds below about −90 dBFS with no pending echo, trim the tail to the last sample above the threshold. Cap the tail at 30 seconds. If sound never decays, as with modeled background noise, fade out over the last 0.5 seconds.
+4. Remove plug-in latency. Behind the end, plug-ins are told that the song plays on from there, so an LFO in time with it does not jump in the tail. After 2 continuous seconds below about −90 dBFS with no pending echo, trim the tail to the last sample above the threshold. Cap the tail at 30 seconds. If sound never decays, as with modeled background noise, fade out over the last 0.5 seconds.
 5. Write a 24-bit stereo WAV at the project sample rate, upload it and add a version to the document. For peaks above 0 dBFS, turn down the whole file first to avoid clipping. Store the factor as version gain and multiply it back in on playback. Of 11 plug-ins that produced sound, 2 exceeded the limit. The highest reached +7 dB [Measured].
 
 When your plug-in can run live, downstream effects, version choice and unsaved settings determine whether you hear a file instead. See [Mixing](../features/mixing.md#how-collaborators-hear-third-party-effects).
@@ -89,7 +89,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 **A print recipe** includes the input file and range, region gain, fades, speed and Flex, the starting beat within the bar, BPM, time signature, settings of all effects through this segment and control curves during the passage. Two consequences follow.
 
-- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match.
+- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Behind a Wave Synth each place in the song gets a print of its own, because its LFOs and the phases of its waves go with the song (`Project::goes_with_the_song`).
 - The print includes plug-in parameter automation, so collaborators hear it.
 
 Each instrument render includes connected output pairs in the recipe. A version contains equal-length files with a shared gain and tempo map. It replaces the previous version only after all files arrive. Older single-file versions still play the first pair. Exporting or bouncing the instrument alone in place takes only the first pair.
@@ -146,7 +146,7 @@ The engine uses `Stretch` to convert between position and time from the start po
 - Audio regions start at the exact frame and play through at their own speed.
 - The plug-in `Transport` carries current BPM, beat position and `position_samples` rounded at the engine sample rate. With tempo changes the calculation is `frames_at(position) × sample_rate ÷ 48000`.
 - Count-in uses the tempo where recording starts and ignores preceding changes.
-- Each tempo change ends the current audio block. The next block gives plug-ins the new tempo without interrupting sounding notes or audio. Each constant-tempo span uses one `Run` carrying just start and rate. This keeps `heard_at` and input `Segment` conversions linear. The playhead ring buffer between threads stores only numbers and needs no old maps. Recording joins continuous segments into one pass.
+- Each change of the tempo or the time signature ends the current audio block. The next block gives plug-ins the new values without interrupting sounding notes or audio. Each constant-tempo span uses one `Run` carrying just start and rate. This keeps `heard_at` and input `Segment` conversions linear. The playhead ring buffer between threads stores only numbers and needs no old maps. Recording joins continuous segments into one pass.
 - Tempo edits during playback continue from the current tick.
 
 ## Audio regions

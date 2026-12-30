@@ -178,6 +178,20 @@
 - MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
 - `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音，录音时跨过两个片段边界按着的键也是。只指定其中一个片段时，琶音、回声和随机的音会被拒绝，请两个都指定。只有踏板跨过边界时也一样，否则回声到边界为止。琶音器一起处理和弦。
 
+### Wave Synth
+
+Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提供它和下面的操作。“Synth”始终是原来那件乐器。
+
+| 操作 | 作用 |
+| --- | --- |
+| `modulate` | 让 LFO 1 这样的来源 `source` 推动 Filter Cutoff 这样的目标 `target`。`amount` 是旋钮行程的 −100 到 100 百分比。`both` 表示往旋钮两边动。`via` 写第二个来源，由它把调制量开大。已经分配过的，没写的几项不变。`remove:true` 取消分配 |
+| `draw_lfo` | 给 LFO 1 到 4（`lfo`）一个现成的形状 `shape`，或者用 1 到 16 个点 `points` 画一个周期，每个点有 `time`、`level` 和 `curve`。新的点取代原来的点 |
+| `move_effect_inside` | 把乐器里七个效果中的一个放到第 1 到 7 位（`position`）。结果列出新的次序 |
+
+- 其他旋钮都用 `set_effect`，如 `{"Osc A Table":"Glass","Filter On":"On"}`。它的 `macro_names` 给四个宏命名，如 `{"Macro 1":"Wobble"}`。旋钮和调制在操作里仍叫 Macro 1 到 Macro 4。
+- 给调制量写曲线时，`knob` 用调制的名字：`{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`。
+- 名字不存在时，会列出最接近的三个。
+
 ### 别人的插件
 
 - 读、检查和测量都分清两种情况。声音还在路上时写“on its way”，过几秒再读。不会来的写“missing here”，例如总线和 Stereo Out 上别人的插件。所有者没有连线时写明声音要等谁。

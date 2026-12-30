@@ -738,6 +738,29 @@ fn a_track_without_a_side_chain_keeps_its_key_in_every_moss() {
     }
 }
 
+/// 0.2.13 and those before it do not know the Wave Synth, and freeze the silence.
+#[test]
+fn silence_frozen_by_an_old_moss_is_not_used() {
+    let own = [(0, 2000), (1, 2101), (2, 2040), (3, 4101)].map(|(number, knob)| {
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        let name = "Instrument".to_owned();
+        let device = Device::Instrument { number, name };
+        let slot = e.add_slot(track, device, None, None).unwrap();
+        e.turn_knobs(slot, &[(knob, Some(1.0))]).unwrap();
+        e.chords(track, 0, BAR);
+        crate::FileHash(e.project().freeze_key(track).unwrap().own).to_string()
+    });
+    let old = [
+        "b1bf97794426f7ec669044a737eb3d55b71fc56dbc7ae067e4c0b1286ba0a211",
+        "533514c0cfb58fd784d726f1d615494ee872c3fb510d3c5d47b45af03faddb0c",
+        "9fe642e1636dfe6b1873e5924d1d172bf7c6aef721c70e2612d6796855c179fd",
+        "8834903eafc212742ce61989719fff529afa544886698789a4e46973534159cc",
+    ];
+    assert_eq!(own[..3], old[..3]);
+    assert_ne!(own[3], old[3]);
+}
+
 #[test]
 fn a_controller_or_signature_with_another_value_has_another_key() {
     let mut s = Song::new(editor(0));

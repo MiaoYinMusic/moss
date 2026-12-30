@@ -80,6 +80,10 @@ fn main() -> ExitCode {
     }
 
     moss_plugin_host::raise_file_limit();
+    // The Wave Synth is not finished. Who tries it with a song must keep to this version.
+    if std::env::var_os("MOSS_WAVE_SYNTH").is_some_and(|value| value == "1") {
+        moss_project_session::offer_wave_synth();
+    }
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "drive")]
     let (args, drive) = match drive::options(args) {
