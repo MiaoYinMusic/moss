@@ -239,7 +239,8 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         let session = w.session();
         let editor = session.editor();
-        let can_undo = session.transport().recording
+        let can_undo = session.slot_tried().is_some()
+            || session.transport().recording
             || !session.recording().is_empty()
             || editor.undo_label(UndoScope::Edits).is_some();
         let can_redo =

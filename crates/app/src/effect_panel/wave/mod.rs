@@ -26,7 +26,6 @@ use super::instrument::named;
 use super::parts::{
     self, Frame, between, card, field, heading, large_ring, lit_softly, placed, row,
 };
-use super::presets::Browser;
 use super::pull::Pull;
 use super::*;
 use crate::presenters::wave_synth::{group_name, knob_title};
@@ -451,7 +450,7 @@ impl Panel {
             self.motion.opening.forget();
         }
         self.wave = Open { door, ..open };
-        self.browser = Browser::default();
+        self.reset_browser(cx);
         self.menu = None;
         self.refused = None;
         self.reveal.want(None);

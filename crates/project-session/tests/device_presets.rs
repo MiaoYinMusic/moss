@@ -111,10 +111,14 @@ fn a_per_key_chord_preset_plays_the_same_pitches_in_another_slot() {
     let edited = |rig: &Rig| preset.differs_from(&sound(rig.editor(), slot), &[]);
     assert!(edited(&rig));
     let before = sound(rig.editor(), slot);
-    rig.load_instrument_preset(slot, &preset).unwrap();
+    rig.try_preset(slot, Some(&preset)).unwrap();
+    let heard = Sound::of(rig.slot_heard(slot).unwrap());
+    assert!(!preset.differs_from(&heard, &[]));
+    assert_eq!(sound(rig.editor(), slot), before);
+    rig.keep_tried().unwrap();
     assert_eq!(pitches(&rig, slot), wanted);
     assert!(!edited(&rig));
-    rig.put_instrument_sound(slot, &before).unwrap();
+    rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(sound(rig.editor(), slot), before);
 }
 

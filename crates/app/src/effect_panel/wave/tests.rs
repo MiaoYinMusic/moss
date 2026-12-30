@@ -26,6 +26,7 @@ fn data() -> PanelData {
         values: BTreeMap::new(),
         automated: BTreeSet::new(),
         sound: Sound::default(),
+        is_tried: false,
         fitted: Vec::new(),
         wave: WaveView::default(),
     }

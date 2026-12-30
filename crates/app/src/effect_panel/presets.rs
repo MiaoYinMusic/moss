@@ -223,10 +223,7 @@ pub(super) struct Browser {
     /// Whether what somebody types now goes there.
     is_searching: bool,
     search_by_key: bool,
-    /// The last sound of the slot that does not come from this page. Escape brings it back.
-    before: Option<Sound>,
-    /// The one that somebody tries here, with the macros as this window has turned them.
-    tried: Option<Sound>,
+    open: bool,
     form: Option<Form>,
     /// The preset whose menu was opened last, and the lines of that menu. They stay, whatever
     /// happens to the list below it.
@@ -245,77 +242,6 @@ impl Browser {
         let form = self.form.as_ref().map(|form| &form.name);
         let mut fields = [form, self.search.as_ref()].into_iter().flatten();
         fields.find(|field| field.field.focus_handle(cx).is_focused(w))
-    }
-
-    /// What this window does to the sound.
-    pub(super) fn note(&mut self, event: &PanelEvent, data: &PanelData) {
-        if self.before.is_none() {
-            return;
-        }
-        let device = data.effect;
-        let wave = device == Face::Instrument(Instrument::WaveSynth);
-        if let PanelEvent::LoadPreset { preset, revert, .. } = event {
-            if *revert {
-                self.tried = None;
-                return;
-            }
-            if wave {
-                self.tried = preset.to_sound().ok();
-            } else if let Ok(sound) = preset.sound() {
-                let mut now = self.tried.take().unwrap_or_else(|| data.sound.clone());
-                for (id, value) in preset.knobs_to_load(&now.knobs, &data.fitted, sound) {
-                    match value {
-                        Some(value) => now.knobs.insert(id, value),
-                        None => now.knobs.remove(&id),
-                    };
-                }
-                now.name.clone_from(&preset.name);
-                self.tried = Some(now);
-            }
-        }
-        let Some(tried) = &mut self.tried else { return };
-        match event {
-            PanelEvent::Turn {
-                knobs,
-                finished: true,
-                ..
-            } => {
-                for &(id, value) in knobs {
-                    let Some(knob) = device.parameter(id) else {
-                        continue;
-                    };
-                    let value = device.stored(knob, value);
-                    if wave && value == knob.default {
-                        tried.knobs.remove(&id);
-                    } else {
-                        tried.knobs.insert(id, value);
-                    }
-                }
-            }
-            PanelEvent::Reset { knobs, .. } => {
-                if wave {
-                    tried.knobs.retain(|id, _| !knobs.contains(id));
-                } else {
-                    for &id in knobs {
-                        if let Some(knob) = device.parameter(id) {
-                            tried.knobs.insert(id, knob.default);
-                        }
-                    }
-                }
-            }
-            PanelEvent::NameMacro { n, name, .. } => tried.macros[*n] = name.trim().into(),
-            PanelEvent::NamePreset { name, .. } => tried.name.clone_from(name),
-            _ => {}
-        }
-    }
-
-    /// The slot has another sound. If it is not the one that is tried here, somebody else has
-    /// changed it, or an undo, and Escape must not take that back.
-    pub(super) fn follow(&mut self, sound: &Sound) {
-        if self.before.is_some() && self.tried.as_ref() != Some(sound) {
-            self.before = Some(sound.clone());
-            self.tried = None;
-        }
     }
 
     /// How many lines the menu of a preset has.
@@ -387,6 +313,24 @@ pub(super) fn is_found(preset: &InstrumentPreset, words: &str) -> bool {
     preset.is_found(words, &format!("{category} {name} {good_for}"))
 }
 
+impl Panels {
+    /// What has become of a sound that somebody saves. The form stays until it is a file.
+    pub fn saved(&self, slot: u128, result: Result<(), String>, cx: &mut Context<Self>) {
+        if let Some(view) = self.get(slot) {
+            view.panel.update(cx, |panel, cx| {
+                panel.browser.problem = match result {
+                    Ok(()) => {
+                        panel.browser.form = None;
+                        None
+                    }
+                    Err(why) => Some(words::say(&why)),
+                };
+                cx.notify();
+            });
+        }
+    }
+}
+
 impl Panel {
     pub(super) fn preset_list(&self, cx: &App) -> List {
         self.catalog
@@ -395,7 +339,7 @@ impl Panel {
     }
 
     pub(super) fn is_browsing(&self) -> bool {
-        self.browser.before.is_some()
+        self.browser.open
     }
 
     fn places(&self, w: &Window) -> Places {
@@ -437,7 +381,7 @@ impl Panel {
             self.finish_preset_gesture(cx);
             self.parameters.update(cx, |p, cx| p.close_menu(cx));
         }
-        self.browser.before = Some(self.data.sound.clone());
+        self.browser.open = true;
         self.follow_family(cx);
         self.use_search_field(w, cx);
         self.scroll_to_loaded(w, cx);
@@ -458,11 +402,32 @@ impl Panel {
         }
     }
 
+    pub(super) fn should_keep_preset(&self) -> bool {
+        self.data.is_tried || (self.is_browsing() && self.loading.is_some())
+    }
+
+    /// Keep what already sounds and stop waiting for any other choice.
+    pub(super) fn keep_preset(&mut self, cx: &mut Context<Self>) {
+        if self.should_keep_preset() {
+            cx.emit(PanelEvent::KeepTried {
+                slot: self.data.slot,
+            });
+            self.loading = None;
+        }
+    }
+
+    pub(super) fn reset_browser(&mut self, cx: &mut Context<Self>) {
+        if self.is_browsing() {
+            self.keep_preset(cx);
+        }
+        self.browser = Browser::default();
+    }
+
     fn accept_presets(&mut self, cx: &mut Context<Self>) {
         if self.is_wave() {
             self.close_wave_presets(cx);
         } else {
-            self.browser = Browser::default();
+            self.reset_browser(cx);
             self.menu = None;
             self.reveal.want(None);
             self.follow_family(cx);
@@ -505,8 +470,8 @@ impl Panel {
         cx.notify();
     }
 
-    /// Return in the search loads the first one that it has found. If the sound is one of them,
-    /// it stays, and the page closes.
+    /// Return in the search tries the first match, or keeps the current sound and closes
+    /// the browser if it already matches.
     fn use_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let all = self.preset_list(cx);
         let shown = self.shown(&all, cx);
@@ -535,10 +500,18 @@ impl Panel {
         if let Err(why) = preset.sound() {
             self.complain(why, cx);
         } else {
-            let event = PanelEvent::LoadPreset {
-                slot: self.data.slot,
-                preset: Box::new(preset.clone()),
-                revert,
+            let slot = self.data.slot;
+            let boxed = Box::new(preset.clone());
+            let event = if self.is_browsing() && !revert {
+                PanelEvent::TryPreset {
+                    slot,
+                    preset: Some(boxed),
+                }
+            } else {
+                PanelEvent::LoadPreset {
+                    slot,
+                    preset: boxed,
+                }
             };
             self.finish_preset_gesture(cx);
             if self.is_wave() {
@@ -597,17 +570,14 @@ impl Panel {
             cx.notify();
             return true;
         }
-        self.loading = None;
-        if let (Some(before), Some(tried)) = (self.browser.before.take(), self.browser.tried.take())
-            && before != tried
-        {
-            cx.emit(PanelEvent::PutSound {
+        let was_loading = self.loading.take().is_some();
+        if self.data.is_tried || was_loading {
+            cx.emit(PanelEvent::TryPreset {
                 slot: self.data.slot,
-                sound: Box::new(before),
-                tried: Box::new(tried),
-                seen: Box::new(self.data.sound.clone()),
+                preset: None,
             });
         }
+        self.browser.open = false;
         false
     }
 
@@ -668,7 +638,13 @@ impl Panel {
                     self.browser.shelf_scroll.scroll_to_item(next);
                 }
             }
-            "enter" if !is_typing && !event.is_held => self.accept_presets(cx),
+            "enter" if !is_typing && !event.is_held => {
+                if self.browser.form.is_some() {
+                    self.confirm_form(w, cx);
+                } else {
+                    self.accept_presets(cx);
+                }
+            }
             _ => return false,
         }
         true
@@ -733,17 +709,13 @@ impl Panel {
         replace: bool,
         cx: &mut Context<Self>,
     ) {
+        self.loading = None;
         cx.emit(PanelEvent::SavePreset {
             slot: self.data.slot,
             name,
             category,
             replace,
         });
-        // What is saved is not lost any more, so Escape does not bring back an older sound.
-        self.browser.tried = None;
-        self.browser.form = None;
-        self.browser.problem = None;
-        cx.notify();
     }
 
     /// Asks for the name of the sound, or for another one of the preset `old`.
@@ -753,6 +725,9 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if old.is_none() {
+            self.keep_preset(cx);
+        }
         let all = self.preset_list(cx);
         let loaded = self.loaded(&all).map(|n| &all[n].preset);
         let category = loaded.map(InstrumentPreset::category);
@@ -791,6 +766,7 @@ impl Panel {
         let (Some(form), Some(files)) = (&self.browser.form, library::files(cx)) else {
             return;
         };
+        form.name.field.focus_handle(cx).focus(w, cx);
         let category = self
             .data
             .effect
@@ -824,14 +800,21 @@ impl Panel {
         if let Err(why) = there.sound() {
             return self.complain(why, cx);
         }
+        let field = form.name.field.downgrade();
         let question = t!("Replace the preset “{name}”?", name = there.name);
         let detail = t!("Songs that use it keep their sound.");
         let buttons = &[n!("Replace"), n!("Cancel")];
         let answer = ask(&question, Some(detail), buttons, w, cx);
         cx.spawn(async move |this, cx| {
             if answer.await == Some(0) {
-                this.update(cx, |p, cx| p.save_as(name, category, true, cx))
-                    .ok();
+                this.update(cx, |p, cx| {
+                    if let Some(form) = &p.browser.form
+                        && field.upgrade().as_ref() == Some(&form.name.field)
+                    {
+                        p.save_as(name, category, true, cx);
+                    }
+                })
+                .ok();
             }
         })
         .detach();
@@ -1201,7 +1184,11 @@ impl Panel {
         let problem = problem.map(|text| {
             area(x, y + list_height + 1., wide, 18.)
                 .truncate()
+                .id("preset-problem")
+                .tooltip(widgets::tip(text.clone()))
                 .debug_selector(|| "preset-problem".into())
+                .role(gpui::Role::Note)
+                .aria_label(text.clone())
                 .text_color(theme::alarm())
                 .child(text)
         });
@@ -1452,7 +1439,10 @@ impl Panel {
         let problem = self.browser.problem.clone().map(|text| {
             placed(places.problem)
                 .text_color(theme::alarm())
+                .id("preset-problem")
                 .debug_selector(|| "preset-problem".into())
+                .role(gpui::Role::Note)
+                .aria_label(text.clone())
                 .child(text)
         });
         Some(

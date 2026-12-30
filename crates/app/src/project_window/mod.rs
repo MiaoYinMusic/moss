@@ -821,7 +821,16 @@ impl ProjectWindow {
                 let popup = Popup::Knob(of);
                 self.open_menu(&OpenMenu { popup, at }, window, cx);
             }
-            // Nothing in the project changes before the button is released.
+            PanelEvent::SavePreset { slot, .. } => {
+                let result = self.document.update(cx, |w, cx| {
+                    w.attempt(cx, |session| Effects::event(session, event))
+                });
+                self.effects.panels.update(cx, |panels, cx| {
+                    panels.saved(slot, result.map_err(|error| error.to_string()), cx);
+                });
+                crate::effect_panel::refresh_presets(cx);
+            }
+            // A held value is local. If it keeps a trial, the next tick reports that edit.
             PanelEvent::Turn {
                 finished: false, ..
             } => self.document.update(cx, |w, cx| {
@@ -832,9 +841,6 @@ impl ProjectWindow {
             _ => self.document.update(cx, |w, cx| {
                 w.change(cx, |session| Effects::event(session, event));
             }),
-        }
-        if matches!(event, PanelEvent::SavePreset { .. }) {
-            crate::effect_panel::refresh_presets(cx);
         }
     }
 
@@ -1340,7 +1346,10 @@ impl ProjectWindow {
             && files::samples(files.paths())
         {
             self.document.update(cx, |w, cx| {
-                w.change(cx, |s| s.add_zones_from_files(target, files.paths()));
+                w.change(cx, |s| {
+                    s.keep_tried()?;
+                    s.add_zones_from_files(target, files.paths())
+                });
             });
             return;
         }
@@ -1367,6 +1376,10 @@ impl ProjectWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What somebody hears goes into the file. A command of the menu bar is no click outside.
+        if self.document.read(cx).session().slot_tried().is_some() {
+            (self.document).update(cx, |w, cx| w.change(cx, Session::keep_tried));
+        }
         cx.subscribe_in(
             &dialog,
             window,
@@ -1989,6 +2002,8 @@ impl Render for ProjectWindow {
         if self.document.read(cx).is_closed() {
             return div().size_full().bg(theme::window());
         }
+        let has_popup = self.open_popup.is_some();
+        (self.effects.panels).update(cx, |panels, _| panels.has_popup = has_popup);
         if self.is_playing(cx) || self.timeline.read(cx).bench.is_some() {
             cx.on_next_frame(window, Self::next_frame);
         }

@@ -99,6 +99,7 @@ fn panels(page: Page, slots: u128, pairs: usize, cx: &mut Context<Panels>) -> Pa
             values: [(4130, 1.), (4160, 1.), (4200, 1.)].into(),
             automated: BTreeSet::new(),
             sound: Sound::default(),
+            is_tried: false,
             fitted: Vec::new(),
             wave: WaveView {
                 modulations: modulations(pairs),

@@ -143,8 +143,10 @@ anna.do(*choose, *choose, "key enter", "wait-idle", "shot 9-matrix.png")
 assert agree() != moved
 anna.do("key ctrl-tab", "wait-for #preset-name", "click #preset-name", "wait-for #shelf-favorites",
         "type kite", "key enter", "wait-idle", "shot 10-presets.png")
+assert '    preset "Paper Kite"' not in agree()
+anna.do("key ctrl-enter", "key down", "key enter", "wait-for #preset-ok")
 expect('    preset "Paper Kite"')
-anna.do("key ctrl-enter", "key down", "key enter", "wait-for #preset-ok", "key cmd-a",
+anna.do("key cmd-a",
         "type Our Kite", "key down", "wait-idle", "shot 11-save.png", "key enter",
         "wait-gone #preset-ok", "key enter", "wait-for #preset-next")
 expect('    preset "Our Kite"')

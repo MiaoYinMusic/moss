@@ -68,6 +68,11 @@ impl Session {
         self.core.slot_heard(id)
     }
 
+    /// The slot whose preset is being tried on this computer.
+    pub fn slot_tried(&self) -> Option<SlotId> {
+        self.core.tried.as_ref().map(|tried| tried.heard.id)
+    }
+
     /// Lets this computer hear a preset in a slot. `None` gives it up, if it is tried there.
     /// Trying another slot keeps the one before.
     pub fn try_preset(
@@ -75,7 +80,7 @@ impl Session {
         slot: SlotId,
         preset: Option<&InstrumentPreset>,
     ) -> Result<(), SessionError> {
-        let current = self.core.tried.as_ref().map(|tried| tried.heard.id);
+        let current = self.slot_tried();
         let Some(preset) = preset else {
             if current == Some(slot) {
                 self.replace_trial(None);

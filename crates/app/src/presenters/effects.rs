@@ -6,7 +6,7 @@ use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER};
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 use moss_project_session::wave_synth::{
-    LFO_POINTS, assign, draw_lfo, is_drawn, modulations, move_inside, reassign, unassign,
+    LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
 };
 use moss_project_session::{Changed, Effect, Instrument, Session, SessionError};
 
@@ -128,6 +128,37 @@ impl Effects {
 
     /// What somebody does in a panel.
     pub fn event(session: &mut Session, event: &PanelEvent) -> Result<(), SessionError> {
+        match event {
+            PanelEvent::Turn { .. }
+            | PanelEvent::Reset { .. }
+            | PanelEvent::DrawLfo { .. }
+            | PanelEvent::Assign { .. }
+            | PanelEvent::Unassign { .. }
+            | PanelEvent::Reassign { .. }
+            | PanelEvent::MoveEffect { .. }
+            | PanelEvent::NameMacro { .. }
+            | PanelEvent::NamePreset { .. }
+            | PanelEvent::SavePreset { .. }
+            | PanelEvent::LoadPreset { .. }
+            | PanelEvent::Preset(..)
+            | PanelEvent::Chord(..)
+            | PanelEvent::Zone(..)
+            | PanelEvent::Slice(..)
+            | PanelEvent::Remove(..)
+            | PanelEvent::Map(..) => session.keep_tried()?,
+            PanelEvent::TryPreset { .. }
+            | PanelEvent::KeepTried { .. }
+            | PanelEvent::Play(..)
+            | PanelEvent::Preview(..)
+            | PanelEvent::StopSample(..)
+            | PanelEvent::DropSamples(..)
+            | PanelEvent::DropFile(..)
+            | PanelEvent::LetGo { .. }
+            | PanelEvent::Bypass { .. }
+            | PanelEvent::SideChain { .. }
+            | PanelEvent::OpenMenu { .. }
+            | PanelEvent::Close { .. } => {}
+        }
         match *event {
             PanelEvent::Chord(slot, key, ref notes) => {
                 session.set_midi_chord(SlotId::from_raw(slot), key, notes)
@@ -219,19 +250,15 @@ impl Effects {
                         .edit(|e| move_inside(e, slot, effect, *place))
                         .map(drop)?)
                 }
-                PanelEvent::LoadPreset { slot, preset, .. } => {
+                PanelEvent::LoadPreset { slot, preset } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)
                 }
-                PanelEvent::PutSound {
-                    slot,
-                    sound,
-                    tried,
-                    seen,
-                } => {
-                    let slot = SlotId::from_raw(*slot);
-                    let now = session.project().slot(slot).map(Sound::of);
-                    if now.is_some_and(|now| now == **tried || now == **seen) {
-                        session.put_instrument_sound(slot, sound)?;
+                PanelEvent::TryPreset { slot, preset } => {
+                    session.try_preset(SlotId::from_raw(*slot), preset.as_deref())
+                }
+                PanelEvent::KeepTried { slot } => {
+                    if session.slot_tried() == Some(SlotId::from_raw(*slot)) {
+                        session.keep_tried()?;
                     }
                     Ok(())
                 }
@@ -269,6 +296,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     if session.editor().is_frozen(found.track) {
         return None;
     }
+    let heard = session.slot_heard(slot)?;
     let effect = Face::of(&found.device)?;
     let is_sampler = effect == Face::Instrument(Instrument::Sampler);
     let tempos = if is_sampler {
@@ -317,10 +345,11 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         bypassed: found.bypassed,
         values: panel_values(session, slot, effect),
         automated,
-        sound: Sound::of(found),
-        fitted: InstrumentPreset::fitted(project, found),
+        sound: Sound::of(heard),
+        is_tried: session.slot_tried() == Some(slot),
+        fitted: InstrumentPreset::fitted(project, heard),
         wave: WaveView {
-            modulations: modulations(project, slot),
+            modulations: modulations_of(project, heard),
         },
     })
 }
@@ -351,7 +380,7 @@ fn values(
         .iter()
         .filter_map(|it| Some((it.id, read(session, slot, it.id)?)))
         .collect();
-    if let Some(s) = session.project().slot(slot)
+    if let Some(s) = session.slot_heard(slot)
         && s.device.midi_effect() == Some(moss_project_model::MidiEffect::Chord)
     {
         values.extend(s.knobs.range(3100..).map(|(&k, &v)| (k, v)));

@@ -90,6 +90,7 @@ pub(in crate::effect_panel) fn data(effect: Face, slot: u128, sound: Sound) -> P
         automated: BTreeSet::from([2]),
         wave: WaveView::default(),
         sound,
+        is_tried: false,
         fitted: Vec::new(),
     }
 }

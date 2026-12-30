@@ -139,7 +139,7 @@ impl InstrumentPreset {
         })
     }
 
-    /// The sound the Wave Synth browser is trying. Other devices also need the live slot.
+    /// The complete sound of a Wave Synth preset. Other devices also need the live slot.
     pub fn to_sound(&self) -> Result<Sound, SessionError> {
         let sound = self.sound()?;
         Ok(Sound {
@@ -297,8 +297,8 @@ pub fn load(
     Ok(())
 }
 
-/// Restores the stored values, including which knobs were unset before trying a preset.
-pub fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), SessionError> {
+/// Replaces the Wave Synth's stored settings, clearing values that the preset does not carry.
+fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), SessionError> {
     let project = editor.project();
     let old = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
     let device = FactoryDevice::of(&old.device);
@@ -713,14 +713,5 @@ impl Session {
         preset: &InstrumentPreset,
     ) -> Result<(), SessionError> {
         load(&mut self.core.editor, slot, preset)
-    }
-
-    /// See [`put`].
-    pub fn put_instrument_sound(
-        &mut self,
-        slot: SlotId,
-        sound: &Sound,
-    ) -> Result<(), SessionError> {
-        put(&mut self.core.editor, slot, sound)
     }
 }

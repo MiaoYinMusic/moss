@@ -1135,7 +1135,7 @@ fn the_name_stays_when_a_knob_is_turned() {
 
 /// Also what only a newer Moss knows.
 #[test]
-fn a_sound_comes_back_as_it_was_in_one_step() {
+fn giving_up_a_trial_preserves_settings_from_a_newer_moss() {
     let mut rig = Rig::new("Anna");
     let (_, slot) = lead(&mut rig);
     growl(&mut rig, slot);
@@ -1148,12 +1148,13 @@ fn a_sound_comes_back_as_it_was_in_one_step() {
     let before = sound_of(&rig, slot);
     assert_eq!(before.name, "Growl");
     let ours = presets(&rig).all(WAVE).into_iter().find(|it| !it.is_own());
-    load(&mut rig, slot, &ours.unwrap().name);
-    assert_ne!(sound_of(&rig, slot), before);
     let steps = rig.editor().history().len();
-    rig.put_instrument_sound(slot, &before).unwrap();
+    rig.try_preset(slot, ours.as_ref()).unwrap();
+    assert_ne!(Sound::of(rig.slot_heard(slot).unwrap()), before);
     assert_eq!(sound_of(&rig, slot), before);
-    assert_eq!(rig.editor().history().len(), steps + 1);
+    rig.try_preset(slot, None).unwrap();
+    assert_eq!(Sound::of(rig.slot_heard(slot).unwrap()), before);
+    assert_eq!(rig.editor().history().len(), steps);
 }
 
 #[test]

@@ -82,7 +82,7 @@ use gpui::{
 };
 use moss_effects::{Effect, Meters, Parameter};
 
-use crate::project_window::layout::BELOW_TITLE_ROW;
+use crate::project_window::layout::{BARS_HEIGHT, BELOW_TITLE_ROW};
 use crate::{widgets, widgets::theme};
 use family::live::{Dots, Live};
 pub use family::live::{News, Song};
@@ -109,6 +109,7 @@ pub struct PanelData {
     pub automated: BTreeSet<u16>,
     pub wave: WaveView,
     pub sound: Sound,
+    pub is_tried: bool,
     pub fitted: Vec<(u16, Option<f64>)>,
 }
 
@@ -169,16 +170,13 @@ pub enum PanelEvent {
     LoadPreset {
         slot: u128,
         preset: Box<InstrumentPreset>,
-        /// Revert confirms the sound at once so Escape will not undo it.
-        revert: bool,
     },
-    /// Gives a slot back its sound if it still has the one tried here, or the one that this
-    /// window has seen last: what a hand writes into a curve does not change the sound.
-    PutSound {
+    TryPreset {
         slot: u128,
-        sound: Box<Sound>,
-        tried: Box<Sound>,
-        seen: Box<Sound>,
+        preset: Option<Box<InstrumentPreset>>,
+    },
+    KeepTried {
+        slot: u128,
     },
     SavePreset {
         slot: u128,
@@ -226,6 +224,8 @@ type Rect = Bounds<Pixels>;
 
 #[derive(Default)]
 pub struct Panels {
+    /// The project window shows a menu. A click outside only closes that.
+    pub has_popup: bool,
     held_keys: u128,
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
@@ -331,6 +331,9 @@ impl Panels {
     pub fn close(&mut self, slot: u128, cx: &mut Context<Self>) {
         if let Some(i) = self.stack.iter().position(|f| f.slot == slot) {
             let view = self.stack.remove(i);
+            if view.panel.read(cx).should_keep_preset() {
+                cx.emit(PanelEvent::KeepTried { slot });
+            }
             if view.effect == Face::Instrument(Instrument::Sampler) {
                 cx.emit(PanelEvent::StopSample(slot));
             }
@@ -343,6 +346,7 @@ impl Panels {
                 (view.effect, panel.wave.left(), panel.open, panel.shelf),
             );
             if let Some(event) = view.panel.update(cx, |p, cx| {
+                p.loading = None;
                 let edit = p.parameters.update(cx, |p, _| p.finish());
                 edit.map(|edit| p.event(edit, cx))
             }) {
@@ -679,7 +683,12 @@ impl Render for Panels {
                     }
                     w.prevent_default();
                 }))
-                .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    // Who tries a preset goes on when he starts the song in the bars above.
+                    let is_outside = !this.has_popup && e.position.y > px(BARS_HEIGHT);
+                    if let Some(f) = this.get(slot).filter(|_| is_outside) {
+                        f.panel.update(cx, Panel::keep_preset);
+                    }
                     if this.in_hand.take_if(|it| *it == slot).is_some() {
                         cx.notify();
                     }
@@ -825,8 +834,6 @@ impl Panel {
         })
         .detach();
         cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_self(|p, event: &PanelEvent, _| p.browser.note(event, &p.data))
-            .detach();
         let monitor = match data.effect {
             Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
                 if family.is_none() =>
@@ -1020,11 +1027,11 @@ impl Panel {
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
         self.sync_amounts(&mut data, cx);
-        self.loading.take_if(|(_, tables)| tables.is_none());
+        // Whatever has ended the trial also ends the wait for the one chosen after it.
+        let is_over = self.data.is_tried && !data.is_tried;
+        self.loading
+            .take_if(|(_, tables)| is_over || tables.is_none());
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
-        if self.data.sound != data.sound {
-            self.browser.follow(&data.sound);
-        }
         if self.data != data || changed {
             self.sync_zones(&data.zones);
             self.data = data;
