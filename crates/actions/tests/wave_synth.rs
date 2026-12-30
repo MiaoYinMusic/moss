@@ -539,12 +539,12 @@ fn an_agent_renames_stars_and_deletes() {
     let wrong = |d: &mut ActionRunner, s: &mut Rig, what: Value| {
         d.read(s, &Pointing::default(), what).unwrap_err().text
     };
-    let unknown = read(
+    let refused = wrong(
         &mut d,
         &mut s,
         json!({"kind":"presets","slot":"Wave Synth","category":"Sad"}),
     );
-    assert_eq!(unknown["items"], json!([]));
+    assert!(refused.contains("Bass, Lead, Pad"), "{refused}");
     let refused = wrong(
         &mut d,
         &mut s,

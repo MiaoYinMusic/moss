@@ -46,7 +46,7 @@ impl Act for SavePreset {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = s.slot(&self.slot)?.id;
         let device = device_at(s.project(), slot)?;
-        let category = save_category(device, self.category.as_deref())?;
+        let category = category_of(device, self.category.as_deref())?;
         *s.work = Some(Work::Preset(PresetWork::Save {
             slot,
             name: self.name,
@@ -150,7 +150,7 @@ impl PresetWork {
     }
 }
 
-fn save_category(device: FactoryDevice, category: Option<&str>) -> Result<&'static str, Problem> {
+fn category_of(device: FactoryDevice, category: Option<&str>) -> Result<&'static str, Problem> {
     let name = category.unwrap_or_default().trim();
     let known = device.categories();
     if known.is_empty() {
@@ -194,14 +194,11 @@ pub(crate) fn rows(
     category: Option<&str>,
     words: &str,
 ) -> Result<Vec<Value>, Problem> {
-    if category.is_some() && device.categories().is_empty() {
-        return Err(Problem::new("These presets have no categories."));
-    }
+    let of = category
+        .map(|it| category_of(device, Some(it)))
+        .transpose()?;
     let mut all = s.instrument_presets().all(device);
-    all.retain(|it| {
-        category.is_none_or(|of| it.category().eq_ignore_ascii_case(of.trim()))
-            && it.is_found(words, "")
-    });
+    all.retain(|it| of.is_none_or(|of| of == it.category()) && it.is_found(words, ""));
     let row = |it: &InstrumentPreset| {
         let mut row = json!({"name":it.name});
         if !it.category().is_empty() {
