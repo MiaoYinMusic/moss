@@ -851,8 +851,8 @@ fn a_silenced_effect_plays_like_a_fresh_one_but_keeps_its_knobs() {
     }
 }
 
-#[test]
-fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
+/// Two short samples through these effects on a bus.
+fn bounced(effects: Vec<Box<dyn AudioProcessor>>) -> moss_audio_engine::Rendered {
     use moss_audio_engine::{Plan, PlanClip, PlanTrack, render_offline};
     let clip = PlanClip {
         reversed: false,
@@ -879,14 +879,40 @@ fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
         ],
         ..Default::default()
     };
+    let effects = effects.into_iter().enumerate();
+    let effects = effects.map(|(i, effect)| (2, i + 1, effect)).collect();
+    render_offline(&plan, effects, 0..100, RATE, |_| true)
+}
+
+#[test]
+fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
     let (delay, _) = create(
         Effect::Delay,
         RATE,
         &[(1, 20.), (3, 0.), (10, 0.), (11, 100.)],
     );
-    let rendered = render_offline(&plan, vec![(2, 1, delay)], 0..100, RATE, |_| true);
+    let rendered = bounced(vec![delay]);
     assert_eq!(rendered.samples.len() / 2, 144001);
     assert_eq!(rendered.samples[288000..], [0.5; 2]);
+}
+
+#[test]
+fn a_bounce_waits_for_what_is_on_its_way_through_a_row_of_reverbs() {
+    // Room, a quarter of Pre-Delay, no Diffusion, only the first reflections, only wet.
+    let knobs = [
+        (0, 0.),
+        (16, 1.),
+        (17, 13.),
+        (8, 0.),
+        (12, 0.),
+        (10, 0.),
+        (11, 100.),
+    ];
+    let row = [(); 5].map(|()| create(Effect::Reverb, RATE, &knobs).0);
+    let rendered = bounced(row.into());
+    // Half a second at 120 BPM in each of them.
+    let after = &rendered.samples[(2 * 5 * 24_000).min(rendered.samples.len())..];
+    assert!(after.iter().any(|x| x.abs() > 0.001), "it ended before");
 }
 
 #[test]

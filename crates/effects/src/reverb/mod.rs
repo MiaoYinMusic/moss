@@ -271,6 +271,8 @@ pub(super) struct Reverb {
     ringing: f32,
     /// Cells in a row without a sound.
     still: usize,
+    /// Cells since input above SILENCE, or `usize::MAX` if none has come in.
+    since_input: usize,
     wet: [f32; CELL],
 }
 
@@ -311,6 +313,7 @@ impl Reverb {
             loudest: 0.,
             ringing: 0.,
             still: 0,
+            since_input: usize::MAX,
             wet: [0.; CELL],
         }
     }
@@ -375,10 +378,27 @@ impl Reverb {
 
     /// The longest way through the device, in frames.
     fn longest_way(&self) -> usize {
-        let longest = |of: &[usize]| of.iter().copied().max().unwrap_or_default();
-        let stages: usize = self.now.stages.iter().map(|it| longest(it)).sum();
-        let taps = longest(self.now.taps.as_flattened().as_flattened());
-        self.now.pre_delay + taps.max(stages + longest(&self.now.lines)) + 4 * CELL
+        let longest = |now: &[usize], next: &[usize]| {
+            let next = if self.fading.is_some() { next } else { &[] };
+            now.iter().chain(next).copied().max().unwrap_or_default()
+        };
+        let stages: usize = self
+            .now
+            .stages
+            .iter()
+            .zip(&self.next.stages)
+            .map(|(now, next)| longest(now, next))
+            .sum();
+        let taps = longest(
+            self.now.taps.as_flattened().as_flattened(),
+            self.next.taps.as_flattened().as_flattened(),
+        );
+        let pre = self
+            .now
+            .pre_delay
+            .max(self.next.pre_delay)
+            .max(self.wanted.2);
+        pre + taps.max(stages + longest(&self.now.lines, &self.next.lines)) + 4 * CELL
     }
 
     /// The first sound and the tail in place of the dry one.
@@ -524,6 +544,11 @@ impl Dsp for Reverb {
             fade_step: 1. / (cells * CELL as f32),
         };
         self.loudest = self.loudest.max(crate::peak(l)).max(crate::peak(r));
+        if self.loudest > SILENCE {
+            self.since_input = 0;
+        } else if at + n == CELL {
+            self.since_input = self.since_input.saturating_add(1);
+        }
         let mut sound: Stereo = [[0.; CELL]; 2];
         for ((ring, sound), dry) in self.pre.iter_mut().zip(&mut sound).zip([&*l, &*r]) {
             let sound = &mut sound[..n];
@@ -560,11 +585,16 @@ impl Dsp for Reverb {
         self.wet[i]
     }
 
+    fn has_pending_echo(&self) -> bool {
+        self.since_input != usize::MAX && self.since_input < self.longest_way().div_ceil(CELL)
+    }
+
     /// Everything before is forgotten at once, without touching the memory.
     fn reset(&mut self) {
         self.cell = None;
         self.cut_states = Default::default();
         self.still = 0;
+        self.since_input = usize::MAX;
         self.loudest = 0.;
         self.is_held = false;
     }

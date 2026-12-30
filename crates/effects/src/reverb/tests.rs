@@ -718,6 +718,25 @@ fn a_note_that_is_too_long_is_halved() {
 }
 
 #[test]
+fn only_recent_input_leaves_a_pending_reverb_echo() {
+    let (mut p, _) = wet(ROOM, &[(3, 250.)], RATE);
+    rest(&mut *p, 0.1);
+    assert!(!p.has_pending_echo());
+
+    let mut input = [0.; 64];
+    input[63] = 0.5;
+    play(&mut *p, [input.to_vec(), input.to_vec()]);
+    assert!(p.has_pending_echo());
+    rest(&mut *p, 0.5);
+    assert!(!p.has_pending_echo());
+
+    play(&mut *p, [input.to_vec(), input.to_vec()]);
+    assert!(p.has_pending_echo());
+    p.silence();
+    assert!(!p.has_pending_echo());
+}
+
+#[test]
 fn the_picture_shows_the_first_reflections_where_they_are_heard() {
     for size in [100., 175.] {
         let set = [(3, 30.), (8, 0.), (DISTANCE, 0.), (SIZE, size)];
