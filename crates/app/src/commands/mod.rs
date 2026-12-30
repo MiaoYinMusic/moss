@@ -693,6 +693,16 @@ pub fn bind_keys(cx: &mut App) {
     let neighbours = predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
+    // GPUI 0.3 gives Return to the menu bar as the word "enter", of which macOS writes the E. This
+    // sign looks there as Return does, and no key types it: what has the keys gets Return, not the
+    // menu. GPUI shows the first binding of a command, so these come before the real ones.
+    #[cfg(target_os = "macos")]
+    for command in COMMANDS.iter().filter(|it| it.key.ends_with("enter")) {
+        let key = command.key.replace("enter", "↩");
+        let context = Some(in_menus.clone());
+        let sign = KeyBinding::load(&key, (command.action)(), context, false, None, cx);
+        cx.bind_keys([sign.expect("the keys in the list are valid")]);
+    }
     let bindings: Vec<_> = COMMANDS
         .iter()
         .filter(|command| !command.key.is_empty())
@@ -1194,6 +1204,62 @@ mod tests {
             assert_eq!(Command::of::<BounceTrack>().key_hint(), "⌃⌘B");
             assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
         }
+    }
+
+    /// GPUI hands macOS the name of a key that it does not know, and of a name macOS writes the
+    /// first letter. So Return was E, the key of the editor.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_menu_bar_writes_the_same_keys_as_the_tips(cx: &mut gpui::TestAppContext) {
+        fn actions_of(items: Vec<MenuItem>) -> Vec<Box<dyn Action>> {
+            let actions = items.into_iter().flat_map(|item| match item {
+                MenuItem::Action { action, .. } => vec![action],
+                MenuItem::Submenu(menu) => actions_of(menu.items),
+                _ => Vec::new(),
+            });
+            actions.collect()
+        }
+        let menus = app_menus(&[], &[], Some(&[]), None, Default::default());
+        let in_menus = actions_of(menus.into_iter().flat_map(|menu| menu.items).collect());
+        cx.update(bind_keys);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        // What GPUI's menu bar takes for the context of a window.
+        let context = [gpui::KeyContext::new_with_defaults(
+            gpui::OperatingSystem::Mac,
+        )];
+        let mut seen = 0;
+        let mut wrong = Vec::new();
+        for command in COMMANDS.iter().filter(|command| !command.key.is_empty()) {
+            let action = (command.action)();
+            if !in_menus.iter().any(|it| it.partial_eq(&*action)) {
+                continue;
+            }
+            let shown = (keymap.bindings_for_action(&*action))
+                .find(|it| it.predicate().is_none_or(|it| it.eval(&context)))
+                .or_else(|| keymap.bindings_for_action(&*action).next())
+                .expect("every key is bound");
+            let [key] = shown.keystrokes() else {
+                panic!("{} has a key that is pressed at once", command.label);
+            };
+            let sign = match key.key() {
+                "space" => "Space".to_owned(),
+                "backspace" => "⌫".to_owned(),
+                "left" => "←".to_owned(),
+                "right" => "→".to_owned(),
+                "up" => "↑".to_owned(),
+                "down" => "↓".to_owned(),
+                other => other.chars().take(1).flat_map(char::to_uppercase).collect(),
+            };
+            let shown = held(*key.modifiers()) + &sign;
+            if shown != command.key_hint() {
+                let (label, hint) = (command.label, command.key_hint());
+                wrong.push(format!("{label}: {shown} and not {hint}"));
+            }
+            seen += 1;
+        }
+        assert!(seen > 100, "{seen}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
