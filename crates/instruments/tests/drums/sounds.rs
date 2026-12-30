@@ -13,6 +13,7 @@ const SOUND: u16 = 2200;
 const STRIKE: u16 = 2201;
 const NOISE: u16 = 2203;
 const SWEEP: u16 = 2205;
+const SWEEP_TIME: u16 = 2206;
 const HOLD: u16 = 2208;
 const DRIVE: u16 = 2209;
 const FILTER: u16 = 2210;
@@ -156,6 +157,25 @@ fn hard_sounds_fold_little_when_they_are_tuned_up() {
         }
         rows.near(name, 10. * (wrong / all).max(1e-12).log10(), -120. ..=-65.);
     }
+}
+
+#[test]
+fn a_high_sweep_folds_little_of_its_harmonics() {
+    let sound = play(
+        "Hard Kick",
+        &[
+            (TUNE, 12.),
+            (SWEEP, 48.),
+            (SWEEP_TIME, 800.),
+            (STRIKE, -60.),
+        ],
+        127,
+        0.03,
+    );
+    // The body sweeps from 11.4 kHz and stays above 8 kHz here. The first overtone from the
+    // symmetric drive is the third, above Nyquist. Energy above 12.5 kHz comes from folding.
+    let folded = above(&sound[0], 12500., RATE);
+    assert!(folded < -25., "{folded:.1} dB");
 }
 
 /// Velocity means the same on each pad.

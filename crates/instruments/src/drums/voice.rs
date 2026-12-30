@@ -375,13 +375,7 @@ impl Voice {
             strike: (sound.is_struck()).then(|| Contact::new(&sound.strike, chance, rate)),
             strike_gain,
             gains: Default::default(),
-            inside: if sound.drive == 0. {
-                Inside::Nothing
-            } else if sound.is_hard {
-                Inside::Hard(Drive::default(), Push::still(sound.drive))
-            } else {
-                Inside::Plain(curve::ends(sound.drive))
-            },
+            inside: Inside::Nothing,
             loud: gain as f32,
             driven,
             filter: PadFilter::new(knob(Of::Filter), rate),
@@ -396,6 +390,14 @@ impl Voice {
             is_over: false,
         };
         voice.aim();
+        if sound.drive != 0. {
+            // A high sweep can make the drive fold even on a sound that usually starts low.
+            voice.inside = if sound.is_hard || f64::from(voice.pitch()) > rate / 24. {
+                Inside::Hard(Drive::default(), Push::still(sound.drive))
+            } else {
+                Inside::Plain(curve::ends(sound.drive))
+            };
+        }
         // The first step does not come from anywhere else.
         voice.gains = voice.gains.map(|line| Line::still(line.end()));
         voice.out = voice.out.map(|line| Line::still(line.end()));
