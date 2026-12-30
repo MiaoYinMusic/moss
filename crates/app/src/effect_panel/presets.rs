@@ -484,7 +484,9 @@ impl Panel {
         if loaded.is_some_and(|loaded| shown.contains(&loaded)) {
             return self.accept_presets(cx);
         }
-        if let Some(first) = shown.first() {
+        // One that cannot be read says why, if there is no other.
+        let is_ready = |n: &&usize| all[**n].preset.sound().is_ok();
+        if let Some(first) = shown.iter().find(is_ready).or(shown.first()) {
             self.load_preset(&all[*first].preset, false, w, cx);
             self.browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }

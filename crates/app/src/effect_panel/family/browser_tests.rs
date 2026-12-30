@@ -183,6 +183,42 @@ fn reverb_replaces_its_cards_finds_good_for_and_restores_the_tried_sound(cx: &mu
 }
 
 #[gpui::test]
+fn return_skips_an_unreadable_file_and_escape_closes_the_browser_and_then_the_window(
+    cx: &mut TestAppContext,
+) {
+    let (rig, slot) = reverb();
+    let files = rig.borrow().instrument_presets();
+    std::fs::write(
+        files.files(REVERB).join("Halo Broken.mosspreset"),
+        b"damaged",
+    )
+    .unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (view, cx) = open(
+        cx,
+        initial,
+        &example::REVERB,
+        Layout::EFFECT,
+        Some(rig.clone()),
+    );
+    click(cx, "preset-name");
+    cx.simulate_input("halo");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    let name = || rig.borrow().project().slot(slot).unwrap().preset.clone();
+    assert_eq!(name(), "Halo Verse");
+    cx.simulate_keystrokes("escape");
+    paint(cx);
+    assert!(cx.debug_bounds("search-presets").is_none());
+    assert!(cx.read(|cx| view.read(cx).get(slot.raw()).is_some()));
+    cx.simulate_keystrokes("escape");
+    paint(cx);
+    assert!(cx.read(|cx| view.read(cx).get(slot.raw()).is_none()));
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
 fn revert_appears_after_a_knob_turn_and_restores_the_preset_in_one_undo_step(
     cx: &mut TestAppContext,
 ) {

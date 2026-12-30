@@ -8,7 +8,9 @@ use std::path::Path;
 use moss_project_model::{
     Automated, BuiltIn, Clock, Device, Editor, Person, PersonId, SlotId, TrackKind, UndoScope,
 };
-use moss_project_session::instrument_presets::{InstrumentPreset, PresetsOfSlots, Sound, load};
+use moss_project_session::instrument_presets::{
+    InstrumentPreset, PresetsOfSlots, Sound, checked, load,
+};
 use moss_project_session::{Effect, FactoryDevice, MidiEffect, Session};
 use support::Rig;
 
@@ -90,43 +92,50 @@ fn a_preset_loads_in_another_song_and_one_undo_restores_the_slot() {
 }
 
 #[test]
-fn a_chord_preset_leaves_per_key_pitches_and_they_do_not_count_as_edits() {
+fn a_per_key_chord_preset_plays_the_same_pitches_in_another_slot() {
     let mut rig = Rig::new("Anna");
     let slot = insert(&mut rig, CHORD);
     rig.set_midi_chord(slot, 60, &[60, 64, 67]).unwrap();
     rig.save_instrument_preset(slot, "Open", "", None, false)
         .unwrap();
     let preset = rig.instrument_presets().named(CHORD, "Open").unwrap();
-    assert_eq!(
-        preset
-            .sound()
-            .unwrap()
-            .values
-            .keys()
-            .copied()
-            .collect::<Vec<_>>(),
-        [3010]
-    );
+    let pitches = |rig: &Rig, slot| -> Vec<_> {
+        let knobs = &rig.project().slot(slot).unwrap().knobs;
+        let pitches = knobs.range(3100..3868);
+        pitches.map(|(&id, &value)| (id, value)).collect()
+    };
+    let wanted = pitches(&rig, slot);
+    assert_eq!(wanted.len(), 3);
 
+    let fresh = insert(&mut rig, CHORD);
+    rig.load_instrument_preset(fresh, &preset).unwrap();
+    assert_eq!(pitches(&rig, fresh), wanted);
+
+    // Another chord goes, also on keys that the preset does not have.
     rig.set_midi_chord(slot, 60, &[60, 67]).unwrap();
+    rig.set_midi_chord(slot, 62, &[62, 65]).unwrap();
+    let edited = |rig: &Rig| preset.differs_from(&sound(rig.editor(), slot), &[]);
+    assert!(edited(&rig));
     let before = sound(rig.editor(), slot);
-    rig.turn_knobs(slot, &[(3011, Some(-12.))]).unwrap();
     rig.load_instrument_preset(slot, &preset).unwrap();
-    let loaded = rig.project().slot(slot).unwrap();
-    assert_eq!(loaded.knobs[&moss_project_model::chord_start(60)], 60.);
-    assert_eq!(
-        loaded.knobs[&(moss_project_model::chord_start(60) + 1)],
-        67.
-    );
-    assert!(
-        !loaded
-            .knobs
-            .contains_key(&(moss_project_model::chord_start(60) + 2))
-    );
-    assert!(!preset.differs_from(&Sound::of(loaded), &[]));
-
+    assert_eq!(pitches(&rig, slot), wanted);
+    assert!(!edited(&rig));
     rig.put_instrument_sound(slot, &before).unwrap();
     assert_eq!(sound(rig.editor(), slot), before);
+}
+
+#[test]
+fn a_transposing_chord_preset_leaves_the_pitches_of_the_keys() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, CHORD);
+    rig.set_midi_chord(slot, 60, &[60, 64, 67]).unwrap();
+    rig.load_preset(slot, 0).unwrap();
+    let loaded = rig.project().slot(slot).unwrap();
+    assert_eq!(loaded.knobs.range(3100..3868).count(), 3);
+    rig.save_instrument_preset(slot, "Close", "", None, false)
+        .unwrap();
+    let preset = rig.instrument_presets().named(CHORD, "Close").unwrap();
+    assert!(preset.sound().unwrap().values.keys().all(|id| *id < 3100));
 }
 
 #[test]
@@ -311,6 +320,7 @@ fn a_star_rename_and_delete_stay_with_their_device() {
             .unwrap();
     }
     let presets = rig.instrument_presets();
+    assert_eq!(checked(" Air.mosspreset.mosspreset ").unwrap(), "Air");
     presets.star(DELAY, "Air", true).unwrap();
     assert!(!presets.named(REVERB, "Air").unwrap().is_starred);
     presets.rename(DELAY, "Air", "Room").unwrap();

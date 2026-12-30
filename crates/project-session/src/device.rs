@@ -71,12 +71,18 @@ impl FactoryDevice {
     }
 
     /// Presets leave these settings with the song.
-    pub fn keeps(self, id: u16) -> bool {
-        match self {
-            Self::Midi(MidiEffect::Chord) => (3100..3868).contains(&id),
-            Self::Midi(MidiEffect::Transposer) => id == 3022,
-            _ => false,
-        }
+    pub(crate) fn keeps(self, id: u16) -> bool {
+        self == Self::Midi(MidiEffect::Transposer) && id == 3022
+    }
+
+    /// Whether this is one of the pitches that a Chord has for each key.
+    pub(crate) fn is_pitch(self, id: u16) -> bool {
+        self == Self::Midi(MidiEffect::Chord) && (3100..3868).contains(&id)
+    }
+
+    /// Whether a sound with these values needs its pitches: a Chord in the Mode Per Key.
+    pub(crate) fn has_pitches(self, values: &BTreeMap<u16, f64>) -> bool {
+        self == Self::Midi(MidiEffect::Chord) && values.get(&3010) == Some(&1.)
     }
 
     pub fn presets(self) -> Vec<Preset> {
@@ -146,6 +152,12 @@ impl FactoryDevice {
         }
         let mut values = BTreeMap::new();
         for (&id, &value) in knobs {
+            if self.is_pitch(id) {
+                if self.has_pitches(knobs) {
+                    values.insert(id, value.round().clamp(0., 127.));
+                }
+                continue;
+            }
             if self.keeps(id) {
                 continue;
             }

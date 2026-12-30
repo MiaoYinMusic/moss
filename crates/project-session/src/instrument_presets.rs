@@ -189,7 +189,8 @@ impl InstrumentPreset {
         fitted: &[(u16, Option<f64>)],
         sound: &Preset,
     ) -> Vec<(u16, Option<f64>)> {
-        self.device
+        let mut knobs: Vec<_> = self
+            .device
             .parameters()
             .iter()
             .filter(|knob| !self.device.keeps(knob.id))
@@ -209,7 +210,14 @@ impl InstrumentPreset {
                 };
                 (id, value)
             })
-            .collect()
+            .collect();
+        if self.device.has_pitches(&sound.values) {
+            // Those of the slot, too, because the preset can have fewer.
+            let ids: BTreeSet<_> = stored.keys().chain(sound.values.keys()).copied().collect();
+            let pitches = ids.into_iter().filter(|&id| self.device.is_pitch(id));
+            knobs.extend(pitches.map(|id| (id, sound.values.get(&id).copied())));
+        }
+        knobs
     }
 }
 
@@ -606,8 +614,8 @@ fn is_there(name: &str) -> SessionError {
 
 /// A name that a file can have, as for templates.
 pub fn checked(name: &str) -> Result<String, SessionError> {
-    let name = name.trim();
-    let name = name.strip_suffix(ENDING).unwrap_or(name).trim();
+    // All of them, so that asking again for the name that this returns finds the same file.
+    let name = name.trim().trim_end_matches(ENDING).trim();
     if name.is_empty() {
         return Err(SessionError::say("Enter a name for the preset."));
     }

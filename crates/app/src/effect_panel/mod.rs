@@ -423,6 +423,7 @@ impl Panels {
     }
 
     /// Puts back what a hand has taken from a Wave Synth, or closes its open part, or its window.
+    /// In the window of another device of the family it closes the browser, or the window.
     /// Returns false if the last press was somewhere else.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(front) = self.front_in_hand() else {
@@ -430,7 +431,11 @@ impl Panels {
         };
         let (slot, panel) = (front.slot, front.panel.clone());
         let Some(rings) = panel.read(cx).rings.clone() else {
-            return panel.update(cx, |p, cx| p.leave_presets(cx));
+            let is_family = panel.read(cx).family.is_some();
+            if is_family && !panel.update(cx, |p, cx| p.leave_presets(cx)) {
+                self.close(slot, cx);
+            }
+            return is_family;
         };
         let was_held = rings.update(cx, |rings, cx| rings.put_back(cx))
             || panel.update(cx, |p, cx| p.put_effect_back(cx));
