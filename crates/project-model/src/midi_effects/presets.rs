@@ -141,7 +141,7 @@ const ARPEGGIATOR: &[MidiPreset] = &[
         "Figures that run over the bar line",
         &[(arp::RESTART, arp::SONG), (arp::LENGTH, 70)],
         "",
-        &[(Velocity, &[100, 63, 75, 63])],
+        &[(Velocity, &[100, 63, 75])],
     ),
     pattern(
         "Rubber Line",

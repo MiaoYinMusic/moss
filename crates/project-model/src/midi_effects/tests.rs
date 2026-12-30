@@ -1870,7 +1870,7 @@ fn the_presets_play_what_was_designed() {
         (Arpeggiator, "Off-Beat Bass", [8, 100, 100, 100, 57, 60]),
         (Arpeggiator, "Canter", [24, 81, 65, 100, 57, 71]),
         (Arpeggiator, "Three Three Two", [12, 88, 78, 100, 57, 71]),
-        (Arpeggiator, "Long Threes", [32, 75, 63, 100, 57, 71]),
+        (Arpeggiator, "Long Threes", [32, 79, 63, 100, 57, 71]),
         (Arpeggiator, "Rubber Line", [20, 82, 67, 100, 45, 83]),
         (Arpeggiator, "Deep Thumb", [32, 78, 65, 100, 57, 71]),
         (Arpeggiator, "Found Riff", [20, 86, 70, 100, 57, 95]),
@@ -1976,6 +1976,20 @@ fn the_human_presets_can_be_heard() {
             (deviation.into(), late.into()),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn the_accents_of_long_threes_run_over_the_bar_line() {
+    for keys in [&[60, 64, 67][..], &[60, 64, 67, 71]] {
+        let notes = keys.iter().map(|key| note(0, 3 * BAR, *key, 100));
+        let score = chain(vec![preset(Arpeggiator, "Long Threes")]);
+        let score = score.score(&music(notes.collect()), [3 * BAR]);
+        let heard: Vec<_> = score.notes().iter().map(|n| (n.velocity, n.key)).collect();
+        let bar = |n: usize| &heard[16 * n..16 * (n + 1)];
+        assert_eq!(heard.len(), 48);
+        assert!(heard.iter().step_by(3).all(|n| n.0 == 100));
+        assert!(bar(0) != bar(1) && bar(1) != bar(2), "{keys:?}");
     }
 }
 
