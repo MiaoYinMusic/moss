@@ -77,7 +77,8 @@ pub use moss_audio_engine::{
     DeviceInfo, Meters, OfflineInput, OutputInfo, input_devices, output_devices,
 };
 pub use moss_effects::{
-    Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
+    Effect, Kind, Loudness, Meters as EffectMeters, Parameter, Slice as EffectSlice, Unit,
+    compressor_curve, eq_response, side_filter_response,
 };
 pub use moss_media_files::{FileFacts, Format, Peaks};
 pub use moss_midi_input::{InputId, InputInfo, MidiEvent};

@@ -53,7 +53,17 @@ impl Default for Board {
 
 impl Board {
     pub fn restart(&self) {
+        // At once, because the audio thread may rest until the next sound.
+        self.clear();
         self.restart.store(true, Release);
+    }
+
+    fn clear(&self) {
+        for count in &self.blocks {
+            count.store(0, Relaxed);
+        }
+        self.true_peak.store(0, Relaxed);
+        self.lowest_gain.store(1f32.to_bits(), Relaxed);
     }
 
     pub fn read(&self) -> Loudness {
@@ -136,6 +146,10 @@ impl Meter {
 
     #[inline(never)]
     fn close(&mut self) {
+        if self.board.restart.swap(false, Acquire) {
+            self.restart();
+            return;
+        }
         self.pieces[self.at] = self.energy / self.piece as f64;
         (self.energy, self.frames) = (0., 0);
         self.known = (self.known + 1).min(MOMENTARY);
@@ -154,16 +168,11 @@ impl Meter {
             self.board.blocks[i.min(BINS - 1)].fetch_add(1, Relaxed);
         }
         self.at = (self.at + 1) % SHORT_TERM;
-        if self.board.restart.swap(false, Acquire) {
-            self.restart();
-        }
     }
 
     /// Counts anew. The last three seconds stay, because they are what one hears.
     pub fn restart(&mut self) {
-        for count in &self.board.blocks {
-            count.store(0, Relaxed);
-        }
+        self.board.clear();
         (self.energy, self.frames, self.known) = (0., 0, 0);
         (self.true_peak, self.lowest_gain) = (0., 1.);
     }

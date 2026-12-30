@@ -1,6 +1,6 @@
 //! The effects that Moss brings along: what their knobs mean in a project.
 
-use moss_effects::Effect;
+use moss_effects::{Effect, Slice as EffectSlice};
 use moss_project_model::{
     Automated, BuiltIn, Curve, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
 };
@@ -341,6 +341,31 @@ impl Session {
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
+    }
+
+    /// The same for both sides of a Gain.
+    pub fn effect_output_pair(&self, slot: SlotId, left: &mut [f32], right: &mut [f32]) -> usize {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.recent_pair(left, right))
+    }
+
+    /// What a Compressor, a Gate or a Limiter has done since the `seen` slices that a window
+    /// knows, for its picture over time. See [`moss_effects::Controls::since`].
+    pub fn effect_history(&self, slot: SlotId, seen: u64, into: &mut [EffectSlice]) -> u64 {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.since(seen, into))
+    }
+
+    /// How loud a Limiter's sound has been since playing began, or since somebody has called
+    /// [`Self::restart_effect_loudness`].
+    pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
+        self.sounds.controls(slot)?.loudness()
+    }
+
+    pub fn restart_effect_loudness(&self, slot: SlotId) {
+        if let Some(controls) = self.sounds.controls(slot) {
+            controls.restart_loudness();
+        }
     }
 }
 
