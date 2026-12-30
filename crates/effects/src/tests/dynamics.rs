@@ -930,6 +930,23 @@ fn a_restarted_limiter_counts_the_first_burst_after_it_wakes() {
     assert!(heard.true_peak > 0.5 && heard.reduction > 5., "{heard:?}");
 }
 
+#[test]
+fn a_limiter_counts_loudness_anew_after_silence() {
+    let (mut p, c) = create(Limiter, RATE, &[]);
+    render(&mut *p, &tone(SECOND, 1000., -10.));
+    near(
+        c.loudness().unwrap().integrated,
+        -10.,
+        0.1,
+        "before silence",
+    );
+    p.silence();
+    render(&mut *p, &tone(SECOND, 1000., -30.));
+    let heard = c.loudness().unwrap();
+    near(heard.integrated, -30., 0.1, "after silence");
+    assert!(heard.true_peak < 0.1, "{heard:?}");
+}
+
 /// How often the reduction of a Gate gets less than half of its Range.
 fn openings(knobs: Knobs, x: &[f32]) -> usize {
     let (_, found) = follow(Gate, knobs, x);
