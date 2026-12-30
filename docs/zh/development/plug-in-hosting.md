@@ -142,3 +142,4 @@ cargo run --release -p moss-plugin-host --bin plugin-probe -- --editor "/path/to
 
 - 用真正的 AUv3 扩展核对加载和编辑器行为。系统组件和进程内注册的测试组件不能覆盖这个场景。
 - 在 macOS 14 和 26 上、用 AUv3 音频单元、用电池供电时，插件的工作组效果如何。试过的是 M4 上的 macOS 15.6 和 M1 Max 上的 macOS 27。
+- Moss 的可见窗口在前台和在别的 app 后面时，能不能用上 `scripts/bench-tracks.sh` 用上的那些性能核心。那个工具只是告诉 macOS 自己是一个 app。

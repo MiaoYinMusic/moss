@@ -142,3 +142,4 @@ For Audio Units, Moss caches only disabled and recently used IDs. It stores VST3
 
 - Check loading and editor behavior with a real AUv3 extension. System components and test components registered in process do not cover this case.
 - Measure with macOS 14 and 26, with an AUv3 unit and on battery power what the workgroup of a plug-in does. It was tried with macOS 15.6 on an M4 and with macOS 27 on an M1 Max.
+- See whether a visible window of Moss, in front of other apps and behind them, gets the fast cores that `scripts/bench-tracks.sh` gets. That tool only tells macOS that it is an app.
