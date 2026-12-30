@@ -198,6 +198,33 @@ fn mapping_by_pitch_keeps_keys_edited_while_the_search_runs() {
 }
 
 #[test]
+fn undoing_a_loop_search_restores_the_old_loop_and_back_and_forth_flag() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 3.);
+    load(&mut rig, SampleTarget::New, &[path]);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (id, mut zone) = zones(&rig, slot)[0];
+    zone.sustain = Some((4800, 24000));
+    rig.edit(|e| {
+        e.group("Set Loop", |e| {
+            e.change_zone(id, zone)?;
+            e.set_loop_bounce(id, true)
+        })
+    })
+    .unwrap();
+    let before = rig.project().sound(id).unwrap();
+    let steps = rig.history().len();
+    search(&mut rig, |rig| rig.find_loop(id, None)).unwrap();
+    let after = rig.project().sound(id).unwrap();
+    assert!(!after.bounce);
+    assert_ne!(after.zone.sustain, before.zone.sustain);
+    assert!(after.zone.crossfade > 0);
+    assert_eq!(rig.history().len(), steps + 1);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.project().sound(id), Some(before));
+}
+
+#[test]
 fn a_pending_sample_search_keeps_the_alternative_open() {
     let mut rig = Rig::new("Anna");
     let path = tone(&rig, "Pad.wav", 57., 3.);

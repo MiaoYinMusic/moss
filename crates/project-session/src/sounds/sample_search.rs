@@ -200,13 +200,17 @@ impl SampleSearch {
             for (id, zone) in zones {
                 e.change_zone(id, zone)?;
             }
-            match looped {
-                // Its fade was heard around a loop of its whole length.
-                Some(id) if e.project().sound(id).is_some_and(|it| it.release.is_none()) => {
-                    e.set_loop_release(id, true)
+            if let Some(id) = looped {
+                let sound = e.project().sound(id).expect("the zone was checked");
+                if sound.bounce {
+                    e.set_loop_bounce(id, false)?;
                 }
-                _ => Ok(()),
+                // Its fade was heard around a loop of its whole length.
+                if sound.release.is_none() {
+                    e.set_loop_release(id, true)?;
+                }
             }
+            Ok(())
         })?;
         Ok(())
     }

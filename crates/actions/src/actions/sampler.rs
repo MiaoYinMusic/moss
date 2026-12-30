@@ -486,7 +486,7 @@ impl Act for ByPitch {
 }
 
 /// Look for a loop with its crossfade in the steady part of a sample, and set it. It is heard in Classic mode.
-/// Send alone and poll job.
+/// A loop it sets turns off Back and Forth. Send alone and poll job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct FindLoop {
