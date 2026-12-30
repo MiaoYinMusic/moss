@@ -3800,3 +3800,136 @@ fn a_closed_project_counts_everything_and_lets_nobody_in() {
     });
     other.wait(|e| matches!(e, Event::Refused { .. }));
 }
+
+fn is_end(event: &Event) -> bool {
+    matches!(event, Event::Refused { .. } | Event::Disconnected { .. })
+}
+
+fn tells_the_damage(event: &Event) -> bool {
+    matches!(event, Event::Refused { reason } if reason.starts_with("The server is missing part"))
+}
+
+/// Of a server that opens a project after this was done to its folder.
+fn answer_after(damage: impl Fn(&std::path::Path)) -> io::Result<Reply> {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut guest = Guest::create(server.address(), 1);
+    guest.client.send(change(1)).unwrap();
+    guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+    drop(guest);
+    drop(server);
+    damage(&temp.folder());
+    let server = temp.server();
+    greet(&TcpStream::connect(server.address()).unwrap())
+}
+
+/// Opens the project that is there.
+fn greet(socket: &TcpStream) -> io::Result<Reply> {
+    let hello = Hello {
+        project: [1; 16],
+        secret: [2; 32],
+        person: Person {
+            id: [9; 16],
+            name: "Ben".into(),
+            colour: 1,
+            status: vec![],
+        },
+        seen: 0,
+        create: false,
+        key: None,
+    };
+    wire::greet(socket, &hello, Instant::now() + LIMIT)
+}
+
+#[test]
+fn a_damaged_project_is_told() {
+    let history = answer_after(|folder| damage_record(&folder.join("changes"), 20));
+    assert!(
+        matches!(&history, Ok(Reply::Refused(reason)) if reason.starts_with("The server is missing part")),
+        "{history:?}"
+    );
+    let key = answer_after(|folder| fs::write(folder.join("key"), [1; 5]).unwrap());
+    assert!(
+        matches!(&key, Ok(Reply::Refused(reason)) if reason.starts_with("The key of this project")),
+        "{key:?}"
+    );
+}
+
+/// Changes one bit of the record of changes, so many bytes from its beginning.
+fn damage_record(path: &std::path::Path, at: usize) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes[at] ^= 1;
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn the_33rd_person_reads_about_the_limit() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let _first = raw(server.address());
+    let connect = || TcpStream::connect(server.address()).unwrap();
+    let mut others: Vec<_> = (1..wire::MAX_CLIENTS).map(|_| connect()).collect();
+    for socket in &others {
+        let reply = greet(socket).unwrap();
+        assert!(matches!(reply, Reply::Welcome), "{reply:?}");
+    }
+    let reply = greet(&connect());
+    // Exactly this text. All versions try again after it.
+    assert!(
+        matches!(&reply, Ok(Reply::Refused(reason)) if reason == wire::TOO_MANY_CONNECTIONS),
+        "{reply:?}"
+    );
+    others.pop();
+    let deadline = Instant::now() + LIMIT;
+    while !matches!(greet(&connect()), Ok(Reply::Welcome)) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_history_that_gets_shorter_is_told() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut guest = Guest::create(server.address(), 1);
+    guest.client.send(change(1)).unwrap();
+    guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+    fs::write(temp.folder().join("changes"), []).unwrap();
+    // Whoever joins needs what is gone.
+    let last = Guest::join(server.address(), 2).wait(is_end);
+    assert!(tells_the_damage(&last), "{last:?}");
+    guest.client.send(change(2)).unwrap();
+    let last = guest.wait(is_end);
+    assert!(tells_the_damage(&last), "{last:?}");
+}
+
+/// Also while whoever joins sends a file and edits. If the server hung up first, they could meet
+/// the broken line before they have read the reason.
+#[test]
+fn a_record_that_is_damaged_later_is_told() {
+    let mut wrong = Vec::new();
+    for round in 0..20 {
+        let temp = Temp::new();
+        let server = temp.server();
+        let mut guest = Guest::create(server.address(), 1);
+        for n in 1..=20 {
+            guest.client.send(change(n)).unwrap();
+        }
+        guest.wait(|e| matches!(e, Event::Acknowledged { number: 20, .. }));
+        let path = temp.folder().join("changes");
+        damage_record(&path, fs::metadata(&path).unwrap().len() as usize - 40);
+        let take = vec![round; 8_000_000];
+        let path = temp.0.join("take");
+        fs::write(&path, &take).unwrap();
+        let mut other = Guest::with(Client::join(config(server.address(), 2)));
+        other.client.upload(Sha256::digest(&take).into(), &path);
+        for n in 21..60 {
+            other.client.send(change(n)).unwrap();
+        }
+        let last = other.wait(is_end);
+        if !tells_the_damage(&last) {
+            wrong.push((round, last));
+        }
+    }
+    assert_eq!(wrong, []);
+}
