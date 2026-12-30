@@ -392,3 +392,31 @@ fn a_preset_of_a_midi_effect_says_what_it_is_good_for() {
         (&json!({}), &Value::Null)
     );
 }
+
+/// Whoever cannot type ♯ writes C# or Db. The nearest name would be another note.
+#[test]
+fn a_note_in_the_name_of_a_knob_has_several_spellings() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let added = json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+        {"do":"add_effect","track":"Pad","effect":"Transposer"}
+    ]);
+    act(&mut d, &mut s, added);
+    let read =
+        |d: &mut ActionRunner, s: &mut Rig| knobs(d, s, json!({"track":"Pad"}))["items"][0].clone();
+    let slot = read(&mut d, &mut s)["slot"].clone();
+    for name in ["Own C♯", "Own C#", "own db", "Own D♭"] {
+        for value in [json!("On"), Value::Null] {
+            let text = value.as_str().unwrap_or("Off");
+            let set = json!([{"do":"set_effect","slot":slot,"knobs":{name:text}}]);
+            act(&mut d, &mut s, set);
+            // Only what differs from the default is here.
+            let turned = read(&mut d, &mut s)["knobs"].take();
+            assert_eq!(turned["Own C♯"], value, "{name}: {turned}");
+            assert_eq!(turned["Own C"], Value::Null, "{name}: {turned}");
+        }
+    }
+    let wrong = json!([{"do":"set_effect","slot":slot,"knobs":{"Own H":"On"}}]);
+    let wrong = serde_json::from_value(json!({"label":"Test","actions":wrong})).unwrap();
+    assert!(d.perform(&mut s, &Pointing::default(), &wrong).is_err());
+}

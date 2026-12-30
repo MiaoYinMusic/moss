@@ -11,7 +11,8 @@ use crate::{
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{
-    Automated, BuiltIn, Device, DrawnSteps, MIDI_STEPS, MidiEffect, Slot, SlotId, StepLane, TrackId,
+    Automated, BuiltIn, Device, DrawnSteps, MIDI_STEPS, MidiEffect, NoteName, Slot, SlotId,
+    StepLane, TrackId,
 };
 use moss_project_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
@@ -239,12 +240,26 @@ pub(crate) fn somebody_elses(editor: &moss_project_model::Editor, id: SlotId) ->
     })
 }
 
+/// Whether two names are the same but for the spelling of a note at the end: “Own C♯” is also
+/// “Own C#” and “Own Db”.
+fn same_note(name: &str, other: &str) -> bool {
+    let parts = |name: &str| {
+        let (words, note) = name.trim().rsplit_once(' ')?;
+        Some((
+            words.to_ascii_lowercase(),
+            NoteName::parse(note)?.pitch_class(),
+        ))
+    };
+    parts(name).is_some_and(|name| Some(name) == parts(other))
+}
+
 pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Problem> {
     let list = moss_project_session::built_in_parameters(device).ok_or_else(|| {
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
     })?;
     list.iter()
         .find(|p| title(p).eq_ignore_ascii_case(name))
+        .or_else(|| list.iter().find(|p| same_note(&title(p), name)))
         .ok_or_else(|| {
             let short = |name: &str| name.to_ascii_lowercase().replace([' ', '-', '_'], "");
             // A high pass is a low cut. Its name alone is nearer to the high cut.
