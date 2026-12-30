@@ -214,6 +214,10 @@ trait Dsp: Send {
     fn keyed(&mut self, x: Frame, _key: Frame) -> Frame {
         self.tick(x)
     }
+    /// Whether the side chain changes anything now.
+    fn hears_key(&self) -> bool {
+        true
+    }
     fn reset(&mut self);
     /// Called only after at least 1024 consecutive zero inputs.
     fn at_rest(&self) -> bool {
@@ -392,11 +396,13 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
                 self.quiet = 0;
                 dirty = false;
             }
-            let key = self.detector.as_deref().filter(|_| connected);
+            let key = self.detector.as_deref();
+            let key = key.filter(|_| connected && self.dsp.hears_key());
+            let key = key.map(|k| [clean(k[0][i]), clean(k[1][i])]);
             let x = [clean(l[i]), clean(r[i])];
             // Check at fixed sample intervals, independent of callback size.
             // Allow two complete tap fades before pausing a silent processor.
-            if x == [0.; 2] && key.is_none() {
+            if x == [0.; 2] && key.is_none_or(|key| key == [0.; 2]) {
                 if self.quiet == usize::MAX {
                     l[i] = 0.;
                     r[i] = 0.;
@@ -416,10 +422,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
                 self.dsp.begin(song.map(|song| song + i as i64));
             }
             let y = match key {
-                Some(k) => self.dsp.keyed(
-                    x.map(f64::from),
-                    [clean(k[0][i]), clean(k[1][i])].map(f64::from),
-                ),
+                Some(key) => self.dsp.keyed(x.map(f64::from), key.map(f64::from)),
                 None => self.dsp.tick(x.map(f64::from)),
             }
             .map(|v| clean(v as f32));

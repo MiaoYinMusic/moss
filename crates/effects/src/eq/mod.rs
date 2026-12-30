@@ -275,6 +275,9 @@ impl Dsp for Eq {
     fn keyed(&mut self, x: Frame, key: Frame) -> Frame {
         self.play(x, Some(key))
     }
+    fn hears_key(&self) -> bool {
+        self.ears != 0
+    }
 }
 
 /// Single shapes for tests, in dB.

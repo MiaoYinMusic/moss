@@ -65,6 +65,38 @@ fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
     }
 }
 
+/// A side chain that is silent, or that nobody listens to, does not keep an effect awake.
+#[test]
+fn an_effect_sleeps_beside_a_side_chain() {
+    struct Ticks(Arc<AtomicU64>, bool);
+    impl Dsp for Ticks {
+        fn configure(&mut self, _: &[f64], _: Settings) {}
+        fn tick(&mut self, x: Frame) -> Frame {
+            self.0.fetch_add(1, Relaxed);
+            x
+        }
+        fn reset(&mut self) {}
+        fn hears_key(&self) -> bool {
+            self.1
+        }
+    }
+    for (is_heard, key, sleeps) in [(true, 0., true), (true, 0.5, false), (false, 0.5, true)] {
+        let ticks = Arc::<AtomicU64>::default();
+        let shared = create(Effect::Eq, RATE, &[]).1.0;
+        let mut device = processor(&shared, RATE, Ticks(ticks.clone(), is_heard));
+        let mut play = |blocks: usize| {
+            ticks.store(0, Relaxed);
+            for _ in 0..blocks {
+                device.side_chain(&[key; 512], &[key; 512]);
+                process(&mut *device, &TRANSPORT, &mut [0.; 512], &mut [0.; 512]);
+            }
+            ticks.load(Relaxed)
+        };
+        play(20);
+        assert_eq!(play(10) == 0, sleeps, "heard {is_heard}, key {key}");
+    }
+}
+
 #[test]
 fn a_preset_names_only_numbers_that_its_effect_has() {
     for &effect in Effect::ALL {
