@@ -382,6 +382,30 @@ fn a_glide_does_not_hear_where_in_a_step_it_begins() {
     }
 }
 
+/// A bounce knows nothing of a key that somebody has tried while the song stood still.
+#[test]
+fn a_key_tried_before_the_start_does_not_bend_the_first_note() {
+    for mode in [POLY, MONO, LEGATO] {
+        let start = |tried: &[NoteEvent]| {
+            let mut player = Player::new(&[(4002, mode), (4003, 200.)]);
+            player.playing = false;
+            player.play(BEAT, tried);
+            player.playing = true;
+            player.left(9600, &[on(0, 72)])
+        };
+        let tried = [on(0, 36), pedal(10, 1.), off(2000, 36), pedal(3000, 0.)];
+        assert!(start(&tried) == start(&[]), "mode {mode}");
+        if mode == POLY {
+            continue;
+        }
+        // One that is still down, or that the pedal holds, leads into it.
+        for held in [&tried[..1], &tried[..3]] {
+            let middle = pitch(&start(held)[4800 - 480..4800 + 480]);
+            assert!((middle - 54.).abs() < 0.5, "mode {mode}: {middle}");
+        }
+    }
+}
+
 /// The pedal holds what the keys let go, so a key that comes while it is down overlaps.
 #[test]
 fn the_pedal_counts_as_a_key_in_legato() {

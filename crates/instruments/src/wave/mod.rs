@@ -255,6 +255,10 @@ impl Player {
     fn start(&mut self, transport: &Transport) {
         self.follow_now();
         self.sound.free = [0; 4];
+        if !self.voices.iter().any(Voice::is_kept) {
+            // The first note does not glide from a key that somebody has tried.
+            self.last = None;
+        }
         self.newest = nobody(&self.sound, &mut self.matrix);
         let gone = transport.position_samples.rem_euclid(FRAMES as i64);
         // What still sounds would jump with the steps. After silence all begins anew, so that a
