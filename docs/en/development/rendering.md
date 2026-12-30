@@ -102,14 +102,12 @@ A print enters partway through the channel strip. It skips effects already in th
 
 ## Built-in instruments
 
-`moss-instruments` depends only on the engine, the effects parameter definitions and model zones. Three `AudioProcessor` implementations share parameter definitions, atomic controls, preallocated voices and envelopes. Build interpolation tables, open files and replace processors only outside the audio thread. Playback, export and effect printing use the same implementation.
+`moss-instruments` depends only on the engine, the effects parameter definitions and model zones. Each instrument is an `AudioProcessor` of its own with preallocated voices, and all share the parameter definitions and the atomic controls. Build interpolation tables, open files and replace processors only outside the audio thread. Playback, export and effect printing use the same implementation.
 
 - Without third-party effects, each computer plays locally and creates no note renders. With an owned effect downstream, `PassageSound::Live` includes notes, placement, zones and instrument settings in the first print recipe. The effect owner prints it. Others can still play and hear the instrument before the file arrives.
 - Dropping regions and slicing reuse the offline bounce queue. Once the file enters the store, one edit writes zones, track, MIDI region and the original region’s mute state. Slice points and notes share the project tempo map. Keys 36 through 127 allow up to 92 slices.
 
 ### The Sampler
-
-`instruments/src/sampler` is an engine of its own. Synth and Drums share `Player`.
 
 - **Reading.** `read.rs` reads a file at any speed with 48 to 256 points and one table for each quarter of an octave, and one for the first eighth (`banks.rs`), so that higher keys do not fold and songs at 44.1 kHz keep their treble. At the speed of the file it gives the exact frames. Near a loop, an end or the start, `at` says which frame stands there. A short loop lies unrolled in the map (`Take::round`), because there most places are near its seam. The tables take about 2 MB, once for all Samplers.
 - **Steps.** Knobs, LFOs, bend and wheel move every 32 frames of the song and glide between (`moves.rs`). Block sizes change no bit. What ends does so in a cosine of 5 ms, and a note that begins inside of a file comes in within 0.5 ms.

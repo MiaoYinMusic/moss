@@ -2,7 +2,7 @@
 
 use super::music::{Sides, other_piece, piece, programme, top};
 use super::*;
-use moss_instruments::{Instrument::Sampler, sampler::preset_purpose};
+use moss_instruments::Instrument::Sampler;
 
 fn presets() -> impl Iterator<Item = (&'static str, Vec<(u16, f64)>)> {
     let names = Sampler.presets().into_iter().enumerate();
@@ -19,7 +19,7 @@ fn each_preset_sets_all_knobs_and_is_another_one() {
     let all: Vec<_> = presets().collect();
     assert_eq!(all.len(), 17);
     for (i, (name, knobs)) in all.iter().enumerate() {
-        assert!(preset_purpose(i).is_some_and(|text| text.len() > 8));
+        assert!(Sampler.good_for(i).is_some_and(|text| text.len() > 8));
         let ids = knobs.iter().map(|knob| knob.0);
         assert!(ids.eq(Sampler.parameters().iter().map(|knob| knob.id)));
         for (id, value) in knobs {
@@ -35,7 +35,7 @@ fn each_preset_sets_all_knobs_and_is_another_one() {
         .iter()
         .map(|knob| (knob.id, knob.default));
     assert!(new.eq(all[0].1.iter().copied()));
-    assert_eq!(preset_purpose(17), None);
+    assert_eq!(Sampler.good_for(17), None);
     assert_eq!(Sampler.preset(17), None);
 }
 

@@ -2163,3 +2163,22 @@ fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut Test
     );
     assert!(events.try_recv().is_err());
 }
+
+/// The menu asks for the name of a preset as such, and one without this context stays English.
+#[test]
+fn each_preset_has_its_name_and_its_use_in_chinese() {
+    let words = include_str!("../../../ui-kit/languages/zh-Hans.po");
+    let effects = Effect::ALL.iter().map(|&it| Face::Fx(it));
+    let midi = moss_project_model::MidiEffect::ALL.map(Face::Midi);
+    let instruments = moss_project_session::Instrument::ALL.map(Face::Instrument);
+    for device in effects.chain(midi).chain(instruments) {
+        for preset in device.presets() {
+            let name = format!("\n\nmsgctxt \"preset\"\nmsgid \"{}\"\n", preset.name);
+            assert!(words.contains(&name), "{device:?}: {}", preset.name);
+            if let Some(text) = preset.good_for {
+                let entry = format!("\n\nmsgid \"{text}\"\n");
+                assert!(words.contains(&entry), "{device:?}: {text}");
+            }
+        }
+    }
+}

@@ -13,7 +13,7 @@ type Pad = (&'static str, &'static str, Knobs);
 struct Kit {
     name: &'static str,
     /// What it is good for.
-    purpose: &'static str,
+    good_for: &'static str,
     /// What differs from the default for all pads together,
     whole: &'static [(All, f64)],
     /// on each pad,
@@ -25,14 +25,14 @@ struct Kit {
 const KITS: [Kit; 14] = [
     Kit {
         name: "Studio",
-        purpose: "Any song",
+        good_for: "Any song",
         whole: &[],
         each: &[],
         pads: &[],
     },
     Kit {
         name: "Dry Pocket",
-        purpose: "Funk and soul",
+        good_for: "Funk and soul",
         whole: &[
             (All::Vary, 45.),
             (All::RoomLevel, -60.),
@@ -75,7 +75,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Deep Room",
-        purpose: "Rock",
+        good_for: "Rock",
         whole: &[
             (All::RoomDecay, 0.9),
             (All::Glue, 50.),
@@ -128,7 +128,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Brush Room",
-        purpose: "Ballads and jazz",
+        good_for: "Ballads and jazz",
         whole: &[
             (All::Drive, 11.),
             (All::Vary, 60.),
@@ -187,7 +187,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Soft Tape",
-        purpose: "Songwriters",
+        good_for: "Songwriters",
         whole: &[
             (All::Glue, 25.),
             (All::Drive, 9.),
@@ -210,7 +210,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Long Low",
-        purpose: "Hip-hop",
+        good_for: "Hip-hop",
         whole: &[
             (All::Vary, 10.),
             (All::RoomLevel, -60.),
@@ -249,7 +249,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Sub Trap",
-        purpose: "Trap",
+        good_for: "Trap",
         whole: &[
             (All::Vary, 10.),
             (All::RoomDecay, 0.25),
@@ -325,7 +325,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Bright Club",
-        purpose: "House",
+        good_for: "House",
         whole: &[
             (All::Vary, 12.),
             (All::RoomDecay, 0.3),
@@ -353,7 +353,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Warehouse",
-        purpose: "Techno",
+        good_for: "Techno",
         whole: &[
             (All::Vary, 12.),
             (All::RoomDecay, 0.8),
@@ -411,7 +411,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Dusty Crate",
-        purpose: "Boom bap",
+        good_for: "Boom bap",
         whole: &[
             (All::RoomDecay, 0.25),
             (All::Glue, 40.),
@@ -441,7 +441,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Tin Roof",
-        purpose: "Chiptune and small sounds",
+        good_for: "Chiptune and small sounds",
         whole: &[
             (All::Vary, 20.),
             (All::RoomLevel, -60.),
@@ -478,7 +478,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Gated Hall",
-        purpose: "80s pop",
+        good_for: "80s pop",
         whole: &[
             (All::RoomDecay, 1.1),
             (All::RoomGate, 180.),
@@ -508,7 +508,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Zap Electro",
-        purpose: "Electro",
+        good_for: "Electro",
         whole: &[
             (All::Vary, 10.),
             (All::RoomDecay, 0.3),
@@ -546,7 +546,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Hand Drums",
-        purpose: "Percussion beside another kit",
+        good_for: "Percussion beside another kit",
         whole: &[(All::Vary, 60.), (All::Drive, 11.), (All::Level, 3.4)],
         each: &[],
         pads: &[
@@ -602,9 +602,8 @@ pub fn names() -> Vec<&'static str> {
     KITS.iter().map(|kit| kit.name).collect()
 }
 
-/// What a kit is good for, in a few words.
-pub fn kit_purpose(index: usize) -> Option<&'static str> {
-    KITS.get(index).map(|kit| kit.purpose)
+pub fn good_for(index: usize) -> Option<&'static str> {
+    Some(KITS.get(index)?.good_for)
 }
 
 /// All knobs, also those that are where they usually are.

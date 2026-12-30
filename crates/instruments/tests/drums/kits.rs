@@ -3,7 +3,7 @@
 use crate::kit::beat;
 use crate::measure::*;
 use crate::song::{Song, hit, on};
-use moss_instruments::{Instrument::Drums, PADS, drums::kit_purpose};
+use moss_instruments::{Instrument::Drums, PADS};
 
 pub fn kits() -> impl Iterator<Item = (&'static str, Vec<(u16, f64)>)> {
     let kits = Drums.presets().into_iter().enumerate();
@@ -145,7 +145,7 @@ fn each_kit_sets_all_knobs_and_is_another_one() {
     let all: Vec<_> = kits().collect();
     assert_eq!(all.len(), 14);
     for (n, (name, knobs)) in all.iter().enumerate() {
-        assert!(kit_purpose(n).is_some(), "{name}");
+        assert!(Drums.good_for(n).is_some(), "{name}");
         let ids = knobs.iter().map(|knob| knob.0);
         assert!(
             ids.eq(Drums.parameters().iter().map(|knob| knob.id)),

@@ -17,8 +17,7 @@ mod step;
 mod strike;
 mod voice;
 
-pub use kits::kit_purpose;
-pub(crate) use kits::{names as kit_names, values as kit};
+pub(crate) use kits::{good_for as kit_good_for, names as kit_names, values as kit};
 pub(crate) use parameters::{KNOBS, pad_of, place};
 pub use parameters::{PADS, is_newer, knobs_of_pad};
 pub use picture::{BANDS, PadPicture, pad_picture, pitch, uses};

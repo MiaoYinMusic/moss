@@ -299,6 +299,14 @@ impl Instrument {
             Self::WaveSynth => vec![],
         }
     }
+    /// What a preset is good for, in a few words. The Synth does not say it.
+    pub fn good_for(self, index: usize) -> Option<&'static str> {
+        match self {
+            Self::Drums => drums::kit_good_for(index),
+            Self::Sampler => sampler::good_for(index),
+            Self::Synth | Self::WaveSynth => None,
+        }
+    }
     pub fn preset(self, index: usize) -> Option<Vec<(u16, f64)>> {
         let (_, patch) = match self {
             Self::Synth => PATCHES.get(index)?,

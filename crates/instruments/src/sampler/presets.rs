@@ -13,7 +13,7 @@ type Set = &'static [(u16, f64)];
 struct Preset {
     name: &'static str,
     /// What it is good for.
-    purpose: &'static str,
+    good_for: &'static str,
     knobs: Set,
 }
 
@@ -42,22 +42,22 @@ const EIGHTH: f64 = 10.;
 const PRESETS: [Preset; 17] = [
     Preset {
         name: "Classic",
-        purpose: "Any sample, played like an instrument",
+        good_for: "Any sample, played like an instrument",
         knobs: &[(MODE, CLASSIC)],
     },
     Preset {
         name: "One Shot",
-        purpose: "Drum hits and effects that play to their end",
+        good_for: "Drum hits and effects that play to their end",
         knobs: &[(MODE, ONE_SHOT)],
     },
     Preset {
         name: "Slice",
-        purpose: "Loops cut into pieces",
+        good_for: "Loops cut into pieces",
         knobs: &[(MODE, SLICE), NO_KEY_TRACK],
     },
     Preset {
         name: "Velocity Piano",
-        purpose: "Keys with soft and hard recordings",
+        good_for: "Keys with soft and hard recordings",
         knobs: &[
             (2005, 90.),
             (7041, 24.),
@@ -72,7 +72,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Sub Slide",
-        purpose: "808 basses that slide from note to note",
+        good_for: "808 basses that slide from note to note",
         knobs: &[
             (MODE, ONE_SHOT),
             (2046, 1.),
@@ -85,7 +85,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Legato Bass",
-        purpose: "Bass lines with one note at a time",
+        good_for: "Bass lines with one note at a time",
         knobs: &[
             (PLAY_MODE, LEGATO),
             (2042, 40.),
@@ -99,7 +99,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Vocal Chop",
-        purpose: "Singing cut into pieces, held as long as the key",
+        good_for: "Singing cut into pieces, held as long as the key",
         knobs: &[
             (MODE, SLICE),
             (2046, 1.),
@@ -112,7 +112,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Tight Break",
-        purpose: "Drum loops with short, clean hits",
+        good_for: "Drum loops with short, clean hits",
         knobs: &[
             (MODE, SLICE),
             (2046, 1.),
@@ -124,7 +124,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Crate Break",
-        purpose: "Drum loops like from an old sampler",
+        good_for: "Drum loops like from an old sampler",
         knobs: &[
             (MODE, SLICE),
             (PLAY_MODE, MONO),
@@ -137,7 +137,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Living Hits",
-        purpose: "One drum hit that repeats without sounding like a machine",
+        good_for: "One drum hit that repeats without sounding like a machine",
         knobs: &[
             (MODE, ONE_SHOT),
             (7020, 0.3),
@@ -152,7 +152,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Worn Keys",
-        purpose: "Lo-fi keys and melodies",
+        good_for: "Lo-fi keys and melodies",
         knobs: &[
             (2052, 18000.),
             (2053, 11.),
@@ -166,7 +166,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Slow Pad",
-        purpose: "Turning any held sound into a wide pad",
+        good_for: "Turning any held sound into a wide pad",
         knobs: &[
             (2006, 700.),
             (2009, 2200.),
@@ -186,7 +186,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Gated Pad",
-        purpose: "Making a rhythm of eighths out of long chords",
+        good_for: "Making a rhythm of eighths out of long chords",
         knobs: &[
             // Else a release is there also when the gate is shut.
             (2009, 30.),
@@ -200,7 +200,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Glass Pluck",
-        purpose: "Short, bright melodies",
+        good_for: "Short, bright melodies",
         knobs: &[
             (2007, 900.),
             (2008, 0.),
@@ -216,7 +216,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Riser",
-        purpose: "Building up to the next part",
+        good_for: "Building up to the next part",
         knobs: &[
             (2006, 3500.),
             (2055, 4000.),
@@ -232,7 +232,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Moving Start",
-        purpose: "Textures that begin elsewhere with each note",
+        good_for: "Textures that begin elsewhere with each note",
         knobs: &[
             (2047, 40.),
             (2061, 0.05),
@@ -245,7 +245,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Telephone",
-        purpose: "Voices from a small speaker",
+        good_for: "Voices from a small speaker",
         knobs: &[
             (2052, 8000.),
             (2053, 9.),
@@ -264,9 +264,8 @@ pub(crate) fn names() -> Vec<&'static str> {
     PRESETS.iter().map(|preset| preset.name).collect()
 }
 
-/// What a preset is good for.
-pub fn purpose(index: usize) -> Option<&'static str> {
-    Some(PRESETS.get(index)?.purpose)
+pub(crate) fn good_for(index: usize) -> Option<&'static str> {
+    Some(PRESETS.get(index)?.good_for)
 }
 
 /// All knobs, so that nothing stays from the sound before.
