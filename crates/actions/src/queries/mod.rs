@@ -1763,8 +1763,9 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
         );
     }
     if own_effect(device) == Some(moss_effects::Effect::Delay) {
-        result["feedback"] =
-            json!("Above 100 % the echoes never end. They stay below full scale and get dirtier.");
+        result["feedback"] = json!(
+            "Above 100 % the echoes build up and can go on for minutes, at about full scale."
+        );
         result["input"] = json!(
             "To throw one word into the echo, write a curve on Input: 0 %, then 100 % on the word, then 0 % again. The echoes ring on."
         );
