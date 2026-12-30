@@ -901,4 +901,5 @@ ui_tests::replace_selects_the_new_track_before_refresh
 an_agent_finds_a_click_on_one_side
 sounds::export::bounce::tests::an_m4a_file_says_its_levels_and_reaches_its_target
 sounds::export::bounce::tests::an_m4a_file_that_ends_early_was_not_written
+sounds::export::bounce::tests::the_size_of_an_m4a_file_is_known_before
 the_same_sound_on_both_sides_is_told_once_and_notes_have_no_waveform

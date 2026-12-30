@@ -436,7 +436,7 @@ fn local_fields(time: SystemTime) -> Option<[i32; 9]> {
 /// Darwin's localtime_r accounts for daylight saving at the time of the edit.
 /// The first nine fields of struct tm are ints, followed by the offset and zone.
 #[cfg(unix)]
-fn local_fields(time: SystemTime) -> Option<[i32; 9]> {
+pub(crate) fn local_fields(time: SystemTime) -> Option<[i32; 9]> {
     #[repr(C)]
     struct Tm {
         fields: [i32; 9],

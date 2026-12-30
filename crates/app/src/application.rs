@@ -797,10 +797,11 @@ pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Application>().store.clone();
     let lists = cx.background_spawn(async move {
         let templates = Template::all(&store.profile);
-        (store.start_data(None), templates)
+        let can_trash = store.can_trash_templates();
+        (store.start_data(None), templates, can_trash)
     });
     cx.spawn(async move |cx| {
-        let (data, templates) = lists.await;
+        let (data, templates, can_trash) = lists.await;
         cx.update(|cx| {
             let program = cx.global_mut::<Application>();
             // The start window says what is wrong with the list. The other menus still change.
@@ -812,7 +813,9 @@ pub fn refresh_recent(cx: &mut App) {
             let start = program.start.as_ref().map(|start| start.1.clone());
             refresh_menus(cx);
             if let Some(start) = start {
-                start.update(cx, |start, cx| start.set_templates(templates, cx));
+                start.update(cx, |start, cx| {
+                    start.set_templates(templates, can_trash, cx)
+                });
             }
         });
     })
@@ -841,8 +844,8 @@ pub fn remember(session: &Session, cx: &App) {
 
 // ---- templates -----------------------------------------------------------------
 
-/// How often a template that waits for files looks whether they are here.
-const FILES_EVERY: Duration = Duration::from_millis(500);
+/// How often a copy that waits for files looks whether they are here.
+pub const FILES_EVERY: Duration = Duration::from_millis(500);
 
 /// File > New from Template: where New… would make a project, and with the same name.
 pub fn new_from_template(template: Template, cx: &mut App) {
@@ -1264,7 +1267,7 @@ pub(crate) fn ask_to_leave(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mu
 }
 
 /// A question goes away with its window, and macOS never says so. Nobody can answer it then.
-fn is_asking(cx: &App) -> bool {
+pub(crate) fn is_asking(cx: &App) -> bool {
     let asking = cx.global::<Application>().asking;
     asking.is_some_and(|window| cx.windows().contains(&window))
 }
@@ -1700,6 +1703,27 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(checked(cx), ["New Region"]);
         assert!(listed(cx));
+    }
+
+    /// The window comes without the list then, and gets the templates a moment later.
+    #[gpui::test]
+    fn templates_can_go_to_the_trash_when_the_list_is_damaged(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let rock = template(&rig, "Rock").path;
+        std::fs::create_dir_all(&rock).unwrap();
+        std::fs::write(rock.join("changes.log"), b"").unwrap();
+        std::fs::write(rig.profile.folder().join("recent-v1"), b"broken").unwrap();
+        begin(&rig, &[], cx);
+        let error = start_error(cx);
+        assert!(error.contains("damaged"), "{error}");
+        cx.update(refresh_recent);
+        cx.run_until_parked();
+        let templates = |start: &StartWindow, _: &App| {
+            let data = start.data();
+            (data.templates.len(), data.can_trash_templates)
+        };
+        let window = start_window(cx).unwrap();
+        assert_eq!(window.read_with(cx, templates).unwrap(), (1, true));
     }
 
     #[gpui::test]
@@ -3097,25 +3121,35 @@ mod tests {
         new_project(rig, "Song", cx);
         let files = rig.folder().join("Song.moss/files");
         let files = moss_media_files::Store::open(files).unwrap();
+        let file = arrive(&files);
+        std::fs::remove_file(files.path(&file).unwrap()).unwrap();
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let kind = moss_project_model::TrackKind::Audio;
+            w.edit(cx, |e| e.add_track(kind, "Voice", None)).unwrap();
+        });
+        add_take(file, cx);
+        document.update(cx, |w, _| w.session_mut().share().unwrap());
+        files
+    }
+
+    /// A region of this file on the first track.
+    fn add_take(file: moss_media_files::Hash, cx: &mut TestAppContext) {
         let recording = moss_project_model::NewRecording {
-            file: moss_project_model::FileHash(arrive(&files).0),
+            file: moss_project_model::FileHash(file.0),
             frames: 1_000,
             beat_zero: 0,
             bpm: None,
             follow_tempo: false,
         };
-        std::fs::remove_file(files.path(&arrive(&files)).unwrap()).unwrap();
         let document = cx.update(|cx| project(cx).unwrap().clone());
         document.update(cx, |w, cx| {
-            let kind = moss_project_model::TrackKind::Audio;
             w.edit(cx, |e| {
-                let track = e.add_track(kind, "Voice", None)?;
+                let track = e.project().tracks_in_order()[0].id;
                 e.add_recording(track, recording, 0, 0, "Take")
             })
             .unwrap();
-            w.session_mut().share().unwrap();
         });
-        files
     }
 
     /// Goes through the dialog, with these answers to its questions.
@@ -3199,17 +3233,6 @@ mod tests {
             assert!(unsaved_templates(cx).is_empty());
             assert!(!template(&rig, name).exists());
         };
-        save_as_template("Deleted", &["Wait"], cx);
-        document.update(cx, |w, cx| {
-            let clip = w.project().clips().next().unwrap().id;
-            w.edit(cx, |e| e.delete_clips(&[clip])).unwrap();
-        });
-        is_given_up("Deleted", cx);
-        document.update(cx, |w, _| {
-            w.session_mut()
-                .undo(moss_project_model::UndoScope::Edits)
-                .unwrap();
-        });
         save_as_template("Moved", &["Wait"], cx);
         let elsewhere = rig.folder().join("Elsewhere.moss");
         document.update(cx, |w, _| {
@@ -3224,6 +3247,257 @@ mod tests {
         // Now nobody is asked.
         save_as_template("Alone", &[], cx);
         assert_eq!(newest_notice(cx), "Saved the template “Alone”.");
+    }
+
+    /// Chooses Save As… until a question or the copy is there, and gives the question.
+    fn save_as(name: &'static str, cx: &mut TestAppContext) -> Option<String> {
+        let window = cx.update(|cx| cx.global::<Application>().project.as_ref().unwrap().0);
+        window.update(cx, ProjectWindow::save_as).unwrap();
+        cx.simulate_new_path_selection(move |folder| Some(folder.join(name)));
+        cx.run_until_parked();
+        cx.pending_prompt().map(|(question, _)| question)
+    }
+
+    /// Lets this much time pass for the wait. No file comes meanwhile.
+    fn look_for_files(seconds: u32, cx: &mut TestAppContext) -> Option<String> {
+        for _ in 0..seconds * 2 {
+            wait_for_files(cx);
+        }
+        cx.pending_prompt().map(|(question, _)| question)
+    }
+
+    /// Somebody else who is there in “Song”.
+    fn ben(cx: &mut TestAppContext) -> Rig {
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let invite = document.update(cx, |w, _| w.session().sharing().invite.clone().unwrap());
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&invite);
+        crate::presenters::support::until([&mut ben], "Ben is there", |_| {
+            document.update(cx, |w, cx| {
+                w.tick(cx);
+                let people = w.session().people();
+                people
+                    .iter()
+                    .any(|person| person.is_online && !person.is_me)
+            })
+        });
+        ben
+    }
+
+    const ON_ITS_WAY: &str = "A file of the others is still on its way.";
+    const NOBODY: &str = "Nobody who is here has 1 file of this song.";
+    const NOT_COMING: &str = "1 file of this song has not come. Perhaps nobody who is here has it.";
+    const BEN_STAYS: &str = "Ben is still working on this project.";
+
+    #[gpui::test]
+    fn save_as_says_that_nobody_has_a_file(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        crate::presenters::support::until([], "the server has said so", |_| {
+            document.update(cx, |w, cx| {
+                w.tick(cx);
+                !w.session().missing_files().nobody.is_empty()
+            })
+        });
+        for (answer, copy) in [("Cancel", "First"), ("Save Without It", "Second")] {
+            assert_eq!(save_as(copy, cx).as_deref(), Some(NOBODY));
+            cx.simulate_prompt_answer(answer);
+            assert_eq!(look_for_files(1, cx), None);
+            let copy = rig.folder().join(copy).with_extension("moss");
+            assert_eq!(copy.exists(), answer != "Cancel");
+        }
+    }
+
+    /// Ben does not have it either, but Moss cannot know that.
+    #[gpui::test]
+    fn save_as_asks_again_when_nothing_comes(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        assert_eq!(save_as("First", cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(28, cx), None);
+        assert_eq!(look_for_files(4, cx).as_deref(), Some(NOT_COMING));
+        // From then on, half as often.
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(56, cx), None);
+        assert_eq!(look_for_files(8, cx).as_deref(), Some(NOT_COMING));
+        cx.simulate_prompt_answer("Wait");
+        // Nobody answers during a recording.
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let _input = document.update(cx, |w, _| {
+            let s = w.session_mut();
+            let input = s.use_offline_input(1);
+            s.arm_track(s.project().tracks_in_order()[0].id, true);
+            s.record().unwrap();
+            input
+        });
+        assert_eq!(look_for_files(130, cx), None);
+        document.update(cx, |w, _| {
+            w.session_mut().stop();
+            w.session_mut().cancel_recording();
+        });
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(NOT_COMING));
+        cx.simulate_prompt_answer("Wait");
+        let copy = rig.folder().join("First.moss");
+        assert!(!copy.exists());
+        arrive(&files);
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(BEN_STAYS));
+        cx.simulate_prompt_answer("Save As");
+        cx.run_until_parked();
+        assert!(copy.join("files").read_dir().unwrap().next().is_some());
+        drop(ben);
+    }
+
+    /// Whoever wants the copy now has said so only of the files that were missing then. They
+    /// must not wait for the others without a word.
+    #[gpui::test]
+    fn save_as_asks_at_once_about_one_more_file(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        let copy = rig.folder().join("Copy.moss");
+        assert_eq!(save_as("Copy", cx).as_deref(), Some(ON_ITS_WAY));
+        add_take(moss_media_files::Hash([1; 32]), cx);
+        cx.simulate_prompt_answer("Save Anyway");
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Save Anyway");
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(BEN_STAYS));
+        // This question can be open for a long time, too.
+        add_take(moss_media_files::Hash([2; 32]), cx);
+        cx.simulate_prompt_answer("Save As");
+        cx.run_until_parked();
+        let refused = "3 files of this project have not arrived from the others yet";
+        assert!(newest_notice(cx).starts_with(refused));
+        assert!(!copy.exists());
+        drop(ben);
+    }
+
+    /// Nobody has one of the files, and the server still has to send the other one.
+    #[gpui::test]
+    fn save_as_asks_about_both_kinds_of_files(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        let sent = files.put_bytes(b"one more", "wav").unwrap();
+        add_take(sent, cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        crate::presenters::support::until([], "the server has one", |_| {
+            document.update(cx, |w, cx| {
+                w.tick(cx);
+                let is_sent = w.session().sharing().uploads == Some(0);
+                is_sent && !w.session().missing_files().nobody.is_empty()
+            })
+        });
+        std::fs::remove_file(files.path(&sent).unwrap()).unwrap();
+        let answers = ["Cancel", "Wait", "Save Anyway"];
+        for (answer, copy) in answers.into_iter().zip(["First", "Second", "Third"]) {
+            assert_eq!(save_as(copy, cx).as_deref(), Some(NOBODY));
+            cx.simulate_prompt_answer("Save Without It");
+            cx.run_until_parked();
+            let question = cx.pending_prompt().map(|(question, _)| question);
+            assert_eq!(question.as_deref(), Some(ON_ITS_WAY), "{answer}");
+            cx.simulate_prompt_answer(answer);
+            assert_eq!(look_for_files(1, cx), None);
+            let copy = rig.folder().join(copy).with_extension("moss");
+            assert_eq!(copy.exists(), answer == "Save Anyway");
+        }
+    }
+
+    /// Whoever has chosen to wait takes the copy for made, whatever they do meanwhile.
+    #[gpui::test]
+    fn a_copy_that_waits_is_made_although_somebody_asks_to_close(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        assert_eq!(save_as("Copy", cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(1, cx), None);
+        cx.update(close_project);
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(BEN_STAYS));
+        arrive(&files);
+        assert_eq!(look_for_files(2, cx).as_deref(), Some(BEN_STAYS));
+        cx.simulate_prompt_answer("Cancel");
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(BEN_STAYS));
+        cx.simulate_prompt_answer("Save As");
+        cx.run_until_parked();
+        let copy = rig.folder().join("Copy.moss");
+        assert!(copy.join("files").read_dir().unwrap().next().is_some());
+        drop(ben);
+    }
+
+    #[gpui::test]
+    fn a_copy_that_waits_asks_after_stop_sharing(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let copy = |name| rig.folder().join(name).with_extension("moss");
+        assert_eq!(save_as("First", cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(1, cx), None);
+        document.update(cx, |w, _| w.session_mut().stop_sharing().unwrap());
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(NOBODY));
+        assert!(!copy("First").exists());
+        cx.simulate_prompt_answer("Save Without It");
+        assert_eq!(look_for_files(1, cx), None);
+        assert!(copy("First").exists());
+        drop(ben);
+    }
+
+    /// They have waited for one file only, so after this answer they take the copy for made.
+    #[gpui::test]
+    fn a_copy_that_goes_without_a_file_does_not_wait_for_a_new_one(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        assert_eq!(save_as("Copy", cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(1, cx), None);
+        drop(ben);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        crate::presenters::support::until([], "Ben is gone", |_| {
+            document.update(cx, |w, cx| {
+                w.tick(cx);
+                !w.session().missing_files().nobody.is_empty()
+            })
+        });
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(NOBODY));
+        add_take(moss_media_files::Hash([1; 32]), cx);
+        cx.simulate_prompt_answer("Save Without It");
+        cx.run_until_parked();
+        let question = cx.pending_prompt().map(|(question, _)| question);
+        assert_eq!(question.as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Save Anyway");
+        assert_eq!(look_for_files(1, cx), None);
+        assert!(rig.folder().join("Copy.moss").exists());
+    }
+
+    #[gpui::test]
+    fn a_template_waits_on_for_what_has_been_deleted_since(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        save_as_template("Rock", &["Wait"], cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let clip = w.project().clips().next().unwrap().id;
+            w.edit(cx, |e| e.delete_clips(&[clip])).unwrap();
+        });
+        wait_for_files(cx);
+        assert_eq!(unsaved_templates(cx), ["Rock"]);
+        arrive(&files);
+        wait_for_files(cx);
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+        let files = template(&rig, "Rock").path.join("files");
+        assert_eq!(files.read_dir().unwrap().count(), 1);
     }
 
     #[gpui::test]
@@ -4013,6 +4287,7 @@ mod tests {
             colour: None,
             is_me,
             is_online,
+            has_to_take_back: false,
             alternative: is_online.then_some(ChangeId::MAIN),
             knows_only_main: false,
             selected_track: None,

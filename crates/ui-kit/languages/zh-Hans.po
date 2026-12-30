@@ -29,6 +29,10 @@ msgstr "、"
 msgid "/{division} triplet"
 msgstr "/{division} 三连音"
 
+msgid "1 file of this song has not come. Perhaps nobody who is here has it."
+msgid_plural "{n} files of this song have not come. Perhaps nobody who is here has them."
+msgstr[0] "这首歌还有 {n} 个文件没有传到，可能在线的人都没有。"
+
 msgid "1/16 Triplet"
 msgstr "1/16 三连音"
 
@@ -141,6 +145,9 @@ msgstr "无法连接到网络（错误 {n}）"
 
 msgid "A song with alternatives cannot be shared yet, even after you delete them. A later version of Moss will share them."
 msgstr "有备选的歌曲目前还不能共享，删除备选后也不行。以后的 Moss 版本会支持。"
+
+msgid "A step is not taken back yet"
+msgstr "有步骤尚未收回"
 
 msgid "A subtrack feeds “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
 msgstr "有一个子轨道把声音送到堆栈之外的“{name}”。请单独并轨各个子轨道、导出堆栈，或保留来源（并轨结果会静音）。"
@@ -545,6 +552,9 @@ msgstr "第 {bar} 小节，在 {track} 下方的新轨道上"
 
 msgid "Bar {bar}, on {track}"
 msgstr "第 {bar} 小节，在 {track} 上"
+
+msgid "Bar, beat, division and tick"
+msgstr "小节、节拍、等份和音位"
 
 msgid "Bar, beat, division and tick, or minutes:seconds"
 msgstr "小节、节拍、等份和音位，或者“分:秒”"
@@ -1546,6 +1556,9 @@ msgstr "循环"
 msgid "Cycle Mode"
 msgstr "循环模式"
 
+msgid "Cycle Range"
+msgstr "循环范围"
+
 msgid "Damaged"
 msgstr "已损坏"
 
@@ -1821,6 +1834,15 @@ msgstr "下载中断了。请再试一次。"
 msgid "Drag"
 msgstr "拖移"
 
+msgid "Drag to move the end"
+msgstr "拖移结束位置"
+
+msgid "Drag to move the range"
+msgstr "拖移并轨范围"
+
+msgid "Drag to move the start"
+msgstr "拖移开始位置"
+
 msgid "Drag: No Overlap"
 msgstr "拖移：无重叠"
 
@@ -2072,6 +2094,9 @@ msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 
 msgid "Expected a Moss welcome."
 msgstr "服务器的响应不符合预期。"
+
+msgid "Expected size of the file, without the tail"
+msgstr "文件的预计大小，不含尾音"
 
 msgid "Export"
 msgstr "导出"
@@ -2746,6 +2771,9 @@ msgstr "它已作为未完成的录音保留。下次打开项目时，你可以
 msgid "It is not installed on this {computer}, so you hear the bus without it."
 msgstr "这台 {computer} 上没有安装它，所以你听到的总线不含它的效果。"
 
+msgid "It is on another disk than the Trash, so you have to delete it yourself."
+msgstr "它和废纸篓不在同一个磁盘上，需要你自己删除。"
+
 msgid "It is too loud: {db} dB over 0 dB."
 msgstr "声音太大，比 0 dB 高出 {db} dB。"
 
@@ -3008,6 +3036,9 @@ msgstr "连奏"
 
 msgid "Length"
 msgstr "长度"
+
+msgid "Length of the range"
+msgstr "范围的长度"
 
 msgid "Let agents on this {computer} work in Moss"
 msgstr "允许这台 {computer} 上的智能体在 Moss 中工作"
@@ -3440,6 +3471,9 @@ msgstr "在这个项目中，Moss 对每个客户端名称只询问一次。智�
 msgid "Moss cannot be updated, because you may not change {folder}. Move Moss to a folder that belongs to you."
 msgstr "无法更新 Moss，因为你没有更改 {folder} 的权限。请将 Moss 移到属于你的文件夹。"
 
+msgid "Moss cannot find your home folder."
+msgstr "Moss 找不到你的主文件夹。"
+
 msgid "Moss cannot freeze “{name}”."
 msgstr "Moss 无法冻结“{name}”。"
 
@@ -3850,9 +3884,6 @@ msgstr "移动谐波"
 msgid "Moving to the Recycle Bin is not available on Windows yet."
 msgstr "在 Windows 上还不能移到回收站。"
 
-msgid "Moving to the Trash is not available on Linux yet."
-msgstr "在 Linux 上还不能移到废纸篓。"
-
 msgid "Moving to the server…"
 msgstr "正在移到服务器…"
 
@@ -4134,6 +4165,9 @@ msgstr "没有安装插件。"
 msgid "No recent projects."
 msgstr "没有最近使用的项目。"
 
+msgid "No regions are selected."
+msgstr "没有选中的片段。"
+
 msgid "No release notes are available for this version."
 msgstr "这个版本没有更新说明。"
 
@@ -4169,6 +4203,10 @@ msgstr "现在没有其他人选“一起”。"
 
 msgid "Nobody plays together right now."
 msgstr "现在没有人选“一起”。"
+
+msgid "Nobody who is here has 1 file of this song."
+msgid_plural "Nobody who is here has {n} files of this song."
+msgstr[0] "这首歌有 {n} 个文件，在线的人都没有。"
 
 msgid "Noise"
 msgstr "噪声"
@@ -4388,6 +4426,9 @@ msgstr[0] "其他人还有 {n} 个文件没有传到，副本中会缺少它们�
 
 msgid "One of its audio files is damaged."
 msgstr "它的一个音频文件已损坏。"
+
+msgid "One of {who}’s steps hasn’t been taken back yet. It does not fit together with a step of somebody else. {who}’s Moss takes it back as soon as it is connected and not recording. Until then, regions can be in the wrong place or play twice."
+msgstr "{who} 有一个步骤尚未收回。它与别人的步骤无法合在一起。{who} 的 Moss 连接上并且没有在录音时，会自动收回它。在那之前，片段的位置可能不对，或者会重复播放。"
 
 msgid "Only audio tracks have an input."
 msgstr "只有音频轨道有输入。"
@@ -5060,6 +5101,9 @@ msgstr "录音"
 msgid "Recording Delay"
 msgstr "录音延迟"
 
+msgid "Recording audio is not available on Linux yet."
+msgstr "在 Linux 上还不能录制音频。"
+
 msgid "Recording audio is not available on Windows yet."
 msgstr "在 Windows 上还不能录制音频。"
 
@@ -5460,6 +5504,12 @@ msgstr "保存为…"
 msgid "Save Preset"
 msgstr "保存预置"
 
+msgid "Save Without It"
+msgstr "不带此文件保存"
+
+msgid "Save Without Them"
+msgstr "不带这些文件保存"
+
 msgid "Save as Template"
 msgstr "保存为模板"
 
@@ -5638,6 +5688,9 @@ msgstr "请选择要接合的片段。"
 msgctxt "label"
 msgid "Select {name}"
 msgstr "选择 {name}"
+
+msgid "Selected Regions"
+msgstr "所选片段"
 
 msgid "Selected Tracks as Audio Files…"
 msgstr "所选轨道为音频文件…"
@@ -6818,6 +6871,9 @@ msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
 msgid "The sharing server stopped answering. Check the connection."
 msgstr "共享服务器没有响应。请检查网络连接。"
 
+msgid "The song has no regions."
+msgstr "歌曲里没有片段。"
+
 msgid "The song still uses part of this step. Undo the related edits together."
 msgstr "歌曲还在使用这个步骤的一部分。请一起撤销相关的编辑。"
 
@@ -7748,6 +7804,9 @@ msgctxt "piano"
 msgid "White"
 msgstr "白键"
 
+msgid "Whole Song"
+msgstr "整首歌"
+
 msgid "Width"
 msgstr "宽度"
 
@@ -7768,6 +7827,10 @@ msgstr "没有服务器时，只有这台 {computer} 上的 Moss 才能加入。
 
 msgid "Without effects · "
 msgstr "不含效果 · "
+
+msgid "Without it, its regions stay silent in the copy for good."
+msgid_plural "Without them, their regions stay silent in the copy for good."
+msgstr[0] "副本里用到缺少文件的片段会一直没有声音。"
 
 msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
 msgstr "缺少这些文件，副本里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存副本。"
@@ -8011,6 +8074,9 @@ msgstr "拍号不能放在项目范围之外"
 
 msgid "a track"
 msgstr "某个轨道"
+
+msgid "about {size}"
+msgstr "约 {size}"
 
 msgid "an alternative needs a name"
 msgstr "备选需要名称"

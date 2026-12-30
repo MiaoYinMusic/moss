@@ -22,6 +22,8 @@ pub struct PersonData {
     pub online: bool,
     /// Has chosen Together.
     pub together: bool,
+    /// Only their Moss can do it. Until then, the song here has two steps that do not fit.
+    pub has_to_take_back: bool,
     /// None is not in the call.
     pub voice: Option<VoiceData>,
 }
@@ -175,6 +177,11 @@ impl PersonData {
                     )
                     .when(!detail.is_empty(), |row| {
                         row.child(dim(detail).line_clamp(2))
+                    })
+                    .when(self.has_to_take_back, |row| {
+                        // It matters just as much while they are offline.
+                        let line = dim(t!("A step is not taken back yet"));
+                        row.child(line.text_color(theme::cycle()).line_clamp(2))
                     }),
             )
             .children(self.voice.map(|voice| {
@@ -389,6 +396,7 @@ pub(crate) fn person(id: u8) -> PersonData {
         status: String::new(),
         online: true,
         together: false,
+        has_to_take_back: false,
         voice: None,
     }
 }

@@ -122,6 +122,10 @@ icons! {
     Star = r##"<path d="M12 3.6l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>"##;
     StarFilled = r##"<path fill="#000" d="M12 3.6l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>"##;
     Reset = r##"<path stroke-width="2" d="M5 8.5h9a5 5 0 0 1 0 10H9M8.5 5L5 8.5 8.5 12"/>"##;
+    Bounce = r##"<path stroke-width="2" d="M2 10v4m4-7v10m4-14v18m4-13v7m4-10v6m0 3v7m-3-3 3 3 3-3"/>"##;
+    Song = r##"<path stroke-width="2" d="M3 5h12M8 10h13M3 15h9m4 0h5M6 20h12"/>"##;
+    Selection = r##"<path stroke-width="2" d="M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4M8 10h8v4H8z"/>"##;
+    Info = r##"<circle cx="12" cy="12" r="10" stroke-width="2"/><path stroke-width="2" d="M12 11v5m0-9v.4"/>"##;
 }
 
 /// An icon as wide and high as `size`.

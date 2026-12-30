@@ -13,6 +13,7 @@ use crate::support::{Rig, until};
 use crate::{LiveEvent, Session};
 
 mod alternatives;
+mod take_backs;
 
 fn shared() -> Rig {
     let mut rig = Rig::new("Anna");
@@ -36,6 +37,36 @@ fn on_server() -> (Rig, moss_sharing::Server, moss_sharing::test_relay::Relay) {
         s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
     });
     (rig, server, relay)
+}
+
+/// It sends no file any more, until somebody chooses Try Again.
+#[test]
+fn a_template_does_not_wait_for_a_server_that_refuses() {
+    let mut rig = shared();
+    let recording = moss_project_model::NewRecording {
+        file: moss_project_model::FileHash([7; 32]),
+        frames: 1_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+        e.add_recording(track, recording, 0, 0, "Take")
+    })
+    .unwrap();
+    let rock = rig.template("Rock").unwrap();
+    let copy = rig.copy_for(&rock).unwrap();
+    assert!(copy.missing() == 1 && rig.can_complete(&copy));
+    let reason = "Full.".to_owned();
+    let session: &mut Session = &mut rig;
+    let events = vec![Event::Refused { reason }];
+    session.sharing.hear(&mut session.core, events);
+    assert!(matches!(rig.sharing().status, SharingStatus::Refused(_)));
+    assert!(!rig.can_complete(&copy));
+    rig.begin_share().unwrap();
+    let copy = rig.copy_for(&rock).unwrap();
+    assert!(rig.can_complete(&copy));
 }
 
 /// Moss 0.2.10 does not see the alternatives of a song, and can have shared it.

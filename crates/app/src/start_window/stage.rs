@@ -359,6 +359,7 @@ pub(super) fn more_people(count: usize) -> Div {
         you: false,
         online: false,
         together: false,
+        has_to_take_back: false,
         voice: None,
         status: String::new(),
     };

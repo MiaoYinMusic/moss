@@ -354,6 +354,7 @@ pub(super) fn window(
         when: when.into(),
         shared_with: Vec::new(),
         missing: false,
+        can_trash: true,
         shared: None,
     };
     let path = |folder: &str, name: &str| Path::new(folder).join(format!("{name}.moss"));
@@ -423,6 +424,7 @@ pub(super) fn window(
     }
     recents.push(Recent {
         missing: true,
+        can_trash: false,
         ..recent(
             path("/Volumes/Studio", "Paper Planes"),
             "Dec 12, 2026 · 11:04",
@@ -449,6 +451,7 @@ pub(super) fn window(
         templates: templates.into_iter().enumerate().map(template).collect(),
         recents,
         copies: Vec::new(),
+        can_trash_templates: true,
         reopen_last: false,
         suggested_name: "Untitled 2".into(),
         default_folder: folder.into(),

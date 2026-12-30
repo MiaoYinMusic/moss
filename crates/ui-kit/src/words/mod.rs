@@ -1778,6 +1778,11 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  磁盘拒绝写入，以下内容无法保存：文件“Kit.wav”。",
             ),
             (
+                "The project could not be saved: No space left on device (os error 28). This could \
+                 not be saved, because the disk refuses it: the recording on “Bass”.",
+                "项目无法保存：磁盘空间不足（错误 28）。磁盘拒绝写入，以下内容无法保存：“Bass”上的录音。",
+            ),
+            (
                 "“Kit” gave no usable sound for 40 ms when “Keys” was rendered, so others can \
                  hear a gap there. Choose Track > Render Track for Others to try again.",
                 "渲染“Keys”时，“Kit”有 40 毫秒没有给出可用的声音，所以其他人可能会听到一处空白。要\

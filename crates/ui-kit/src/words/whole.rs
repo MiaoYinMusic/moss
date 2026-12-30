@@ -74,11 +74,12 @@ fn has_text(entry: &Entry) -> bool {
     fields(entry.english).any(|(name, _)| TEXTS.contains(&name))
 }
 
-/// The entry for one, for two and for many, put together without the table.
+/// The entry for one, for two and for many, put together without the table. `value` gets the name
+/// of a value and what stands behind it.
 fn fill(
     language: &Language,
     entry: &'static Entry,
-    mut value: impl FnMut(&str) -> Filled,
+    mut value: impl FnMut(&str, &str) -> Filled,
 ) -> Vec<Filled> {
     let texts = [(entry.english, 1), (entry.many, 2), (entry.many, 5)].into_iter();
     let texts = texts.filter(|(text, _)| !text.is_empty());
@@ -87,7 +88,7 @@ fn fill(
         let mut values = HashMap::from([("n", Filled::name(&n.to_string()))]);
         for (name, after) in fields(text) {
             // The same one can stand there twice.
-            let value = values.entry(name).or_insert_with(|| value(name));
+            let value = values.entry(name).or_insert_with(|| value(name, after));
             if TEXTS.contains(&name) && after.starts_with('.') {
                 *value = value.without_stop(language.stop).unwrap_or(value.clone());
             }
@@ -143,14 +144,14 @@ fn mistakes(table: &Table) -> Vec<String> {
     let mut words: HashMap<&str, Vec<Filled>> = HashMap::new();
     for entry in language.entries.iter().filter(|it| !has_text(it)) {
         let mut names = NAMES.iter();
-        let filled = fill(language, entry, |name| {
+        let filled = fill(language, entry, |name, _| {
             let words = language.entries.iter().filter(|it| it.context == name);
             // Nothing but an entry can stand for some, even if it has names itself.
             let most = usize::from(CLOSED.contains(&name));
             let mut simple = (0..=most)
                 .flat_map(|n| (words.clone()).filter(move |it| fields(it.english).count() == n));
             match simple.next() {
-                Some(word) => fill(language, word, |_| Filled::name("Xz0")).swap_remove(0),
+                Some(word) => fill(language, word, |_, _| Filled::name("Xz0")).swap_remove(0),
                 None => Filled::name(names.next().unwrap()),
             }
         });
@@ -161,11 +162,16 @@ fn mistakes(table: &Table) -> Vec<String> {
     let mut value = {
         let words = words.clone();
         let mut asked = 0;
-        move |name: &str| {
+        move |name: &str, after: &str| {
             asked += 1;
-            match words.get(name) {
-                Some(words) => words[asked % words.len()].clone(),
-                None => Filled::name(NAMES[asked % NAMES.len()]),
+            // Nobody can tell where a value ends if it holds the words behind it. Moss does not say
+            // “moved what was played into it into Xa1”: only a track goes into a stack.
+            let has_words = after.contains(char::is_alphabetic);
+            let is_clear = |it: &&Filled| !(has_words && it.english.contains(after));
+            let words = words.get(name).into_iter().flatten().filter(is_clear);
+            match words.clone().count() {
+                0 => Filled::name(NAMES[asked % NAMES.len()]),
+                count => words.clone().nth(asked % count).unwrap().clone(),
             }
         }
     };
@@ -220,9 +226,9 @@ fn mistakes(table: &Table) -> Vec<String> {
             .filter(|it| own.iter().all(|own| own.english != it.english));
         for (at, message) in own.iter().chain(others).enumerate() {
             let entry = around[at % around.len()];
-            let filled = fill(language, entry, |name| match name {
+            let filled = fill(language, entry, |name, after| match name {
                 name if name == text => message.clone(),
-                name => value(name),
+                name => value(name, after),
             });
             // Two words can make another text, such as “Undo History”.
             for filled in filled {

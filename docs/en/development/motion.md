@@ -50,7 +50,7 @@ Apple describes a spring by its response in seconds and its damping, where 1.0 m
 | A panel opens, or rows make room | 0.35 | 1.0 | 325 ms |
 | Something was thrown | 0.30 | 0.8 | 179 ms |
 
-For the second row, use `widgets::glide` (`widgets/motion.rs`). It says how far something is on its way from 0 to 1. It turns round with the speed it has, knows Reduce Motion and asks for no frames at rest. For a part that is not always drawn, use `glide_if`, or it asks for frames in which nothing changes. From that number, work out place, width and color, so that they arrive together.
+For the second row, use `widgets::glide` (`widgets/motion.rs`). It says how far something is on its way from 0 to 1. It turns round with the speed it has, knows Reduce Motion and asks for no frames at rest. For a part that is not always drawn, use `glide_if`, or it asks for frames in which nothing changes. From that number, work out place, width and color, so that they arrive together. If a hand or a friend can choose any place, as at the edges of the range in the Bounce window, use `glide_to` with the place itself. With Reduce Motion it is there at once.
 
 For another spring, GPUI wants stiffness and damping instead. With a mass of 1, this gives the same one:
 

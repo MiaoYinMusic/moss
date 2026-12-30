@@ -56,11 +56,14 @@ crates/app/src/args.rs
 crates/app/src/benchmark/mod.rs
 crates/app/src/issue_report.rs
 crates/app/src/macos_linux.rs ", "
+crates/app/src/macos_linux.rs ".trashinfo"
 crates/app/src/macos_linux.rs "DISPLAY"
+crates/app/src/macos_linux.rs "DeletionDate={date}"
 crates/app/src/macos_linux.rs "Install the Vulkan driver for your graphics card."
 crates/app/src/macos_linux.rs "Moss found no Vulkan GPU to draw with. {ADVICE}"
 crates/app/src/macos_linux.rs "Moss found no Vulkan GPU, only {} drawing on the CPU. {ADVICE}"
 crates/app/src/macos_linux.rs "Moss needs a Wayland or X11 desktop, and none of {} is set."
+crates/app/src/macos_linux.rs "[Trash Info]\nPath="
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, and the names of places where keys work.
@@ -88,9 +91,12 @@ crates/ui-kit/src/words/mod.rs "English"
 # Units, what stays as it is in Logic Pro, and the id of a button.
 crates/app/src/project_window/audio_panel/draw.rs "{:.1} MB"
 crates/app/src/project_window/audio_panel/draw.rs "{} · {} kHz{bits} · {channels} · {mb:.1} MB"
-crates/app/src/project_window/bounce_dialog.rs "44.1 kHz"
-crates/app/src/project_window/bounce_dialog.rs "48 kHz"
-crates/app/src/project_window/bounce_dialog.rs "WAV"
+crates/app/src/project_window/bounce_dialog/look.rs "44.1 kHz"
+crates/app/src/project_window/bounce_dialog/look.rs "48 kHz"
+crates/app/src/project_window/bounce_range.rs "{:.1} GB"
+crates/app/src/project_window/bounce_range.rs "{:.1} MB"
+crates/app/src/project_window/bounce_range.rs "{kb} KB"
+crates/app/src/project_window/bounce_dialog/look.rs "WAV"
 crates/app/src/project_window/export_dialog.rs "LUFS"
 crates/app/src/project_window/inspector.rs "EqP"
 crates/app/src/project_window/inspector.rs "Out"
@@ -203,8 +209,7 @@ crates/app/src/timeline/global_tracks/sections_and_markers.rs "Chorus"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Intro"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Outro"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Verse"
-crates/app/src/timeline/paint.rs "Take {take}"
-crates/app/src/timeline/paint.rs "Take {}"
+crates/app/src/timeline/paint.rs "Take {number}"
 
 # Files, commands, addresses, a font and a short name, for Settings and updates. Also whose
 # name a new profile has.
