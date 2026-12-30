@@ -226,8 +226,8 @@ fn chords(all: &[&[u8]], velocity: u8) -> Vec<Strike> {
 
 /// As hands are: no two keys come down together, and not on the beat. In ticks.
 fn by_hand(all: &[&[u8]]) -> Vec<Strike> {
-    let late = [95, 210, 340, 60, 265, 150, 385, 20, 180, 300, 110, 240];
-    let mut late = late.iter().cycle();
+    let off = [95, -210, 340, 60, 265, -150, -385, 20, 180, -300, 110, 240];
+    let mut off = off.iter().cycle();
     let bars = (0..).zip(all);
     let strikes = bars.flat_map(|(bar, keys)| {
         keys.iter()
@@ -235,8 +235,8 @@ fn by_hand(all: &[&[u8]]) -> Vec<Strike> {
             .collect::<Vec<_>>()
     });
     let strikes = strikes.map(|(start, key)| {
-        let late = late.next().unwrap();
-        (start + late, BAR - 600, vec![key], 96)
+        let start = (start + off.next().unwrap()).max(0);
+        (start, BAR - 600, vec![key], 96)
     });
     strikes.collect()
 }
@@ -308,7 +308,7 @@ fn clips() -> Vec<Clip> {
             "A minor",
             vec![
                 synth(
-                    "Warm Pulse Pad",
+                    "Flute Organ",
                     &[(Arpeggiator, "Pulse Chords", &[])],
                     chords(HIGH, 100),
                     -5.,
@@ -478,8 +478,8 @@ fn clips() -> Vec<Clip> {
         ));
     }
     for (name, effects) in [
-        ("10a-late-hands-catch-0", TIGHT),
-        ("10b-late-hands-catch-48", CAUGHT),
+        ("10a-hands-off-the-beat-catch-0", TIGHT),
+        ("10b-hands-off-the-beat-catch-48", CAUGHT),
     ] {
         let parts = vec![
             synth("Glass Pluck", effects, by_hand(HIGH), -3.),
