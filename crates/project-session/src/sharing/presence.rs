@@ -14,6 +14,9 @@ use crate::state::Core;
 const OFTEN: Duration = Duration::from_millis(50);
 /// The playhead moves all the time.
 const SOMETIMES: Duration = Duration::from_millis(250);
+/// How long a hand stays without news of it. Longer than a key rests before it repeats, so that
+/// the name does not go and come, and long enough to read it after a single turn of the wheel.
+const HOLDS_FOR: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct People {
@@ -27,6 +30,9 @@ pub(super) struct People {
     told: Option<(Instant, Status)>,
     /// The tracks on which I am recording notes and audio.
     pub recording: [Option<TrackId>; 2],
+    /// What I hold, in which alternative, and until when. Nobody has to say that a hand is gone:
+    /// whatever has happened to it, it runs out.
+    hand: Option<(Hand, ChangeId, Instant)>,
     /// When I switched on Play Together. 0 if somebody else has brought me in.
     called_at: i64,
     /// The same of the others, as far as I have reacted to it.
@@ -302,6 +308,23 @@ impl People {
         calls.into_iter().min().map(|(_, id)| id)
     }
 
+    /// I hold this now, or have just turned it.
+    pub fn show_hand(&mut self, hand: Hand, here: ChangeId) {
+        self.hand = Some((hand, here, Instant::now() + HOLDS_FOR));
+    }
+
+    /// What the others hold in the alternative that is open here. Of several at one number
+    /// everybody sees the same one, because the order is the same for all.
+    pub fn hands<'a>(&'a self, core: &'a Core) -> impl Iterator<Item = (Hand, &'a str)> {
+        let (project, here) = (core.editor.project(), core.editor.alternative());
+        self.others.iter().filter_map(move |(id, other)| {
+            let is_here = other.status.place().alternative == here;
+            let hand = other.status.hand.filter(|_| is_here)?;
+            let name = project.person(*id).map_or(&other.name, |it| &it.name);
+            Some((hand, name.as_str()))
+        })
+    }
+
     /// Tells the others what I am doing, if it is different.
     pub fn tell(&mut self, core: &Core, client: &Client, is_following: bool) {
         let status = self.my_status(core, is_following);
@@ -332,10 +355,15 @@ impl People {
             playhead: core.shared_playhead(),
         };
         let formats = moss_project_model::NEWEST_FORMAT;
+        let hand = self.hand.filter(|&(_, alternative, until)| {
+            alternative == place.alternative && Instant::now() < until
+        });
+        let hand = hand.map(|(hand, ..)| hand);
         if place.alternative != ChangeId::MAIN {
             return Status {
                 formats,
                 elsewhere: Some(place),
+                hand,
                 ..Status::default()
             };
         }
@@ -349,7 +377,7 @@ impl People {
             also_recording: place.also_recording,
             formats,
             elsewhere: None,
-            hand: None,
+            hand,
         }
     }
 
@@ -383,6 +411,7 @@ impl People {
                     is_playing: place.is_some_and(|place| place.is_playing),
                     is_following: status.is_some_and(|status| status.is_following),
                     playhead: place.map(|place| place.playhead),
+                    hand: status.and_then(|status| status.hand),
                 }
             })
             .collect();
@@ -655,6 +684,41 @@ mod tests {
             let bytes = postcard::to_stdvec(&status).unwrap();
             assert_eq!(Status::read(&bytes), None);
         }
+    }
+
+    /// Each server since 0.2.7 keeps 4096 bytes and refuses more.
+    #[test]
+    fn the_longest_status_is_short() {
+        let (track, most) = (Some(TrackId::from_raw(u128::MAX)), i64::MIN);
+        let place = Place {
+            alternative: ChangeId::from_bytes([u8::MAX; 16]),
+            selected: track,
+            recording: track,
+            also_recording: track,
+            is_playing: true,
+            playhead: f64::MAX,
+        };
+        let hand = Hand {
+            device: SlotId::from_raw(u128::MAX),
+            numbers: [Some(u32::MAX); 2],
+        };
+        let longest = Status {
+            called_at: most,
+            formats: u8::MAX,
+            elsewhere: Some(place),
+            hand: Some(hand),
+            ..sent()
+        };
+        let length = |status: &Status| postcard::to_stdvec(status).unwrap().len();
+        assert_eq!(
+            length(&longest)
+                - length(&Status {
+                    hand: None,
+                    ..longest
+                }),
+            32
+        );
+        assert!(length(&longest) < 200);
     }
 
     /// Cut anywhere else, it is nothing that a Moss has sent, and must not say something wrong.

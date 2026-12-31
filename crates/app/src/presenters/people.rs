@@ -1305,6 +1305,7 @@ mod tests {
             is_playing: true,
             is_following: false,
             playhead: Some(20.),
+            hand: None,
         };
         let (data, share) = presence(
             rig.editor(),
