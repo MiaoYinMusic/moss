@@ -67,3 +67,9 @@ pub fn ms(ms: f64) -> String {
         crate::t!("{length} ms", length)
     }
 }
+
+/// Reads a time as [`ms`] says it, in milliseconds. The unit can be left out.
+pub fn read_ms(text: &str) -> Option<f64> {
+    static TIME: Parameter = moss_sound_kit::range(0, "", Unit::Milliseconds, 0., 1., 2., 0.);
+    TIME.parse_unclamped(text)
+}

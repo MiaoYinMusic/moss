@@ -406,7 +406,7 @@ impl Panel {
                 self.catalog_changed(&self.preset_list(cx), cx);
             }
             self.finish_preset_gesture(cx);
-            self.parameters.update(cx, |p, cx| p.close_menu(cx));
+            self.close_lists(cx);
         }
         self.browser.open = true;
         self.follow_family(cx);
@@ -582,10 +582,12 @@ impl Panel {
 
     /// Another window is in the hand now.
     pub(super) fn give_up_keys(&self, w: &mut Window, cx: &mut Context<Self>) {
-        self.parameters.update(cx, |p, cx| {
-            p.leave(w, cx);
-            cx.notify();
-        });
+        for set in self.sets() {
+            set.update(cx, |p, cx| {
+                p.leave(w, cx);
+                cx.notify();
+            });
+        }
         // Tab may have come from the search.
         self.stop_typing(w, cx);
     }

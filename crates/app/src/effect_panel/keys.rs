@@ -56,7 +56,7 @@ impl Panel {
     ) -> bool {
         // One hand at a time: an arrow would load a preset over what the hand pulls.
         let is_held = |params: &Entity<Parameters>| params.read(cx).in_hand().is_some();
-        if is_held(&self.parameters)
+        if self.sets().any(is_held)
             || self.amounts.as_ref().is_some_and(is_held)
             || self.gesture.is_some()
         {
@@ -74,7 +74,8 @@ impl Panel {
             let back = key.modifiers.shift;
             return self.tab_in_form(back, w, cx) || {
                 let search = self.browser.search_focus(cx);
-                Parameters::tab_with(&[&self.parameters], search.as_ref(), back, w, cx)
+                let sets: Vec<_> = self.sets().collect();
+                Parameters::tab_with(&sets, search.as_ref(), back, w, cx)
             };
         }
         if is_typing {
@@ -88,11 +89,11 @@ impl Panel {
         // A control with the focus comes before the list, and Return presses the button that Tab
         // has reached.
         if self.family.is_some() {
-            if self.parameters.update(cx, |p, cx| p.key(event, w, cx)) {
+            if (self.sets()).any(|set| set.update(cx, |p, cx| p.key(event, w, cx))) {
                 return true;
             }
             let is_press = matches!(Press::of(event, cx), Some(Press::Click));
-            if is_press && self.parameters.read(cx).has_focus(w) {
+            if is_press && self.sets().any(|set| set.read(cx).has_focus(w)) {
                 return false;
             }
         }
@@ -100,7 +101,7 @@ impl Panel {
     }
 
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.parameters.update(cx, Parameters::escape)
+        if (self.sets()).any(|set| set.update(cx, Parameters::escape))
             || self
                 .amounts
                 .as_ref()

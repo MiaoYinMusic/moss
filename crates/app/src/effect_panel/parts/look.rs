@@ -11,12 +11,13 @@ use crate::widgets::parameters::{
 use crate::widgets::tip;
 use crate::widgets::words::Text;
 use gpui::{
-    AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, Pixels,
+    AnyElement, App, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, Pixels,
     SharedString, Stateful, Svg, Window, canvas, div, fill, hsla, linear_color_stop,
     linear_gradient, point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
@@ -42,8 +43,8 @@ pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc an
 const GREY: u32 = 0xc2c7c8; // Signals when bypassed.
 pub(in crate::effect_panel) const GREEN: u32 = 0x8cc860; // Rings and pictures.
 pub(in crate::effect_panel) const GOLD: u32 = 0xe6b840; // Automation dots and preset stars.
-const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
-const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+pub(super) const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
+pub(super) const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
 const NOTICE: u32 = 0xedc456; // Behind the words that one hears something else than the sound.
 const NOTICE_HOVER: u32 = 0xf3d07a; // The same under the pointer.
 const NOTICE_INK: u32 = 0x171510; // These words.
@@ -99,11 +100,16 @@ pub(in crate::effect_panel) fn stage(frame: Frame, on: bool) -> Div {
 
 /// Marks a picture drawn before there is any real sound to show.
 pub(in crate::effect_panel) fn example(frame: Frame) -> Div {
-    placed(frame)
+    placed(frame).child(word(t!("Example")))
+}
+
+/// Says whether a picture shows an example or what is played.
+pub(in crate::effect_panel) fn word(says: &'static str) -> Div {
+    div()
         .text_right()
         .text_size(px(11.))
         .text_color(rgb(DIM))
-        .child(t!("Example"))
+        .child(says)
 }
 
 pub(in crate::effect_panel) fn lit_card(frame: Frame, name: Text) -> Stateful<Div> {
@@ -495,6 +501,7 @@ impl From<(u16, Ring)> for Slot {
     }
 }
 
+/// A card that has nothing but knobs.
 pub(in crate::effect_panel) fn knob_row(
     frame: Frame,
     name: Text,
@@ -502,7 +509,7 @@ pub(in crate::effect_panel) fn knob_row(
     on: bool,
     slots: impl IntoIterator<Item: Into<Slot>>,
 ) -> Stateful<Div> {
-    row(lit_card(frame, name), params, on, slots)
+    lit_card(frame, name).child(knobs(params, on, slots))
 }
 
 /// The same with its name in the first 80 points, such as that of a drum.
@@ -521,7 +528,10 @@ pub(in crate::effect_panel) fn named_knob_row(
         .px(px(8.))
         .child(heading(name.look_up()).min_w_0().truncate())
         .child(line_before().left(px(79.)));
-    row(lit_card(frame, name).child(lead), params, on, slots)
+    lit_card(frame, name)
+        .flex()
+        .child(lead)
+        .child(knobs(params, on, slots).flex_1().min_w_0())
 }
 
 /// A line at the left end of a slot, as high as the rings.
@@ -534,14 +544,17 @@ fn line_before() -> Div {
         .child(divider())
 }
 
-fn row(
-    card: Stateful<Div>,
+/// Knobs beside each other over the whole element around them. A card that has a picture too is an
+/// `open_card` with these in it.
+pub(in crate::effect_panel) fn knobs(
     params: &Parameters,
     on: bool,
     slots: impl IntoIterator<Item: Into<Slot>>,
-) -> Stateful<Div> {
+) -> Div {
     let mut previous = None::<Ring>;
-    card.flex()
+    div()
+        .size_full()
+        .flex()
         .items_center()
         .children(slots.into_iter().map(|slot| {
             let slot = slot.into();
@@ -767,6 +780,39 @@ pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) 
         .children(automation(params, id, true))
         .children(hand_tag(params, id));
     params.knob(face, id)
+}
+
+/// Gives a seed another number, as one step. It stands beside the field of the seed.
+pub(in crate::effect_panel) fn die(panel: &Panel, id: u16, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let quiet = is_quiet(params, id);
+    let face = button(false, quiet)
+        .px_0()
+        .child(icon(Icon::Die, 17., field_color(INK, quiet)));
+    let key = format!("die-{id}");
+    let face = named(face, key.clone(), t!("New Seed")).tooltip(tip(t!("New Seed")));
+    let target = panel.parameters.downgrade();
+    let throw = move |_, _: &mut Window, cx: &mut App| {
+        let clock = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        // A Mac counts whole microseconds.
+        let clock = clock.map_or(0, |time| time.as_micros());
+        let throw = |params: &mut Parameters, cx: &mut Context<Parameters>| {
+            let seed = another(params.parameter(id), params.value(id), clock);
+            params.set(vec![(id, seed)], cx);
+        };
+        target.update(cx, throw).ok();
+    };
+    let die = params.stop_button(face, &key, cx, throw);
+    div().flex_none().size(px(24.)).child(die)
+}
+
+/// One of the whole numbers of a parameter, but not the one that it has now.
+fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
+    let Kind::Range { min, max, .. } = p.kind else {
+        return now;
+    };
+    let number = min + (clock % (max - min) as u128) as f64;
+    if number < now { number } else { number + 1. }
 }
 
 /// The items of a choice as buttons side by side; the chosen one is green.
@@ -1067,6 +1113,22 @@ mod tests {
     }
 
     #[test]
+    fn a_die_never_throws_the_same_number_again_and_can_throw_all_others() {
+        let p = moss_effects::Parameter {
+            kind: Kind::Range {
+                min: 1.,
+                mid: 2.,
+                max: 4.,
+                unit: moss_effects::Unit::Count,
+            },
+            ..Effect::Gain.parameters()[0]
+        };
+        for (now, others) in [(1., [2., 3., 4.]), (3., [1., 2., 4.]), (4., [1., 2., 3.])] {
+            assert_eq!([9, 10, 11].map(|clock| another(&p, now, clock)), others);
+        }
+    }
+
+    #[test]
     fn a_level_fills_from_the_left_and_a_gain_from_zero() {
         let parameters = Effect::Gain.parameters();
         let start = |id, is_level| {
@@ -1171,6 +1233,32 @@ mod tests {
         let ring = dial.center().x - px(25.)..dial.center().x + px(25.);
         assert_eq!(button.left() - ring.end, px(9.));
         assert_eq!((ring.start + button.right()) * 0.5, px(250.));
+    }
+
+    struct RowAndCard(Entity<Parameters>);
+
+    impl Render for RowAndCard {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let slots = |ids: [u16; 2]| ids.map(|id| (id, Ring::Large));
+            let row = knob_row((0., 0., 200., 100.), n!("Reverb"), p, true, slots([2, 3]));
+            let card = open_card((0., 100., 300., 100.), n!("Tone"));
+            let half = placed((0., 0., 200., 100.)).child(knobs(p, true, slots([1, 9])));
+            let whole = div().size_full().child(row).child(card.child(half));
+            p.panel(whole, size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn knobs_stand_in_a_part_of_a_card_as_in_a_row(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            RowAndCard(cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx)))
+        });
+        let mut at = |id| cx.debug_bounds(id).unwrap();
+        for (row, card) in [("knob-2", "knob-1"), ("knob-3", "knob-9")] {
+            let below = at(row) + point(px(0.), px(100.));
+            assert_eq!(at(card), below);
+        }
     }
 
     #[gpui::test]

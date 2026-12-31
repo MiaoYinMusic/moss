@@ -7,6 +7,7 @@ use live::{Alive, Shown};
 
 pub(super) mod gesture;
 pub(super) mod live;
+pub(super) mod own;
 
 #[cfg(test)]
 mod ask_tests;
@@ -19,9 +20,13 @@ pub(super) mod homes;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
+mod numbers_tests;
+#[cfg(test)]
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
+#[cfg(test)]
+mod strike_tests;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +60,8 @@ pub(super) struct Family {
     pub(super) live: fn() -> Box<dyn Alive>,
     /// A small picture of a sound in the list of presets, for the size that it has there.
     pub(super) sketch: library::Draw,
+    /// Numbers that the window turns and that are no knobs of the device.
+    pub(super) own: Option<own::Own>,
 }
 
 impl Family {

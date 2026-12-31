@@ -17,6 +17,8 @@ pub struct Note {
     pub says: Option<String>,
     /// Smaller behind the value, such as the "375 ms" of "1/8 D".
     pub also: Option<String>,
+    /// What the pointer learns there, unless `quiet` says why the control has no effect.
+    pub tip: Option<String>,
     /// Reads a typed value before the table does.
     pub typed: Option<Rc<Read>>,
     /// Up makes it smaller, and the ring runs the other way round.
@@ -32,6 +34,7 @@ impl Note {
             && self.name == other.name
             && self.says == other.says
             && self.also == other.also
+            && self.tip == other.tip
             && self.turned == other.turned
             && std::mem::discriminant(&self.lines) == std::mem::discriminant(&other.lines)
     }
@@ -110,11 +113,21 @@ impl Parameters {
         ring_unit(self.parameter(id), self.value(id), self.direction(id) < 0)
     }
 
+    /// What the pointer learns at a control that turns these: what the window says of it, and then
+    /// why it has no effect, or else what its note adds.
+    pub(super) fn hint(&self, own: Option<String>, ids: &[u16]) -> Option<String> {
+        let notes = || ids.iter().filter_map(|&id| self.note(id));
+        let quiet = notes().find_map(|note| note.quiet.map(str::to_owned));
+        let more = quiet.or_else(|| notes().find_map(|note| note.tip.clone()));
+        match (own, more) {
+            (Some(own), Some(more)) => Some(format!("{own} · {more}")),
+            (own, more) => own.or(more),
+        }
+    }
+
     pub(super) fn description(&self, id: u16) -> Option<String> {
         let mut words = Vec::new();
-        if let Some(quiet) = self.note(id).and_then(|note| note.quiet) {
-            words.push(quiet.to_owned());
-        }
+        words.extend(self.hint(None, &[id]));
         if self.automated.contains(&id) {
             words.push(crate::t!("Automated").into());
         }

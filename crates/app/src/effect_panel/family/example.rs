@@ -12,6 +12,7 @@ use widgets::parameters::Lines;
 
 pub(in crate::effect_panel) mod dynamics;
 pub(in crate::effect_panel) mod notes;
+pub(in crate::effect_panel) mod random;
 
 const TYPE: u16 = 0;
 const SIZE: u16 = 1;
@@ -30,6 +31,7 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
     notes,
     live: || Box::new(Reverb::default()),
     sketch: |values, size| Sketch::wave(&tail(values), size),
+    own: None,
 };
 
 fn tail(values: &BTreeMap<u16, f64>) -> Vec<f32> {

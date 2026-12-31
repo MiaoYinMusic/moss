@@ -43,6 +43,7 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
     },
     live: || Box::new(Dynamics::default()),
     sketch,
+    own: None,
 };
 
 /// Its curve, and beside it what it takes away from a hit.

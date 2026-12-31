@@ -13,7 +13,11 @@ pub(super) mod look;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod notes;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod pages;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod reduction;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod strikes;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tags;
 

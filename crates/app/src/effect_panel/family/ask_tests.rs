@@ -15,15 +15,15 @@ use std::time::{Duration, Instant};
 const NARROW: Family = preview::NARROW;
 
 /// A song with windows whose devices are heard.
-struct Desk {
-    rig: Rig,
-    effects: Effects,
-    track: TrackId,
+pub(super) struct Desk {
+    pub rig: Rig,
+    pub effects: Effects,
+    pub track: TrackId,
 }
 
 impl Desk {
     /// An instrument that plays a chord on each beat of two bars.
-    fn with(instrument: Instrument, cx: &mut TestAppContext) -> (Self, SlotId) {
+    pub fn with(instrument: Instrument, cx: &mut TestAppContext) -> (Self, SlotId) {
         let mut rig = Rig::new("Anna");
         let track = rig.edit(|e| {
             let track = e.add_track(TrackKind::Instrument, "Chord", None)?;
@@ -56,7 +56,7 @@ impl Desk {
         self.rig.insert_effect(self.track, effect, None).unwrap()
     }
 
-    fn open(&self, slot: SlotId, family: &'static Family, cx: &mut TestAppContext) {
+    pub fn open(&self, slot: SlotId, family: &'static Family, cx: &mut TestAppContext) {
         let data = effects::panel(&self.rig, slot).unwrap();
         cx.update(|cx| {
             let panels = &self.effects.panels;
@@ -65,7 +65,7 @@ impl Desk {
     }
 
     /// Waits for the devices.
-    fn run(&mut self) {
+    pub fn run(&mut self) {
         let is_ready = |s: &Session, slot: &Slot| s.slot_state(slot.id).status == SlotStatus::Ready;
         let track = self.track;
         self.rig.until("the devices run", |s| {
@@ -76,19 +76,19 @@ impl Desk {
         });
     }
 
-    fn play(&mut self) {
+    pub fn play(&mut self) {
         self.run();
         self.rig.play_from(0);
     }
 
     /// The song goes on for so many milliseconds, and then the windows get a picture.
-    fn frame(&mut self, time: u64, cx: &mut TestAppContext) {
+    pub fn frame(&mut self, time: u64, cx: &mut TestAppContext) {
         self.rig.play_for(Duration::from_millis(time));
         cx.update(|cx| self.effects.frame(&self.rig, cx));
     }
 
     /// Reads what the window of this slot keeps.
-    fn own<T: Alive, R>(&self, slot: SlotId, cx: &TestAppContext, read: fn(&T) -> R) -> R {
+    pub fn own<T: Alive, R>(&self, slot: SlotId, cx: &TestAppContext, read: fn(&T) -> R) -> R {
         cx.read(|cx| {
             let panels = self.effects.panels.read(cx);
             let panel = panels.get(slot.raw()).unwrap().panel.read(cx);

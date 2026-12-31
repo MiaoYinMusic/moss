@@ -161,7 +161,6 @@ pub(in crate::effect_panel) struct Shown<'a> {
     /// Its `values` have only what the parameters do not know, such as the chord of a key.
     pub data: &'a PanelData,
     /// Its tempo makes milliseconds of a note value. The notes are asked again when it changes.
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub song: Song,
     pub open: Open,
     /// The settings at the press, while a hand is on a grip. A picture can show both.
@@ -189,7 +188,6 @@ impl Panel {
         seen(&live.read(cx).scales, name)
     }
 
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
     pub(in crate::effect_panel) fn own<'a, T: Alive>(&self, cx: &'a App) -> &'a T {
         let (_, live) = self.family.as_ref().expect("a family window");
@@ -197,7 +195,6 @@ impl Panel {
         own.downcast_ref().expect("the `Alive` of this family")
     }
 
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     /// Changes that. The controls and the pictures are drawn again. Panics if it is no `T`.
     pub(in crate::effect_panel) fn tell<T: Alive, R>(
         &self,

@@ -1,21 +1,28 @@
-//! Shared keyboard pictures, hit testing and the grips for a key range.
+//! What windows that show notes share: keyboards, the card with a range of keys, and times that
+//! follow the tempo.
 
-use super::{Frame, look, placed};
+use super::{Frame, heading, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour};
+use crate::effect_panel::family::live::{Picture, Shown};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Pos, Rect};
-use crate::widgets::{self, parameters::Parameters};
+use crate::widgets::{
+    self,
+    parameters::{Note, Parameters, ms, read_ms},
+};
 use gpui::{
     App, Div, Hsla, MouseButton, PathBuilder, Pixels, Window, canvas, div, linear_color_stop,
     linear_gradient, point, prelude::*, px, rgb, size,
 };
-
 use std::cell::Cell;
 use std::rc::Rc;
 
 const EDGE: u32 = 0xe8eaea;
 const OUTLINE: u32 = 0x3a3f41;
+const PALE: u32 = 0xc1f49a;
 const STRIP_HEIGHT: f32 = 24.;
+/// So much lower lies a key that is pressed.
+const TRAVEL: f32 = 3.;
 
 #[derive(Clone, Copy)]
 pub(in crate::effect_panel) struct Keys {
@@ -25,11 +32,37 @@ pub(in crate::effect_panel) struct Keys {
 
 #[derive(Default)]
 pub(in crate::effect_panel) struct Marks {
-    /// Keys outside are only outlines.
+    /// Keys outside are only outlines, unless they are pressed or sound.
     pub range: Option<(u8, u8)>,
-    /// Keys in a color of their own, sounding or pressed.
-    pub lit: Vec<(u8, u32)>,
+    /// The first look of a key counts.
+    pub lit: Vec<(u8, Look)>,
+    /// Keys with a thin green line around them.
+    pub edges: Vec<u8>,
     pub dots: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::effect_panel) enum Look {
+    /// Somebody holds it.
+    Pressed,
+    Sounds,
+    /// It belongs to a chord or a scale that does not sound now.
+    Tone,
+    /// Nothing comes out if somebody plays it.
+    Asleep,
+}
+
+impl Look {
+    fn colors(self, sharp: bool) -> [u32; 2] {
+        match (self, sharp) {
+            (Self::Pressed, _) => [0xffffff, 0xc4cbca],
+            (Self::Sounds, _) => [PALE, 0x96d269],
+            (Self::Tone, false) => [0x3c5c30, 0x304f26],
+            (Self::Tone, true) => [0x304f26, 0x203c1c],
+            (Self::Asleep, false) => [0x393e40, 0x303436],
+            (Self::Asleep, true) => [0x101213, 0x090b0c],
+        }
+    }
 }
 
 fn sharp(key: u8) -> bool {
@@ -58,43 +91,74 @@ impl Keys {
         })
     }
 
-    pub fn draw(self, b: Rect, marks: &Marks) -> Vec<Shape> {
+    pub fn draw(self, b: Rect, marks: &Marks, on: bool) -> Vec<Shape> {
         let mut shapes = Vec::new();
         for (sharps, default) in [(false, [0x5d6365, 0x484d4f]), (true, [0x1b1d1e, 0x101213])] {
             let mut faces = Vec::new();
-            let mut outlines = None;
-            let mut dots = None;
+            let [mut outlines, mut edges, mut dots] = [const { None }; 3];
             for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
-                if marks
-                    .range
-                    .is_some_and(|(lo, hi)| !(lo..=hi).contains(&key))
-                {
-                    if sharp(key) {
+                let look = marks.lit.iter().find(|(lit, _)| *lit == key);
+                let look = look.map(|&(_, look)| look);
+                let is_inside = (marks.range).is_none_or(|(lo, hi)| (lo..=hi).contains(&key));
+                if is_inside || matches!(look, Some(Look::Pressed | Look::Sounds)) {
+                    let mut place = rect;
+                    if look == Some(Look::Pressed) {
+                        place.origin.y += px(TRAVEL);
+                        place.size.height -= px(TRAVEL);
+                    }
+                    let colors = look.map_or(default, |look| look.colors(sharps));
+                    face(&mut faces, place, colors);
+                } else {
+                    if sharps {
                         // The outlines of the naturals end where a sharp lies on them.
                         face(&mut faces, rect, [0x121514; 2]);
                     }
                     let outlines = outlines.get_or_insert_with(PathBuilder::fill);
                     edge(outlines, rect, px(0.75));
-                } else {
-                    let colors = marks
-                        .lit
-                        .iter()
-                        .find(|&&(note, _)| note == key)
-                        .map_or(default, |&(_, color)| [color; 2]);
-                    face(&mut faces, rect, colors);
+                }
+                if marks.edges.contains(&key) {
+                    let edges = edges.get_or_insert_with(PathBuilder::fill);
+                    for inset in [0., 1.25] {
+                        let corners = self.corners(b, key, rect, px(inset));
+                        edges.add_polygon(&corners, true);
+                    }
                 }
                 if marks.dots.contains(&key) {
                     dot(dots.get_or_insert_with(PathBuilder::fill), rect);
                 }
             }
-            shapes.extend(fills(faces, true));
+            shapes.extend(fills(faces, on));
             shapes.extend(
-                [(outlines, OUTLINE), (dots, EDGE)]
+                [(outlines, OUTLINE), (edges, PALE), (dots, EDGE)]
                     .into_iter()
-                    .filter_map(|(path, color)| filled(path?, [color; 2], true)),
+                    .filter_map(|(path, color)| filled(path?, [color; 2], on)),
             );
         }
         shapes
+    }
+
+    /// The outline of what one sees of a key, `inset` inside of it. The sharps lie on the naturals.
+    fn corners(self, b: Rect, key: u8, rect: Rect, inset: Pixels) -> [Pos; 8] {
+        let rect = rect.inset(inset);
+        let beside = |other: Option<u8>| {
+            let other = other.filter(|&other| sharp(other))?;
+            self.place(b, other)
+        };
+        let (before, behind) = (beside(key.checked_sub(1)), beside(Some(key + 1)));
+        let left = before.map_or(rect.left(), |sharp| sharp.right() + inset);
+        let right = behind.map_or(rect.right(), |sharp| sharp.left() - inset);
+        let [below_left, below_right] =
+            [before, behind].map(|sharp| sharp.map_or(rect.top(), |sharp| sharp.bottom() + inset));
+        [
+            point(left, rect.top()),
+            point(right, rect.top()),
+            point(right, below_right),
+            point(rect.right(), below_right),
+            rect.bottom_right(),
+            rect.bottom_left(),
+            point(rect.left(), below_left),
+            point(left, below_left),
+        ]
     }
 
     pub fn at(self, b: Rect, at: Pos) -> Option<(u8, f32)> {
@@ -123,7 +187,7 @@ impl Keys {
             let mut faces = Vec::new();
             for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
                 let colors = if lit.contains(&key) {
-                    [0xc1f49a, 0x8cc860]
+                    [PALE, look::GREEN]
                 } else if (lo..=hi).contains(&key) {
                     inside
                 } else {
@@ -312,6 +376,128 @@ pub(in crate::effect_panel) fn range_grips(
     }))
 }
 
+/// All keys, for the strip in a [`range_card`].
+pub(in crate::effect_panel) const ALL: Keys = Keys {
+    from: 0,
+    count: 128,
+};
+
+fn strip_in((x, y, w, _): Frame) -> Frame {
+    (x + 44., y + 8., w - 52., STRIP_HEIGHT)
+}
+
+/// The controls of the card Keys: its name, the grips on the strip of keys, and fields for Low
+/// Key, High Key and whatever is `beside` them. It is 72 high. The strip itself is a
+/// [`range_picture`]. The card has no face, so name its frame in `Alive::grounds` unless it lies
+/// on another card.
+pub(in crate::effect_panel) fn range_card(
+    params: &Parameters,
+    frame: Frame,
+    ids: [u16; 2],
+    beside: &[u16],
+) -> Div {
+    let name = placed((8., 8., 36., STRIP_HEIGHT)).flex().items_center();
+    let fields = ids.iter().chain(beside);
+    let fields = fields.map(|&id| div().flex_1().min_w_0().child(look::datum(params, id)));
+    let fields = placed((8., 38., frame.2 - 16., 24.))
+        .flex()
+        .gap(px(4.))
+        .children(fields);
+    let strip = strip_in(frame);
+    let [low, high] = ids.map(|id| params.value(id).round() as u8);
+    let has_none = low > high;
+    let title = t!("Keys" as range);
+    let card = look::open_card(frame, n!("Keys"))
+        .aria_label(title)
+        .when(has_none, |card| card.aria_description(t!("Pass Through")))
+        .child(name.child(heading(title)))
+        .child(fields);
+    div()
+        .child(card)
+        .children(has_none.then(|| pass_through(strip, low, high)))
+        .child(range_grips(params, strip, ALL, ids))
+}
+
+/// No key is inside, so the device does nothing. It stands where the two grips leave most room.
+fn pass_through(strip: Frame, low: u8, high: u8) -> Div {
+    let b = Rect::new(Pos::default(), size(px(strip.2), px(strip.3)));
+    let middle = |key| ALL.place(b, key).map_or(0., |rect| rect.center().x.into());
+    let (left, right) = (middle(high), middle(low));
+    let rooms = [(0., left), (left, right), (right, strip.2)];
+    let (from, to) = rooms.into_iter().fold((0., 0.), |widest, room| {
+        if room.1 - room.0 > widest.1 - widest.0 {
+            room
+        } else {
+            widest
+        }
+    });
+    let word = div()
+        .debug_selector(|| "pass-through".into())
+        .text_size(px(11.))
+        .text_color(rgb(EDGE))
+        .child(t!("Pass Through"));
+    placed((strip.0 + from, strip.1, to - from, strip.3))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(word)
+}
+
+/// The strip of keys in a [`range_card`] with this frame. The keys in `lit` sound.
+pub(in crate::effect_panel) fn range_picture(
+    shown: &Shown,
+    frame: Frame,
+    ids: [u16; 2],
+    lit: Vec<u8>,
+) -> Picture {
+    let [low, high] = ids.map(|id| shown.heard[&id].round() as u8);
+    let on = shown.is_on;
+    let of = [&low, &high].into_iter().chain(&lit);
+    Picture {
+        at: strip_in(frame),
+        of: of.map(|&key| f64::from(key)).collect(),
+        draw: Box::new(move |b| ALL.strip(b, (low, high), &lit, on)),
+    }
+}
+
+/// The key that a window shows before somebody plays: C3, or the C in the range that is nearest to
+/// it, or else its lowest key.
+#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
+pub(in crate::effect_panel) fn example_key(low: u8, high: u8) -> u8 {
+    const MIDDLE: u8 = 60;
+    if low > high || (low..=high).contains(&MIDDLE) {
+        return MIDDLE;
+    }
+    let near = if low > MIDDLE {
+        low.next_multiple_of(12)
+    } else {
+        high / 12 * 12
+    };
+    if (low..=high).contains(&near) {
+        near
+    } else {
+        low
+    }
+}
+
+/// What the control of a length in ticks says: how long that is at this tempo. One types it as a
+/// time too, or as "480 ticks".
+pub(in crate::effect_panel) fn ticks_note(ticks: f64, bpm: f64) -> Note {
+    let per_tick = 60_000. / (bpm * 960.);
+    let count = ticks.round();
+    Note {
+        says: Some(ms(count * per_tick)),
+        tip: Some(t!("{count} ticks, follows the tempo", count)),
+        typed: Some(Rc::new(move |text| {
+            if let Some(count) = text.trim().strip_suffix(t!("ticks")) {
+                return count.trim().parse().ok();
+            }
+            read_ms(text).map(|time| (time / per_tick).round())
+        })),
+        ..Note::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +538,105 @@ mod tests {
             }
             assert_eq!(keys.at(b, point(b.left() - px(0.5), b.center().y)), None);
             assert_eq!(keys.at(b, point(b.right(), b.center().y)), None);
+        }
+    }
+
+    #[test]
+    fn a_key_shows_what_it_does_and_a_pressed_one_lies_lower() {
+        let keys = Keys { from: 60, count: 5 };
+        let b = bounds(140.);
+        let draw = |lit: &[(u8, Look)], range, edges: &[u8]| {
+            let marks = Marks {
+                range,
+                lit: lit.to_vec(),
+                edges: edges.to_vec(),
+                ..Marks::default()
+            };
+            keys.draw(b, &marks, true)
+        };
+        // Whether this key alone has this look, so many points lower than it lies at rest.
+        let has = |shapes: &[Shape], key: u8, look: Look, lower: f32| {
+            let mut place = keys.place(b, key).unwrap();
+            place.origin.y += px(lower);
+            place.size.height -= px(lower);
+            let mut face = PathBuilder::fill();
+            rectangle(&mut face, place);
+            let face = filled(face, look.colors(key == 61), true);
+            let face = format!("{:?}", face.unwrap());
+            shapes.iter().any(|shape| format!("{shape:?}") == face)
+        };
+        let lit = [
+            (60, Look::Pressed),
+            (61, Look::Tone),
+            (62, Look::Sounds),
+            (64, Look::Asleep),
+            (60, Look::Tone),
+        ];
+        let all = draw(&lit, None, &[]);
+        assert!(has(&all, 60, Look::Pressed, TRAVEL));
+        for (key, look) in &lit[1..4] {
+            assert!(has(&all, *key, *look, 0.), "{key}");
+        }
+        assert!(!has(&all, 60, Look::Tone, 0.), "the first look counts");
+
+        // One can still see a hand on a key that the device leaves alone.
+        let outside = draw(&lit, Some((63, 63)), &[]);
+        assert!(has(&outside, 60, Look::Pressed, TRAVEL));
+        assert!(has(&outside, 62, Look::Sounds, 0.));
+        assert!(!has(&outside, 64, Look::Asleep, 0.));
+
+        assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
+    }
+
+    #[test]
+    fn an_edge_goes_where_one_sees_the_key() {
+        let keys = Keys { from: 59, count: 7 };
+        let (b, inset) = (bounds(140.), px(0.5));
+        for key in 59..66 {
+            let rect = keys.place(b, key).unwrap();
+            let corners = keys.corners(b, key, rect, inset);
+            for (n, &from) in corners.iter().enumerate() {
+                let to = corners[(n + 1) % corners.len()];
+                for at in [from, (from + to) / 2.] {
+                    assert_eq!(keys.at(b, at).unwrap().0, key, "{at:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_time_in_ticks_is_read_as_it_is_said() {
+        let note = ticks_note(480., 120.);
+        assert_eq!(note.says.unwrap(), ms(250.));
+        assert!(note.tip.unwrap().contains("480"));
+        let read = note.typed.unwrap();
+        let said = format!("480 {}", t!("ticks"));
+        for text in ["250", " 250 ms", "0.25 s", &said] {
+            assert_eq!(read(text), Some(480.), "{text}");
+        }
+        assert_eq!(read("soon"), None);
+        // The same length is longer in a slower song, and one reads what one sees there.
+        let slow = ticks_note(960., 60.);
+        assert_eq!(slow.says.as_deref(), Some(&*ms(1000.)));
+        assert_eq!(slow.typed.unwrap()(&ms(1000.)), Some(960.));
+        assert_eq!(ticks_note(19., 120.).says.unwrap(), ms(9.9));
+    }
+
+    #[test]
+    fn the_example_is_the_c_next_to_the_middle_that_the_range_has() {
+        for (range, key) in [
+            ((0, 127), 60),
+            ((60, 60), 60),
+            ((61, 127), 72),
+            ((72, 80), 72),
+            ((0, 59), 48),
+            ((0, 11), 0),
+            ((61, 71), 61),
+            ((37, 47), 37),
+            ((121, 127), 121),
+            ((80, 40), 60),
+        ] {
+            assert_eq!(example_key(range.0, range.1), key, "{range:?}");
         }
     }
 

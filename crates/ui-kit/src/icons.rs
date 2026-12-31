@@ -87,6 +87,7 @@ icons! {
     Flex = r##"<path d="M4 5v14M20 5v14M12 9.5V19M4 12h4.6M15.4 12H20"/><path fill="#000" stroke-width="1.4" d="M9.6 4.5h4.8v2.6L12 9.6 9.6 7.1z"/>"##;
     ZoomVertical = r##"<path d="M12 4v16M8.8 7.2L12 4l3.2 3.2M8.8 16.8L12 20l3.2-3.2"/>"##;
     ZoomHorizontal = r##"<path d="M4 12h16M7.2 8.8L4 12l3.2 3.2M16.8 8.8L20 12l-3.2 3.2"/>"##;
+    Die = r##"<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path stroke-width="2.4" d="M8 8v.01M16 8v.01M12 12v.01M8 16v.01M16 16v.01"/>"##;
     Velocity = r##"<path d="M5.5 20v-6M12 20V9.5M18.5 20V6.5"/><circle fill="#000" cx="5.5" cy="12.5" r="1.2"/><circle fill="#000" cx="12" cy="8" r="1.2"/><circle fill="#000" cx="18.5" cy="5" r="1.2"/>"##;
     // Small signs.
     Lock = r##"<rect fill="#000" x="5.5" y="11" width="13" height="8.5" rx="2"/><path stroke-width="2.2" d="M8.3 10.5V8.2a3.7 3.7 0 0 1 7.4 0v2.3"/>"##;

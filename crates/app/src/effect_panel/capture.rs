@@ -2,11 +2,12 @@
 
 use super::*;
 use crate::offline_session::TempProfile;
+use crate::presenters::effects;
 use family::{example as examples, preview as families};
 use gpui::{FocusHandle, HeadlessAppContext, Keystroke};
-use moss_project_model::{BuiltIn, Device, Editor, TrackKind};
-use moss_project_session::Profile;
+use moss_project_model::{BuiltIn, Device, EditError, Editor, Person, PersonId, SlotId, TrackKind};
 use moss_project_session::instrument_presets::{InstrumentPresets, load};
+use moss_project_session::{Profile, Session};
 use std::process::ExitCode;
 
 /// A picture of a window. `browse` opens its presets, `prepare` gives it other numbers and sound,
@@ -19,6 +20,8 @@ pub(super) struct FamilyCapture {
     pub browse: bool,
     pub prepare: Option<Prepare>,
     pub input: Option<Input>,
+    /// How the knobs of a MIDI effect are turned. Its pictures come from a player.
+    pub knobs: &'static [(u16, Option<f64>)],
 }
 
 pub(super) type Prepare = fn(&mut Panels, PanelData, &mut Context<Panels>);
@@ -33,15 +36,17 @@ impl FamilyCapture {
             browse: false,
             prepare: None,
             input: None,
+            knobs: &[],
         }
     }
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 4] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 5] = [
     examples::captures::ROWS,
     examples::dynamics::captures::ROWS,
     examples::notes::captures::ROWS,
+    examples::random::captures::ROWS,
     families::captures::ROWS,
 ];
 
@@ -112,6 +117,10 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         (Some(family), Some((profile, _))) => picture_sound(family.device, family.browse, profile)?,
         _ => Sound::default(),
     };
+    let midi = match family.map(|family| (family.device, family.knobs)) {
+        Some((Face::Midi(effect), knobs)) => Some(midi_song(effect, knobs)?),
+        _ => None,
+    };
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         std::sync::Arc::new(()),
@@ -136,6 +145,14 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
                     None => {
                         let family = family.expect("a family capture");
                         let mut panels = Panels::default();
+                        if let Some((session, slot, _)) = &midi {
+                            let data = effects::panel(session, *slot).expect("its window");
+                            panels.open_as(data, Some(family.family), cx);
+                            effects::tell(session, *slot, effects::song(session), |news| {
+                                panels.hear(slot.raw(), news, cx);
+                            });
+                            return panels;
+                        }
                         let mut data = families::data(family.device, 1, sound);
                         if !family.browse {
                             data.automated.clear();
@@ -196,6 +213,27 @@ pub(super) fn open_list(panels: &Entity<Panels>, id: u16, w: &mut Window, cx: &m
     parameters(panels, cx).update(cx, |params, cx| {
         params.apply(id, click, Pos::default(), w, cx)
     });
+}
+
+/// A silent song with this effect in front of an instrument. The folder goes last.
+fn midi_song(
+    effect: MidiEffect,
+    knobs: &[(u16, Option<f64>)],
+) -> Result<(Session, SlotId, TempProfile), String> {
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let make = |editor: &mut Editor| {
+        let track = editor.add_track(TrackKind::Instrument, "Vocals", None)?;
+        let slot = editor.insert_midi_effect(track, effect, None)?;
+        editor.turn_knobs(slot, knobs)?;
+        Ok(slot)
+    };
+    let slot = make(&mut editor).map_err(|error: EditError| error.to_string())?;
+    let profile = TempProfile::new()?;
+    Ok((profile.session(editor)?, slot, profile))
 }
 
 /// Fake song and preset files for the picture. The sound never reaches an audio engine.

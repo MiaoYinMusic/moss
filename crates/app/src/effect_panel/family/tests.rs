@@ -794,12 +794,12 @@ fn midi_effects_turn_in_whole_numbers(cx: &mut TestAppContext) {
             .parameters
             .clone()
     });
-    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(3032) {
+    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(4323) {
         cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
         cx.run_until_parked();
     }
     assert!(page_key(cx, &view, &key("up")));
-    cx.read(|cx| assert_eq!(params.read(cx).value(3032), 41.));
+    cx.read(|cx| assert_eq!(params.read(cx).value(4323), 41.));
 }
 
 /// The older windows of these devices have another size.

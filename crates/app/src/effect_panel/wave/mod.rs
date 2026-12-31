@@ -433,6 +433,9 @@ impl Panel {
         if let Some(edit) = edit {
             cx.emit(self.event(edit, cx));
         }
+        if let Some(event) = self.finish_numbers(cx) {
+            cx.emit(event);
+        }
         if let Some(pairs) = self.amounts.clone() {
             let edit = pairs.update(cx, |p, cx| p.finish_hidden(&ids(amounts()), cx));
             edit.into_iter().for_each(|edit| self.turned(&edit, cx));
