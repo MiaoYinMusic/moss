@@ -7863,6 +7863,9 @@ msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{
 msgid "Somebody else has edited the song at the same moment as you. Moss has put both together, but could not save that yet: {error}. Check that the disk is connected and has free space. The others get it after your next edit."
 msgstr "有人和你同时编辑了歌曲。Moss 已经把两者合在一起，但还没能存储：{error}。请检查磁盘是否已连接、是否有可用空间。你下次编辑之后，其他人就会收到。"
 
+msgid "Somebody else is in there"
+msgstr "有其他人在里面"
+
 msgid "Somebody has changed these samples meanwhile. Try again."
 msgstr "期间有人更改了这些采样。请再试一次。"
 

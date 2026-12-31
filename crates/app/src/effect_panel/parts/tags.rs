@@ -121,8 +121,8 @@ struct Placed {
     handle: Option<AnyElement>,
 }
 
-/// The names that have room, and always that of a grip in the hand. `taken` is what they must not
-/// cover, inside this canvas.
+/// The names that have room, and always that of a grip in a hand, here or that of somebody else.
+/// `taken` is what they must not cover, inside this canvas.
 pub(in crate::effect_panel) fn names(
     names: Vec<Name>,
     taken: Vec<Rect>,
@@ -134,6 +134,7 @@ pub(in crate::effect_panel) fn names(
             name: size(line.width + px(2. * INSET), px(LINE)),
             has_grip: name.has_grip,
             is_held: name.is_held,
+            is_of_others: name.hand.is_some() && !name.is_held,
             side: name.side,
             bounds: name.bounds,
         });
@@ -206,17 +207,20 @@ struct Grip {
     name: Size<Pixels>,
     has_grip: bool,
     is_held: bool,
+    /// Somebody else holds it, and one's own hand does not.
+    is_of_others: bool,
     side: Side,
     bounds: Option<Rect>,
 }
 
-/// Names clear the grips, each other and what is `taken`. That of a grip in the hand comes first.
+/// Names clear the grips, each other and what is `taken`. That of a grip in the hand comes first,
+/// and then those that somebody else holds.
 fn name_places(grips: &[Grip], mut taken: Vec<Rect>, within: Rect) -> Vec<(usize, Rect)> {
     // Even a grip later in the list needs its whole target free.
     let real = grips.iter().filter(|grip| grip.has_grip);
     taken.extend(real.map(|grip| target(grip.at)));
     let mut order: Vec<_> = grips.iter().enumerate().collect();
-    order.sort_by_key(|(_, grip)| !grip.is_held);
+    order.sort_by_key(|(_, grip)| (!grip.is_held, !grip.is_of_others));
     let mut placed = Vec::new();
     for (index, grip) in order {
         if let Some(place) = place(grip, &taken, within) {
@@ -230,13 +234,16 @@ fn name_places(grips: &[Grip], mut taken: Vec<Rect>, within: Rect) -> Vec<(usize
 fn place(grip: &Grip, taken: &[Rect], within: Rect) -> Option<Rect> {
     let is_free = |b: &Rect| taken.iter().all(|other| !b.intersects(other));
     let first = beside(grip);
+    let is_sure = grip.is_held || grip.is_of_others;
+    let at_any_rate = |within| is_sure.then(|| moved_into(first[0], within));
     let Some(bounds) = grip.bounds else {
         let mut fitting = first.iter().copied().filter(|&b| fits(b, within));
-        return match grip.is_held {
+        let place = match grip.is_held {
             // It does not jump during a pull.
-            true => fitting.next().or(Some(moved_into(first[0], within))),
+            true => fitting.next(),
             false => fitting.find(is_free),
         };
+        return place.or_else(|| at_any_rate(within));
     };
     let bounds = bounds.intersect(&within);
     let mut best = None::<(f32, Rect)>;
@@ -255,7 +262,7 @@ fn place(grip: &Grip, taken: &[Rect], within: Rect) -> Option<Rect> {
         }
     }
     let place = best.map(|(_, place)| place);
-    place.or_else(|| grip.is_held.then(|| moved_into(first[0], bounds)))
+    place.or_else(|| at_any_rate(bounds))
 }
 
 fn moved_into(b: Rect, bounds: Rect) -> Rect {
@@ -337,6 +344,7 @@ mod tests {
             name: size(px(width), px(height)),
             has_grip: true,
             is_held: false,
+            is_of_others: false,
             side: Side::Right,
             bounds: None,
         }
@@ -348,6 +356,28 @@ mod tests {
             places[index] = Some(place);
         }
         places
+    }
+
+    /// With their name it is longer than it was a moment ago, and must not go for want of room.
+    #[test]
+    fn the_name_of_a_grip_that_somebody_else_holds_is_always_there() {
+        let within = rect(0., 0., 100., 26.);
+        for bounds in [None, Some(within)] {
+            let crowd = [20., 50., 80.].map(|x| Grip {
+                bounds,
+                ..grip(x, 13., 40., 10.)
+            });
+            assert_eq!(places(&crowd, &[], within), [None; 3], "there is no room");
+            let mut others = crowd;
+            others[0].is_of_others = true;
+            let there = places(&others, &[], within);
+            assert!(there[0].is_some_and(|place| fits(place, within)));
+            // One's own is the first to choose.
+            others[2].is_held = true;
+            let order = name_places(&others, Vec::new(), within);
+            let order: Vec<_> = order.into_iter().map(|(index, _)| index).collect();
+            assert_eq!(order, [2, 0]);
+        }
     }
 
     #[test]

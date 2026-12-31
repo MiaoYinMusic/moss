@@ -735,7 +735,7 @@ fn a_note_supplies_the_display_and_reads_typed_values_first(cx: &mut TestAppCont
         assert!(!p.set_notes([(1, note)].into()));
         p.sync(&Values::new(), &[1].into());
         assert_eq!(p.says(1), crate::t!("Off"));
-        let description = p.description(1).unwrap();
+        let description = p.description(&[1]).unwrap();
         assert!(description.contains(crate::t!("Automated")));
         assert!(description.contains("Anna"));
         assert!(description.contains(crate::t!("Off")));
@@ -769,7 +769,7 @@ fn a_tip_tells_more_of_a_value_until_the_control_has_no_effect(cx: &mut TestAppC
             "Gain · 480 ticks"
         );
         assert_eq!(p.hint(Some("Gain".into()), &[3]).unwrap(), "Gain");
-        assert_eq!(p.description(1).unwrap(), "480 ticks");
+        assert_eq!(p.description(&[1]).unwrap(), "480 ticks");
         let note = Note {
             quiet: Some(crate::t!("Off")),
             ..note

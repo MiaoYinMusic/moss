@@ -503,6 +503,25 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
     whole.close(cx);
 }
 
+/// Its clock takes what is held to the session, from where the others hear of it.
+#[gpui::test]
+fn the_window_of_a_song_tells_what_is_held_in_it(cx: &mut TestAppContext) {
+    let (whole, cx) = Whole::open(cx, Effect::Reverb, &example::REVERB, None);
+    let knob = cx.debug_bounds("knob-2").unwrap().center();
+    cx.simulate_mouse_down(knob, MouseButton::Left, Modifiers::none());
+    for _ in 0..3 {
+        cx.update(|w, cx| whole.shell.update(cx, |shell, cx| shell.tick(w, cx)));
+    }
+    let me = cx.read(|cx| whole.document.read(cx).session().people()[0].clone());
+    let hand = moss_project_session::Hand {
+        device: whole.slot,
+        numbers: [Some(2), None],
+    };
+    assert_eq!((me.is_me, me.hand), (true, Some(hand)));
+    cx.simulate_mouse_up(knob, MouseButton::Left, Modifiers::none());
+    whole.close(cx);
+}
+
 #[gpui::test]
 fn tab_is_the_pedal_while_musical_typing_is_open(cx: &mut TestAppContext) {
     let (whole, cx) = Whole::open(cx, Effect::Reverb, &example::REVERB, None);
