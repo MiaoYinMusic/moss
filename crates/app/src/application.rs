@@ -1646,6 +1646,33 @@ mod tests {
 
     #[cfg(not(windows))]
     #[gpui::test]
+    fn a_window_that_leaves_full_screen_has_room_for_a_larger_song(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &["--demo"], cx);
+        let window = cx.windows()[0];
+        let toggle = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let wait = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(5));
+            cx.run_until_parked();
+        };
+        toggle(cx);
+        choose_size(150, cx);
+        wait(cx);
+        let inside = |cx: &mut TestAppContext| (sizes(cx)[0].1, sizes(cx)[0].2);
+        assert_eq!(inside(cx).0, 1440. / 1.5, "the system has it");
+        toggle(cx);
+        wait(cx);
+        let least: Size<f32> = MIN_WINDOW.map(f32::from);
+        assert_eq!(inside(cx).0, least.width);
+        assert!(inside(cx).1 >= least.height);
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
     fn another_setting_leaves_the_size_of_the_interface_alone(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         begin(&rig, &["--demo"], cx);

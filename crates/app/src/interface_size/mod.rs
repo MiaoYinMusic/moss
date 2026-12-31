@@ -9,9 +9,11 @@ mod platform;
 #[cfg(test)]
 mod tests;
 
+use std::time::Duration;
+
 use gpui::{
-    AnyWindowHandle, App, Application, Bounds, Entity, Pixels, Point, Size, Window, WindowBounds,
-    point, px,
+    AnyWindowHandle, App, Application, AsyncWindowContext, Bounds, Entity, Pixels, Point, Size,
+    Window, WindowBounds, point, px,
 };
 pub use moss_ui_kit::interface_size::{InterfaceSize, of};
 
@@ -28,6 +30,9 @@ pub const SIZES: &[u16] = match cfg!(windows) {
     true => &[USUAL],
     false => &[USUAL, 110, 125, 150, 175, 200],
 };
+
+/// How often Moss looks whether a window has left full screen.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// Instead of `gpui_platform::application`, so that all windows follow `size`.
 pub fn application(size: &InterfaceSize) -> Application {
@@ -198,26 +203,58 @@ fn resize(handle: AnyWindowHandle, change: f32, cx: &mut App) -> gpui::Result<()
             window.bounds_changed(cx);
         }
         let Some(needs) = needs(handle) else { return };
-        // Another screen can be the one with room for this size.
-        let room = room(window, cx);
-        let within = |it: Size<Pixels>| room.map_or(it, |room| it.min(&room));
-        let wanted = within(match needs.fits_its_contents {
+        #[cfg(target_os = "macos")]
+        if let Some(place) = needs.buttons {
+            window.set_traffic_light_position(window_buttons(place, cx));
+        }
+        let wanted = match needs.fits_its_contents {
             true => contents,
             false => window.viewport_size().max(&needs.least),
-        });
-        let is_free = !window.is_fullscreen() && !window.is_maximized();
-        let is_resized = is_free && wanted != window.viewport_size();
-        if is_resized {
-            window.resize(wanted);
-            window.bounds_changed(cx);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(place) = needs.buttons {
-                window.set_traffic_light_position(window_buttons(place, cx));
-            }
-            let least = within(needs.least).map(|v| of(cx).to_system(v));
-            crate::macos::settle_window(window, least, is_resized, cx);
+        };
+        settle(wanted, needs.least, window, cx);
+        if !is_free(window) {
+            settle_later(needs.least, window, cx);
         }
     })
+}
+
+fn is_free(window: &Window) -> bool {
+    !window.is_fullscreen() && !window.is_maximized()
+}
+
+fn settle(wanted: Size<Pixels>, least: Size<Pixels>, window: &mut Window, cx: &mut App) {
+    // Another screen can be the one with room for this size.
+    let room = room(window, cx);
+    let within = |it: Size<Pixels>| room.map_or(it, |room| it.min(&room));
+    let wanted = within(wanted);
+    let is_resized = is_free(window) && wanted != window.viewport_size();
+    if is_resized {
+        window.resize(wanted);
+        window.bounds_changed(cx);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let least = within(least).map(|v| of(cx).to_system(v));
+        crate::macos::settle_window(window, least, is_resized, cx);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = least;
+}
+
+/// After full screen, a window is as large on the screen as before it. By then that can be too
+/// little for what it shows.
+fn settle_later(least: Size<Pixels>, window: &Window, cx: &App) {
+    let wait = async move |cx: &mut AsyncWindowContext| {
+        loop {
+            cx.background_executor().timer(LOOK).await;
+            if cx.update(|window, _| is_free(window))? {
+                break;
+            }
+        }
+        // The system can still be on its way there.
+        cx.background_executor().timer(LOOK).await;
+        cx.update(|window, cx| settle(window.viewport_size().max(&least), least, window, cx))
+    };
+    // Without the window there is nothing to do.
+    window.spawn(cx, wait).detach();
 }
