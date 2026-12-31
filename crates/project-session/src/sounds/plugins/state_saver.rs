@@ -464,7 +464,9 @@ fn read_no_more_than(path: &Path, most: u64) -> io::Result<Vec<u8>> {
     if size > most {
         return Err(io::Error::other("the file is larger than 2 GB"));
     }
-    let mut bytes = Vec::with_capacity(size as usize);
+    let mut bytes = Vec::new();
+    // Only this one slot has no settings if there is not enough memory for them.
+    bytes.try_reserve_exact(size as usize)?;
     file.take(most).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
