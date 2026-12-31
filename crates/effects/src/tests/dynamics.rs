@@ -1322,3 +1322,16 @@ fn closed_gates_and_quiet_compressors_sleep() {
         rests(device, Limiter, turned, &x);
     }
 }
+
+#[test]
+fn a_curve_begins_to_bend_where_its_knee_begins() {
+    for (character, knee, wanted) in [(DIGITAL, 6., 6.), (OPTO, 6., 10.), (OPTO, 20., 20.)] {
+        let (_, c) = create(Compressor, RATE, &[(0, -30.), (2, knee), (20, character)]);
+        let value = |id| c.get(id);
+        let bend = compressor_knee(&value);
+        assert_eq!(bend, wanted);
+        let taken = |level| level - compressor_curve(&value, level);
+        near(taken(-30. - bend * 0.5), 0., 1e-9, "before the knee");
+        assert!(taken(-30. - bend * 0.5 + 1.) > 0.01, "in the knee");
+    }
+}

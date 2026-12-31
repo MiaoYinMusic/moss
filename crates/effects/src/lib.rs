@@ -15,7 +15,7 @@ mod reverb;
 
 pub use delay::{Echo, delay_echoes, delay_times};
 pub use dynamics::{
-    Loudness, Piece, TRUE_PEAK_PHASES, answer, compressor_curve, matching_makeup,
+    Loudness, Piece, TRUE_PEAK_PHASES, answer, compressor_curve, compressor_knee, matching_makeup,
     side_filter_response,
 };
 pub use eq::{EqChannels, EqCurve, EqType};
