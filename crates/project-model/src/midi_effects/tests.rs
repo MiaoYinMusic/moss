@@ -859,6 +859,9 @@ fn a_line_says_which_step_of_the_pattern_begins_there() {
         let steps = lines.numbers.iter().map(|number| *number as usize % 11);
         let told: Vec<_> = lines.ticks.iter().copied().zip(steps).collect();
         assert_eq!(told, shown, "{values:?}");
+        // It does not end with the lanes, because each can have a length of its own.
+        chain.stages[0].knobs.insert(4005, 7.);
+        assert_eq!(chain.lines_from(0, shown.len()).unwrap(), lines);
         // In the middle of a pattern it goes on counting.
         let middle = chain.lines_from(shown[9].0, 5).unwrap();
         assert_eq!(middle.numbers, lines.numbers[9..14], "{values:?}");

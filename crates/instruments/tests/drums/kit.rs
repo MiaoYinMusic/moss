@@ -421,7 +421,7 @@ fn the_curve_of_the_filter_is_what_a_pad_loses() {
                 level(&cut, hertz) - level(&open, hertz),
                 pad_filter(filter, hertz),
             );
-            if shown > -40. {
+            if shown.max(heard) > -40. {
                 assert!(
                     (heard - shown).abs() < 0.2,
                     "{filter} at {hertz}: {heard} {shown}"
