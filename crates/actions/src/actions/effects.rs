@@ -14,8 +14,9 @@ use moss_project_model::{
     Automated, BuiltIn, Device, DrawnSteps, MIDI_STEPS, MidiEffect, NoteName, Slot, SlotId,
     StepLane, TrackId,
 };
+use moss_project_session::instrument_presets::load_with;
 use moss_project_session::wave_synth::{is_wave_synth, stored};
-use moss_project_session::{Instrument, ParameterInfo, Session, eq_bands, preset_knobs, presets};
+use moss_project_session::{FactoryDevice, ParameterInfo, Session, eq_bands};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -120,11 +121,8 @@ impl Catalog {
         match found.as_slice() {
             [device] => Ok((*device).clone()),
             [] => {
-                let built_in = Effect::ALL
-                    .iter()
-                    .map(|e| e.name())
-                    .chain(Instrument::known().iter().map(|i| i.name()))
-                    .chain(MidiEffect::ALL.into_iter().map(|fx| fx.name()))
+                let built_in = FactoryDevice::all()
+                    .map(FactoryDevice::name)
                     .collect::<Vec<_>>()
                     .join(", ");
                 Err(Problem::new(format!(
@@ -150,28 +148,17 @@ impl Catalog {
 }
 
 pub(crate) fn built_in(name: &str) -> Option<Device> {
-    if let Some(e) = Effect::ALL
-        .iter()
-        .find(|e| e.name().eq_ignore_ascii_case(name))
-    {
-        return Some(Device::BuiltIn(BuiltIn {
-            effect: e.number(),
-            name: e.name().into(),
-        }));
-    }
-    if let Some(i) = (Instrument::known().iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
-        return Some(Device::Instrument {
-            number: i.number(),
-            name: i.name().into(),
-        });
-    }
-    if let Some(fx) = MidiEffect::ALL
-        .into_iter()
-        .find(|fx| fx.name().eq_ignore_ascii_case(name))
-    {
-        return Some(Device::MidiFx(fx));
-    }
-    None
+    Some(match FactoryDevice::named(name)? {
+        FactoryDevice::Fx(effect) => Device::BuiltIn(BuiltIn {
+            effect: effect.number(),
+            name: effect.name().into(),
+        }),
+        FactoryDevice::Instrument(instrument) => Device::Instrument {
+            number: instrument.number(),
+            name: instrument.name().into(),
+        },
+        FactoryDevice::Midi(effect) => Device::MidiFx(effect),
+    })
 }
 
 pub(crate) fn title(p: &Parameter) -> String {
@@ -278,7 +265,7 @@ const OLD_NAMES: [(&str, &str); 4] = [
 ];
 
 /// The same for presets. Those of the Sampler had the names of its modes.
-const OLD_PRESETS: [(&str, &str); 3] = [
+pub(super) const OLD_PRESETS: [(&str, &str); 3] = [
     ("Classic", "Plain Notes"),
     ("One Shot", "Whole Hits"),
     ("Slice", "Loop Pieces"),
@@ -412,38 +399,13 @@ pub(super) fn apply(
     knobs: Option<&Knobs>,
     new: bool,
 ) -> Result<Vec<&'static Parameter>, Problem> {
-    let slot = s.project().slot(id);
-    let is_wave_synth = slot.is_some_and(|slot| is_wave_synth(&slot.device));
-    // Its presets are files, and one of them writes a whole sound by itself.
-    let preset = match preset {
-        Some(name) if is_wave_synth => {
-            super::presets::load(s, id, name)?;
-            None
-        }
-        _ => preset,
-    };
+    let preset = preset.map(|name| super::presets::find(s, id, name));
+    let preset = preset.transpose()?;
     let slot = s
         .project()
         .slot(id)
         .ok_or_else(|| Problem::new("choose a slot from look"))?;
     let device = &slot.device;
-    let index = preset.map(|name| {
-        let list: Vec<_> = presets(device).iter().map(|preset| preset.name).collect();
-        let find = |name: &str| (list.iter()).position(|it| it.eq_ignore_ascii_case(name));
-        let mut old = OLD_PRESETS.iter();
-        let index = find(name.trim()).or_else(|| {
-            let (_, new) = old.find(|(old, _)| old.eq_ignore_ascii_case(name.trim()))?;
-            find(new)
-        });
-        index.ok_or_else(|| {
-            if list.is_empty() {
-                Problem::new(format!("{} has no presets.", device.name()))
-            } else {
-                Problem::new(format!("Choose a preset from {}", list.join(", ")))
-            }
-        })
-    });
-    let index = index.transpose()?;
     let Some(parameters) = moss_project_session::built_in_parameters(device) else {
         if knobs.is_some() {
             return Err(Problem::new(
@@ -453,7 +415,10 @@ pub(super) fn apply(
         return Ok(vec![]);
     };
     let modulations = moss_project_session::modulations(device);
-    let mut values = if new && let Some(e) = own_effect(device) {
+    let mut values = if new
+        && preset.is_none()
+        && let Some(e) = own_effect(device)
+    {
         Session::effect_defaults(s.project(), slot.track, e)
     } else {
         vec![]
@@ -478,12 +443,12 @@ pub(super) fn apply(
     let asked = values.len();
     // The Q that goes with a Type depends on what the preset has there.
     let mut there = slot.clone();
-    let preset_knobs = index.and_then(|index| preset_knobs(device, index));
-    there.knobs.extend(preset_knobs.into_iter().flatten());
+    there.knobs.extend(preset.iter().flat_map(|it| it.knobs()));
     let values = eq_bands::with_usual_q(&there, &values);
-    match index {
+    let is_wave_synth = is_wave_synth(device);
+    match &preset {
         // Of two people who load a preset at the same time, one has all of it with these knobs.
-        Some(index) => Session::load_preset_with(s.editor, id, index, &values)?,
+        Some(preset) => load_with(s.editor, id, preset, &values)?,
         None if values.is_empty() => {}
         None => eq_bands::write_knobs(s.editor, id, &values)?,
     }
@@ -491,10 +456,12 @@ pub(super) fn apply(
         let has_come_along = values[asked..].iter().any(|(id, _)| *id == p.id);
         seen.contains_key(&p.id) || has_come_along
     };
-    // A preset sets all knobs, but most of the 328 of the Drums only to their default.
+    // A preset sets all knobs, but most of the 328 of the Drums only to their default. Of a Wave
+    // Synth even the others are too many.
+    let has_told = preset.is_some() && !is_wave_synth;
     let tells = |p: &Parameter| is_turned(s, id, p) || is_moved(s, id, p);
     Ok((parameters.iter())
-        .filter(|p| is_named(p) || preset.is_some() && tells(p))
+        .filter(|p| is_named(p) || has_told && tells(p))
         .chain(modulations.iter().filter(is_named))
         .collect())
 }
@@ -572,7 +539,7 @@ fn index(
     }
 }
 
-/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
+/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Wave Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
 /// Returns supplied knobs by slot, and with a preset also those that differ from the default or that a curve moves. Read knobs with slot set to a built-in name for defaults before inserting.
@@ -587,7 +554,7 @@ struct Add {
     /// Count from 1 separately for MIDI and audio effects. Omit to append.
     #[schemars(range(min = 1))]
     position: Option<usize>,
-    /// Name from read presets. Load before turning knobs.
+    /// Name from read presets, including ones the person saved. Load before turning knobs.
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8 D"}.
     knobs: Option<Knobs>,
@@ -637,7 +604,7 @@ struct Set {
     /// Track or bus feeding the detector of a Compressor, Gate, EQ or plug-in. Null disconnects it.
     #[serde(default, deserialize_with = "super::nullable")]
     side_chain: Option<Option<TrackRef>>,
-    /// Name from read presets. Load before turning knobs.
+    /// Name from read presets, including ones the person saved. Load before turning knobs.
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8 D"}.
     knobs: Option<Knobs>,
@@ -753,7 +720,7 @@ impl Act for Move {
 struct Replace {
     slot: String,
     effect: String,
-    /// Name from read presets. Load before turning knobs.
+    /// Name from read presets, including ones the person saved. Load before turning knobs.
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8 D"}.
     knobs: Option<Knobs>,

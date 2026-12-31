@@ -745,12 +745,7 @@ impl Project {
         self.midi_chain_with(track, |_| None, None)
     }
     /// What a slot has besides its knobs, with the steps that somebody draws.
-    pub fn midi_fields(
-        &self,
-        slot: SlotId,
-        drawn: Option<&DrawnSteps>,
-    ) -> Option<BTreeMap<u16, f64>> {
-        let slot = self.slot(slot)?;
+    pub fn midi_fields(slot: &Slot, drawn: Option<&DrawnSteps>) -> Option<BTreeMap<u16, f64>> {
         let effect = slot.device.midi_effect()?;
         let mut fields = slot.knobs.clone();
         if let Some(drawn) = drawn.filter(|drawn| drawn.slot == slot.id) {
@@ -825,14 +820,14 @@ impl Project {
     /// and also if the effect is off.
     pub fn midi_preview(
         &self,
-        slot: SlotId,
+        slot: &Slot,
         held: impl Fn(Automated) -> Option<f64>,
         drawn: Option<&DrawnSteps>,
         notes: &[crate::PlayNote],
         until: Ticks,
     ) -> Option<Vec<crate::PlayNote>> {
         let chain = MidiChain {
-            stages: vec![self.midi_stage(self.slot(slot)?, &held, drawn)?],
+            stages: vec![self.midi_stage(slot, &held, drawn)?],
             bars: self.bars().clone(),
             keys: self.keys().clone(),
             tempo: self.tempo().clone(),

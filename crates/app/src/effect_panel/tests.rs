@@ -5,6 +5,17 @@ use crate::application::MIN_WINDOW;
 use gpui::{FocusHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 use std::{cell::Cell, rc::Rc};
 
+#[test]
+fn the_front_window_always_moves_and_the_two_behind_take_turns() {
+    let mut count = 0;
+    for behind in [1, 0, 1, 0] {
+        assert_eq!(
+            super::turn(vec![0, 1, 2], &mut count),
+            [Some(2), Some(behind)],
+        );
+    }
+}
+
 fn data(effect: Effect) -> PanelData {
     PanelData {
         slot: 7,
@@ -13,9 +24,11 @@ fn data(effect: Effect) -> PanelData {
         track: "Vocal".into(),
         side_chain: None,
         bypassed: false,
-        preset: None,
         values: BTreeMap::new(),
         automated: BTreeSet::new(),
+        sound: Sound::default(),
+        is_tried: false,
+        fitted: Vec::new(),
         wave: WaveView::default(),
     }
 }
@@ -30,7 +43,7 @@ fn setup(cx: &mut TestAppContext, effect: Effect) -> (Entity<Panels>, &mut Visua
     (view, cx)
 }
 
-fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
+pub(super) fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
     cx.debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"))
         .center()
@@ -41,7 +54,21 @@ pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.simulate_click(at, Modifiers::none());
 }
 
-fn double(cx: &mut VisualTestContext, id: &'static str) {
+/// The name of what has the keys, as a screen reader says it.
+pub(super) fn name_in_focus(cx: &mut VisualTestContext) -> String {
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let node = tree["gpui_focus"].as_str().map(|id| &tree["nodes"][id]);
+    let name = node.and_then(|node| node["aria"]["label"].as_str());
+    name.unwrap_or_default().to_owned()
+}
+
+pub(super) fn double(cx: &mut VisualTestContext, id: &'static str) {
     let position = center(cx, id);
     cx.simulate_event(MouseDownEvent {
         position,
@@ -336,8 +363,7 @@ fn only_changed_readings_notify(cx: &mut TestAppContext) {
             v.set_data(vec![data(Effect::Gain)], cx);
             v.set_values(7, &BTreeMap::from([(0, 0.)]), cx);
             v.set_meters(
-                7,
-                Meters {
+                |_| Meters {
                     input: [input; 2],
                     output: [0.6, 0.3],
                     level: 0.,
@@ -2251,11 +2277,15 @@ fn each_preset_has_its_name_and_its_use_in_chinese() {
     let effects = Effect::ALL.iter().map(|&it| Face::Fx(it));
     let midi = moss_project_model::MidiEffect::ALL.map(Face::Midi);
     let instruments = moss_project_session::Instrument::ALL.map(Face::Instrument);
+    // The Wave Synth has its names in English everywhere.
+    let instruments =
+        { instruments.into_iter() }.filter(|it| *it != Face::Instrument(Instrument::WaveSynth));
     for device in effects.chain(midi).chain(instruments) {
         for preset in device.presets() {
             let name = format!("\n\nmsgctxt \"preset\"\nmsgid \"{}\"\n", preset.name);
             assert!(words.contains(&name), "{device:?}: {}", preset.name);
-            if let Some(text) = preset.good_for {
+            let text = preset.good_for();
+            if !text.is_empty() {
                 let entry = format!("\n\nmsgid \"{text}\"\n");
                 assert!(words.contains(&entry), "{device:?}: {text}");
             }

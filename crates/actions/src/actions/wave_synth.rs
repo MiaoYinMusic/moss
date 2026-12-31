@@ -5,11 +5,10 @@ use std::collections::BTreeMap;
 
 use moss_effects::Parameter;
 use moss_project_model::{Automated, Project, Slot, SlotId};
-use moss_project_session::instrument_presets::{PresetsOfSlots, Sound};
+use moss_project_session::Instrument;
 use moss_project_session::wave_synth::{
     self, LFO_POINTS, LFOS, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair,
 };
-use moss_project_session::{Instrument, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,38 +46,6 @@ pub(super) const ACTIONS: &[Action] = &[
         r#"{"preset":"Slow Wobble","starred":true}"#,
     ),
 ];
-
-pub(super) fn is_offered() -> bool {
-    Instrument::known().contains(&Instrument::WaveSynth)
-}
-
-/// The texts for agents name the instruments that everybody has.
-pub(super) fn with_instruments(text: &str) -> String {
-    if !is_offered() {
-        return text.to_owned();
-    }
-    text.replace(
-        "Synth, Drums or Sampler",
-        "Synth, Drums, Sampler or Wave Synth",
-    )
-    .replace("Drums, Sampler or an", "Drums, Sampler, Wave Synth or an")
-}
-
-/// Leaves out of a schema what is only for a Wave Synth as long as nobody has one, and otherwise
-/// names it.
-pub(super) fn fit(mut schema: Value) -> Value {
-    if !is_offered() {
-        if let Some(fields) = schema["properties"].as_object_mut() {
-            fields.remove(MACRO_NAMES);
-        }
-        return schema;
-    }
-    let text = with_instruments(&schema.to_string());
-    serde_json::from_str(&text).expect("the names have no signs that JSON escapes")
-}
-
-/// The field of `set_effect`.
-const MACRO_NAMES: &str = "macro_names";
 
 /// Let a source move a knob of a Wave Synth, change by how much, or take it off again.
 /// On an assigned pair, what is left out stays. Read knobs lists the modulations.
@@ -208,23 +175,11 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
 }
 
 /// What `read knobs` says of a Wave Synth beside its knobs.
-pub(crate) fn describe(s: &Session, presets: &PresetsOfSlots, slot: &Slot, item: &mut Value) {
-    if !slot.preset.is_empty() {
-        item["preset"] = json!(slot.preset);
-        match presets.of(slot) {
-            Some(preset) if preset.differs_from(&Sound::of(slot)) => item["edited"] = json!(true),
-            Some(_) => {}
-            None => {
-                item["preset_note"] = json!(
-                    "This preset is not here or cannot be read, so compare with the defaults and not with it."
-                );
-            }
-        }
-    }
-    let modulations = wave_synth::modulations(s.project(), slot.id);
+pub(crate) fn describe(project: &Project, slot: &Slot, item: &mut Value) {
+    let modulations = wave_synth::modulations(project, slot.id);
     if !modulations.is_empty() {
         item["modulations"] = (modulations.iter())
-            .map(|it| sentence(s.project(), slot.id, it))
+            .map(|it| sentence(project, slot.id, it))
             .collect();
     }
     let names = slot.macro_names.iter().enumerate();
@@ -232,7 +187,7 @@ pub(crate) fn describe(s: &Session, presets: &PresetsOfSlots, slot: &Slot, item:
     let names = names.map(|(n, name)| (format!("Macro {}", n + 1), json!(name)));
     let names: serde_json::Map<_, _> = names.collect();
     if !names.is_empty() {
-        item[MACRO_NAMES] = Value::Object(names);
+        item["macro_names"] = Value::Object(names);
     }
 }
 

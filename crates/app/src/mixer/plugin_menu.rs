@@ -105,7 +105,7 @@ impl Default for PluginCatalog {
                 ..built_in(device, n!("Audio FX"))
             }
         });
-        let instruments = Instrument::known().iter().map(|&kind| {
+        let instruments = Instrument::ALL.iter().map(|&kind| {
             let device = Device::Instrument {
                 number: kind.number(),
                 name: kind.name().into(),
@@ -822,6 +822,7 @@ impl PluginMenu {
             is_marked,
             size,
             line,
+            None,
             toggle,
         ))
     }
@@ -1145,12 +1146,11 @@ impl Render for PluginMenu {
 mod tests {
     use super::*;
 
-    /// No test in this program turns the switch of the Wave Synth.
     #[test]
-    fn menus_offer_only_finished_instruments() {
+    fn the_menus_offer_four_instruments() {
         let choices = PluginCatalog::default().choices.into_iter();
         let instruments = choices.filter(|choice| choice.instrument);
         let names: Vec<_> = instruments.map(|choice| choice.name).collect();
-        assert_eq!(names, ["Synth", "Drums", "Sampler"]);
+        assert_eq!(names, ["Synth", "Wave Synth", "Drums", "Sampler"]);
     }
 }

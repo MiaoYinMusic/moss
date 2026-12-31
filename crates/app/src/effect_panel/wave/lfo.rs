@@ -1,9 +1,7 @@
 //! An LFO: its shape over one cycle, and the points of a drawn one. A double-click makes a point,
 //! a drag moves it, a right-click removes it, and a drag with Shift bends a line.
 
-use super::envelope::surface_and_line;
 use super::sources::{ENVELOPES, TILES, first_id};
-use super::stage::dot;
 use super::*;
 use moss_project_session::wave_synth::{LFO_POINTS, LfoPoint, Points, lfo_value};
 use widgets::parameters::Movement;

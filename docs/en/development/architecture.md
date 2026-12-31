@@ -41,7 +41,7 @@ app ──► actions ──► project-session ──► project-model
 | `audio-engine` | Mixes tracks for playback, receives recording input and renders offline. | UI, specific plug-in formats |
 | `sound-kit` | Defines parameters and tracks manual edits. Holds the voice envelopes and filter of the Synth. The UI kit uses the envelope curve to draw each stage. | GPUI, other Moss crates |
 | `ui-kit` | Shares buttons, menus, text fields, parameter controls and envelope views. Uses the tables and curves from sound-kit. | Moss crates except sound-kit |
-| `instruments` | Plays MIDI notes with the built-in synth, drum machine and sampler. | UI |
+| `instruments` | Plays MIDI notes with the built-in synths, drum machine and sampler. | UI |
 | `effects` | Shapes tone, dynamics, space and loudness with built-in effects. | UI, project |
 | `plugin-host` | Finds, loads and controls external plug-ins. Reloads individual plug-ins after a crash. | GPUI |
 | `voice-chat` | Keeps voices playing through variations in network delay. | Other crates |
@@ -105,6 +105,8 @@ Each loaded plug-in has its own process. The host cannot control what the plug-i
 - The audio thread times cycle jumps, Autopunch transitions and metronome clicks to the sample. `Engine::offline` runs the same code without an audio device. Tests use it to check the position of every click.
 - The audio clock drives the onscreen playhead. The callback publishes a position and timestamp. The UI interpolates from the timestamp and subtracts output latency.
 
+A tried preset also uses `Editor::preview`. `Session::slot_heard` gives local playback and the panel the resulting settings. Hands and automation still take precedence in playback. Saving the song, sharing and agent actions use the song’s slot. The window keeps the trial before a person opens a bounce or audio export dialog or freezes a track. Keeping loads the preset as one ordinary edit.
+
 ## Windows
 
 ```text
@@ -125,13 +127,42 @@ application             App-wide profile, keyboard, plug-in list, start window, 
   The window redraws every display frame during playback. Otherwise it redraws only on changes, and for about 0.4 seconds while a light slides. The mixer, inspector, Piano Roll and right panel each cache their layout and skip layout work when unchanged.
 - **Commands** share one table in `commands/mod.rs` across menus, shortcuts, pop-up menus and keys forwarded by plug-in windows. GPUI key bindings repeat when held and can fire while typing, so Moss handles single-character shortcuts separately, as well as ⇧⌘H and ⇧⌘G, which make one track stack however long they are held. X11 does not say that a held key repeats, so code that asks for that calls `is_held` in `moss-ui-kit` and does not read it from the event. Only Musical Typing may read it there, because it remembers by itself which keys are down. Plug-in windows can trigger only a small subset of commands because plug-ins sometimes forward keys they already used.
 - **Messages** from `workspace.complain` and `Session` appear in a banner for a few seconds and remain in Messages on the right.
-- **Local settings** for each project include window layout, zoom, cycle range, Autopunch range and switch, and master volume. The profile stores audio devices, count-in, name, color, favorite plug-ins with their groups, templates, and the presets that people save for the Wave Synth, with their stars. On a Mac it defaults to `~/Library/Application Support/Moss`, on Linux to `~/.local/share/Moss`. Use `--profile` to run two independent copies on one Mac.
+- **Local settings** for each project include window layout, zoom, cycle range, Autopunch range and switch, and master volume. The profile stores audio devices, count-in, name, color, favorite plug-ins with their groups, templates, and the presets that people save for our own devices, with their stars. On a Mac it defaults to `~/Library/Application Support/Moss`, on Linux to `~/.local/share/Moss`. Use `--profile` to run two independent copies on one Mac.
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `ui-kit/src/icons.rs`.
 - **Colors** live in `ui-kit/src/theme.rs`.
 - **Motion** comes from one spring, `glide` in `widgets/motion.rs`. It keeps its place and speed when the target changes, and asks for frames only until it comes to rest. Only the light between Alone and Together uses it so far. Its two edges follow from how far it has come and how wide the halves are now, so a changed layout counts at once. Moss asks macOS and Windows twice a second whether to reduce motion. The light then fades in its place. Linux does not say yet.
 - **Texts** of the window are marked with `t!` and translated in `ui-kit/languages`. `main` picks the language from the settings or the computer before the first window opens, and it stays until Moss quits. Whatever goes into the song, a file, a log or an answer to an agent stays English. A third language is one more `.po` file in that folder, and the build finds it by itself. Its first entry holds the name of the language for Settings, which computers get it, and its plural rule. The [guide](../../../crates/ui-kit/languages/README.md) shows how to add a text or a language.
 - **Parameter panels** start with the [Bell example](../../../crates/ui-kit/examples/bell.rs). Give one `Parameters` entity the table, values and automation marks. Lay out rows, cards and envelopes, then listen for `Edit`. The kit handles drags and typing. The app adds the slot, routes undo and keeps EQ band rules, waveforms and slices.
+
+### A window for one of our own devices
+
+Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, and the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys.
+Give the device one `Family` with its supported sizes in largest-first order for each page.
+Use `EFFECT` or `PLAIN` at 820 × 480, and `NARROW` or `NARROW_PLAIN` at 560 × 480. The plain sizes have two rows.
+Use `LARGE` (900 × 672) and `LOW` (900 × 480) for a stage with a browser on its right.
+Return the title controls with their frames so a press there goes to the control. Use `title_side_chain` for a side chain or `title_level` for a level. The frame adds a divider before Close when there are title controls.
+Use `Layout` to place the controls in `stage` and the knob row and cards in `cards`.
+Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`. Both use the preset width of the layout. Set it with `with_preset_width` when the device needs a different width.
+Build the knob row with `knob_row` and the cards from the fields in `parts/look.rs`, all with the panel's `Parameters`. An arc begins at zero if the range goes through zero. For an amount such as the level of a drum, `Slot::level` fills it from the left. For a grip use `grip_at` with a `Pull`. `names` puts its name and value where there is room.
+`Parameters` has the keys for all of them. Tab goes to the next knob or field, the arrows, Page Up and Page Down turn it, Return does what a click does, ⌥⌫ brings back the usual value, and Space always plays the song. The ring around the control appears only after a key. Use `stop_button` for a button of your own. While Musical Typing is open, Tab is its pedal.
+Say in `notes` why a control has no effect now, and which words stand for its value. `Shown::fitted` is what the place of the device asks of a preset, such as no Dry on a bus that only gets sends.
+In `Alive::pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
+Put the levels in their own picture so a meter can move without rebuilding the plot. Return numbers that run with the sound from `Alive::words` with their frames. The open browser hides only what it covers.
+The pictures lie below the controls. For a picture in a card, name the card in `Alive::grounds` and put its controls in an `open_card`.
+The controls show the settings. `Alive::hear` gets the heard values, meters, sound and song position. A ring has a white dot where a curve is heard and not the setting.
+Name the scales of the pictures in `Alive::scales`. They keep still while a hand is on a grip and glide afterwards.
+`History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a keyboard and a strip of all keys.
+Use the shared signal colors for bypass.
+For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
+The browser below starts 216 points above the bottom. It leaves the stage above it usable and clips what it covers. On the right it takes the height of the stage.
+The shelves scroll vertically. The list has two columns at 820 points and one at the other family sizes. Each row shows the preset name, its purpose when available, and a 40 × 21 point sketch.
+The factory category shelves appear when presets use them. Save As… offers categories for the Wave Synth.
+Choosing a preset in the shared browser starts a local trial. Escape and Undo can give it up without a history step. An edit to the sound keeps it first. The arrows beside the name load one preset per step when the browser is closed. Revert needs a changed preset that Moss can read, and Save also requires a preset of your own. The window gives the result of saving to the browser. If saving fails, the browser shows why and keeps the form and its name available for another try.
+Register the device in `Family::of` when its window is ready.
+The hidden example opens with `--mute --show effect-family --capture PATH 0`.
+Use `effect-family-presets` for the browser below the stage and `effect-family-drums` for the browser on the right. Use `effect-family-narrow` for the narrow window. `effect-family-dynamics` and `effect-family-notes` show the other two examples.
+`effect-family-focus`, `-hand`, `-others`, `-automation`, `-quiet`, `-bus` and `-off` show the Reverb after Tab, with a grip in the hand, with a control in the hand of somebody else, under a curve, without effect, on a bus and bypassed.
 
 ### Selection and linked controls
 

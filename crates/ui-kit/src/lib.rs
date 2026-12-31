@@ -682,16 +682,27 @@ pub fn follow_drag(
 ) {
     let on_change = std::rc::Rc::new(on_change);
     let on_release = on_change.clone();
+    let moved = move |event: Option<&_>, w: &mut Window, cx: &mut App| on_change(event, w, cx);
+    follow_hand(window, moved, move |_, w, cx| on_release(None, w, cx));
+}
+
+/// The same for somebody who also wants to know where the release was. `on_move` gets `None` if
+/// nobody has seen it.
+pub(crate) fn follow_hand(
+    window: &mut Window,
+    on_move: impl Fn(Option<&MouseMoveEvent>, &mut Window, &mut App) + 'static,
+    on_release: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) {
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.capture() {
             // Without a button, the release happened where nobody saw it.
             let is_down = event.pressed_button == Some(MouseButton::Left);
-            on_change(is_down.then_some(event), window, cx);
+            on_move(is_down.then_some(event), window, cx);
         }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase.capture() && event.button == MouseButton::Left {
-            on_release(None, window, cx);
+            on_release(event, window, cx);
         }
     });
 }

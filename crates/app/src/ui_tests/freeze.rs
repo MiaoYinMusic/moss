@@ -438,6 +438,31 @@ fn the_menu_of_a_frozen_stack_offers_to_unfreeze_beside_an_empty_track(cx: &mut 
 }
 
 #[gpui::test]
+fn the_freeze_command_renders_the_kept_trial(cx: &mut TestAppContext) {
+    let mut song = Song::new(cx);
+    let track = song.tracks[BASS];
+    let slot = song.change(|s| {
+        let slot = s.insert_effect(track, Effect::Gain, None).unwrap();
+        let device = moss_project_session::FactoryDevice::Fx(Effect::Gain);
+        s.turn_knobs(slot, &[(0, Some(-24.))]).unwrap();
+        s.save_instrument_preset(slot, "Quiet", "", None, false)
+            .unwrap();
+        let preset = s.instrument_presets().named(device, "Quiet").unwrap();
+        s.turn_knobs(slot, &[(0, Some(0.))]).unwrap();
+        let live = s.project().freeze_key(track).unwrap();
+        s.try_preset(slot, Some(&preset)).unwrap();
+        assert_eq!(s.project().freeze_key(track), Some(live));
+        slot
+    });
+    song.select(&[BASS]);
+    song.rig.cx.dispatch_action(FreezeTrack);
+    song.wait_for([FreezeState::Frozen, FreezeState::Live]);
+    // The freeze is still valid with the quiet preset in the song.
+    assert_eq!(song.rig.project(|p| p.slot(slot).unwrap().knobs[&0]), -24.);
+    assert_eq!(song.states(), [FreezeState::Frozen, FreezeState::Live]);
+}
+
+#[gpui::test]
 fn the_commands_freeze_the_selected_tracks(cx: &mut TestAppContext) {
     let mut song = Song::new(cx);
     song.select(&[BASS, KEYS]);

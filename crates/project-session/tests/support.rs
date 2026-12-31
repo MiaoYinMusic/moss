@@ -424,6 +424,23 @@ pub fn effect() -> Plugin {
     plugin(2, "Fake Gain", false)
 }
 
+pub fn insert_preset_device(rig: &mut Rig, device: moss_project_session::FactoryDevice) -> SlotId {
+    use moss_project_session::FactoryDevice;
+
+    let kind = match device {
+        FactoryDevice::Fx(_) => TrackKind::Audio,
+        FactoryDevice::Midi(_) | FactoryDevice::Instrument(_) => TrackKind::Instrument,
+    };
+    let track = rig
+        .edit(|e| e.add_track(kind, device.name(), None))
+        .unwrap();
+    match device {
+        FactoryDevice::Fx(effect) => rig.insert_effect(track, effect, None).unwrap(),
+        FactoryDevice::Midi(effect) => rig.insert_midi_effect(track, effect, None).unwrap(),
+        FactoryDevice::Instrument(instrument) => rig.insert_instrument(track, instrument).unwrap(),
+    }
+}
+
 fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
     Plugin {
         format: moss_project_model::PluginFormat::Vst3,

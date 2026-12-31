@@ -29,6 +29,7 @@ fn sample() -> Preset {
     Preset {
         name: "Großer Bass 低音".into(),
         category: "Bass".into(),
+        good_for: String::new(),
         macros: [
             "Brightness".into(),
             String::new(),

@@ -171,9 +171,14 @@ fn the_same_kit_again_is_no_step() {
     let slot = drums(&mut rig, [KICK; 4]);
     let steps = |rig: &Rig| rig.editor().history().len();
     let count = steps(&rig);
-    // New Drums are Studio.
-    rig.load_preset(slot, 0).unwrap();
-    assert_eq!(steps(&rig), count);
+    // New Drums are Studio, and the song gets only the name.
+    let new = stands(&rig, slot);
+    for _ in 0..2 {
+        rig.load_preset(slot, 0).unwrap();
+        assert_eq!(stands(&rig, slot), new);
+        assert_eq!(steps(&rig), count + 1);
+    }
+    let count = count + 1;
     rig.load_preset(slot, 5).unwrap();
     assert_eq!(steps(&rig), count + 1);
     rig.load_preset(slot, 5).unwrap();
@@ -283,7 +288,8 @@ fn a_kit_loaded_in_a_group_wins_every_knob() {
         e.set_clock_correction(1000);
         e.group("Change Sound and Kit", |e| {
             e.turn_knobs(slot, &[(kick, Some(1.))])?;
-            Session::load_preset_in(e, slot, kit)
+            Session::load_preset_in(e, slot, kit).unwrap();
+            Ok(())
         })
     })
     .unwrap();

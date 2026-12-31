@@ -5,7 +5,7 @@ pub use moss_instruments::drums::knobs_of_pad;
 use moss_project_model::{EditError, Editor, Slot, SlotId};
 
 use crate::effects::instrument_of;
-use crate::presets::write_as_a_whole;
+use crate::effects::write_as_a_whole;
 use crate::{Instrument, PADS};
 
 /// Whose sound a pad gets.
@@ -61,5 +61,5 @@ pub fn set_pad(
     let knobs: Vec<_> = ids
         .filter_map(|(id, from)| Some((id, Some(value(from)?))))
         .collect();
-    write_as_a_whole(editor, "Change Pad", slot, &knobs)
+    write_as_a_whole(editor, "Change Pad", slot, &knobs, None)
 }

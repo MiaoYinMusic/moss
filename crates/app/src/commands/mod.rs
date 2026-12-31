@@ -780,7 +780,11 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         alias("cmd-f", Box::new(SearchProjectAudio), "AudioSearch"),
         // In the window of a Wave Synth. The command in the menu is still for the sounds.
-        alias("cmd-f", Box::new(SearchPresets), "WaveSynth && !TextField"),
+        alias(
+            "cmd-f",
+            Box::new(SearchPresets),
+            "PresetBrowser && !TextField",
+        ),
         alias("cmd-。", Box::new(DiscardRecording), "Daw && !TextField"),
         alias("cmd-，", Box::new(Settings), "!TextField"),
         // As in most Mac apps. "+" often needs ⇧, and without it the key is "=".

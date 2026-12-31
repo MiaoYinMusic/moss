@@ -1,7 +1,6 @@
 //! The filter.
 
 use super::super::paint::horizontal;
-use super::stage::{below, curve, dot};
 use super::*;
 use widgets::editor_paint::vertical;
 

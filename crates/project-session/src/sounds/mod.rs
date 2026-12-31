@@ -167,6 +167,10 @@ impl Patience {
 }
 
 impl Sounds {
+    pub(crate) fn look_at_slots(&mut self) {
+        self.slots.look_again();
+    }
+
     /// Once, when the project is there.
     pub fn open(&mut self, core: &mut Core) {
         // An old project can have settings missing even for a plug-in that

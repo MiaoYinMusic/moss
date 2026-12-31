@@ -12,6 +12,8 @@ use gpui::{
 };
 pub use menus::{MenuLine, Menus};
 pub use moss_ui_kit::*;
+#[allow(unused_imports)]
+pub use motion::Scales;
 #[cfg(any(test, feature = "drive"))]
 pub use motion::Still;
 pub use motion::{Opening, glide, glide_if, glide_to, mix};

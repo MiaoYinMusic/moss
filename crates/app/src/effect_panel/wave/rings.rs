@@ -3,11 +3,10 @@
 //! that moves draws no knob again.
 
 use super::modulation::Carry;
-use super::stage::{Shape, curve, dot, straight};
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use widgets::parameters::{Places, around};
+use widgets::parameters::{Place, Places, around};
 
 /// So many arcs have room around a knob.
 const MOST: usize = 3;
@@ -73,7 +72,7 @@ pub(in crate::effect_panel) struct Rings {
     /// Of the sources, as they are called now.
     pub(super) names: Vec<String>,
     /// Where the window was when it was drawn last.
-    pub(super) origin: Cell<Pos>,
+    pub(in crate::effect_panel) origin: Cell<Pos>,
     /// The arcs of the last picture.
     kept: (Vec<Arc>, Vec<Shape>),
 }
@@ -135,10 +134,10 @@ impl Rings {
             return Vec::new();
         }
         let places = self.places.borrow();
-        let moved = |(id, b): (&u16, &Rect)| {
+        let moved = |(id, drawn): (&u16, &Place)| {
             let is_moved = live.modulations.iter().any(|m| TARGETS[m.target] == *id);
             let unit = parameter(*id).to_unit(live.heard(*id)) as f32;
-            is_moved.then(|| (*id, place(*b, unit, 0)))
+            is_moved.then(|| (*id, place(drawn.bounds, unit, 0)))
         };
         places.iter().filter_map(moved).collect()
     }
@@ -148,12 +147,13 @@ impl Rings {
         self.pale(whole, w, cx);
         let live = self.live.read(cx);
         let mut arcs = Vec::new();
-        for (id, b) in self.places.borrow().iter() {
+        for (id, drawn) in self.places.borrow().iter() {
             let unit = parameter(*id).to_unit(live.set(*id)) as f32;
             let of = furthest(&live.modulations, *id).into_iter().enumerate();
-            arcs.extend(
-                of.map(|(n, m)| (*b, n, reach(unit, m.amount, m.both), m.source, m.target)),
-            );
+            arcs.extend(of.map(|(n, m)| {
+                let reach = reach(unit, m.amount, m.both);
+                (drawn.bounds, n, reach, m.source, m.target)
+            }));
         }
         if self.kept.0 != arcs {
             let shape = |(b, n, reach, source, _): &Arc| {

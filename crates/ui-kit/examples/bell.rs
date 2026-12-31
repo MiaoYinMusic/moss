@@ -33,7 +33,7 @@ impl Bell {
     fn edit(&mut self, edit: &Edit, cx: &mut Context<Self>) {
         match *edit {
             Edit::Turn { finished, .. } => self.preview = !finished,
-            Edit::Reset(_) => self.preview = false,
+            Edit::Reset(_) | Edit::LetGo(_) => self.preview = false,
             Edit::Menu { id, at } => {
                 self.menu = Some((id, at));
                 return;

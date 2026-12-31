@@ -113,7 +113,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 
 | What to change | Actions and arguments |
 | --- | --- |
-| Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Drums and Sampler. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
+| Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Wave Synth, Drums and Sampler. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
 | Track stack | Give `create_track_stack` a list of `tracks`, a `kind` (`folder` or `summing`) and, if you like, a `name` and a `colour` (`#RRGGBB`). Use `flatten_track_stack` to unpack a stack or `convert_folder_stack` to turn a Folder Stack into a Summing Stack. Both take the main track as `track`. In `move_tracks`, set `stack` to the destination stack or `null` for the top level. Duplicating or deleting a main track includes all subtracks. The `tracks` field in the `delete_track` reply lists every deleted track |
 
 - Give `set_strip`, `set_output`, `add_send`, `add_effect`, `delete_track` and `duplicate_track` either `track` or `tracks`.
@@ -173,7 +173,7 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 
 - In `add_effect`, `effect` can include a vendor and format, as in `"Acme Echo (AU)"`. If names match more than one device, Moss lists the choices. Give `set_effect` a `slot` or `slots`.
 - In replies to `add_effect` and `set_effect`, `knobs` lists the knobs you supplied, and the Q that comes along with a new Type of an EQ band. If you gave a `preset`, it also lists those that differ from their defaults and those that a curve or somebody’s hand moves. All others are at their defaults. Each slot ID and knob name leads to the stored setting `fixed` and display `text`. During automation or a manual adjustment, `heard` gives the actual value too. Specify each knob only once.
-- Every built-in instrument and effect has presets, and [`read presets`](reading.md) says in `good_for` what each one is for, except for the Synth. The experimental [Wave Synth](#wave-synth) has presets of its own kind. `knobs` go on top of the `preset`, as in `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`. A preset sets every knob, and in an Arpeggiator also the drawn pattern, so load it before you turn single knobs. The side chain, the curves, the samples, Root of a Transposer and the chords for single keys stay. On a bus fed only by sends, Dry stays at 0% and Wet at 100% with every preset.
+- Every built-in instrument and effect has [presets](#presets), and `read presets` says in `good_for` what each one is for, except for the Synth. `knobs` go on top of the `preset`, as in `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`. A preset sets every knob, and in an Arpeggiator also the drawn pattern, so load it before you turn single knobs. The side chain, the curves, the samples, Root of a Transposer and the chords for single keys stay. On a bus fed only by sends, Dry stays at 0% and Wet at 100% with every preset.
 - The presets of Compressor, Limiter, Gate, Gain and EQ suit a part with peaks near −6 dBFS. If yours is quieter or louder, move `Threshold` of a Compressor or Gate by as much, `Input Gain` of a Limiter the other way, or use `set_threshold_from_sound` for each band of an EQ with a Range. Gain has no threshold. These need a `side_chain`: `Duck to Side Chain` of the Compressor, `Kick Ducks Bass`, `Kick Ducks Pads` and `Voice Ducks Music` of the Gate, `Room for the Kick` and `Room for the Voice` of the EQ.
 - To throw one word into the echo, load `Vocal Throw` in a Delay with `Input` at 0 and write 100 on that word with `write_automation`. `Freeze` of a Delay or Reverb holds only what sounds when it goes from Off to On during playback, so write that moment as a curve, too.
 - `match_loudness` listens to a Compressor for five seconds of the song and sets its Makeup Gain, so that the track is as loud as without it. Set the other knobs first, start playback at a typical part and send `{"do":"match_loudness","slot":"s1"}` on its own. The `job` returns `makeup_db`. Playback that stops earlier ends the listening, and what was heard until then counts. It refuses if a curve moves Makeup Gain, Auto Gain or Mix, and if somebody turns another knob of the Compressor, draws a curve for one, changes its side chain, bypasses it, moves it to another track or opens another alternative while it listens. Then send it again. `step` is `null` if the knobs were right already.
@@ -195,21 +195,27 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 
 ### Wave Synth
 
-The Wave Synth is not finished. Only a Moss that was started with `MOSS_WAVE_SYNTH=1` offers it and these actions. “Synth” is always the older instrument.
+The Wave Synth has 40 wavetables and moves its own knobs. “Synth” is always the older instrument. In a Moss without the Wave Synth, its track is silent.
 
 | Action | What it does |
 | --- | --- |
 | `modulate` | Lets a `source` such as LFO 1 move a `target` such as Filter Cutoff by an `amount` from −100 to 100 percent of the knob’s travel. With `both`, which the window calls Both Ways, it moves to both sides of the knob. `via` names a second source that turns the amount up. On an assigned pair, what you leave out stays. `remove:true` takes it off |
 | `draw_lfo` | Gives `lfo` 1 to 4 a ready `shape`, or a cycle of 1 to 16 `points` with `time`, `level` and `curve`. The points replace the old ones |
 | `move_effect_inside` | Puts one of the seven effects inside the instrument at a `position` from 1 to 7. The reply lists the new order |
-| `save_preset` | Saves the sound of `slot` under a `name` in a `category`, for all songs of the person. If the name exists, the action fails unless you set `replace:true` |
-| `edit_preset` | Gives a `preset` a new `name` or a star (`starred`), or moves its file to the Trash with `delete:true` |
 
 - All other knobs are in `set_effect`, such as `{"Osc A Table":"Glass","Filter On":"On"}`. Its `macro_names` names the four macros, as in `{"Macro 1":"Wobble"}`. Knobs and modulations keep the names Macro 1 to Macro 4 for you.
-- `preset` in `add_track`, `add_effect`, `replace_effect` and `set_effect` takes a name from `{"kind":"presets","slot":"Wave Synth"}`. It replaces the whole sound, with its modulations and the names of the macros. In `set_effect`, curves stay. `replace_effect` makes a new slot without them. `knobs` in the same action come on top of it, and so do the `macro_names` of `set_effect`. The replies of `add_effect` and `set_effect` list the knobs that you gave, not all that the preset sets. `add_track` and `replace_effect` list none.
-- Presets are files of the person and no part of the song. Send `save_preset` and `edit_preset` alone. Undo does not take them back, so ask before you replace or delete one. Presets that come with Moss can only get a star. To change one, save it under another name.
 - Curves on an amount use the name of the modulation as `knob`: `{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`.
-- A name that does not exist brings up the three closest ones.
+
+### Presets
+
+Use `read presets` with a slot ID or a built-in device name such as Reverb. Pass a listed `name`, including a preset saved by the person, as `preset` in `add_track`, `add_effect`, `replace_effect` or `set_effect`. It replaces the whole sound, for a Wave Synth with its modulations and the names of the macros. `knobs` in the same action come on top of it, and so do the `macro_names` of `set_effect`. In `set_effect`, curves stay. `replace_effect` makes a new slot without them. A Sampler preset has the knobs but no samples, so the zones of the slot stay, too. A misspelt name brings up the three closest ones. For a Wave Synth, the replies of `add_effect` and `set_effect` list only the knobs that you gave, because a preset sets hundreds.
+
+| Action | How to use it |
+| --- | --- |
+| `save_preset` | Saves the sound of `slot` under `name` for this device. If the name exists, the action fails unless you set `replace:true`. Give `category` if the device has categories. Optional `good_for` says what the preset is good for in a few words |
+| `edit_preset` | Give the `preset` and its `device` name, which defaults to Wave Synth. Give a new `name`, change `starred`, or move the file to the Trash with `delete:true` |
+
+Send `save_preset` and `edit_preset` alone. Preset files are local to the profile and Undo leaves them in place. Ask before replacing a file with `replace:true` or moving one to the Trash. Factory presets can be starred or saved under a new name.
 
 ### Other people’s plug-ins
 

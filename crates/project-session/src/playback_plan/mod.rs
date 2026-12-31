@@ -249,7 +249,7 @@ pub enum RegionSound {
 #[derive(Default)]
 pub(crate) struct Planner {
     bouncing: bool,
-    /// Always as the project says.
+    /// The current local plan, with held gains and a tried preset.
     tracks: HashMap<TrackId, Planned>,
     /// The same tracks with the take that somebody listens to.
     instead: HashMap<TrackId, Planned>,

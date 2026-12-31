@@ -10,14 +10,17 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, MidiEffect, NewNote, NewRecording, Point,
-    SlotId, TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
-    fader_position, gain_of,
+    Automated, Bend, Bpm, Device, FileHash, MIN_VOLUME_DB, MidiEffect, NewNote, NewRecording,
+    Point, SlotId, TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope,
+    fader_decibels, fader_position, gain_of,
 };
 use moss_project_session::eq_bands::take_band;
+use moss_project_session::instrument_presets::{
+    InstrumentPreset, Sound as DeviceSound, preset_there,
+};
 use moss_project_session::{
     AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqCurve, EqType, ExportOptions,
-    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, preset_there, presets,
+    FactoryDevice, FileState, Format, Instrument, Session, SharingStatus,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -1022,13 +1025,20 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
     assert_eq!(rig.project().slots(room)[0].id, first);
 }
 
+fn presets(device: &Device) -> &'static [InstrumentPreset] {
+    FactoryDevice::of(device).unwrap().presets()
+}
+
 #[test]
-fn only_the_presets_of_an_effect_have_a_category() {
-    let mut rig = Rig::new("Anna");
-    for slot in rig.every_device() {
-        let has_one = rig.effect(slot).is_some_and(|it| it != Effect::Gain);
-        for preset in presets(&rig.project().slot(slot).unwrap().device) {
-            assert_eq!(preset.category.is_some(), has_one, "{}", preset.name);
+fn only_the_presets_of_an_effect_and_of_the_wave_synth_have_a_category() {
+    for device in FactoryDevice::all() {
+        let has_one = match device {
+            FactoryDevice::Fx(effect) => effect != Effect::Gain,
+            FactoryDevice::Midi(_) => false,
+            FactoryDevice::Instrument(it) => it == Instrument::WaveSynth,
+        };
+        for preset in device.presets() {
+            assert_eq!(!preset.category().is_empty(), has_one, "{}", preset.name);
         }
     }
 }
@@ -1049,7 +1059,7 @@ fn a_preset_of_any_device_is_one_step() {
         rig.load_preset(slot, count - 1).unwrap();
         let before = knobs(&rig);
         rig.load_preset(slot, 0).unwrap();
-        for (id, value) in preset_knobs(&device, 0).unwrap() {
+        for (id, value) in presets(&device)[0].knobs() {
             // A drawn step of the Arpeggiator is no knob.
             let stands = rig.knob(slot, id).unwrap_or(value);
             assert_eq!(stands, value, "{name}, {id}");
@@ -1057,13 +1067,22 @@ fn a_preset_of_any_device_is_one_step() {
         rig.load_preset(slot, 0).unwrap();
         assert_ne!(knobs(&rig), before, "{name}");
         let undone = rig.undo(UndoScope::Edits).unwrap();
-        assert!(undone.starts_with("Load ") && undone.ends_with("Preset"));
+        assert_eq!(undone, "Load Preset", "{name}");
         assert_eq!(knobs(&rig), before, "{name}");
     }
 }
 
 fn preset_of(rig: &Rig, slot: SlotId) -> Option<(usize, bool)> {
-    preset_there(rig.project(), rig.project().slot(slot).unwrap())
+    let slot = rig.project().slot(slot).unwrap();
+    preset_there(presets(&slot.device), &DeviceSound::of(rig.project(), slot))
+}
+
+/// The same for a song in which nobody has written down which preset it was.
+fn preset_by_knobs(rig: &Rig, slot: SlotId) -> Option<(usize, bool)> {
+    let slot = rig.project().slot(slot).unwrap();
+    let mut now = DeviceSound::of(rig.project(), slot);
+    now.name.clear();
+    preset_there(presets(&slot.device), &now)
 }
 
 #[test]
@@ -1075,12 +1094,26 @@ fn the_stored_knobs_say_which_preset_is_there() {
         let (name, all) = (device.name(), presets(&device));
         if let Some((index, is_edited)) = preset_of(&rig, slot) {
             assert!(!is_edited, "a new {name}");
-            new.push((name.to_string(), all[index].name));
+            new.push((name.to_string(), all[index].name.as_str()));
         }
         for (index, preset) in all.iter().enumerate() {
             rig.load_preset(slot, index).unwrap();
             let there = preset_of(&rig, slot);
             assert_eq!(there, Some((index, false)), "{name}: {}", preset.name);
+            // A Wave Synth has always written down its name.
+            if rig.instrument(slot) == Some(Instrument::WaveSynth) {
+                continue;
+            }
+            assert_eq!(
+                preset_by_knobs(&rig, slot),
+                there,
+                "{name}: {}",
+                preset.name
+            );
+            // An older Moss loads the knobs and leaves the name of the preset before.
+            let other = &all[(index + 1) % all.len()].name;
+            rig.edit(|e| e.set_preset_name(slot, other)).unwrap();
+            assert_eq!(preset_of(&rig, slot), there, "{name}: {}", preset.name);
         }
     }
     // Some new devices are a preset.
@@ -1088,7 +1121,7 @@ fn the_stored_knobs_say_which_preset_is_there() {
     let wanted = [
         is("Synth", "Soft Saw Keys"),
         is("Drums", "Studio"),
-        is("Sampler", "Classic"),
+        is("Sampler", "Plain Notes"),
         is("Arpeggiator", "Ascending"),
         is("Chord", "Major"),
     ];
@@ -1096,7 +1129,7 @@ fn the_stored_knobs_say_which_preset_is_there() {
 }
 
 #[test]
-fn a_preset_with_a_turned_knob_keeps_its_name_unless_a_new_device_is_as_close() {
+fn a_preset_that_nobody_wrote_down_has_no_name_if_a_new_device_is_as_close() {
     let mut rig = Rig::new("Anna");
     let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
     let track = track.unwrap();
@@ -1106,13 +1139,15 @@ fn a_preset_with_a_turned_knob_keeps_its_name_unless_a_new_device_is_as_close() 
     rig.load_preset(slot, 0).unwrap();
     rig.turn_knobs(slot, &[(0, Some(-21.5))]).unwrap();
     assert_eq!(preset_of(&rig, slot), Some((0, true)));
+    assert_eq!(preset_by_knobs(&rig, slot), Some((0, true)));
 
     // Headroom only sets Gain to -6 dB. So -7 dB is one knob away from it, and from a new Gain.
     let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
     rig.load_preset(slot, 0).unwrap();
-    assert_eq!(preset_of(&rig, slot), Some((0, false)));
+    assert_eq!(preset_by_knobs(&rig, slot), Some((0, false)));
     rig.turn_knobs(slot, &[(0, Some(-7.))]).unwrap();
-    assert_eq!(preset_of(&rig, slot), None);
+    assert_eq!(preset_by_knobs(&rig, slot), None);
+    assert_eq!(preset_of(&rig, slot), Some((0, true)));
 }
 
 /// Many presets of the MIDI effects differ in one or two knobs. So one that is turned can be as
@@ -1122,21 +1157,19 @@ fn one_turned_knob_never_gives_a_preset_the_name_of_another_one() {
     let mut rig = Rig::new("Anna");
     let mut wrong = vec![];
     for slot in rig.every_device() {
-        let mut slot = rig.project().slot(slot).unwrap().clone();
+        let slot = rig.project().slot(slot).unwrap();
+        let mut now = DeviceSound::of(rig.project(), slot);
         let all = presets(&slot.device);
         for (index, preset) in all.iter().enumerate() {
-            slot.knobs = preset_knobs(&slot.device, index)
-                .unwrap()
-                .into_iter()
-                .collect();
-            for (id, value) in slot.knobs.clone() {
-                slot.knobs.insert(id, value + 1.);
-                let there = preset_there(rig.project(), &slot);
+            now.knobs = preset.knobs().into_iter().collect();
+            for (id, value) in now.knobs.clone() {
+                now.knobs.insert(id, value + 1.);
+                let there = preset_there(all, &now);
                 if let Some((other, true)) = there.filter(|there| there.0 != index) {
-                    let (device, other) = (slot.device.name(), all[other].name);
+                    let (device, other) = (slot.device.name(), &all[other].name);
                     wrong.push(format!("{device}: {}, {id}: {other}", preset.name));
                 }
-                slot.knobs.insert(id, value);
+                now.knobs.insert(id, value);
             }
         }
     }
@@ -1578,6 +1611,131 @@ fn a_gesture_with_two_knobs_is_one_step_of_the_history() {
     assert_eq!(rig.knob(eq, gain), Some(on_curve));
     assert_eq!(rig.knob(eq, frequency), Some(700.0));
     assert_eq!(rig.project().points(of).len(), 1);
+}
+
+#[test]
+fn dropping_a_touch_leaves_no_points_or_history_step() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let before = rig.knob(slot, 0);
+    let steps = rig.history().len();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play();
+    rig.play_for(5 * TICK);
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.play_for(10 * TICK);
+    assert!(rig.is_writing(knob));
+    assert_ne!(rig.knob(slot, 0), before);
+
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && !rig.is_writing(knob));
+    assert_eq!(rig.knob(slot, 0), before);
+    assert!(rig.project().points(knob).is_empty());
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn dropping_a_second_pull_restores_the_latched_ride() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let parameter = Effect::Gain.parameter(0).unwrap();
+    let first = parameter.to_unit(-6.);
+    let second = parameter.to_unit(-24.);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.play_for(5 * TICK);
+    let start = rig.playhead() as Ticks;
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.turn_by_hand(slot, &[(0, -6.)], true).unwrap();
+    rig.play_for(10 * TICK);
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(10 * TICK);
+    assert_eq!(rig.value_of(knob), Some(second));
+
+    let steps = rig.history().len();
+    rig.drop_hold(slot, &[0]);
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && rig.is_writing(knob));
+    assert_eq!(rig.history().len(), steps);
+    assert_eq!(rig.value_of(knob), Some(first));
+    rig.play_for(10 * TICK);
+    let end = rig.playhead() as Ticks;
+    rig.stop();
+    rig.tick();
+    assert_eq!(at(&rig, knob, start), first);
+    assert_eq!(at(&rig, knob, end - 1), first);
+    assert!(!values(&rig, knob).contains(&second));
+}
+
+#[test]
+fn dropping_a_pull_keeps_the_pass_that_the_cycle_closed() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let value = Effect::Gain.parameter(0).unwrap().to_unit(-6.);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play();
+    rig.play_for(BAR_TIME / 2);
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.play_for(3 * BAR_TIME / 4);
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), value);
+    let before = rig.project().points(knob);
+    let steps = rig.history().len();
+
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(5 * TICK);
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && !rig.is_writing(knob));
+    assert_eq!(rig.project().points(knob), before);
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn dropping_a_pull_after_wrap_resumes_write_from_the_cycle_start() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let parameter = Effect::Gain.parameter(0).unwrap();
+    let first = parameter.to_unit(-6.);
+    let second = parameter.to_unit(-24.);
+    rig.edit(|e| e.add_points(knob, &[(0, first)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play_from(BAR + BEAT);
+    rig.play_for(BAR_TIME / 4);
+    assert!(!rig.is_held(knob) && rig.is_writing(knob));
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(3 * BAR_TIME / 4);
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), second);
+
+    rig.drop_hold(slot, &[0]);
+    let points = rig.being_written(knob).unwrap();
+    assert_eq!(points[0], (BAR, first));
+    assert!(points.iter().all(|&(_, value)| value == first));
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), second);
+}
+
+#[test]
+fn dropping_a_stopped_knob_keeps_its_setting_without_an_edit() {
+    let mut rig = Rig::new("Anna");
+    let slot = rig
+        .insert_effect(TrackId::OUTPUT, Effect::Gain, None)
+        .unwrap();
+    let before = rig.knob(slot, 0);
+    let steps = rig.history().len();
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    assert_ne!(rig.knob(slot, 0), before);
+
+    rig.drop_hold(slot, &[0]);
+    assert_eq!(rig.knob(slot, 0), before);
+    assert_eq!(rig.history().len(), steps);
 }
 
 #[test]

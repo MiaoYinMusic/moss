@@ -8,7 +8,7 @@ use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
 use moss_project_model::{
     Automated, Clock, Editor, Person, PersonId, SlotId, TICKS_PER_WHOLE, TrackKind,
 };
-use moss_project_session::{Effect, Format, Parameter, Session};
+use moss_project_session::{Effect, FactoryDevice, Format, Instrument, Parameter, Session};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -56,6 +56,17 @@ fn knobs(d: &mut ActionRunner, s: &mut Rig, what: Value) -> Value {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     panic!("the knobs never arrive")
+}
+
+/// The dry and the wet sound of an effect that has just been read, as the song has them.
+fn levels(d: &mut ActionRunner, s: &mut Rig, item: &Value) -> [f64; 2] {
+    let what = json!({"kind":"knobs","slot":item["slot"]});
+    let all = d.read(s, &Pointing::default(), what).unwrap();
+    let all = all["items"].as_array().unwrap();
+    ["Dry", "Wet"].map(|name| {
+        let knob = all.iter().find(|knob| knob["name"] == name).unwrap();
+        knob["fixed"].as_f64().unwrap()
+    })
 }
 
 #[test]
@@ -120,6 +131,43 @@ fn only_turned_knobs_of_a_whole_track() {
     d.read(&mut s, &Pointing::default(), strip).unwrap_err();
 }
 
+/// `set_effect` loads the person's preset with that name, so its name is no description of ours.
+#[test]
+fn a_knob_summary_names_no_preset_that_a_person_has_replaced() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_effect","track":"Pad","effect":"Arpeggiator","as":"arp"},
+            {"do":"add_effect","track":"Pad","effect":"Arpeggiator","as":"other","knobs":{"Swing":"70%"}}
+        ]),
+    );
+    let track = s.project().tracks_in_order()[0].id;
+    let [slot, other] = [0, 1].map(|n| s.project().midi_slots(track)[n].id);
+    let name = "Falling Eighths";
+    let presets = s.instrument_presets();
+    let arpeggiator =
+        moss_project_session::FactoryDevice::Midi(moss_project_session::MidiEffect::Arpeggiator);
+    let ours = presets.named(arpeggiator, name).unwrap();
+    let values: Vec<_> = (ours.sound().unwrap().values.iter())
+        .map(|(id, value)| (*id, Some(*value)))
+        .collect();
+    s.turn_knobs(slot, &values).unwrap();
+    let read =
+        |d: &mut ActionRunner, s: &mut Rig| knobs(d, s, json!({"track":"Pad"}))["items"][0].clone();
+    let before = read(&mut d, &mut s);
+    assert_eq!(before["preset"], name);
+    assert_eq!(before["knobs"], json!({}));
+
+    s.save_instrument_preset(other, name, "", None, true)
+        .unwrap();
+    let after = read(&mut d, &mut s);
+    assert_ne!(after["preset"], name);
+    assert_ne!(after["knobs"], json!({}));
+}
+
 #[test]
 fn names_of_older_versions_are_understood_and_the_answer_has_the_new_ones() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
@@ -146,16 +194,16 @@ fn names_of_older_versions_are_understood_and_the_answer_has_the_new_ones() {
         let slots = answer["done"][index + 1]["knobs"].as_object().unwrap();
         assert!(slots.values().eq([turned]), "{slots:?}");
     }
-    // Plain Notes is what a new Sampler has, and of Whole Hits the answer names the only knob.
-    for (old, preset, turned) in [
-        ("Classic", Value::Null, json!({})),
-        ("One Shot", Value::Null, json!({"Mode":"One Shot"})),
-        ("Slice", json!("Loop Pieces"), json!({})),
+    for (old, preset) in [
+        ("Classic", "Plain Notes"),
+        ("One Shot", "Whole Hits"),
+        ("Slice", "Loop Pieces"),
     ] {
         let sampler = json!([{"do":"add_track","kind":"instrument","instrument":"Sampler","name":old,"preset":old}]);
         act(&mut d, &mut s, sampler);
         let sampler = &knobs(&mut d, &mut s, json!({"track":old}))["items"][0];
-        assert_eq!((&sampler["preset"], &sampler["knobs"]), (&preset, &turned));
+        assert_eq!(sampler["preset"], preset);
+        assert_eq!(sampler["knobs"], json!({}));
     }
 }
 
@@ -177,7 +225,7 @@ fn a_preset_says_more_than_its_knobs() {
     );
     let presets = json!({"kind":"presets","slot":slot});
     let presets = d.read(&mut s, &Pointing::default(), presets).unwrap();
-    let name = presets["items"][2].clone();
+    let name = presets["items"][2]["name"].clone();
     act(
         &mut d,
         &mut s,
@@ -222,11 +270,10 @@ fn a_delay_is_loaded_by_its_purpose() {
     // Before one is inserted.
     let read = json!({"kind":"presets","slot":"Delay"});
     let presets = d.read(&mut s, &Pointing::default(), read).unwrap();
-    let names = presets["items"].as_array().unwrap();
-    assert_eq!(names.len(), Effect::Delay.presets().len());
-    for name in names {
-        let purpose = &presets["good_for"][name.as_str().unwrap()];
-        assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
+    let presets = presets["items"].as_array().unwrap();
+    assert_eq!(presets.len(), Effect::Delay.presets().len());
+    for preset in presets {
+        assert!(!preset["good_for"].as_str().unwrap().is_empty(), "{preset}");
     }
     let answer = act(
         &mut d,
@@ -255,8 +302,9 @@ fn a_delay_is_loaded_by_its_purpose() {
     assert_eq!(voice["knobs"], json!({"Feedback":"50 %"}));
     let echo = one("Echo");
     assert_eq!(echo["preset"], "Dub Echo");
-    let turned: Vec<_> = echo["knobs"].as_object().unwrap().keys().collect();
-    assert_eq!(turned, ["Dry", "Wet"], "a bus gives only the echoes");
+    assert_eq!(echo["knobs"], json!({}));
+    let levels = levels(&mut d, &mut s, &echo);
+    assert_eq!(levels, [0., 100.], "a bus gives only the echoes");
 
     let undone = answer["step"].as_u64().unwrap();
     d.undo(&mut s, undone).unwrap();
@@ -313,11 +361,10 @@ fn a_reverb_is_loaded_by_its_purpose() {
     // Before one is inserted.
     let read = json!({"kind":"presets","slot":"Reverb"});
     let presets = d.read(&mut s, &Pointing::default(), read).unwrap();
-    let names = presets["items"].as_array().unwrap();
-    assert!(names.contains(&json!("Vocal Hall")));
-    for name in names {
-        let purpose = &presets["good_for"][name.as_str().unwrap()];
-        assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
+    let presets = presets["items"].as_array().unwrap();
+    assert!(presets.iter().any(|preset| preset["name"] == "Vocal Hall"));
+    for preset in presets {
+        assert!(!preset["good_for"].as_str().unwrap().is_empty(), "{preset}");
     }
     act(
         &mut d,
@@ -339,8 +386,9 @@ fn a_reverb_is_loaded_by_its_purpose() {
     assert_eq!(voice["knobs"].as_object().unwrap().len(), 1, "{voice}");
     let space = one("Space");
     assert_eq!(space["preset"], "Cathedral");
-    let turned: Vec<_> = space["knobs"].as_object().unwrap().keys().collect();
-    assert_eq!(turned, ["Dry", "Wet"], "a bus gives only the wet sound");
+    assert_eq!(space["knobs"], json!({}));
+    let levels = levels(&mut d, &mut s, &space);
+    assert_eq!(levels, [0., 100.], "a bus gives only the wet sound");
 }
 
 #[test]
@@ -395,12 +443,11 @@ fn a_compressor_is_loaded_by_its_purpose() {
     ] {
         let read = json!({"kind":"presets","slot":effect.name()});
         let presets = d.read(&mut s, &Pointing::default(), read).unwrap();
-        let names = presets["items"].as_array().unwrap();
-        assert_eq!(names.len(), effect.presets().len());
-        assert!(names.len() >= 12);
-        for name in names {
-            let purpose = &presets["good_for"][name.as_str().unwrap()];
-            assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
+        let presets = presets["items"].as_array().unwrap();
+        assert_eq!(presets.len(), effect.presets().len());
+        assert!(presets.len() >= 12);
+        for preset in presets {
+            assert!(!preset["good_for"].as_str().unwrap().is_empty(), "{preset}");
         }
     }
     let answer = act(
@@ -481,7 +528,8 @@ fn a_preset_that_stands_already_is_whole_for_everybody_with_a_knob() {
     let mut slots = Vec::new();
     for slot in s.every_device() {
         let device = s.project().slot(slot).unwrap().device.clone();
-        let last = moss_project_session::presets(&device).len();
+        let device = FactoryDevice::of(&device).unwrap();
+        let last = device.presets().len();
         if last > 1 {
             s.load_preset(slot, last - 1).unwrap();
             slots.push((slot, device, last - 1));
@@ -506,10 +554,10 @@ fn a_preset_that_stands_already_is_whole_for_everybody_with_a_knob() {
     .unwrap();
     let mut requests = Vec::new();
     for (slot, device, last) in &slots {
-        let preset = moss_project_session::presets(device)[*last].name;
-        let there = moss_project_session::preset_knobs(device, *last).unwrap();
+        let preset = &device.presets()[*last];
+        let there = preset.knobs();
         // One that the preset moves goes back. The Q comes along with a Type.
-        let parameters = moss_project_session::built_in_parameters(device).unwrap();
+        let parameters = device.parameters();
         let moves = |knob: &&Parameter| {
             let mut there = there.iter().filter(|it| it.0 == knob.id);
             knob.name != "Type" && there.any(|it| it.1 != knob.default)
@@ -517,7 +565,7 @@ fn a_preset_that_stands_already_is_whole_for_everybody_with_a_knob() {
         let knob = parameters.iter().find(moves).unwrap();
         let id = id_of(&mut d, &mut s, *slot);
         let set = json!([
-            {"do":"set_effect","slot":id,"preset":preset,"knobs":{name(knob):null}}
+            {"do":"set_effect","slot":id,"preset":preset.name,"knobs":{name(knob):null}}
         ]);
         act(&mut d, &mut s, set.clone());
         requests.push(set);
@@ -542,14 +590,15 @@ fn a_preset_that_stands_already_is_whole_for_everybody_with_a_knob() {
 fn a_preset_of_any_device_is_told_by_what_differs_from_the_default() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     for slot in s.every_device() {
-        let device = s.project().slot(slot).unwrap().device.clone();
-        let Some(preset) = moss_project_session::presets(&device).pop() else {
+        let device = FactoryDevice::of(&s.project().slot(slot).unwrap().device).unwrap();
+        // A sound of a Wave Synth sets so many that an agent reads them when it needs them.
+        if device == FactoryDevice::Instrument(Instrument::WaveSynth) {
             continue;
-        };
-        let parameters = moss_project_session::built_in_parameters(&device).unwrap();
+        }
+        let preset = device.presets().last().unwrap();
+        let parameters = device.parameters();
         // One that the preset leaves alone is told because of its curve, and one with its name.
-        let index = moss_project_session::presets(&device).len() - 1;
-        let there = moss_project_session::preset_knobs(&device, index).unwrap();
+        let there = preset.knobs();
         // The Root of a Transposer is the only knob that a preset leaves as it is.
         let turned = |knob: &&Parameter| {
             there
@@ -769,14 +818,16 @@ fn a_preset_of_a_midi_effect_says_what_it_is_good_for() {
     };
     for effect in ["Arpeggiator", "Note Repeater", "Randomizer"] {
         let presets = read(effect);
-        let names = presets["items"].as_array().unwrap();
-        assert!(names.len() >= 12);
-        for name in names {
-            let purpose = &presets["good_for"][name.as_str().unwrap()];
-            assert!(purpose.as_str().is_some_and(|p| p.len() > 3), "{name}");
+        let presets = presets["items"].as_array().unwrap();
+        assert!(presets.len() >= 12);
+        for preset in presets {
+            let purpose = preset["good_for"].as_str();
+            assert!(purpose.is_some_and(|p| p.len() > 3), "{preset}");
         }
     }
-    assert_eq!(read("Synth")["good_for"], Value::Null);
+    let synth = read("Synth");
+    let mut synth = synth["items"].as_array().unwrap().iter();
+    assert!(synth.all(|preset| preset["good_for"].is_null()));
     act(
         &mut d,
         &mut s,

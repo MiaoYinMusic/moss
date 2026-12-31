@@ -9,7 +9,6 @@ use moss_project_model::Automated;
 use moss_project_session::{Instrument, SlotStatus};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::Once;
 use support::Rig;
 
 /// All actions of a request, which are one step.
@@ -34,13 +33,7 @@ fn read(d: &mut ActionRunner, s: &mut Rig, what: Value) -> Value {
     d.read(s, &Pointing::default(), what).unwrap()
 }
 
-/// Each test begins with this. The first one looks at what agents see without the switch.
 fn start() -> (ActionRunner, Rig) {
-    static OFFERED: Once = Once::new();
-    OFFERED.call_once(|| {
-        nothing_tells_of_it();
-        moss_project_session::offer_wave_synth();
-    });
     (ActionRunner::new("Band"), Rig::new("Anna"))
 }
 
@@ -62,48 +55,49 @@ const NEW: [&str; 5] = [
     "edit_preset ",
 ];
 
-fn nothing_tells_of_it() {
-    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
-    let texts = schemas();
-    for word in ["Wave Synth", "acro_", "LFO"].iter().chain(&NEW) {
-        assert!(!texts.contains(word), "{word}");
-    }
-    let refused = act(&mut d, &mut s, add()).unwrap_err().text;
-    assert!(
-        refused.contains("Choose Synth, Drums or Sampler."),
-        "{refused}"
-    );
-    let built_in = read(&mut d, &mut s, json!({"kind":"plugins"}))["built_in"].take();
-    let old = json!(["Synth", "Drums", "Sampler"]);
-    assert_eq!(built_in["instruments"], old);
-    let keys = json!({"do":"add_track","kind":"instrument","name":"Keys"});
-    act(&mut d, &mut s, keys).unwrap();
-    let insert = json!({"do":"add_effect","track":"Keys","effect":"Wave Synth"});
-    let refused = act(&mut d, &mut s, insert).unwrap_err().text;
-    assert!(
-        refused.contains("Synth, Drums, Sampler, Arpeggiator"),
-        "{refused}"
-    );
-    let draw = json!({"do":"draw_lfo","slot":"s1","lfo":1,"shape":"Sine"});
-    let refused = act(&mut d, &mut s, draw).unwrap_err().text;
-    assert!(refused.contains("there is no action"), "{refused}");
-    let macros = json!({"do":"set_effect","slot":"s1","macro_names":{"Macro 1":"Wobble"}});
-    let refused = act(&mut d, &mut s, macros).unwrap_err().text;
-    assert!(refused.contains("macro_names"), "{refused}");
-}
-
 #[test]
-fn agents_are_told_of_it_once_it_is_offered() {
+fn agents_are_told_of_it() {
     let (mut d, mut s) = start();
     let texts = schemas();
-    for word in ["Synth, Drums, Sampler or Wave Synth", "macro_names"]
+    for word in ["Synth, Wave Synth, Drums or Sampler", "macro_names"]
         .iter()
         .chain(&NEW)
     {
         assert!(texts.contains(word), "{word}");
     }
+    let actions = moss_actions::all();
+    let schema = |name| {
+        actions
+            .iter()
+            .find(|action| action.name == name)
+            .unwrap()
+            .schema()
+    };
+    let save = schema("save_preset");
+    assert_eq!(
+        save["properties"]["good_for"]["description"],
+        "What it is good for, in a few words."
+    );
+    assert!(
+        !save["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("category"))
+    );
+    let edit = schema("edit_preset");
+    assert_eq!(
+        edit["properties"]["device"]["description"],
+        "Built-in device name. Wave Synth if left out."
+    );
+    assert!(
+        !edit["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("device"))
+    );
     let built_in = read(&mut d, &mut s, json!({"kind":"plugins"}))["built_in"].take();
-    assert_eq!(built_in["instruments"][3], "Wave Synth");
+    let four = json!(["Synth", "Wave Synth", "Drums", "Sampler"]);
+    assert_eq!(built_in["instruments"], four);
     // The old one keeps its exact name.
     let old = json!({"do":"add_track","kind":"instrument","instrument":"synth","name":"Bass"});
     act(&mut d, &mut s, old).unwrap();
@@ -606,7 +600,56 @@ fn an_agent_renames_stars_and_deletes() {
     assert!(refused.contains("only for kind presets"), "{refused}");
     // The older instruments have few, and these can be searched, too.
     let what = json!({"kind":"presets","slot":"Synth","search":"bell"});
-    assert_eq!(read(&mut d, &mut s, what)["items"], json!(["Chiming Bell"]));
+    assert_eq!(
+        read(&mut d, &mut s, what)["items"],
+        json!([{"name":"Chiming Bell"}])
+    );
+}
+
+#[test]
+fn an_agent_saves_finds_loads_and_deletes_a_reverb_preset() {
+    let (mut d, mut s) = start();
+    act(
+        &mut d,
+        &mut s,
+        json!({"do":"add_track","kind":"audio","name":"Voice"}),
+    )
+    .unwrap();
+    let add = json!({"do":"add_effect","track":"Voice","effect":"Reverb","knobs":{"Decay":"4 s"}});
+    act(&mut d, &mut s, add).unwrap();
+    let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"Voice"}));
+    let slot = &strip["plug_ins"][0]["id"];
+    let name = "Quiet Space";
+    let save = json!({"do":"save_preset","slot":slot,"name":name,"good_for":"Close voices"});
+    assert_eq!(act(&mut d, &mut s, save).unwrap()["preset"], name);
+    let search = json!({"kind":"presets","slot":"Reverb","search":"close voices"});
+    let rows = read(&mut d, &mut s, search.clone());
+    assert_eq!(
+        rows["items"],
+        json!([{"name":name,"good_for":"Close voices","own":true}])
+    );
+    let all = read(&mut d, &mut s, json!({"kind":"presets","slot":slot}));
+    let all = all["items"].as_array().unwrap();
+    assert!(all.len() > 12 && all.contains(&rows["items"][0]));
+
+    let change = json!({"do":"set_effect","slot":slot,"knobs":{"Decay":"8 s"}});
+    act(&mut d, &mut s, change).unwrap();
+    let query = json!({"kind":"knobs","slots":[slot]});
+    let edited = read(&mut d, &mut s, query.clone());
+    assert_eq!(edited["items"][0]["edited"], true);
+    assert!(edited["items"][0]["knobs"]["Decay"].is_string());
+
+    let load = json!({"do":"set_effect","slot":slot,"preset":name});
+    act(&mut d, &mut s, load).unwrap();
+    let loaded = read(&mut d, &mut s, query);
+    assert_eq!(loaded["items"][0]["preset"], name);
+    assert_eq!(loaded["items"][0]["knobs"], json!({}));
+    assert!(loaded["items"][0].get("edited").is_none());
+
+    d.set_trash(|path| std::fs::remove_file(path).map_err(|error| error.to_string()));
+    let delete = json!({"do":"edit_preset","device":"Reverb","preset":name,"delete":true});
+    assert_eq!(act(&mut d, &mut s, delete).unwrap()["deleted"], name);
+    assert_eq!(read(&mut d, &mut s, search)["items"], json!([]));
 }
 
 /// The list of stars can be damaged, and the disk full.

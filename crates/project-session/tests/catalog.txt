@@ -31,6 +31,418 @@
 2029|Glide||range 0 200 6600 Milliseconds|70
 2030|Bend||range 0 12 24 Semitones|2
 2031|Vel Filter||range 0 50 100 Percent|40
+[Wave Synth]
+4000|Level||range -60 -27 6 Decibels|-12
+4001|Voices||range 1 8.5 16 Count|16
+4002|Play Mode||list 16 ["Poly", "Mono", "Legato"]|0
+4003|Glide||range 0 200 6600 Milliseconds|0
+4004|Bend Range||range 0 12 24 Semitones|2
+4005|Velocity||range 0 50 100 Percent|65
+4006|Pitch||range -12 0 12 Semitones|0
+4010|Macro 1||range 0 50 100 Percent|0
+4011|Macro 2||range 0 50 100 Percent|0
+4012|Macro 3||range 0 50 100 Percent|0
+4013|Macro 4||range 0 50 100 Percent|0
+4100|On|Osc A|switch|1
+4101|Table|Osc A|list 128 ["Basic Shapes", "Pulse Width", "Soft Saw", "Hollow", "Octave Saw", "Fifth Saw", "Round Pulse", "Double Pulse", "Warm Clip", "Sync Saw", "Sync Square", "Sync Sine", "Sync Pulse", "FM 1:1", "FM 1:2", "FM 1:3", "FM 1:4", "FM 2:1", "FM Feedback", "Phase Saw", "Phase Pulse", "Phase Peak", "Vowels", "Choir", "Low Voice", "Mouth", "Glass", "Bell Groups", "Bars", "Comb Rise", "Stretched", "Gong", "Bow", "Growl", "Drawbars", "Odd and Even", "Moving Harmonic", "Tilt", "Folded Sine", "Grain"]|0
+4102|Position|Osc A|range 0 50 100 Percent|66.66666666666667
+4103|Warp|Osc A|list 16 ["Off", "Bend", "Sync", "Mirror", "Fold", "Pulse Width", "FM"]|0
+4104|Warp Amount|Osc A|range -100 0 100 Percent|0
+4105|Octave|Osc A|range -4 0 4 Count|0
+4106|Semitone|Osc A|range -12 0 12 WholeSemitones|0
+4107|Fine|Osc A|range -100 0 100 Cents|0
+4108|Unison|Osc A|range 1 8.5 16 Count|1
+4109|Detune|Osc A|range 0 50 100 Cents|12
+4110|Blend|Osc A|range 0 50 100 Percent|100
+4111|Width|Osc A|range 0 50 100 Percent|50
+4112|Phase|Osc A|range 0 180 360 Degrees|0
+4113|Random Phase|Osc A|range 0 50 100 Percent|100
+4114|Pan|Osc A|range -100 0 100 Percent|0
+4115|Level|Osc A|range 0 50 100 Percent|70
+4130|On|Osc B|switch|0
+4131|Table|Osc B|list 128 ["Basic Shapes", "Pulse Width", "Soft Saw", "Hollow", "Octave Saw", "Fifth Saw", "Round Pulse", "Double Pulse", "Warm Clip", "Sync Saw", "Sync Square", "Sync Sine", "Sync Pulse", "FM 1:1", "FM 1:2", "FM 1:3", "FM 1:4", "FM 2:1", "FM Feedback", "Phase Saw", "Phase Pulse", "Phase Peak", "Vowels", "Choir", "Low Voice", "Mouth", "Glass", "Bell Groups", "Bars", "Comb Rise", "Stretched", "Gong", "Bow", "Growl", "Drawbars", "Odd and Even", "Moving Harmonic", "Tilt", "Folded Sine", "Grain"]|0
+4132|Position|Osc B|range 0 50 100 Percent|0
+4133|Warp|Osc B|list 16 ["Off", "Bend", "Sync", "Mirror", "Fold", "Pulse Width", "FM"]|0
+4134|Warp Amount|Osc B|range -100 0 100 Percent|0
+4135|Octave|Osc B|range -4 0 4 Count|0
+4136|Semitone|Osc B|range -12 0 12 WholeSemitones|0
+4137|Fine|Osc B|range -100 0 100 Cents|0
+4138|Unison|Osc B|range 1 8.5 16 Count|1
+4139|Detune|Osc B|range 0 50 100 Cents|12
+4140|Blend|Osc B|range 0 50 100 Percent|100
+4141|Width|Osc B|range 0 50 100 Percent|50
+4142|Phase|Osc B|range 0 180 360 Degrees|0
+4143|Random Phase|Osc B|range 0 50 100 Percent|100
+4144|Pan|Osc B|range -100 0 100 Percent|0
+4145|Level|Osc B|range 0 50 100 Percent|70
+4160|On|Sub|switch|0
+4161|Shape|Sub|list 16 ["Sine", "Triangle", "Saw", "Square"]|0
+4162|Octave|Sub|range -3 -1.5 0 Count|-1
+4163|Level|Sub|range 0 50 100 Percent|50
+4170|On|Noise|switch|0
+4171|Color|Noise|list 16 ["White", "Pink", "Brown"]|0
+4172|Level|Noise|range 0 50 100 Percent|25
+4200|On|Filter|switch|0
+4201|Type|Filter|list 32 ["Low Pass 12", "Low Pass 24", "High Pass 12", "High Pass 24", "Band Pass 12", "Band Pass 24", "Notch 12", "Notch 24", "Comb +", "Comb −", "Formant"]|0
+4202|Cutoff|Filter|range 20 1200 20080 Hertz|20080
+4203|Resonance|Filter|range 0 50 100 Percent|15
+4204|Drive|Filter|range 0 12 24 Decibels|0
+4205|Key Track|Filter|range 0 50 100 Percent|0
+4206|Mix|Filter|range 0 50 100 Percent|100
+4207|Osc A|Filter|switch|1
+4208|Osc B|Filter|switch|1
+4209|Sub|Filter|switch|1
+4210|Noise|Filter|switch|1
+4300|Attack|Env 1|range 0 300 19500 Milliseconds|1
+4301|Hold|Env 1|range 0 300 19500 Milliseconds|0
+4302|Decay|Env 1|range 0 300 19500 Milliseconds|500
+4303|Sustain|Env 1|range 0 50 100 Percent|100
+4304|Release|Env 1|range 0 300 19500 Milliseconds|30
+4320|Attack|Env 2|range 0 300 19500 Milliseconds|1
+4321|Hold|Env 2|range 0 300 19500 Milliseconds|0
+4322|Decay|Env 2|range 0 300 19500 Milliseconds|500
+4323|Sustain|Env 2|range 0 50 100 Percent|0
+4324|Release|Env 2|range 0 300 19500 Milliseconds|30
+4340|Attack|Env 3|range 0 300 19500 Milliseconds|1
+4341|Hold|Env 3|range 0 300 19500 Milliseconds|0
+4342|Decay|Env 3|range 0 300 19500 Milliseconds|500
+4343|Sustain|Env 3|range 0 50 100 Percent|0
+4344|Release|Env 3|range 0 300 19500 Milliseconds|30
+4400|Shape|LFO 1|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4401|Rate|LFO 1|range 0 2 34 Hertz|2
+4402|Sync|LFO 1|switch|0
+4403|Note|LFO 1|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4404|Mode|LFO 1|list 16 ["Free", "Retrigger", "Once"]|1
+4405|Phase|LFO 1|range 0 180 360 Degrees|0
+4410|Point 1 On|LFO 1|switch|0
+4411|Point 1 Time|LFO 1|range 0 50 100 Percent|0
+4412|Point 1 Level|LFO 1|range 0 50 100 Percent|0
+4413|Point 1 Curve|LFO 1|range -100 0 100 Percent|0
+4414|Point 2 On|LFO 1|switch|0
+4415|Point 2 Time|LFO 1|range 0 50 100 Percent|0
+4416|Point 2 Level|LFO 1|range 0 50 100 Percent|0
+4417|Point 2 Curve|LFO 1|range -100 0 100 Percent|0
+4418|Point 3 On|LFO 1|switch|0
+4419|Point 3 Time|LFO 1|range 0 50 100 Percent|0
+4420|Point 3 Level|LFO 1|range 0 50 100 Percent|0
+4421|Point 3 Curve|LFO 1|range -100 0 100 Percent|0
+4422|Point 4 On|LFO 1|switch|0
+4423|Point 4 Time|LFO 1|range 0 50 100 Percent|0
+4424|Point 4 Level|LFO 1|range 0 50 100 Percent|0
+4425|Point 4 Curve|LFO 1|range -100 0 100 Percent|0
+4426|Point 5 On|LFO 1|switch|0
+4427|Point 5 Time|LFO 1|range 0 50 100 Percent|0
+4428|Point 5 Level|LFO 1|range 0 50 100 Percent|0
+4429|Point 5 Curve|LFO 1|range -100 0 100 Percent|0
+4430|Point 6 On|LFO 1|switch|0
+4431|Point 6 Time|LFO 1|range 0 50 100 Percent|0
+4432|Point 6 Level|LFO 1|range 0 50 100 Percent|0
+4433|Point 6 Curve|LFO 1|range -100 0 100 Percent|0
+4434|Point 7 On|LFO 1|switch|0
+4435|Point 7 Time|LFO 1|range 0 50 100 Percent|0
+4436|Point 7 Level|LFO 1|range 0 50 100 Percent|0
+4437|Point 7 Curve|LFO 1|range -100 0 100 Percent|0
+4438|Point 8 On|LFO 1|switch|0
+4439|Point 8 Time|LFO 1|range 0 50 100 Percent|0
+4440|Point 8 Level|LFO 1|range 0 50 100 Percent|0
+4441|Point 8 Curve|LFO 1|range -100 0 100 Percent|0
+4442|Point 9 On|LFO 1|switch|0
+4443|Point 9 Time|LFO 1|range 0 50 100 Percent|0
+4444|Point 9 Level|LFO 1|range 0 50 100 Percent|0
+4445|Point 9 Curve|LFO 1|range -100 0 100 Percent|0
+4446|Point 10 On|LFO 1|switch|0
+4447|Point 10 Time|LFO 1|range 0 50 100 Percent|0
+4448|Point 10 Level|LFO 1|range 0 50 100 Percent|0
+4449|Point 10 Curve|LFO 1|range -100 0 100 Percent|0
+4450|Point 11 On|LFO 1|switch|0
+4451|Point 11 Time|LFO 1|range 0 50 100 Percent|0
+4452|Point 11 Level|LFO 1|range 0 50 100 Percent|0
+4453|Point 11 Curve|LFO 1|range -100 0 100 Percent|0
+4454|Point 12 On|LFO 1|switch|0
+4455|Point 12 Time|LFO 1|range 0 50 100 Percent|0
+4456|Point 12 Level|LFO 1|range 0 50 100 Percent|0
+4457|Point 12 Curve|LFO 1|range -100 0 100 Percent|0
+4458|Point 13 On|LFO 1|switch|0
+4459|Point 13 Time|LFO 1|range 0 50 100 Percent|0
+4460|Point 13 Level|LFO 1|range 0 50 100 Percent|0
+4461|Point 13 Curve|LFO 1|range -100 0 100 Percent|0
+4462|Point 14 On|LFO 1|switch|0
+4463|Point 14 Time|LFO 1|range 0 50 100 Percent|0
+4464|Point 14 Level|LFO 1|range 0 50 100 Percent|0
+4465|Point 14 Curve|LFO 1|range -100 0 100 Percent|0
+4466|Point 15 On|LFO 1|switch|0
+4467|Point 15 Time|LFO 1|range 0 50 100 Percent|0
+4468|Point 15 Level|LFO 1|range 0 50 100 Percent|0
+4469|Point 15 Curve|LFO 1|range -100 0 100 Percent|0
+4470|Point 16 On|LFO 1|switch|0
+4471|Point 16 Time|LFO 1|range 0 50 100 Percent|0
+4472|Point 16 Level|LFO 1|range 0 50 100 Percent|0
+4473|Point 16 Curve|LFO 1|range -100 0 100 Percent|0
+4500|Shape|LFO 2|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4501|Rate|LFO 2|range 0 2 34 Hertz|2
+4502|Sync|LFO 2|switch|0
+4503|Note|LFO 2|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4504|Mode|LFO 2|list 16 ["Free", "Retrigger", "Once"]|1
+4505|Phase|LFO 2|range 0 180 360 Degrees|0
+4510|Point 1 On|LFO 2|switch|0
+4511|Point 1 Time|LFO 2|range 0 50 100 Percent|0
+4512|Point 1 Level|LFO 2|range 0 50 100 Percent|0
+4513|Point 1 Curve|LFO 2|range -100 0 100 Percent|0
+4514|Point 2 On|LFO 2|switch|0
+4515|Point 2 Time|LFO 2|range 0 50 100 Percent|0
+4516|Point 2 Level|LFO 2|range 0 50 100 Percent|0
+4517|Point 2 Curve|LFO 2|range -100 0 100 Percent|0
+4518|Point 3 On|LFO 2|switch|0
+4519|Point 3 Time|LFO 2|range 0 50 100 Percent|0
+4520|Point 3 Level|LFO 2|range 0 50 100 Percent|0
+4521|Point 3 Curve|LFO 2|range -100 0 100 Percent|0
+4522|Point 4 On|LFO 2|switch|0
+4523|Point 4 Time|LFO 2|range 0 50 100 Percent|0
+4524|Point 4 Level|LFO 2|range 0 50 100 Percent|0
+4525|Point 4 Curve|LFO 2|range -100 0 100 Percent|0
+4526|Point 5 On|LFO 2|switch|0
+4527|Point 5 Time|LFO 2|range 0 50 100 Percent|0
+4528|Point 5 Level|LFO 2|range 0 50 100 Percent|0
+4529|Point 5 Curve|LFO 2|range -100 0 100 Percent|0
+4530|Point 6 On|LFO 2|switch|0
+4531|Point 6 Time|LFO 2|range 0 50 100 Percent|0
+4532|Point 6 Level|LFO 2|range 0 50 100 Percent|0
+4533|Point 6 Curve|LFO 2|range -100 0 100 Percent|0
+4534|Point 7 On|LFO 2|switch|0
+4535|Point 7 Time|LFO 2|range 0 50 100 Percent|0
+4536|Point 7 Level|LFO 2|range 0 50 100 Percent|0
+4537|Point 7 Curve|LFO 2|range -100 0 100 Percent|0
+4538|Point 8 On|LFO 2|switch|0
+4539|Point 8 Time|LFO 2|range 0 50 100 Percent|0
+4540|Point 8 Level|LFO 2|range 0 50 100 Percent|0
+4541|Point 8 Curve|LFO 2|range -100 0 100 Percent|0
+4542|Point 9 On|LFO 2|switch|0
+4543|Point 9 Time|LFO 2|range 0 50 100 Percent|0
+4544|Point 9 Level|LFO 2|range 0 50 100 Percent|0
+4545|Point 9 Curve|LFO 2|range -100 0 100 Percent|0
+4546|Point 10 On|LFO 2|switch|0
+4547|Point 10 Time|LFO 2|range 0 50 100 Percent|0
+4548|Point 10 Level|LFO 2|range 0 50 100 Percent|0
+4549|Point 10 Curve|LFO 2|range -100 0 100 Percent|0
+4550|Point 11 On|LFO 2|switch|0
+4551|Point 11 Time|LFO 2|range 0 50 100 Percent|0
+4552|Point 11 Level|LFO 2|range 0 50 100 Percent|0
+4553|Point 11 Curve|LFO 2|range -100 0 100 Percent|0
+4554|Point 12 On|LFO 2|switch|0
+4555|Point 12 Time|LFO 2|range 0 50 100 Percent|0
+4556|Point 12 Level|LFO 2|range 0 50 100 Percent|0
+4557|Point 12 Curve|LFO 2|range -100 0 100 Percent|0
+4558|Point 13 On|LFO 2|switch|0
+4559|Point 13 Time|LFO 2|range 0 50 100 Percent|0
+4560|Point 13 Level|LFO 2|range 0 50 100 Percent|0
+4561|Point 13 Curve|LFO 2|range -100 0 100 Percent|0
+4562|Point 14 On|LFO 2|switch|0
+4563|Point 14 Time|LFO 2|range 0 50 100 Percent|0
+4564|Point 14 Level|LFO 2|range 0 50 100 Percent|0
+4565|Point 14 Curve|LFO 2|range -100 0 100 Percent|0
+4566|Point 15 On|LFO 2|switch|0
+4567|Point 15 Time|LFO 2|range 0 50 100 Percent|0
+4568|Point 15 Level|LFO 2|range 0 50 100 Percent|0
+4569|Point 15 Curve|LFO 2|range -100 0 100 Percent|0
+4570|Point 16 On|LFO 2|switch|0
+4571|Point 16 Time|LFO 2|range 0 50 100 Percent|0
+4572|Point 16 Level|LFO 2|range 0 50 100 Percent|0
+4573|Point 16 Curve|LFO 2|range -100 0 100 Percent|0
+4600|Shape|LFO 3|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4601|Rate|LFO 3|range 0 2 34 Hertz|2
+4602|Sync|LFO 3|switch|0
+4603|Note|LFO 3|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4604|Mode|LFO 3|list 16 ["Free", "Retrigger", "Once"]|1
+4605|Phase|LFO 3|range 0 180 360 Degrees|0
+4610|Point 1 On|LFO 3|switch|0
+4611|Point 1 Time|LFO 3|range 0 50 100 Percent|0
+4612|Point 1 Level|LFO 3|range 0 50 100 Percent|0
+4613|Point 1 Curve|LFO 3|range -100 0 100 Percent|0
+4614|Point 2 On|LFO 3|switch|0
+4615|Point 2 Time|LFO 3|range 0 50 100 Percent|0
+4616|Point 2 Level|LFO 3|range 0 50 100 Percent|0
+4617|Point 2 Curve|LFO 3|range -100 0 100 Percent|0
+4618|Point 3 On|LFO 3|switch|0
+4619|Point 3 Time|LFO 3|range 0 50 100 Percent|0
+4620|Point 3 Level|LFO 3|range 0 50 100 Percent|0
+4621|Point 3 Curve|LFO 3|range -100 0 100 Percent|0
+4622|Point 4 On|LFO 3|switch|0
+4623|Point 4 Time|LFO 3|range 0 50 100 Percent|0
+4624|Point 4 Level|LFO 3|range 0 50 100 Percent|0
+4625|Point 4 Curve|LFO 3|range -100 0 100 Percent|0
+4626|Point 5 On|LFO 3|switch|0
+4627|Point 5 Time|LFO 3|range 0 50 100 Percent|0
+4628|Point 5 Level|LFO 3|range 0 50 100 Percent|0
+4629|Point 5 Curve|LFO 3|range -100 0 100 Percent|0
+4630|Point 6 On|LFO 3|switch|0
+4631|Point 6 Time|LFO 3|range 0 50 100 Percent|0
+4632|Point 6 Level|LFO 3|range 0 50 100 Percent|0
+4633|Point 6 Curve|LFO 3|range -100 0 100 Percent|0
+4634|Point 7 On|LFO 3|switch|0
+4635|Point 7 Time|LFO 3|range 0 50 100 Percent|0
+4636|Point 7 Level|LFO 3|range 0 50 100 Percent|0
+4637|Point 7 Curve|LFO 3|range -100 0 100 Percent|0
+4638|Point 8 On|LFO 3|switch|0
+4639|Point 8 Time|LFO 3|range 0 50 100 Percent|0
+4640|Point 8 Level|LFO 3|range 0 50 100 Percent|0
+4641|Point 8 Curve|LFO 3|range -100 0 100 Percent|0
+4642|Point 9 On|LFO 3|switch|0
+4643|Point 9 Time|LFO 3|range 0 50 100 Percent|0
+4644|Point 9 Level|LFO 3|range 0 50 100 Percent|0
+4645|Point 9 Curve|LFO 3|range -100 0 100 Percent|0
+4646|Point 10 On|LFO 3|switch|0
+4647|Point 10 Time|LFO 3|range 0 50 100 Percent|0
+4648|Point 10 Level|LFO 3|range 0 50 100 Percent|0
+4649|Point 10 Curve|LFO 3|range -100 0 100 Percent|0
+4650|Point 11 On|LFO 3|switch|0
+4651|Point 11 Time|LFO 3|range 0 50 100 Percent|0
+4652|Point 11 Level|LFO 3|range 0 50 100 Percent|0
+4653|Point 11 Curve|LFO 3|range -100 0 100 Percent|0
+4654|Point 12 On|LFO 3|switch|0
+4655|Point 12 Time|LFO 3|range 0 50 100 Percent|0
+4656|Point 12 Level|LFO 3|range 0 50 100 Percent|0
+4657|Point 12 Curve|LFO 3|range -100 0 100 Percent|0
+4658|Point 13 On|LFO 3|switch|0
+4659|Point 13 Time|LFO 3|range 0 50 100 Percent|0
+4660|Point 13 Level|LFO 3|range 0 50 100 Percent|0
+4661|Point 13 Curve|LFO 3|range -100 0 100 Percent|0
+4662|Point 14 On|LFO 3|switch|0
+4663|Point 14 Time|LFO 3|range 0 50 100 Percent|0
+4664|Point 14 Level|LFO 3|range 0 50 100 Percent|0
+4665|Point 14 Curve|LFO 3|range -100 0 100 Percent|0
+4666|Point 15 On|LFO 3|switch|0
+4667|Point 15 Time|LFO 3|range 0 50 100 Percent|0
+4668|Point 15 Level|LFO 3|range 0 50 100 Percent|0
+4669|Point 15 Curve|LFO 3|range -100 0 100 Percent|0
+4670|Point 16 On|LFO 3|switch|0
+4671|Point 16 Time|LFO 3|range 0 50 100 Percent|0
+4672|Point 16 Level|LFO 3|range 0 50 100 Percent|0
+4673|Point 16 Curve|LFO 3|range -100 0 100 Percent|0
+4700|Shape|LFO 4|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4701|Rate|LFO 4|range 0 2 34 Hertz|2
+4702|Sync|LFO 4|switch|0
+4703|Note|LFO 4|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4704|Mode|LFO 4|list 16 ["Free", "Retrigger", "Once"]|1
+4705|Phase|LFO 4|range 0 180 360 Degrees|0
+4710|Point 1 On|LFO 4|switch|0
+4711|Point 1 Time|LFO 4|range 0 50 100 Percent|0
+4712|Point 1 Level|LFO 4|range 0 50 100 Percent|0
+4713|Point 1 Curve|LFO 4|range -100 0 100 Percent|0
+4714|Point 2 On|LFO 4|switch|0
+4715|Point 2 Time|LFO 4|range 0 50 100 Percent|0
+4716|Point 2 Level|LFO 4|range 0 50 100 Percent|0
+4717|Point 2 Curve|LFO 4|range -100 0 100 Percent|0
+4718|Point 3 On|LFO 4|switch|0
+4719|Point 3 Time|LFO 4|range 0 50 100 Percent|0
+4720|Point 3 Level|LFO 4|range 0 50 100 Percent|0
+4721|Point 3 Curve|LFO 4|range -100 0 100 Percent|0
+4722|Point 4 On|LFO 4|switch|0
+4723|Point 4 Time|LFO 4|range 0 50 100 Percent|0
+4724|Point 4 Level|LFO 4|range 0 50 100 Percent|0
+4725|Point 4 Curve|LFO 4|range -100 0 100 Percent|0
+4726|Point 5 On|LFO 4|switch|0
+4727|Point 5 Time|LFO 4|range 0 50 100 Percent|0
+4728|Point 5 Level|LFO 4|range 0 50 100 Percent|0
+4729|Point 5 Curve|LFO 4|range -100 0 100 Percent|0
+4730|Point 6 On|LFO 4|switch|0
+4731|Point 6 Time|LFO 4|range 0 50 100 Percent|0
+4732|Point 6 Level|LFO 4|range 0 50 100 Percent|0
+4733|Point 6 Curve|LFO 4|range -100 0 100 Percent|0
+4734|Point 7 On|LFO 4|switch|0
+4735|Point 7 Time|LFO 4|range 0 50 100 Percent|0
+4736|Point 7 Level|LFO 4|range 0 50 100 Percent|0
+4737|Point 7 Curve|LFO 4|range -100 0 100 Percent|0
+4738|Point 8 On|LFO 4|switch|0
+4739|Point 8 Time|LFO 4|range 0 50 100 Percent|0
+4740|Point 8 Level|LFO 4|range 0 50 100 Percent|0
+4741|Point 8 Curve|LFO 4|range -100 0 100 Percent|0
+4742|Point 9 On|LFO 4|switch|0
+4743|Point 9 Time|LFO 4|range 0 50 100 Percent|0
+4744|Point 9 Level|LFO 4|range 0 50 100 Percent|0
+4745|Point 9 Curve|LFO 4|range -100 0 100 Percent|0
+4746|Point 10 On|LFO 4|switch|0
+4747|Point 10 Time|LFO 4|range 0 50 100 Percent|0
+4748|Point 10 Level|LFO 4|range 0 50 100 Percent|0
+4749|Point 10 Curve|LFO 4|range -100 0 100 Percent|0
+4750|Point 11 On|LFO 4|switch|0
+4751|Point 11 Time|LFO 4|range 0 50 100 Percent|0
+4752|Point 11 Level|LFO 4|range 0 50 100 Percent|0
+4753|Point 11 Curve|LFO 4|range -100 0 100 Percent|0
+4754|Point 12 On|LFO 4|switch|0
+4755|Point 12 Time|LFO 4|range 0 50 100 Percent|0
+4756|Point 12 Level|LFO 4|range 0 50 100 Percent|0
+4757|Point 12 Curve|LFO 4|range -100 0 100 Percent|0
+4758|Point 13 On|LFO 4|switch|0
+4759|Point 13 Time|LFO 4|range 0 50 100 Percent|0
+4760|Point 13 Level|LFO 4|range 0 50 100 Percent|0
+4761|Point 13 Curve|LFO 4|range -100 0 100 Percent|0
+4762|Point 14 On|LFO 4|switch|0
+4763|Point 14 Time|LFO 4|range 0 50 100 Percent|0
+4764|Point 14 Level|LFO 4|range 0 50 100 Percent|0
+4765|Point 14 Curve|LFO 4|range -100 0 100 Percent|0
+4766|Point 15 On|LFO 4|switch|0
+4767|Point 15 Time|LFO 4|range 0 50 100 Percent|0
+4768|Point 15 Level|LFO 4|range 0 50 100 Percent|0
+4769|Point 15 Curve|LFO 4|range -100 0 100 Percent|0
+4770|Point 16 On|LFO 4|switch|0
+4771|Point 16 Time|LFO 4|range 0 50 100 Percent|0
+4772|Point 16 Level|LFO 4|range 0 50 100 Percent|0
+4773|Point 16 Curve|LFO 4|range -100 0 100 Percent|0
+6000|On|Drive|switch|0
+6001|Place|Drive|range 0 50 100 Factor|10
+6002|Type|Drive|list 16 ["Soft", "Hard", "Fold"]|0
+6003|Amount|Drive|range 0 12 24 Decibels|12
+6004|Tone|Drive|range 0 50 100 Percent|50
+6005|Mix|Drive|range 0 50 100 Percent|100
+6100|On|Chorus|switch|0
+6101|Place|Chorus|range 0 50 100 Factor|20
+6102|Rate|Chorus|range 0 0.5 8.5 Hertz|0.5
+6103|Depth|Chorus|range 0 50 100 Percent|40
+6104|Feedback|Chorus|range 0 50 100 Percent|0
+6105|Mix|Chorus|range 0 50 100 Percent|50
+6106|Low Cut|Chorus|range 20 240 2000 Hertz|160
+6200|On|Phaser|switch|0
+6201|Place|Phaser|range 0 50 100 Factor|30
+6202|Rate|Phaser|range 0 0.5 8.5 Hertz|0.5
+6203|Depth|Phaser|range 0 50 100 Percent|50
+6204|Center|Phaser|range 20 1200 20080 Hertz|800
+6205|Feedback|Phaser|range 0 50 100 Percent|30
+6206|Mix|Phaser|range 0 50 100 Percent|50
+6300|On|Delay|switch|0
+6301|Place|Delay|range 0 50 100 Factor|60
+6302|Sync|Delay|switch|1
+6303|Note|Delay|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|10
+6304|Time|Delay|range 1 250 2000 Milliseconds|250
+6305|Feedback|Delay|range 0 55 110 Percent|35
+6306|Ping-Pong|Delay|switch|0
+6307|Low Cut|Delay|range 20 160 2000 Hertz|80
+6308|High Cut|Delay|range 1000 6000 20000 Hertz|12000
+6309|Mix|Delay|range 0 50 100 Percent|25
+6400|On|Reverb|switch|0
+6401|Place|Reverb|range 0 50 100 Factor|70
+6402|Type|Reverb|list 16 ["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"]|1
+6403|Size|Reverb|range 25 100 175 Percent|100
+6404|Decay|Reverb|range 0.2 2 20 Seconds|2.4
+6405|Pre-Delay|Reverb|range 0 35 250 Milliseconds|24
+6406|Damping|Reverb|range 0 50 100 Percent|40
+6407|Low Cut|Reverb|range 20 160 2000 Hertz|120
+6408|Mix|Reverb|range 0 50 100 Percent|25
+6500|On|EQ|switch|0
+6501|Place|EQ|range 0 50 100 Factor|40
+6502|Low Frequency|EQ|range 20 1000 20000 Hertz|100
+6503|Low Gain|EQ|range -24 0 24 Decibels|0
+6504|Mid Frequency|EQ|range 20 1000 20000 Hertz|1000
+6505|Mid Gain|EQ|range -24 0 24 Decibels|0
+6506|High Frequency|EQ|range 20 1000 20000 Hertz|8000
+6507|High Gain|EQ|range -24 0 24 Decibels|0
+6600|On|Compressor|switch|0
+6601|Place|Compressor|range 0 50 100 Factor|50
+6602|Threshold|Compressor|range -60 -30 0 Decibels|-18
+6603|Ratio|Compressor|range 1 4 30 Ratio|4
+6604|Attack|Compressor|range 0.1 10 200 Milliseconds|10
+6605|Release|Compressor|range 5 100 3000 Milliseconds|150
+6606|Makeup Gain|Compressor|range -24 0 24 Decibels|0
+6607|Mix|Compressor|range 0 50 100 Percent|100
 [Drums]
 2100|Tune|Kick|range -12 0 12 Semitones|0
 2101|Decay|Kick|range 10 115 220 Percent|100
@@ -440,6 +852,13 @@
 7070|to Pitch|Pressure|range -12 0 12 Semitones|0
 7071|to Cutoff|Pressure|range -72 0 72 Semitones|0
 7072|to Level|Pressure|range -24 0 24 Decibels|0
+[Wave Synth pairs]
+16384|Env 1 to Level||range -100 0 100 Percent|0
+16385|Env 1 to Level Both Ways||switch|0
+16386|Env 1 to Level Via||list 48 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
+33104|Random to Chorus Low Cut||range -100 0 100 Percent|0
+33105|Random to Chorus Low Cut Both Ways||switch|1
+33106|Random to Chorus Low Cut Via||list 48 ["Off", "Env 1", "Env 2", "Env 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Velocity", "Key", "Mod Wheel", "Pitch Bend", "Pressure", "Random"]|0
 [Gain]
 0|Gain||range -96 -12 24 Decibels|0
 1|Balance||range -100 0 100 Percent|0
@@ -717,3 +1136,105 @@
 4387|Repeat Every||choice ["Never", "1 Bar", "2 Bars", "4 Bars", "8 Bars"]|0
 4388|Low Key||range 0 63.5 127 Key|0
 4389|High Key||range 0 63.5 127 Key|127
+source 0 Env 1
+source 1 Env 2
+source 2 Env 3
+source 3 LFO 1
+source 4 LFO 2
+source 5 LFO 3
+source 6 LFO 4
+source 7 Macro 1
+source 8 Macro 2
+source 9 Macro 3
+source 10 Macro 4
+source 11 Velocity
+source 12 Key
+source 13 Mod Wheel
+source 14 Pitch Bend
+source 15 Pressure
+source 16 Random
+target 0 4000
+target 1 4003
+target 2 4006
+target 3 4102
+target 4 4104
+target 5 4107
+target 6 4109
+target 7 4110
+target 8 4111
+target 9 4114
+target 10 4115
+target 11 4132
+target 12 4134
+target 13 4137
+target 14 4139
+target 15 4140
+target 16 4141
+target 17 4144
+target 18 4145
+target 19 4163
+target 20 4172
+target 21 4202
+target 22 4203
+target 23 4204
+target 24 4205
+target 25 4206
+target 26 4300
+target 27 4301
+target 28 4302
+target 29 4303
+target 30 4304
+target 31 4320
+target 32 4321
+target 33 4322
+target 34 4323
+target 35 4324
+target 36 4340
+target 37 4341
+target 38 4342
+target 39 4343
+target 40 4344
+target 41 4401
+target 42 4501
+target 43 4601
+target 44 4701
+target 45 6003
+target 46 6004
+target 47 6005
+target 48 6102
+target 49 6103
+target 50 6104
+target 51 6105
+target 52 6202
+target 53 6203
+target 54 6204
+target 55 6205
+target 56 6206
+target 57 6304
+target 58 6305
+target 59 6307
+target 60 6308
+target 61 6309
+target 62 6403
+target 63 6404
+target 64 6405
+target 65 6406
+target 66 6407
+target 67 6408
+target 68 6502
+target 69 6503
+target 70 6504
+target 71 6505
+target 72 6506
+target 73 6507
+target 74 6602
+target 75 6603
+target 76 6604
+target 77 6605
+target 78 6606
+target 79 6607
+target 80 4405
+target 81 4505
+target 82 4605
+target 83 4705
+target 84 6106

@@ -92,7 +92,9 @@ icons! {
     Lock = r##"<rect fill="#000" x="5.5" y="11" width="13" height="8.5" rx="2"/><path stroke-width="2.2" d="M8.3 10.5V8.2a3.7 3.7 0 0 1 7.4 0v2.3"/>"##;
     Invite = r##"<circle cx="10" cy="8" r="3.5"/><path d="M3.5 19.5c.3-3.5 3-5.6 6.5-5.6 1.2 0 2.3.2 3.2.7M18 13.5v6M15 16.5h6"/>"##;
     Chevron = r##"<path stroke-width="2.2" d="M7.5 10l4.5 4.5 4.5-4.5"/>"##;
+    ChevronUp = r##"<path stroke-width="2.2" d="M7.5 14.5l4.5-4.5 4.5 4.5"/>"##;
     ChevronRight = r##"<path stroke-width="2.2" d="M10 7.5l4.5 4.5-4.5 4.5"/>"##;
+    ChevronLeft = r##"<path stroke-width="2.2" d="M14 7.5l-4.5 4.5 4.5 4.5"/>"##;
     UpDown = r##"<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>"##;
     Return = r##"<path d="M20 5v10H4l5-5M4 15l5 5"/>"##;
     OneWay = r##"<path d="M4 12h16M16.8 8.8L20 12l-3.2 3.2"/>"##;

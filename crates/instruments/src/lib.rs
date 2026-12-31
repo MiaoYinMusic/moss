@@ -3,6 +3,7 @@
 mod clock;
 pub mod drums;
 mod parameters;
+pub mod preset_text;
 pub mod sampler;
 mod synth;
 mod travel;
@@ -13,8 +14,8 @@ use moss_project_model::Sound;
 use moss_sound_kit::{
     Adsr, Frame, Kind, Manual, Mode, Parameter, Patch, clean, octaves, sample_rate_or_default, sine,
 };
+pub use parameters::Instrument;
 use parameters::SYNTH;
-pub use parameters::{Instrument, offer_wave_synth};
 pub use sampler::preview;
 use std::{sync::Arc, time::Instant};
 use travel::Travel;

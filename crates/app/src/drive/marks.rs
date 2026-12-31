@@ -165,7 +165,7 @@ pub fn report(profile: &Path, code: ExitCode) -> ExitCode {
 /// translation, such as “Gain” for a knob, and nobody sees here which of them the window shows.
 fn is_device(text: &str) -> bool {
     let effects = Effect::ALL.iter().map(|it| it.name());
-    let instruments = Instrument::known().iter().map(|it| it.name());
+    let instruments = Instrument::ALL.iter().map(|it| it.name());
     let midi_effects = MidiEffect::ALL.iter().map(|it| it.name());
     (effects.chain(instruments).chain(midi_effects)).any(|name| name == text)
 }

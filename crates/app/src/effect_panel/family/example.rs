@@ -1,0 +1,338 @@
+//! Family frames for hidden tests and screenshots.
+
+use super::*;
+use drawing::{sketch, spot, straight};
+use live::{Picture, Wants};
+use parts::look::{GREEN, Ring::*, Slot, Way, choice, detail_card, grip_at, knob_row, signal};
+use parts::tags::names;
+use pull::Pull;
+
+pub(in crate::effect_panel) mod dynamics;
+pub(in crate::effect_panel) mod notes;
+
+const DECAY: u16 = 2;
+const SIZE: u16 = 1;
+const DRY: u16 = 10;
+const WET: u16 = 11;
+
+pub(in crate::effect_panel) const REVERB: Family = Family {
+    sizes: |_| &[Layout::EFFECT],
+    title: |_, _, _| Vec::new(),
+    stage,
+    cards,
+    notes,
+    let_go: |_, _, _| false,
+    live: || Box::new(Reverb::default()),
+    sketch: |v| {
+        (0..32)
+            .map(|i| {
+                let t = i as f32 / 32.;
+                (t * 74.).sin() * (1. - t).powf(2. / v[&DECAY] as f32)
+            })
+            .collect()
+    },
+};
+
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) const OTHERS: Family = Family {
+    notes: |shown| {
+        let mut notes = notes(shown);
+        for id in [SIZE, 5] {
+            notes.entry(id).or_default().hand = Some("Anna".into());
+        }
+        notes
+    },
+    ..REVERB
+};
+
+/// Without reverb in the sound, what shapes it has no effect. Dry has none on a bus that only
+/// gets sends, where the tracks are heard already.
+fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
+    let is_zero = |id| shown.heard.get(&id) == Some(&0.);
+    // Not in the language files, because no released Moss has this window.
+    let mut quiet = BTreeMap::new();
+    if is_zero(WET) {
+        quiet.extend((0..DRY).map(|id| (id, "Wet is at 0 %")));
+    }
+    if is_zero(DRY) && shown.data.fitted.contains(&(DRY, Some(0.))) {
+        quiet.insert(DRY, "Dry comes from the track");
+    }
+    let note = |(id, quiet)| {
+        let note = Note {
+            quiet: Some(quiet),
+            ..Note::default()
+        };
+        (id, note)
+    };
+    quiet.into_iter().map(note).collect()
+}
+
+fn plot(layout: Layout) -> Frame {
+    let (x, y, w, h) = layout.stage();
+    (x + 54., y + 46., w - 78., h - 62.)
+}
+
+fn end(decay: f64, size: f64, w: f32, h: f32) -> (f32, f32) {
+    let unit = |id: u16, value| Effect::Reverb.parameters()[id as usize].to_unit(value) as f32;
+    (
+        w * (0.12 + 0.86 * unit(DECAY, decay)),
+        h * (0.94 - 0.4 * unit(SIZE, size)),
+    )
+}
+
+pub(in crate::effect_panel) fn tail_at(params: &Parameters, layout: Layout) -> Pos {
+    let (x, y, w, h) = plot(layout);
+    let (end_x, end_y) = end(params.value(DECAY), params.value(SIZE), w, h);
+    point(px(x) + px(end_x), px(y) + px(end_y))
+}
+
+fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let (right, top, wide, _) = layout.stage_end();
+    div()
+        .child(area(right + wide - 80., top + 3., 80., 24.).child(choice(params, 0)))
+        .child(area(right + wide - 244., top + 7., 90., 16.).child(t!("Level")))
+        .child(tail_handle(panel, layout, cx))
+}
+
+fn tail_handle(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let (x, y, w, h) = plot(layout);
+    let pull = Pull::new(
+        "reverb-tail".into(),
+        Some((DECAY, 0.86 * w)),
+        Some((SIZE, 0.4 * h)),
+    );
+    let at = tail_at(params, layout) - point(px(x), px(y));
+    let name = look::name(params, at, &[DECAY, SIZE]);
+    area(x, y, w, h)
+        .child(names(vec![name], Vec::new()).size_full())
+        .child(grip_at(params, at, Way::Both, pull))
+}
+
+fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let on = !panel.data.bypassed;
+    let dials = [
+        Slot::new(DECAY, Large),
+        Slot::new(3, Middle).wide(156.),
+        Slot::new(SIZE, Middle),
+        Slot::new(9, Small),
+        Slot::new(DRY, Middle),
+        Slot::new(WET, Large),
+    ];
+    let [tone, texture] = Layout::split(layout.cards(), None);
+    let color = signal(on, GREEN);
+    let tail = sketch(&(REVERB.sketch)(params.values()), color);
+    let taps = sketch(&[0., 1., -0.8, 0.7, -0.5, 0.4, -0.3, 0.2, 0.], color);
+
+    div()
+        .child(knob_row(layout.knobs(), n!("Reverb"), params, on, dials))
+        .child(detail_card(tone, n!("Tone"), tail, params, &[4, 5, 6]))
+        .child(detail_card(texture, n!("Texture"), taps, params, &[8, 7]))
+}
+
+#[derive(Default)]
+struct Reverb {
+    level: [f32; 2],
+}
+
+impl Alive for Reverb {
+    fn hear(&mut self, news: &News) -> Wants {
+        let old = std::mem::replace(&mut self.level, news.meters.output);
+        Wants::pictures(old != self.level)
+    }
+
+    fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        let (right, top, wide, _) = layout.stage_end();
+        vec![
+            tail_picture(shown, layout),
+            level_picture(shown, (right + wide - 150., top + 8., 64., 14.), self.level),
+        ]
+    }
+}
+
+fn tail_picture(shown: &Shown, layout: Layout) -> Picture {
+    let (_, _, w, h) = plot(layout);
+    let heard = (shown.heard[&DECAY], shown.heard[&SIZE]);
+    let set = (shown.values[&DECAY], shown.values[&SIZE]);
+    let heard_at = end(heard.0, heard.1, w, h);
+    let set_at = end(set.0, set.1, w, h);
+    let color = signal(shown.is_on, GREEN);
+    Picture {
+        at: plot(layout),
+        of: vec![heard.0, heard.1, set.0, set.1],
+        draw: Box::new(move |b| {
+            let tail = |(x, y): (f32, f32), band: f32| {
+                let peak = h * (0.1 + 0.55 * band);
+                (0..49)
+                    .map(|i| {
+                        let t = i as f32 / 48.;
+                        let rise = (t / 0.08).min(1.);
+                        let fall = ((t - 0.08) / 0.92).max(0.).powf(0.7);
+                        b.origin + point(px(t * x), px(h + (peak - h) * rise + (y - peak) * fall))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut shapes: Vec<_> = (0..18)
+                .filter_map(|n| {
+                    let band = n as f32 / 17.;
+                    straight(&tail(heard_at, band), 1.2, color.opacity(0.35 + 0.6 * band))
+                })
+                .collect();
+            if heard != set {
+                let white = gpui::Hsla::from(gpui::rgb(0xffffff));
+                shapes.extend(straight(&tail(set_at, 0.5), 1.4, white.opacity(0.55)));
+                let at = b.origin + point(px(heard_at.0), px(heard_at.1));
+                shapes.extend(spot(at, 3., white));
+            }
+            shapes
+        }),
+    }
+}
+
+fn level_picture(shown: &Shown, at: Frame, [l, r]: [f32; 2]) -> Picture {
+    let color = signal(shown.is_on, GREEN);
+    let bars = (l.max(r).clamp(0., 1.).sqrt() * 16.).round() as usize;
+    Picture {
+        at,
+        of: vec![bars as f64],
+        draw: Box::new(move |b| {
+            (0..bars)
+                .filter_map(|i| {
+                    let a = b.origin + point(px(2. + 4. * i as f32), px(1.));
+                    straight(&[a, a + point(px(0.), px(12.))], 2., color)
+                })
+                .collect()
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{FocusHandle, TestAppContext, VisualTestContext};
+
+    pub(super) fn open_example<'a>(
+        cx: &'a mut TestAppContext,
+        device: Face,
+        family: &'static Family,
+    ) -> (Entity<Panels>, &'a mut VisualTestContext) {
+        let (panels, cx) = cx.add_window_view(|_, cx| {
+            let sound = Sound {
+                device: Some(device),
+                ..Sound::default()
+            };
+            let mut data = preview::data(device, 7, sound);
+            if device == Face::Midi(MidiEffect::Velocity) {
+                notes::set_limits(&mut data);
+            }
+            let mut panels = Panels::default();
+            panels.open_as(data, Some(family), cx);
+            panels
+        });
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+        (panels, cx)
+    }
+
+    struct Host {
+        panels: Entity<Panels>,
+        focus: FocusHandle,
+        tabs: usize,
+        spaces: usize,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .child(self.panels.clone())
+                .capture_key_down(cx.listener(|host, event: &KeyDownEvent, w, cx| {
+                    let typing = w
+                        .context_stack()
+                        .into_iter()
+                        .any(|it| it.contains("TextField"));
+                    let handled = host
+                        .panels
+                        .update(cx, |panels, cx| panels.page_key(event, typing, w, cx));
+                    if handled {
+                        if event.keystroke.key == "tab" {
+                            host.tabs += 1;
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_key_down(cx.listener(|host, event: &KeyDownEvent, _, _| {
+                    if event.keystroke.key == "space" {
+                        host.spaces += 1;
+                    }
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn a_family_tabs_from_the_search_and_space_still_reaches_the_window(cx: &mut TestAppContext) {
+        let (host, cx) = cx.add_window_view(|w, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(w, cx);
+            let panels = cx.new(|cx| {
+                let mut panels = Panels::default();
+                let device = Face::Fx(Effect::Reverb);
+                let sound = Sound {
+                    device: Some(device),
+                    ..Sound::default()
+                };
+                panels.open_as(preview::data(device, 7, sound), Some(&REVERB), cx);
+                panels
+            });
+            Host {
+                panels,
+                focus,
+                tabs: 0,
+                spaces: 0,
+            }
+        });
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+        let panels = cx.read(|cx| host.read(cx).panels.clone());
+        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+        let params = cx.read(|cx| panel.read(cx).parameters.clone());
+        let in_panel = |w: &mut Window, cx: &mut App| {
+            assert!(params.read(cx).has_focus(w));
+            w.focused(cx).unwrap()
+        };
+
+        cx.simulate_keystrokes("tab");
+        let first = cx.update(in_panel);
+        cx.simulate_keystrokes("tab shift-tab space");
+        assert_eq!(cx.update(in_panel), first);
+        cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (3, 1)));
+
+        cx.update(|w, cx| params.update(cx, |p, cx| p.type_value(DECAY, w, cx)));
+        cx.simulate_keystrokes("tab");
+        cx.read(|cx| assert_eq!(host.read(cx).tabs, 3));
+        cx.update(|_, cx| assert!(params.update(cx, Parameters::escape)));
+
+        cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let p = panel.read(cx);
+            assert!(p.is_browsing());
+            assert!(p.browser.has_focus(w, cx));
+        });
+        cx.simulate_keystrokes("tab space");
+        cx.update(in_panel);
+        cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (4, 2)));
+
+        // The keys of the list are not for a control that has the focus ring.
+        while cx.update(|w, cx| params.read(cx).focused(w)) != Some(0) {
+            cx.simulate_keystrokes("tab");
+        }
+        let usual = cx.read(|cx| params.read(cx).value(0));
+        cx.simulate_keystrokes("right enter");
+        cx.read(|cx| {
+            assert_eq!(params.read(cx).value(0), usual + 1.);
+            assert!(params.read(cx).has_menu() && panel.read(cx).is_browsing());
+        });
+    }
+}

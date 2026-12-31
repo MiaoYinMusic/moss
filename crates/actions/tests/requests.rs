@@ -648,9 +648,17 @@ fn examples() -> (ActionRunner, Rig) {
     (d, rig)
 }
 
+/// Adds a Wave Synth, and says its slot.
+fn wave_synth(d: &mut ActionRunner, rig: &mut Rig) -> Value {
+    let add = json!({"do":"add_track","kind":"instrument","instrument":"Wave Synth","name":"Lead"});
+    let answer = perform(d, rig, &request(json!([add]))).unwrap();
+    answer["done"][0]["slot"].clone()
+}
+
 #[test]
 fn run_every_example_twice_and_restore_the_song() {
     let (mut d, mut rig) = examples();
+    let waves = wave_synth(&mut d, &mut rig);
     let _input = rig.use_offline_input(4);
     let mut actions = all().iter().collect::<Vec<_>>();
     actions.sort_by_key(|action| action.name == "set_parameter");
@@ -685,6 +693,12 @@ fn run_every_example_twice_and_restore_the_song() {
                 .id;
             rig.export_midi_file(&[clip], &path).unwrap();
             example["path"] = json!(path);
+        }
+        if action.group == "Wave Synth" && !example["slot"].is_null() {
+            example["slot"] = waves.clone();
+        }
+        if action.name == "save_preset" {
+            example["replace"] = json!(true);
         }
         example["do"] = json!(action.name);
         let request = request(json!([example]));
@@ -842,8 +856,12 @@ fn personal_undo(rig: &mut Rig, id: moss_project_model::ObjectId) {
 #[test]
 fn incorrect_inputs_for_each_action_leave_the_document_alone() {
     let (mut d, mut rig) = examples();
+    let waves = wave_synth(&mut d, &mut rig);
     for action in all() {
         let mut example: Value = serde_json::from_str(action.example).unwrap();
+        if action.group == "Wave Synth" && !example["slot"].is_null() {
+            example["slot"] = waves.clone();
+        }
         let (field, bad) = match action.name {
             "set_midi_chord" => ("notes", json!(vec!["C3"; 7])),
             "set_midi_pattern" => ("steps", json!("x.y")),
@@ -941,6 +959,11 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "import_audio" | "import_midi" => ("path", json!("hidden.wav")),
             "export" | "measure" => ("to", json!("1")),
             "save_template" => ("name", json!("a/b")),
+            "modulate" => ("amount", json!(101)),
+            "draw_lfo" => ("lfo", json!(5)),
+            "move_effect_inside" => ("effect", json!("Limiter")),
+            "save_preset" => ("category", json!("Sad")),
+            "edit_preset" => ("delete", json!(true)),
             _ => panic!("add a failure for {}", action.name),
         };
         example[field] = bad;
@@ -3417,12 +3440,8 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
         assert_eq!(answer["voice_off"], "25 st turns a voice off.");
     }
     let presets = read(&mut d, &mut rig, json!({"kind":"presets","slot":arp}));
-    assert!(
-        presets["items"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Shuffle"))
-    );
+    let mut presets = presets["items"].as_array().unwrap().iter();
+    assert!(presets.any(|preset| preset["name"] == "Shuffle"));
     let knobs = read(&mut d, &mut rig, json!({"kind":"knobs","slot":arp}));
     let knob = |name: &str| {
         knobs["items"]
@@ -3502,7 +3521,7 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
         ])),
     )
     .unwrap();
-    for name in moss_project_session::Instrument::known()
+    for name in moss_project_session::Instrument::ALL
         .iter()
         .map(|i| i.name())
         .chain(

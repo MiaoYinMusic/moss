@@ -201,6 +201,43 @@ fn a_song_of_0_2_13_opens_sounds_and_is_left_as_it_was() {
     assert_eq!(knobs, preset.into_iter().collect());
 }
 
+/// What stands where it does in a new effect is not in the song, and the same preset again is no
+/// step.
+#[test]
+fn a_preset_is_one_step_and_the_same_one_again_is_none() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let track = track.unwrap();
+    for effect in MidiEffect::ALL {
+        let slot = rig.insert_midi_effect(track, effect, None).unwrap();
+        for (index, preset) in effect.presets().iter().enumerate().rev() {
+            let name = preset.name;
+            let before = rig.project().clone();
+            let steps = rig.editor().history_len();
+            rig.load_preset(slot, index).unwrap();
+            let after = rig.project().clone();
+            let stored = &after.slot(slot).unwrap().knobs;
+            let usual = |id| effect.usual(id).map(f64::from);
+            for (id, value) in effect.preset(index).unwrap() {
+                let stands = stored.get(&id).copied();
+                assert_eq!(stands.or(usual(id)), Some(value), "{name}, {id}");
+            }
+            let mut stored = stored.iter();
+            assert!(
+                stored.all(|(id, value)| usual(*id) != Some(*value)),
+                "{name}"
+            );
+            rig.load_preset(slot, index).unwrap();
+            assert_eq!(*rig.project(), after, "{name}");
+            assert_eq!(rig.editor().history_len(), steps + 1, "{name}");
+            rig.undo(UndoScope::Everything).unwrap();
+            assert_eq!(*rig.project(), before, "{name}");
+            rig.redo(UndoScope::Everything).unwrap();
+            assert_eq!(*rig.project(), after, "{name}");
+        }
+    }
+}
+
 // ---- music to listen to ---------------------------------------------------------
 
 struct Clip {
