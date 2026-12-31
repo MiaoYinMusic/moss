@@ -1493,15 +1493,50 @@ impl Editor {
 
     /// Gives each region its own loop, as a drag of the loop edge does.
     pub fn loop_each(&mut self, label: &str, clips: &[(ClipId, Loop)]) -> Result<(), EditError> {
+        self.set_clip_settings(
+            label,
+            clips.iter().map(|&(id, looped)| (id, Some(looped))),
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Applies simple settings together. Each region can have its own loop setting.
+    pub fn set_clip_settings(
+        &mut self,
+        label: &str,
+        clips: impl IntoIterator<Item = (ClipId, Option<Loop>)>,
+        name: Option<&str>,
+        muted: Option<bool>,
+        gain_db: Option<f64>,
+    ) -> Result<(), EditError> {
+        if let Some(db) = gain_db {
+            finite(db)?;
+        }
         self.edit(ChangeKind::Edit, label, |editor| {
-            for &(id, looped) in clips {
+            for (id, looped) in clips {
                 let clip = editor.find_clip(id)?;
-                // A loop of another track that makes the song longer is no edit of a frozen one,
-                // on which a region can loop until that end.
+                // Let earlier edits change the song end before taking this track's freeze key.
                 if editor.is_to_note(clip.track) {
                     editor.settle();
                 }
-                editor.write_loop(&clip, looped);
+                if let Some(name) = name {
+                    editor.put(id, Field::NAME, name);
+                }
+                if let Some(muted) = muted {
+                    editor.put(id, Field::MUTED, muted);
+                }
+                if let Some(looped) = looped {
+                    editor.write_loop(&clip, looped);
+                }
+                if let Some(db) = gain_db {
+                    editor.put(
+                        id,
+                        Field::GAIN,
+                        db.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB),
+                    );
+                }
             }
             Ok(())
         })

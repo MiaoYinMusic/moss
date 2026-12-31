@@ -691,11 +691,12 @@ impl Dirty {
 thread_local! {
     /// How many regions have been looked at.
     pub static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often the placement and loop indexes have been refreshed.
+    pub static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PASS_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

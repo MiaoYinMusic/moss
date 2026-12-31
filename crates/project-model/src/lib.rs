@@ -64,8 +64,6 @@ pub use playback::track_renders::{
     NewPrint, PRINT_RINGS_ON, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
 };
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
-#[cfg(any(test, feature = "clip-visits"))]
-pub use project::CLIP_VISITS;
 pub use project::arrangement::{Marker, SongSection};
 pub use project::audio_files::AudioFile;
 pub use project::automation_curve::{
@@ -84,6 +82,8 @@ pub use project::value::{
     Automated, BuiltIn, ControlKind, Device, Field, Loop, Plugin, PluginFormat, PluginKey, Tap,
     TrackKind, Value,
 };
+#[cfg(any(test, feature = "clip-visits"))]
+pub use project::{CLIP_VISITS, LOOP_REFRESHES};
 pub use project::{
     Clip, Control, Dirty, DragMode, FadeType, Hold, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB,
     MIN_VOLUME_DB, Note, Person, Placed, Project, Recording, RenderFingerprint, Slot, Source,

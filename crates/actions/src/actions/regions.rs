@@ -1017,6 +1017,8 @@ impl Act for Set {
             || self.stretch_percent.is_some()
             || self.fade_in_curve.is_some()
             || self.fade_out_curve.is_some();
+        let simple = !audio && colour.is_none();
+        let mut settings = Vec::new();
         let mut limited = serde_json::Map::new();
         let mut live = Vec::new();
         let mut answer = each(s, &self.regions, |s, c| {
@@ -1048,8 +1050,8 @@ impl Act for Set {
                     "Move this region to a track without Flex, turn off Flex on {track}, or use bounce_in_place and reverse the bounce."
                 )));
             }
-            let ids = &[c.id];
-            s.editor.group("Change Region", |e| {
+            let write = |e: &mut Editor| {
+                let ids = &[c.id];
                 if let Some(n) = &self.name {
                     e.rename_clips(ids, n)?;
                 }
@@ -1104,7 +1106,12 @@ impl Act for Set {
                     e.set_follow_tempo(ids, v)?;
                 }
                 Ok(())
-            })?;
+            };
+            if simple {
+                settings.push((c.id, setting));
+            } else {
+                s.editor.group("Change Region", write)?;
+            }
             if self.gain_db.is_some()
                 && c.kind == TrackKind::Instrument
                 && c.pinned.is_none()
@@ -1125,6 +1132,15 @@ impl Act for Set {
             }
             Ok(one(c))
         })?;
+        if !settings.is_empty() {
+            s.editor.set_clip_settings(
+                "Change Region",
+                settings,
+                self.name.as_deref(),
+                self.mute,
+                self.gain_db,
+            )?;
+        }
         if !limited.is_empty() {
             answer["loop_until"] = Value::Object(limited);
         }

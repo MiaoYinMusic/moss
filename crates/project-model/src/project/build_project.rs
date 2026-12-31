@@ -853,7 +853,7 @@ impl Project {
 
     /// Finds out where loops end, which depends on other clips.
     fn refresh_loops(&mut self, dirty: &mut Dirty) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "clip-visits"))]
         super::LOOP_REFRESHES.set(super::LOOP_REFRESHES.get() + 1);
         let own_end = |clip: &Clip| match clip.looped {
             Loop::Until(tick) => tick.clamp(clip.end(), MAX_TIME),
