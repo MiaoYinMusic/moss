@@ -241,8 +241,9 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
     }
 }
 
-/// What the wrapper around the window system does in a visible Moss. Before each step of the clock,
-/// so that no command that waits at all sees a window with the scale from before.
+/// What the wrapper around the window system does in a visible Moss, and what the system does after
+/// `Window::resize`, which a hidden window does not notice by itself. Before each step of the clock,
+/// so that no command that waits at all sees a window with the scale or the size from before.
 fn scale(cx: &mut HeadlessAppContext) {
     let (handles, factor) = cx.update(|cx| (cx.windows(), interface_size::of(cx).factor()));
     let wanted = SCALE * factor;
@@ -251,6 +252,11 @@ fn scale(cx: &mut HeadlessAppContext) {
         if now.is_ok_and(|now| now != wanted) {
             cx.simulate_window_scale_factor_change(handle, wanted);
         }
+        let _ = cx.update_window(handle, |_, window, cx| {
+            if window.bounds().size != window.viewport_size() {
+                window.bounds_changed(cx);
+            }
+        });
     }
 }
 
@@ -2075,6 +2081,25 @@ mod tests {
         let mut unseen = Duration::ZERO;
         turn(&mut cx, 4 * FRAME, &mut unseen);
         assert_eq!(seen.get(), 1.5 * SCALE);
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Otherwise the lower part of a page of the settings stays black if the page before was lower.
+    #[test]
+    fn a_hidden_window_notices_that_moss_has_resized_it() {
+        let folder = script_folder("resized");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let window = cx.update(|cx| cx.windows()[0]);
+        let wanted = gpui::size(gpui::px(1300.0), gpui::px(700.0));
+        cx.update_window(window, |_, window, _| window.resize(wanted))
+            .unwrap();
+        let mut unseen = Duration::ZERO;
+        turn(&mut cx, FRAME, &mut unseen);
+        let seen = cx.update_window(window, |_, window, _| window.viewport_size());
+        assert_eq!(seen.unwrap(), wanted);
         drop(cx);
         fs::remove_dir_all(folder).unwrap();
     }

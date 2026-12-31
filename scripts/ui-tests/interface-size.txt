@@ -31,9 +31,11 @@ window main
 wait-state "window 1120x"
 wait-idle
 shot larger.png
-# The first region of Drums, then the empty place behind the last one.
+# The region of Synth, then the empty place behind it.
 click 700,218
 wait-state 0 "regions []"
+click 1050,218
+wait-state "regions []"
 key cmd-,
 window settings
 click #interface-size
