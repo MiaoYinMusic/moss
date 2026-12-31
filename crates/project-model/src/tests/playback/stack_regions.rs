@@ -597,6 +597,75 @@ fn a_replaced_instrument_keeps_its_older_sound_but_nobody_gets_that_of_another_p
 }
 
 #[test]
+fn two_players_with_the_same_sound_share_a_file_also_while_a_better_one_is_missing() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let tracks = ["Keys", "Double"].map(|_| {
+        let track = e.synth_track("Keys");
+        let old = e.project().instrument(track).unwrap().id;
+        e.replace_slot(old, plugin("Same", true), None).unwrap();
+        track
+    });
+    let main = summing_stack(&mut e, &tracks);
+    let clip = e.chords(main, 0, BAR);
+    let pedal = NewControl::new(BEAT, ControlKind::Controller(64), 1.);
+    e.add_controls(source(&e, clip), &[pedal]).unwrap();
+    let jobs = e.project().render_jobs(e.me(), |_| true, |_| true);
+    assert_eq!(jobs.len(), 1);
+    publish(&mut e, &jobs[0], 10);
+    let sounds = |e: &Editor, clip| {
+        tracks.map(|track| {
+            let p = e.project();
+            let version = p.version_for(p.played(clip, track).unwrap());
+            version.map(|(v, fit)| (v.file, fit))
+        })
+    };
+    assert_eq!(sounds(&e, clip), [Some((hash(10), Fit::Exact)); 2]);
+
+    // A copy with another note plays the old notes until its own file is there.
+    let copy = e.copy_clips(&[target(clip, main, 4 * BAR)], false).unwrap()[0];
+    let more = [note(2 * BEAT, BEAT, 90)];
+    e.add_notes(source(&e, copy), &more).unwrap();
+    assert_eq!(sounds(&e, copy), [Some((hash(10), Fit::Outdated)); 2]);
+
+    // The pedal rings on behind the end, which the file of the whole source has not.
+    e.trim_right(&[(clip, 2 * BAR)]).unwrap();
+    assert_eq!(sounds(&e, clip), [Some((hash(10), Fit::Outdated)); 2]);
+}
+
+#[test]
+fn an_alias_below_with_its_curves_gets_a_file_of_its_own() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    let main = summing_stack(&mut e, &[keys]);
+    let filter = plugin("Filter", false);
+    let filter = e.add_slot(keys, filter, None, None).unwrap();
+    let kind = e.project().parameter_kind(filter, 7).unwrap();
+    let clip = e.chords(main, 0, BAR);
+    let curve = [(0, 0.25), (BEAT, 0.75)].map(|(at, value)| NewControl::new(at, kind, value));
+    e.add_controls(source(&e, clip), &curve).unwrap();
+    let alias = e.copy_clips(&[target(clip, keys, 4 * BAR)], true).unwrap()[0];
+    let p = e.project();
+    let recipes = [clip, alias].map(|id| p.recipe_for(p.played(id, keys).unwrap()).unwrap());
+    assert_ne!(recipes[0], recipes[1]);
+    let jobs = p.render_jobs(e.me(), |_| true, |_| true);
+    let jobs: Vec<_> = jobs.iter().map(|job| (job.above, job.recipe)).collect();
+    assert_eq!(jobs, [(Some(main), recipes[0]), (None, recipes[1])]);
+}
+
+#[test]
+fn only_a_main_track_has_players() {
+    let mut e = editor(0);
+    let ([keys, pad, strings, bass], folder, main) = rack(&mut e);
+    let players = |id| e.project().players(id).collect::<Vec<_>>();
+    assert_eq!(players(main), [keys, pad, strings]);
+    for id in [folder, keys, bass, TrackId::OUTPUT] {
+        assert_eq!(players(id), []);
+    }
+}
+
+#[test]
 fn a_note_edit_marks_the_main_track_its_players_and_their_listeners() {
     offer_stack_regions();
     let mut e = editor(0);

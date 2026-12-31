@@ -527,7 +527,7 @@ impl Project {
         match self.whole_version_at(clip, pass, midi_notes) {
             Some((whole, Fit::Exact)) if !lacks_more => Some((whole, Fit::Uncut)),
             whole => part.or_else(|| {
-                let (version, _) = whole.filter(|(v, _)| self.can_stand_in(v, clip))?;
+                let (version, _) = whole?;
                 Some((version, Fit::Outdated))
             }),
         }
@@ -567,9 +567,7 @@ impl Project {
                 None,
             )?;
             let is_original = source == clip.source;
-            if let Some(version) = self.by_recipe(&recipe)
-                && (is_original || self.can_stand_in(version.0, clip))
-            {
+            if let Some(version) = self.by_recipe(&recipe) {
                 let fit = if is_original {
                     version.1
                 } else {
