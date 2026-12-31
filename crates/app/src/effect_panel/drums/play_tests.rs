@@ -230,6 +230,17 @@ fn the_mixer_shows_how_loud_each_pad_is(cx: &mut TestAppContext) {
     player.hear(0.1, cx);
     assert_eq!(level(&player, cx), -6.);
     assert_eq!(player.times_made(8, cx), made + 1);
+    // Its line ends where the bar of Level would end with this number.
+    let panel = panel(cx, &player.panels);
+    let line = cx.read(|cx| {
+        let panel = panel.read(cx);
+        let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+        let bars = mix::Bars::of(panel.own::<Beat>(cx), 8, &shown, LARGE);
+        bars.values().nth(3).unwrap()
+    });
+    let level_of = Instrument::Drums.parameter(knobs_of_pad(8)[Of::Level as usize]);
+    let there = level_of.unwrap().to_unit(-6.);
+    assert!((line - there).abs() < 1e-6, "{line} and not {there}");
     player.view.levels[8] = 0.;
     assert!(player.hear(0.1, cx));
     assert!(!player.hear(0.1, cx));
