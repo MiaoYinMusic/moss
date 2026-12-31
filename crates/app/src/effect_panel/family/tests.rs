@@ -45,7 +45,7 @@ pub(super) fn drag(cx: &mut VisualTestContext, id: &'static str, offset: Pos) {
     cx.simulate_mouse_up(to, MouseButton::Left, none);
 }
 
-pub(super) fn key(name: &'static str) -> KeyDownEvent {
+pub(in crate::effect_panel) fn key(name: &'static str) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: gpui::Keystroke::parse(name).unwrap(),
         is_held: false,
@@ -53,7 +53,7 @@ pub(super) fn key(name: &'static str) -> KeyDownEvent {
     }
 }
 
-pub(super) fn page_key(
+pub(in crate::effect_panel) fn page_key(
     cx: &mut VisualTestContext,
     view: &Entity<Panels>,
     event: &KeyDownEvent,

@@ -42,7 +42,7 @@ pub(super) fn named(
 }
 
 /// Two chords have the names of scales.
-fn preset_name(name: &'static str) -> &'static str {
+pub(super) fn preset_name(name: &'static str) -> &'static str {
     widgets::words::text("preset", name)
 }
 

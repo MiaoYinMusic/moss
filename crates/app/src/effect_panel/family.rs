@@ -30,7 +30,7 @@ pub(super) mod preview;
 #[cfg(test)]
 mod strike_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

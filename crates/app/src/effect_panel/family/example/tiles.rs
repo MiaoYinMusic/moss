@@ -90,7 +90,7 @@ fn buttons(layout: Layout) -> [Frame; 3] {
 
 static SOUNDS: Card = Card {
     // Not in the language files, because no released Moss has this window.
-    name: Text("Sounds"),
+    name: |_| Text("Sounds"),
     columns: |_| {
         let mut columns = Vec::new();
         for (column, items) in NAMES.chunks(11).enumerate() {
@@ -143,6 +143,7 @@ static SOUNDS: Card = Card {
         });
     },
     head: |_, _| div(),
+    foot: None,
     free: |layout| vec![buttons(layout)[0]],
 };
 
@@ -244,7 +245,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             .child(name);
         let face = named(face, name_of_pad(n), name);
         let face = panel.with_menu(face, name_of_pad(n), move |_, _| commands(n), cx);
-        let face = pad(face, key, move |panel, cx| choose(panel, n, cx), cx);
+        let face = pad(face, key, move |panel, _, cx| choose(panel, n, cx), cx);
         parts::placed(grid(layout, n)).child(face)
     });
     // One stop for all of them.

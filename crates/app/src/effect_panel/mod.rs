@@ -926,7 +926,10 @@ impl Panel {
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
-            p.open_tables(list.0, cx)
+            match p.list_card(cx) {
+                Some(card) => p.ask_for_card(card, cx),
+                None => p.open_tables(list.0, cx),
+            }
         })
         .detach();
         cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
@@ -971,7 +974,11 @@ impl Panel {
             (family, live)
         });
         let dots = family.as_ref().map(|(_, live)| {
-            let places = parameters.update(cx, |p, _| p.say_places());
+            let lists = live.read(cx).lists();
+            let places = parameters.update(cx, |p, _| {
+                p.set_own_lists(lists.map_or(&[], |(ids, _)| ids));
+                p.say_places()
+            });
             let live = live.clone();
             cx.new(|_| Dots { live, places })
         });
@@ -1167,7 +1174,7 @@ impl Panel {
             live.update(cx, |live, cx| {
                 let is_browsing = self.is_browsing();
                 live.follow(values, &self.data, is_browsing, self.open, is_pulled, cx);
-                live.hold(p.in_hand(), cx);
+                live.hold(p.in_hand(), self.layers.open_card(), cx);
             });
         });
         self.follow_notes(cx);

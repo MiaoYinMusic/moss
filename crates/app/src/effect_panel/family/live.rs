@@ -13,6 +13,7 @@ use moss_project_model::{Bars, MidiChain, MidiLights};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
+use parts::over::Card;
 use parts::tiles::{Change, Tile, faces};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -180,12 +181,13 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub song: Song,
     pub open: Open,
     /// The settings at the press, while a hand is on a grip. A picture can show both.
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub before: Option<&'a BTreeMap<u16, f64>>,
     /// The number in the hand.
     pub held: Option<u16>,
     /// With Reduce Motion nothing fades: what is lit stays as it is until it goes out.
     pub is_still: bool,
+    /// The card that lies over the stage.
+    pub card: Option<&'static Card>,
     scales: &'a Scales,
 }
 
@@ -206,6 +208,12 @@ impl Panel {
     pub(in crate::effect_panel) fn scale(&self, name: &'static str, cx: &App) -> f32 {
         let (_, live) = self.family.as_ref().expect("a family window");
         seen(&live.read(cx).scales, name)
+    }
+
+    /// The card that the field of a choice opens here.
+    pub(in crate::effect_panel) fn list_card(&self, cx: &App) -> Option<&'static Card> {
+        let (_, live) = self.family.as_ref()?;
+        live.read(cx).lists().map(|(_, card)| card)
     }
 
     /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
@@ -278,6 +286,11 @@ pub(in crate::effect_panel) trait Alive: Any {
     }
     fn arrive(&mut self, _: Made) {}
 
+    /// The choices whose field opens a card of this window and not a list.
+    fn lists(&self) -> Option<(&'static [u16], &'static Card)> {
+        None
+    }
+
     /// Numbers that move above the pictures, each with its frame.
     fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
         Vec::new()
@@ -299,6 +312,7 @@ pub(in crate::effect_panel) struct Live {
     /// The settings at the press, while a hand is on a grip.
     before: Option<BTreeMap<u16, f64>>,
     held: Option<u16>,
+    card: Option<&'static Card>,
     is_still: bool,
     pub(in crate::effect_panel) kept: Kept<usize>,
     /// The job that runs now, and what the last one was made of.
@@ -335,6 +349,7 @@ impl Live {
             change: Rc::default(),
             before: None,
             held: None,
+            card: None,
             is_still: false,
             kept: Kept::default(),
             job: None,
@@ -342,14 +357,28 @@ impl Live {
         }
     }
 
+    pub(in crate::effect_panel) fn lists(&self) -> Option<(&'static [u16], &'static Card)> {
+        self.alive.lists()
+    }
+
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
         std::mem::replace(&mut self.alive, (self.family.live)())
     }
 
-    /// The number that a hand has now, also one that it has not turned yet.
-    pub(in crate::effect_panel) fn hold(&mut self, held: Option<u16>, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.held, held) != held {
+    /// The number that a hand has now, also one that it has not turned yet, and the open card.
+    pub(in crate::effect_panel) fn hold(
+        &mut self,
+        held: Option<u16>,
+        card: Option<&'static Card>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_other = |old: Option<&'static Card>| match (old, card) {
+            (Some(old), Some(card)) => !std::ptr::eq(old, card),
+            (old, card) => old.is_some() != card.is_some(),
+        };
+        if std::mem::replace(&mut self.held, held) != held || is_other(self.card) {
+            self.card = card;
             cx.notify();
         }
     }
@@ -437,6 +466,7 @@ impl Live {
             before: self.before.as_ref(),
             held: self.held,
             is_still: self.is_still,
+            card: self.card,
             scales: &self.scales,
         }
     }
