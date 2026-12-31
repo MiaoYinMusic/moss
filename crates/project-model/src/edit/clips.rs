@@ -75,7 +75,7 @@ impl Editor {
     ) -> Result<ClipId, EditError> {
         check_range(start, length)?;
         let found = self.find_track(track)?;
-        check_kind(found, TrackKind::Instrument)?;
+        self.check_notes_track(found)?;
         if let Some(slot) = self.project.instrument(sound_from)
             && self.is_foreign(slot)
         {
@@ -309,7 +309,7 @@ impl Editor {
         end: Ticks,
     ) -> Result<Clip, EditError> {
         let mut clip = self.find_clip(clip)?;
-        check_kind(self.find_track(clip.track)?, TrackKind::Instrument)?;
+        self.check_notes_track(self.find_track(clip.track)?)?;
         self.check_notes(clip.source)?;
         if clip.looped == Loop::Off && end > clip.end() {
             check_range(clip.start, end - clip.start)?;
@@ -718,7 +718,10 @@ impl Editor {
         (layer, layer_offset): (i64, Ticks),
     ) -> Result<(), EditError> {
         let destination = self.find_track(target.track)?;
-        check_kind(destination, clip.kind)?;
+        match clip.kind {
+            TrackKind::Instrument => self.check_notes_track(destination)?,
+            kind => check_kind(destination, kind)?,
+        }
         let reversed = clip.reverse
             && clip.chosen.is_none()
             && crate::FlexMode::allows_reverse(destination.flex);
@@ -730,10 +733,14 @@ impl Editor {
             ..clip.placement_for(reversed)
         };
         self.put(to, Field::PLACEMENT, placement);
-        if clip.pinned.is_some()
+        let changes_instrument = clip.pinned.is_some()
             && sound_from != clip.sound_from
-            && self.project.instrument(sound_from).is_some()
-        {
+            && self.project.instrument(sound_from).is_some();
+        // A main track has no version, and does not show one that a friend has chosen meanwhile.
+        // It must not come back on another instrument.
+        let is_on_main = self.is_main_track(target.track) || self.is_main_track(clip.track);
+        let is_kept = || self.document.value(to.0, Field::VERSION) != &Value::Unset;
+        if changes_instrument || is_on_main && is_kept() {
             self.put(to, Field::VERSION, Value::Unset);
         }
         let layer_offset = (layer_offset != 0).then_some(layer_offset);
@@ -767,7 +774,10 @@ impl Editor {
         track: TrackId,
         aliases: Option<&BTreeMap<SourceId, TrackId>>,
     ) -> TrackId {
-        if clip.kind != TrackKind::Instrument {
+        // No instrument goes with a region to a main track or from there, whoever plays another
+        // alias of its notes.
+        let is_on_main = self.is_main_track(track) || self.is_main_track(clip.track);
+        if clip.kind != TrackKind::Instrument || is_on_main {
             return track;
         }
         let instrument = self.project.instrument(track);
@@ -1517,8 +1527,9 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, |editor| {
             for (id, looped) in clips {
                 let clip = editor.find_clip(id)?;
-                // Let earlier edits change the song end before taking this track's freeze key.
-                if editor.is_to_note(clip.track) {
+                // Let earlier edits change the song end before taking the freeze key of this
+                // track, or of an instrument that plays the region of a main track.
+                if editor.is_to_note(clip.track) || editor.has_player_to_note(clip.track) {
                     editor.settle();
                 }
                 if let Some(name) = name {
@@ -1922,6 +1933,11 @@ impl Editor {
             return Err(EditError::Impossible("there is no such version"));
         }
         let value = Value::from(version.map(|version| Value::Object(version.0)));
+        if version.is_some() && self.is_main_track(self.find_clip(clip)?.track) {
+            return Err(EditError::WrongKind(
+                "move the region to an instrument track before choosing a version",
+            ));
+        }
         self.change_clips("Change Version", &[clip], |_| {
             (Field::VERSION, value.clone())
         })

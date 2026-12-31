@@ -116,13 +116,13 @@ impl Project {
                         dirty.tracks.insert(from);
                         sounds.insert(from);
                     }
-                    let was_there = if record.is_deleted() {
-                        self.tracks.remove(&id).is_some()
+                    let old = if record.is_deleted() {
+                        self.tracks.remove(&id)
                     } else {
-                        let track = track(id, *kind, record);
-                        self.tracks.insert(id, track).is_some()
+                        self.tracks.insert(id, track(id, *kind, record))
                     };
-                    if was_there == record.is_deleted() {
+                    let kind = (!record.is_deleted()).then_some(*kind);
+                    if old.map(|t| t.kind) != kind {
                         // It came or went, and its clips with it.
                         arrived = true;
                         clips.extend(self.clips_on(id).map(|clip| clip.id));
@@ -162,6 +162,12 @@ impl Project {
                 }
                 Some(Birth::Slot(_)) | None => {
                     let id = SlotId(id);
+                    match record.raw(Field::STRIP) {
+                        Value::Strip(track, _) if record.is_deleted() => {
+                            self.removed.0.insert(id, *track);
+                        }
+                        _ => drop(self.removed.0.remove(&id)),
+                    }
                     let old = match slot(id, record) {
                         Some(slot) => {
                             strips.insert(slot.track);
@@ -242,6 +248,7 @@ impl Project {
                             clips.insert(clip.id);
                         }
                     }
+                    dirty.tracks.extend(self.layers.keys());
                     self.versions.insert(record.created(), version);
                     dirty.other = true;
                 }
@@ -313,8 +320,13 @@ impl Project {
                 }));
             }
         }
-        if rerouted || !strips.is_empty() {
+        let routes_changed = rerouted || !strips.is_empty();
+        let mut regrouped = false;
+        if routes_changed {
+            let children = self.children.clone();
             self.refresh_stacks(document, &mut dirty.tracks);
+            // Another fader or plug-in changes nothing about who plays what.
+            regrouped = self.children != children;
             let changed = self.refresh_routes();
             for id in &changed {
                 if let Some((from, _)) = self.track(*id).and_then(|t| t.input) {
@@ -436,6 +448,19 @@ impl Project {
         }
         if !clips.is_empty() {
             self.refresh_clips(&clips, document, &mut dirty);
+        }
+        let bus_changed = !clips.is_empty()
+            && dirty.tracks.iter().any(|id| {
+                self.tracks
+                    .get(id)
+                    .is_some_and(|t| t.kind == TrackKind::Bus)
+            });
+        if routes_changed || bus_changed {
+            self.refresh_rows(document, &mut dirty.tracks);
+        }
+        let layered = (regrouped || bus_changed) && self.refresh_layers(&clips, &mut dirty.tracks);
+        if !clips.is_empty() || layered {
+            self.refresh_joined(&dirty.tracks);
             // Moving a region can change the values inherited by a clip
             // that borrows the instrument on another track.
             sounds.extend(&dirty.tracks);
@@ -457,7 +482,7 @@ impl Project {
                 .filter(|clip| sounds.contains(&clip.sound_from));
             dirty.tracks.extend(borrowers.map(|clip| clip.track));
         }
-        if !clips.is_empty() || !strips.is_empty() {
+        if !clips.is_empty() || !strips.is_empty() || layered {
             for &track in &dirty.tracks {
                 self.refresh_region_points(track);
             }
@@ -630,9 +655,12 @@ impl Project {
     /// The track whose instrument plays a region. It can be another one than its own
     /// where that plug-in has an owner, who makes files of the notes. Everybody has
     /// Moss's own instruments, so nobody does that for them, and older versions could
-    /// leave such a region without any sound.
+    /// leave such a region without any sound. On a main track it is that track itself.
     fn sound_from(&self, placement: &Placement) -> TrackId {
-        match self.has_rendered_instrument(placement.sound_from) {
+        let is_main = self
+            .track(placement.track)
+            .is_some_and(|track| track.kind == TrackKind::Bus);
+        match !is_main && self.has_rendered_instrument(placement.sound_from) {
             true => placement.sound_from,
             false => placement.track,
         }
@@ -646,8 +674,11 @@ impl Project {
         let Value::Placement(placement) = record.raw(Field::PLACEMENT) else {
             return None;
         };
-        self.track(placement.track)
-            .filter(|track| track.kind.has_clips())?;
+        let on_main = match self.track(placement.track)?.kind {
+            TrackKind::Bus => true,
+            kind if kind.has_clips() => false,
+            _ => return None,
+        };
         let chosen = self.chosen(record, document);
         let takes = chosen
             .and_then(|it| Some((it, self.take_folder(it.folder)?)))
@@ -664,6 +695,9 @@ impl Project {
             None => SourceId(record.object(Field::SOURCE)?),
         };
         let source = self.source(source)?;
+        if on_main && !matches!(source.kind, SourceKind::Midi { .. }) {
+            return None;
+        }
         let follow_tempo = record.flag(Field::FOLLOW_TEMPO);
         let (kind, mut time) = match &source.kind {
             SourceKind::Midi { .. } => (
@@ -703,7 +737,11 @@ impl Project {
             _ => (source.start, source.end),
         };
 
-        let pinned = record.object(Field::VERSION).map(VersionId);
+        // A version is what one instrument has made of the notes.
+        let pinned = record
+            .object(Field::VERSION)
+            .filter(|_| !on_main)
+            .map(VersionId);
         let open_end = match pinned.and_then(|id| self.version(id)) {
             Some(version) => version.length.clamp(1, MAX_TIME),
             None => whole_end,
@@ -805,6 +843,7 @@ impl Project {
             source_end: to,
             is_open_ended: right.is_none(),
             sound_from: self.sound_from(placement),
+            above: None,
             looped: match record.raw(Field::LOOP) {
                 Value::Loop(looped) => *looped,
                 _ => Loop::Off,
@@ -906,12 +945,74 @@ impl Project {
             }
         }
         self.placed.retain(|track, _| !dirty.tracks.contains(track));
-        self.joined
-            .retain(|(track, _, _), _| !dirty.tracks.contains(track));
-        for (track, mut clips) in by_track {
+        for (track, clips) in by_track {
             self.placed
                 .insert(track, Placed::in_time(clips.iter().copied()));
-            clips.retain(|c| c.kind == TrackKind::Instrument);
+        }
+    }
+
+    /// Lets each instrument inside a Summing Stack play what lies on the main track. `clips` are
+    /// those that may have changed. Whether any track plays other regions than before.
+    fn refresh_layers(&mut self, clips: &BTreeSet<ClipId>, dirty: &mut BTreeSet<TrackId>) -> bool {
+        let mut mains = self
+            .placed
+            .iter()
+            .filter(|&(&id, _)| self.tracks[&id].kind == TrackKind::Bus)
+            .peekable();
+        if mains.peek().is_none() && self.layers.is_empty() {
+            return false;
+        }
+        let mut layers = BTreeMap::<_, Vec<_>>::new();
+        for (&main, placed) in mains {
+            for track in self.players(main) {
+                let list = layers.entry(track).or_default();
+                for place in placed {
+                    let clip = &self.clips[&place.id];
+                    if clips.contains(&clip.id) {
+                        dirty.insert(track);
+                    }
+                    list.push(Clip {
+                        above: Some(main),
+                        track,
+                        sound_from: track,
+                        ..clip.clone()
+                    });
+                }
+            }
+        }
+        for list in layers.values_mut() {
+            list.sort_unstable_by_key(|clip| clip.id);
+        }
+        let mut old = std::mem::replace(&mut self.layers, layers);
+        let mut any = false;
+        for (&track, list) in &self.layers {
+            if old.remove(&track).as_ref() != Some(list) {
+                dirty.insert(track);
+                any = true;
+            }
+        }
+        dirty.extend(old.keys());
+        any || !old.is_empty()
+    }
+
+    fn refresh_joined(&mut self, dirty: &BTreeSet<TrackId>) {
+        self.joined
+            .retain(|(track, _, _), _| !dirty.contains(track));
+        for &track in dirty {
+            if !self.track(track).is_some_and(|t| t.kind.has_clips()) {
+                continue;
+            }
+            let own = self
+                .placed
+                .get(&track)
+                .into_iter()
+                .flatten()
+                .map(|p| &self.clips[&p.id]);
+            let layers = self.layers.get(&track).into_iter().flatten();
+            let mut clips: Vec<_> = own
+                .chain(layers)
+                .filter(|c| c.kind == TrackKind::Instrument)
+                .collect();
             let key = |c: &Clip| (c.sound_from, c.source);
             clips.sort_by_key(|c| key(c));
             for group in clips.chunk_by(|a, b| key(a) == key(b)) {
