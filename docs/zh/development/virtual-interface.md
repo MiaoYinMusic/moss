@@ -67,11 +67,9 @@ python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡，改采样率和缓冲区大小。每段录音并轨之后，它会检查里面是不是该有的那个音。这里不数单个的断点，那是 `check.py` 的事。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
+`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡，改采样率和缓冲区大小，输入开着的时候也改。每段录音并轨之后，它会检查里面是不是该有的那个音。这里不数单个的断点，那是 `check.py` 的事。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
 
 在虚拟 Mac 里，Moss 录音时，它的定时器有时会停住几秒到几分钟：播放头照常走，录音区域却不再变长，脚本也等不到回答。原因还不清楚。超过三分钟，这一步就以 “expected a reply” 失败，`sample.txt` 里有 Moss 当时在做什么。把这一步再跑一次，如果又停在那里，就是 Moss 卡住了。
-
-`--only buffer-size-while-open` 不在整轮里，因为 Moss 在那里仍可能停止响应。
 
 由脚本操作的 Moss 只能打开这块声卡，别的输入都打不开。`app.py` 设置了 `MOSS_DRIVE_VIRTUAL_INTERFACE=1`，见[界面测试](ui-tests.md#单独跑一个)。
 

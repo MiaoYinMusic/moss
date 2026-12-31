@@ -407,22 +407,25 @@ def buffer_sizes(moss, channel):
         close_settings(moss)
         if number == 0:
             input_track(moss, channel)
-        else:
-            moss.do("key ctrl-r", 'wait-state "R true" 5')
+        # The track stays armed, so the input is open when the next size comes.
+        moss.do('wait-state "R true" 5')
         record_take(moss, f"{moss.name}-{size.split()[0]}", channel, 2)
         clear_take(moss)
-        # The next size only when the input is closed, see buffer_size_while_open.
-        moss.do("key ctrl-r", 'wait-state 0 "R true" 5')
         audio_settings(moss)
 
 
 def buffer_size_while_open(moss, count):
+    """macOS and the callback of an open input once waited for each other here for good."""
     choose_device(moss, "six-pairs")
     start_test(moss, moss.name, count)
-    for _ in range(10):
-        for number in (0, 5, 2):
-            choose_buffer(moss, number)
-    wait_for_lit_meters(moss, moss.name, count, 48000, time.monotonic() + 10)
+    for name in ("input", "both"):
+        if name == "both":
+            interface = "Test Interface six-pairs"
+            moss.do("click #output", f'click "{interface}"', f'wait-for #output "{interface}"')
+        for _ in range(10):
+            for number in (0, 5, 2):
+                choose_buffer(moss, number)
+        wait_for_lit_meters(moss, f"{moss.name}-{name}", count, 48000, time.monotonic() + 10)
 
 
 def steps(layouts):
@@ -506,10 +509,7 @@ def main():
         shape, rate, streams = line.split()
         layouts.setdefault(shape, {})[int(rate)] = sum(map(int, streams.split(",")))
     selected = steps(layouts)
-    if not args.only:
-        # Moss can stand still there for good, which nobody has repaired yet.
-        del selected["buffer-size-while-open"]
-    else:
+    if args.only:
         wanted = args.only.replace(" ", "-")
         selected = {name: action for name, action in selected.items()
                     if name == wanted
