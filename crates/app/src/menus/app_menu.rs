@@ -2147,6 +2147,48 @@ mod tests {
             assert!(is_open(r.cx), "no key is down");
         }
 
+        /// There Musical Typing takes the key before anything else in the window hears it.
+        #[gpui::test]
+        fn a_tap_of_alt_while_a_note_is_held_over_the_piano_roll_leaves_menus_closed(
+            cx: &mut TestAppContext,
+        ) {
+            use gpui::Focusable;
+
+            let mut r = project(cx);
+            alt_opens_menus(r.cx, true);
+            let project = r.project();
+            let mut clips = project.clips();
+            let clip = clips.find(|clip| !project.notes(clip.source).is_empty());
+            let (track, id) = clip.map(|clip| (clip.track, clip.id)).unwrap();
+            r.document
+                .update(r.cx, |w, cx| w.select(Some(track), vec![id], cx));
+            r.shell
+                .update_in(r.cx, |shell, window, cx| shell.tick(window, cx));
+            r.cx.simulate_keystrokes("p");
+            release(r.cx, "p");
+            assert!(r.cx.debug_bounds("region-editor").is_some());
+            let roll = r.shell.update_in(r.cx, |shell, window, cx| {
+                shell.toggle_typing(window, cx);
+                let roll = shell.roll.focus_handle(cx);
+                roll.focus(window, cx);
+                roll
+            });
+            r.cx.run_until_parked();
+
+            note(&mut r, "a", true);
+            assert!(r.cx.update(|window, _| roll.is_focused(window)));
+            assert_eq!(held(&r).len(), 1, "a plays");
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(!is_open(r.cx));
+            assert_eq!(held(&r).len(), 1, "a still plays");
+            note(&mut r, "a", false);
+            assert!(held(&r).is_empty());
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(is_open(r.cx), "no key is down");
+        }
+
         #[gpui::test]
         fn a_tap_of_alt_to_activate_a_window_is_too_short_to_open_menus(cx: &mut TestAppContext) {
             let (_parts, cx) = start(cx);
