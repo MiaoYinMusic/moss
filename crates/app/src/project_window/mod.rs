@@ -1663,6 +1663,7 @@ impl ProjectWindow {
 
     /// A question or menu gets the keys before whatever has the focus. The
     /// focus decides what the commands in a menu are about.
+    /// Musical Typing gets its playing keys before the Piano Roll's shortcuts.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         if crate::app_menu_linux::has_taken_key(cx) {
@@ -1692,7 +1693,10 @@ impl ProjectWindow {
             || (self.timeline.read(cx).new_track_form().cloned())
                 .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
             || event.keystroke.key == "escape" && self.close_together_help(cx)
-            || self.panel_key(event, window, cx);
+            || self.panel_key(event, window, cx)
+            || self.roll.focus_handle(cx).is_focused(window)
+                && ((self.roll).update(cx, |roll, cx| roll.menu_key(event, window, cx))
+                    || self.typing_key(event, cx));
         if is_taken {
             cx.stop_propagation();
         }

@@ -3522,6 +3522,113 @@ fn musical_typing_lights_the_roll_until_closed_or_the_window_loses_focus(cx: &mu
 }
 
 #[gpui::test]
+fn musical_typing_plays_e_and_p_over_the_piano_roll(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.document
+        .update(r.cx, |w, _| w.session_mut().seek(BAR / 4));
+    r.tick();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let first = r.project(|p| *p.notes(source).iter().min_by_key(|n| n.start).unwrap());
+    let roll = r.shell(|shell| shell.roll.clone());
+
+    r.press("cmd-k", false);
+    r.frames();
+    let at =
+        r.cx.read(|cx| roll.read(cx).middle_of(first.id.raw()).unwrap());
+    r.click(at);
+    let held = |r: &Rig, pitch| r.cx.read(|cx| roll.read(cx).key_is_held(pitch));
+    let steps = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().history().len())
+    };
+    let has_keys =
+        r.cx.update(|window, cx| roll.focus_handle(cx).is_focused(window));
+    assert!(has_keys);
+    r.cx.read(|cx| {
+        assert_eq!(roll.read(cx).selection(), &[first.id.raw()]);
+    });
+    assert_ne!(first.start as f64, r.playhead());
+    let before = steps(&r);
+    for (key, pitch) in [("e", 63), ("p", 75), (";", 76)] {
+        r.press(key, false);
+        r.tick();
+        assert!(r.is_shown("region-editor"), "{key}");
+        assert_eq!(steps(&r), before, "{key}");
+        assert!(held(&r, pitch), "{key}");
+        question::release(&mut r, key);
+        r.tick();
+        assert!(!held(&r, pitch), "{key}");
+    }
+
+    r.press("cmd-k", false);
+    r.press(";", false);
+    assert_eq!(steps(&r), before + 1);
+    let moved = r.project(|p| {
+        let notes = p.notes(source);
+        notes.iter().find(|n| n.id == first.id).unwrap().start
+    });
+    assert_eq!(moved, BAR / 4);
+    r.press("e", false);
+    assert!(!r.is_shown("region-editor"));
+    r.double_click(body);
+    assert!(r.is_shown("region-editor"));
+    r.press("p", false);
+    assert!(!r.is_shown("region-editor"));
+}
+
+#[gpui::test]
+fn a_piano_roll_menu_keeps_its_keys_from_musical_typing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("cmd-k", false);
+    r.click_and_draw("roll-menu");
+    assert!(r.is_shown("roll-Bar"));
+    let held = |r: &Rig| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(63))
+    };
+    r.press("e", false);
+    r.tick();
+    assert!(r.is_shown("roll-Bar"));
+    assert!(!held(&r));
+    question::release(&mut r, "e");
+    r.press("escape", false);
+    assert!(!r.is_shown("roll-Bar"));
+    r.press("e", false);
+    r.tick();
+    assert!(held(&r));
+    question::release(&mut r, "e");
+}
+
+#[gpui::test]
+fn fields_keep_their_text_while_musical_typing_is_open(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("cmd-k", false);
+    r.click_and_draw("roll-Q-Strength");
+    assert!(r.is_shown("musical-typing"));
+    assert!(r.is_shown("text-field"));
+    r.cx.simulate_keystrokes("backspace 1->1 enter");
+    r.frames();
+    assert!(!r.is_shown("text-field"));
+
+    let track = r.selected_track();
+    r.timeline.update_in(r.cx, |timeline, window, cx| {
+        timeline.rename_selected_track(window, cx);
+    });
+    r.frames();
+    assert!(r.is_shown("text-field"));
+    r.cx.simulate_keystrokes("e->e p->p enter");
+    assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "ep");
+}
+
+#[gpui::test]
 fn the_keyboard_transpose_is_seen_in_the_window_and_kept_on_this_mac(cx: &mut TestAppContext) {
     use crate::commands::{KeyboardTransposeDown, KeyboardTransposeUp};
     let mut r = Rig::new(cx);
