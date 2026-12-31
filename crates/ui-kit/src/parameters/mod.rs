@@ -781,7 +781,7 @@ mod notes;
 pub use notes::Note;
 
 mod text;
-pub use text::{ms, value_of};
+pub use text::{ms, read_ms, value_of};
 
 #[cfg(test)]
 mod tests;

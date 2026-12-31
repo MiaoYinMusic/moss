@@ -223,14 +223,7 @@ impl Parameters {
             Target::Handle(h) => (h.tip(), h.ids()),
             _ => (None, std::slice::from_ref(&id)),
         };
-        let quiet = ids
-            .iter()
-            .find_map(|&id| self.note(id).and_then(|note| note.quiet));
-        let tip = match (tip, quiet) {
-            (Some(tip), Some(why)) => Some(format!("{tip} · {why}")),
-            (Some(tip), None) => Some(tip),
-            (None, why) => why.map(str::to_owned),
-        };
+        let tip = self.hint(tip, ids);
         let button = element
             .id(key.clone())
             .debug_selector(|| key.clone())

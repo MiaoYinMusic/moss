@@ -754,6 +754,31 @@ fn a_note_supplies_the_display_and_reads_typed_values_first(cx: &mut TestAppCont
     }
 }
 
+#[gpui::test]
+fn a_tip_tells_more_of_a_value_until_the_control_has_no_effect(cx: &mut TestAppContext) {
+    let (_, p, cx) = panel(cx, false);
+    p.update(cx, |p, _| {
+        let note = Note {
+            tip: Some("480 ticks".into()),
+            ..Note::default()
+        };
+        assert!(p.set_notes([(1, note.clone())].into()));
+        assert_eq!(p.hint(None, &[1]).unwrap(), "480 ticks");
+        assert_eq!(
+            p.hint(Some("Gain".into()), &[3, 1]).unwrap(),
+            "Gain · 480 ticks"
+        );
+        assert_eq!(p.hint(Some("Gain".into()), &[3]).unwrap(), "Gain");
+        assert_eq!(p.description(1).unwrap(), "480 ticks");
+        let note = Note {
+            quiet: Some(crate::t!("Off")),
+            ..note
+        };
+        assert!(p.set_notes([(1, note)].into()));
+        assert_eq!(p.hint(None, &[1]).unwrap(), crate::t!("Off"));
+    });
+}
+
 /// A button of a window, which is no parameter.
 struct Button {
     p: Entity<Parameters>,
