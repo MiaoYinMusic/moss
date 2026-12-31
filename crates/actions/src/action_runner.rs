@@ -516,7 +516,6 @@ impl ActionRunner {
         let mut last = Last::default();
         let mut request_pitch = None;
         let mut request_overview = None;
-        let mut numbers = Numbering::default();
         // Check the draft, including indirect changes such as quantizing.
         let protected = session
             .check_note_edit()
@@ -525,10 +524,11 @@ impl ActionRunner {
         let presets = session.instrument_presets();
         let result = session.edit_with_analysis(|editor, hits, pitches, frames| {
             editor.set_agent(Some(by.agent.clone()));
-            if request.actions.len() > 1 {
-                numbers.before = Some(editor.project().clone());
-            }
             let done = editor.group_within(moss_project_session::MAX_CHANGE, &request.label, |editor| {
+                let mut numbers = Numbering::default();
+                if request.actions.len() > 1 {
+                    numbers.before = Some(editor.keep_project());
+                }
                 for (number, action) in request.actions.iter().enumerate() {
                     // Earlier actions can add, delete or rename a namesake.
                     if number > 0 {
@@ -590,7 +590,7 @@ impl ActionRunner {
                     problem = Some(Problem::new(format!("{id} — {why}")));
                     return Err(EditError::Impossible(why));
                 }
-                Ok(())
+                Ok(numbers.told)
             });
             editor.set_agent(None);
             done
@@ -625,7 +625,7 @@ impl ActionRunner {
                 Err(problem)
             }
             (None, Err(error)) => Err(error.into()),
-            (None, Ok(())) => {
+            (None, Ok(told)) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
                     let parameter = if let crate::jobs::Work::Parameters(slot, _) = work {
@@ -673,7 +673,7 @@ impl ActionRunner {
                     &mut answer["done"],
                 );
                 *self.names() = names;
-                self.numbers.learn(numbers.told);
+                self.numbers.learn(told);
                 if request.id.is_some() {
                     let saved = Rc::new(Answer {
                         person: session.editor().me(),

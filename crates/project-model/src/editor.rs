@@ -1299,7 +1299,7 @@ impl Editor {
             if let Some(draft) = &mut self.draft {
                 draft.change.rest.truncate(marked);
             }
-            self.withdraw(start);
+            self.withdraw(start, is_whole);
             if is_whole {
                 self.draft = None;
             }
@@ -1488,7 +1488,7 @@ impl Editor {
     }
 
     /// Takes back what was written after the first `start` writes.
-    fn withdraw(&mut self, start: usize) {
+    fn withdraw(&mut self, start: usize, is_whole: bool) {
         self.note_frozen();
         let Some(draft) = &mut self.draft else { return };
         if draft.before.len() == start {
@@ -1500,17 +1500,18 @@ impl Editor {
             self.document.restore(write.object, write.field, before);
         }
         draft.stale.clear();
-        // Objects may be gone without a trace, which nothing else ever does. It
-        // is rare, so the project is simply computed again.
-        self.project = match draft.original.take() {
-            Some(project) if start == 0 => Arc::unwrap_or_clone(project),
-            _ => Project::of(&self.document),
+        // A nested edit leaves the snapshot for the group that owns it.
+        let original = match start {
+            0 if is_whole => draft.original.take(),
+            0 => draft.original.clone(),
+            _ => None,
         };
+        self.project = original.map_or_else(|| Project::of(&self.document), Arc::unwrap_or_clone);
     }
 
-    /// The project as it is now. Before the first write, this also makes it cheap to take
-    /// back the whole edit, for those that are only tried.
-    pub(crate) fn keep_project(&mut self) -> Arc<Project> {
+    /// The project as it is now. Inside a group, call this before the first write to keep
+    /// the same snapshot for rollback.
+    pub fn keep_project(&mut self) -> Arc<Project> {
         let project = Arc::new(self.project.clone());
         if let Some(draft) = &mut self.draft
             && draft.before.is_empty()
@@ -1645,7 +1646,7 @@ impl Editor {
         if let Some(message) = draft.too_large {
             if draft.exceeds(LIMIT) || draft.size_of_redo() > LIMIT {
                 self.draft = Some(draft);
-                self.withdraw(0);
+                self.withdraw(0, true);
                 self.draft = None;
                 return Err(EditError::Impossible(message));
             }
