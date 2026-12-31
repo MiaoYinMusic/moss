@@ -312,7 +312,7 @@ impl AlternativeList {
         match event.keystroke.key.as_str() {
             "up" => self.step(-1, cx),
             "down" => self.step(1, cx),
-            "enter" | "escape" => cx.emit(DismissEvent),
+            "enter" | "escape" if !widgets::is_held(event, cx) => cx.emit(DismissEvent),
             "backspace" | "delete" => self.delete(self.selected, window, cx),
             // Musical Typing would play it.
             _ => {}

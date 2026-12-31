@@ -77,6 +77,9 @@ impl Rig<'_> {
             assert!(self.song() == song, "{key} went through the menu of {line}");
             assert!(self.is_shown(line), "{key} has closed the menu of {line}");
         }
+        self.press("escape", true);
+        self.cx.run_until_parked();
+        assert!(self.is_shown(line), "held escape has closed {line}");
         self.press("escape", false);
         self.cx.run_until_parked();
         assert!(!self.is_shown(line), "{line} is still open");
@@ -114,6 +117,32 @@ fn the_menus_of_the_window_keep_the_keys_from_the_song(cx: &mut TestAppContext) 
     r.keeps_keys("menu-region-list", |r| r.right_click(region));
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
+fn escape_closes_the_menu_before_putting_back_the_pointer(cx: &mut TestAppContext) {
+    use crate::timeline::Tool;
+
+    let mut r = Rig::new(cx);
+    r.timeline.update(r.cx, |timeline, cx| {
+        timeline.tool = Tool::Pencil;
+        cx.notify();
+    });
+    r.click_and_draw("menu-snap");
+    assert!(r.is_shown("menu-snap-list"));
+    r.press("escape", true);
+    r.frames();
+    assert!(r.is_shown("menu-snap-list"));
+    super::question::release(&mut r, "escape");
+    r.press("escape", false);
+    r.frames();
+    assert!(!r.is_shown("menu-snap-list"));
+    r.press("escape", true);
+    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::Pencil);
+
+    super::question::release(&mut r, "escape");
+    r.press("escape", false);
+    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::default());
 }
 
 #[gpui::test]

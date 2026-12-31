@@ -212,12 +212,14 @@ fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     if !has_taken {
         return;
     }
+    if is_used || is_held && matches!(key.as_str(), "enter" | "escape") {
+        return cx.stop_propagation();
+    }
     let keymap = cx.key_bindings();
     let (bindings, _) =
         (keymap.borrow()).bindings_for_input(std::slice::from_ref(&event.keystroke), stack);
     let menu_action = bindings
         .iter()
-        .filter(|_| !is_used)
         .find(|binding| binding.action().name().starts_with("app_menu::"))
         .map(|binding| binding.action().boxed_clone());
     // The context of the menu is only on the way to what has the keys.
@@ -1364,6 +1366,28 @@ mod tests {
         fn release(cx: &mut VisualTestContext, key: &'static str) {
             let keystroke = gpui::Keystroke::parse(key).unwrap();
             cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
+
+        #[gpui::test]
+        fn a_key_already_down_cannot_choose_or_close_a_menu(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            let count = cx.windows().len();
+            for (key, windows) in [("escape", count), ("enter", count + 1)] {
+                // Select What's New so Return can run it without checking for updates.
+                cx.simulate_keystrokes("f10 down");
+                cx.run_until_parked();
+                assert!(is_open(cx));
+                cx.update(|_, cx| key_is_down(key, cx));
+                repeat(cx, key);
+                assert!(is_open(cx), "{key}");
+                assert_eq!(cx.windows().len(), count);
+
+                release(cx, key);
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                assert!(!is_open(cx), "{key}");
+                assert_eq!(cx.windows().len(), windows);
+            }
         }
 
         #[gpui::test]

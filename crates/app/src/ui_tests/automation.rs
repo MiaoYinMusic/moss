@@ -572,6 +572,21 @@ fn cut_asks_once_and_each_paste_has_its_own_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn only_a_new_escape_cancels_the_automation_question(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ride();
+    let (from, to) = (r.at(BEAT, 0), r.at(3 * BEAT, 0));
+    r.drag(from, to);
+    assert!(r.asks());
+    for is_held in [true, true, false] {
+        r.press("escape", is_held);
+        r.frames();
+        assert_eq!(r.asks(), is_held);
+        assert_eq!(r.clip(MIDI), (FIRST, 0));
+    }
+}
+
+#[gpui::test]
 fn copy_keeps_the_ride_and_paste_asks_even_if_the_setting_changed(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();

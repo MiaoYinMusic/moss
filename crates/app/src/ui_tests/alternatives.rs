@@ -252,6 +252,30 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_held_key_that_ends_a_rename_leaves_the_list_open(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    for (key, name) in [("enter", "Slower"), ("escape", "Ignored")] {
+        r.cx.dispatch_action(EditAlternatives);
+        r.click_and_draw("alternative-rename-1");
+        r.type_keys("cmd-a");
+        r.cx.simulate_input(name);
+        r.press(key, false);
+        r.frames();
+        assert!(!r.is_shown("alternative-name"), "{key}");
+        assert_eq!(r.shown_names(), ["Main", "Slower"]);
+        for _ in 0..2 {
+            r.press(key, true);
+            r.frames();
+            assert!(r.is_shown("edit-alternatives"), "{key}");
+        }
+        super::question::release(&mut r, key);
+        r.press(key, false);
+        r.frames();
+        assert!(!r.is_shown("edit-alternatives"), "{key}");
+    }
+}
+
+#[gpui::test]
 fn done_keeps_a_name_that_is_typed(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);
     r.cx.dispatch_action(EditAlternatives);
