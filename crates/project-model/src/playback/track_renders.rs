@@ -1081,8 +1081,10 @@ impl Project {
                 hash.update(hash_of(&slot.knobs).0);
             }
         }
-        let number = self.algorithm(slot);
-        if let Some(number) = number.filter(|_| stretch.hashed == Hashed::Now) {
+        // To ask an EQ for it takes as long as many curves.
+        if stretch.hashed == Hashed::Now
+            && let Some(number) = self.algorithm(slot)
+        {
             hash.update(b"sound");
             hash.update([number]);
         }
