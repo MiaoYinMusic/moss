@@ -60,6 +60,8 @@ thread_local! {
     pub(crate) static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many regions of closed stacks have been looked at to paint them.
     pub(crate) static OVERVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often a stack has been asked for the color of its bar.
+    pub(crate) static BARS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The regions as a drag shows them, in the order in which they are painted.

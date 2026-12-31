@@ -1519,10 +1519,11 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
     let rows = session.visible_tracks(false);
     // Closed stacks count their tracks, so a number means the same to everybody.
     let mut all = session.project().tracks_in_order().into_iter().zip(1..);
+    let mut bars = HashMap::new();
     painter.clipped(headers, |painter| {
         for (i, track) in rows.iter().enumerate() {
             let number = all.find(|(t, _)| t.id == track.id).map_or(i + 1, |t| t.1);
-            track_header::paint_header(timeline, i, number, track, painter, cx);
+            track_header::paint_header(timeline, i, number, track, &mut bars, painter, cx);
         }
     });
     track_header::insertion(timeline, painter, cx);

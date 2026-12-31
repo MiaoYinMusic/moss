@@ -176,6 +176,18 @@ fn a_track_heard_past_its_muted_stack_keeps_its_color(cx: &mut TestAppContext) {
         })
         .unwrap();
     });
+/// In a folder of 200 tracks inside of a muted Summing Stack, asking for each row took 6 ms.
+#[gpui::test]
+fn a_frame_asks_once_for_the_bar_of_a_stack(cx: &mut TestAppContext) {
+    use crate::timeline::regions::BARS_ASKED;
+
+    let mut r = Rig::new(cx);
+    stack(&mut r, 0, 2);
+    BARS_ASKED.set(0);
+    r.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(BARS_ASKED.get(), 1);
+}
+
     let [_, silent, heard] = [0, 1, 2].map(|row| colored(&mut r, row));
     // The bar of the stack beside it is gray.
     assert_eq!((silent, heard), (0, before[2] - 1));

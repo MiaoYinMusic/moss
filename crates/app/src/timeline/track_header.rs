@@ -1,5 +1,7 @@
 //! Header controls use the same geometry for hit testing and painting.
 
+use std::collections::HashMap;
+
 use crate::menus::{OpenMenu, Popup};
 use crate::mixer::Levels;
 use crate::presenters::mixing::turn;
@@ -738,11 +740,14 @@ pub fn ink(silence: Option<Silence>) -> Hsla {
     }
 }
 
+/// `bars` has the color of each stack in this frame. All that is in a stack draws its bar, but
+/// whether a folder is silent can take a look at all that is in it.
 pub fn paint_header(
     t: &Timeline,
     index: usize,
     number: usize,
     track: &Track,
+    bars: &mut HashMap<TrackId, Hsla>,
     p: &mut Painter,
     cx: &Context<Timeline>,
 ) {
@@ -797,8 +802,12 @@ pub fn paint_header(
         let Some(main) = w.project().track(id) else {
             continue;
         };
-        let is_silent = w.session().silence(id).is_some();
-        let tint = colors(main.created, main.colour, is_silent).wave;
+        let tint = *bars.entry(id).or_insert_with(|| {
+            #[cfg(test)]
+            super::regions::BARS_ASKED.set(super::regions::BARS_ASKED.get() + 1);
+            let is_silent = w.session().silence(id).is_some();
+            colors(main.created, main.colour, is_silent).wave
+        });
         p.rect(
             rect(
                 row.origin,
