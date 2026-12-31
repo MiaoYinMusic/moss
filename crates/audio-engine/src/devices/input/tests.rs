@@ -307,6 +307,61 @@ fn bare_input(channels: u16) -> (AudioInput, OfflineInput) {
     Engine::offline(Plan::default(), RATE).open_offline_input(10_000.0, channels, Duration::ZERO)
 }
 
+#[cfg(target_os = "linux")]
+mod streamed_inputs {
+    use cpal::DeviceDirection::Input;
+
+    use super::*;
+    use crate::devices::{input_devices, test_host};
+
+    #[test]
+    fn every_listed_input_channel_opens_and_the_last_can_be_metered_and_recorded() {
+        let id = test_host::MULTI_STREAM;
+        let _host = test_host::install(&[(id, Input)]);
+        let listed = input_devices().into_iter().find(|d| d.id == id).unwrap();
+        assert_eq!(listed.channels, 12);
+        let mut input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+        assert_eq!(input.info().channels, listed.channels);
+
+        let mut take = input.start_take(InputChannels {
+            first: 11,
+            stereo: false,
+        });
+        let mut frames = [[0.0; 12]; 2];
+        frames[0][11] = 0.5;
+        frames[1][11] = -0.25;
+        test_host::record_a_buffer(0, &mut frames);
+        let mut levels = [0.0; 12];
+        levels[11] = 0.5;
+        assert_eq!(input.take_levels(), levels);
+        assert_eq!(read_all(&mut take), [0.5, -0.25]);
+    }
+
+    #[test]
+    fn a_device_that_refuses_all_its_channels_records_on_its_first_stream() {
+        let id = test_host::FIRST_STREAM_ONLY;
+        let _host = test_host::install(&[(id, Input)]);
+        let mut input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+        assert_eq!(test_host::refused_input_channels(), Some(12));
+        assert_eq!(input.info().channels, 2);
+
+        let mut take = input.start_take(STEREO);
+        test_host::record_a_buffer(0, &mut [[0.25, -0.5], [0.5, -0.25]]);
+        assert_eq!(read_all(&mut take), [0.25, -0.5, 0.5, -0.25]);
+    }
+}
+
+#[test]
+fn silent_buffers_are_counted_from_the_first_one() {
+    let (input, mut feed) = bare_input(1);
+    assert_eq!(input.buffers(), 0);
+    feed.feed(&[0.0; 100], ms(0));
+    assert_eq!(input.buffers(), 1);
+    feed.feed(&[0.0; 100], ms(10));
+    assert_eq!(input.buffers(), 2);
+    assert_eq!(input.take_levels(), [0.0]);
+}
+
 const MONO: InputChannels = InputChannels {
     first: 0,
     stereo: false,

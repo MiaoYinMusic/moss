@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, InputCallbackInfo, Stream};
+use cpal::{BufferSize, ErrorKind, InputCallbackInfo, Stream, StreamConfig};
 use moss_project_model::InputChannels;
 use rtrb::chunks::ChunkError;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::devices::host_clock::{nanos_from_host, now_nanos};
 use crate::devices::latency::{self, Direction};
-use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
+use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of, supported_channels};
 use crate::engine::playhead::{Anchor, Playhead, Run};
 use crate::engine::realtime::AudioThreadGuard;
 use crate::voice_chat::VoiceIn;
@@ -49,7 +49,7 @@ pub struct InputInfo {
     pub id: String,
     /// The rate of the recorded samples: that of the device.
     pub sample_rate: f64,
-    /// All that the device has.
+    /// The number of channels opened.
     pub channels: u16,
     /// From the microphone to the computer, as the device reports it. It is taken
     /// into account.
@@ -77,6 +77,7 @@ struct Shared {
     playhead: Arc<Playhead>,
     /// The bits of the highest level of each channel. See `PeakMeter`.
     levels: Box<[AtomicU32]>,
+    buffers: AtomicU64,
     failed: AtomicBool,
     closed: AtomicBool,
     /// Until when the test has played sound into an input without a device.
@@ -127,6 +128,11 @@ impl AudioInput {
     /// again.
     pub fn is_connected(&self) -> bool {
         !self.shared.failed.load(Relaxed)
+    }
+
+    /// How many buffers have arrived since opening the input, including silence.
+    pub fn buffers(&self) -> u64 {
+        self.shared.buffers.load(Relaxed)
     }
 
     /// The highest level of each channel since the last call.
@@ -700,6 +706,7 @@ impl Capture {
     /// The audio callback. `captured_at` is when the first frame came out of the
     /// hardware.
     fn receive(&mut self, buffer: &Buffer, captured_at: u64) {
+        self.shared.buffers.fetch_add(1, Relaxed);
         // The sender reserves a place for each take until we return it.
         while let Ok(recording) = self.inbox.pop() {
             self.recordings.push(recording);
@@ -750,6 +757,7 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
     let shared = Arc::new(Shared {
         playhead,
         levels: (0..info.channels).map(|_| AtomicU32::new(0)).collect(),
+        buffers: AtomicU64::new(0),
         failed: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         offline_until: is_offline.then(AtomicU64::default),
@@ -796,7 +804,6 @@ pub(crate) fn open(
     let supported = device.default_input_config()?;
     let mut config = supported.config();
     config.buffer_size = BufferSize::Fixed(allowed_buffer(buffer_frames, *supported.buffer_size()));
-    let channels = usize::from(config.channels);
     let sample_rate = f64::from(config.sample_rate);
 
     let info = InputInfo {
@@ -807,27 +814,45 @@ pub(crate) fn open(
         latency: latency::of_device(id, Direction::Input)
             .map_or(Duration::ZERO, |device| device.beyond_timestamp),
     };
-    let (mut input, mut capture) = connect(info, playhead, false);
-    let on_error = input.shared.clone();
-    let lost = input.monitor.clone();
-    let stream = device.build_input_stream::<f32, _, _>(
-        config,
-        move |samples: &[f32], info: &InputCallbackInfo| {
-            let _guard = AudioThreadGuard::enter();
-            let buffer = Buffer { samples, channels };
-            // cpal's `callback` is the time of the first frame. Whatever it is, all
-            // of the buffer was captured before now.
-            let captured_at = info.timestamp().callback.as_nanos() as u64;
-            let length = (buffer.frames() as f64 / sample_rate * 1e9) as u64;
-            let latest = now_nanos().saturating_sub(length);
-            capture.receive(&buffer, captured_at.min(latest));
-        },
-        move |error: cpal::Error| stream_error(error.kind(), &lost, &on_error, &realtime_denied),
-        None,
-    )?;
-    stream.play()?;
-    input.stream = Some(stream);
-    Ok(input)
+    let start = |channels| -> Result<AudioInput, EngineError> {
+        let info = InputInfo {
+            channels,
+            ..info.clone()
+        };
+        let config = StreamConfig { channels, ..config };
+        let channels = usize::from(channels);
+        let (mut input, mut capture) = connect(info, playhead.clone(), false);
+        let on_error = input.shared.clone();
+        let lost = input.monitor.clone();
+        let realtime_denied = realtime_denied.clone();
+        let stream = device.build_input_stream::<f32, _, _>(
+            config,
+            move |samples: &[f32], info: &InputCallbackInfo| {
+                let _guard = AudioThreadGuard::enter();
+                let buffer = Buffer { samples, channels };
+                // cpal's `callback` is the time of the first frame. Whatever it is, all
+                // of the buffer was captured before now.
+                let captured_at = info.timestamp().callback.as_nanos() as u64;
+                let length = (buffer.frames() as f64 / sample_rate * 1e9) as u64;
+                let latest = now_nanos().saturating_sub(length);
+                capture.receive(&buffer, captured_at.min(latest));
+            },
+            move |error: cpal::Error| stream_error(error.kind(), &lost, &on_error, &realtime_denied),
+            None,
+        )?;
+        stream.play()?;
+        input.stream = Some(stream);
+        Ok(input)
+    };
+    // The default can describe only the first stream of a device.
+    if let Ok((channels, _)) = supported_channels(&device, Direction::Input)
+        && channels > 0
+        && channels != config.channels
+        && let Ok(input) = start(channels)
+    {
+        return Ok(input);
+    }
+    start(config.channels)
 }
 
 /// Can come from the audio thread, see the output.
