@@ -85,8 +85,8 @@ const CATCHING_UP: Duration = Duration::from_secs(10);
 /// How often it looks whether that is here. It reads folders for that.
 const LOOKING: Duration = Duration::from_millis(100);
 
-/// After the server here has let the others in again, they are back within this time, and with them
-/// what they have done meanwhile. The longest pause between two tries of a client is 5 seconds.
+/// Gives the others time to reconnect and send their status and edits. The longest pause between
+/// two tries of a client is 5 seconds, before time for the connection itself.
 const COMING_BACK: Duration = Duration::from_secs(6);
 
 const NOT_UP_TO_DATE: &str = "Not everything has arrived from the others yet. Wait a moment, and \
@@ -395,7 +395,7 @@ impl Sharing {
         if self.listing_wish == Some(true) {
             self.listing_wish = None;
         }
-        self.people.forget();
+        self.people.forget(Instant::now());
         self.room.connection_lost(core);
         core.changed.sharing = true;
     }
@@ -457,7 +457,7 @@ impl Sharing {
         self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
-            self.come_back(core);
+            self.come_back(core, Instant::now());
         }
         if let (Some(client), Some(others)) = (&self.client, self.others_play(core)) {
             self.room.decide(core, client, others);
@@ -590,6 +590,10 @@ impl Sharing {
     }
 
     fn handle(&mut self, core: &mut Core, event: Event) {
+        self.handle_at(core, event, Instant::now());
+    }
+
+    fn handle_at(&mut self, core: &mut Core, event: Event, now: Instant) {
         if self.creating.is_some() {
             match event {
                 Event::Connected => {
@@ -614,8 +618,12 @@ impl Sharing {
         }
         match event {
             Event::Connected => {
-                self.heard_at = Some(Instant::now());
+                self.heard_at = Some(now);
                 self.files.connected();
+                let listeners_may_return = self.people.connected(now);
+                if self.room.after_recording != AfterRecording::StaysOut && listeners_may_return {
+                    self.room.keep_playback_private = true;
+                }
                 self.state.status = SharingStatus::Connected;
                 if let Some(client) = &self.client
                     && self.room.play_to_restore(core).is_some()
@@ -679,7 +687,7 @@ impl Sharing {
                     self.listing_wish = None;
                     self.lists_soon = false;
                 }
-                self.people.forget();
+                self.people.forget(now);
                 self.room.connection_lost(core);
                 let why = if self.through_server() {
                     format!(
@@ -699,7 +707,7 @@ impl Sharing {
             }
             Event::ChangesPaused { reason } => core.notice(reason),
             Event::Changes(changes) => {
-                self.heard_at = Some(Instant::now());
+                self.heard_at = Some(now);
                 match self.waiting_until {
                     Some(_) => self.waiting.extend(changes),
                     None => self.take_changes(core, changes),
@@ -708,7 +716,7 @@ impl Sharing {
             // My own changes also come back among the others, with their numbers.
             Event::Acknowledged { .. } => {}
             Event::People(people) => {
-                if self.people.set(people, core.editor.me()) {
+                if self.people.set(people, core.editor.me(), now) {
                     core.notice(
                         "Someone is using an older version of Moss. Ask them to update before \
                          using new features, or their copy will stop syncing until they update.",
@@ -1540,11 +1548,13 @@ impl Sharing {
             if !on {
                 // If somebody brings me in later, it was not this press.
                 self.people.call(false);
+                self.room.keep_playback_private = false;
             }
             core.changed.sharing = true;
             return;
         }
         let after = std::mem::take(&mut self.room.after_recording);
+        self.room.keep_playback_private = false;
         if on != self.room.is_following() || after != AfterRecording::StaysOut {
             self.people.call(on);
             core.changed.sharing = true;
@@ -1648,14 +1658,15 @@ impl Sharing {
             true => AfterRecording::ComesBack,
             false => self.room.after_recording,
         };
+        let keep_playback_private = self.room.keep_playback_private;
         self.room.leave(core);
         self.room.after_recording = after;
+        self.room.keep_playback_private = keep_playback_private;
     }
 
-    /// The recording has ended, or did not begin. What plays on here is for the room only if that
-    /// starts nobody. Otherwise this computer stays out until it stops, the room plays or nobody
-    /// else is in it. So this is asked in every tick.
-    pub fn come_back(&mut self, core: &mut Core) {
+    /// Return after recording when I stop, the room plays or I can bring my playback in safely.
+    /// Check again each tick because the room and the tempo edit can still be on their way.
+    pub fn come_back(&mut self, core: &mut Core, now: Instant) {
         let after = self.room.after_recording;
         if after == AfterRecording::StaysOut {
             return;
@@ -1664,11 +1675,16 @@ impl Sharing {
         let others_play = self.others_play(core);
         let room_plays = (client.zip(others_play))
             .is_some_and(|(client, others_play)| self.room.plays(client, others_play));
-        let starts_nobody = room_plays || self.people.nobody_else_is_there();
-        if core.transport.playing && (others_play.is_none() || !starts_nobody) {
+        let can_bring_playback = !self.room.keep_playback_private
+            && self.room.waits_for.is_none()
+            && self.people.nobody_else_is_there(now);
+        if core.transport.playing
+            && (client.is_none() || others_play.is_none() || !(room_plays || can_bring_playback))
+        {
             return;
         }
         self.room.after_recording = AfterRecording::StaysOut;
+        self.room.keep_playback_private = false;
         match core.transport.playing {
             // With the answer from above: asked again, the clock could say something else.
             true => self.room.follow(core, client, Some(room_plays), true),

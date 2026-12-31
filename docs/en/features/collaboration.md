@@ -91,6 +91,8 @@ You can choose Together at the same moment as your collaborator, or one after th
 
 While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. Ending a recording with R never starts the others. If they play, you join them. If they stand still, you play on alone, and nobody else hears it. Together stays lit meanwhile, and you are back in it as soon as you stop or somebody else in Together plays. If you stop while the others are already playing, you join them at the next start.
 
+If you were alone in Together, your playback goes with you when you return after recording. The next person to join hears it. If another listener drops out, Moss gives them six seconds to return. If you lose your connection while others are in Together or still coming back, you keep listening alone after you reconnect. You return to Together when you stop or someone else plays there.
+
 The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. In a narrow window, a number can stand for the faces. People has the same two halves.
 
 Click the question mark beside them to see who plays together now and what the two halves mean. Space still plays while this help is open. Press Esc or click anywhere else to close it.

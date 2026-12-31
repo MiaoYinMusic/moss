@@ -7,7 +7,7 @@ use moss_project_model::{ChangeId, PersonId, Project, TICKS_PER_QUARTER, TrackId
 use moss_sharing::Client;
 use serde::{Deserialize, Serialize};
 
-use super::PersonState;
+use super::{COMING_BACK, PersonState};
 use crate::state::Core;
 
 /// A selection is seen at once. Only who clicks very quickly is a little late.
@@ -21,6 +21,8 @@ pub(super) struct People {
     others: BTreeMap<PersonId, Other>,
     /// The server has told who is connected, which it does a moment after the connection.
     is_known: bool,
+    /// Listeners whose lines may have broken, and how long they have to come back.
+    returning: BTreeMap<PersonId, Instant>,
     /// What they know of me.
     told: Option<(Instant, Status)>,
     /// The tracks on which I am recording notes and audio.
@@ -35,8 +37,15 @@ struct Other {
     name: String,
     colour: u32,
     status: Status,
+    has_status: bool,
     older: bool,
     knows_only_main: bool,
+}
+
+impl Other {
+    fn may_listen(&self) -> bool {
+        !self.has_status || self.status.is_following
+    }
 }
 
 /// What everybody tells the others. New fields go to the end: an older Moss does not
@@ -118,8 +127,9 @@ impl Status {
 
 impl People {
     /// True once when somebody comes online whose Moss cannot read all my changes.
-    pub fn set(&mut self, people: Vec<moss_sharing::Person>, me: PersonId) -> bool {
+    pub fn set(&mut self, people: Vec<moss_sharing::Person>, me: PersonId, now: Instant) -> bool {
         let mut older_joined = false;
+        let mut before = std::mem::take(&mut self.others);
         let mut others = BTreeMap::new();
         for person in people {
             let id = PersonId::from_bytes(person.id);
@@ -127,29 +137,56 @@ impl People {
                 continue;
             }
             let read = Status::read(&person.status);
+            let has_status = read.is_some();
             let older = read.is_some_and(|(it, _)| it.formats < moss_project_model::NEWEST_FORMAT);
+            self.returning.remove(&id);
+            let previous = before.remove(&id);
             let (status, knows_only_main) = read.unwrap_or_default();
-            older_joined |= older && !self.others.get(&id).is_some_and(|other| other.older);
+            older_joined |= older && !previous.is_some_and(|other| other.older);
             others.insert(
                 id,
                 Other {
                     name: person.name,
                     colour: person.colour,
                     status,
+                    has_status,
                     older,
                     knows_only_main,
                 },
             );
         }
+        self.remember_missing_listeners(before, now);
         (self.others, self.is_known) = (others, true);
         older_joined
     }
 
+    fn remember_missing_listeners(&mut self, before: BTreeMap<PersonId, Other>, now: Instant) {
+        self.returning.retain(|_, until| now < *until);
+        self.returning.extend(
+            before
+                .into_iter()
+                .filter(|(_, other)| other.may_listen())
+                .map(|(id, _)| (id, now + COMING_BACK)),
+        );
+    }
+
     /// The connection is gone. A new one has to be told everything again.
-    pub fn forget(&mut self) {
-        self.others.clear();
+    pub fn forget(&mut self, now: Instant) {
+        // Keep the last listeners through unsuccessful connection attempts.
+        if self.is_known {
+            let before = std::mem::take(&mut self.others);
+            self.remember_missing_listeners(before, now);
+        }
         self.is_known = false;
         self.told = None;
+    }
+
+    /// Whether someone could still have been listening when my connection broke.
+    pub fn connected(&mut self, now: Instant) -> bool {
+        for until in self.returning.values_mut() {
+            *until = now + COMING_BACK;
+        }
+        !self.returning.is_empty()
     }
 
     pub fn is_known(&self) -> bool {
@@ -174,8 +211,10 @@ impl People {
     }
 
     /// For sure, nobody else is in the room, not even to wait for the next command.
-    pub fn nobody_else_is_there(&self) -> bool {
-        self.is_known && !self.others.values().any(|other| other.status.is_following)
+    pub fn nobody_else_is_there(&self, now: Instant) -> bool {
+        self.is_known
+            && !self.others.values().any(Other::may_listen)
+            && !self.returning.values().any(|&until| now < until)
     }
 
     /// Who has another one open, and which.
@@ -423,7 +462,8 @@ mod tests {
 
     #[test]
     fn a_status_of_0_2_13_is_no_old_version() {
-        let warns = |status| People::default().set(ben(status), PersonId::from_raw(1));
+        let now = Instant::now();
+        let warns = |status| People::default().set(ben(status), PersonId::from_raw(1), now);
         assert!(!warns(&[]));
         assert!(!warns(&SENT[..UP_TO_0_2_13]));
         assert!(!warns(SENT) && !warns(SENT_ELSEWHERE));
@@ -435,7 +475,8 @@ mod tests {
     #[test]
     fn only_the_first_old_status_prompts_an_update() {
         let mut people = People::default();
-        let mut warns = |others| people.set(others, PersonId::from_raw(1));
+        let now = Instant::now();
+        let mut warns = |others| people.set(others, PersonId::from_raw(1), now);
         let old = ben(&SENT[..UP_TO_0_2_6]);
         assert!(!warns(ben(&[])));
         assert!(warns(old.clone()));
@@ -447,23 +488,77 @@ mod tests {
     #[test]
     fn nobody_is_there_only_when_the_server_has_said_so() {
         let mut people = People::default();
+        let now = Instant::now();
         let is_alone = |people: &People| {
             [
-                people.nobody_else_is_there(),
+                people.nobody_else_is_there(now),
                 people.nobody_else_is_online(),
             ]
         };
         assert_eq!(is_alone(&people), [false; 2]);
-        people.set(vec![], PersonId::from_raw(1));
+        people.set(vec![], PersonId::from_raw(1), now);
         assert_eq!(is_alone(&people), [true; 2]);
-        people.forget();
+        people.forget(now);
         assert_eq!(is_alone(&people), [false; 2]);
+    }
+
+    #[test]
+    fn a_returning_listener_counts_until_they_send_their_status() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let follows = Status {
+            is_following: true,
+            ..Status::default()
+        };
+        let now = Instant::now();
+        people.set(ben(&postcard::to_stdvec(&follows).unwrap()), me, now);
+        people.forget(now);
+        assert!(people.connected(now));
+        people.set(ben(&[]), me, now);
+        assert!(!people.nobody_else_is_there(now));
+
+        people.set(ben(SENT), me, now);
+        assert!(people.nobody_else_is_there(now));
+    }
+
+    #[test]
+    fn a_greeting_does_not_say_that_the_room_is_empty() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let now = Instant::now();
+        people.set(ben(&[]), me, now);
+        let later = now + 2 * COMING_BACK;
+        assert!(!people.nobody_else_is_there(later));
+
+        people.set(ben(&SENT[..UP_TO_0_2_13]), me, later);
+        assert!(people.nobody_else_is_there(later));
+    }
+
+    #[test]
+    fn the_wait_for_missing_listeners_starts_at_the_new_connection() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let follows = Status {
+            is_following: true,
+            ..Status::default()
+        };
+        let now = Instant::now();
+        people.set(ben(&postcard::to_stdvec(&follows).unwrap()), me, now);
+        people.forget(now);
+        people.forget(now + COMING_BACK);
+        let reconnected = now + 2 * COMING_BACK;
+        assert!(people.connected(reconnected));
+        people.set(vec![], me, reconnected);
+        let until = reconnected + COMING_BACK;
+        assert!(!people.nobody_else_is_there(until - Duration::from_millis(1)));
+        assert!(people.nobody_else_is_there(until));
     }
 
     #[test]
     fn each_press_counts_once_and_of_several_the_first() {
         let [me, anna, cleo] = [1, 2, 3].map(PersonId::from_raw);
         let mut people = People::default();
+        let now = Instant::now();
         let mut called_by = |presses: &[(PersonId, i64)]| {
             let others = presses.iter().map(|&(id, called_at)| {
                 let status = Status {
@@ -478,7 +573,7 @@ mod tests {
                     status: postcard::to_stdvec(&status).unwrap(),
                 }
             });
-            people.set(others.collect(), me);
+            people.set(others.collect(), me, now);
             people.called_by(ChangeId::MAIN)
         };
         assert_eq!(called_by(&[(anna, 9), (cleo, 7)]), Some(cleo));
@@ -551,7 +646,7 @@ mod tests {
         let mut people = People::default();
         let mut seen_from = |alternative, status: &Status| {
             let bytes = postcard::to_stdvec(status).unwrap();
-            people.set(ben(&bytes), PersonId::from_raw(1));
+            people.set(ben(&bytes), PersonId::from_raw(1), Instant::now());
             let is_called = people.called_by(alternative).is_some();
             (people.somebody_follows(alternative), is_called)
         };
@@ -565,7 +660,7 @@ mod tests {
     fn a_recording_counts_in_any_alternative() {
         for status in [SENT, SENT_ELSEWHERE] {
             let mut people = People::default();
-            people.set(ben(status), PersonId::from_raw(1));
+            people.set(ben(status), PersonId::from_raw(1), Instant::now());
             assert!(people.is_recording(PersonId::from_raw(2)));
         }
     }

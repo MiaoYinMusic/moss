@@ -57,6 +57,8 @@ pub(super) enum AfterRecording {
 pub(super) struct SharedPlayback {
     is_following: bool,
     pub after_recording: AfterRecording,
+    /// Listeners may still be reconnecting. This run can join their Play or wait at Stop.
+    pub keep_playback_private: bool,
     /// The last one, also if nobody follows it here.
     pub command: Option<Command>,
     /// This computer does what the command says.
@@ -715,6 +717,7 @@ fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
 mod tests {
     use moss_sharing::Event;
 
+    use super::super::COMING_BACK;
     use super::*;
 
     const BEAT: f64 = TICKS_PER_QUARTER as f64;
@@ -847,6 +850,10 @@ mod tests {
         session.sharing.handle(&mut session.core, event);
     }
 
+    fn hear_at(session: &mut crate::Session, event: Event, now: Instant) {
+        session.sharing.handle_at(&mut session.core, event, now);
+    }
+
     fn lose_the_line(session: &mut crate::Session) {
         let reason = "cut".into();
         hear(session, Event::Disconnected { reason });
@@ -872,27 +879,121 @@ mod tests {
     /// Where Anna was a second ago if she does what [`an_old_play`] from beat 100 says.
     const HER_BEAT: f64 = 118.;
 
+    fn anna(playing: bool, beat: f64) -> moss_sharing::Person {
+        // In Main. See `Status` in `presence.rs`.
+        let mut status = vec![0, 0, u8::from(playing), 1];
+        status.extend((beat * BEAT).to_le_bytes());
+        status.extend([0, 0, 4, 0]);
+        moss_sharing::Person {
+            id: [1; 16],
+            name: "Anna".into(),
+            colour: 0,
+            status,
+        }
+    }
+
     /// The server says that Anna plays at this beat with Together on, or that nobody else is
     /// there.
     fn hear_who_is_there(session: &mut crate::Session, her_beat: Option<f64>) {
-        let people = her_beat.map(|beat| {
-            // In Main. See `Status` in `presence.rs`.
-            let mut status = vec![0, 0, 1, 1];
-            status.extend((beat * BEAT).to_le_bytes());
-            status.extend([0, 0, 4, 0]);
-            moss_sharing::Person {
-                id: [1; 16],
-                name: "Anna".into(),
-                colour: 0,
-                status,
-            }
-        });
+        let people = her_beat.map(|beat| anna(true, beat));
         hear(session, Event::People(people.into_iter().collect()));
         let (sharing, core) = (&mut session.sharing, &mut session.core);
         let others_play = sharing.others_play(core).expect("the server has answered");
         let client = sharing.client.as_ref().unwrap();
         sharing.room.decide(core, client, others_play);
         sharing.room.tick(core, Some(client), true);
+    }
+
+    fn plays_on_after_recording(listener: Option<moss_sharing::Person>) -> crate::support::Rig {
+        let mut rig = connected();
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+        rig.core.preferences.count_in_bars = 0;
+        rig.follow(true);
+        rig.record().unwrap();
+        rig.advance(Duration::from_millis(100));
+        hear(&mut rig, Event::People(listener.into_iter().collect()));
+        rig.record().unwrap();
+        assert!(rig.transport().playing && !rig.transport().recording);
+        assert!(rig.follow_state().comes_back && !rig.follow_state().is_following);
+        rig
+    }
+
+    #[test]
+    fn a_recorder_who_reconnects_first_does_not_start_the_room() {
+        for hears_departure in [false, true] {
+            let mut rig = plays_on_after_recording(Some(anna(false, 0.)));
+            let session: &mut crate::Session = &mut rig;
+            let now = Instant::now();
+            session.sharing.come_back(&mut session.core, now);
+            assert!(session.follow_state().comes_back);
+            if hears_departure {
+                hear_at(session, Event::People(vec![]), now);
+                session.sharing.come_back(&mut session.core, now);
+                assert!(session.follow_state().comes_back, "Anna's line broke first");
+            }
+
+            let cut = Event::Disconnected {
+                reason: "cut".into(),
+            };
+            hear_at(session, cut, now);
+            hear_at(session, Event::Connected, now);
+            hear_at(session, Event::People(vec![]), now);
+            let later = now + COMING_BACK;
+            for now in [now, later] {
+                session.sharing.come_back(&mut session.core, now);
+                assert!(session.follow_state().comes_back && !session.follow_state().is_following);
+                assert!(session.transport().playing && session.sharing.room.pending.is_none());
+            }
+
+            hear_at(session, Event::People(vec![anna(false, 0.)]), later);
+            session.sharing.come_back(&mut session.core, later);
+            assert!(session.follow_state().comes_back && session.sharing.room.pending.is_none());
+
+            let play = an_old_play(session, 8.);
+            hear_at(session, Event::Room(play), later);
+            hear_at(session, Event::People(vec![anna(true, 28.)]), later);
+            session.sharing.come_back(&mut session.core, later);
+            assert!(session.follow_state().is_following);
+            assert!(session.sharing.room.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn a_recorder_who_was_alone_brings_playback_in_after_reconnecting() {
+        let mut rig = plays_on_after_recording(None);
+        let session: &mut crate::Session = &mut rig;
+        come_back(session);
+        let now = Instant::now();
+        session.sharing.come_back(&mut session.core, now);
+        assert!(session.follow_state().comes_back);
+        hear_at(session, Event::People(vec![]), now);
+        session.sharing.come_back(&mut session.core, now);
+        assert!(session.follow_state().is_following && !session.follow_state().comes_back);
+        assert!(session.transport().playing && session.sharing.room.pending.is_some());
+        assert!(what_is_told(session.sharing.client.as_ref().unwrap()).playing);
+    }
+
+    #[test]
+    fn a_recorder_waiting_for_the_disk_does_not_start_a_listener_who_arrives() {
+        let mut rig = plays_on_after_recording(None);
+        let session: &mut crate::Session = &mut rig;
+        come_back(session);
+        let now = Instant::now();
+        hear_at(session, Event::People(vec![]), now);
+        session.sharing.room.waits_for = Some(ChangeId::MAIN);
+        session.sharing.come_back(&mut session.core, now);
+        assert!(session.sharing.room.pending.is_none());
+
+        hear_at(session, Event::People(vec![anna(false, 0.)]), now);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        sharing.room.waits_for = None;
+        sharing.come_back(core, now);
+        let client = sharing.client.as_ref().unwrap();
+        let others = sharing.others_play(core).unwrap();
+        sharing.room.decide(core, client, others);
+        assert!(sharing.room.pending.is_none());
+        assert!(session.transport().playing && session.follow_state().comes_back);
     }
 
     #[test]
