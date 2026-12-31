@@ -4,8 +4,8 @@ use super::{BAR, BEAT, Band, editor, note, two_bars};
 use crate::change::Write;
 use crate::{
     Change, ChangeError, ChangeKind, ClipId, ClipTarget, EditError, Editor, Field, NewMidiTake,
-    NoteCopies, Placement, StackKind, Ticks, TrackId, TrackKind, UndoScope, Value, newest_format,
-    offer_stack_regions,
+    NoteCopies, Placement, SourceId, StackKind, Ticks, TrackId, TrackKind, UndoScope, Value,
+    newest_format, offer_stack_regions,
 };
 
 const NO_BUS_REGIONS: &str = "a bus has no regions; it plays what other tracks send into it";
@@ -14,9 +14,17 @@ fn instruments(e: &mut Editor) -> [TrackId; 2] {
     ["Keys", "Pad"].map(|name| e.add_track(TrackKind::Instrument, name, None).unwrap())
 }
 
-fn summing_stack(e: &mut Editor, tracks: &[TrackId]) -> TrackId {
+pub(super) fn summing_stack(e: &mut Editor, tracks: &[TrackId]) -> TrackId {
     e.create_track_stack(tracks, StackKind::Summing, "Band")
         .unwrap()
+}
+
+pub(super) fn source(e: &Editor, clip: ClipId) -> SourceId {
+    e.project().clip(clip).unwrap().source
+}
+
+pub(super) fn target(clip: ClipId, track: TrackId, start: Ticks) -> ClipTarget {
+    ClipTarget { clip, track, start }
 }
 
 fn two_takes(start: Ticks) -> [NewMidiTake; 2] {
@@ -28,7 +36,7 @@ fn two_takes(start: Ticks) -> [NewMidiTake; 2] {
     })
 }
 
-fn placed_on(e: &Editor, clip: ClipId, track: TrackId, at: Ticks) {
+pub(super) fn placed_on(e: &Editor, clip: ClipId, track: TrackId, at: Ticks) {
     let Value::Placement(place) = e.document().value(clip.0, Field::PLACEMENT) else {
         panic!("no placement was written for {clip:?}");
     };
@@ -149,7 +157,6 @@ fn take_back_a_placement() -> Change {
     let anna = &mut band.editors[0];
     anna.group("Join Regions", |e| {
         e.join_clips(&[first, second])?;
-        // Only the document can see the main region until it is shown by the project.
         let Value::Placement(old) = e.document().value(region.0, Field::PLACEMENT) else {
             panic!("the main region has no placement");
         };

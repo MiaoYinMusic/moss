@@ -200,11 +200,8 @@ fn live_fields(
 /// What must be true of every project at any time.
 fn check(editor: &Editor) {
     let project = editor.project();
-    assert_eq!(
-        *project,
-        Project::of(editor.document()),
-        "computed in steps and at once"
-    );
+    let at_once = Project::of(editor.document());
+    assert_eq!(*project, at_once, "computed in steps and at once");
     check_lists(project);
     assert_eq!(project.strips_in_order().len(), project.tracks.len() + 1);
     for track in project.strips_in_order() {
@@ -246,8 +243,30 @@ fn check(editor: &Editor) {
             );
         }
     }
+    let mut layers = std::collections::BTreeMap::<_, Vec<_>>::new();
+    let mut own = Vec::new();
     for clip in project.clips() {
-        assert!(project.track(clip.track).unwrap().kind.has_clips());
+        let kind = project.track(clip.track).unwrap().kind;
+        assert_eq!(clip.above, None);
+        if kind == TrackKind::Bus {
+            assert_eq!(clip.kind, TrackKind::Instrument);
+            assert_eq!(clip.sound_from, clip.track);
+            assert_eq!(clip.pinned, None);
+            assert!(project.played_on(clip.track).next().is_none());
+            for track in project.players(clip.track) {
+                let played = crate::Clip {
+                    above: Some(clip.track),
+                    track,
+                    sound_from: track,
+                    ..clip.clone()
+                };
+                assert_eq!(project.played(clip.id, track), Some(&played));
+                layers.entry(track).or_default().push(played);
+            }
+        } else {
+            assert!(kind.has_clips());
+            own.push(clip);
+        }
         assert!(project.source(clip.source).is_some());
         if clip.kind == TrackKind::Instrument {
             let written = editor.document().record(clip.id.0).unwrap();
@@ -268,6 +287,12 @@ fn check(editor: &Editor) {
             assert!(pair[0].frame < pair[1].frame && pair[0].heard_at < pair[1].heard_at);
         }
     }
+    assert_eq!(project.layers, layers);
+    assert!(
+        project
+            .all_played()
+            .eq(own.into_iter().chain(layers.values().flatten()))
+    );
 }
 
 #[test]

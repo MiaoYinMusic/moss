@@ -78,6 +78,12 @@ impl Editor {
         owner.filter(|owner| *owner != self.me())
     }
 
+    /// Whether regions here are played by the instruments inside it. Any bus can get some.
+    pub(crate) fn is_main_track(&self, track: TrackId) -> bool {
+        let track = self.project.track(track);
+        track.is_some_and(|track| track.kind == TrackKind::Bus)
+    }
+
     /// What keeps me from changing the notes of a source. Once for each region.
     fn notes_locks(&self, source: SourceId) -> impl Iterator<Item = &Slot> {
         let clips = self.project.clips().filter(move |c| c.source == source);

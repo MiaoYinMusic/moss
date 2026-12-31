@@ -55,7 +55,10 @@ fn check_placement(project: &Project) {
 pub(super) fn check_lists(project: &Project) {
     check_placement(project);
     let mut sharing = BTreeMap::<_, Vec<_>>::new();
-    for clip in project.clips().filter(|c| c.kind == TrackKind::Instrument) {
+    for clip in project
+        .all_played()
+        .filter(|c| c.kind == TrackKind::Instrument)
+    {
         let key = (clip.track, clip.sound_from, clip.source);
         sharing.entry(key).or_default().push(clip);
     }
@@ -552,5 +555,73 @@ fn a_loop_behind_the_end_of_the_song_is_no_edit_of_a_frozen_track() {
         }
         assert_eq!(together.project(), one_by_one.project());
         check(&together);
+    }
+}
+
+#[test]
+#[ignore = "measures the cost of a note edit in a long song"]
+fn cost_of_regions_on_a_main_track() {
+    use super::stack_regions::summing_stack;
+    use crate::{ClipId, SourceId, TrackId, offer_stack_regions};
+    use std::time::Instant;
+
+    offer_stack_regions();
+    let best = |e: &mut Editor, source: SourceId| {
+        let id = e.project().notes(source)[0].id;
+        (0..20)
+            .map(|i| {
+                let semitones = if i % 2 == 0 { 1 } else { -1 };
+                let start = Instant::now();
+                e.move_notes(source, &[id], 0, semitones).unwrap();
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+            .as_secs_f64()
+            * 1000.
+    };
+    let source_of = |e: &Editor, clip: ClipId| e.project().clip(clip).unwrap().source;
+    for n in [3, 16, 64] {
+        for aliases in [false, true] {
+            let mut e = editor(0);
+            let mut instrument = || e.add_track(TrackKind::Instrument, "", None).unwrap();
+            let tracks: Vec<TrackId> = (0..n).map(|_| instrument()).collect();
+            let outside = instrument();
+            let main = summing_stack(&mut e, &tracks);
+            for &track in &tracks {
+                for i in 0..20 {
+                    e.chords(track, (i * 25 + 1) * BAR, BAR);
+                }
+            }
+            let other = e.chords(outside, 0, BAR);
+            let origin = if aliases { outside } else { main };
+            let regions: Vec<_> = (0..500)
+                .map(|bar| e.chords(origin, bar * BAR, BAR))
+                .collect();
+            let source = source_of(&e, regions[250]);
+            if aliases {
+                for track in tracks {
+                    let copies: Vec<_> = regions
+                        .iter()
+                        .enumerate()
+                        .map(|(bar, &clip)| ClipTarget {
+                            clip,
+                            track,
+                            start: bar as Ticks * BAR,
+                        })
+                        .collect();
+                    e.copy_clips(&copies, true).unwrap();
+                }
+                e.delete_clips(&regions).unwrap();
+            }
+
+            let other = source_of(&e, other);
+            let layout = if aliases { "aliases" } else { "main track" };
+            let shared_ms = best(&mut e, source);
+            let other_ms = best(&mut e, other);
+            println!(
+                "{n:2} players, {layout:10}: shared {shared_ms:7.2} ms, other {other_ms:7.2} ms"
+            );
+        }
     }
 }

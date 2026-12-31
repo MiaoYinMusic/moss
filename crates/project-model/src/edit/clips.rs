@@ -737,7 +737,10 @@ impl Editor {
         track: TrackId,
         aliases: Option<&BTreeMap<SourceId, TrackId>>,
     ) -> TrackId {
-        if clip.kind != TrackKind::Instrument {
+        // No instrument goes with a region to a main track or from there, whoever plays another
+        // alias of its notes.
+        let is_on_main = self.is_main_track(track) || self.is_main_track(clip.track);
+        if clip.kind != TrackKind::Instrument || is_on_main {
             return track;
         }
         let instrument = self.project.instrument(track);
