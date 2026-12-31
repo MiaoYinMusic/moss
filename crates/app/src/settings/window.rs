@@ -56,6 +56,7 @@ struct InputTest {
     input: TestedInput,
     /// In a row.
     without_buffer: u32,
+    /// Until the last buffer, those between two buffers too.
     with_buffer: u32,
     was_heard: bool,
 }
@@ -65,8 +66,12 @@ impl InputTest {
         if input.buffers == self.input.buffers {
             self.without_buffer += 1;
         } else {
+            // A long buffer takes several polls. While nothing arrives, they do not count.
+            self.with_buffer += match self.without_buffer {
+                QUIET.. => 1,
+                polls => polls + 1,
+            };
             self.without_buffer = 0;
-            self.with_buffer += 1;
         }
         self.input = input;
         self.was_heard |= is_heard;
@@ -3120,6 +3125,21 @@ mod tests {
             rig.tick();
         }
         assert!(!rig.shows("input-quiet"));
+    }
+
+    /// 4096 frames last 85 ms.
+    #[gpui::test]
+    fn silence_is_named_as_soon_if_a_buffer_lasts_longer_than_a_poll(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.click("Audio");
+        rig.click("test-input");
+        for poll in 1..=QUIET {
+            assert!(!rig.shows("input-quiet"), "{poll}");
+            rig.devices.stalled.set(poll % 2 == 1);
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
     }
 
     #[gpui::test]
