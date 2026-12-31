@@ -494,6 +494,33 @@ fn a_shaky_clock_loses_nothing() {
     }
 }
 
+/// One report is about one hole. The buffers after it are as shaky as ever.
+#[test]
+fn an_overload_counts_for_the_next_buffer_only() {
+    let (mut input, mut feed) =
+        Engine::offline(Plan::default(), RATE).open_offline_input(RATE, 1, Duration::ZERO);
+    let mut take = input.start_take(MONO);
+    feed.overload();
+    for number in 0..100 {
+        // Late by more than half a buffer, but not one after another.
+        let shift = if number % 2 == 1 { 2_400_000 } else { 0 };
+        feed.feed(&[0.5; SMALL as usize], time_of(number * SMALL, shift));
+    }
+    assert_eq!(read_all(&mut take).len() as u64, 100 * SMALL);
+    assert_eq!(take.handle().lost_frames(), 0);
+}
+
+/// Only macOS says it before the buffer that comes late.
+#[test]
+fn an_overload_of_the_device_reaches_the_next_buffer() {
+    let (input, _feed) = bare_input(1);
+    let (monitor, shared) = (&input.monitor, &input.shared);
+    let denied = AtomicBool::new(false);
+    stream_error(ErrorKind::Xrun, monitor, shared, &denied);
+    assert_eq!(shared.overloaded.load(Relaxed), cfg!(target_os = "macos"));
+    assert!(input.is_connected());
+}
+
 #[test]
 fn a_reader_that_is_too_slow_loses_sound_but_not_its_place() {
     let (mut input, mut feed) = bare_input(2);
