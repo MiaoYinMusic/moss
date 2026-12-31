@@ -340,6 +340,7 @@ fn the_keys_go_back_to_the_button(cx: &mut TestAppContext) {
         stand.settle(cx);
         assert!(stand.has_card(&SOUNDS, cx));
         assert_eq!(line_in_focus(cx), "Studio Kick");
+        let kick: &str = leaked(format!("card-item-{}", stand.line(cx)));
         // Every line can be reached and is seen then.
         let lines = cx.debug_bounds("card-lines").unwrap();
         for (keys, name) in [
@@ -356,6 +357,9 @@ fn the_keys_go_back_to_the_button(cx: &mut TestAppContext) {
                 line.top() >= lines.top() && line.bottom() <= lines.bottom(),
                 "{name}"
             );
+            // The title above the first line is whole or gone.
+            let above = cx.debug_bounds(kick).unwrap().top() - lines.top();
+            assert!(above <= px(2.) || above == px(22.), "{name}: {above}");
         }
         // Tab goes through the card and back.
         let mut passed = Vec::new();

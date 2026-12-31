@@ -14,7 +14,8 @@ use crate::widgets::words::Text;
 use crate::widgets::{self};
 use gpui::{
     App, BoxShadow, Canvas, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb, rgba,
+    MouseDownEvent, Pixels, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb,
+    rgba,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -22,6 +23,8 @@ use std::rc::{Rc, Weak};
 
 /// The stop for Tab that is all lines of a card.
 const LINES: &str = "card-lines";
+/// How high the title of a group is.
+const TITLE: Pixels = px(20.);
 
 /// A card of menu size over the right half of the stage. What somebody chooses in it is heard at
 /// once, and the card stays, so that he can go on trying. It closes with its cross, Return, Escape
@@ -105,7 +108,7 @@ impl Layers {
             around_card: cx.focus_handle(),
             card: None,
             asked: None,
-            lines: Reveal::default(),
+            lines: Reveal::below(TITLE),
             things: Rc::default(),
             menu: None,
             heir: None,
@@ -216,7 +219,7 @@ impl Panel {
             }
         };
         self.layers.card = Some(OpenCard { card, before });
-        self.layers.lines = Reveal::default();
+        self.layers.lines = Reveal::below(TITLE);
         self.show_line((card.chosen)(self, cx));
         self.follow_family(cx);
         cx.notify();
@@ -319,7 +322,7 @@ impl Panel {
         let columns = (card.columns)(self).into_iter().map(|lines| {
             let lines = lines.into_iter().map(|line| match line {
                 Line::Title(text) => div()
-                    .h(px(20.))
+                    .h(TITLE)
                     .pt(px(3.))
                     .px(px(6.))
                     .truncate()
