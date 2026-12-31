@@ -1084,6 +1084,43 @@ fn stop_and_play_do_not_end_what_a_limiter_counts() {
 }
 
 #[test]
+fn what_sounds_while_the_song_stands_is_not_measured() {
+    const BAR: usize = 2 * SECOND;
+    let (mut p, c) = create(Limiter, RATE, &[]);
+    let mut play = |playing, bars: usize, level: f64| {
+        let song = Transport {
+            playing,
+            ..TRANSPORT
+        };
+        let x = tone(bars * BAR, 1000., level);
+        process(&mut *p, &song, &mut x.clone(), &mut x.clone());
+        c.loudness().unwrap()
+    };
+    let of_song = |x: Loudness| (x.integrated, x.true_peak, x.reduction);
+    let bar = play(true, 1, -20.);
+    near(bar.integrated, -20., 0.1, "a bar of the song");
+    // Somebody tries a sound that is much louder.
+    let standing = play(false, 2, 6.);
+    assert_eq!(of_song(standing), of_song(bar));
+    // It is what one hears now.
+    assert!(
+        standing.momentary > -2. && standing.short_term > -2.,
+        "{standing:?}"
+    );
+    assert_eq!(play(false, 2, -20.).integrated, bar.integrated);
+    // Play goes on from there.
+    let both = play(true, 1, -14.);
+    let mean = 10. * ((10f64.powf(-2.) + 10f64.powf(-1.4)) / 2.).log10();
+    near(both.integrated, mean, 0.2, "two bars of the song");
+    // Only this begins anew, also while the song stands.
+    play(false, 1, 0.);
+    c.restart_loudness();
+    let nothing = play(false, 1, -30.);
+    assert_eq!(of_song(nothing), (f64::NEG_INFINITY, 0., 0.));
+    near(play(true, 1, -30.).integrated, -30., 0.1, "a new bar");
+}
+
+#[test]
 fn a_limiter_meters_the_quiet_output_of_delta() {
     let (mut p, c) = create(Limiter, RATE, &[(28, 1.)]);
     let (l, r) = render(&mut *p, &tone(SECOND, 1000., -20.));

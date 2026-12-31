@@ -215,8 +215,8 @@ impl Controls {
             }
         }
     }
-    /// How loud a Limiter's sound has been since it was made, or since the last
-    /// [`Self::restart_loudness`]. Stop, Play and jumps end nothing.
+    /// How loud a Limiter's sound is now, and how loud the song has been since the Limiter was
+    /// made or since the last [`Self::restart_loudness`]. Stop, Play and jumps end nothing.
     pub fn loudness(&self) -> Option<Loudness> {
         Some(self.0.loudness.as_ref()?.read())
     }
