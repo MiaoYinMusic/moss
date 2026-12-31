@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::Sender;
 
 use moss_audio_engine::AudioProcessor;
 use moss_media_files::{Format, Hash, write_wav};
@@ -16,6 +17,8 @@ use moss_project_model::{
     ChangeId, Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
 };
 
+use super::plugins::live_instance::Phase;
+use super::plugins::state_saver::PluginStateSaver;
 use super::*;
 use crate::links::symlink;
 use crate::state::{file_hash, media_hash};
@@ -1914,21 +1917,18 @@ fn plugin_with_history() -> (Stage, SlotId, ChangeId, FileHash) {
     (stage, slot, at_a, a)
 }
 
-fn hold_knob_save(stage: &mut Stage, slot: SlotId) -> std::sync::mpsc::Sender<()> {
-    use super::plugins::live_instance::Phase;
+/// `None` as long as the plug-in is being loaded.
+fn keeper(session: &mut Session, slot: SlotId) -> Option<&mut PluginStateSaver> {
+    let mut live = session.sounds.slots.live.iter_mut();
+    match &mut live.find(|live| live.slot == slot)?.phase {
+        Phase::Running(running) => running.keeper.as_mut(),
+        _ => None,
+    }
+}
 
-    let live = stage
-        .rig
-        .sounds
-        .slots
-        .live
-        .iter_mut()
-        .find(|live| live.slot == slot)
-        .unwrap();
-    let Phase::Running(running) = &mut live.phase else {
-        panic!("the plug-in is running");
-    };
-    let (snapshot, release) = running.keeper.as_mut().unwrap().hold_next_write();
+fn hold_knob_save(stage: &mut Stage, slot: SlotId) -> Sender<()> {
+    let keeper = keeper(&mut stage.rig, slot).expect("the plug-in is running");
+    let (snapshot, release) = keeper.hold_next_write();
     stage.rig.plugin().turn_knob(9);
     stage.rig.sounds.slots.hurry();
     stage.until("the snapshot has reached the file task", |_| {
@@ -2133,15 +2133,88 @@ fn closing_an_open_plugin_without_a_reported_edit_checks_that_its_settings_match
     }
 }
 
+/// The disk is busy for longer than a plug-in may take for an answer.
+fn release_late(write: Sender<()>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        thread::sleep(LAST_WORDS + Duration::from_secs(1));
+        drop(write);
+    })
+}
+
+/// `wait` begins when the plug-in has answered and the disk has not.
+fn assert_a_slow_write_is_awaited(wait: impl FnOnce(&mut Stage)) {
+    let (mut stage, slot, _, _) = plugin_with_history();
+    let disk = release_late(hold_knob_save(&mut stage, slot));
+    wait(&mut stage);
+    assert_eq!(stage.rig.sounds.unsaved_plugins().next(), None);
+    let saved = state(&stage.rig, slot).unwrap();
+    let path = stage.rig.core.store.path(&media_hash(saved)).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), [1, 9, 1]);
+    disk.join().unwrap();
+}
+
+#[test]
+fn closing_waits_until_a_busy_disk_has_the_last_settings() {
+    assert_a_slow_write_is_awaited(|stage| {
+        assert_eq!(stage.rig.try_to_close().unwrap(), None);
+        stage.rig.open();
+    });
+}
+
+/// Another alternative and Disconnect wait in this way.
+#[test]
+fn whatever_stands_still_for_the_settings_waits_for_a_busy_disk() {
+    assert_a_slow_write_is_awaited(|stage| {
+        stage.rig.finish_open_plugin_settings(false);
+    });
+}
+
+#[test]
+fn a_template_waits_for_a_busy_disk_while_the_window_goes_on() {
+    assert_a_slow_write_is_awaited(|stage| {
+        let mut wait = stage.rig.ask_for_settings().unwrap().expect("a wait");
+        while stage.rig.awaits_settings(&mut wait) {
+            stage.tick(&[]);
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+}
+
+#[test]
+fn closing_waits_until_a_busy_disk_has_the_first_settings() {
+    let mut stage = Stage::new();
+    let (_, slot) = stage.rig.add_instrument("Keys");
+    let start = Instant::now();
+    let (written, write) = loop {
+        assert!(start.elapsed() < LIMIT, "the plug-in runs");
+        stage.tick(&[]);
+        if let Some(keeper) = keeper(&mut stage.rig, slot) {
+            break keeper.hold_next_write();
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+    stage.until("its settings are at the disk", |_| {
+        written.try_recv().is_ok()
+    });
+    assert_eq!(state(&stage.rig, slot), None);
+    let disk = release_late(write);
+    assert_eq!(stage.rig.try_to_close().unwrap(), None);
+    disk.join().unwrap();
+    stage.rig.open();
+    assert!(state(&stage.rig, slot).is_some());
+}
+
 #[test]
 fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
-    // How long it waits, in tenths of a second, if so much is missing after each of them.
-    let waits = |left: fn(usize) -> [usize; 3]| {
+    // How long it waits, in tenths of a second, if so much is missing after each of them and the
+    // disk writes for so long.
+    let waits_with = |written: usize, left: fn(usize) -> [usize; 3]| {
         let start = Instant::now();
         let at = |tenth: usize| start + Duration::from_millis(100 * tenth as u64);
         let mut patience = Patience::new(left(0), start);
-        (1..1000).find(|&tenth| !patience.lasts(left(tenth), at(tenth)))
+        (1..1000).find(|&t| !patience.lasts(left(t), t < written, at(t)))
     };
+    let waits = |left| waits_with(0, left);
     assert_eq!(waits(|_| [0, 1, 3]), Some(20), "it hangs");
     assert_eq!(waits(|t| [0, 0, 2 + t % 2]), Some(20), "it is restless");
     assert_eq!(
@@ -2150,6 +2223,9 @@ fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
         "one answer"
     );
     assert_eq!(waits(|t| [100 - t / 10, 0, 3]), Some(100), "many answers");
+    let slow = waits_with(35, |t| [0, 0, 4 - t.min(35) / 35]);
+    assert_eq!(slow, Some(55), "a slow disk, and another plug-in hangs");
+    assert_eq!(waits_with(1000, |_| [0, 0, 1]), Some(100), "the disk hangs");
 }
 
 // ---- Linux and Windows, without decoder or plug-ins --------------------------------------------

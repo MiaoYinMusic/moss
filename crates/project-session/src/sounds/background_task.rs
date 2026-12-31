@@ -67,6 +67,12 @@ impl<T: Send + 'static> Task<T> {
         self.result.recv().unwrap_or_else(|_| Err(cut_off()))
     }
 
+    /// Whether there is no result yet that somebody could collect.
+    pub fn is_at_work(&self) -> bool {
+        // The thread has the other one until it ends.
+        Arc::strong_count(&self.signals) > 1
+    }
+
     /// The share that is done, from 0 to 1.
     pub fn progress(&self) -> f32 {
         f32::from_bits(self.signals.progress.load(Relaxed))

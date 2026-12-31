@@ -11,7 +11,7 @@ use gpui::{
 };
 use moss_midi_input::{InputId, InputInfo, Message};
 use moss_project_model::InputChannels;
-use moss_project_session::SavedServer;
+use moss_project_session::{SavedServer, TestedInput};
 use moss_ui_kit::words::{self, Text};
 
 const LINK_HINT: Text = n!(
@@ -53,23 +53,28 @@ const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?P
 /// What a test of the input has found so far. Its time is counted in polls.
 #[derive(Default)]
 struct InputTest {
-    /// Since the input was opened.
-    buffers: u64,
+    input: TestedInput,
     /// In a row.
     without_buffer: u32,
+    /// Until the last buffer, those between two buffers too.
     with_buffer: u32,
     was_heard: bool,
 }
 
 impl InputTest {
-    fn poll(&mut self, buffers: u64, is_heard: bool) {
-        if buffers == self.buffers {
+    fn poll(&mut self, input: TestedInput, is_heard: bool) {
+        if input.buffers == self.input.buffers {
             self.without_buffer += 1;
         } else {
+            // A long buffer takes several polls. Before the first one, and while nothing arrives,
+            // they do not count.
+            self.with_buffer += match self.without_buffer {
+                polls if self.with_buffer > 0 && polls < QUIET => polls + 1,
+                _ => 1,
+            };
             self.without_buffer = 0;
-            self.with_buffer += 1;
         }
-        self.buffers = buffers;
+        self.input = input;
         self.was_heard |= is_heard;
     }
 
@@ -142,9 +147,9 @@ pub trait Devices {
     fn test_input(&self, on: bool, cx: &mut App) -> Result<(), String>;
     /// The highest level of each input since the last call.
     fn input_levels(&self, cx: &App) -> Vec<f32>;
-    /// How many buffers the tested input has delivered, silence too. `None` when the test is
-    /// over, as after its project was closed.
-    fn tested_buffers(&self, cx: &App) -> Option<u64>;
+    /// What the tested input has delivered. `None` when the test is over, as after its project
+    /// was closed.
+    fn tested_input(&self, cx: &App) -> Option<TestedInput>;
     fn microphone(&self) -> MicrophoneAccess;
     fn midi_inputs(&self) -> Vec<InputInfo>;
     fn set_midi_disabled(&self, ids: &[InputId]);
@@ -650,13 +655,13 @@ impl SettingsWindow {
                     self.refresh_devices(cx);
                 }
                 if self.testing {
-                    let Some(buffers) = self.devices.tested_buffers(cx) else {
+                    let Some(input) = self.devices.tested_input(cx) else {
                         self.testing = false;
                         self.begin_test();
                         return cx.notify();
                     };
                     // The device was lost, or opened again.
-                    if buffers < self.input_test.buffers {
+                    if input.stream != self.input_test.input.stream {
                         self.begin_test();
                         cx.notify();
                     }
@@ -670,7 +675,7 @@ impl SettingsWindow {
                     }
                     let problem = self.input_test.problem();
                     let is_heard = levels.iter().any(|level| *level > 0.0);
-                    self.input_test.poll(buffers, is_heard);
+                    self.input_test.poll(input, is_heard);
                     if self.levels != levels || self.input_test.problem() != problem {
                         self.levels = levels;
                         cx.notify();
@@ -1529,7 +1534,7 @@ mod fixtures {
         pub chosen_again: RefCell<Vec<bool>>,
         pub tests: RefCell<Vec<bool>>,
         pub levels: RefCell<Option<Vec<f32>>>,
-        pub buffers: Cell<u64>,
+        pub tested: Cell<TestedInput>,
         /// The device delivers no more buffers.
         pub stalled: Cell<bool>,
         /// The project with the test is closed.
@@ -1624,10 +1629,11 @@ mod fixtures {
             self.levels.borrow().clone().unwrap_or_else(|| vec![0.64])
         }
 
-        fn tested_buffers(&self, _: &App) -> Option<u64> {
-            let buffers = self.buffers.get() + u64::from(!self.stalled.get());
-            self.buffers.set(buffers);
-            (!self.is_closed.get()).then_some(buffers)
+        fn tested_input(&self, _: &App) -> Option<TestedInput> {
+            let mut tested = self.tested.get();
+            tested.buffers += u64::from(!self.stalled.get());
+            self.tested.set(tested);
+            (!self.is_closed.get()).then_some(tested)
         }
 
         fn microphone(&self) -> MicrophoneAccess {
@@ -2379,6 +2385,12 @@ mod tests {
             self.cx.run_until_parked();
         }
 
+        /// Another stream of the input begins, and has delivered so much by the next poll.
+        fn reopen_input(&self, buffers: u64) {
+            let stream = self.devices.tested.get().stream + 1;
+            self.devices.tested.set(TestedInput { stream, buffers });
+        }
+
         fn saved(&self) -> Settings {
             Settings::load(&self.folder).unwrap().0
         }
@@ -3116,6 +3128,41 @@ mod tests {
         assert!(!rig.shows("input-quiet"));
     }
 
+    /// 4096 frames last 85 ms.
+    #[gpui::test]
+    fn silence_is_named_as_soon_if_a_buffer_lasts_longer_than_a_poll(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.tick();
+        for poll in 1..=QUIET {
+            assert!(!rig.shows("input-quiet"), "{poll}");
+            rig.devices.stalled.set(poll % 2 == 1);
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
+    }
+
+    /// Bluetooth headphones can take seconds until their first buffer.
+    #[gpui::test]
+    fn the_time_until_a_device_begins_is_no_silence(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        rig.devices.stalled.set(false);
+        for poll in 1..=QUIET {
+            assert!(!rig.shows("input-quiet"), "{poll}");
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
+    }
+
     #[gpui::test]
     fn a_device_that_sends_nothing_is_named_each_time(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
@@ -3219,12 +3266,13 @@ mod tests {
     fn a_device_that_is_lost_is_not_called_silent(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.devices.levels.replace(Some(vec![0.0]));
+        rig.reopen_input(0);
         rig.click("Audio");
         rig.click("test-input");
         for _ in 0..QUIET - 1 {
             rig.tick();
         }
-        rig.devices.buffers.set(0);
+        rig.devices.tested.take();
         rig.devices.stalled.set(true);
         rig.tick();
         assert!(!rig.shows("input-quiet"));
@@ -3235,14 +3283,18 @@ mod tests {
         let mut rig = Rig::new(cx);
         rig.click("Audio");
         rig.click("test-input");
-        rig.devices.buffers.set(100);
-        rig.tick();
-        rig.devices.levels.replace(Some(vec![0.0]));
-        rig.devices.buffers.set(0);
-        for _ in 0..=QUIET {
+        // The new stream can have delivered more than the old one by the next poll.
+        for buffers in [0, 500] {
+            rig.devices.levels.take();
+            rig.reopen_input(100);
             rig.tick();
+            rig.devices.levels.replace(Some(vec![0.0]));
+            rig.reopen_input(buffers);
+            for _ in 0..=QUIET {
+                rig.tick();
+            }
+            assert!(rig.shows("input-quiet"), "{buffers}");
         }
-        assert!(rig.shows("input-quiet"));
     }
 
     #[gpui::test]

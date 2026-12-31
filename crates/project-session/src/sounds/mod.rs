@@ -134,15 +134,16 @@ pub(crate) struct Sounds {
 }
 
 /// How long a project that closes waits for the next answer of its plugins about their last
-/// settings, and for an import.
+/// settings, and for an import. It does not count while the disk still writes an answer.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How long it waits for all answers together. The window stands still meanwhile.
 const ALL_LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// How long to wait for plugins of which one may be slow, and another one may never answer.
 struct Patience {
-    /// The least that was missing until now, see [`Slots::unsaved`], and since when.
+    /// The least that was missing until now, see [`Slots::unsaved`].
     least: [usize; 3],
+    /// The last answer, or the last moment in which the disk was writing one.
     since: Instant,
     until: Instant,
 }
@@ -157,10 +158,14 @@ impl Patience {
     }
 
     /// Whether to wait on, with so much missing now.
-    fn lasts(&mut self, left: [usize; 3], now: Instant) -> bool {
+    fn lasts(&mut self, left: [usize; 3], is_writing: bool, now: Instant) -> bool {
         // Some plugins change something all the time. That is no progress.
         if left < self.least {
             (self.least, self.since) = (left, now);
+        }
+        // No plug-in can hurry the disk.
+        if is_writing {
+            self.since = now;
         }
         now < self.until.min(self.since + LAST_WORDS)
     }
@@ -651,7 +656,10 @@ impl crate::Session {
     /// Whether a plug-in can still answer, see [`ask_for_settings`](Self::ask_for_settings).
     pub fn awaits_settings(&self, wait: &mut SettingsWait) -> bool {
         let slots = &self.sounds.slots;
-        !slots.is_saved() && wait.0.lasts(slots.unsaved(), Instant::now())
+        !slots.is_saved()
+            && wait
+                .0
+                .lasts(slots.unsaved(), slots.is_writing(), Instant::now())
     }
 
     fn hurry_settings(&mut self) -> Patience {
@@ -665,7 +673,11 @@ impl crate::Session {
         let mut changed = false;
         let mut patience = self.hurry_settings();
         while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
-            && patience.lasts(self.sounds.slots.unsaved(), Instant::now())
+            && patience.lasts(
+                self.sounds.slots.unsaved(),
+                self.sounds.slots.is_writing(),
+                Instant::now(),
+            )
         {
             if self.sounds.slots.is_setting() {
                 self.sounds.tick_parameters(&mut self.core, closing);

@@ -689,6 +689,12 @@ impl Slots {
         left
     }
 
+    /// Whether the disk is what [`is_saved`](Self::is_saved) waits for.
+    pub fn is_writing(&self) -> bool {
+        let mut keepers = self.live.iter().filter_map(Live::keeper);
+        keepers.any(PluginStateSaver::is_writing)
+    }
+
     /// Whether every plugin plays with the settings of the project, or never will.
     pub fn is_settled(&self) -> bool {
         self.knows_all() && self.live.iter().all(Live::is_settled)
