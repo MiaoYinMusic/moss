@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Entity, Global, Menu, Pixels, Size, Task, TitlebarOptions,
+    AnyWindowHandle, App, Bounds, Entity, Global, Menu, Pixels, Point, Size, Task, TitlebarOptions,
     WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use moss_project_model::{Alternative, ChangeId, ProjectFolder, demo, project_file::FileId};
@@ -24,6 +24,7 @@ use moss_ui_kit::words::{self, Text};
 use crate::args::Args;
 use crate::benchmark::Bench;
 use crate::file_dialogs::{self, Wanted};
+use crate::interface_size::{self, InterfaceSize, window_buttons};
 use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::projects::{self, Outcome, ProjectStore};
@@ -31,7 +32,7 @@ use crate::project_window::ProjectWindow;
 use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SavedWindow};
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
-use crate::start_window::{self, BUTTONS, StartData, StartEvent, StartWindow};
+use crate::start_window::{self, StartData, StartEvent, StartWindow};
 use crate::{
     commands, macos, settings::plugins_tab, settings_window, updates, widgets, widgets::theme,
 };
@@ -40,7 +41,9 @@ pub const DEMO_SEED: u64 = 7;
 pub const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0 + BELOW_TITLE_ROW));
 pub const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0 + BELOW_TITLE_ROW));
 const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0 + MENUS_HEIGHT));
-const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0 + MENUS_HEIGHT));
+pub const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0 + MENUS_HEIGHT));
+/// Where macOS has its three buttons in the window of a project.
+pub const BUTTONS: (f32, f32) = (13.0, 7.0);
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
 /// How often it asks whether the system wants less motion.
@@ -193,6 +196,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
 
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
+    interface_size::follow(&settings, cx);
     let mut overlapping = commands::Overlapping::of(settings.read(cx));
     let menus = commands::app_menus(&[], &[], &[], None, overlapping);
     set_menus(menus, cx);
@@ -528,14 +532,14 @@ fn open_start(
     let has_project = program.project.is_some();
     let profile = program.profile.clone();
     let options = WindowOptions {
-        window_bounds: Some(centered(START_WINDOW, cx)),
+        window_bounds: Some(interface_size::centered(START_WINDOW, cx)),
         window_min_size: Some(MIN_START_WINDOW),
         // Its toolbar is in the title bar of a Mac. On Windows it would replace the title bar
         // together with the button that closes the window.
         titlebar: Some(TitlebarOptions {
             title: Some(start_title(cx).into()),
             appears_transparent: cfg!(target_os = "macos"),
-            traffic_light_position: Some(point(px(BUTTONS.0), px(BUTTONS.1))),
+            traffic_light_position: Some(window_buttons(start_window::BUTTONS, cx)),
         }),
         // Otherwise macOS 27 waits for a second click before it passes one on.
         app_owns_titlebar_drag: true,
@@ -1268,8 +1272,8 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: bounds
             .and_then(|bounds| place(bounds, cx))
-            .or_else(|| Some(centered(WINDOW, cx))),
-        titlebar: Some(title_bar(title)),
+            .or_else(|| Some(interface_size::centered(WINDOW, cx))),
+        titlebar: Some(title_bar(title, window_buttons(BUTTONS, cx))),
         // Otherwise macOS 27 waits for a second click before it passes one on.
         app_owns_titlebar_drag: true,
         window_min_size: Some(MIN_WINDOW),
@@ -1361,25 +1365,31 @@ fn activate_project(cx: &mut App) {
 /// The row with the alternatives is the title bar of a Mac, inside the content of the window. A
 /// bar above it would make the window higher each time it comes back: GPUI tells the size of the
 /// whole window, and takes it for that of the content.
-pub(crate) fn title_bar(title: String) -> TitlebarOptions {
+pub(crate) fn title_bar(title: String, buttons: Point<Pixels>) -> TitlebarOptions {
     TitlebarOptions {
         title: Some(title.into()),
         appears_transparent: cfg!(target_os = "macos"),
-        traffic_light_position: Some(point(px(13.0), px(7.0))),
+        traffic_light_position: Some(buttons),
     }
 }
 
-/// Where the window was, unless that display is gone.
+/// Where the window was, unless that display is gone. It is remembered in points of the system, so
+/// that it has the same place when the interface has another size.
 fn place([x, y, width, height]: [f32; 4], cx: &App) -> Option<WindowBounds> {
     let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
     let title = point(bounds.center().x, bounds.top() + px(10.0));
     let displays = cx.displays();
-    let is_visible = displays.iter().any(|d| d.bounds().contains(&title));
-    is_visible.then_some(WindowBounds::Windowed(bounds))
-}
-
-fn centered(size: Size<Pixels>, cx: &App) -> WindowBounds {
-    WindowBounds::Windowed(Bounds::centered(None, size, cx))
+    let display = displays.iter().find(|d| d.bounds().contains(&title))?;
+    let factor = interface_size::of(cx);
+    let mut bounds = bounds.map(|v| factor.to_moss(v));
+    let needed = bounds.size.max(&MIN_WINDOW);
+    if factor.factor() > 1.0 && needed != bounds.size {
+        // It is from a time when everything needed less room.
+        let screen = display.visible_bounds().map(|v| factor.to_moss(v));
+        let last = screen.bottom_right() - point(needed.width, needed.height);
+        bounds = Bounds::new(bounds.origin.min(&last).max(&screen.origin), needed);
+    }
+    Some(WindowBounds::Windowed(bounds))
 }
 
 /// File > Close, and the red button. Shows the start window instead.
@@ -1632,8 +1642,10 @@ fn end(cx: &mut App) {
     cx.quit();
 }
 
-/// For when Moss cannot even start. Returns after the window was closed.
-pub fn explain(problem: String) {
+/// For when Moss cannot even start. Returns after the window was closed. `size` is what the
+/// settings say, if they can be read.
+pub fn explain(problem: String, size: u16) {
+    const SIZE: Size<Pixels> = gpui::size(px(480.0), px(150.0));
     struct Explanation(String);
     impl gpui::Render for Explanation {
         fn render(
@@ -1662,11 +1674,14 @@ pub fn explain(problem: String) {
         }
     }
     let problem = words::say(&problem);
-    gpui_platform::application()
+    let size_of_all = InterfaceSize::default();
+    interface_size::application(&size_of_all)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
-        .run(|cx| {
+        .run(move |cx| {
+            size_of_all.set(interface_size::factor(size, cx));
+            cx.set_global(size_of_all);
             let options = WindowOptions {
-                window_bounds: Some(centered(size(px(480.0), px(150.0)), cx)),
+                window_bounds: Some(interface_size::centered(SIZE, cx)),
                 is_resizable: false,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Moss".into()),
@@ -1777,6 +1792,174 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(cx.update(|cx| cx.reduce_motion()), is_on);
         }
+    }
+
+    #[cfg(not(windows))]
+    fn choose_size(percent: u16, cx: &mut TestAppContext) {
+        cx.update(|cx| settings_window::change_settings(cx, |s| s.interface_size = percent))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Inside, by the title of the window. Rounded, because the factors are.
+    #[cfg(not(windows))]
+    fn sizes(cx: &mut TestAppContext) -> Vec<(String, f32, f32)> {
+        let windows = cx.windows();
+        let sizes = windows.into_iter().map(|window| {
+            let of = |_, window: &mut gpui::Window, _: &mut App| {
+                let size = window.viewport_size();
+                let [width, height] =
+                    [size.width, size.height].map(|v| (f32::from(v) * 100.0).round() / 100.0);
+                (window.window_title(), width, height)
+            };
+            cx.update_window(window, of).unwrap()
+        });
+        let mut sizes: Vec<_> = sizes.collect();
+        sizes.sort_by(|a, b| a.0.cmp(&b.0));
+        sizes
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn a_new_size_of_the_interface_reaches_every_open_window(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &["--demo"], cx);
+        cx.update(settings_window::open);
+        cx.run_until_parked();
+        let before = sizes(cx);
+        let [song, settings] = &before[..] else {
+            panic!("{before:?}")
+        };
+        assert_eq!((song.1, settings.1), (1440., 720.));
+
+        choose_size(125, cx);
+        let larger = sizes(cx);
+        // As large on the screen, so there is less inside. The settings keep what they show.
+        assert_eq!(larger[0], (song.0.clone(), 1440. / 1.25, song.2 / 1.25));
+        assert_eq!(larger[1], *settings);
+
+        // Less than the smallest window of a song. It grows on the screen.
+        choose_size(150, cx);
+        let least: Size<f32> = MIN_WINDOW.map(f32::from);
+        let height = (song.2 / 1.5).max(least.height);
+        assert_eq!(sizes(cx)[0], (song.0.clone(), least.width, height));
+        assert_eq!(sizes(cx)[1], *settings);
+
+        // A window that opens now is as large inside as at any other time.
+        cx.update(close_project);
+        cx.run_until_parked();
+        let start = |cx: &mut TestAppContext| {
+            let start = sizes(cx).into_iter().find(|it| it.1 != 720.).unwrap();
+            (start.1, start.2)
+        };
+        assert_eq!(start(cx), (976., 640. + MENUS_HEIGHT));
+        // It keeps what it shows, too.
+        choose_size(110, cx);
+        assert_eq!(start(cx), (976., 640. + MENUS_HEIGHT));
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn a_window_that_leaves_full_screen_has_room_for_a_larger_song(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &["--demo"], cx);
+        let window = cx.windows()[0];
+        let toggle = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let wait = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(5));
+            cx.run_until_parked();
+        };
+        toggle(cx);
+        choose_size(150, cx);
+        wait(cx);
+        let inside = |cx: &mut TestAppContext| (sizes(cx)[0].1, sizes(cx)[0].2);
+        assert_eq!(inside(cx).0, 1440. / 1.5, "the system has it");
+        toggle(cx);
+        wait(cx);
+        let least: Size<f32> = MIN_WINDOW.map(f32::from);
+        assert_eq!(inside(cx).0, least.width);
+        assert!(inside(cx).1 >= least.height);
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn another_setting_leaves_the_size_of_the_interface_alone(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &["--demo"], cx);
+        choose_size(150, cx);
+        let before = sizes(cx);
+        // The Dock has taken room.
+        cx.update(|cx| cx.set_global(interface_size::Screen(size(px(1500.), px(1000.)))));
+        cx.update(|cx| settings_window::change_settings(cx, |s| s.new_track_details ^= true))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| interface_size::running(cx)), 150);
+        assert_eq!(sizes(cx), before);
+        // A new choice counts with the room that is there now.
+        choose_size(175, cx);
+        assert_eq!(cx.update(|cx| interface_size::running(cx)), 125);
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn a_window_comes_back_as_large_on_the_screen_as_it_was(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        choose_size(150, cx);
+        cx.update(|cx| {
+            let place = |bounds, cx: &App| {
+                let bounds = place(bounds, cx).unwrap().get_bounds();
+                let (at, size) = (bounds.origin, bounds.size);
+                [at.x, at.y, size.width, size.height].map(f32::from)
+            };
+            let saved = [90., 60., 1800., 900.];
+            assert_eq!(place(saved, cx), [60., 40., 1200., 600.]);
+            let least: Size<f32> = MIN_WINDOW.map(f32::from);
+            let small = [90., 60., 1200., 600.];
+            assert_eq!(place(small, cx), [60., 40., least.width, least.height]);
+            // The screen has 1920 points.
+            let at_the_right = [700., 60., 1200., 600.];
+            let left = 1920. / 1.5 - least.width;
+            assert_eq!(
+                place(at_the_right, cx),
+                [left, 40., least.width, least.height]
+            );
+            interface_size::of(cx).set(1.0);
+            assert_eq!(place(saved, cx), saved);
+            assert_eq!(place(small, cx), small);
+        });
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn a_window_is_remembered_in_points_of_the_system(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        choose_size(150, cx);
+        new_project(&rig, "Song", cx);
+        let saved = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let session = project(cx).unwrap().read(cx).session();
+                SavedWindow::read(session.window_state()).unwrap().bounds
+            })
+        };
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(1200.), px(620.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+        cx.update(close_project);
+        cx.run_until_parked();
+        let path = rig.folder().join("Song.moss");
+        let event = StartEvent::Open { path };
+        perform_and_wait(event, cx);
+        let [_, _, width, height] = saved(cx).unwrap();
+        assert_eq!((width, height), (1800., 930.));
     }
 
     #[gpui::test]

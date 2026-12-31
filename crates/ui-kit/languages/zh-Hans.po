@@ -3465,6 +3465,9 @@ msgstr "更新乐器输出"
 msgid "Instrument bypassed."
 msgstr "乐器已旁通。"
 
+msgid "Interface Size"
+msgstr "界面大小"
+
 msgid "Interval"
 msgstr "间隔"
 
@@ -3775,6 +3778,9 @@ msgstr "语言 (Language)"
 msgctxt "preset"
 msgid "Lantern Rain"
 msgstr "灯雨"
+
+msgid "Larger sizes need a larger screen."
+msgstr "更大的界面需要更大的屏幕。"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"

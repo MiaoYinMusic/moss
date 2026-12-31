@@ -22,7 +22,7 @@ We call these scripts stories. A story’s name is its filename without the exte
 
 Find logs in `target/test-all/name.log` and screenshots and bounces in `target/test-all/name/`. Rerunning a check clears its previous output. If you set `CARGO_TARGET_DIR`, the runner uses that directory in place of `target`.
 
-For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300) and `MOSS_DRIVE_LANGUAGE` ([below](#texts-in-other-languages)). It builds a release binary before running stories. If the build fails, it skips the stories.
+For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300), `MOSS_DRIVE_LANGUAGE` ([below](#texts-in-other-languages)) and `MOSS_DRIVE_INTERFACE_SIZE` ([below](#a-larger-interface)). It builds a release binary before running stories. If the build fails, it skips the stories.
 
 Interrupting the runner stops the current check too. Each check and build has a one-hour limit. Inspect screenshots and any state the story does not check.
 
@@ -41,7 +41,7 @@ The script file must exist but can be empty. The launcher builds in release mode
 
 Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. Set `MOSS_DRIVE_TIMEOUT=600` to change the limit. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together. `run-one-window.sh` also takes `MOSS_DRIVE_VISIBLE=1` and `MOSS_DRIVE_STRICT=0`.
 
-You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window. A driven Moss speaks English, whatever the computer and its profile say. `--language zh-Hans` starts it in Chinese, and `--language settings` in the language that its profile names. `--language test` puts invisible marks around each text that was looked up, and `--language long` makes these texts 40% longer. Released versions of Moss do not have these two options.
+You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window. A driven Moss speaks English, whatever the computer and its profile say. `--language zh-Hans` starts it in Chinese, and `--language settings` in the language that its profile names. `--language test` puts invisible marks around each text that was looked up, and `--language long` makes these texts 40% longer. `--interface-size 150` writes that size into the settings of the profile first. Released versions of Moss do not have these options.
 
 Direct runs use a temporary profile unless you set `--profile` or `MOSS_DRIVE_SETTINGS`. New projects default to `Projects/` inside that profile, leaving `~/Music` alone.
 
@@ -69,6 +69,16 @@ Both launchers start Moss with this `--language`, except the first player of `la
 With `long`, look at the screenshots for texts that are cut off. This run checks nothing else.
 
 To add a text or a language, see [Languages of the window](../../../crates/ui-kit/languages/README.md).
+
+## A larger interface
+
+```sh
+MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh menus zoom gain templates
+```
+
+Both launchers start Moss with this `--interface-size`, one of 100, 110, 125, 150, 175 and 200. Scripts keep their coordinates, because these count in points of Moss. A hidden Moss then has a screen of 3840 × 2160 points, so each size fits. Its pictures have more pixels. Leave out the story `interface-size`, which begins at 100% and chooses by itself.
+
+A hidden Moss uses GPUI’s window system for tests, which cannot be wrapped. The driver sets the same scale and size there. What the wrapper itself converts is checked by the unit tests in `interface_size/tests.rs`. With `MOSS_DRIVE_VISIBLE=1` the wrapper takes part, but the clicks of a script go past it.
 
 ## Example
 
@@ -282,6 +292,7 @@ Run one story with `scripts/test-all.sh story-name`. This runner keeps its stori
 | `gain` | Drag the gain line of a region: two regions together, fine steps, Escape, above full scale, in a loop, in low and high tracks | hover.png, holding.png, together.png, fine.png, pointer.png, loud.png, loop.png, low.png, tall.png |
 | `groups` | A selects a range, creates and renames a group and adds a member while B drags a fader. Check linked region selection and ⇧G, then compare synthetic tones sample by sample | settings.png, membership.png, drag.png, suspended.png |
 | `instruments` | A imports MIDI, opens all three instruments and drags a region to a track header. B edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Sampler.png, ben/notes.png |
+| `interface-size` | Choose 150% in the settings while a song is open. Type and click in the larger windows, then go back to 100% | choices.png, settings.png, larger.png |
 | `join` | Record takes, make a comp, flatten and join it, then use Flatten and Merge. Each result is one region “Vocals” with a new file, and Undo returns the parts. Project Audio lists the new file as used and the takes under Unused, and Undo swaps them. At the end, loop the region and join its repetitions from its menu | menu.png, flat.png, joined.png, merged.png, files.png, unused.png, files-small.png, undone.png, looped.png, loops-joined.png |
 | `language-setting` | A chooses Chinese in the settings, starts again, then goes back to English in the same way. The row says that the choice waits for the next start, and the shared project, written out by Moss, stays the same | anna/chosen.png, chinese.png, song-chinese.png, chosen-back.png, ben/row.png |
 | `languages` | A’s window is in Chinese, B’s in English. Both edit in turn, undo and redo, and edit without a connection. Both projects are the same, and each window has the history in its own language. A’s refused undo is explained in Chinese | Both history.png |

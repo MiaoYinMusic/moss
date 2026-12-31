@@ -403,6 +403,25 @@ fn click_shift_click_double_click_and_drag(cx: &mut TestAppContext) {
     check(cx, &field, "Bx", 2..2);
 }
 
+/// The window of an input method opens there, and nobody else can convert the place for it.
+#[gpui::test]
+fn an_input_method_hears_places_in_points_of_the_system(cx: &mut TestAppContext) {
+    let size = crate::interface_size::InterfaceSize::default();
+    cx.update(|cx| cx.set_global(size.clone()));
+    let (field, cx) = field(cx, "你好 Moss");
+    field.update_in(cx, |f, w, cx| {
+        let bounds = f.layout.as_ref().unwrap().bounds;
+        let usual = f.bounds_for_range(2..4, bounds, w, cx).unwrap();
+        assert!(usual.left() > px(0.) && usual.size.width > px(0.));
+        size.set(1.5);
+        let larger = f.bounds_for_range(2..4, bounds, w, cx).unwrap();
+        assert_eq!(larger, usual.map(|v| size.to_system(v)));
+        assert!(larger.left() > usual.left() * 1.4);
+        let start = f.bounds_for_range(3..3, bounds, w, cx).unwrap().center();
+        assert_eq!(f.character_index_for_point(start, w, cx), Some(3));
+    });
+}
+
 #[gpui::test]
 fn caret_scrolls_blinks_and_returns_input_to_the_window(cx: &mut TestAppContext) {
     let title = "An unusually long name for a narrow field";

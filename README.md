@@ -78,6 +78,10 @@ Windows support is early, too. Moss builds, opens and plays, but the same featur
 - On a Mac, Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open Moss.app for microphone access.** Launching the executable directly can prevent the macOS permission prompt. Expect another prompt after upgrading from 0.2.4 or earlier, and possibly after each local build. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
+### Size of the interface
+
+If everything looks too small, for example on a 4K screen, open **Settings → General** and choose up to 200% under **Interface Size**. Letters, buttons, tracks and lines grow together and stay sharp, in every window at once. Moss offers only the sizes with which a song still fits on your screen. The choice belongs to this computer, so nobody you work with sees it. Windows that plug-ins open and dialogs of the system keep their size. Moss on Windows does not have this setting yet.
+
 ### Language
 
 Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start. **If your window is in Chinese,** press `⌘,` on a Mac or `Ctrl+,` on Linux to open Settings. Choose **English** under **Language** in the first tab and click the button beside it. If there is no button, start Moss again.
