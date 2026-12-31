@@ -398,6 +398,7 @@ fn keys_mean_the_events_while_the_strip_has_the_focus(cx: &mut TestAppContext) {
     assert_eq!(r.edit(), ("Delete", all.clone()));
     r.key("cmd-x");
     assert_eq!(r.edit(), ("Cut", all));
+    r.key("cmd-c");
     // At the playhead, as far as the region goes.
     r.roll.update(r.cx, |r, _| {
         r.set_playhead((3 * BAR + 2 * BEAT) as f64, false)
@@ -625,9 +626,11 @@ fn a_press_can_reach_over_the_edges_of_the_region(cx: &mut TestAppContext) {
     assert_eq!(placed(r.edit().1), [(31, 2 * BEAT - PART, 0)]);
     r.cx.simulate_click(r.on(left + PART, 60), NONE);
     r.key("backspace");
-    let ids = vec![ControlId::from_raw(31)];
-    let up = Some(left);
-    assert_eq!(r.edit(), ("Delete", ControlEdit::Delete { ids, up }));
+    let deleted = ControlEdit::Delete {
+        ids: vec![ControlId::from_raw(31)],
+        up: Some(left),
+    };
+    assert_eq!(r.edit(), ("Delete", deleted));
     // The second one goes on after the region. Its end comes into it as a new event.
     r.drag(r.on(right, 60) - side, r.on(right - PART, 60) - side, NONE);
     let up = ControlEdit::Draw {
@@ -635,6 +638,70 @@ fn a_press_can_reach_over_the_edges_of_the_region(cx: &mut TestAppContext) {
         steps: vec![(right - PART, 0.0, Default::default())],
     };
     assert_eq!(r.edit(), ("Change", up));
+    let bar = r.on(BAR + PART, 60);
+    r.key("cmd-a");
+    r.drag(bar, r.on(BAR - BEAT + PART, 60), ALT);
+    assert_eq!(r.edit(), ("Copy", held(BAR - BEAT..right - BEAT)));
+}
+
+#[gpui::test]
+fn copy_keeps_the_part_of_a_press_inside_the_region(cx: &mut TestAppContext) {
+    let left = BEAT + PART;
+    let right = left + 3 * PART;
+    let at = BAR;
+    for (change, steps) in [
+        (left + PART, vec![(at, 90), (at + PART, 110)]),
+        (left, vec![(at, 110)]),
+    ] {
+        let mut r = Rig::strip(cx, PEDAL);
+        r.cx.simulate_click(r.on(BEAT + PART, 60), NONE);
+        r.key("cmd-c");
+        r.set(Some(RollContent {
+            region: (2 * BAR + left, 2 * BAR + right),
+            before: [(PEDAL, controllers::amount(PEDAL, 90))].into(),
+            ..with(vec![control(40, change, PEDAL, 110)])
+        }));
+        r.cx.simulate_click(r.on(left + PART, 60), NONE);
+        r.key("cmd-c");
+        assert!(r.edits().is_empty());
+        r.set(Some(content()));
+        r.roll
+            .update(r.cx, |r, _| r.set_playhead((2 * BAR + at) as f64, false));
+        r.key("cmd-v");
+        let (verb, edit) = r.edit();
+        assert_eq!(verb, "Paste");
+        assert_eq!(drawn(PEDAL, edit), (at..at + right - left, steps));
+    }
+}
+
+#[gpui::test]
+fn cut_leaves_sustain_events_that_belong_to_no_selected_press(cx: &mut TestAppContext) {
+    let mut r = Rig::strip(cx, PEDAL);
+    let mut all = vec![
+        control(31, 2 * BEAT, PEDAL, 40),
+        control(32, 3 * BEAT, PEDAL, 0),
+        control(33, BAR, PEDAL, 127),
+        control(34, BAR + BEAT, PEDAL, 0),
+    ];
+    let split = RollContent {
+        region: (2 * BAR + BEAT + PART, 4 * BAR),
+        before: [(PEDAL, 1.0)].into(),
+        ..with(all.clone())
+    };
+    r.set(Some(split.clone()));
+    r.cx.simulate_click(r.on(BEAT + 2 * PART, 60), NONE);
+    r.cx.simulate_click(r.on(BAR + PART, 60), SHIFT);
+    // A collaborator releases the pedal earlier. The old release and its tail
+    // are still selected, but they no longer belong to either press.
+    all.insert(0, control(35, BEAT + 2 * PART, PEDAL, 0));
+    r.set(Some(RollContent {
+        controls: Arc::new(all),
+        ..split
+    }));
+    assert_eq!(r.chosen(), [31, 32, 33, 34]);
+    r.key("cmd-x");
+    let ids = [33, 34].map(ControlId::from_raw).to_vec();
+    assert_eq!(r.edit(), ("Cut", ControlEdit::Delete { ids, up: None }));
 }
 
 #[gpui::test]
@@ -886,6 +953,12 @@ impl<'a> Song<'a> {
         self.cx.run_until_parked();
     }
 
+    fn split_at(&mut self, tick: Ticks) {
+        let clip = self.clip;
+        self.clip = self.session.edit(|e| e.split_clips(&[clip], tick)).unwrap()[0];
+        self.refresh();
+    }
+
     /// Writes what the roll has asked for, as the window does.
     fn carry_out(&mut self) -> Result<usize, moss_project_session::SessionError> {
         let events = std::mem::take(&mut *self.events.borrow_mut());
@@ -1073,6 +1146,114 @@ fn events_are_pasted_only_into_the_region(cx: &mut TestAppContext) {
     expected.push((BAR + PART, -4_096));
     assert_eq!(song.lane(BEND), expected);
     assert_eq!(song.label(), "Paste Pitch Bend");
+}
+
+#[gpui::test]
+fn the_cut_shortcut_keeps_the_incoming_press_once_the_edit_succeeds(cx: &mut TestAppContext) {
+    let mut song = Song::new(cx, Shape::Plain, PEDAL);
+    let left = BEAT + PART;
+    song.split_at(2 * BAR + left);
+    song.click(BAR + PART, 60, NONE);
+    song.key("cmd-c");
+    let clipboard = |song: &Song<'_>| {
+        song.cx
+            .read(|cx| song.roll.read(cx).strip.clipboard.clone())
+    };
+    let previous = clipboard(&song);
+    assert_eq!(previous.len(), 2);
+    let old = song.lane(PEDAL);
+    song.click(left + PART, 60, NONE);
+    let track = song.session.project().clip(song.clip).unwrap().track;
+    let sampler = moss_project_session::Instrument::Sampler;
+    let device = moss_project_model::Device::Instrument {
+        number: sampler.number(),
+        name: sampler.name().into(),
+    };
+    song.session
+        .edit(|e| e.add_slot(track, device, None, None))
+        .unwrap();
+    song.session.select_track(Some(track));
+    song.session.record().unwrap();
+    song.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-x"));
+    let error = song.carry_out().unwrap_err().to_string();
+    assert!(error.contains("Stop recording"), "{error}");
+    assert_eq!(song.lane(PEDAL), old);
+    assert_eq!(clipboard(&song), previous);
+    song.session.cancel_recording();
+    song.refresh();
+
+    song.key("cmd-x");
+    assert_eq!(
+        song.lane(PEDAL),
+        [(BEAT, 127), (left, 0), (BAR, 127), (BAR + BEAT, 0)]
+    );
+    let at = 2 * BEAT;
+    song.session.seek(2 * BAR + at);
+    song.refresh();
+    song.key("cmd-v");
+    assert_eq!(
+        song.lane(PEDAL),
+        [
+            (BEAT, 127),
+            (left, 0),
+            (at, 127),
+            (at + 2 * BEAT - left, 0),
+            (BAR, 127),
+            (BAR + BEAT, 0),
+        ]
+    );
+}
+
+#[gpui::test]
+fn the_menu_cuts_and_pastes_both_selected_presses_after_a_split(cx: &mut TestAppContext) {
+    let mut song = Song::new(cx, Shape::Plain, PEDAL);
+    let left = BEAT + PART;
+    song.split_at(2 * BAR + left);
+    let old = song.lane(PEDAL);
+    song.click(left + PART, 60, NONE);
+    song.click(BAR + PART, 60, SHIFT);
+    let at = 3 * BEAT;
+    let choose = |song: &mut Song, row: &'static str| {
+        let menu_at = song.cx.read(|cx| {
+            let r = song.roll.read(cx);
+            point(r.strip_x(at), r.strip_y(PEDAL, 0.5))
+        });
+        song.cx
+            .simulate_mouse_down(menu_at, MouseButton::Right, NONE);
+        song.cx.simulate_mouse_up(menu_at, MouseButton::Right, NONE);
+        song.cx.run_until_parked();
+        let row = song.cx.debug_bounds(row).unwrap().center();
+        song.cx.simulate_click(row, NONE);
+        song.carry_out().unwrap();
+    };
+    choose(&mut song, "roll-cut");
+    let cut = [(BEAT, 127), (left, 0)];
+    assert_eq!(song.lane(PEDAL), cut);
+    song.session.seek(2 * BAR + at);
+    song.refresh();
+    choose(&mut song, "roll-paste");
+    let pasted = [
+        (BEAT, 127),
+        (left, 0),
+        (at, 127),
+        (at + 2 * BEAT - left, 0),
+        (at + BAR - left, 127),
+        (at + BAR + BEAT - left, 0),
+    ];
+    assert_eq!(song.lane(PEDAL), pasted);
+    song.session.undo(UndoScope::Edits).unwrap();
+    song.refresh();
+    assert_eq!(song.lane(PEDAL), cut);
+    song.session.undo(UndoScope::Edits).unwrap();
+    song.refresh();
+    assert_eq!(song.lane(PEDAL), old);
+    song.session.redo(UndoScope::Edits).unwrap();
+    song.refresh();
+    assert_eq!(song.lane(PEDAL), cut);
+    song.session.redo(UndoScope::Edits).unwrap();
+    song.refresh();
+    assert_eq!(song.lane(PEDAL), pasted);
 }
 
 #[gpui::test]
