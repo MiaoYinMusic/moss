@@ -298,7 +298,7 @@ pub(in crate::effect_panel) struct Live {
 const OF_TILES: usize = 1000;
 
 /// The preset and the thing in the window that a job is about.
-type Subject = (String, u128);
+pub(super) type Subject = (String, u128);
 
 impl Live {
     /// `alive` is that of the last time, if the window was open before.
@@ -330,7 +330,6 @@ impl Live {
 
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
-        self.job = None;
         std::mem::replace(&mut self.alive, (self.family.live)())
     }
 
@@ -440,7 +439,7 @@ impl Live {
         }));
     }
 
-    fn arrive(&mut self, of: &Subject, made: Made, cx: &mut Context<Self>) {
+    pub(super) fn arrive(&mut self, of: &Subject, made: Made, cx: &mut Context<Self>) {
         self.job = None;
         let wish = self.alive.ahead(&self.shown()).map(|job| job.about);
         if self.data.sound.name == of.0 && wish == Some(of.1) {

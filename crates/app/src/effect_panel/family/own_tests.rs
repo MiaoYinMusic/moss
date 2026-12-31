@@ -285,6 +285,18 @@ fn a_tap_that_ends_before_the_next_picture_is_a_whole_stroke(cx: &mut TestAppCon
     assert_eq!(chords(|| events.try_recv().ok()), [[64]]);
 }
 
+/// Moss has not heard that the hand has let go.
+#[gpui::test]
+fn a_second_press_ends_the_first_stroke(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    stroke(cx, [64, 67]);
+    let at = note(cx, 72);
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    assert_eq!(chords(|| events.try_recv().ok()), [[64, 65, 66, 67]]);
+}
+
 #[gpui::test]
 fn a_gesture_ends_when_its_thing_goes(cx: &mut TestAppContext) {
     let changes: [(fn(&mut PanelData), _); 3] = [

@@ -864,7 +864,7 @@ mod tests {
             assert!(key(cx, "tab"));
             assert_eq!(name_in_focus(cx), "Close");
             assert!(key(cx, "tab"));
-            assert_eq!(name_in_focus(cx), "Sounds");
+            assert_eq!(line_in_focus(cx), NAMES[20], "and not the button");
             assert!(cx.read(|cx| panels.read(cx).takes_keys(cx)));
             // Return closes it, and the button has the keys again.
             assert!(key(cx, "enter"));
@@ -879,6 +879,10 @@ mod tests {
             click(cx, "card-item-3");
             paint(cx);
             assert_eq!(sound(cx), 3);
+            assert!(cx.debug_bounds("card-over-the-stage").is_some());
+            // Who starts the song in the bars above goes on trying.
+            cx.simulate_click(point(px(300.), px(20.)), NONE);
+            paint(cx);
             assert!(cx.debug_bounds("card-over-the-stage").is_some());
             click(cx, "example-Sounds");
             paint(cx);
@@ -999,14 +1003,19 @@ mod tests {
             cx.run_until_parked();
             paint(cx);
         };
-        // The right button does not strike the pad.
+        // Neither the right button nor Control-click strikes the pad.
         let mut events = cx.events(&panels);
         let at = center(cx, "pad-5");
-        cx.simulate_mouse_down(at, MouseButton::Right, NONE);
-        cx.simulate_mouse_up(at, MouseButton::Right, NONE);
-        paint(cx);
-        assert!(events.try_recv().is_err());
-        assert!(lines_of_menu(cx, &view));
+        for (button, held) in [
+            (MouseButton::Left, Modifiers::control()),
+            (MouseButton::Right, NONE),
+        ] {
+            cx.simulate_mouse_down(at, button, held);
+            cx.simulate_mouse_up(at, button, held);
+            paint(cx);
+            assert!(events.try_recv().is_err());
+            assert!(lines_of_menu(cx, &view));
+        }
         for key in ["down", "enter"] {
             press(cx, key);
         }

@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
-use live::{Job, Made, Picture};
+use live::{Job, Live, Made, Picture};
 use std::sync::{Arc, Mutex};
 
 const SIZE: u16 = 1;
@@ -194,4 +194,27 @@ fn what_was_let_go_is_made_again(cx: &mut TestAppContext) {
     desk.choose(1);
     desk.cx.run_until_parked();
     assert_eq!(desk.arrived(), [(2, 50.), (1, 50.)]);
+}
+
+#[gpui::test]
+fn what_was_let_go_between_two_pictures_is_made_again(cx: &mut TestAppContext) {
+    let desk = Desk::new(cx);
+    let panel = desk.panel();
+    let live = (desk.cx).read(|cx| panel.read(cx).family.as_ref().unwrap().1.clone());
+    let values = (desk.cx).read(|cx| panel.read(cx).parameters.read(cx).values().clone());
+    let data = data("Hall");
+    live.update(desk.cx, |live, cx| {
+        let show = |live: &mut Live, thing, cx: &mut Context<Live>| {
+            let open = Open {
+                chosen: Some(thing),
+                ..Open::default()
+            };
+            live.follow(&values, &data, false, open, false, cx);
+        };
+        show(live, 2, cx);
+        live.arrive(&("Hall".into(), 1), Box::new((1_u128, 50.)), cx);
+        show(live, 1, cx);
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(desk.arrived(), [(1, 50.)]);
 }
