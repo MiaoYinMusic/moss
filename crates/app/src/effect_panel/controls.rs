@@ -284,6 +284,7 @@ impl Render for Panel {
             rings.read(cx).forget();
             self.move_on(w, cx);
         }
+        self.layers.begin(w, cx);
         if let Some(dots) = &self.dots {
             dots.read(cx).forget();
         }
@@ -331,7 +332,7 @@ impl Render for Panel {
             if browsing {
                 self.preset_page(body, places, (layout.width, layout.height), cx)
             } else {
-                body
+                body.children(self.card(layout, cx))
             }
         } else if self.data.effect == Face::Fx(Effect::Eq) {
             self.eq(cx)
@@ -388,5 +389,6 @@ impl Render for Panel {
                 panel.children(self.preset_menu(cx))
             })
             .children(self.sample_tracker(cx))
+            .children(self.menu_guard())
     }
 }

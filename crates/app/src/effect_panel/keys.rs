@@ -44,7 +44,7 @@ impl Panels {
 
 impl Panel {
     fn takes_keys(&self) -> bool {
-        self.is_browsing() || self.wave.takes_keys()
+        self.is_browsing() || self.layers.has_card() || self.wave.takes_keys()
     }
 
     fn page_key(
@@ -61,6 +61,9 @@ impl Panel {
             || self.gesture.is_some()
         {
             return Press::of(event, cx).is_some();
+        }
+        if !is_typing && let Some(is_taken) = self.card_key(event, w, cx) {
+            return is_taken;
         }
         let key = &event.keystroke;
         let mut other = key.modifiers;
@@ -119,6 +122,9 @@ impl Panel {
             return true;
         }
         if self.let_go(false, cx) {
+            return true;
+        }
+        if self.close_card(cx) {
             return true;
         }
         if (is_wave || self.family.is_some()) && self.leave_presets(cx) {

@@ -402,6 +402,7 @@ impl Panel {
                 self.catalog_changed(&self.preset_list(cx), cx);
             }
             self.finish_preset_gesture(cx);
+            self.close_card(cx);
             self.parameters.update(cx, |p, cx| p.close_menu(cx));
         }
         self.browser.open = true;

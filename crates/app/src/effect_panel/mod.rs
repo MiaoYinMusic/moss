@@ -848,6 +848,7 @@ struct Panel {
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
+    layers: parts::over::Layers,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -1012,6 +1013,7 @@ impl Panel {
             reveal: reveal::Reveal::default(),
             menu: None,
             refused: None,
+            layers: parts::over::Layers::new(cx),
         };
         panel.follow_family(cx);
         panel.follow_rings(cx);
@@ -1104,6 +1106,9 @@ impl Panel {
 
     fn show(&mut self, open: family::Open, cx: &mut Context<Self>) {
         self.finish_preset_gesture(cx);
+        if open.page != self.open.page {
+            self.close_card(cx);
+        }
         self.open = open;
         self.follow_family(cx);
         cx.notify();
