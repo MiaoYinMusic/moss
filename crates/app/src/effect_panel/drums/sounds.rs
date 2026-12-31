@@ -269,8 +269,12 @@ pub(super) fn tap(panel: &mut Panel, pad: usize, cx: &mut Context<Panel>) {
     panel.release(key, cx);
 }
 
-/// What the loaded preset has on a pad. Nothing if that is not there any more.
+/// What the loaded preset has on a pad, or new Drums without one. Nothing if the preset is not there
+/// any more.
 fn in_preset(panel: &Panel, pad: usize, cx: &App) -> Option<Numbers> {
+    if panel.data.sound.name.is_empty() {
+        return Some(of_pad(&BTreeMap::new(), pad));
+    }
     let all = panel.preset_list(cx);
     let (n, _) = panel.loaded(&all)?;
     let sound = all[n].preset.sound().ok()?;

@@ -88,6 +88,39 @@ fn undo_gives_a_pad_its_first_sound_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reset_gives_a_pad_what_its_kit_has(cx: &mut TestAppContext) {
+    let [tune, sound] = [Of::Tune, Of::Sound].map(|of| knobs_of_pad(1)[of as usize]);
+    let mut r = Rig::new(cx);
+    let slot = open_drums(&mut r);
+    r.click_and_draw("pad-38");
+    let field: &str = format!("knob-{sound}").leak();
+    let turned_and_reset = |r: &mut Rig| {
+        r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.turn_knobs(slot, &[(tune, Some(5.))]).unwrap());
+        });
+        r.tick();
+        r.click_and_draw(field);
+        r.click_and_draw("reset-pad");
+        r.press("enter", false);
+        r.tick();
+        knob(r, slot, tune)
+    };
+    // New Drums have no kit by name.
+    assert_eq!(turned_and_reset(&mut r), None);
+    let in_kit = |n: usize| {
+        let kit = Instrument::Drums.preset(n).unwrap();
+        let new = Instrument::Drums.parameter(tune).unwrap().default;
+        let value = kit.iter().find(|knob| knob.0 == tune).unwrap().1;
+        (value != new).then_some(value)
+    };
+    let kit = (1..).find(|n| in_kit(*n).is_some()).unwrap();
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.load_preset(slot, kit).unwrap());
+    });
+    assert_eq!(turned_and_reset(&mut r), in_kit(kit));
+}
+
+#[gpui::test]
 fn both_forms_keep_page_pad_and_tile(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let slot = open_drums(&mut r);
