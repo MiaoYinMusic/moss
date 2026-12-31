@@ -11,8 +11,8 @@ use crate::project::value::{Birth, RecordingBirth};
 use crate::{
     AudioSpan, Automated, Bend, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
     FileHash, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId,
-    Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks,
-    TrackId, TrackKind, Value, VersionId,
+    Placed, Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK,
+    Ticks, TrackId, TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -582,17 +582,50 @@ impl Editor {
         }
         let mut moved = self.find_clips(ids)?;
         moved.sort_by_key(|c| (c.start, c.id));
+        let moved_ids: BTreeSet<_> = ids.iter().copied().collect();
+        let mut by_track: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        if mode == crate::DragMode::XFade {
+            for clip in moved.iter().filter(|c| !c.muted) {
+                by_track.entry(clip.track).or_default().push(clip);
+            }
+        }
+        // Inner edges are decided by the drop, even after a crossfade moves one.
+        let audible: BTreeMap<_, _> = by_track
+            .into_iter()
+            .map(|(track, clips)| (track, Placed::in_time(clips)))
+            .collect();
+        let gives_way = |c: &&Placed| !moved_ids.contains(&c.id) && !waiting.contains(&c.id);
+        // A stack of dropped regions would otherwise turn up in every search.
+        let mut before_cut = (moved.len() > 1).then(BTreeMap::new);
         for clip in &moved {
-            let others: Vec<_> = (self.project.clips_on(clip.track))
-                .filter(|c| {
-                    !moved.iter().any(|m| m.id == c.id)
-                        && !waiting.contains(&c.id)
-                        && c.start < clip.repeats_until
-                        && c.repeats_until > clip.start
-                })
-                .cloned()
-                .collect();
-            self.trim_overlaps(clip, &moved, others, mode, crossings)?;
+            let lane = self.project.placed_on(clip.track);
+            let lane = match &mut before_cut {
+                Some(lanes) => lanes
+                    .entry(clip.track)
+                    .or_insert_with(|| {
+                        let mut through = 0;
+                        Placed::between(lane, 0, MAX_TIME)
+                            .filter(gives_way)
+                            .map(|placed| {
+                                through = through.max(placed.end);
+                                Placed { through, ..*placed }
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .as_slice(),
+                None => lane,
+            };
+            let others = Placed::between(lane, clip.start, clip.repeats_until)
+                .filter(gives_way)
+                .map(|c| self.find_clip(c.id))
+                .collect::<Result<Vec<_>, _>>()?;
+            if others.is_empty() {
+                continue;
+            }
+            // A cut can leave new pieces or change where loops end, even on another track.
+            before_cut = None;
+            let moving = audible.get(&clip.track).map_or(&[][..], Vec::as_slice);
+            self.trim_overlaps(clip, moving, others, mode, crossings)?;
         }
         Ok(())
     }
@@ -600,7 +633,7 @@ impl Editor {
     fn trim_overlaps(
         &mut self,
         moved: &Clip,
-        moving: &[Clip],
+        moving: &[Placed],
         mut others: Vec<Clip>,
         mode: crate::DragMode,
         crossings: &BTreeMap<ClipId, f64>,
@@ -609,7 +642,7 @@ impl Editor {
         // recording. Choose both partners before cutting either edge.
         let partner = |tick| {
             let covers = |c: &Clip| !c.muted && c.start <= tick && tick < c.repeats_until;
-            if moving.iter().any(|m| m.track == moved.track && covers(m)) {
+            if Placed::between(moving, tick, tick + 1).next().is_some() {
                 return None;
             }
             others

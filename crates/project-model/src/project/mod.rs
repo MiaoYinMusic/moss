@@ -656,9 +656,10 @@ impl Placed {
     pub fn between(lane: &[Self], from: Ticks, to: Ticks) -> impl Iterator<Item = &Self> {
         let first = lane.partition_point(|placed| placed.through <= from);
         let last = lane.partition_point(|placed| placed.start < to);
-        lane[first.min(last)..last]
-            .iter()
-            .filter(move |placed| placed.end > from)
+        let placed = lane[first.min(last)..last].iter();
+        #[cfg(any(test, feature = "clip-visits"))]
+        let placed = placed.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
+        placed.filter(move |placed| placed.end > from)
     }
 }
 
