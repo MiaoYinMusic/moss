@@ -223,8 +223,9 @@ fn a_device_that_somebody_else_removes_leaves_no_hand(cx: &mut TestAppContext) {
 /// Each is over before the others hear of it the next time.
 #[gpui::test]
 fn no_quick_touch_gets_lost(cx: &mut TestAppContext) {
+    type Touch = fn(&mut Both);
     let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
-    let touches: [(&str, &str, fn(&mut Both)); 5] = [
+    let touches: [(&str, &str, Touch); 5] = [
         ("a click", "hand-2", |both| {
             let at = both.ben.press("knob-2");
             both.ben.release(at);

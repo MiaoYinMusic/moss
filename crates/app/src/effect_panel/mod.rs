@@ -56,8 +56,8 @@ mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod hands;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod history;
 mod keys;
 mod layout;

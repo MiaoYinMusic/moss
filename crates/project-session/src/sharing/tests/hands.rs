@@ -162,7 +162,7 @@ fn two_hands_on_one_number_have_one_name() {
         "a second of both",
         |[a, b, c, d]| {
             // Now the one comes later, now the other.
-            let is_even = start.elapsed().as_millis() / 100 % 2 == 0;
+            let is_even = (start.elapsed().as_millis() / 100).is_multiple_of(2);
             let [one, other] = if is_even { [b, c] } else { [c, b] };
             one.show_hand(hand);
             other.show_hand(Hand {
