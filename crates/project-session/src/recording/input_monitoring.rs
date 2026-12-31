@@ -395,6 +395,38 @@ mod tests {
         assert_eq!(told(&rig), 1);
     }
 
+    /// The settings go on showing Stop Test. A device can also be lost for a moment only, each
+    /// time that its sample rate changes.
+    #[test]
+    fn an_input_test_goes_on_each_time_that_the_input_comes_back() {
+        let (mut rig, _, mut mic) = setup();
+        assert_eq!(rig.tested_buffers(), None);
+        rig.test_input(true).unwrap();
+        for (rate, level) in [(44_100., 0.3), (48_000., 0.6)] {
+            mic.disconnect();
+            rig.tick();
+            assert_eq!(rig.tested_buffers(), Some(0));
+            // So the next ticks look for it.
+            assert!(rig.recording.needs_input(&rig.core));
+            let session = &mut *rig;
+            let mut new = None;
+            let came = (session.recording).bring_back(&mut session.core, |core, _| {
+                let (input, feed) = core.engine.open_offline_input(rate, 1, Duration::ZERO);
+                new = Some(feed);
+                Some(input)
+            });
+            assert!(came);
+            mic = new.unwrap();
+            mic.feed(&[level; 256], rig.host_time());
+            rig.tick();
+            assert_eq!(rig.input_levels(), [level]);
+            assert_eq!(rig.tested_buffers(), Some(1));
+        }
+        rig.test_input(false).unwrap();
+        assert_eq!(rig.tested_buffers(), None);
+        assert!(!rig.recording.needs_input(&rig.core));
+    }
+
     /// Nobody may be recorded from a microphone that they did not choose. This engine opens
     /// none. A real one would open what the system uses now that the interface is gone.
     #[test]
