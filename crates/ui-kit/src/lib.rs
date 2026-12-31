@@ -151,6 +151,20 @@ pub trait Floating: Styled {
 
 impl<E: Styled> Floating for E {}
 
+/// Windows handles these keys when the window lets them through.
+pub fn is_window_system_key(key: &gpui::Keystroke) -> bool {
+    cfg!(windows)
+        && key.modifiers == gpui::Modifiers::alt()
+        && matches!(key.key.as_str(), "f4" | "space")
+}
+
+/// This key ends here, unless Windows itself does something with it.
+pub fn keep_key(key: &gpui::Keystroke, cx: &mut gpui::App) {
+    if !is_window_system_key(key) {
+        cx.stop_propagation();
+    }
+}
+
 /// A small round button that closes something.
 pub fn close(id: &'static str) -> Stateful<Div> {
     icon_button(id, crate::t!("Close"), Icon::Close, false)
@@ -323,6 +337,16 @@ pub fn menu_button(
     is_open: bool,
 ) -> Stateful<Div> {
     let label = label.into();
+    menu_button_with_label(id, label.clone(), label, is_open)
+}
+
+/// A menu button whose label has its own text styling.
+pub fn menu_button_with_label(
+    id: &'static str,
+    label: SharedString,
+    text: impl IntoElement,
+    is_open: bool,
+) -> Stateful<Div> {
     let button = div()
         .id(id)
         .debug_selector(|| id.to_owned())
@@ -337,7 +361,7 @@ pub fn menu_button(
         .cursor_pointer()
         .when(is_open, |button| button.bg(theme::control_hover()))
         .hover(|style| style.bg(theme::control_hover()))
-        .child(label.clone())
+        .child(text)
         .child(chevron());
     findable(button, id, label)
 }
@@ -929,14 +953,46 @@ impl Editor {
     }
 }
 
-/// Whether a press asks for the menu of what is there: the right button, two
-/// fingers on a trackpad, or a click with Control.
+/// Whether a press asks for the menu. On a Mac, Control-click does too.
 pub fn wants_menu(event: &MouseDownEvent) -> bool {
     match event.button {
         MouseButton::Right => true,
-        MouseButton::Left => event.modifiers == gpui::Modifiers::control(),
+        MouseButton::Left => {
+            cfg!(target_os = "macos") && event.modifiers == gpui::Modifiers::control()
+        }
         _ => false,
     }
+}
+
+/// A click or an area can add to a selection with Shift, or with Ctrl off the Mac.
+pub fn adds_to_selection(m: gpui::Modifiers) -> bool {
+    m.shift || cfg!(not(target_os = "macos")) && m.control
+}
+
+/// A Control-click can have opened a menu already on the Mac.
+pub fn is_primary_click(m: gpui::Modifiers) -> bool {
+    cfg!(not(target_os = "macos")) || !m.control
+}
+
+/// The wheel zooms with Ctrl on a PC and with Control and Option on the Mac.
+pub fn wheel_zooms(m: gpui::Modifiers) -> bool {
+    m.control && (cfg!(not(target_os = "macos")) || m.alt)
+}
+
+/// GPUI puts a Shift-wheel delta on the horizontal axis on Windows and Linux.
+pub fn vertical_wheel(delta: Point<Pixels>, m: gpui::Modifiers) -> Pixels {
+    if cfg!(not(target_os = "macos")) && m.shift && delta.y == px(0.) {
+        delta.x
+    } else {
+        delta.y
+    }
+}
+
+/// How far this turn of the wheel zooms. One notch of a mouse is three lines on a PC. With lines as
+/// high as for scrolling, each would nearly double the size.
+pub fn wheel_zoom(e: &gpui::ScrollEvent) -> f32 {
+    let line = if cfg!(target_os = "macos") { 20. } else { 7. };
+    vertical_wheel(e.delta.pixel_delta(px(line)), e.modifiers).into()
 }
 
 /// The rectangle that a drag from `a` to `b` draws.
@@ -1049,6 +1105,36 @@ impl Render for Tip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_the_right_button_asks_for_a_context_menu() {
+        let mut event = MouseDownEvent {
+            button: MouseButton::Left,
+            modifiers: gpui::Modifiers::control(),
+            ..Default::default()
+        };
+        assert!(!wants_menu(&event));
+        assert!(is_primary_click(event.modifiers));
+        for modifiers in [gpui::Modifiers::none(), event.modifiers] {
+            event.button = MouseButton::Right;
+            event.modifiers = modifiers;
+            assert!(wants_menu(&event));
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_notch_of_the_wheel_zooms_by_about_a_quarter() {
+        let notch = gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+            modifiers: gpui::Modifiers::control(),
+            ..Default::default()
+        };
+        assert!(wheel_zooms(notch.modifiers));
+        assert_eq!(wheel_zoom(&notch), 21.);
+        assert!((1.2..1.3).contains(&(wheel_zoom(&notch) * 0.01).exp()));
+    }
 
     #[test]
     fn control_and_option_mean_the_zoom_tool_also_as_gpui_sends_them_on_the_mac() {

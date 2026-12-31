@@ -2581,6 +2581,9 @@ msgstr "现在所有人都能编辑这个轨道的音符和乐器设置。"
 msgid "Everyone who has joined the server can open this project."
 msgstr "加入了服务器的人都能打开这个项目。"
 
+msgid "Exit"
+msgstr "退出"
+
 msgid "Expected a Moss sharing server. Check the address and port."
 msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 
@@ -2919,6 +2922,9 @@ msgstr "频率"
 msgid "Frozen"
 msgstr "已冻结"
 
+msgid "Full Screen"
+msgstr "全屏"
+
 msgid "Functions"
 msgstr "功能"
 
@@ -3170,6 +3176,9 @@ msgstr "听 {who} 说话"
 msgctxt "preset"
 msgid "Held Pulse"
 msgstr "持续脉动"
+
+msgid "Help"
+msgstr "帮助"
 
 msgctxt "preset"
 msgid "Hi-Hat"
@@ -4782,6 +4791,9 @@ msgstr "移动自动化"
 
 msgid "Move Automation Point"
 msgstr "移动自动化点"
+
+msgid "Move Bundle to Recycle Bin"
+msgstr "将插件包移到回收站"
 
 msgid "Move Bundle to Trash"
 msgstr "将插件包移到废纸篓"
@@ -8668,6 +8680,9 @@ msgstr "无法给模板重新命名"
 msgid "The template “{name}” comes from a newer version of Moss. Update Moss and try again."
 msgstr "模板“{name}”来自更高版本的 Moss。请更新 Moss，然后再试一次。"
 
+msgid "The template “{name}” is damaged. Move it to the Recycle Bin and save a new one."
+msgstr "模板“{name}”已损坏。请将它移到回收站，然后保存一个新的。"
+
 msgid "The template “{name}” is damaged. Move it to the Trash and save a new one."
 msgstr "模板“{name}”已损坏。请将它移到废纸篓，然后保存一个新的。"
 
@@ -9796,6 +9811,9 @@ msgstr "宽度"
 
 msgid "Window"
 msgstr "窗口"
+
+msgid "Windows could not open its file dialog. {error}"
+msgstr "Windows 无法打开文件对话框。{error}"
 
 msgid "Windows keeps this name for itself. Enter another one."
 msgstr "Windows 保留了这个名称。请输入其他名称。"
@@ -11984,6 +12002,9 @@ msgstr "“{name}”已损坏"
 
 msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
 msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is damaged. Move it to the Recycle Bin."
+msgstr "“{name}”已损坏。请将它移到回收站。"
 
 msgid "“{name}” is damaged. Move it to the Trash."
 msgstr "“{name}”已损坏。请将它移到废纸篓。"
