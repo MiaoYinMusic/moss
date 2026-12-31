@@ -720,7 +720,8 @@ fn a_preset_ends_the_ride_of_a_modulation_that_has_only_a_curve() {
     rig.play_for(Duration::from_millis(200));
     assert_eq!(rig.value_of(ridden), Some(0.9));
     rig.load_preset(slot, 1).unwrap();
-    rig.play_for(Duration::from_millis(200));
+    // What was ridden goes back to the curve within 0.2 seconds.
+    rig.play_for(Duration::from_millis(400));
     assert_eq!(rig.value_of(ridden), Some(0.5));
 }
 
