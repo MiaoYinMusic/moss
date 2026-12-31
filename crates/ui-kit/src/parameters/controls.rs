@@ -102,6 +102,10 @@ impl Parameters {
             self.open_choices(id, cx);
             cx.notify();
         } else {
+            let both = match &target {
+                Target::Handle(h) => [0, 1].map(|n| h.ids().get(n).copied()),
+                _ => [Some(id), None],
+            };
             let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
                 (Some(h.key()), h.held(), h.drag())
             } else {
@@ -136,6 +140,7 @@ impl Parameters {
             let song = held.iter().map(|&id| (id, self.value(id))).collect();
             self.drag = Some(Drag {
                 id,
+                both,
                 key,
                 held,
                 last: e.position,
@@ -227,8 +232,18 @@ impl Parameters {
             && self.note(id).is_some_and(|note| note.name.is_some());
         let tip = tip.or_else(|| is_short.then(|| label.to_owned()));
         let tip = self.hint(tip, ids);
+        if let Some(asked) = &mut *self.asked.borrow_mut() {
+            asked.extend(ids);
+        }
+        // Of a choice that lies open, only the chosen item stands for it.
+        let is_part = matches!(&target, Target::Tab(_, i) if p.item(value) != *i);
+        let is_grip = matches!(&target, Target::Handle(h) if !h.is_knob());
+        let element = element.id(key.clone());
+        let element = match is_part {
+            true => element,
+            false => self.framed(element, ids, is_grip),
+        };
         let button = element
-            .id(key.clone())
             .debug_selector(|| key.clone())
             .accessibility_id(key.clone())
             .aria_label(label)

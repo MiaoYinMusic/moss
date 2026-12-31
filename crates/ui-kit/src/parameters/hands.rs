@@ -1,0 +1,87 @@
+//! Whose hand is on a number: here, or that of somebody else who works on the same song.
+use super::*;
+use gpui::{FontWeight, SharedString, Stateful, rgb};
+
+impl Parameters {
+    /// What somebody here pulls, types or chooses from a list: one number, or the first two of a
+    /// grip. They stay the same from the press until it is over, whatever it has turned by then.
+    pub fn in_use(&self) -> [Option<u16>; 2] {
+        if let Some(drag) = &self.drag {
+            return drag.both;
+        }
+        let typed = self.edit.as_ref().map(|edit| edit.id);
+        let chosen = self.choices.as_ref().and_then(|choices| match choices.of {
+            Of::Knob(id) => Some(id),
+            Of::Own(_) => None,
+        });
+        // A field can also stand for something else, such as a name.
+        let id = typed.or(chosen);
+        [id.filter(|id| self.values.contains_key(id)), None]
+    }
+
+    /// Who else has it in the hand.
+    pub fn hand(&self, id: u16) -> Option<&SharedString> {
+        self.note(id)?.hand.as_ref()
+    }
+
+    /// Their name, to stand beside the number.
+    pub fn hand_tag(&self, id: u16) -> Option<Div> {
+        let name = self.hand(id)?.clone();
+        let tag = div().debug_selector(move || format!("hand-{id}"));
+        Some(
+            tag.max_w(px(56.))
+                .flex_none()
+                .truncate()
+                .px(px(3.))
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(0x151219))
+                .bg(theme::other_hand())
+                .child(name),
+        )
+    }
+
+    /// The numbers that `draw` has a control for. Nothing of it is seen.
+    pub fn drawn_by(&self, draw: impl FnOnce()) -> BTreeSet<u16> {
+        // Where a field can be is said by what one sees.
+        let fields = self.stops.fields.take();
+        self.asked.replace(Some(BTreeSet::new()));
+        draw();
+        self.stops.fields.replace(fields);
+        self.asked.take().unwrap_or_default()
+    }
+
+    /// Whether somebody only wants to know what would be drawn.
+    pub fn is_asked(&self) -> bool {
+        self.asked.borrow().is_some()
+    }
+
+    /// For a window whose controls have no look of their own for the hand of somebody else: each
+    /// of them gets a frame and the name.
+    pub fn set_framed(&mut self) {
+        self.is_framed = true;
+    }
+
+    /// `ids` are those that this control turns.
+    pub(super) fn framed(&self, control: Stateful<Div>, ids: &[u16], round: bool) -> Stateful<Div> {
+        let held = ids.iter().find(|&&id| self.hand(id).is_some());
+        let Some(tag) = held
+            .filter(|_| self.is_framed)
+            .and_then(|&id| self.hand_tag(id))
+        else {
+            return control;
+        };
+        let frame = div()
+            .absolute()
+            .inset_0()
+            .border(px(1.5))
+            .border_color(theme::other_hand())
+            .rounded(if round { px(99.) } else { px(5.) });
+        let above = div().absolute().top(px(-8.)).left(px(-20.)).right(px(-20.));
+        control
+            .child(frame)
+            .child(above.flex().justify_center().child(tag))
+    }
+}
