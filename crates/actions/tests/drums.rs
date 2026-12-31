@@ -226,8 +226,9 @@ fn kit_history_names_only_knobs_that_changed_from_the_previous_kit() {
         let row = &answer["effects"][0];
         assert_eq!(row["id"], slot);
         assert_eq!(row["preset"], preset);
-        assert_eq!(row["preset_inferred"], true);
-        let mut expected = Vec::new();
+        // The step has saved the name, so nothing has to be guessed from the knobs.
+        assert!(row["preset_inferred"].is_null());
+        let mut expected = vec!["preset".to_owned()];
         for knob in drums.parameters() {
             if studio[&knob.id] != sub[&knob.id] {
                 let name = format!("{} {}", knob.group, knob.name).trim().to_owned();

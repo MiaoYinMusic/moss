@@ -89,7 +89,7 @@ fn ctrl_click_loads_a_wave_synth_preset(cx: &mut TestAppContext) {
     r.cx.simulate_click(kite, Modifiers::control());
     r.tick();
     r.frames();
-    assert_eq!(sound(&mut r, slot).name, "Paper Kite");
+    assert_eq!(heard(&r, slot).name, "Paper Kite");
     r.right_click(kite);
     assert!(r.is_shown("item-0"));
 }
