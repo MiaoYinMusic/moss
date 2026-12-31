@@ -117,7 +117,11 @@ impl Keys {
                     edge(outlines, rect, px(0.75));
                 }
                 if marks.edges.contains(&key) {
-                    edge(edges.get_or_insert_with(PathBuilder::fill), rect, px(1.25));
+                    let edges = edges.get_or_insert_with(PathBuilder::fill);
+                    for inset in [0., 1.25] {
+                        let corners = self.corners(b, key, rect, px(inset));
+                        edges.add_polygon(&corners, true);
+                    }
                 }
                 if marks.dots.contains(&key) {
                     dot(dots.get_or_insert_with(PathBuilder::fill), rect);
@@ -131,6 +135,30 @@ impl Keys {
             );
         }
         shapes
+    }
+
+    /// The outline of what one sees of a key, `inset` inside of it. The sharps lie on the naturals.
+    fn corners(self, b: Rect, key: u8, rect: Rect, inset: Pixels) -> [Pos; 8] {
+        let rect = rect.inset(inset);
+        let beside = |other: Option<u8>| {
+            let other = other.filter(|&other| sharp(other))?;
+            self.place(b, other)
+        };
+        let (before, behind) = (beside(key.checked_sub(1)), beside(Some(key + 1)));
+        let left = before.map_or(rect.left(), |sharp| sharp.right() + inset);
+        let right = behind.map_or(rect.right(), |sharp| sharp.left() - inset);
+        let [below_left, below_right] =
+            [before, behind].map(|sharp| sharp.map_or(rect.top(), |sharp| sharp.bottom() + inset));
+        [
+            point(left, rect.top()),
+            point(right, rect.top()),
+            point(right, below_right),
+            point(rect.right(), below_right),
+            rect.bottom_right(),
+            rect.bottom_left(),
+            point(rect.left(), below_left),
+            point(left, below_left),
+        ]
     }
 
     pub fn at(self, b: Rect, at: Pos) -> Option<(u8, f32)> {
@@ -558,6 +586,22 @@ mod tests {
         assert!(!has(&outside, 64, Look::Asleep, 0.));
 
         assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
+    }
+
+    #[test]
+    fn an_edge_goes_where_one_sees_the_key() {
+        let keys = Keys { from: 59, count: 7 };
+        let (b, inset) = (bounds(140.), px(0.5));
+        for key in 59..66 {
+            let rect = keys.place(b, key).unwrap();
+            let corners = keys.corners(b, key, rect, inset);
+            for (n, &from) in corners.iter().enumerate() {
+                let to = corners[(n + 1) % corners.len()];
+                for at in [from, (from + to) / 2.] {
+                    assert_eq!(keys.at(b, at).unwrap().0, key, "{at:?}");
+                }
+            }
+        }
     }
 
     #[test]
