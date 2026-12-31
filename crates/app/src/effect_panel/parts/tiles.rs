@@ -227,7 +227,8 @@ fn tile(panel: &Panel, part: u8, tile: &Tile, at: Frame, cx: &Context<Panel>) ->
         .says
         .map(|id| (said(params, id), look::is_quiet(params, id)));
     let value = format!("{}, {}", says[0].0, says[1].0);
-    let wide = picture_of(at).0 - at.0 - 16.;
+    // Up to 3 before the picture: "Room Decay 0.25 s" needs nearly all of it.
+    let wide = picture_of(at).0 - at.0 - 13.;
     let (left, top, first, step) = match low {
         true => (8., 6., 22., 16.),
         false => (10., 8., 38., 20.),
