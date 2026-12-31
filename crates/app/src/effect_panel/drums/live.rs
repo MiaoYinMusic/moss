@@ -56,7 +56,7 @@ pub(super) struct Beat {
 }
 
 /// What comes back from behind the window.
-enum Result {
+enum Ready {
     Strike(Strike),
     Pads(Vec<(usize, Numbers, Outline)>),
 }
@@ -244,7 +244,7 @@ impl Alive for Beat {
             return Some(Job {
                 about: 0,
                 of,
-                make: Box::new(move || Box::new(Result::Strike(Strike::new(numbers, now)))),
+                make: Box::new(move || Box::new(Ready::Strike(Strike::new(numbers, now)))),
             });
         }
         let numbers = (0..PADS.len()).map(|pad| (pad, shapes::numbers(shown.values, pad)));
@@ -268,18 +268,18 @@ impl Alive for Beat {
                     let shape = shapes::on_a_pad(&numbers, pad);
                     (pad, numbers, shape)
                 };
-                Box::new(Result::Pads(new.into_iter().map(shape).collect()))
+                Box::new(Ready::Pads(new.into_iter().map(shape).collect()))
             }),
         })
     }
 
     fn arrive(&mut self, made: Made) {
         match *made.downcast().expect("what `ahead` makes") {
-            Result::Strike(strike) => {
+            Ready::Strike(strike) => {
                 self.strike = Some(strike.into());
                 self.times[PADS.len()] += 1;
             }
-            Result::Pads(pads) => {
+            Ready::Pads(pads) => {
                 for (pad, numbers, shape) in pads {
                     self.pads[pad] = Some((numbers, shape.into()));
                     self.times[pad] += 1;
