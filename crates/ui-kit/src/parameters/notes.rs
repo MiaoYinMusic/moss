@@ -21,6 +21,8 @@ pub struct Note {
     pub typed: Option<Rc<Read>>,
     /// Up makes it smaller, and the ring runs the other way round.
     pub turned: bool,
+    /// For the list of a choice.
+    pub lines: Lines,
 }
 
 impl Note {
@@ -31,6 +33,7 @@ impl Note {
             && self.says == other.says
             && self.also == other.also
             && self.turned == other.turned
+            && std::mem::discriminant(&self.lines) == std::mem::discriminant(&other.lines)
     }
 }
 
@@ -57,6 +60,14 @@ impl Parameters {
     pub fn name(&self, id: u16) -> &'static str {
         let own = self.note(id).and_then(|note| note.name);
         own.unwrap_or_else(|| name_of(self.parameter(id)))
+    }
+
+    /// The sign of the item that is chosen now, for a field that shows it.
+    pub fn sign(&self, id: u16) -> Option<Div> {
+        let Lines::Signs(sign) = &self.note(id)?.lines else {
+            return None;
+        };
+        Some(sign(self.parameter(id).item(self.value(id))))
     }
 
     /// The value with what stands behind it.

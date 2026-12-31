@@ -5,7 +5,9 @@ use super::{Frame, card, heading, placed};
 use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{Handle, List, Parameters, around, centered, circle, name_of};
+use crate::widgets::parameters::{
+    Handle, Lines, List, Parameters, around, centered, circle, name_of,
+};
 use crate::widgets::words::Text;
 use gpui::{
     AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, SharedString,
@@ -591,6 +593,7 @@ pub(in crate::effect_panel) fn own_choice(
     let list = List {
         items,
         chosen: Some(chosen),
+        lines: Lines::Names,
         choose: Rc::new(move |item, cx| {
             view.update(cx, |panel, cx| choose(panel, item, cx)).ok();
         }),

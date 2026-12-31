@@ -63,28 +63,66 @@ impl MenuKeys {
         columns: usize,
         cx: &App,
     ) -> Option<MenuKey> {
-        let marked = self.marked.get();
         let can_choose = |line: &usize| enabled.get(*line) == Some(&true);
-        let after = |step: usize| {
-            let first = marked.map_or(0, |line| line + step);
-            (first..enabled.len()).step_by(step).find(can_choose)
-        };
-        let before = |step: usize| {
-            let end = marked.unwrap_or(enabled.len() + step - 1);
-            let mut lines = (0..end).rev().skip(step - 1).step_by(step);
-            lines.find(can_choose)
-        };
+        self.go(event, can_choose, cx, |marked, key| {
+            let after = |step: usize| {
+                let first = marked.map_or(0, |line| line + step);
+                (first..enabled.len()).step_by(step).find(can_choose)
+            };
+            let before = |step: usize| {
+                let end = marked.unwrap_or(enabled.len() + step - 1);
+                let mut lines = (0..end).rev().skip(step - 1).step_by(step);
+                lines.find(can_choose)
+            };
+            match key {
+                "down" => after(columns),
+                "up" => before(columns),
+                "right" if columns > 1 => after(1),
+                "left" if columns > 1 => before(1),
+                _ => None,
+            }
+        })
+    }
+
+    /// The same for `count` items in columns of `rows`, each from the top down. Up and Down stay
+    /// in their column, Left and Right in their row.
+    pub fn press_in_grid(
+        &self,
+        event: &KeyDownEvent,
+        count: usize,
+        rows: usize,
+        cx: &App,
+    ) -> Option<MenuKey> {
+        let is_there = |item: &usize| *item < count;
+        self.go(event, is_there, cx, |marked, key| {
+            let row = marked.map(|item| item % rows);
+            let next = match (key, marked) {
+                ("down" | "up" | "right" | "left", None) => Some(0),
+                ("down", Some(item)) if row != Some(rows - 1) => Some(item + 1),
+                ("up", Some(item)) if row != Some(0) => Some(item - 1),
+                ("right", Some(item)) => Some(item + rows),
+                ("left", Some(item)) => item.checked_sub(rows),
+                _ => None,
+            };
+            next.filter(is_there)
+        })
+    }
+
+    fn go(
+        &self,
+        event: &KeyDownEvent,
+        can_choose: impl Fn(&usize) -> bool,
+        cx: &App,
+        step: impl FnOnce(Option<usize>, &str) -> Option<usize>,
+    ) -> Option<MenuKey> {
+        let marked = self.marked.get();
         let next = match event.keystroke.key.as_str() {
             "escape" => return Some(MenuKey::Close),
             // A held key must not go on in the menu that a line opens.
             "enter" if !is_held(event, cx) => {
                 return marked.filter(can_choose).map(MenuKey::Choose);
             }
-            "down" => after(columns),
-            "up" => before(columns),
-            "right" if columns > 1 => after(1),
-            "left" if columns > 1 => before(1),
-            _ => None,
+            key => step(marked, key),
         };
         if let Some(line) = next {
             self.marked.set(next);
