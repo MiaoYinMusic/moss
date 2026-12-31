@@ -340,8 +340,8 @@ mod tests {
         }
     }
 
-    /// Works for a moment in each block, so that helpers get something to do, and fails in the
-    /// tenth one if it counts them.
+    /// Works for a moment in each block, so that helpers get something to do. If it counts them, it
+    /// fails in the tenth one, and only there: nobody may miss that.
     struct Slow(Option<usize>);
 
     impl AudioProcessor for Slow {
@@ -356,7 +356,7 @@ mod tests {
             thread::sleep(Duration::from_micros(100));
             if let Some(blocks) = &mut self.0 {
                 *blocks += 1;
-                assert!(*blocks < 10, "the device fails, as the test wants");
+                assert!(*blocks != 10, "the device fails, as the test wants");
             }
         }
     }
