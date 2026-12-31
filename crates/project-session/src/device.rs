@@ -1,12 +1,12 @@
 //! The controls and presets of each device that comes with Moss.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_instruments::preset_text::{Format, Preset, Unreadable};
-use moss_instruments::wave::{preset, unpair};
+use moss_instruments::wave::{Part, pair, preset, unpair};
 use moss_project_model::{Device, MIDI_STEPS, MidiEffect, StepLane};
 
 use crate::Instrument;
@@ -164,7 +164,12 @@ impl FactoryDevice {
             fields.extend(PITCHES);
         }
         if self == WAVE_SYNTH {
-            fields.extend(values.keys().filter(|id| unpair(**id).is_some()));
+            // Each modulation as a whole, as when somebody turns one of its numbers.
+            let pairs = values.keys().filter_map(|id| unpair(*id));
+            let pairs: BTreeSet<_> = pairs.map(|(source, target, _)| (source, target)).collect();
+            fields.extend(pairs.into_iter().flat_map(|(source, target)| {
+                [Part::Amount, Part::BothWays, Part::Via].map(|part| pair(source, target, part))
+            }));
         }
         fields
     }

@@ -553,7 +553,7 @@ impl MidiEffect {
         Some(lane.neutral())
     }
     /// The numbers of Scale and More Scales of the Transposer.
-    pub(crate) const SCALES: (u16, u16) = (3021, 4289);
+    pub const SCALES: (u16, u16) = (3021, 4289);
     /// The place of Low Key in [`Self::knobs`]. High Key stands behind it.
     fn keys(self) -> Option<usize> {
         match self {

@@ -61,5 +61,5 @@ pub fn set_pad(
     let knobs: Vec<_> = ids
         .filter_map(|(id, from)| Some((id, Some(value(from)?))))
         .collect();
-    write_as_a_whole(editor, "Change Pad", slot, &knobs, None)
+    write_as_a_whole(editor, "Change Pad", slot, &knobs, None, None)
 }

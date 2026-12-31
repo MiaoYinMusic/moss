@@ -24,7 +24,7 @@ use crate::device::GROUPS;
 use crate::effects::{fitting, only_its_own_sound, write_as_a_whole};
 use crate::plugin_favorites::{FavoritesFile, write_safely};
 use crate::templates::sorting_key;
-use crate::{AgentEdit, FactoryDevice, Instrument, Session, SessionError};
+use crate::{AgentEdit, FactoryDevice, Instrument, MidiEffect, Session, SessionError};
 
 const WAVE: FactoryDevice = FactoryDevice::Instrument(Instrument::WaveSynth);
 const FOLDER: &str = "Presets";
@@ -277,8 +277,8 @@ impl InstrumentPreset {
 }
 
 /// The preset that a slot has, as its place in `all`, and whether somebody has turned a knob since.
-/// Every window and agents ask here, so they give one answer, also after an undo and after an edit
-/// of somebody else.
+/// Every window asks here, and agents for a slot with a name, so they give one answer, also after an
+/// undo and after an edit of somebody else.
 ///
 /// The song has the name of the preset that was loaded last. A Moss up to 0.2.14 leaves it alone
 /// when it loads one, so a factory preset whose knobs are there goes first. Without a name it is
@@ -379,6 +379,15 @@ impl Loading {
         }
         knobs.extend(preset.fields_in(project, old));
         knobs.extend(given.iter().copied());
+        let (scale, more) = MidiEffect::SCALES;
+        let is_given = |id| given.iter().any(|(knob, _)| *knob == id);
+        if preset.device == FactoryDevice::Midi(MidiEffect::Transposer)
+            && is_given(scale)
+            && !is_given(more)
+        {
+            // As when somebody chooses a Scale without a preset.
+            knobs.insert(more, Some(0.));
+        }
         Ok(Self {
             slot,
             knobs,
@@ -392,19 +401,12 @@ impl Loading {
         self.macros.is_some() || self.knobs.contains_key(&knob)
     }
 
-    /// The knobs and the name together, or nothing if all of it stands already.
+    /// The knobs and the names together, or nothing if all of it stands already.
     fn write(&self, editor: &mut Editor) -> Result<(), EditError> {
-        const LABEL: &str = "Load Preset";
-        let slot = self.slot;
         let knobs = self.knobs.iter().map(|(id, value)| (*id, *value));
         let knobs: Vec<_> = knobs.collect();
-        editor.group(LABEL, |editor| {
-            write_as_a_whole(editor, LABEL, slot, &knobs, Some(&self.name))?;
-            for (number, name) in self.macros.iter().flatten().enumerate() {
-                editor.name_macro(slot, number, name)?;
-            }
-            Ok(())
-        })
+        let (name, macros) = (Some(self.name.as_str()), self.macros.as_ref());
+        write_as_a_whole(editor, "Load Preset", self.slot, &knobs, name, macros)
     }
 }
 

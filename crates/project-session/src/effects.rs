@@ -152,7 +152,7 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
     }
 }
 
-/// Writes knobs as a whole: a preset with its name, a kit or the sound of a pad. A value that is
+/// Writes knobs as a whole: a preset with its names, a kit or the sound of a pad. A value that is
 /// there already is written, too: of two people who load two of them at the same time, all hear one
 /// of the two and nobody a mixture. A knob that is where a new device has it goes from the song, but
 /// not the amount of a modulation: at 0 it is still assigned. `None` is where a new device has it.
@@ -163,6 +163,7 @@ pub(crate) fn write_as_a_whole(
     slot: SlotId,
     knobs: &[(u16, Option<f64>)],
     name: Option<&str>,
+    macros: Option<&[String; 4]>,
 ) -> Result<(), EditError> {
     let device = device_at(editor.project(), slot)?;
     let there = editor.project().slot(slot);
@@ -172,7 +173,10 @@ pub(crate) fn write_as_a_whole(
         let usual = device.usual(id);
         stands.or(usual) == value.or(usual)
     };
-    if knobs.iter().all(is_there) && name.is_none_or(|name| name == there.preset) {
+    if knobs.iter().all(is_there)
+        && name.is_none_or(|name| name == there.preset)
+        && macros.is_none_or(|names| *names == there.macro_names)
+    {
         return Ok(());
     }
     let stored = |&(id, value): &(u16, Option<f64>)| {
@@ -181,6 +185,9 @@ pub(crate) fn write_as_a_whole(
     let stored: Vec<_> = knobs.iter().map(stored).collect();
     editor.group(label, |editor| {
         editor.set_knobs(slot, &stored)?;
+        if let Some(names) = macros {
+            editor.set_macro_names(slot, names)?;
+        }
         match name {
             Some(name) => editor.set_preset_name(slot, name),
             None => Ok(()),

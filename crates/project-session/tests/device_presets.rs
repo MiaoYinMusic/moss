@@ -10,15 +10,17 @@ use moss_project_model::{
     StepLane, TrackKind, UndoScope,
 };
 use moss_project_session::instrument_presets::{
-    InstrumentPreset, PresetsOfSlots, Sound, checked, load,
+    InstrumentPreset, PresetsOfSlots, Sound, checked, load, load_with,
 };
-use moss_project_session::{Effect, FactoryDevice, MidiEffect, Session};
+use moss_project_session::wave_synth::{Part, pair, unpair};
+use moss_project_session::{Effect, FactoryDevice, Instrument, MidiEffect, Session};
 use support::{Rig, insert_preset_device as insert};
 
 const DELAY: FactoryDevice = FactoryDevice::Fx(Effect::Delay);
 const EQ: FactoryDevice = FactoryDevice::Fx(Effect::Eq);
 const REVERB: FactoryDevice = FactoryDevice::Fx(Effect::Reverb);
 const CHORD: FactoryDevice = FactoryDevice::Midi(MidiEffect::Chord);
+const WAVE: FactoryDevice = FactoryDevice::Instrument(Instrument::WaveSynth);
 
 fn editor(name: &str, session: u64) -> Editor {
     let person = Person {
@@ -222,11 +224,11 @@ fn a_preset_saved_on_a_bus_of_sends_keeps_its_wet_level() {
     rig.load_instrument_preset(slot, &preset).unwrap();
     let loaded = sound(rig.editor(), slot);
     assert_eq!((loaded.knobs[&10], loaded.knobs[&11]), (0., 40.));
-}
-
     // The levels that others get here are an edit of this one.
     rig.turn_knobs(slot, &[(11, Some(100.))]).unwrap();
     assert!(preset.differs_from(&sound(rig.editor(), slot)));
+}
+
 #[test]
 fn a_second_load_writes_nothing() {
     let mut rig = Rig::new("Anna");
@@ -334,6 +336,85 @@ fn both_people_get_the_pitches_of_the_per_key_preset_that_wins() {
     ben.receive(loads).unwrap();
     assert_eq!(sound(&anna, slot), wanted);
     assert_eq!(sound(&ben, slot), wanted);
+}
+
+/// Only one of the two says which source turns the amount up.
+#[test]
+fn both_people_get_a_modulation_as_the_preset_that_wins_has_it() {
+    let rig = Rig::new("Mei");
+    let presets = rig.instrument_presets();
+    let ours = presets.named(WAVE, "Rubber Floor").unwrap();
+    let is_amount = |id: u16| unpair(id).is_some_and(|(.., part)| part == Part::Amount);
+    let (amount, _) = ours.knobs().into_iter().find(|it| is_amount(it.0)).unwrap();
+    let (source, target, _) = unpair(amount).unwrap();
+    let via = pair(source, target, Part::Via);
+    for (annas, bens) in [(8, 7), (7, 8)] {
+        let (mut anna, mut ben) = (editor("Anna", annas), editor("Ben", bens));
+        let mut add = || {
+            let track = anna.add_track(TrackKind::Instrument, "Bass", None).unwrap();
+            let device = Device::Instrument {
+                number: Instrument::WaveSynth.number(),
+                name: Instrument::WaveSynth.name().into(),
+            };
+            anna.add_slot(track, device, None, None).unwrap()
+        };
+        let (slot, other) = (add(), add());
+        anna.turn_knobs(other, &[(amount, Some(30.)), (via, Some(9.))])
+            .unwrap();
+        presets
+            .save(&mut anna, other, "Turned Up", "Bass", None, true)
+            .unwrap();
+        let base: Vec<_> = (1..)
+            .zip(anna.take_outgoing().into_iter().chain(ben.take_outgoing()))
+            .collect();
+        anna.receive(base.clone()).unwrap();
+        ben.receive(base.clone()).unwrap();
+
+        load(&mut anna, slot, &ours).unwrap();
+        load(&mut ben, slot, &presets.named(WAVE, "Turned Up").unwrap()).unwrap();
+        let wanted = match annas > bens {
+            true => sound(&anna, slot),
+            false => sound(&ben, slot),
+        };
+        assert_eq!(wanted.knobs.get(&via), (annas < bens).then_some(&9.));
+        let mut loads = [anna.take_outgoing(), ben.take_outgoing()].concat();
+        loads.sort_by_key(|change| change.id);
+        let loads: Vec<_> = (base.len() as u64 + 1..).zip(loads).collect();
+        anna.receive(loads.clone()).unwrap();
+        ben.receive(loads).unwrap();
+        assert_eq!(sound(&anna, slot), wanted);
+        assert_eq!(sound(&ben, slot), wanted);
+    }
+}
+
+/// Alone, Scale switches off More Scales. The preset has that on.
+#[test]
+fn a_scale_that_is_given_with_a_preset_is_the_one_that_counts() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, FactoryDevice::Midi(MidiEffect::Transposer));
+    let device = FactoryDevice::Midi(MidiEffect::Transposer);
+    let preset = rig
+        .instrument_presets()
+        .named(device, "Harmonic Minor")
+        .unwrap();
+    let (scale, more) = MidiEffect::SCALES;
+    let stands = |rig: &Rig| {
+        let slot = rig.project().slot(slot).unwrap();
+        [scale, more].map(|id| Session::standing_knob(slot, id).unwrap())
+    };
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    assert_ne!(stands(&rig)[1], 0.);
+    for (given, wanted) in [
+        (vec![(scale, Some(1.))], [1., 0.]),
+        (vec![(scale, Some(1.)), (more, Some(5.))], [1., 5.]),
+    ] {
+        rig.edit(|e| {
+            load_with(e, slot, &preset, &given).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(stands(&rig), wanted);
+    }
 }
 
 #[test]

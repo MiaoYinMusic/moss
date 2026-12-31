@@ -7,7 +7,7 @@ mod freezing;
 mod links;
 mod support;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1997,7 +1997,7 @@ fn a_preset_whose_star_cannot_move_keeps_its_name() {
     assert!(!std::fs::read_to_string(list).unwrap().contains("Growl"));
 }
 
-/// Each knob is as one of the two wants it, and so is the name.
+/// Everybody has all of one sound and nothing of the other, also what the macros are called.
 #[test]
 fn two_people_load_two_presets() {
     let (mut a, mut b) = together();
@@ -2020,24 +2020,11 @@ fn two_people_load_two_presets() {
     agree(&mut a, &mut b);
     load(&mut a, slot, "Growl");
     load(&mut b, slot, &ours.name);
-    let own = [sound(&a, slot), sound(&b, slot)];
+    let own = [sound_of(&a, slot), sound_of(&b, slot)];
     assert_ne!(own[0], own[1]);
     agree(&mut a, &mut b);
 
-    let now = b.project().slot(slot).unwrap();
-    let ids: BTreeSet<_> = own
-        .iter()
-        .flat_map(|it| it.0.keys())
-        .chain(now.knobs.keys())
-        .collect();
-    for id in ids {
-        let of_one = own.each_ref().map(|it| it.0.get(id));
-        assert!(of_one.contains(&now.knobs.get(id)), "{id}");
-    }
-    for (n, name) in now.macro_names.iter().enumerate() {
-        assert!(own.each_ref().map(|it| &it.1[n]).contains(&name), "{name}");
-    }
-    assert!(["Growl", ours.name.as_str()].contains(&now.preset.as_str()));
+    assert!(own.contains(&sound_of(&b, slot)));
     for rig in [&mut a, &mut b] {
         until_all_play(rig, track);
     }

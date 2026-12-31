@@ -665,6 +665,20 @@ impl Editor {
         })
     }
 
+    /// Writes all four names even when they match, so they go with the knobs of a concurrent load.
+    pub fn set_macro_names(&mut self, slot: SlotId, names: &[String; 4]) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Name Macro", |editor| {
+            if !is_wave_synth(&editor.find_slot(slot)?) {
+                return Err(EditError::OutOfRange("there is no such macro"));
+            }
+            for (field, name) in Field::MACRO_NAMES.into_iter().zip(names) {
+                let name = super::clean_name(name);
+                editor.put_again(slot.into(), field, name.as_str().into());
+            }
+            Ok(())
+        })
+    }
+
     /// Remembers which preset a device has. Cmd-Z leaves the name alone unless it is part
     /// of a larger edit, such as loading the preset.
     pub fn name_preset(&mut self, slot: SlotId, name: &str) -> Result<(), EditError> {
