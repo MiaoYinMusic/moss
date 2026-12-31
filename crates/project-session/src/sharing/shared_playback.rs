@@ -355,6 +355,16 @@ impl SharedPlayback {
 
     // ---- what the room does -------------------------------------------------
 
+    pub fn play_to_restore(&self, core: &Core) -> Option<Command> {
+        self.command.filter(|command| {
+            self.is_in_step
+                && !self.is_undecided
+                && self.pending.is_none()
+                && core.transport.playing
+                && command.playing
+        })
+    }
+
     /// The last command, however old, which the server repeats to whoever connects before it says
     /// who is there. Nobody starts for it before [`Self::decide`].
     pub fn handle_repeated(&mut self, core: &mut Core, client: &Client, command: Command) {
@@ -972,6 +982,40 @@ mod tests {
                     _ => assert_eq!(beat, 0., "{case:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_delayed_room_answer_restores_nothing_after_leaving_or_stopping() {
+        for stops in [false, true] {
+            let (mut rig, _) = far_into_the_song();
+            let session: &mut crate::Session = &mut rig;
+            come_back(session);
+            let client = session.sharing.client.as_ref().unwrap();
+            let answer = crate::support::attempts()
+                .find_map(|()| {
+                    std::thread::sleep(Duration::from_millis(1));
+                    client
+                        .poll()
+                        .into_iter()
+                        .find(|event| matches!(event, Event::RoomEmpty { .. } | Event::Room(_)))
+                })
+                .expect("the server answered the probe");
+            assert!(matches!(answer, Event::RoomEmpty { .. }), "{answer:?}");
+            if stops {
+                lose_the_line(session);
+                session.stop();
+                hear(session, Event::Connected);
+            } else {
+                session.follow(false);
+            }
+            hear(session, answer);
+
+            let client = session.sharing.client.as_ref().unwrap();
+            // This Stop follows any restore in the same queue.
+            let stop = command(&session.core, false, 0, client.server_time_us());
+            client.set_room(stop).unwrap();
+            assert!(!what_is_told(client).playing);
         }
     }
 

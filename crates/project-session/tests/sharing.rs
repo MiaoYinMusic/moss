@@ -2033,6 +2033,50 @@ fn who_opens_the_project_later_is_brought_in() {
     assert_eq!(callers(&b), [a.editor().me()]);
 }
 
+#[test]
+fn the_room_plays_on_after_its_server_restarts() {
+    for ben_called in [true, false] {
+        let (mut a, mut b) = together();
+        let ben = b.editor().me();
+        if ben_called {
+            b.follow(true);
+        } else {
+            a.follow(true);
+        }
+        until([&mut a, &mut b], "both are in", |[a, b]| {
+            is_in(a) && is_in(b)
+        });
+        b.seek(8 * BAR);
+        until([&mut a, &mut b], "both have received the seek", |[a, b]| {
+            a.follow_state().leader == Some(ben)
+                && b.follow_state().leader == Some(ben)
+                && a.playhead() == (8 * BAR) as f64
+                && b.playhead() == a.playhead()
+        });
+        b.play_from(8 * BAR);
+        play_together(&mut a, &mut b, 8 * BAR, 100 * BAR);
+
+        a.close();
+        until([&mut b], "Ben loses the server", |[b]| is_offline(b));
+        assert!(b.transport().playing);
+        let before = b.playhead();
+        a.restart();
+        a.open();
+        until([&mut a, &mut b], "Anna sees that Ben leads", |[a, _]| {
+            a.follow_state().leader == Some(ben)
+                && a.people()
+                    .iter()
+                    .any(|p| p.id == ben && p.is_online && p.is_following && p.is_playing)
+        });
+        if !ben_called {
+            assert!(!a.transport().playing);
+            a.follow(true);
+        }
+        play_together(&mut a, &mut b, 8 * BAR, 100 * BAR);
+        assert!(a.playhead() > before);
+    }
+}
+
 /// The server keeps the last command also when the one who gave it is gone.
 #[test]
 fn an_old_command_does_not_start_anything() {

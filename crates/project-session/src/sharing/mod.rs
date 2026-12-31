@@ -617,7 +617,19 @@ impl Sharing {
                 self.heard_at = Some(Instant::now());
                 self.files.connected();
                 self.state.status = SharingStatus::Connected;
+                if let Some(client) = &self.client
+                    && self.room.play_to_restore(core).is_some()
+                {
+                    client.probe_room();
+                }
                 core.changed.sharing = true;
+            }
+            Event::RoomEmpty { generation } => {
+                if let Some(client) = connected(&self.client, &self.state)
+                    && let Some(play) = self.room.play_to_restore(core)
+                {
+                    client.restore_room(generation, play);
+                }
             }
             Event::Listed(name) => {
                 // A copy hosted in Moss also speaks the protocol but has no list.

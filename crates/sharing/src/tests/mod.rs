@@ -295,7 +295,218 @@ fn who_is_there_comes_right_behind_the_repeated_command() {
     assert!(matches!(reply(&socket), Reply::People(all) if all.len() == 2));
 }
 
+#[test]
+fn two_players_restore_an_empty_room_only_once() {
+    the_second_restore_keeps_the_first_command(false);
+}
+
+#[test]
+fn restoring_play_keeps_a_newer_stop() {
+    the_second_restore_keeps_the_first_command(true);
+}
+
+fn the_second_restore_keeps_the_first_command(stopped: bool) {
+    let temp = Temp::new();
+    let server = temp.server();
+    let first = raw_as(server.address(), 1);
+    let second = raw_as(server.address(), 2);
+    // Both connections see an empty room before either sends a command.
+    for socket in [&first, &second] {
+        assert!(matches!(reply(socket), Reply::People(_)));
+        wire::write(
+            socket,
+            &Request::Ping {
+                t0: wire::RESTORE_ROOM_PING,
+            },
+        )
+        .unwrap();
+        loop {
+            if let Reply::Pong { t0, .. } = reply(socket) {
+                assert_eq!(t0, -wire::RESTORE_ROOM_PING);
+                break;
+            }
+        }
+    }
+
+    let original = PlaybackCommand {
+        controller: [3; 16],
+        ..room()
+    };
+    let first_command = if stopped {
+        PlaybackCommand {
+            playing: false,
+            number: 0,
+            ..original
+        }
+    } else {
+        PlaybackCommand {
+            number: original.number | wire::RESTORE_ROOM,
+            ..original
+        }
+    };
+    wire::write(&first, &Request::Room(first_command)).unwrap();
+    let accepted = loop {
+        if let Reply::Room(room) = reply(&first) {
+            break room;
+        }
+    };
+
+    let competing = PlaybackCommand {
+        beat: 12.0,
+        server_time_us: original.server_time_us - 1_000_000,
+        number: original.number | wire::RESTORE_ROOM,
+        ..original
+    };
+    wire::write(&second, &Request::Room(competing)).unwrap();
+    wire::write(&second, &Request::Ping { t0: 45 }).unwrap();
+    // This answers only after the server has handled the competing restore.
+    loop {
+        match reply(&second) {
+            Reply::Room(room) => assert_eq!(room, accepted),
+            Reply::Pong { t0: 45, .. } => break,
+            _ => (),
+        }
+    }
+    let late = raw(server.address());
+    assert!(matches!(reply(&late), Reply::Room(room) if room == accepted));
+    let expected = if stopped {
+        PlaybackCommand {
+            controller: [1; 16],
+            number: 1,
+            ..first_command
+        }
+    } else {
+        original
+    };
+    assert_eq!(accepted, expected);
+
+    wire::write(&late, &Request::Room(original)).unwrap();
+    loop {
+        if let Reply::Room(room) = reply(&late) {
+            assert_eq!(room.number, accepted.number + 1);
+            break;
+        }
+    }
+}
+
+#[test]
+fn only_a_numbered_play_can_restore_an_empty_room() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let socket = raw(server.address());
+    assert!(matches!(reply(&socket), Reply::People(_)));
+    let original = room();
+    for invalid in [
+        PlaybackCommand {
+            playing: false,
+            number: original.number | wire::RESTORE_ROOM,
+            ..original
+        },
+        PlaybackCommand {
+            number: wire::RESTORE_ROOM,
+            ..original
+        },
+    ] {
+        wire::write(&socket, &Request::Room(invalid)).unwrap();
+        wire::write(&socket, &Request::Ping { t0: 45 }).unwrap();
+        assert!(matches!(reply(&socket), Reply::Pong { t0: 45, .. }));
+    }
+}
+
+#[test]
+fn an_older_server_receives_only_new_playback_commands() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    guest.wait(|event| matches!(event, Event::Connected));
+    guest.client.probe_room();
+    answer_room_probe(&socket, false);
+    wire::write(&socket, &Reply::People(Vec::new())).unwrap();
+    guest.wait(|event| matches!(event, Event::People(_)));
+    assert!(
+        !guest
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::RoomEmpty { .. }))
+    );
+    send_and_check_stop(&guest.client, &socket);
+}
+
+#[test]
+fn a_room_answer_from_a_closed_connection_cannot_restore_on_the_next() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let connect = |guest: &mut Guest| {
+        let (socket, _) = accept_hello(&listener);
+        wire::write(&socket, &Reply::Welcome).unwrap();
+        guest.wait(|event| matches!(event, Event::Connected));
+        guest.client.probe_room();
+        answer_room_probe(&socket, true);
+        let answer = guest.wait(|event| matches!(event, Event::RoomEmpty { .. }));
+        let Event::RoomEmpty { generation } = answer else {
+            unreachable!();
+        };
+        (socket, generation)
+    };
+    let (old_socket, old_generation) = connect(&mut guest);
+    drop(old_socket);
+    guest.wait(|event| matches!(event, Event::Disconnected { .. }));
+    let (socket, _) = connect(&mut guest);
+    guest.client.restore_room(old_generation, room());
+    send_and_check_stop(&guest.client, &socket);
+}
+
+fn answer_room_probe(socket: &TcpStream, empty: bool) {
+    let until = Instant::now() + LIMIT;
+    loop {
+        let Request::Ping { t0 } = wire::read(socket, 8192, until).unwrap() else {
+            panic!("expected a ping before the server can accept a restore");
+        };
+        let is_probe = t0 == wire::RESTORE_ROOM_PING;
+        wire::write(
+            socket,
+            &Reply::Pong {
+                t0: if is_probe && empty {
+                    -t0
+                } else {
+                    t0.saturating_abs()
+                },
+                time: wire::now(),
+            },
+        )
+        .unwrap();
+        if is_probe {
+            return;
+        }
+    }
+}
+
+fn send_and_check_stop(client: &Client, socket: &TcpStream) {
+    let stop = PlaybackCommand {
+        playing: false,
+        number: 0,
+        ..room()
+    };
+    client.set_room(stop).unwrap();
+    let until = Instant::now() + LIMIT;
+    loop {
+        match wire::read(socket, 8192, until).unwrap() {
+            Request::Room(room) => {
+                assert_eq!(room, stop);
+                break;
+            }
+            Request::Ping { .. } => (),
+            _ => panic!("expected a ping or the new Stop"),
+        }
+    }
+}
+
 fn raw(addr: SocketAddr) -> TcpStream {
+    raw_as(addr, 9)
+}
+
+fn raw_as(addr: SocketAddr, person: u8) -> TcpStream {
     let mut socket = TcpStream::connect(addr).unwrap();
     socket.set_write_timeout(Some(LIMIT)).unwrap();
     socket.write_all(wire::PREFACE).unwrap();
@@ -308,7 +519,7 @@ fn raw(addr: SocketAddr) -> TcpStream {
             key: None,
             create: true,
             person: Person {
-                id: [9; 16],
+                id: [person; 16],
                 name: "Raw".into(),
                 colour: 1,
                 status: vec![],

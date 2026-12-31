@@ -96,6 +96,8 @@ If Moss has measured the server’s time since it opened, it knows how far the c
 
 The server forwards room state outside the document. The last command wins.
 
+If the server restarts with an empty room, someone who is still following the last Play offers it again. The server accepts only the first offer while the room is empty. It keeps the whole command, including its number, so people who already heard it treat it as a repeat.
+
 ```text
 { controller, play or stop, start beat, server time, BPM, cycle range, sequence number }
 ```
