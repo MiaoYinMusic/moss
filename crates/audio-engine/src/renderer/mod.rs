@@ -394,6 +394,18 @@ impl Renderer {
         timing: Timing,
         playhead: &Playhead,
     ) {
+        self.render_with(output, channels, timing, playhead, |_, _, _| {});
+    }
+
+    /// Lets an offline render read processor outputs before the next block replaces them.
+    pub(crate) fn render_with(
+        &mut self,
+        output: &mut [f32],
+        channels: usize,
+        timing: Timing,
+        playhead: &Playhead,
+        mut capture: impl FnMut(&mut Self, usize, usize),
+    ) {
         // A strike arriving after we read the route changes might already
         // belong to the next route. Snapshot the queue first.
         let until = self.live.next();
@@ -436,6 +448,7 @@ impl Renderer {
             self.publish(timing.heard_at + late as u64, playhead);
             let frames = (rest.len() / channels).min(MAX_BLOCK);
             let frames = self.render_block(frames, rendered, timing.heard_at, deadlines);
+            capture(self, rendered, frames);
             let (block, tail) = rest.split_at_mut(frames * channels);
             rest = tail;
             rendered += frames;

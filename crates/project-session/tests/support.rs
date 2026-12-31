@@ -451,6 +451,8 @@ pub struct FakePlugins {
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
     pub outputs: RefCell<Vec<String>>,
+    /// The next instruments play a hit per note on their extra pair.
+    pub plays_hits: Cell<bool>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
     /// Moss does not let the next ones start.
@@ -591,6 +593,7 @@ impl PluginHost for FakePlugins {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
         }
         let processor: Box<dyn AudioProcessor> = match plugin.is_instrument {
+            true if self.plays_hits.get() => Box::new(FakeKit([0.; moss_audio_engine::MAX_BLOCK])),
             true => Box::new(FakeOrgan {
                 is_endless: self.are_endless.get(),
                 holds: offline.then(|| self.holds_renders.clone()),
@@ -1117,6 +1120,36 @@ impl AudioProcessor for FakeOrgan {
             let sample = if is_silent { 0.0 } else { self.next_frame() };
             self.output[frame] = sample;
             (left[frame], right[frame]) = (sample, sample);
+        }
+    }
+}
+
+struct FakeKit([f32; moss_audio_engine::MAX_BLOCK]);
+
+impl AudioProcessor for FakeKit {
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        left.fill(0.);
+        right.fill(0.);
+        let block = &mut self.0[..left.len()];
+        block.fill(0.);
+        for note in notes {
+            if let NoteKind::On { .. } = note.kind {
+                block[note.offset as usize] = 0.5;
+            }
+        }
+    }
+
+    fn output_pair(&self, pair: u8, left: &mut [f32], right: &mut [f32]) {
+        if pair == 1 {
+            left.copy_from_slice(&self.0[..left.len()]);
+            right.iter_mut().zip(&self.0).for_each(|(r, l)| *r = -*l);
         }
     }
 }

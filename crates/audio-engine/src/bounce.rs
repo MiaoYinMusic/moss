@@ -14,7 +14,7 @@ use crate::engine::realtime::AudioThreadGuard;
 use crate::processor::{AudioProcessor, MAX_BLOCK};
 use crate::renderer::clips::FRAME_EPSILON;
 use crate::renderer::live_input::{LiveQueue, LiveReader};
-use crate::renderer::track::Track;
+use crate::renderer::track::{Stereo, Track};
 use crate::renderer::{Message, Renderer, Timing};
 
 /// How long a processor may take for a block before it counts as dead.
@@ -133,7 +133,11 @@ pub fn render_offline_with(
         capture: capture.map(|t| t.key),
         outputs: (1..16)
             .filter(|i| capture.is_some_and(|t| t.capture_outputs & (1 << i) != 0))
-            .map(|i| (i, Vec::new()))
+            .map(|pair| CapturedOutput {
+                pair,
+                block: [[0.; MAX_BLOCK]; 2],
+                samples: Vec::new(),
+            })
             .collect(),
         lead_in: 0,
     };
@@ -161,7 +165,8 @@ pub fn render_offline_with(
     }
     job.samples.drain(..(2 * latency).min(job.samples.len()));
 
-    for (_, samples) in &mut job.outputs {
+    for output in &mut job.outputs {
+        let samples = &mut output.samples;
         samples.drain(..(2 * latency).min(samples.len()));
         samples.resize(job.samples.len(), 0.);
     }
@@ -172,17 +177,27 @@ pub fn render_offline_with(
     Rendered {
         tail_start: length.min(job.samples.len() / 2),
         samples: job.samples,
-        outputs: job.outputs,
+        outputs: job
+            .outputs
+            .into_iter()
+            .map(|output| (output.pair, output.samples))
+            .collect(),
         sample_rate,
         processors: retired,
         is_cancelled,
     }
 }
 
+struct CapturedOutput {
+    pair: u8,
+    block: Stereo,
+    samples: Vec<f32>,
+}
+
 struct Job {
     renderer: Renderer,
     capture: Option<TrackKey>,
-    outputs: Vec<(u8, Vec<f32>)>,
+    outputs: Vec<CapturedOutput>,
     /// Nobody looks at it.
     playhead: Playhead,
     samples: Vec<f32>,
@@ -199,8 +214,8 @@ impl Job {
         while self.lead_in < frames {
             self.render(MAX_BLOCK);
             self.samples.clear();
-            for (_, samples) in &mut self.outputs {
-                samples.clear();
+            for output in &mut self.outputs {
+                output.samples.clear();
             }
             self.lead_in += MAX_BLOCK;
             let played = Duration::from_secs_f64(self.lead_in as f64 / self.sample_rate);
@@ -221,32 +236,45 @@ impl Job {
             deadline: Instant::now() + PATIENCE,
         };
         let block = &mut self.samples[start..];
+        let key = self.capture;
+        let outputs = &mut self.outputs;
         {
             let _guard = AudioThreadGuard::enter();
-            self.renderer.render(block, 2, timing, &self.playhead);
+            let capture = |renderer: &mut Renderer, offset, frames| {
+                if let Some(track) = key.and_then(|key| renderer.track(key)) {
+                    let end = offset + frames;
+                    for output in &mut *outputs {
+                        let [left, right] = &mut output.block;
+                        track.read_pair(
+                            output.pair,
+                            &mut left[offset..end],
+                            &mut right[offset..end],
+                        );
+                    }
+                }
+            };
+            self.renderer
+                .render_with(block, 2, timing, &self.playhead, capture);
         }
         let mut loud = block
             .iter()
             .rposition(|sample| sample.abs() > SILENCE)
             .map(|sample| (start + sample) / 2);
-        if let Some(key) = self.capture {
-            let latency = self.renderer.latency();
-            if let Some(track) = self.renderer.track(key) {
-                // Only the first pair went through the rest of the strip.
-                let offset = latency.saturating_sub(track.before_slot(1));
-                let mut left = [0.; MAX_BLOCK];
-                let mut right = [0.; MAX_BLOCK];
-                for (pair, samples) in &mut self.outputs {
-                    track.read_pair(*pair, &mut left[..frames], &mut right[..frames]);
-                    if start == 0 {
-                        samples.resize(2 * offset, 0.);
+        let latency = self.renderer.latency();
+        if let Some(track) = key.and_then(|key| self.renderer.track(key)) {
+            // Only the first pair went through the rest of the strip.
+            let offset = latency.saturating_sub(track.before_slot(1));
+            for output in outputs {
+                let [left, right] = &output.block;
+                let samples = &mut output.samples;
+                if start == 0 {
+                    samples.resize(2 * offset, 0.);
+                }
+                for i in 0..frames {
+                    if left[i].abs() > SILENCE || right[i].abs() > SILENCE {
+                        loud = loud.max(Some(samples.len() / 2));
                     }
-                    for i in 0..frames {
-                        if left[i].abs() > SILENCE || right[i].abs() > SILENCE {
-                            loud = loud.max(Some(samples.len() / 2));
-                        }
-                        samples.extend([left[i], right[i]]);
-                    }
+                    samples.extend([left[i], right[i]]);
                 }
             }
         }
@@ -290,9 +318,8 @@ impl Job {
             return true;
         }
         let start = self.samples.len() - 2 * fade;
-        for samples in
-            std::iter::once(&mut self.samples).chain(self.outputs.iter_mut().map(|(_, s)| s))
-        {
+        let outputs = self.outputs.iter_mut().map(|output| &mut output.samples);
+        for samples in std::iter::once(&mut self.samples).chain(outputs) {
             for (i, frame) in samples[start..]
                 .as_chunks_mut::<2>()
                 .0

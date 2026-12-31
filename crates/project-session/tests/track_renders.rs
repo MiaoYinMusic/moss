@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, Clip, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Point,
+    Automated, Bend, Bpm, Clip, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Point,
     Project, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
@@ -4430,6 +4430,92 @@ fn output_pairs_share_one_version_and_switch_together() {
     );
     assert_eq!(version(&ben).outputs, all.outputs);
     assert_same_sound(&extras, &hear_the_same(&mut anna, &mut ben));
+}
+
+#[test]
+fn both_people_hear_the_extra_output_hits_across_a_tempo_change() {
+    let mut anna = Rig::new("Anna");
+    anna.plugins.plays_hits.set(true);
+    anna.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let (track, slot) = anna.add_instrument("Kit");
+    anna.until("output names", |s| {
+        s.project()
+            .slot(slot)
+            .is_some_and(|s| s.output_names.len() == 2)
+    });
+    let clip = anna
+        .edit(|e| {
+            e.add_output_bus(track)?;
+            e.set_bpm(Bpm::new(125.).unwrap())?;
+            e.add_tempo_point(128, Some(Bpm::new(93.75).unwrap()))?;
+            let clip = e.add_midi_clip(track, 0, BAR, "Hits")?;
+            let source = e.project().clip(clip).unwrap().source;
+            let notes = [67, 142].map(|start| NewNote {
+                hold: Default::default(),
+                start,
+                length: 16,
+                key: 60,
+                velocity: 100,
+            });
+            e.add_notes(source, &notes)?;
+            Ok(clip)
+        })
+        .unwrap();
+    let mut ben = share(&mut anna);
+    let ready_version = |session: &Session| {
+        let project = session.project();
+        let (version, _) = project.version_for(project.clip(clip)?)?;
+        (version.outputs.contains_key(&1)
+            && version
+                .files()
+                .all(|file| session.file_state(file) == FileState::Ready))
+        .then_some(version.id)
+    };
+    until(
+        [&mut anna, &mut ben],
+        "Ben has the first pair render",
+        |[a, b]| {
+            have_the_same(a, b) && is_complete(a) && is_complete(b) && ready_version(b).is_some()
+        },
+    );
+    let first = ready_version(&ben).unwrap();
+    anna.render_track(track).unwrap();
+    until(
+        [&mut anna, &mut ben],
+        "Ben has the replacement pair render",
+        |[a, b]| {
+            have_the_same(a, b)
+                && a.slot_state(slot).status == SlotStatus::Ready
+                && is_complete(a)
+                && is_complete(b)
+                && ready_version(b).is_some_and(|id| id != first)
+        },
+    );
+    let project = ben.project();
+    let old = project.version(first).unwrap();
+    let (replacement, _) = project.version_for(project.clip(clip).unwrap()).unwrap();
+    assert_eq!(replacement.recipe, old.recipe);
+
+    let listen = |rig: &mut Rig| {
+        // Let the faders of the new plan settle while the transport is stopped.
+        rig.advance(Duration::from_millis(20));
+        rig.play_from(0);
+        let sound = rig.advance(Duration::from_millis(10));
+        rig.stop();
+        sound
+    };
+    let live = listen(&mut anna);
+    let hits: Vec<_> = live
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(frame, [left, _])| (left.abs() > 1e-5).then_some(frame))
+        .collect();
+    assert_eq!(hits, [100, 220]);
+    assert_same_sound(&live, &listen(&mut ben));
 }
 
 #[test]
