@@ -48,7 +48,10 @@ mod tones {
     #[derive(Debug)]
     pub struct Reading {
         pub peak: Option<f32>,
+        /// Which tone it is, and its share of the energy as one unbroken wave.
         pub tone: Option<(usize, f64)>,
+        /// In how many tenths of a second it is broken.
+        pub tears: usize,
         pub verdict: Verdict,
     }
 
@@ -73,22 +76,40 @@ mod tones {
         (ss * real * real + cc * imag * imag - 2.0 * cs * real * imag) / (cc * ss - cs * cs)
     }
 
-    fn strongest(samples: &[f32], rate: f64) -> Option<(usize, f64)> {
-        let energy: f64 = samples
-            .iter()
+    fn share(samples: &[f32], channel: usize, rate: f64) -> f64 {
+        let energy: f64 = (samples.iter())
             .map(|&sample| f64::from(sample).powi(2))
             .sum();
+        let angle = std::f64::consts::TAU * frequency(channel) as f64 / rate;
         if samples.len() < 2 || energy == 0.0 {
-            return None;
+            return 0.0;
         }
+        (goertzel(samples, angle) / energy).clamp(0.0, 1.0)
+    }
+
+    fn strongest(samples: &[f32], rate: f64) -> (usize, f64) {
         (0..TONES)
-            .map(|channel| {
-                let angle = std::f64::consts::TAU * frequency(channel) as f64 / rate;
-                (channel, goertzel(samples, angle) / energy)
-            })
-            .filter(|(_, share)| share.is_finite())
+            .map(|channel| (channel, share(samples, channel, rate)))
             .max_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map(|(channel, share)| (channel, share.clamp(0.0, 1.0)))
+            .unwrap()
+    }
+
+    /// The tone of most tenths of a second. A lost buffer turns the phase, so in the sum of all
+    /// of them the tone can cancel itself out.
+    fn tone(samples: &[f32], rate: f64) -> (usize, f64, usize) {
+        let tenth = ((rate / 10.0) as usize).min(samples.len()).max(1);
+        let heard: Vec<_> = (samples.chunks_exact(tenth))
+            .map(|part| strongest(part, rate))
+            .collect();
+        let mut votes = [0; TONES];
+        for (channel, share) in &heard {
+            votes[*channel] += usize::from(*share >= RIGHT_SHARE);
+        }
+        let channel = (0..TONES).max_by_key(|&channel| votes[channel]).unwrap();
+        let whole = (heard.iter())
+            .filter(|(other, share)| *other == channel && *share >= RIGHT_SHARE)
+            .count();
+        (channel, share(samples, channel, rate), heard.len() - whole)
     }
 
     pub fn measure(samples: Option<&[f32]>, channel: usize, rate: f64, window: usize) -> Reading {
@@ -96,6 +117,7 @@ mod tones {
             return Reading {
                 peak: None,
                 tone: None,
+                tears: 0,
                 verdict: Verdict::NotOpened,
             };
         };
@@ -103,6 +125,7 @@ mod tones {
             return Reading {
                 peak: None,
                 tone: None,
+                tears: 0,
                 verdict: Verdict::Wrong,
             };
         }
@@ -114,20 +137,23 @@ mod tones {
         } else {
             window.min(samples.len())
         };
-        let tone = strongest(&samples[..length], rate);
-        let verdict = if peak < SILENCE_PEAK {
-            Verdict::Silent
-        } else {
-            match tone {
-                Some((heard, share)) if heard == channel && share >= RIGHT_SHARE => Verdict::Right,
-                // One lost buffer in a second leaves four fifths, noise far less than a half.
-                Some((heard, share)) if heard == channel && share >= 0.5 => Verdict::Torn,
-                _ => Verdict::Wrong,
-            }
+        let is_silent = peak < SILENCE_PEAK;
+        let (heard, share, tears) = match is_silent {
+            true => (channel, 0.0, 0),
+            false => tone(&samples[..length], rate),
+        };
+        let tenths = (length as f64 / rate * 10.0).round() as usize;
+        let verdict = match heard == channel {
+            _ if is_silent => Verdict::Silent,
+            true if share >= RIGHT_SHARE => Verdict::Right,
+            // Noise is broken everywhere.
+            true if tears * 2 <= tenths => Verdict::Torn,
+            _ => Verdict::Wrong,
         };
         Reading {
             peak: Some(peak),
-            tone,
+            tone: (!is_silent).then_some((heard, share)),
+            tears,
             verdict,
         }
     }
@@ -256,6 +282,7 @@ mod macos {
             sleep(POLL);
         }
 
+        // What Test Input shows.
         let mut meters = input.take_levels();
         meters.fill(0.0);
         let clock = takes[0].handle();
@@ -338,6 +365,7 @@ mod macos {
             );
             right &= reading.verdict == Verdict::Right;
             let verdict = reading.verdict.label();
+            let tears = reading.tears;
             let meter = (meters.get(channel)).map_or_else(|| "null".into(), f32::to_string);
             let peak = reading
                 .peak
@@ -354,11 +382,12 @@ mod macos {
             );
             println!(
                 "channel {channel:>2}  meter {meter:>12}  peak {peak:>12}  tone_hz {tone_hz:>4}  \
-                 energy_share {share:>10}  tone_channel {tone_channel:>4}  {verdict}"
+                 energy_share {share:>10}  tone_channel {tone_channel:>4}  tears {tears:>2}  \
+                 {verdict}"
             );
             channels.push(format!(
                 "{{\"channel\":{channel},\"meter\":{meter},\"peak\":{peak},\"tone_hz\":{tone_hz},\
-                 \"energy_share\":{share},\"tone_channel\":{tone_channel},\
+                 \"energy_share\":{share},\"tone_channel\":{tone_channel},\"tears\":{tears},\
                  \"verdict\":\"{verdict}\"}}"
             ));
         }
@@ -441,6 +470,21 @@ mod tests {
     }
 
     #[test]
+    fn noise_is_no_tone_of_a_channel() {
+        let mut state = 1_u32;
+        let noise: Vec<f32> = (0..48_000)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 16) as f32 / 65_536.0 - 0.5
+            })
+            .collect();
+        for channel in 0..18 {
+            let reading = measure(Some(&noise), channel, 48_000.0, 48_000);
+            assert_eq!(reading.verdict, Verdict::Wrong, "{reading:?}");
+        }
+    }
+
+    #[test]
     fn zeros_are_silent() {
         for rate in RATES {
             let reading = measure(Some(&vec![0.0; rate]), 3, rate as f64, rate);
@@ -454,12 +498,14 @@ mod tests {
     fn a_lost_buffer_puts_the_tone_below_ninety_nine_percent() {
         for rate in RATES {
             let mut samples = tone(rate, 0);
-            let start = (rate / 2 / 256) * 256;
+            // In the middle of a tenth. At its edge the tenth still looks whole.
+            let start = rate / 2 + rate / 20;
             drop(samples.drain(start..start + 256));
             let reading = measure(Some(&samples), 0, rate as f64, rate);
             let (heard, share) = reading.tone.unwrap();
             assert_eq!(heard, 0);
             assert!(share < 0.99, "{rate}: {share}");
+            assert_eq!(reading.tears, 1, "{rate}");
             assert_eq!(reading.verdict, Verdict::Torn);
         }
     }
