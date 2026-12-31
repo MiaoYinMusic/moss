@@ -499,7 +499,9 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
         }
         seen
     };
-    for &effect in Effect::ALL {
+    // A new window has a test of this for each of its looks: `homes`.
+    let is_old = |effect: &&Effect| !shows_settings(Face::Fx(**effect));
+    for &effect in Effect::ALL.iter().filter(is_old) {
         let (view, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
         cx.simulate_resize(MIN_WINDOW);
         let mut ids = BTreeSet::new();

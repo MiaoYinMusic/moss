@@ -13,7 +13,7 @@ use crate::commands::{
     SaveAsTemplate, SetOverlappingAudio, SetOverlappingMidi, Share, ToggleCallMicrophone,
     ToggleCatch, ToggleCycle, ToggleMixer, ZoomVerticalOut,
 };
-use crate::effect_panel::Face;
+use crate::effect_panel::{Face, shows_settings};
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
 
@@ -344,7 +344,9 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
     let instruments = instruments.map(Face::Instrument);
     let midi = MidiEffect::ALL.map(Face::Midi);
+    // In a new window they are in its browser, and that has tests of its own.
     let effects = Effect::ALL.iter().copied().map(Face::Fx);
+    let effects = effects.filter(|&face| !shows_settings(face));
     for face in instruments.into_iter().chain(midi).chain(effects) {
         let slot = r.document.update(r.cx, |w, cx| {
             w.with_session(cx, |s| match face {

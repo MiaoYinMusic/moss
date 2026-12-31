@@ -64,7 +64,8 @@ menu(anna, anna.slot(8, "effect-slot"), "Reverb")
 bus = strip(expect('slot "Reverb"'), "Bus 1")
 assert '"Dry" 0 %' in bus and '"Wet" 100 %' in bus
 ben.do('click "Reverb"')
-anna.do("drag #knob-4 #knob-4+0,-16")
+# High Decay on the panel: a shorter time is more Damping.
+anna.do("drag #knob-4 #knob-4+0,16")
 damping = 'knob "" "Damping" 50 %'
 expect(damping)
 ben.do("drag #knob-11 #knob-11+0,32")

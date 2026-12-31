@@ -222,9 +222,10 @@ fn at_most_3300_points_move() {
         ducked: Vec::new(),
     };
     let b = live::bounds(Layout::EFFECT.stage());
-    assert_eq!(pictures::crests(b, &bench.room(), &with).len(), 116);
-    // And 26 points for each: 24 more in Tone, and 4 seconds of Ducking.
-    assert!(116 * 26 + 24 + 122 <= 3300);
+    let crests = pictures::crests(b, &bench.room(), &with).len();
+    assert_eq!(crests, 116);
+    // With the line in Tone and four seconds of Ducking.
+    assert!(crests * pictures::CREST_POINTS + RIDGES + 122 <= 3300);
 }
 
 /// The window of this Reverb.

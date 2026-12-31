@@ -7800,9 +7800,6 @@ msgstr "来源"
 msgid "Sources edited during the bounce were left in place."
 msgstr "并轨期间编辑过的来源保留在原处。"
 
-msgid "Space"
-msgstr "空间"
-
 msgctxt "key"
 msgid "Space"
 msgstr "空格键"

@@ -27,10 +27,7 @@ mod numbers_tests;
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
-// Until the old panel goes, only tests and pictures open this window.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod reverb;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod space;
 #[cfg(test)]
 mod strike_tests;
@@ -73,8 +70,11 @@ pub(super) struct Family {
 
 impl Family {
     /// None until a device has its new window.
-    pub(super) fn of(_face: Face) -> Option<&'static Self> {
-        None
+    pub(super) fn of(face: Face) -> Option<&'static Self> {
+        match face {
+            Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
+            _ => None,
+        }
     }
 
     pub(super) fn layout(&self, open: Open, room: Pixels) -> Layout {

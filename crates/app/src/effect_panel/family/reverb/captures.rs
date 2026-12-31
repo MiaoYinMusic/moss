@@ -18,7 +18,7 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         "effect-reverb-new",
         preset(|panels, data, cx| load(panels, data, "", cx)),
     ),
-    ("effect-reverb-hall", HALL),
+    ("effect-reverb", HALL),
     (
         "effect-reverb-plate",
         preset(|panels, data, cx| load(panels, data, "Vocal Plate", cx)),

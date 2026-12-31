@@ -191,7 +191,7 @@ struct Swell<'a> {
 /// So many shapes of [`CREST_POINTS`] leave room for the strip of Ducking and the line in Tone in
 /// 3300 points.
 const MOST_CRESTS: usize = 116;
-const CREST_POINTS: usize = 26;
+pub(super) const CREST_POINTS: usize = 26;
 
 /// What comes into a frequency runs along its ridge, and fades until the tail is over. Each is one
 /// thin shape that grows out of the ridge. With Reduce Motion it fades where it has come in.
