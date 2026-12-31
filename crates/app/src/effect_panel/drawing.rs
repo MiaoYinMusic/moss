@@ -137,6 +137,25 @@ pub(super) fn filled(points: &[Pos], color: impl Into<Background>) -> Option<Sha
     Some((line.build().ok()?, color.into()))
 }
 
+/// A surface with round corners.
+pub(super) fn rounded(b: Rect, radius: Pixels, color: impl Into<Background>) -> Option<Shape> {
+    let mut line = PathBuilder::fill();
+    let radii = point(radius, radius);
+    let (across, down) = (point(radius, px(0.)), point(px(0.), radius));
+    line.move_to(b.origin + across);
+    for (before, after) in [
+        (b.top_right() - across, b.top_right() + down),
+        (b.bottom_right() - down, b.bottom_right() - across),
+        (b.bottom_left() + across, b.bottom_left() - down),
+        (b.origin + down, b.origin + across),
+    ] {
+        line.line_to(before);
+        line.arc_to(radii, px(0.), false, true, after);
+    }
+    line.close();
+    Some((line.build().ok()?, color.into()))
+}
+
 /// A place on a line, with a dark ring around it.
 pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
     for (radius, color) in [(radius + 1.5, theme::lcd()), (radius, color)] {

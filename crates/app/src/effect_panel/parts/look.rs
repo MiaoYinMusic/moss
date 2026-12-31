@@ -2,7 +2,8 @@
 
 use super::tags::{Name, Side};
 use super::{Frame, card, heading, placed};
-use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
+use crate::effect_panel::drawing::{Shape, orbit, rounded};
+use crate::effect_panel::{Panel, Pos, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{Handle, Lines, List, Parameters, around, centered, circle};
@@ -635,6 +636,11 @@ pub(in crate::effect_panel) fn detail_card(
                         .children(ids.iter().map(|&id| datum(params, id)))
                 })),
         )
+}
+
+/// The dark ground of a small picture on a card, as its first shape.
+pub(in crate::effect_panel) fn ground(b: super::Rect) -> Option<Shape> {
+    rounded(b, px(5.), rgb(STAGE_OFF[1]))
 }
 
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
