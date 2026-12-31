@@ -129,7 +129,7 @@ pub(in crate::effect_panel) fn names(names: Vec<Name>, taken: Vec<Rect>) -> Canv
         let places = name_places(&grips, taken, Rect::new(Pos::default(), b.size));
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
             for &(index, place) in &places {
-                if let Some(end) = leader(names[index].at, place) {
+                if let Some(end) = leader(&grips[index], place) {
                     let ends = [names[index].at, end].map(|at| b.origin + at);
                     path(w, ends, 1., rgba(LEADER).into());
                 }
@@ -203,10 +203,12 @@ fn moved_into(b: Rect, bounds: Rect) -> Rect {
     Rect::new(point(x.max(bounds.left()), y.max(bounds.top())), b.size)
 }
 
-/// The end of the line from a grip to its name, if one would not see that they belong together.
-fn leader(grip: Pos, name: Rect) -> Option<Pos> {
-    let end = point(grip.x.clamp(name.left(), name.right()), name.center().y);
-    ((end - grip).magnitude() > 23.).then_some(end)
+/// The end of the line from a grip to its name, if one would not see that they belong together. In
+/// the hand both are bright, and a line could run below the names that make room.
+fn leader(grip: &Grip, name: Rect) -> Option<Pos> {
+    let at = grip.at;
+    let end = point(at.x.clamp(name.left(), name.right()), name.center().y);
+    (!grip.is_held && (end - at).magnitude() > 23.).then_some(end)
 }
 
 fn target(at: Pos) -> Rect {
@@ -329,7 +331,7 @@ mod tests {
         // At the right it would stand outside, so it is at the right end of its bounds.
         let place = rect(110., 82., 50., 16.);
         assert_eq!(places(&[grip], &[], within), [Some(place)]);
-        assert_eq!(leader(grip.at, place), Some(point(px(160.), px(90.))));
+        assert_eq!(leader(&grip, place), Some(point(px(160.), px(90.))));
         // Something in its way moves it up or down, and it still stays inside.
         for taken in [rect(100., 80., 60., 20.), rect(100., 40., 60., 70.)] {
             let place = places(&[grip], &[taken], within)[0].unwrap();
@@ -342,14 +344,15 @@ mod tests {
             ..grip
         };
         assert_eq!(places(&[held], &[bounds], within), [Some(place)]);
+        assert_eq!(leader(&held, place), None);
 
         // Beside its grip a name needs no line.
         for place in beside(&grip) {
-            assert_eq!(leader(grip.at, place), None);
+            assert_eq!(leader(&grip, place), None);
         }
-        assert_eq!(leader(grip.at, rect(180., 105., 50., 16.)), None);
+        assert_eq!(leader(&grip, rect(180., 105., 50., 16.)), None);
         let below = rect(180., 106., 50., 16.);
-        assert_eq!(leader(grip.at, below), Some(point(px(200.), px(114.))));
+        assert_eq!(leader(&grip, below), Some(point(px(200.), px(114.))));
     }
 
     #[test]
