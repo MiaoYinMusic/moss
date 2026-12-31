@@ -807,7 +807,7 @@ fn nothing_behind_an_equalizer_depends_on_a_side_chain_that_it_ignores() {
             let p = e.project();
             let (passage, segment) = (&p.passages(bass)[0], &p.segments(bass)[0]);
             let recipe = p.print_recipe(passage, segment).unwrap();
-            let holds_on = p.print_end(passage, segment) > passage.end;
+            let holds_on = p.print_until(passage, segment, None).is_held();
             (p.freeze_key(bass), recipe, holds_on)
         };
         let alone = found(&e);

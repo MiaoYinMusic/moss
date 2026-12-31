@@ -15,8 +15,9 @@ use std::ops::RangeInclusive;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::playback::algorithms::Algorithms;
+use crate::playback::algorithms::Hashed;
 use crate::playback::instrument_renders::hash_of;
+use crate::playback::print_until::PrintUntil;
 use crate::project::logarithms::Logarithms;
 use crate::project::value::{PrintBirth, PrintPiece};
 use crate::{
@@ -24,9 +25,73 @@ use crate::{
     PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
 };
 
-/// For so many frames a print goes on behind the end of its passage, because what is cut there
-/// rings on for a moment. The curves of the effects go on, too.
-pub const PRINT_RINGS_ON: f64 = 0.05 * SAMPLE_RATE;
+/// How much of the song counts in the hash of an effect.
+#[derive(Clone, Copy)]
+pub(super) struct Stretch {
+    start: Ticks,
+    end: Ticks,
+    /// How far the song counts behind the end. `None` if only the time up to the end counts, as in
+    /// all versions up to 0.2.13.
+    behind: Option<PrintUntil>,
+    /// Of a strip that steers, an older print will do. Its owner may have an older Moss, which
+    /// does not make it again.
+    takes_older: bool,
+    hashed: Hashed,
+}
+
+impl Stretch {
+    pub(super) fn to_the_end(start: Ticks, end: Ticks, hashed: Hashed) -> Self {
+        Self {
+            start,
+            end,
+            behind: None,
+            takes_older: true,
+            hashed,
+        }
+    }
+}
+
+/// What a print is found by in the project.
+///
+/// All versions up to 0.2.13 look for this recipe. So a curve counts in it up to the end of the
+/// passage, and it says nothing about new sounds of the same devices. Only the hash of the last
+/// effect has these, what is heard behind the end, and which file has gone in if those versions
+/// would take another one. The others stay as those versions expect them where the print stands in
+/// for a newer one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PrintKey {
+    pub recipe: PrintRecipe,
+    pub effects: Vec<EffectHash>,
+    /// The last hash is not the common one.
+    is_marked: bool,
+}
+
+/// So many bytes of the last hash stay the common ones. By these, whoever has the last effect but
+/// lacks another one can tell whether it is in an older print as it is set now.
+const COMMON: usize = 16;
+
+/// What all of `heard` makes of the last hash.
+fn marked(common: [u8; 32], heard: &[[u8; 32]]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"moss print as it is heard 1");
+    heard.iter().for_each(|it| hash.update(it));
+    let mut last = common;
+    last[COMMON..].copy_from_slice(&hash.finalize()[COMMON..]);
+    last
+}
+
+/// What goes into a print.
+struct Origin<'a> {
+    /// The file that goes in. `None` if that is the passage itself.
+    input: Option<&'a Print>,
+    /// It is as everything is now.
+    is_exact: bool,
+    /// `input`, unless the hashes in it are the common ones of now. What is made from it is known
+    /// by the hashes in it. So nobody makes the same again as long as no other file goes in.
+    known: Option<&'a Print>,
+    /// For each effect through the segment, how far its file follows the song.
+    stretches: Vec<Stretch>,
+}
 
 /// Neighbouring effects with one owner, and Moss's own effects in front of them
 /// and between them.
@@ -132,7 +197,7 @@ pub struct PrintJob {
     /// passage itself.
     pub input: Option<PrintId>,
     pub recipe: PrintRecipe,
-    pub(crate) effects: Vec<EffectHash>,
+    pub(crate) key: PrintKey,
 }
 
 impl PrintJob {
@@ -152,13 +217,15 @@ pub struct NewPrint {
     pub frames: u64,
 }
 
-/// Prints, found by what they were made from. Of several, the newest one.
+/// Prints, found by what they were made from. In each index the newest comes last.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Prints {
     all: BTreeMap<PrintId, (ChangeId, Print)>,
-    by_recipe: BTreeMap<PrintRecipe, PrintId>,
+    by_recipe: BTreeMap<PrintRecipe, Vec<PrintId>>,
     /// By the last effect. The newest last.
     by_effect: BTreeMap<SlotId, Vec<PrintId>>,
+    /// The frames of the longest one.
+    longest: u64,
 }
 
 /// What is hashed. Adding something changes all recipes, and everything would be
@@ -356,36 +423,140 @@ impl Project {
         passages
     }
 
-    /// What was made of a passage by everything through `segment`. `None` if what
-    /// goes in is not known.
+    /// What the file behind `segment` is made of if somebody makes it now, as a hash. `None` if
+    /// that is not known yet.
     ///
     /// It is the same for copies in the same place of a bar, except of what
-    /// [goes with the song](Self::goes_with_the_song).
+    /// [goes with the song](Self::goes_with_the_song), and unless something moves right behind
+    /// them.
     pub fn print_recipe(&self, passage: &Passage, segment: &Segment) -> Option<PrintRecipe> {
-        let found = self.print_hashes(
-            passage,
-            segment,
-            Logarithms::SAME_EVERYWHERE,
-            Algorithms::Numbered,
-        );
-        found.map(|found| found.0)
+        let (_, key) = self.print_of_now(passage, segment)?;
+        self.recipe_with(passage, &key.effects, Hashed::Stored)
     }
 
-    fn print_hashes(
+    /// The print that goes in if somebody makes that file now. `None` if that is the passage
+    /// itself, or if it is not there yet.
+    pub fn print_input(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
+        self.origin(passage, segment).input
+    }
+
+    fn print_of_now(
         &self,
         passage: &Passage,
         segment: &Segment,
+    ) -> Option<(Option<&Print>, PrintKey)> {
+        let origin = self.origin(passage, segment);
+        let with = Logarithms::SAME_EVERYWHERE;
+        let key = self.print_key(passage, segment, &origin.stretches, origin.known, with);
+        Some((origin.input, key?))
+    }
+
+    /// Each effect is only in the file of its own segment, and that follows the song up to a moment
+    /// behind the file that goes in.
+    fn origin(&self, passage: &Passage, segment: &Segment) -> Origin<'_> {
+        let stretch = |segment: &Segment, input| Stretch {
+            behind: Some(self.print_until(passage, segment, input)),
+            ..Stretch::to_the_end(passage.start, passage.end, Hashed::Now)
+        };
+        let mut origin = Origin {
+            input: None,
+            is_exact: true,
+            known: None,
+            stretches: Vec::new(),
+        };
+        if segment.before > 0 {
+            let mut segments = self.segments(passage.track);
+            segments.retain(|before| before.through.len() <= segment.before);
+            for before in &segments {
+                let last = stretch(before, origin.input);
+                origin.stretches.resize(before.through.len(), last);
+                let exact = self.exact(passage, before, &origin);
+                origin.is_exact = exact.is_some();
+                let is_common = exact.as_ref().is_some_and(|(_, key)| !key.is_marked);
+                let print = exact.map(|(print, _)| print);
+                origin.input = print.or_else(|| self.common_print(passage, before, |_| true));
+                origin.known = origin.input.filter(|_| !is_common);
+            }
+        }
+        let last = stretch(segment, origin.input);
+        origin.stretches.resize(segment.through.len(), last);
+        origin
+    }
+
+    /// The key of a print in which each effect hears so much of the song. `known` is the file that
+    /// goes in if its own hashes count.
+    fn print_key(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        stretches: &[Stretch],
+        known: Option<&Print>,
         logarithms: Logarithms,
-        algorithms: Algorithms,
-    ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
-        let start = passage.start;
-        let (end, until) = self.hashed_ends(passage, segment, algorithms);
-        let effects = segment.through.iter().map(|id| {
-            let slot = self.slot(*id)?;
-            let hash = self.effect_hash(slot, start, end, until, logarithms, algorithms)?;
+    ) -> Option<PrintKey> {
+        let mut effects = self.common_effects(passage, segment, Hashed::Stored, logarithms)?;
+        let recipe = self.recipe_with(passage, &effects, Hashed::Stored)?;
+        let slots = segment.through.iter().zip(stretches);
+        let heard =
+            slots.map(|(id, stretch)| self.effect_hash(self.slot(*id)?, *stretch, logarithms));
+        let mut heard = heard.collect::<Option<Vec<_>>>()?;
+        if let Some(known) = known {
+            let in_file = heard.iter_mut().zip(&known.effects);
+            in_file.for_each(|(it, (_, old))| *it = *old);
+        }
+        let behind = stretches.last().and_then(|stretch| stretch.behind);
+        heard.extend(behind.and_then(|behind| self.clock_of_a_hold(passage, behind)));
+        let is_marked = !effects.iter().map(|(_, hash)| hash).eq(&heard);
+        if is_marked {
+            let last = &mut effects.last_mut()?.1;
+            *last = marked(*last, &heard);
+        }
+        Some(PrintKey {
+            recipe,
+            effects,
+            is_marked,
+        })
+    }
+
+    /// Where the song plays on behind the end, its tempo and its time signatures do so, too. The
+    /// recipe has them up to the end. `None` if none begins behind it.
+    fn clock_of_a_hold(&self, passage: &Passage, behind: PrintUntil) -> Option<[u8; 32]> {
+        if !behind.is_held() {
+            return None;
+        }
+        let is_there = |at: Ticks| (passage.end..behind.begins).contains(&at);
+        let tempo = self.tempo.changes().filter(|it| is_there(it.0));
+        let tempo = tempo.map(|(at, bpm)| (at - passage.start, bpm.get().to_bits()));
+        let signatures = self.bars().signatures().filter(|it| is_there(it.0));
+        let signatures = signatures.map(|(at, it)| (at - passage.start, it.beats(), it.unit()));
+        let clock: (Vec<_>, Vec<_>) = (tempo.collect(), signatures.collect());
+        if clock.0.is_empty() && clock.1.is_empty() {
+            return None;
+        }
+        Some(Sha256::digest(postcard::to_stdvec(&clock).ok()?).into())
+    }
+
+    fn common_effects(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        hashed: Hashed,
+        logarithms: Logarithms,
+    ) -> Option<Vec<EffectHash>> {
+        let stretch = Stretch::to_the_end(passage.start, passage.end, hashed);
+        let hash = |id: &SlotId| {
+            let hash = self.effect_hash(self.slot(*id)?, stretch, logarithms)?;
             Some((*id, hash))
-        });
-        let effects: Vec<_> = effects.collect::<Option<_>>()?;
+        };
+        segment.through.iter().map(hash).collect()
+    }
+
+    fn recipe_with(
+        &self,
+        passage: &Passage,
+        effects: &[EffectHash],
+        hashed: Hashed,
+    ) -> Option<PrintRecipe> {
+        let (start, end) = (passage.start, passage.end);
         let bar = self.bars().at(start);
         let signature =
             |(at, it): (Ticks, crate::TimeSignature)| (at - start, it.beats(), it.unit());
@@ -393,8 +564,8 @@ impl Project {
         let later = later.filter(|(at, _)| (start + 1..end).contains(at));
         let first = std::iter::once((bar.start, bar.signature));
         let ingredients = Ingredients {
-            pieces: self.hashed_pieces(passage, algorithms)?,
-            length: passage.end - start,
+            pieces: self.hashed_pieces(passage, hashed)?,
+            length: end - start,
             bpm: self.tempo.bpm_at(start as f64).get().to_bits(),
             signatures: first.chain(later).map(signature).collect(),
             effects: effects.iter().map(|(_, hash)| *hash).collect(),
@@ -404,15 +575,7 @@ impl Project {
         hash.update(b"moss print 1\0");
         hash.update(postcard::to_stdvec(&ingredients).ok()?);
         self.tempo.from(start, end).hash_changes(&mut hash);
-        Some((hash.finalize().into(), effects))
-    }
-
-    /// The most that [`PRINT_RINGS_ON`] can be behind this end. A print without a side chain keeps
-    /// the tempo of its end.
-    fn moment_after(&self, start: Ticks, end: Ticks) -> Ticks {
-        let of_the_song = self.tempo.after_frames(end, PRINT_RINGS_ON);
-        let own = (self.tempo.from(start, end)).after_frames(end - start, PRINT_RINGS_ON);
-        of_the_song.max(own).ceil() as Ticks
+        Some(hash.finalize().into())
     }
 
     /// Whether an instrument plays that sounds different in each place of the song. In a Wave
@@ -489,11 +652,7 @@ impl Project {
         Some(music)
     }
 
-    pub(super) fn hashed_pieces(
-        &self,
-        passage: &Passage,
-        algorithms: Algorithms,
-    ) -> Option<Vec<Piece>> {
+    pub(super) fn hashed_pieces(&self, passage: &Passage, hashed: Hashed) -> Option<Vec<Piece>> {
         Some(match &passage.sound {
             PassageSound::Live { .. } => {
                 let music = self.live_performance(passage)?;
@@ -510,8 +669,9 @@ impl Project {
                         postcard::to_stdvec(&(c.tick - passage.start, c.kind, c.amount)).ok()?,
                     );
                 }
-                // Nothing did so up to 0.2.13.
-                if algorithms == Algorithms::Numbered && self.goes_with_the_song(passage) {
+                // Nothing did so up to 0.2.13. That version would play the file of one place in all
+                // others, too, and not say so. So it must not find it.
+                if hashed != Hashed::Old && self.goes_with_the_song(passage) {
                     let start = passage.start;
                     let frame = self.tempo.frames_at(start as f64);
                     let place = (start, frame, self.bars().at(start).index);
@@ -638,8 +798,10 @@ impl Project {
         )
     }
 
-    /// The very files used by the recipe. Never substitute an older print
-    /// or render while making a permanent file for somebody else.
+    /// The very files used by the recipe, of what begins before `end`. `None` if one of them is not
+    /// there yet: something else must not get into a permanent file for somebody else. Only for a
+    /// print that differs in what is behind its end, or in the algorithm of a device, the newest
+    /// one stands in.
     ///
     /// An instrument of Moss plays its own notes. Those that sound at `start`
     /// already are struck there, as at the left edge of a region.
@@ -649,20 +811,24 @@ impl Project {
         start: Ticks,
         end: Ticks,
     ) -> Option<Vec<(Passage, Option<Printed>)>> {
-        self.detector_passages_with(id, start, end, Algorithms::Numbered)
+        let print_of = |p: &Passage, s: &Segment| {
+            let exact = self.exact_print(p, s);
+            exact.or_else(|| self.common_print(p, s, |_| true))
+        };
+        self.detector_passages_with(id, start, end, &print_of)
     }
 
-    fn detector_passages_with(
-        &self,
+    fn detector_passages_with<'a>(
+        &'a self,
         id: TrackId,
         start: Ticks,
         end: Ticks,
-        algorithms: Algorithms,
+        print_of: &impl Fn(&Passage, &Segment) -> Option<&'a Print>,
     ) -> Option<Vec<(Passage, Option<Printed>)>> {
         if let Some((source, pair)) = self.track(id)?.input {
             // The bus starts with the instrument file, before the main strip's inserts.
             let mut inputs = Vec::new();
-            for (mut p, _) in self.detector_passages_with(source, start, end, algorithms)? {
+            for (mut p, _) in self.detector_passages_with(source, start, end, print_of)? {
                 if let PassageSound::Notes { version, .. } = p.sound
                     && self.version(version)?.outputs.contains_key(&pair)
                 {
@@ -689,15 +855,8 @@ impl Project {
         }
         let mut found = Vec::new();
         for mut p in self.passages(id).into_iter().filter(|p| p.start < end) {
-            let print = segments
-                .last()
-                .and_then(|s| self.print_with_algorithms(&p, s, algorithms));
-            let mut last = p.end;
-            if let Some(print) = print {
-                last = last.max(
-                    p.start + self.tempo.after_frames(p.start, print.frames as f64).ceil() as Ticks,
-                );
-            } else if let PassageSound::Notes {
+            let mut own_end = p.end;
+            if let PassageSound::Notes {
                 version,
                 zero,
                 rings,
@@ -706,15 +865,21 @@ impl Project {
             {
                 let v = self.version(version)?;
                 if rings {
-                    last = last.max(
-                        zero + self
-                            .tempo
-                            .after_frames(zero, v.frames as f64 - v.beat_zero as f64)
-                            .ceil() as Ticks,
-                    );
+                    let frames = v.frames as f64 - v.beat_zero as f64;
+                    let rings_until = zero + self.tempo.after_frames(zero, frames).ceil() as Ticks;
+                    own_end = own_end.max(rings_until);
                 }
             }
-            if last <= start {
+            let ends = |frames: u64| {
+                let ticks = self.tempo.after_frames(p.start, frames as f64).ceil() as Ticks;
+                p.start.saturating_add(ticks).max(p.end)
+            };
+            // To look for a print takes a while, and most passages have died away long ago.
+            if own_end.max(ends(self.prints.longest)) <= start {
+                continue;
+            }
+            let print = segments.last().and_then(|s| print_of(&p, s));
+            if print.map_or(own_end, |print| ends(print.frames)) <= start {
                 continue;
             }
             if !segments.is_empty() && print.is_none() {
@@ -729,31 +894,38 @@ impl Project {
         Some(found)
     }
 
-    /// All curves count up to `until`. What plays counts up to `end`, because nothing that begins
-    /// later is in the print.
+    /// What begins to play at the end or later is not in the print, unless an effect holds a sound
+    /// there. So as a rule only the curves count behind it.
     fn detector_hash(
         &self,
         source: TrackId,
-        start: Ticks,
-        end: Ticks,
-        until: Ticks,
+        stretch: Stretch,
         logarithms: Logarithms,
-        algorithms: Algorithms,
     ) -> Option<[u8; 32]> {
+        let Stretch { start, hashed, .. } = stretch;
+        let end = stretch.behind.map_or(stretch.end, |behind| behind.begins);
+        let print_of = |p: &Passage, s: &Segment| {
+            if hashed == Hashed::Old {
+                return self.print_by(p, s, hashed, |_| true);
+            }
+            let exact = stretch.behind.and_then(|_| self.exact_print(p, s));
+            let common = || self.common_print(p, s, |_| true);
+            exact.or_else(|| stretch.takes_older.then(common)?)
+        };
         let mut hash = Sha256::new();
         hash.update(b"side chain 1");
         hash.update(source.raw().to_le_bytes());
-        let tracks = self.inputs([source], |slot| self.hashed_side_chain(slot, algorithms));
+        let tracks = self.inputs([source], |slot| self.hashed_side_chain(slot, hashed));
         for &id in &tracks {
             let t = self.track(id)?;
-            self.hash_route(id, &tracks, start, until, logarithms, &mut hash)?;
-            for (p, print) in self.detector_passages_with(id, start, end, algorithms)? {
+            self.hash_route(id, &tracks, stretch, logarithms, &mut hash)?;
+            for (p, print) in self.detector_passages_with(id, start, end, &print_of)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
                     hash.update(print.file.0);
                     hash.update(print.gain.to_le_bytes());
                 } else {
-                    hash.update(postcard::to_stdvec(&self.hashed_pieces(&p, algorithms)?).ok()?);
+                    hash.update(postcard::to_stdvec(&self.hashed_pieces(&p, hashed)?).ok()?);
                     if let PassageSound::Notes { version, .. } = p.sound {
                         let v = self.version(version)?;
                         let file = match t.input {
@@ -766,8 +938,8 @@ impl Project {
                 }
             }
             for slot in self.detector_effects(id) {
-                hash.update(self.settings_hash(slot, start, until, algorithms)?);
-                let source = self.hashed_side_chain(slot, algorithms);
+                hash.update(self.settings_hash(slot, stretch)?);
+                let source = self.hashed_side_chain(slot, hashed);
                 hash.update(source.map_or(0, TrackId::raw).to_le_bytes());
             }
         }
@@ -780,8 +952,7 @@ impl Project {
         &self,
         id: TrackId,
         tracks: &BTreeSet<TrackId>,
-        start: Ticks,
-        end: Ticks,
+        stretch: Stretch,
         logarithms: Logarithms,
         hash: &mut Sha256,
     ) -> Option<()> {
@@ -789,7 +960,7 @@ impl Project {
         hash.update(id.raw().to_le_bytes());
         let mut level = |of| {
             if let Some(curve) = self.heard_curve(of) {
-                let course = course(curve, start, end, logarithms);
+                let course = course(curve, stretch, logarithms);
                 let values: Vec<_> = course.iter().map(|p| (p.0, p.1)).collect();
                 let mut level = Sha256::new();
                 level.update(postcard::to_stdvec(&values).unwrap_or_default());
@@ -835,33 +1006,23 @@ impl Project {
         Some(())
     }
 
-    /// `until` is `end`, or how far a print rings on behind it, see [`Self::detector_hash`].
     fn effect_hash(
         &self,
         slot: &Slot,
-        start: Ticks,
-        end: Ticks,
-        until: Ticks,
+        stretch: Stretch,
         logarithms: Logarithms,
-        algorithms: Algorithms,
     ) -> Option<[u8; 32]> {
-        let settings = self.settings_hash(slot, start, until, algorithms)?;
-        let Some(source) = self.hashed_side_chain(slot, algorithms) else {
+        let settings = self.settings_hash(slot, stretch)?;
+        let Some(source) = self.hashed_side_chain(slot, stretch.hashed) else {
             return Some(settings);
         };
         let mut hash = Sha256::new();
         hash.update(settings);
-        hash.update(self.detector_hash(source, start, end, until, logarithms, algorithms)?);
+        hash.update(self.detector_hash(source, stretch, logarithms)?);
         Some(hash.finalize().into())
     }
 
-    pub(super) fn settings_hash(
-        &self,
-        slot: &Slot,
-        start: Ticks,
-        end: Ticks,
-        algorithms: Algorithms,
-    ) -> Option<[u8; 32]> {
+    pub(super) fn settings_hash(&self, slot: &Slot, stretch: Stretch) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
             // Its notes are hashed. This one does not go through the sound.
@@ -883,21 +1044,12 @@ impl Project {
                 hash.update(b"moss instrument");
                 hash.update(number.to_le_bytes());
                 hash.update(hash_of(&slot.knobs).0);
-                for sound in self.sounds(slot.id) {
-                    if let Some(of) = sound.turn_of {
-                        hash.update(b"turn");
-                        // Where that zone is among all, because a copy has other ids.
-                        let place = self.sounds(slot.id).position(|it| it.id == of)?;
-                        hash.update((place as u64).to_le_bytes());
+                if stretch.hashed == Hashed::Old {
+                    for (_, zone) in self.zones(slot.id) {
+                        hash.update(postcard::to_stdvec(zone).ok()?);
                     }
-                    hash.update(postcard::to_stdvec(&sound.zone).ok()?);
-                    if sound.bounce {
-                        hash.update(b"bounce");
-                    }
-                    if let Some(on) = sound.release {
-                        hash.update(b"release");
-                        hash.update([u8::from(on)]);
-                    }
+                } else {
+                    self.hash_sounds(slot.id, &mut hash)?;
                 }
             }
             Device::BuiltIn(effect) => {
@@ -907,7 +1059,7 @@ impl Project {
             }
         }
         let number = self.algorithm(slot);
-        if let Some(number) = number.filter(|_| algorithms == Algorithms::Numbered) {
+        if let Some(number) = number.filter(|_| stretch.hashed == Hashed::Now) {
             hash.update(b"sound");
             hash.update([number]);
         }
@@ -922,7 +1074,7 @@ impl Project {
             };
             hash.update(number.to_le_bytes());
             hash.update([motion_number(curve.motion())]);
-            let course = course(curve, start, end, Logarithms::SAME_EVERYWHERE);
+            let course = course(curve, stretch, Logarithms::SAME_EVERYWHERE);
             for (tick, value, _) in &course {
                 hash.update(tick.to_le_bytes());
                 hash.update(value.to_bits().to_le_bytes());
@@ -933,44 +1085,111 @@ impl Project {
         Some(hash.finalize().into())
     }
 
+    /// What a Sampler plays. Up to 0.2.13, it had only the zones.
+    fn hash_sounds(&self, slot: SlotId, hash: &mut Sha256) -> Option<()> {
+        for sound in self.sounds(slot) {
+            if let Some(of) = sound.turn_of {
+                hash.update(b"turn");
+                // Where that zone is among all, because a copy has other ids.
+                let place = self.sounds(slot).position(|it| it.id == of)?;
+                hash.update((place as u64).to_le_bytes());
+            }
+            hash.update(postcard::to_stdvec(&sound.zone).ok()?);
+            if sound.bounce {
+                hash.update(b"bounce");
+            }
+            if let Some(on) = sound.release {
+                hash.update(b"release");
+                hash.update([u8::from(on)]);
+            }
+        }
+        Some(())
+    }
+
     pub fn print(&self, id: PrintId) -> Option<&Print> {
         self.prints.all.get(&id).map(|(_, print)| print)
     }
 
-    /// Where a recipe ends, and how far its curves go: what goes with the song rings on for a
-    /// moment behind its end. Up to 0.2.13, a print knew nothing of the song there.
-    fn hashed_ends(
-        &self,
-        passage: &Passage,
-        segment: &Segment,
-        algorithms: Algorithms,
-    ) -> (Ticks, Ticks) {
-        if algorithms == Algorithms::LeftOut {
-            return (passage.end, passage.end);
-        }
-        let end = self.print_end(passage, segment);
-        match self.goes_with_the_song(passage) {
-            true => (end, end + self.moment_after(passage.start, end)),
-            false => (end, end),
-        }
-    }
-
     /// The print of a passage behind `segment`, as everything is now.
     pub fn exact_print(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
-        self.print_with_algorithms(passage, segment, Algorithms::Numbered)
+        let (print, _) = self.exact(passage, segment, &self.origin(passage, segment))?;
+        Some(print)
     }
 
-    fn print_with_algorithms(
+    fn exact(
         &self,
         passage: &Passage,
         segment: &Segment,
-        algorithms: Algorithms,
+        origin: &Origin,
+    ) -> Option<(&Print, PrintKey)> {
+        let as_now = |stretch: &Stretch| Stretch {
+            takes_older: false,
+            ..*stretch
+        };
+        let stretches: Vec<_> = origin.stretches.iter().map(as_now).collect();
+        let known = origin.known.filter(|_| origin.is_exact);
+        let mut accepted = self.accepted_logarithms(segment).iter();
+        accepted.find_map(|&with| {
+            let key = self.print_key(passage, segment, &stretches, known, with)?;
+            Some((self.print_with(&key)?, key))
+        })
+    }
+
+    /// The newest one. Its slots may be those of a copy on another track.
+    fn print_with(&self, key: &PrintKey) -> Option<&Print> {
+        let last = |effects: &[EffectHash]| effects.last().map(|(_, hash)| *hash);
+        let mut prints = self.prints_of(key.recipe);
+        prints.find(|print| last(&print.effects) == last(&key.effects))
+    }
+
+    /// The newest print that may have another sound only behind the end of the passage, or because
+    /// it was made with an older algorithm. Up to 0.2.13, Moss takes such a print for exact.
+    fn common_print(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        is_here: impl Fn(FileHash) -> bool,
+    ) -> Option<&Print> {
+        let hashes = self.common_hashes(segment).iter();
+        hashes
+            .copied()
+            .find_map(|hashed| self.print_by(passage, segment, hashed, &is_here))
+    }
+
+    /// The newest print with this stored recipe.
+    fn print_by(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        hashed: Hashed,
+        is_here: impl Fn(FileHash) -> bool,
     ) -> Option<&Print> {
         let mut accepted = self.accepted_logarithms(segment).iter();
-        accepted.find_map(|logarithms| {
-            let (recipe, _) = self.print_hashes(passage, segment, *logarithms, algorithms)?;
-            self.print(*self.prints.by_recipe.get(&recipe)?)
+        accepted.find_map(|&logarithms| {
+            let effects = self.common_effects(passage, segment, hashed, logarithms)?;
+            let recipe = self.recipe_with(passage, &effects, hashed)?;
+            self.prints_of(recipe).find(|print| is_here(print.file))
         })
+    }
+
+    /// How the effects may be hashed in a print that stands in. Only where 0.2.13 and this version
+    /// can differ, there are two ways.
+    fn common_hashes(&self, segment: &Segment) -> &'static [Hashed] {
+        let mut slots = segment.through.iter().filter_map(|id| self.slot(*id));
+        let differs = slots.any(|slot| {
+            slot.side_chain.is_some() || matches!(slot.device, Device::Instrument { number: 2, .. })
+        });
+        match differs {
+            true => &[Hashed::Stored, Hashed::Old],
+            false => &[Hashed::Stored],
+        }
+    }
+
+    /// The newest first.
+    fn prints_of(&self, recipe: PrintRecipe) -> impl Iterator<Item = &Print> {
+        let prints = self.prints.by_recipe.get(&recipe);
+        let prints = prints.into_iter().flatten().rev();
+        prints.filter_map(|id| self.print(*id))
     }
 
     /// How the levels that a side chain hears may have been calculated in a print that still
@@ -1005,12 +1224,13 @@ impl Project {
         }
     }
 
-    /// Parts of an older print that may stand in: the same recordings through the
+    /// An older print that may stand in. If only what is heard behind the end differs, or the
+    /// algorithm of a device, it is the whole one: until the owner of the last effect has a new
+    /// Moss, too, there is no other print, and without one nobody else would hear that effect.
+    /// Otherwise it is parts of one: the same recordings through the
     /// same effects, but trimmed in another way or with other settings. Effects for
     /// which `must_fit` must have the settings of now, because this computer could
-    /// play them right. The algorithm may be an older one: until the owner of the last
-    /// effect has a new Moss, too, there is no other print, and without one nobody else
-    /// would hear that effect.
+    /// play them right.
     pub fn older_print(
         &self,
         passage: &Passage,
@@ -1050,11 +1270,12 @@ impl Project {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
-        // A stale print would hide somebody's new notes. Play them live. Only one from an older
-        // Moss has the notes and the settings of now.
+        if let Some(print) = self.common_print(passage, segment, &is_here) {
+            return Some(vec![self.placed(passage, print)]);
+        }
+        // A stale print would hide somebody's new notes. Play them live.
         if matches!(passage.sound, PassageSound::Live { .. }) {
-            let print = self.print_with_algorithms(passage, segment, Algorithms::LeftOut)?;
-            return is_here(print.file).then(|| vec![self.placed(passage, print)]);
+            return None;
         }
         let candidates = self.prints.by_effect.get(segment.through.last()?)?;
         let pieces = self.pieces(passage)?;
@@ -1063,21 +1284,15 @@ impl Project {
         let whole = matches!(&passage.sound, PassageSound::Audio(spans) if spans.iter().any(|s|
             s.reversed || s.cross_in != crate::FadeType::Out || s.cross_out != crate::FadeType::Out));
         let accepted = self.accepted_logarithms(segment);
-        let start = passage.start;
         let mut now = HashMap::new();
-        let algorithms = [Algorithms::Numbered, Algorithms::LeftOut]
-            .map(|algorithms| (algorithms, self.hashed_ends(passage, segment, algorithms)));
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
-            // Behind the end, a curve can move a slot that has no number, too.
-            let has_two = algorithms[0].1 != algorithms[1].1
-                || slot.side_chain.is_some()
-                || self.algorithm(slot).is_some();
             let mut hashes = Vec::new();
-            for &(algorithms, (end, until)) in &algorithms[..1 + usize::from(has_two)] {
+            for &hashed in self.common_hashes(segment) {
+                let within = Stretch::to_the_end(passage.start, passage.end, hashed);
                 for with in accepted {
                     // A detector may have a print for only one of these recipes.
-                    hashes.extend(self.effect_hash(slot, start, end, until, *with, algorithms));
+                    hashes.extend(self.effect_hash(slot, within, *with));
                 }
             }
             now.insert(*id, hashes);
@@ -1086,10 +1301,14 @@ impl Project {
         // Far back, there is nothing that anybody remembers.
         candidates.take(500).find_map(|print| {
             let effects = print.effects.iter();
+            // The rest of the last one can say more.
+            let is_as_now = |hash: &[u8; 32], now: &Vec<[u8; 32]>| {
+                now.iter().any(|now| now[..COMMON] == hash[..COMMON])
+            };
             let fits = effects.clone().map(|(id, _)| id).eq(&segment.through)
                 && effects
                     .clone()
-                    .all(|(id, hash)| now.get(id).is_none_or(|now| now.contains(hash)));
+                    .all(|(id, hash)| now.get(id).is_none_or(|now| is_as_now(hash, now)));
             (fits && is_here(print.file)).then_some(())?;
             if whole {
                 let db = pieces.first()?.gain_db - print.pieces.first()?.gain_db;
@@ -1207,41 +1426,62 @@ impl Project {
                 if !self.is_settled(&passage, &is_online) {
                     continue;
                 }
-                let mut input = None;
                 for segment in &segments {
-                    let hashes = self.print_hashes(
-                        &passage,
-                        segment,
-                        Logarithms::SAME_EVERYWHERE,
-                        Algorithms::Numbered,
-                    );
-                    let Some((recipe, effects)) = hashes else {
+                    let Some((input, key)) = self.print_of_now(&passage, segment) else {
                         break;
                     };
-                    let is_again = is_mine(segment) && is_wanted_again(*track, &recipe);
-                    if let Some(print) = self.exact_print(&passage, segment)
-                        && !is_again
-                    {
-                        input = Some(print.id);
+                    let Some(recipe) = self.recipe_with(&passage, &key.effects, Hashed::Stored)
+                    else {
+                        break;
+                    };
+                    let is_mine = is_mine(segment);
+                    // One that has older files in it is not exact, but nobody can make a better one.
+                    let is_there = self.print_with(&key).is_some()
+                        || self.exact_print(&passage, segment).is_some();
+                    if is_there && !(is_mine && is_wanted_again(*track, &recipe)) {
                         continue;
                     }
-                    // Whoever comes later in the strip waits for this one.
-                    if is_mine(segment) && planned.insert(recipe) {
+                    if is_mine && planned.insert(recipe) {
                         jobs.push(PrintJob {
                             tempo: self.tempo.from(passage.start, passage.end),
                             passage: passage.clone(),
                             segment: segment.clone(),
-                            input,
+                            input: input.map(|print| print.id),
                             recipe,
-                            effects,
+                            key,
                         });
                     }
-                    break;
+                    // Whoever comes later in the strip waits for this one. But its owner may have
+                    // an older Moss, which does not make it again for what is behind the end.
+                    if is_mine || self.common_print(&passage, segment, |_| true).is_none() {
+                        break;
+                    }
                 }
             }
         }
+        // A new file of a strip that steers comes first if it is made here, too.
+        jobs.retain(|job| !self.is_steered_by(job, &planned));
         jobs.sort_by_key(|job| job.passage.start);
         jobs
+    }
+
+    /// Whether what steers these effects now is one of the files that are `planned`.
+    fn is_steered_by(&self, job: &PrintJob, planned: &HashSet<PrintRecipe>) -> bool {
+        let (passage, segment) = (&job.passage, &job.segment);
+        let input = job.input.and_then(|id| self.print(id));
+        let end = self.print_until(passage, segment, input).begins;
+        self.detector_tracks(segment).into_iter().any(|id| {
+            let segments = self.segments(id);
+            let found = self.detector_passages(id, passage.start, end);
+            let mut steers = found
+                .into_iter()
+                .flatten()
+                .filter(|(_, print)| print.is_some());
+            steers.any(|(passage, _)| {
+                let mut recipes = segments.iter().map(|it| self.print_recipe(&passage, it));
+                recipes.any(|recipe| recipe.is_some_and(|recipe| planned.contains(&recipe)))
+            })
+        })
     }
 
     /// Whether nobody is about to replace the file that goes in.
@@ -1395,8 +1635,8 @@ impl NewPrint {
     pub(crate) fn birth(&self, project: &Project) -> Option<PrintBirth> {
         let passage = &self.job.passage;
         Some(PrintBirth {
-            effects: self.job.effects.clone(),
-            recipe: self.job.recipe,
+            effects: self.job.key.effects.clone(),
+            recipe: self.job.key.recipe,
             file: self.file,
             gain: self.gain,
             bpm: self.bpm.get(),
@@ -1442,6 +1682,7 @@ impl Prints {
         };
         let recipe = print.recipe;
         let last = print.effects.last().map(|(slot, _)| *slot);
+        self.longest = self.longest.max(print.frames);
         if self.all.insert(id, (created, print)).is_some() {
             return;
         }
@@ -1450,22 +1691,24 @@ impl Prints {
             let prints = self.by_effect.entry(last).or_default();
             prints.insert(prints.partition_point(|old| age(old) < age(&id)), id);
         }
-        let newest = match self.by_recipe.get(&recipe) {
-            Some(old) if age(old) > age(&id) => *old,
-            _ => id,
-        };
-        self.by_recipe.insert(recipe, newest);
+        let prints = self.by_recipe.entry(recipe).or_default();
+        prints.insert(prints.partition_point(|old| age(old) < age(&id)), id);
     }
 }
 
 /// A curve between two times, counted from the first. One that stays level is one
 /// value, wherever its points are.
-fn course(
-    curve: &Curve,
-    start: Ticks,
-    end: Ticks,
-    logarithms: Logarithms,
-) -> Vec<(Ticks, f64, Bend)> {
+fn course(curve: &Curve, stretch: Stretch, logarithms: Logarithms) -> Vec<(Ticks, f64, Bend)> {
+    let Stretch { start, end, .. } = stretch;
+    // Only a curve that moves behind the end counts there, so that all other prints still fit. The
+    // effects die away with the values from where the file stops following the song. So a jump
+    // right there counts, but not a line that leaves there.
+    let until = stretch.behind.map(|behind| behind.until);
+    let moves = |until: &Ticks| {
+        !curve.is_level(end as f64, *until as f64 - 0.5)
+            || curve.at(end as f64) != curve.at(*until as f64)
+    };
+    let end = until.filter(moves).unwrap_or(end);
     let (from, to) = (start as f64, end as f64);
     if curve.is_level(from, to) {
         return vec![(0, curve.at_with(from, logarithms), Bend::STRAIGHT)];
@@ -1567,6 +1810,23 @@ fn flex_hash(span: &AudioSpan) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
+impl Project {
+    /// The same print as a Moss up to 0.2.13 makes it.
+    pub(crate) fn print_of_0_2_13(&self, job: &PrintJob) -> PrintJob {
+        let (passage, segment) = (&job.passage, &job.segment);
+        let same = Logarithms::SAME_EVERYWHERE;
+        let effects = self.common_effects(passage, segment, Hashed::Old, same);
+        let effects = effects.unwrap();
+        let key = PrintKey {
+            recipe: self.recipe_with(passage, &effects, Hashed::Old).unwrap(),
+            effects,
+            is_marked: false,
+        };
+        PrintJob { key, ..job.clone() }
+    }
+}
+
+#[cfg(test)]
 mod tempo_tests {
     use super::*;
     use crate::{
@@ -1646,6 +1906,96 @@ mod tempo_tests {
         (e, track, clip, segment)
     }
 
+    /// Up to 0.2.12, Moss took the logarithms of the system for a fader that moves.
+    #[test]
+    fn what_a_mac_has_printed_with_its_logarithms_is_exact_there() {
+        for with in [Logarithms::SAME_EVERYWHERE, Logarithms::OF_THE_SYSTEM] {
+            let (mut e, voice, segment) = song(TrackKind::Audio);
+            let kick = e.add_track(TrackKind::Audio, "", None).unwrap();
+            let drums = e.add_track(TrackKind::Bus, "", None).unwrap();
+            e.set_output(&[kick], drums).unwrap();
+            e.set_side_chain(&segment.through, Some(drums)).unwrap();
+            for (track, file) in [(voice, 1), (kick, 2)] {
+                let recording = NewRecording {
+                    file: FileHash([file; 32]),
+                    frames: 192_000,
+                    beat_zero: 0,
+                    bpm: Some(Bpm::default()),
+                    follow_tempo: false,
+                };
+                e.add_recording(track, recording, 4 * Q, 0, "").unwrap();
+            }
+            // It begins in front of the region and ends with it.
+            let line = [(0, -43.8), (12 * Q, -57.4)];
+            e.add_points(Automated::Volume(kick), &line).unwrap();
+            let p = e.project();
+            let mut jobs = p.print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+            let mut job = jobs.remove(0);
+            let stretches = p.origin(&job.passage, &segment).stretches;
+            let key = p.print_key(&job.passage, &segment, &stretches, None, with);
+            let is_same = key.as_ref() == Some(&job.key);
+            job.key = key.unwrap();
+            let bpm = p.bpm();
+            let print = NewPrint {
+                job,
+                file: FileHash([9; 32]),
+                gain: 1.,
+                bpm,
+                frames: 192_000,
+            };
+            e.publish_print(&print).unwrap();
+            let p = e.project();
+            let found = p.exact_print(&p.passages(voice)[0], &segment);
+            assert_eq!(found.is_some(), is_same || cfg!(target_os = "macos"));
+        }
+    }
+
+    /// A song with a side chain and many regions was too slow to edit.
+    #[test]
+    fn a_side_chain_looks_only_for_prints_that_can_still_sound() {
+        let (mut e, kick, _) = song(TrackKind::Audio);
+        for (number, file) in [3, 2, 2, 2, 2, 2].into_iter().enumerate() {
+            let recording = NewRecording {
+                file: FileHash([file; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: Some(Bpm::default()),
+                follow_tempo: false,
+            };
+            let start = 8 * Q * number as Ticks;
+            e.add_recording(kick, recording, start, 0, "").unwrap();
+        }
+        let p = e.project();
+        let jobs = p.print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+        let publish = |e: &mut Editor, job: &PrintJob, frames| {
+            e.publish_print(&NewPrint {
+                job: job.clone(),
+                file: FileHash([9; 32]),
+                gain: 1.,
+                bpm: Bpm::default(),
+                frames,
+            })
+            .unwrap();
+        };
+        jobs.iter().for_each(|job| publish(&mut e, job, 98_400));
+        let look = |e: &Editor| {
+            let p = e.project();
+            let looked_for = std::cell::Cell::new(0);
+            let print_of = |passage: &Passage, segment: &Segment| {
+                looked_for.set(looked_for.get() + 1);
+                p.exact_print(passage, segment)
+            };
+            let last = p.passages(kick).pop().unwrap();
+            let found = p.detector_passages_with(kick, last.start, last.end, &print_of);
+            let found = found.unwrap().into_iter().map(|(p, _)| p.start / (8 * Q));
+            (looked_for.get(), found.collect::<Vec<_>>())
+        };
+        assert_eq!(look(&e), (1, vec![5]));
+        // An echo of the first one goes on into the last.
+        publish(&mut e, &jobs[0], 48_000 * 60);
+        assert_eq!(look(&e).1, [0, 5]);
+    }
+
     #[test]
     fn an_old_print_can_hear_another_old_print() {
         let (mut e, voice, _) = song(TrackKind::Audio);
@@ -1675,39 +2025,14 @@ mod tempo_tests {
             };
             e.add_recording(track, recording, 0, 0, "").unwrap();
         }
-        let legacy_hashes = |p: &Project, passage: &Passage, segment: &Segment| {
-            p.print_hashes(
-                passage,
-                segment,
-                Logarithms::SAME_EVERYWHERE,
-                Algorithms::LeftOut,
-            )
-            .unwrap()
-        };
         for (track, file) in [(key, 4), (voice, 5)] {
-            let mut p = e.project().clone();
-            if track == voice {
-                // Let the fixture name the old detector file even with numbered lookup.
-                let passage = &p.passages(key)[0];
-                let segment = &p.segments(key)[0];
-                let (old, _) = legacy_hashes(&p, passage, segment);
-                let id = p.prints.by_recipe[&old];
-                let numbered = p.print_recipe(passage, segment).unwrap();
-                p.prints.by_recipe.insert(numbered, id);
-            }
-            let passage = p.passages(track).remove(0);
-            let segment = p.segments(track).remove(0);
-            let (recipe, effects) = legacy_hashes(&p, &passage, &segment);
-            let tempo = p.tempo().from(passage.start, passage.end);
-            let bpm = tempo.first();
-            let job = PrintJob {
-                tempo,
-                passage,
-                segment,
-                input: None,
-                recipe,
-                effects,
-            };
+            let p = e.project();
+            // Otherwise the voice waits for a new file of the keys.
+            let can_run = |device: &Device| track == key || device.name() != "Reverb";
+            let jobs = p.print_jobs(e.me(), can_run, |_| true, |_, _| false);
+            let mut jobs = jobs.into_iter().filter(|job| job.passage.track == track);
+            let job = p.print_of_0_2_13(&jobs.next().unwrap());
+            let bpm = job.tempo.first();
             e.publish_print(&NewPrint {
                 job,
                 file: FileHash([file; 32]),
@@ -1724,9 +2049,12 @@ mod tempo_tests {
         let p = e.project();
         let passage = &p.passages(voice)[0];
         let segment = &p.segments(voice)[0];
-        assert!(
-            p.detector_passages(key, passage.start, passage.end)
-                .is_none()
+        // What is made now hears the old file, too, as long as there is no other.
+        let heard = p.detector_passages(key, passage.start, passage.end);
+        let file = |found: &(Passage, Option<Printed>)| found.1.as_ref().unwrap().file;
+        assert_eq!(
+            heard.unwrap().iter().map(file).collect::<Vec<_>>(),
+            [FileHash([4; 32])]
         );
         assert!(p.exact_print(passage, segment).is_none());
         // The listener can run only the Compressor and has received both files.
@@ -1824,7 +2152,8 @@ mod tempo_tests {
             (Motion::Straight, vec![(0, 0.2), (100, 0.8), (100, 0.1)], 3),
         ] {
             let curve = Curve::new(motion, points).unwrap();
-            let course = course(&curve, 0, 100, Logarithms::SAME_EVERYWHERE);
+            let stretch = Stretch::to_the_end(0, 100, Hashed::Now);
+            let course = course(&curve, stretch, Logarithms::SAME_EVERYWHERE);
             assert_eq!(course.len(), len, "{course:?}");
         }
     }
@@ -1892,13 +2221,11 @@ mod tempo_tests {
         };
         e.add_notes(source, &[note(60)]).unwrap();
         let segment = e.project().segments(track).remove(0);
-        let mut old = job(&e);
-        assert!(matches!(old.passage.sound, PassageSound::Live { .. }));
-        let same = Logarithms::SAME_EVERYWHERE;
-        let hashes = (e.project()).print_hashes(&old.passage, &segment, same, Algorithms::LeftOut);
-        let now = old.recipe;
-        (old.recipe, old.effects) = hashes.unwrap();
-        assert_ne!(old.recipe, now);
+        let now = job(&e);
+        assert!(matches!(now.passage.sound, PassageSound::Live { .. }));
+        let old = e.project().print_of_0_2_13(&now);
+        assert_eq!(old.key.recipe, now.key.recipe);
+        assert_ne!(old.key.effects, now.key.effects);
         publish(&mut e, old);
 
         let older = |e: &Editor, is_here: bool| {
@@ -1940,26 +2267,23 @@ mod tempo_tests {
         });
         let eq = e.add_slot(bass, eq, Some(0), None).unwrap();
         e.set_side_chain(&[eq], Some(kick)).unwrap();
-        let mut old = job(&e);
-        let (now, end) = (old.effects.clone(), old.passage.end);
-        let (same, left_out) = (Logarithms::SAME_EVERYWHERE, Algorithms::LeftOut);
-        let p = e.project();
-        let settings = p.settings_hash(p.slot(eq).unwrap(), 0, end, left_out);
-        let heard = p.detector_hash(kick, 0, end, end, same, left_out);
-        let mut hash = Sha256::new();
-        hash.update(settings.unwrap());
-        hash.update(heard.unwrap());
-        let place = old.effects.iter_mut().find(|(id, _)| *id == eq).unwrap();
-        place.1 = hash.finalize().into();
-        assert_ne!(old.effects, now);
-        old.recipe = [7; 32];
-        publish(&mut e, old);
-
-        let p = e.project();
-        let (passage, segment) = (&p.passages(bass)[0], &p.segments(bass)[0]);
-        assert!(p.exact_print(passage, segment).is_none());
-        let older = p.older_print(passage, segment, |slot| slot == eq, |_| true);
-        assert!(older.is_some());
+        let now = job(&e);
+        let mut old = e.project().print_of_0_2_13(&now);
+        assert_ne!(old.key.recipe, now.key.recipe);
+        assert_ne!(old.key.effects, now.key.effects);
+        let same_length = old.key.recipe;
+        // One for a longer region comes first, then one for this.
+        for recipe in [[7; 32], same_length] {
+            old.key.recipe = recipe;
+            publish(&mut e, old.clone());
+            let p = e.project();
+            let (passage, segment) = (&p.passages(bass)[0], &p.segments(bass)[0]);
+            assert!(p.exact_print(passage, segment).is_none());
+            let common = p.common_print(passage, segment, |_| true);
+            assert_eq!(common.is_some(), recipe == same_length);
+            let older = p.older_print(passage, segment, |slot| slot == eq, |_| true);
+            assert!(older.is_some());
+        }
     }
 
     /// The same behind Drums and a Sampler, which also have a new sound. The Synth has none.
@@ -1987,14 +2311,11 @@ mod tempo_tests {
             };
             e.add_notes(source, &[note]).unwrap();
             let segment = e.project().segments(track).remove(0);
-            let mut old = job(&e);
-            assert!(matches!(old.passage.sound, PassageSound::Live { .. }));
-            let same = Logarithms::SAME_EVERYWHERE;
-            let hashes =
-                (e.project()).print_hashes(&old.passage, &segment, same, Algorithms::LeftOut);
-            let now = old.recipe;
-            (old.recipe, old.effects) = hashes.unwrap();
-            assert_eq!(old.recipe != now, is_new, "{name}");
+            let now = job(&e);
+            assert!(matches!(now.passage.sound, PassageSound::Live { .. }));
+            let old = e.project().print_of_0_2_13(&now);
+            assert_eq!(old.key.recipe, now.key.recipe, "{name}");
+            assert_eq!(old.key.effects != now.key.effects, is_new, "{name}");
             publish(&mut e, old);
             let found = |e: &Editor| {
                 let p = e.project();
@@ -2042,16 +2363,12 @@ mod tempo_tests {
             ] {
                 e.add_points(Automated::Knob(of.0, of.1), &points).unwrap();
             }
-            let mut old = job(&e);
-            let same = Logarithms::SAME_EVERYWHERE;
-            (old.recipe, old.effects) = (e.project())
-                .print_hashes(&old.passage, &old.segment, same, Algorithms::LeftOut)
-                .unwrap();
+            let old = e.project().print_of_0_2_13(&job(&e));
             publish(&mut e, old);
             let p = e.project();
             assert_eq!(p.algorithm(p.slot(first).unwrap()), None);
             let (passage, segment) = (&p.passages(track)[0], &p.segments(track)[0]);
-            assert!(p.print_end(passage, segment) > end);
+            assert!(p.print_until(passage, segment, None).begins > end);
             let is_mine = |slot| slot == first || slot == reverb;
             let older = p.older_print(passage, segment, is_mine, |_| true);
             assert!(older.is_some(), "{name}");
@@ -2078,12 +2395,11 @@ mod tempo_tests {
             hold: Default::default(),
         };
         e.add_notes(source, &[note]).unwrap();
-        let mut old = job(&e);
-        assert!(e.project().goes_with_the_song(&old.passage));
-        let same = Logarithms::SAME_EVERYWHERE;
-        (old.recipe, old.effects) = (e.project())
-            .print_hashes(&old.passage, &old.segment, same, Algorithms::LeftOut)
-            .unwrap();
+        let now = job(&e);
+        assert!(e.project().goes_with_the_song(&now.passage));
+        let old = e.project().print_of_0_2_13(&now);
+        // That version would play the new file in each place, so it must not find it.
+        assert_ne!(old.key.recipe, now.key.recipe);
         publish(&mut e, old);
         for bar in [0, 1] {
             let p = e.project();
@@ -2137,30 +2453,12 @@ mod tempo_tests {
                 .unwrap()
         };
         let kick_now = current(kick);
-        let mut kick_old = kick_now.clone();
+        let kick_old = e.project().print_of_0_2_13(&kick_now);
         let mut pad_old = current(pad);
         let gate = pad_old.segment.through[0];
         e.set_side_chain(&[gate], Some(kick)).unwrap();
-        let same = Logarithms::SAME_EVERYWHERE;
-        (kick_old.recipe, kick_old.effects) = e
-            .project()
-            .print_hashes(
-                &kick_old.passage,
-                &kick_old.segment,
-                same,
-                Algorithms::LeftOut,
-            )
-            .unwrap();
         publish(&mut e, kick_old);
-        (pad_old.recipe, pad_old.effects) = e
-            .project()
-            .print_hashes(
-                &pad_old.passage,
-                &pad_old.segment,
-                same,
-                Algorithms::LeftOut,
-            )
-            .unwrap();
+        pad_old = e.project().print_of_0_2_13(&pad_old);
         publish(&mut e, pad_old.clone());
 
         let p = e.project();
@@ -2170,13 +2468,16 @@ mod tempo_tests {
             .unwrap();
         assert_eq!(older[0].file, FileHash([9; 32]));
         assert!(p.exact_print(passage, segment).is_none());
-        assert!(
-            p.detector_passages(kick, passage.start, passage.end)
-                .is_none()
-        );
+        // The Gate has to wait for the new file of the kick, because that is made here.
         let waiting = jobs(&e);
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0], kick_now);
+        // If somebody else makes it, nobody knows whether they will, so the old one goes in.
+        let not_the_limiter = |device: &Device| device.name() != "Limiter";
+        let p = e.project();
+        let others = p.print_jobs(e.me(), not_the_limiter, |_| true, |_, _| false);
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].passage.track, pad);
 
         publish(&mut e, kick_now);
         let p = e.project();
@@ -2188,6 +2489,6 @@ mod tempo_tests {
         let jobs = jobs(&e);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].passage.track, pad);
-        assert_ne!(jobs[0].recipe, pad_old.recipe);
+        assert_ne!(jobs[0].key.effects, pad_old.key.effects);
     }
 }

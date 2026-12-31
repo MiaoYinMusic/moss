@@ -60,8 +60,9 @@ pub use editor::{
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
 pub use playback::freeze_key::{FreezeKey, LONGEST_TAIL_SECONDS};
 pub use playback::instrument_renders::{Fit, RenderJob};
+pub use playback::print_until::{PRINT_RINGS_ON, PrintUntil};
 pub use playback::track_renders::{
-    NewPrint, PRINT_RINGS_ON, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
+    NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
 };
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
 #[cfg(any(test, feature = "clip-visits"))]

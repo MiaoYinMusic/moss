@@ -513,8 +513,9 @@ impl Gathering<'_> {
                 for segment in &segments {
                     if let Some(print) = project.exact_print(&passage, segment) {
                         self.keep(print.id);
-                        continue;
                     }
+                    // Also behind an exact one: the recipe of what this strip steers names the
+                    // newest that differs only behind the end.
                     let older = project.older_print(&passage, segment, |_| false, |_| true);
                     for printed in older.into_iter().flatten() {
                         self.keep(printed.print);
