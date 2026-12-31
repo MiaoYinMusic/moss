@@ -38,7 +38,7 @@ You can write numeric values and positions back as you read them. `text` gives a
 
 In `read zones`, `loop_in_release: null` keeps the rule from Moss 0.2.14 and earlier. The forward loop is shorter by its crossfade. Pass `null` to `set_zone` to keep that rule. Both `true` and `false` give the loop its full length.
 
-Use `read project` for the main track and subtracks of a [track stack](editing.md#edit-several-channel-strips-at-once). Each track has `stack`. Main tracks have `stack_kind` and `subtracks`. Tracks in a Folder Stack also have `effective_volume_db`. If the mute of a stack keeps a track silent, `muted_by` names that stack, and `muted` still tells only its own mute.
+Use `read project` for the main track and subtracks of a [track stack](editing.md#edit-several-channel-strips-at-once). Each track has `stack`. Main tracks have `stack_kind` and `subtracks`. Tracks in a Folder Stack also have `effective_volume_db`. `muted` tells only a track’s own mute. If that is off and the mute of a stack keeps the track silent, `muted_by` names the stack.
 
 A track with `freeze` is [frozen](editing.md#freeze-tracks) on this Mac (`frozen`), on its way there (`freezing`), or plays live again because it sounds different since (`changed`). `read strip` gives the same field.
 
