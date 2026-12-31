@@ -371,19 +371,19 @@ impl Panels {
             }
             if let Some(event) = view.panel.update(cx, |p, cx| {
                 p.loading = None;
-                let edit = p.parameters.update(cx, |p, _| p.finish());
+                let edit = p.parameters.update(cx, |p, _| p.finish(is_there));
                 edit.map(|edit| p.event(edit, cx))
             }) {
                 cx.emit(event);
             }
             if let Some(event) = view.panel.update(cx, |p, cx| {
-                let edit = p.numbers.as_ref()?.update(cx, |p, _| p.finish())?;
+                let edit = p.numbers.as_ref()?.update(cx, |p, _| p.finish(is_there))?;
                 p.number_event(&edit, cx)
             }) {
                 cx.emit(event);
             }
             let amounts = view.panel.read(cx).amounts.clone();
-            let edit = amounts.and_then(|p| p.update(cx, |p, _| p.finish()));
+            let edit = amounts.and_then(|p| p.update(cx, |p, _| p.finish(is_there)));
             if let Some(edit) = edit {
                 cx.emit(PanelEvent::edit(slot, edit));
             }

@@ -477,7 +477,7 @@ fn hiding_the_second_axis_finishes_once(cx: &mut TestAppContext) {
                 finished: true
             })
         );
-        assert!(p.finish().is_none());
+        assert!(p.finish(true).is_none());
     });
     assert!(events.try_recv().is_err());
 }

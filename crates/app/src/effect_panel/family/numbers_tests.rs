@@ -257,6 +257,20 @@ fn a_pull_at_an_own_number_ends_with_the_page_and_escape_gives_it_up(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_device_that_is_gone_gets_nothing_of_an_own_number(cx: &mut TestAppContext) {
+    let song = data(MidiEffect::Chord, &stored(60, &[50, 57]));
+    let (panels, cx) = open(cx, song, &CHORD);
+    let mut events = cx.events(&panels);
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let at = center(cx, "knob-1");
+    cx.simulate_mouse_down(at, left, none);
+    cx.simulate_mouse_move(at - point(px(0.), px(20.)), left, none);
+    panels.update(cx, |panels, cx| panels.set_data(Vec::new(), cx));
+    cx.simulate_mouse_up(at, left, none);
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
 fn a_menu_that_stands_for_two_knobs_turns_both_in_one_step(cx: &mut TestAppContext) {
     let song = data(MidiEffect::Transposer, &[(3021, 0.), (4289, 5.)]);
     let (panels, cx) = open(cx, song, &TRANSPOSER);
@@ -297,6 +311,7 @@ fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestApp
         chosen: |_, _| None,
         draw: |_, _, _| div(),
         choose: |_, _, _| (),
+        end: |_, _, _| (),
         head: |_, _| div(),
         free: |_| Vec::new(),
     };
@@ -311,7 +326,6 @@ fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestApp
         cx.run_until_parked();
     };
     toggle(cx);
-        end: |_, _, _| (),
     assert_eq!(name_in_focus(cx), "Chords");
     toggle(cx);
     assert_eq!(name_in_focus(cx), "Voice 2");

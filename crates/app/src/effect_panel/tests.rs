@@ -565,7 +565,7 @@ fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
     else {
         panic!()
     };
-    view.update(cx, |v, cx| v.set_data(Vec::new(), cx));
+    view.update(cx, |v, cx| v.close(7, cx));
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
     assert_eq!(
         events.try_recv().unwrap(),
@@ -575,6 +575,31 @@ fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
             finished: true
         }
     );
+    assert!(events.try_recv().is_err());
+}
+
+/// A friend has removed it, or has frozen the track.
+#[gpui::test]
+fn a_device_that_goes_during_a_drag_gets_no_last_value(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, Effect::Gain);
+    let mut events = cx.events(&view);
+    let at = center(cx, "knob-0");
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.simulate_mouse_move(at - point(px(0.), px(20.)), MouseButton::Left, none);
+    let PanelEvent::Turn {
+        finished: false, ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!("one hears the hand");
+    };
+    view.update(cx, |panels, cx| panels.set_data(Vec::new(), cx));
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    let last = PanelEvent::LetGo {
+        slot: 7,
+        knobs: vec![0],
+    };
+    assert_eq!(events.try_recv().unwrap(), last);
     assert!(events.try_recv().is_err());
 }
 
@@ -2197,6 +2222,28 @@ fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppCont
     }
 }
 
+#[gpui::test]
+fn a_quick_tap_lets_go_of_its_pad(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut layer = Panels::default();
+        layer.open(
+            PanelData {
+                effect: Face::Instrument(Instrument::Drums),
+                ..data(Effect::Gain)
+            },
+            cx,
+        );
+        layer
+    });
+    cx.simulate_resize(MIN_WINDOW);
+    let mut events = cx.events(&view);
+    let pad = center(cx, "pad-38");
+    tap(cx, pad);
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 38));
+    assert!(events.try_recv().is_err());
+}
+
 /// “V” hides all panels, also while the button is down on a pad.
 #[gpui::test]
 fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
@@ -2222,28 +2269,6 @@ fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
     assert_eq!(
         events.try_recv().ok(),
         Some(PanelEvent::Release(7, 38)),
-#[gpui::test]
-fn a_quick_tap_lets_go_of_its_pad(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut layer = Panels::default();
-        layer.open(
-            PanelData {
-                effect: Face::Instrument(Instrument::Drums),
-                ..data(Effect::Gain)
-            },
-            cx,
-        );
-        layer
-    });
-    cx.simulate_resize(MIN_WINDOW);
-    let mut events = cx.events(&view);
-    let pad = center(cx, "pad-38");
-    tap(cx, pad);
-    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
-    assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 38));
-    assert!(events.try_recv().is_err());
-}
-
         "the note sounds on"
     );
 }

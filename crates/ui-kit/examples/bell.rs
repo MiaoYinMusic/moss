@@ -48,7 +48,7 @@ impl Bell {
         }
     }
     fn close(&mut self, cx: &mut Context<Self>) {
-        if let Some(edit) = self.params.update(cx, |p, _| p.finish()) {
+        if let Some(edit) = self.params.update(cx, |p, _| p.finish(true)) {
             self.edit(&edit, cx);
         }
     }

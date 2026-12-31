@@ -366,13 +366,20 @@ impl Parameters {
     }
 
     /// The owner must take and deliver the last preview before dropping the panel.
-    /// Dropping it alone loses the final edit.
+    /// Dropping it alone loses the final edit. `keep` is false when the device is gone.
     #[must_use]
-    pub fn finish(&mut self) -> Option<Edit> {
-        let d = self.drag.take()?;
-        (!d.turns.is_empty()).then_some(Edit::Turn {
-            values: d.turns,
-            finished: true,
+    pub fn finish(&mut self, keep: bool) -> Option<Edit> {
+        let values = self.drag.take()?.turns;
+        if values.is_empty() {
+            return None;
+        }
+        Some(if keep {
+            Edit::Turn {
+                values,
+                finished: true,
+            }
+        } else {
+            Edit::LetGo(values.into_iter().map(|(id, _)| id).collect())
         })
     }
 
@@ -456,7 +463,7 @@ impl Parameters {
         {
             self.open_choices(id, cx);
         }
-        if let Some(edit) = self.finish() {
+        if let Some(edit) = self.finish(true) {
             cx.emit(edit);
         }
         cx.notify();
@@ -609,7 +616,7 @@ impl Parameters {
             .is_some_and(|d| ids.contains(&d.id) || ids.iter().any(|&id| d.holds(id)))
         {
             cx.notify();
-            return self.finish();
+            return self.finish(true);
         }
         let id = self.edit.as_ref()?.id;
         if !ids.contains(&id) {

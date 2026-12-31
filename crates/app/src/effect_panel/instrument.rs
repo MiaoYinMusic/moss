@@ -250,7 +250,7 @@ impl Panel {
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
                             if p.selection.pad != i
-                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish())
+                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish(true))
                             {
                                 cx.emit(PanelEvent::edit(p.data.slot, edit));
                             }
