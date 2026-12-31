@@ -544,6 +544,17 @@ impl PluginHost for FakePlugins {
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        self.load_routed(plugin, config, offline, false, 0)
+    }
+
+    fn load_routed(
+        &self,
+        plugin: &moss_project_model::Device,
+        config: AudioConfig,
+        offline: bool,
+        _side_chain: bool,
+        outputs: u16,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         if self.is_broken.get() || !self.is_installed(plugin) {
             let error = PluginError::NotStarted("it is broken".into());
             return Box::pin(future::ready(Err(error)));
@@ -594,7 +605,7 @@ impl PluginHost for FakePlugins {
             true => Box::new(FakeOrgan {
                 is_endless: self.are_endless.get(),
                 holds: offline.then(|| self.holds_renders.clone()),
-                ..FakeOrgan::new(settings, config.sample_rate)
+                ..FakeOrgan::new(settings, config.sample_rate, outputs)
             }),
             false => Box::new(FakeGain {
                 settings,
@@ -980,6 +991,7 @@ impl LoadedPlugin for Loaded {
 /// does not depend on how time is cut into blocks.
 struct FakeOrgan {
     output: [f32; moss_audio_engine::MAX_BLOCK],
+    output_mask: u16,
     settings: Arc<Settings>,
     rate: f64,
     keys: [Tone; 128],
@@ -1004,10 +1016,11 @@ struct Tone {
 const GLIDE: f32 = 0.004;
 
 impl FakeOrgan {
-    fn new(settings: Arc<Settings>, rate: f64) -> Self {
+    fn new(settings: Arc<Settings>, rate: f64, output_mask: u16) -> Self {
         Self {
             settings,
             rate,
+            output_mask,
             keys: [Tone::default(); 128],
             output: [0.; moss_audio_engine::MAX_BLOCK],
             sustain: false,
@@ -1081,6 +1094,9 @@ impl AudioProcessor for FakeOrgan {
     }
 
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        if pair >= 16 || self.output_mask & (1 << pair) == 0 {
+            return;
+        }
         for i in 0..l.len() {
             l[i] = self.output[i] * f32::from(pair) * 0.25;
             r[i] = -l[i];

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
 use moss_plugin_host::{AudioConfig, Health, Timing};
-use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
+use moss_project_model::{Automated, EditError, FileHash, PluginFormat, Project, SlotId, TrackId};
 
 use super::built_in_effects::{SlotIndices, table_curves, unknown_in};
 use super::live_instance::{Event, Leaving, Live, Phase};
@@ -151,10 +151,11 @@ impl Slots {
                 0
             };
             let rebuild = live.build != build;
-            let is_other = matches!(
-                live.device.plugin_key(),
-                Some(moss_project_model::PluginKey::Vst3(_))
-            ) && (connected != live.side_chain || outputs != live.outputs);
+            let is_other = match live.device.plugin().map(|plugin| &plugin.format) {
+                Some(PluginFormat::Vst3) => connected != live.side_chain || outputs != live.outputs,
+                Some(PluginFormat::Clap) => outputs != live.outputs,
+                _ => false,
+            };
             if !is_other {
                 live.saving_route = None;
             }

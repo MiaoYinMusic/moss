@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, Clip, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Point,
-    Project, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    Automated, Bend, Clip, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin,
+    PluginFormat, Point, Project, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
     BounceRange, BounceResult, BounceSource, Destination, Effect, EqBand, ExportOptions, FileState,
@@ -4047,12 +4047,11 @@ fn side_chains_and_output_pairs_are_heard_while_playing() {
         .outputs
         .replace(vec!["Main".into(), "Room".into()]);
     let (kit, slot) = anna.add_instrument("Kit");
-    anna.until("output names", |s| {
+    anna.until("output names and starting settings", |s| {
         s.project()
             .slot(slot)
-            .is_some_and(|s| s.output_names.len() == 2)
+            .is_some_and(|s| s.output_names.len() == 2 && s.state.is_some())
     });
-    let room = anna.edit(|e| e.add_output_bus(kit)).unwrap();
     play_notes(&mut anna, kit, 0, &[60; 4]);
     let (voice, _) = sing(&mut anna, 1);
     let second = Duration::from_secs(1);
@@ -4076,6 +4075,7 @@ fn side_chains_and_output_pairs_are_heard_while_playing() {
     let main = listen(&mut anna);
     assert!(main > 0.05);
     anna.solo_nothing();
+    let room = anna.edit(|e| e.add_output_bus(kit)).unwrap();
     anna.solo_tracks(&[room], true);
     let pair = listen(&mut anna);
     assert!((pair - 0.25 * main).abs() < 0.005, "{pair} of {main}");
@@ -4087,6 +4087,87 @@ fn side_chains_and_output_pairs_are_heard_while_playing() {
         .unwrap();
     let keyed = listen(&mut anna);
     assert!(keyed > 0.2 * 0.25 * main && keyed < 0.41 * 0.25 * main);
+}
+
+#[test]
+fn clap_output_pairs_are_heard_when_connected_and_reconnected() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let kit = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    let plugin = Plugin {
+        format: PluginFormat::Clap,
+        id: "test.organ".into(),
+        ..instrument()
+    };
+    let slot = rig.insert_plugin(kit, plugin, None).unwrap();
+    play_notes(&mut rig, kit, 0, &[60]);
+    rig.until("the organ and its outputs are ready", |s| {
+        let device = s.project().slot(slot).unwrap();
+        s.slot_state(slot).status == SlotStatus::Ready
+            && device.state.is_some()
+            && device.output_names.len() == 2
+    });
+    assert_eq!(rig.project().output_mask(kit), 0);
+    turn(&mut rig, slot, 128);
+
+    let second = Duration::from_secs(1);
+    let listen = |rig: &mut Rig, track| {
+        rig.solo_tracks(&[track], true);
+        rig.until("the organ is ready", |s| {
+            s.slot_state(slot).status == SlotStatus::Ready
+        });
+        // Let the solo faders settle in the offline engine before starting at frame zero.
+        rig.advance(second);
+        rig.play_from(0);
+        rig.tick();
+        let heard = rig.advance(second);
+        rig.stop();
+        rig.solo_tracks(&[track], false);
+        heard
+    };
+    let main = listen(&mut rig, kit);
+    assert!(peak(&main) > 0.05);
+    let (frames, _) = main.as_chunks::<2>();
+    let room_sound: Vec<_> = frames
+        .iter()
+        .flat_map(|[left, _]| [left * 0.25, -left * 0.25])
+        .collect();
+    let connect = |rig: &mut Rig, other| {
+        let loads = rig.plugins.loads.get();
+        let room = rig.edit(|e| e.add_output_bus(kit)).unwrap();
+        assert_eq!(rig.project().track(room).unwrap().input, Some((kit, 1)));
+        assert_same_sound(&room_sound, &listen(rig, room));
+        assert_eq!(rig.plugins.loads.get(), loads + 1);
+        assert_eq!(rig.plugin().knob(), 128);
+        assert_eq!(rig.plugin().other(), other);
+        room
+    };
+
+    let room = connect(&mut rig, 0);
+    let loads = rig.plugins.loads.get();
+    rig.plugin().turn_other(42);
+    rig.edit(|e| e.remove_output_bus(kit)).unwrap();
+    assert!(rig.project().track(room).is_none());
+    until([&mut rig], "the organ has restarted", |[rig]| {
+        rig.plugins.loads.get() > loads && rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    assert_eq!(rig.plugin().other(), 42);
+    assert_same_sound(&main, &listen(&mut rig, kit));
+    assert_eq!(rig.plugins.loads.get(), loads + 1);
+
+    let room = connect(&mut rig, 42);
+    let full_sound: Vec<_> = main.iter().zip(&room_sound).map(|(a, b)| a + b).collect();
+    assert_same_sound(&full_sound, &listen(&mut rig, kit));
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+    assert!(rig.project().track(room).is_none());
+    assert_same_sound(&main, &listen(&mut rig, kit));
+    rig.redo(moss_project_model::UndoScope::Edits).unwrap();
+    assert_eq!(rig.project().track(room).unwrap().input, Some((kit, 1)));
+    assert_same_sound(&room_sound, &listen(&mut rig, room));
 }
 
 #[test]
