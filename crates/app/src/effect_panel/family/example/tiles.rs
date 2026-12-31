@@ -42,7 +42,8 @@ pub(in crate::effect_panel) const TILES: Family = Family {
 /// What it keeps for itself. Nothing of it is in the song.
 #[derive(Default)]
 struct Kit {
-    sound: usize,
+    /// The sound that somebody tries, and its knob.
+    tried: Option<(u16, f64)>,
     hits: Option<[u32; PADS.len()]>,
     lights: [Light; PADS.len()],
     wave: Option<PadWave>,
@@ -107,9 +108,40 @@ static SOUNDS: Card = Card {
         columns
     },
     height: 26.,
-    chosen: |panel, cx| Some(panel.own::<Kit>(cx).sound),
+    chosen: |panel, cx| {
+        let id = knob(panel.open, Of::Sound);
+        let params = panel.parameters.read(cx);
+        let tried = panel.own::<Kit>(cx).tried.map(|(_, sound)| sound);
+        Some(params.parameter(id).item(tried.unwrap_or(params.value(id))))
+    },
     draw: |_, item, _| div().truncate().child(NAMES[item]),
-    choose: |panel, item, cx| panel.tell(cx, |own: &mut Kit| own.sound = item),
+    choose: |panel, item, cx| {
+        let id = knob(panel.open, Of::Sound);
+        let sound = panel.parameters.read(cx).parameter(id).value_of(item);
+        panel.tell(cx, |own: &mut Kit| own.tried = Some((id, sound)));
+        cx.emit(PanelEvent::Turn {
+            slot: panel.data.slot,
+            knobs: vec![(id, sound)],
+            finished: false,
+        });
+    },
+    end: |panel, keep, cx| {
+        let slot = panel.data.slot;
+        let Some(tried) = panel.tell(cx, |own: &mut Kit| own.tried.take()) else {
+            return;
+        };
+        cx.emit(match keep {
+            true => PanelEvent::Turn {
+                slot,
+                knobs: vec![tried],
+                finished: true,
+            },
+            false => PanelEvent::LetGo {
+                slot,
+                knobs: vec![tried.0],
+            },
+        });
+    },
     head: |_, _| div(),
     free: |layout| vec![buttons(layout)[0]],
 };
@@ -573,9 +605,11 @@ pub(in crate::effect_panel) mod captures {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::ask_tests::Desk;
     use super::super::tests::open_example;
     use super::*;
     use crate::effect_panel::tests::{center, click, name_in_focus};
+    use crate::presenters::effects::Effects;
     use gpui::{Bounds, Modifiers, MouseUpEvent, TestAppContext, VisualTestContext};
     use moss_project_session::Instrument;
     use std::time::{Duration, Instant};
@@ -795,8 +829,9 @@ mod tests {
         for layout in [Layout::LARGE, Layout::LOW] {
             let (panels, cx) = open(cx, layout);
             let view = panel(cx, &panels);
-            let sound =
-                |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).own::<Kit>(cx).sound);
+            let sound = |cx: &mut VisualTestContext| {
+                cx.read(|cx| (SOUNDS.chosen)(view.read(cx), cx).unwrap())
+            };
             let key = |cx: &mut VisualTestContext, name: &'static str| {
                 let event = super::super::super::tests::key(name);
                 let is_taken = super::super::super::tests::page_key(cx, &panels, &event);
@@ -835,14 +870,13 @@ mod tests {
             assert_eq!(name_in_focus(cx), "Sounds");
             assert!(!cx.read(|cx| panels.read(cx).takes_keys(cx)));
             assert!(!key(cx, "down"));
-            assert_eq!(sound(cx), 20);
 
             // The mouse alone.
             click(cx, "example-Sounds");
             paint(cx);
-            click(cx, "card-item-19");
+            click(cx, "card-item-3");
             paint(cx);
-            assert_eq!(sound(cx), 19);
+            assert_eq!(sound(cx), 3);
             assert!(cx.debug_bounds("card-over-the-stage").is_some());
             click(cx, "example-Sounds");
             paint(cx);
@@ -859,6 +893,93 @@ mod tests {
             paint(cx);
             assert!(cx.debug_bounds("card-over-the-stage").is_none());
             assert!(cx.read(|cx| panels.read(cx).get(7).is_some()));
+        }
+    }
+
+    struct Root(Entity<Panels>);
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.clone()
+        }
+    }
+
+    /// All ways in which a card goes.
+    #[gpui::test]
+    fn trying_ten_sounds_is_one_step_and_escape_none(cx: &mut TestAppContext) {
+        type Leave = fn(&mut VisualTestContext, &Entity<Panels>, u128);
+        fn press(cx: &mut VisualTestContext, panels: &Entity<Panels>, name: &'static str) {
+            let event = super::super::super::tests::key(name);
+            super::super::super::tests::page_key(cx, panels, &event);
+        }
+        const OTHER_PAD: Leave = |cx, panels, slot| {
+            let panel = cx.read(|cx| panels.read(cx).get(slot).unwrap().panel.clone());
+            panel.update(cx, |panel, cx| choose(panel, 3, cx));
+        };
+        const OTHER_PAGE: Leave = |cx, panels, slot| {
+            let panel = cx.read(|cx| panels.read(cx).get(slot).unwrap().panel.clone());
+            let open = Open {
+                page: 1,
+                ..Open::default()
+            };
+            panel.update(cx, |panel, cx| panel.show(open, cx));
+        };
+        const PRESETS: Leave =
+            |cx, panels, _| cx.update(|w, cx| panels.update(cx, |p, cx| p.search(w, cx)));
+        let ways: [(Leave, bool); 11] = [
+            (|cx, panels, _| press(cx, panels, "enter"), true),
+            (|cx, _, _| click(cx, "card-close"), true),
+            (|cx, _, _| click(cx, "example-Sounds"), true),
+            (|cx, _, _| click(cx, "pad-2"), true),
+            (OTHER_PAD, true),
+            (OTHER_PAGE, true),
+            (PRESETS, true),
+            (|cx, p, slot| p.update(cx, |p, cx| p.close(slot, cx)), true),
+            (
+                |cx, p, _| p.update(cx, |p, cx| assert!(p.escape(cx))),
+                false,
+            ),
+            (|cx, p, _| p.update(cx, |p, cx| p.song_changed(cx)), false),
+            (
+                |cx, p, _| p.update(cx, |p, cx| p.set_data(Vec::new(), cx)),
+                false,
+            ),
+        ];
+        let id = knobs_of_pad(0)[Of::Sound as usize];
+        for (n, (leave, is_kept)) in ways.into_iter().enumerate() {
+            let (mut desk, slot) = Desk::with(Instrument::Drums, cx);
+            desk.run();
+            desk.open(slot, &TILES, cx);
+            let panels = desk.effects.panels.clone();
+            let (_, cx) = cx.add_window_view(|_, _| Root(panels.clone()));
+            cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 700.)));
+            paint(cx);
+            let mut events = cx.events(&panels);
+            let mut settle = |desk: &mut Desk, cx: &mut VisualTestContext| {
+                paint(cx);
+                while let Ok(event) = events.try_recv() {
+                    Effects::event(&mut desk.rig, &event).unwrap();
+                }
+                cx.update(|_, cx| desk.effects.frame(&desk.rig, cx));
+                paint(cx);
+            };
+            let steps = desk.rig.editor().history_len();
+            click(cx, "example-Sounds");
+            settle(&mut desk, cx);
+            for sound in 1..=10_u8 {
+                press(cx, &panels, "down");
+                settle(&mut desk, cx);
+                assert_eq!(desk.rig.knob(slot, id), Some(f64::from(sound)));
+            }
+            assert_eq!(desk.rig.editor().history_len(), steps);
+            leave(cx, &panels, slot.raw());
+            settle(&mut desk, cx);
+            assert!(cx.debug_bounds("card-over-the-stage").is_none(), "way {n}");
+            let (sound, more) = if is_kept { (10_u8, 1) } else { (0, 0) };
+            assert_eq!(desk.rig.knob(slot, id), Some(f64::from(sound)), "way {n}");
+            assert_eq!(desk.rig.editor().history_len(), steps + more, "way {n}");
+            let other = knobs_of_pad(3)[Of::Sound as usize];
+            assert_eq!(desk.rig.knob(slot, other), Some(12.));
         }
     }
 

@@ -125,7 +125,7 @@ impl Panel {
         if self.let_go(false, cx) {
             return true;
         }
-        if self.close_card(cx) {
+        if self.close_card(false, cx) {
             return true;
         }
         if (is_wave || self.family.is_some()) && self.leave_presets(cx) {

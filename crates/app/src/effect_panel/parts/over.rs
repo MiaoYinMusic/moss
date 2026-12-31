@@ -22,9 +22,9 @@ use std::rc::{Rc, Weak};
 /// The stop for Tab that is all lines of a card.
 const LINES: &str = "card-lines";
 
-/// A card of menu size over the right half of the stage. What somebody chooses in it is there at
+/// A card of menu size over the right half of the stage. What somebody chooses in it is heard at
 /// once, and the card stays, so that he can go on trying. It closes with its cross, Return, Escape
-/// and a press beside it.
+/// and a press beside it, and when the window shows another page or another thing.
 pub(in crate::effect_panel) struct Card {
     pub name: Text,
     /// Its lines, column by column from the top down.
@@ -36,6 +36,9 @@ pub(in crate::effect_panel) struct Card {
     /// What stands in the line of an item.
     pub draw: fn(&Panel, usize, &Context<Panel>) -> Div,
     pub choose: fn(&mut Panel, usize, &mut Context<Panel>),
+    /// The card has closed, whatever has closed it. True keeps what was chosen last. Escape, a
+    /// device that is gone and another song give it up.
+    pub end: fn(&mut Panel, bool, &mut Context<Panel>),
     /// What stands beside its name, such as the buttons of two cards that belong together.
     pub head: fn(&Panel, &Context<Panel>) -> Div,
     /// What of the window one can press while it is open, such as the button that opens it.
@@ -160,12 +163,15 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         if self.has_card(card) {
-            self.close_card(cx);
+            self.close_card(true, cx);
             return;
         }
         self.leave_presets(cx);
         let before = match self.layers.card.take() {
-            Some(open) => open.before,
+            Some(open) => {
+                (open.card.end)(self, true, cx);
+                open.before
+            }
             None => {
                 let is_here = self.sets().any(|set| set.read(cx).has_focus(w));
                 let focus = w.focused(cx).filter(|_| is_here);
@@ -183,7 +189,11 @@ impl Panel {
     }
 
     /// Returns false if none is open.
-    pub(in crate::effect_panel) fn close_card(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(in crate::effect_panel) fn close_card(
+        &mut self,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(open) = self.layers.card.take() else {
             return false;
         };
@@ -191,6 +201,7 @@ impl Panel {
             let card = self.layers.around_card.clone();
             self.layers.leaves(&card, before);
         }
+        (open.card.end)(self, keep, cx);
         cx.notify();
         true
     }
@@ -219,7 +230,7 @@ impl Panel {
                 if on_button && !lines.is_focused(w) {
                     return Some(false);
                 }
-                return Some(self.close_card(cx));
+                return Some(self.close_card(true, cx));
             }
             _ => return Some(false),
         };
@@ -262,7 +273,7 @@ impl Panel {
         let params = self.parameters.read(cx);
         let (x, y, wide, high) = layout.preset_places().whole;
         let close = cross(self, "card-close", cx, |p, cx| {
-            p.close_card(cx);
+            p.close_card(true, cx);
         });
         let head = placed((12., 8., wide - 52., 24.))
             .flex()
@@ -316,7 +327,7 @@ impl Panel {
             let in_bars = e.position.y <= px(BARS_HEIGHT);
             // The press belongs to a list that lies over the card.
             if !is_free && !in_bars && !p.parameters.read(cx).has_menu() {
-                p.close_card(cx);
+                p.close_card(true, cx);
             }
         });
         let shadow = |color: u32| BoxShadow::new(px(-4.), px(1.), rgba(color).into());

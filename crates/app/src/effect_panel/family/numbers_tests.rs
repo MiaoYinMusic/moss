@@ -311,6 +311,7 @@ fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestApp
         cx.run_until_parked();
     };
     toggle(cx);
+        end: |_, _, _| (),
     assert_eq!(name_in_focus(cx), "Chords");
     toggle(cx);
     assert_eq!(name_in_focus(cx), "Voice 2");

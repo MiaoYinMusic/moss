@@ -389,6 +389,7 @@ impl Panels {
             }
             let left = view.panel.update(cx, |p, cx| {
                 p.let_go(is_there, cx);
+                p.close_card(is_there, cx);
                 p.leave(cx)
             });
             self.left.insert(slot, (view.effect, left));
@@ -479,6 +480,7 @@ impl Panels {
             f.panel.update(cx, |p, cx| {
                 p.loading = None;
                 p.let_go(false, cx);
+                p.close_card(false, cx);
                 p.stop_waiting(cx);
             });
         }
@@ -1132,8 +1134,8 @@ impl Panel {
             let row = self.layers.row.clone();
             self.layers.leaves(&row, tile);
         }
-        if open.page != self.open.page {
-            self.close_card(cx);
+        if (open.page, open.chosen) != (self.open.page, self.open.chosen) {
+            self.close_card(true, cx);
         }
         self.open = open;
         self.follow_family(cx);
