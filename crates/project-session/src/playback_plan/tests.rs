@@ -1605,6 +1605,47 @@ fn a_print_plan_goes_on_for_thirty_seconds_during_a_hold() {
     }
 }
 
+/// Without one of them there is no plan, so the print would never be made.
+#[test]
+fn a_held_print_needs_the_files_that_its_side_chain_plays_behind_the_end() {
+    for is_on in [false, true] {
+        let mut e = editor();
+        let mut audio = |files: &[(u8, Ticks)]| {
+            let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+            for (number, start) in files {
+                let recording = NewRecording {
+                    file: file(*number),
+                    frames: FRAMES_PER_BAR,
+                    beat_zero: 0,
+                    bpm: Some(Bpm::default()),
+                    follow_tempo: false,
+                };
+                e.add_recording(track, recording, *start, 0, "").unwrap();
+            }
+            track
+        };
+        // The last one is behind the 30 s.
+        let kick = audio(&[(2, 0), (3, 10 * BAR), (4, 20 * BAR)]);
+        let lead = audio(&[(1, 0)]);
+        let reverb = crate::effects::device_of(moss_effects::Effect::Reverb);
+        let reverb = e.add_slot(lead, reverb, None, None).unwrap();
+        let points = [(0, 0.), (BAR / 2, f64::from(u8::from(is_on)))];
+        e.add_points(Automated::Knob(reverb, 20), &points).unwrap();
+        let gate = Device::Plugin(support::effect());
+        let gate = e.add_slot(lead, gate, None, None).unwrap();
+        e.set_side_chain(&[gate], Some(kick)).unwrap();
+
+        let p = e.project();
+        let job = p
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        let needs: HashSet<_> = PrintPlan::needs(p, &job).iter().map(|it| it.file).collect();
+        let files: &[u8] = if is_on { &[1, 2, 3] } else { &[1, 2] };
+        let files = files.iter().map(|number| file(*number)).collect();
+        assert_eq!(needs, files, "held {is_on}");
+    }
+}
+
 #[test]
 fn a_synth_plays_its_older_print_after_a_change_behind_the_end() {
     let mut e = editor();
