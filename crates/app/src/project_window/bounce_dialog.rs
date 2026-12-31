@@ -1527,7 +1527,7 @@ pub(super) mod tests {
         let closes = closes(&dialog, cx);
         let taken = parts.folder().join("Song.wav");
         std::fs::write(&taken, "old").unwrap();
-        cx.update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        cx.update(|_, cx| crate::app_menu::pretend_x11(cx));
         // Enter chooses a name that is taken, so this window stays. Escape cancels the panel.
         for (key, chosen) in [("enter", Some(taken.with_extension(""))), ("escape", None)] {
             cx.simulate_keystrokes("enter");

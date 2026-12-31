@@ -433,6 +433,9 @@ impl Timeline {
 
     /// Every key ends in the dialog.
     fn new_track_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         cx.stop_propagation();
         let Some(Dialog::New(form)) = &self.dialog else {
             return;

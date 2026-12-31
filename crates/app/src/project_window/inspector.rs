@@ -922,7 +922,7 @@ impl Inspector {
 
     fn quantize_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.menu else { return };
-        cx.stop_propagation();
+        widgets::keep_key(&e.keystroke, cx);
         match menu.keys.press(e, &[true; Quantize::ALL.len()], cx) {
             Some(MenuKey::Choose(line)) => self.close_quantize(Some(Quantize::ALL[line]), w, cx),
             Some(MenuKey::Close) => self.close_quantize(None, w, cx),

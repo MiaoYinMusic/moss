@@ -421,7 +421,7 @@ impl Workspace {
         {
             let range: Vec<_> = order[a.min(b)..=a.max(b)].iter().map(|t| t.id).collect();
             self.select_tracks(anchor, &range, m.alt, cx);
-        } else if m.platform {
+        } else if m.secondary(cx) {
             let mut ids = self.session().selected_tracks();
             if ids.contains(&id) {
                 if ids.len() == 1 {
