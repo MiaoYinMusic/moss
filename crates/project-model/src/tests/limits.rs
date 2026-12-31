@@ -309,8 +309,21 @@ fn the_clock_follows_the_same_changes_in_any_order() {
     band.sync(0);
     let mut change = change_at(END + MOST_AHEAD + 4);
     change.id.session += 1;
+    change.writes = vec![Write {
+        object: track.0,
+        field: Field::NAME,
+        value: "Zero".into(),
+        origin: None,
+    }];
     band.server.push(change);
     band.sync(0);
+    // Now Anna gets the edits of Ben, and then she is as far as he is.
+    band.sync(1);
+    band.sync(0);
+    band.editors[0].rename_track(track, "Half").unwrap();
+    band.sync_all();
+    let now = &band.editors[1].project().track(track).unwrap().name;
+    assert_eq!(now, "Half");
     for name in ["One", "Two", "Three"] {
         band.editors[1].rename_track(track, name).unwrap();
     }
