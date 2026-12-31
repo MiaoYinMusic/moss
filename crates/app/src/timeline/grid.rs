@@ -7,6 +7,8 @@ use moss_project_model::{
 use moss_ui_kit::words::Text;
 use serde::{Deserialize, Serialize};
 
+use crate::timeline::SIDEWAYS;
+
 /// Lines never get closer than this, in logical pixels.
 const MIN_LINE_PX: f64 = 10.0;
 
@@ -87,6 +89,23 @@ impl Grid {
         }
     }
 
+    /// Whether things go to lines, and not where the pointer is.
+    fn pulls(&self, modifiers: Modifiers) -> bool {
+        match modifiers.control {
+            true => !modifiers.shift,
+            false => self.is_on,
+        }
+    }
+
+    /// Whether a drag `way` pixels aside from its press is about the time. A hand that goes up
+    /// or down, or that slips, does not mean the little way it goes aside, and the lines would
+    /// pull at what nobody has moved. Without them, a drag that `was_aside` can end closer, too.
+    pub fn goes_aside(&self, way: f32, modifiers: Modifiers, was_aside: &mut bool) -> bool {
+        let is_far = way.abs() >= SIDEWAYS;
+        *was_aside |= is_far;
+        is_far || *was_aside && way != 0.0 && !self.pulls(modifiers)
+    }
+
     /// The point to which `tick` snaps, at this zoom.
     ///
     /// While dragging, Control gives divisions, or parts of them as far as they
@@ -105,17 +124,15 @@ impl Grid {
                 after
             }
         };
-        match (modifiers.control, modifiers.shift) {
-            (true, true) => return nearest(TICKS_PER_SHOWN_TICK),
-            (true, false) => {
-                let mut step = self.division_length();
-                while step % (2 * TICKS_PER_SHOWN_TICK) == 0 && is_visible(step / 2, ticks_per_px) {
-                    step /= 2;
-                }
-                return nearest(step);
+        if !self.pulls(modifiers) {
+            return nearest(TICKS_PER_SHOWN_TICK);
+        }
+        if modifiers.control {
+            let mut step = self.division_length();
+            while step % (2 * TICKS_PER_SHOWN_TICK) == 0 && is_visible(step / 2, ticks_per_px) {
+                step /= 2;
             }
-            _ if !self.is_on => return nearest(TICKS_PER_SHOWN_TICK),
-            _ => {}
+            return nearest(step);
         }
         let (beat, division) = (bar.signature.beat_length(), self.division_length());
         match self.snap {

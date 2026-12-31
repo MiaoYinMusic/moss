@@ -1916,9 +1916,6 @@ msgstr "直流滤波"
 msgid "Damaged"
 msgstr "已损坏"
 
-msgid "Damaged project log. Restore the server backup."
-msgstr "项目日志已损坏。请用备份恢复服务器。"
-
 msgid "Damping"
 msgstr "阻尼"
 
@@ -2383,9 +2380,6 @@ msgstr "复制轨道"
 
 msgid "Duplicate acknowledgement number."
 msgstr "收到的确认编号重复。"
-
-msgid "Duplicate change in the project log. Restore the server backup."
-msgstr "项目日志中有重复的更改。请用备份恢复服务器。"
 
 msgid "Duplicate {n} Track"
 msgid_plural "Duplicate {n} Tracks"
@@ -3471,9 +3465,6 @@ msgstr "参数无效或只读"
 
 msgid "Invalid parameter value"
 msgstr "参数值无效"
-
-msgid "Invalid record size. Restore the server backup."
-msgstr "项目日志中有一条记录的大小无效。请用备份恢复服务器。"
 
 msgid "Invalid settings"
 msgstr "设置无效"
@@ -8355,6 +8346,9 @@ msgstr "这个邀请只能在这台 {computer} 上使用。要邀请其他电脑
 
 msgid "The join was cancelled."
 msgstr "接合已取消。"
+
+msgid "The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup."
+msgstr "这个项目在共享服务器上的密钥已损坏。请让服务器的所有者从备份中恢复密钥。"
 
 msgid "The last decibel of a finished song"
 msgstr "成品歌曲的最后一分贝"

@@ -331,6 +331,10 @@ impl Act for Copy {
         if !(COPIES.0..=COPIES.1).contains(&n) {
             return Err(Problem::new("choose 1 to 500 copies at a time"));
         }
+        // Each copy needs at least 64 bytes in a shared change.
+        if originals.len().saturating_mul(usize::from(n)) > moss_project_session::MAX_CHANGE / 64 {
+            return Err(Problem::new("Choose fewer regions or copies."));
+        }
         let span = originals
             .iter()
             .filter_map(|t| {
@@ -600,6 +604,7 @@ fn first_multiple(minimum: Ticks, distance: impl Fn(i64) -> Ticks) -> i64 {
 /// How far the whole group has to move to clear the current overlaps.
 fn occupied(project: &Project, targets: &[ClipTarget]) -> Result<Ticks, Problem> {
     let mut skip = 0;
+    let mut lanes = BTreeMap::new();
     for t in targets {
         let c = project.clip(t.clip).ok_or(EditError::NoSuchClip(t.clip))?;
         let pass = c.length_at(t.start, 1.);
@@ -611,10 +616,22 @@ fn occupied(project: &Project, targets: &[ClipTarget]) -> Result<Ticks, Problem>
         if end > moss_project_model::MAX_TIME {
             return Err(no_room());
         }
-        for other in project.clips_on(t.track) {
-            if other.start < end {
-                skip = skip.max(copy_end(other) - t.start);
-            }
+        let lane = lanes.entry(t.track).or_insert_with(|| {
+            // A loop to the next region takes up only one pass here.
+            let mut through = 0;
+            project
+                .placed_on(t.track)
+                .iter()
+                .map(|placed| {
+                    let clip = project.clip(placed.id).unwrap();
+                    through = through.max(copy_end(clip));
+                    (placed.start, through)
+                })
+                .collect::<Vec<_>>()
+        });
+        let before = lane.partition_point(|&(start, _)| start < end);
+        if let Some(&(_, through)) = lane[..before].last() {
+            skip = skip.max(through - t.start);
         }
     }
     Ok(skip)
@@ -1012,12 +1029,7 @@ impl Act for Set {
                     return Err(Problem::new("choose a loop end after the region"));
                 }
                 // Same limit as the upper-right handle in the tracks area.
-                let next = s
-                    .project()
-                    .clips_on(c.track)
-                    .map(|other| other.start)
-                    .filter(|&start| start > c.start)
-                    .min();
+                let next = s.project().next_start(c);
                 let end = next.map_or(wanted, |next| wanted.min(next));
                 if end <= c.end() {
                     return Err(Problem::new(
@@ -1450,5 +1462,82 @@ impl Act for Reset {
         })?;
         before.report(s, &mut answer);
         Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_project_model::{
+        CLIP_VISITS, Clock, Person, PersonId, TICKS_PER_QUARTER as BEAT, demo::SplitMix64,
+    };
+
+    #[test]
+    fn free_room_is_the_same_as_by_going_through_all_regions() {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut editor = Editor::with_session(person, 100 << 40, Clock::fixed(1_000_000));
+        let tracks = ["Keys", "Bass", "Organ"]
+            .map(|name| editor.add_track(TrackKind::Instrument, name, None).unwrap());
+        let mut rng = SplitMix64(19);
+        let first = tracks.map(|track| {
+            let first = editor.add_midi_clip(track, 0, BEAT, "").unwrap();
+            editor.loop_clips(&[first], Loop::UntilNext).unwrap();
+            editor.add_midi_clip(track, 8 * BEAT, 2 * BEAT, "").unwrap();
+            for n in 0..32 {
+                let start = (16 + rng.below(48) as Ticks) * BEAT;
+                let length = (1 + rng.below(12) as Ticks) * BEAT;
+                let clip = editor.add_midi_clip(track, start, length, "").unwrap();
+                let looped = match n % 3 {
+                    0 => Loop::Until(start + length + 8 * BEAT),
+                    1 => Loop::UntilNext,
+                    _ => Loop::Off,
+                };
+                editor.loop_clips(&[clip], looped).unwrap();
+            }
+            first
+        });
+        let project = editor.project();
+        let check = |targets: &[ClipTarget]| {
+            let mut skip = 0;
+            for t in targets {
+                let c = project.clip(t.clip).unwrap();
+                let pass = c.length_at(t.start, 1.);
+                let length = match c.looped {
+                    Loop::Until(until) => (until - c.start).max(pass),
+                    _ => pass,
+                };
+                let end = t.start + length;
+                for other in project.clips().filter(|c| c.track == t.track) {
+                    if other.start < end {
+                        skip = skip.max(copy_end(other) - t.start);
+                    }
+                }
+            }
+            CLIP_VISITS.set(0);
+            assert_eq!(occupied(project, targets).unwrap(), skip, "{targets:?}");
+            assert_eq!(CLIP_VISITS.get(), 0, "no way through all regions");
+        };
+        // The next region starts at the far edge, and the loop counts as one pass.
+        check(&[ClipTarget {
+            clip: first[0],
+            track: tracks[1],
+            start: 7 * BEAT,
+        }]);
+        let clips: Vec<_> = project.clips().map(|c| c.id).collect();
+        for _ in 0..32 {
+            let targets: [_; 12] = std::array::from_fn(|_| ClipTarget {
+                clip: clips[rng.below(clips.len() as u64) as usize],
+                track: tracks[rng.below(3) as usize],
+                start: rng.below(80) as Ticks * BEAT,
+            });
+            for target in &targets {
+                check(std::slice::from_ref(target));
+            }
+            check(&targets);
+        }
     }
 }

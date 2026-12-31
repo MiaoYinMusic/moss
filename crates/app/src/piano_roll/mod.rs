@@ -27,6 +27,7 @@ pub use paint::key_name;
 
 use crate::commands::as_mac;
 use crate::menus::{OpenMenu, Popup};
+use crate::timeline::SIDEWAYS;
 use crate::timeline::grid::Grid;
 use crate::timeline::viewport::{Extent, FormerViews, Viewport};
 use crate::widgets::{self, Menus};
@@ -358,6 +359,8 @@ struct Edit {
     keys: i8,
     copy: bool,
     vertical: Option<bool>,
+    /// See [`Grid::goes_aside`].
+    was_aside: bool,
     limits: Limits,
 }
 
@@ -1029,7 +1032,7 @@ impl PianoRoll {
             }
         } else if self.areas.lanes.contains(&p) {
             if let Some((note, part)) = self.hit(p) {
-                self.last_length = note.length;
+                self.draw_like(note.length);
                 if !self.selected(note.id) {
                     if !m.shift {
                         self.selected.clear();
@@ -1048,6 +1051,7 @@ impl PianoRoll {
                     keys: 0,
                     copy: false,
                     vertical: None,
+                    was_aside: false,
                     limits: self.limits(),
                 })
             } else if (self.draws(m) || event.click_count == 2) && self.editable() {
@@ -1096,7 +1100,8 @@ impl PianoRoll {
         let right = edit.part == Part::Right;
         let at = n.start + self.offset() + if right { n.length } else { 0 };
         let snap = self.snap(at as f64 + self.tick(to.x) - self.tick(from.x), m);
-        let ticks = if delta.x == px(0.0) { 0 } else { snap - at };
+        let is_aside = (self.grid).goes_aside(delta.x.into(), m, &mut edit.was_aside);
+        let ticks = if is_aside { snap - at } else { 0 };
         match edit.part {
             Part::Body => {
                 let keys = (-f32::from(delta.y) / self.viewport.track_height()).round() as i16;
@@ -1204,8 +1209,14 @@ impl PianoRoll {
                 }
             }
             Drag::Draw(n) if g.moved => {
-                let end = self.snap(self.tick(p.x), m) - self.offset();
-                n.length = (end - n.start).clamp(1, MAX_TIME - n.start);
+                let length = self.snap(self.tick(p.x), m) - self.offset() - n.start;
+                let is_aside = p.x - g.pressed.x >= px(SIDEWAYS);
+                // Otherwise it was a click, and the note has the length of one.
+                n.length = match is_aside && length >= TICKS_PER_SHOWN_TICK {
+                    true => length,
+                    false => self.last_length,
+                }
+                .min(MAX_TIME - n.start);
             }
             Drag::Band { extend } if g.moved => {
                 self.selected.clear();
@@ -1306,7 +1317,7 @@ impl PianoRoll {
                     copy,
                     ..
                 } = edit;
-                self.last_length = edit.apply(edit.anchor).length;
+                self.draw_like(edit.apply(edit.anchor).length);
                 cx.emit(match part {
                     Part::Body if copy => RollEvent::Copy { ids, ticks, keys },
                     Part::Body => RollEvent::Move { ids, ticks, keys },
@@ -1323,7 +1334,7 @@ impl PianoRoll {
                     let item = &self.notes.sorted[self.notes.by_id[id]];
                     (self.stem_x(item.note.start, item.chord_slot) - g.now.x).abs()
                 }) {
-                    self.last_length = self.notes.sorted[self.notes.by_id[&id]].note.length;
+                    self.draw_like(self.notes.sorted[self.notes.by_id[&id]].note.length);
                     self.last_velocity = velocity.max(1);
                 }
                 cx.emit(RollEvent::SetVelocity {
@@ -1331,6 +1342,13 @@ impl PianoRoll {
                 });
             }
             _ => {}
+        }
+    }
+
+    /// The next note of the pencil gets this length, unless it is too short to see.
+    fn draw_like(&mut self, length: Ticks) {
+        if length >= TICKS_PER_SHOWN_TICK {
+            self.last_length = length;
         }
     }
 

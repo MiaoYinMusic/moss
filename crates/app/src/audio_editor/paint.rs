@@ -79,11 +79,15 @@ impl Render for AudioEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.watching_focus {
             self.watching_focus = true;
-            cx.on_blur(&self.focus, window, |editor, _, cx| editor.cancel(cx))
-                .detach();
+            cx.on_blur(&self.focus, window, |editor, _, cx| {
+                editor.cancel(cx);
+                editor.end_delete(cx);
+            })
+            .detach();
             cx.observe_window_activation(window, |editor, window, cx| {
                 if !window.is_window_active() {
                     editor.cancel(cx);
+                    editor.end_delete(cx);
                 }
             })
             .detach();
@@ -159,6 +163,7 @@ impl Render for AudioEditor {
             .border_color(theme::border())
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
             // Over a region, these are about the marker and the view in here.
             .when(self.pitch_mode(), |view| {
                 view.on_action(Self::on::<DeleteSelection>(cx, |e, cx| {
@@ -200,9 +205,26 @@ impl Render for AudioEditor {
                     );
                 }))
             })
+            // Without a chosen note, these are about the regions.
             .when(
-                !self.pitch_mode() && self.marker.is_some() && self.gesture.is_none(),
-                |view| view.on_action(Self::on::<DeleteSelection>(cx, Self::delete_marker)),
+                self.pitch_mode() && !self.pitch.selected.is_empty(),
+                |view| {
+                    view.on_action(Self::on::<commands::PreviousRegion>(cx, |e, cx| {
+                        e.pitch_key("left", Modifiers::default(), cx);
+                    }))
+                    .on_action(Self::on::<commands::NextRegion>(cx, |e, cx| {
+                        e.pitch_key("right", Modifiers::default(), cx);
+                    }))
+                },
+            )
+            .when(
+                !self.pitch_mode() && (self.marker.is_some() || self.delete_is_down),
+                |view| {
+                    view.on_action(cx.listener(|editor, _: &DeleteSelection, window, cx| {
+                        let by_key = window.last_input_was_keyboard() && editor.last_key_deletes;
+                        editor.delete_marker(by_key, cx);
+                    }))
+                },
             )
             .when(self.content.is_some(), |view| {
                 view.on_action(Self::on::<SelectAll>(cx, |e, cx| {

@@ -24,6 +24,11 @@
 #   a_disk_that_cannot_sync_folders_has_not_refused
 # - Frozen tracks, which wait for the reading of audio files: all tests in
 #   crates/project-session/tests/freeze.rs, frozen.rs and frozen_alternatives.rs
+# - Shift with a sign, which arrives as another sign. On Windows, only GPUI translates it yet, and only
+#   for key bindings, so Shift+' does nothing there:
+#   a_marker_is_renamed_and_made_with_shift
+#   a_key_of_a_script_keeps_fn_and_what_it_types
+#   no_sign_is_bound_with_shift
 # - Plug-ins: all tests in crates/app/src/agents/plugins/tests.rs, and those of the process and the
 #   memory of a plug-in in crates/plugin-host/src/process.
 

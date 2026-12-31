@@ -206,7 +206,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 | `edit_preset` | 给预置 `preset` 换名称 `name`、加上或去掉星标 `starred`，或者用 `delete:true` 把它的文件移到废纸篓 |
 
 - 其他旋钮都用 `set_effect`，如 `{"Osc A Table":"Glass","Filter On":"On"}`。它的 `macro_names` 给四个宏命名，如 `{"Macro 1":"Wobble"}`。旋钮和调制在操作里仍叫 Macro 1 到 Macro 4。
-- `add_track`、`add_effect`、`replace_effect` 和 `set_effect` 的 `preset` 都接受 `{"kind":"presets","slot":"Wave Synth"}` 列出的名称。它换掉整个声音，包括调制和宏的名字，只有曲线留下。同一个操作里的 `knobs` 和 `macro_names` 在它之后生效。结果只列出你给的旋钮，不列预置设置的全部旋钮。
+- `add_track`、`add_effect`、`replace_effect` 和 `set_effect` 的 `preset` 都接受 `{"kind":"presets","slot":"Wave Synth"}` 列出的名称。它换掉整个声音，包括调制和宏的名字。用 `set_effect` 时曲线留下，`replace_effect` 建一个没有曲线的新插槽。同一个操作里的 `knobs` 在它之后生效，`set_effect` 里的 `macro_names` 也一样。`add_effect` 和 `set_effect` 的结果只列出你给的旋钮，不列预置设置的全部旋钮。`add_track` 和 `replace_effect` 的结果不列旋钮。
 - 预置是用户自己的文件，不属于项目。`save_preset` 和 `edit_preset` 要单独发送。撤销不会收回它们，所以取代或删除之前先问用户。Moss 自带的预置只能加星标。要改就用另一个名称存储。
 - 给调制量写曲线时，`knob` 用调制的名字：`{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`。
 - 名字不存在时，会列出最接近的三个。

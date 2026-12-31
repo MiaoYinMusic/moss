@@ -93,9 +93,7 @@ impl Editor {
         }
         let shown = draft.change.writes.len() - draft.stale.len();
         let mut touched = self.strips_of(&draft.change.writes[shown..]);
-        touched.retain(|id| {
-            (now.contains(id) || before.contains(id)) && !draft.frozen.contains_key(id)
-        });
+        touched.retain(|id| self.is_to_note(*id));
         let keys = touched.into_iter();
         let keys: Vec<_> = keys
             .map(|id| (id, self.project.freeze_key_of(id)))
@@ -103,6 +101,14 @@ impl Editor {
         if let Some(draft) = &mut self.draft {
             draft.frozen.extend(keys);
         }
+    }
+
+    /// Whether this track has a file, and the edit has not written to it yet.
+    pub(crate) fn is_to_note(&self, track: TrackId) -> bool {
+        let Frozen { now, before, .. } = &self.frozen;
+        let has_file = now.contains(&track) || before.contains(&track);
+        let draft = self.draft.as_ref();
+        has_file && !draft.is_some_and(|draft| draft.frozen.contains_key(&track))
     }
 
     /// Whether the edit that ends here leaves the frozen tracks as they were. One that is

@@ -1,11 +1,13 @@
 //! Check edits to the tracks that belong to the whole song: sections, markers, tempo,
 //! signatures and chords.
 
+use super::question::release;
 use super::*;
 use crate::timeline::global_tracks::GlobalTrack::{
     self, Arrangement, Chord as Chords, Marker, Signature, Tempo,
 };
 use crate::timeline::global_tracks::Selected;
+use gpui::Focusable;
 use moss_project_model::{Automated, Bpm, Chord, KeySignature, TempoPoint};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -522,6 +524,56 @@ fn markers_can_be_set_while_one_works_on_a_region(cx: &mut TestAppContext) {
     assert_eq!(rig.selected(), selected);
 }
 
+/// GPUI runs a key binding again as long as its key is held. The markers would lie upon each other
+/// and look like one.
+#[gpui::test]
+fn a_held_key_makes_one_marker(cx: &mut TestAppContext) {
+    hold_the_keys_for_markers(true, cx);
+}
+
+/// It sends each repeat as a new press. Only the release tells them from the next one.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_key_makes_one_marker_on_x11(cx: &mut TestAppContext) {
+    hold_the_keys_for_markers(false, cx);
+}
+
+fn hold_the_keys_for_markers(says_it_repeats: bool, cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    #[cfg(target_os = "linux")]
+    if !says_it_repeats {
+        super::held_keys::as_on_x11(&mut rig);
+    }
+    let region = rig.at(BEAT, 0);
+    rig.click(region);
+    let roll = rig.cx.read(|cx| rig.shell.read(cx).roll.focus_handle(cx));
+    for in_the_roll in [false, true] {
+        if in_the_roll {
+            rig.press("p", false);
+            rig.frames();
+        }
+        let has_keys = rig.cx.update(|window, _| roll.is_focused(window));
+        assert_eq!(has_keys, in_the_roll);
+        for key in [
+            "alt-'",
+            "ctrl-alt-'",
+            #[cfg(not(windows))]
+            "alt-shift-'",
+        ] {
+            // The next press counts.
+            for _ in 0..2 {
+                let markers = rig.named_markers().len();
+                rig.press(key, false);
+                for _ in 0..3 {
+                    rig.press(key, says_it_repeats);
+                }
+                release(&mut rig, key);
+                assert_eq!(rig.named_markers().len(), markers + 1, "{key}");
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn the_commands_for_markers_find_the_one_at_the_playhead(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -559,32 +611,56 @@ fn the_commands_for_markers_find_the_one_at_the_playhead(cx: &mut TestAppContext
     assert_eq!(rig.playhead(), 0.0);
 }
 
-/// What the keyboard of a Linux desktop sends for Shift+' has no Shift.
-#[cfg(target_os = "linux")]
+/// What a keyboard sends for Shift+' has no Shift. With Option, the key of a Mac types Æ, but GPUI
+/// still names the sign.
+#[cfg(not(windows))]
 #[gpui::test]
 fn a_marker_is_renamed_and_made_with_shift(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let quote = |modifiers| gpui::KeyDownEvent {
+    let quote = |modifiers, typed: &str| gpui::KeyDownEvent {
         keystroke: gpui::Keystroke {
             modifiers,
             key: "\"".into(),
-            key_char: Some("\"".into()),
+            key_char: Some(typed.into()),
         },
         is_held: false,
         prefer_character_input: false,
     };
+    let with_alt = if cfg!(target_os = "macos") {
+        "Æ"
+    } else {
+        "\""
+    };
+    let none = Modifiers::default();
     rig.keys("cmd-a");
     rig.frames();
-    rig.cx.simulate_event(quote(Modifiers::alt()));
+    // At the first region, and not where the playhead is.
+    let start = rig.project(|p| p.clips().map(|clip| clip.start).min().unwrap());
+    rig.go_to(start + 2 * BAR);
+    rig.keys("cmd-a");
+    rig.cx.simulate_event(quote(ALT, with_alt));
     rig.tick();
-    assert_eq!(rig.named_markers().len(), 1);
-    let start = rig.named_markers()[0].0;
+    let made: Vec<_> = rig.named_markers().iter().map(|it| it.0).collect();
+    assert_eq!(made, [start]);
     rig.go_to(start);
-    rig.cx.simulate_event(quote(Modifiers::default()));
+
+    // Musical Typing has a note there.
+    rig.keys("cmd-k");
+    rig.cx.simulate_event(quote(none, "\""));
     rig.frames();
+    assert!(rig.timeline(|t| t.dialog.is_none()));
+    rig.keys("cmd-k");
+
+    rig.cx.simulate_event(quote(none, "\""));
+    rig.frames();
+    assert!(rig.timeline(|t| t.dialog.is_some()));
+    // A text field gets the signs themselves.
     rig.keys("cmd-a");
+    rig.cx.simulate_event(quote(none, "\""));
+    rig.cx.simulate_event(quote(ALT, with_alt));
     rig.enter_text("Intro");
-    assert_eq!(rig.named_markers()[0].1, "Intro");
+    let named = [(start, format!("\"{with_alt}Intro"))];
+    assert_eq!(rig.named_markers(), named);
 }
 
 #[gpui::test]

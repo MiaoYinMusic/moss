@@ -64,13 +64,18 @@ fn since_start_ms() -> i64 {
     const SINCE_START: libc::clockid_t = libc::CLOCK_MONOTONIC;
     #[cfg(not(target_os = "macos"))]
     const SINCE_START: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    clock_us(SINCE_START) / 1_000
+}
+
+#[cfg(unix)]
+pub(crate) fn clock_us(clock: libc::clockid_t) -> i64 {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: the call only writes to `time`. It cannot fail with a clock that exists.
-    unsafe { libc::clock_gettime(SINCE_START, &mut time) };
-    time.tv_sec * 1_000 + time.tv_nsec / 1_000_000
+    unsafe { libc::clock_gettime(clock, &mut time) };
+    time.tv_sec * 1_000_000 + time.tv_nsec / 1_000
 }
 
 #[cfg(test)]

@@ -1144,32 +1144,160 @@ fn a_changed_upload_size_does_not_disconnect_the_project() {
     assert!(matches!(t.request(), Some(Err(Event::FileError { .. }))));
 }
 
+/// Returns where each record begins, and where the last one ends.
+fn write_log(path: &std::path::Path, batches: &[&[Change]]) -> Vec<usize> {
+    let mut log = change_log::Log::open(path).unwrap();
+    for batch in batches {
+        log.append(batch).unwrap();
+    }
+    (0..=log.count())
+        .map(|n| log.offset(n).unwrap() as usize)
+        .collect()
+}
+
+/// The server refuses the log as damaged, and leaves every byte of it.
+fn is_refused_whole(path: &std::path::Path) -> bool {
+    let bytes = fs::read(path).unwrap();
+    let refused = matches!(change_log::Log::open(path), Err(e)
+        if e.to_string().starts_with("The server is missing part"));
+    refused && fs::read(path).unwrap() == bytes
+}
+
+#[test]
+fn no_changed_bit_costs_a_confirmed_change() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let changes: Vec<_> = (1u8..)
+        .zip([64, 300, 1, 64, 90])
+        .map(|(n, length)| Change {
+            // Behind a damaged length they can be taken for more of it.
+            bytes: vec![!n; length],
+            ..change(n)
+        })
+        .collect();
+    let starts = write_log(&path, &[&changes]);
+    let bytes = fs::read(&path).unwrap();
+    let mut lost = Vec::new();
+    for at in 0..bytes.len() {
+        for bit in 0..8 {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 1 << bit;
+            fs::write(&path, &damaged).unwrap();
+            if !is_refused_whole(&path) {
+                let record = starts.partition_point(|start| *start <= at);
+                lost.push((record, at - starts[record - 1], bit));
+            }
+        }
+    }
+    assert!(
+        lost.is_empty(),
+        "{} of {} bits cost a change, the first ones (record, byte, bit): {:?}",
+        lost.len(),
+        bytes.len() * 8,
+        &lost[..lost.len().min(5)]
+    );
+}
+
+/// A crash leaves the beginning of what was written last. Behind it can be zeros, if the file got
+/// longer first.
 #[test]
 fn torn_record_prefix_recovers_the_same_sequence() {
     let temp = Temp::new();
     let path = temp.0.join("record");
-    let mut log = change_log::Log::open(&path).unwrap();
-    log.append(&[change(1)]).unwrap();
-    let n = log.offset(1).unwrap() as usize;
-    log.append(&[change(2)]).unwrap();
-    drop(log);
+    let batch = [(2, 300), (3, 1)].map(|(n, length)| Change {
+        bytes: vec![n; length],
+        ..change(n)
+    });
+    let starts = write_log(&path, &[&[change(1)], &batch]);
     let bytes = fs::read(&path).unwrap();
-    for end in [
-        n,
-        n + 1,
-        n + 3,
-        n + 4,
-        n + 5,
-        bytes.len() - 33,
-        bytes.len() - 32,
-        bytes.len() - 1,
-    ] {
-        fs::write(&path, &bytes[..end]).unwrap();
-        let mut log = change_log::Log::open(&path).unwrap();
-        assert_eq!(log.count(), 1);
-        assert_eq!(log.append(&[change(2)]).unwrap(), [2]);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+    let (first, second, end) = (starts[1], starts[2], starts[3]);
+    // Both ends of the long record and some of the rest. Each opening waits for the disk.
+    let cuts = (first..first + 45)
+        .chain([first + 64, first + 128, first + 256])
+        .chain(second - 40..second + 12)
+        .chain(second + 32..second + 46)
+        .chain(end - 12..=end);
+    for cut in cuts {
+        let whole = starts.partition_point(|start| *start <= cut) - 1;
+        for size in [cut, end, end + 4096] {
+            let mut torn = bytes[..cut].to_vec();
+            torn.resize(size, 0);
+            fs::write(&path, &torn).unwrap();
+            // A sum of which only a part is there looks like a damaged one if zeros follow.
+            let in_a_sum = starts.get(whole + 1).is_some_and(|end| cut > end - 32);
+            if size > cut && in_a_sum && is_refused_whole(&path) {
+                continue;
+            }
+            fs::write(&path, &torn).unwrap();
+            let mut log = change_log::Log::open(&path)
+                .unwrap_or_else(|e| panic!("{cut} bytes and {} zeros: {e}", size - cut));
+            assert_eq!(log.count(), whole as u64, "{cut} bytes");
+            let (kept, rest) = torn.split_at(starts[whole]);
+            assert!(fs::read(&path).unwrap() == kept);
+            if !rest.is_empty() {
+                let aside = path.with_extension("damaged-1");
+                assert!(fs::read(&aside).unwrap() == rest, "{cut} bytes");
+                fs::remove_file(aside).unwrap();
+            }
+            assert_eq!(log.append(&batch).unwrap(), [2, 3]);
+            assert!(fs::read(&path).unwrap() == bytes);
+        }
     }
+    for cut in [first + 128, end] {
+        let mut damaged = bytes[..cut].to_vec();
+        damaged.resize(cut + 4096, 0);
+        damaged.push(1);
+        fs::write(&path, &damaged).unwrap();
+        assert!(is_refused_whole(&path), "{cut} bytes");
+    }
+}
+
+/// The sum of a confirmed change that the disk has lost looks like a crash.
+#[test]
+fn what_is_cut_off_a_log_stays_beside_it() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let starts = write_log(&path, &[&[change(1), change(2)]]);
+    let mut damaged = fs::read(&path).unwrap();
+    let sum = damaged.len() - 32;
+    damaged[sum..].fill(0);
+    fs::write(&path, &damaged).unwrap();
+    let aside = |n| path.with_extension(format!("damaged-{n}"));
+
+    let mut space = crate::storage_limits::StorageLimits::default();
+    space.fail_sync = Some(temp.0.clone());
+    assert!(change_log::Log::open_in(&path, space).is_err());
+    assert!(fs::read(&path).unwrap() == damaged);
+    assert!(!aside(1).exists(), "every try would leave one");
+
+    for n in 1..=2 {
+        fs::write(&path, &damaged).unwrap();
+        let log = change_log::Log::open(&path).unwrap();
+        assert_eq!(log.count(), 1);
+        assert!(fs::read(aside(n)).unwrap() == damaged[starts[1]..]);
+    }
+}
+
+/// Without a sync.
+fn write_record(path: &std::path::Path, change: &Change) {
+    let bytes = wire::encode(change).unwrap();
+    let mut record = (bytes.len() as u32).to_be_bytes().to_vec();
+    record.extend(&bytes);
+    record.extend(Sha256::digest(&bytes));
+    fs::write(path, record).unwrap();
+}
+
+#[test]
+fn every_change_is_synced_before_anybody_is_told() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    write_record(&path, &change(1));
+    let mut log = change_log::Log::open(&path).unwrap();
+    // Sent again by somebody who has no answer yet.
+    assert_eq!(log.append(&[change(1)]).unwrap(), [1]);
+    assert_eq!(log.syncs, 1, "syncs before the answer");
+    assert_eq!(log.append(&[change(2)]).unwrap(), [2]);
+    assert_eq!(log.syncs, 2, "syncs before a new change is confirmed");
 }
 
 #[test]
@@ -1534,11 +1662,7 @@ fn adding_a_key_keeps_a_preexisting_folder_readable() {
     let folder = temp.folder();
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("key"), Sha256::digest([2; 32])).unwrap();
-    let bytes = wire::encode(&change(7)).unwrap();
-    let mut record = (bytes.len() as u32).to_be_bytes().to_vec();
-    record.extend(&bytes);
-    record.extend(Sha256::digest(&bytes));
-    fs::write(folder.join("changes"), record).unwrap();
+    write_record(&folder.join("changes"), &change(7));
     let server = Server::start_with_key(temp.0.join("server"), 0, Some(SERVER_KEY)).unwrap();
     assert!(sessions(&server).is_empty());
     let mut guest = Guest::join(server.address(), 4);
@@ -1886,6 +2010,8 @@ fn folder_limit_and_free_reserve_refuse_both_kinds_of_growth() {
             fs::metadata(temp.folder().join("changes")).unwrap().len(),
             0
         );
+        // They read it themselves, and Moss tries again and again.
+        assert_eq!(server.reasons_in_log(), [""; 0]);
     }
 }
 
@@ -2316,7 +2442,7 @@ fn cleanup_returns_both_the_file_slot_and_the_bytes() {
 }
 
 #[test]
-fn verification_cache_evicts_old_stamps() {
+fn many_files_are_checked_only_once() {
     let temp = Temp::new();
     let stop = Arc::new(AtomicBool::new(false));
     let store = files::Store::new(temp.0.clone(), stop.clone());
@@ -2325,16 +2451,10 @@ fn verification_cache_evicts_old_stamps() {
         fs::write(temp.0.join(hex(&hash(n))), n.to_be_bytes()).unwrap();
         store.offer(hash(n), 2).unwrap();
     }
+    // From here on, whoever reads a file completely gets an error.
     stop.store(true, Ordering::Release);
-    assert!(store.offer(hash(0), 2).is_err());
-    assert!(matches!(
-        store.offer(hash(1), 2).unwrap(),
-        Reply::Uploaded(_)
-    ));
-    assert!(matches!(
-        store.offer(hash(256), 2).unwrap(),
-        Reply::Uploaded(_)
-    ));
+    let again = (0u16..=256).filter(|n| store.offer(hash(*n), 2).is_err());
+    assert_eq!(again.collect::<Vec<_>>(), [0u16; 0], "read once more");
 }
 
 #[test]
@@ -3805,4 +3925,382 @@ fn a_closed_project_counts_everything_and_lets_nobody_in() {
         ..config(server.address(), 5)
     });
     other.wait(|e| matches!(e, Event::Refused { .. }));
+}
+
+fn is_end(event: &Event) -> bool {
+    matches!(event, Event::Refused { .. } | Event::Disconnected { .. })
+}
+
+fn tells_the_damage(event: &Event) -> bool {
+    matches!(event, Event::Refused { reason } if reason.starts_with("The server is missing part"))
+}
+
+/// Of a server that opens a project after this was done to its folder.
+fn answer_after(damage: impl Fn(&std::path::Path)) -> io::Result<Reply> {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut guest = Guest::create(server.address(), 1);
+    guest.client.send(change(1)).unwrap();
+    guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+    drop(guest);
+    drop(server);
+    damage(&temp.folder());
+    let server = temp.server();
+    greet(&TcpStream::connect(server.address()).unwrap())
+}
+
+/// Opens the project that is there.
+fn greet(socket: &TcpStream) -> io::Result<Reply> {
+    let hello = Hello {
+        project: [1; 16],
+        secret: [2; 32],
+        person: Person {
+            id: [9; 16],
+            name: "Ben".into(),
+            colour: 1,
+            status: vec![],
+        },
+        seen: 0,
+        create: false,
+        key: None,
+    };
+    wire::greet(socket, &hello, Instant::now() + LIMIT)
+}
+
+#[test]
+fn a_damaged_project_is_told() {
+    for at in [20, 1] {
+        let history = answer_after(|folder| damage_record(&folder.join("changes"), at));
+        assert!(
+            matches!(&history, Ok(Reply::Refused(reason)) if reason.starts_with("The server is missing part")),
+            "byte {at}: {history:?}"
+        );
+    }
+    let key = answer_after(|folder| fs::write(folder.join("key"), [1; 5]).unwrap());
+    assert!(
+        matches!(&key, Ok(Reply::Refused(reason)) if reason.starts_with("The key of this project")),
+        "{key:?}"
+    );
+}
+
+/// The guides promise that this helps, and that the server need not be started again. A wrong key
+/// of the right length looks like a wrong invitation.
+#[test]
+fn a_key_from_a_backup_opens_the_project_again() {
+    let temp = Temp::new();
+    let server = temp.server();
+    drop(Guest::create(server.address(), 1));
+    drop(server);
+    let path = temp.folder().join("key");
+    let backup = fs::read(&path).unwrap();
+    let server = temp.server();
+    let answer = || greet(&TcpStream::connect(server.address()).unwrap()).unwrap();
+    for (key, reason) in [
+        (vec![1; 32], "Cannot join"),
+        (vec![1; 5], "The key of this project"),
+    ] {
+        fs::write(&path, key).unwrap();
+        let reply = answer();
+        assert!(
+            matches!(&reply, Reply::Refused(it) if it.starts_with(reason)),
+            "{reply:?}"
+        );
+    }
+    fs::write(&path, backup).unwrap();
+    let reply = answer();
+    assert!(matches!(reply, Reply::Welcome), "{reply:?}");
+}
+
+/// Changes one bit of the record of changes, so many bytes from its beginning.
+fn damage_record(path: &std::path::Path, at: usize) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes[at] ^= 1;
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn the_33rd_person_reads_about_the_limit() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let _first = raw(server.address());
+    let connect = || TcpStream::connect(server.address()).unwrap();
+    let mut others: Vec<_> = (1..wire::MAX_CLIENTS).map(|_| connect()).collect();
+    for socket in &others {
+        let reply = greet(socket).unwrap();
+        assert!(matches!(reply, Reply::Welcome), "{reply:?}");
+    }
+    let reply = greet(&connect());
+    // Exactly this text. All versions try again after it.
+    assert!(
+        matches!(&reply, Ok(Reply::Refused(reason)) if reason == wire::TOO_MANY_CONNECTIONS),
+        "{reply:?}"
+    );
+    others.pop();
+    let deadline = Instant::now() + LIMIT;
+    while !matches!(greet(&connect()), Ok(Reply::Welcome)) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_history_that_gets_shorter_is_told() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut guest = Guest::create(server.address(), 1);
+    guest.client.send(change(1)).unwrap();
+    guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+    fs::write(temp.folder().join("changes"), []).unwrap();
+    // Whoever joins needs what is gone.
+    let last = Guest::join(server.address(), 2).wait(is_end);
+    assert!(tells_the_damage(&last), "{last:?}");
+    guest.client.send(change(2)).unwrap();
+    let last = guest.wait(is_end);
+    assert!(tells_the_damage(&last), "{last:?}");
+}
+
+/// Also while whoever joins sends a file and edits. If the server hung up first, they could meet
+/// the broken line before they have read the reason.
+#[test]
+fn a_record_that_is_damaged_later_is_told() {
+    let mut wrong = Vec::new();
+    for round in 0..20 {
+        let temp = Temp::new();
+        let server = temp.server();
+        let mut guest = Guest::create(server.address(), 1);
+        for n in 1..=20 {
+            guest.client.send(change(n)).unwrap();
+        }
+        guest.wait(|e| matches!(e, Event::Acknowledged { number: 20, .. }));
+        let path = temp.folder().join("changes");
+        damage_record(&path, fs::metadata(&path).unwrap().len() as usize - 40);
+        let take = vec![round; 8_000_000];
+        let path = temp.0.join("take");
+        fs::write(&path, &take).unwrap();
+        let mut other = Guest::with(Client::join(config(server.address(), 2)));
+        other.client.upload(Sha256::digest(&take).into(), &path);
+        for n in 21..60 {
+            // The reason can be here before the last of them.
+            let _ = other.client.send(change(n));
+        }
+        let last = other.wait(is_end);
+        if !tells_the_damage(&last) {
+            wrong.push((round, last));
+        }
+    }
+    assert_eq!(wrong, []);
+}
+
+/// Anna on a line with 2 Mbit/s, where 1.5 MB take at least six seconds, and a server with files
+/// of somebody else.
+struct SlowLine {
+    anna: Guest,
+    _relay: test_relay::Relay,
+    server: Server,
+    temp: Temp,
+}
+
+impl SlowLine {
+    fn new() -> Self {
+        let temp = Temp::new();
+        let server = temp.server();
+        drop(Guest::create(server.address(), 2));
+        let relay = test_relay::Relay::delayed(server.address(), Duration::from_millis(75));
+        let mut anna = Guest::with(Client::join(ClientConfig {
+            address: relay.address(),
+            tls: relay.options(),
+            ..config(server.address(), 1)
+        }));
+        anna.wait(|e| matches!(e, Event::Connected));
+        Self {
+            anna,
+            _relay: relay,
+            server,
+            temp,
+        }
+    }
+
+    fn file(&self, seed: u32, length: u32) -> (Hash, PathBuf) {
+        let bytes: Vec<u8> = (0..length).map(|n| ((n + seed) % 251) as u8).collect();
+        let hash: Hash = Sha256::digest(&bytes).into();
+        let path = self.temp.0.join(hex(&hash));
+        fs::write(&path, bytes).unwrap();
+        (hash, path)
+    }
+
+    /// A file that somebody else has put on the server.
+    fn file_of_ben(&self, seed: u32, length: u32) -> Hash {
+        let (hash, path) = self.file(seed, length);
+        let mut ben = Guest::join(self.server.address(), 2);
+        ben.client.upload(hash, &path);
+        ben.wait(|e| matches!(e, Event::Uploaded { .. }));
+        hash
+    }
+
+    fn download(&self, hash: Hash) {
+        self.anna.client.download(hash, self.temp.0.join("in"));
+    }
+
+    fn wait_for_progress(&mut self) {
+        self.anna
+            .wait(|e| matches!(e, Event::FileProgress { done, .. } if *done > 0));
+    }
+
+    /// The next file that has arrived somewhere, and whether it is there as it was.
+    fn arrived(&mut self) -> Hash {
+        use Event::{FileError, FileReady, Uploaded};
+        let is_over =
+            |e: &Event| matches!(e, Uploaded { .. } | FileReady { .. } | FileError { .. });
+        let (hash, path) = match self.anna.wait(is_over) {
+            Uploaded { hash } => (hash, self.temp.folder().join(hex(&hash))),
+            FileReady { hash, path } => (hash, path),
+            error => panic!("{error:?}"),
+        };
+        let same = fs::read(self.temp.0.join(hex(&hash))).unwrap();
+        assert!(fs::read(path).unwrap() == same);
+        hash
+    }
+}
+
+#[test]
+fn a_small_file_arrives_during_a_long_upload() {
+    if !test_relay::available() {
+        return;
+    }
+    let mut line = SlowLine::new();
+    let small = line.file_of_ben(1, 50_000);
+    let long = line.file_of_ben(2, 1_750_000);
+    // Nothing waits for this one, so the upload after it has no right to a longer turn.
+    line.download(long);
+    assert_eq!(line.arrived(), long);
+    line.anna.events.clear();
+    let (take, path) = line.file(3, 1_500_000);
+    line.anna.client.upload(take, &path);
+    line.wait_for_progress();
+    line.download(small);
+    assert!(line.arrived() == small, "the upload came first");
+    assert_eq!(line.arrived(), take);
+}
+
+#[test]
+fn a_small_file_leaves_during_a_long_download() {
+    if !test_relay::available() {
+        return;
+    }
+    let mut line = SlowLine::new();
+    let long = line.file_of_ben(2, 1_500_000);
+    line.download(long);
+    line.wait_for_progress();
+    let (small, path) = line.file(1, 50_000);
+    line.anna.client.upload(small, &path);
+    assert!(line.arrived() == small, "the download came first");
+    assert_eq!(line.arrived(), long);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_disconnects_nobody() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut anna = Guest::create(server.address(), 1);
+    let mut ben = Guest::join(server.address(), 2);
+    let file = |name: &str| {
+        let path = temp.0.join(name);
+        fs::write(&path, name).unwrap();
+        (Hash::from(Sha256::digest(name)), path)
+    };
+    let ((bell, bell_path), (pad, pad_path)) = (file("bell"), file("pad"));
+    // A folder in the place of a file cannot be read, also not by root.
+    let in_the_way = temp.folder().join(hex(&bell));
+    fs::create_dir(&in_the_way).unwrap();
+    fs::write(in_the_way.join("something"), "").unwrap();
+    let failed = |e: &Event| matches!(e, Event::FileError { .. }) || is_end(e);
+    let is_the_bell = |e: &Event| matches!(e, Event::FileError { hash, .. } if *hash == bell);
+
+    anna.client.upload(bell, &bell_path);
+    anna.client.upload(pad, &pad_path);
+    let told = anna.wait(failed);
+    assert!(is_the_bell(&told), "Anna, who has it: {told:?}");
+    anna.wait(|e| *e == Event::Uploaded { hash: pad });
+
+    let folder = temp.0.join("in");
+    ben.client.download(bell, &folder);
+    ben.client.download(pad, &folder);
+    let told = ben.wait(failed);
+    assert!(is_the_bell(&told), "Ben, who needs it: {told:?}");
+    ben.wait(|e| matches!(e, Event::FileReady { hash, .. } if *hash == pad));
+
+    fs::remove_dir_all(&in_the_way).unwrap();
+    anna.client.upload(bell, &bell_path);
+    anna.wait(|e| *e == Event::Uploaded { hash: bell });
+    ben.client.download(bell, &folder);
+    ben.wait(|e| matches!(e, Event::FileReady { hash, .. } if *hash == bell));
+    for guest in [&anna, &ben] {
+        assert!(!guest.events.iter().any(failed), "{:?}", guest.events);
+    }
+}
+
+/// Only what the disk says stops one file. An answer would hide a fault of Moss.
+#[test]
+fn an_upload_that_makes_no_sense_ends_the_connection() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let hash = [7; 32];
+    let too_long = files::MAX_FILE + 1;
+    for request in [
+        Request::Offer {
+            hash,
+            total: too_long,
+        },
+        // Nobody has offered it.
+        Request::Put {
+            hash,
+            total: 1,
+            offset: 0,
+            bytes: vec![1],
+        },
+    ] {
+        let socket = raw(server.address());
+        wire::write(&socket, &request).unwrap();
+        let end = loop {
+            match wire::read(&socket, wire::FRAME_LIMIT, Instant::now() + LIMIT) {
+                Ok(Reply::People(_) | Reply::Alive) => {}
+                Ok(answer) => panic!("{answer:?}"),
+                Err(end) => break end.kind(),
+            }
+        };
+        use io::ErrorKind::{ConnectionReset, UnexpectedEof};
+        assert!(matches!(end, ConnectionReset | UnexpectedEof), "{end:?}");
+    }
+}
+
+/// Several parts of it are on their way when the first one fails. If one of them got no answer,
+/// or two, the file could not be sent again on the same connection.
+#[test]
+fn a_file_that_cannot_be_written_disconnects_nobody() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut anna = Guest::create(server.address(), 1);
+    let take = vec![5; 6_000_000];
+    let hash = Hash::from(Sha256::digest(&take));
+    let path = temp.0.join("take");
+    fs::write(&path, &take).unwrap();
+    let there = temp.folder().join(hex(&hash));
+    let in_the_way = there.with_extension("part");
+    fs::create_dir(&in_the_way).unwrap();
+    let failed = |e: &Event| matches!(e, Event::FileError { .. }) || is_end(e);
+
+    anna.client.upload(hash, &path);
+    let told = anna.wait(failed);
+    assert!(
+        matches!(&told, Event::FileError { hash: it, .. } if *it == hash),
+        "{told:?}"
+    );
+    anna.client.send(change(1)).unwrap();
+    anna.wait(|e| matches!(e, Event::Acknowledged { .. }));
+
+    fs::remove_dir(&in_the_way).unwrap();
+    anna.client.upload(hash, &path);
+    anna.wait(|e| *e == Event::Uploaded { hash });
+    assert!(!anna.events.iter().any(failed), "{:?}", anna.events);
+    assert!(fs::read(there).unwrap() == take);
 }

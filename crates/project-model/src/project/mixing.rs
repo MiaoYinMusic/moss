@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::change_table::Record;
 use crate::project::value::Birth;
 use crate::{
-    Automated, Bend, ChangeId, Clip, Curve, Document, Field, MIN_VOLUME_DB, Motion, ObjectId,
-    PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
+    Automated, Bend, ChangeId, Clip, ClipId, Curve, Document, Field, MIN_VOLUME_DB, Motion,
+    ObjectId, PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 impl ObjectId {
@@ -101,6 +101,18 @@ impl Project {
             }
         }
         tracks
+    }
+
+    /// Regions of the same start and length that are selected together with this one.
+    pub fn partners(&self, clip: &Clip) -> impl Iterator<Item = ClipId> {
+        let mut tracks = self.linked_tracks(clip.track, Field::GROUP_REGION_SELECTION);
+        tracks.remove(&clip.track);
+        let (start, length) = (clip.start, clip.length);
+        tracks
+            .into_iter()
+            .flat_map(move |track| self.starting_at(track, start))
+            .filter(move |other| other.length == length)
+            .map(|other| other.id)
     }
 }
 
