@@ -1016,9 +1016,14 @@ impl SettingsWindow {
         {
             details.push(format!("{ms:.1} ms"));
         }
+        let details = gpui::SharedString::from(details.join(" · "));
         row(label)
             .child(div().w(px(320.0)).child(menu))
-            .child(hint(details.join(" · ")))
+            .child(widgets::findable(
+                hint(details.clone()).relative(),
+                format!("{id}-details"),
+                details,
+            ))
     }
 
     fn input_test(&self, cx: &Context<Self>) -> Div {
@@ -1084,6 +1089,7 @@ impl SettingsWindow {
                         .h(relative(level.sqrt()))
                         .bg(color),
                 );
+            let bar = widgets::findable(bar, format!("input-meter-{index}"), "");
             div()
                 .debug_selector(|| format!("input-meter-{index}"))
                 .w(px(18.0))
