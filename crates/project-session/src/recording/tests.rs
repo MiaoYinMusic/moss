@@ -862,6 +862,32 @@ fn the_buffer_size_can_change_while_the_input_is_away() {
     assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
 }
 
+#[test]
+fn a_short_dropout_is_told() {
+    let (mut rig, _, mut microphone) = singer();
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    // Buffers of less than 3 ms, and one of them is missing.
+    let start = rig.host_time();
+    let buffers = rig.let_pass(Duration::from_millis(80)).len() as u64 / 2 / 128;
+    for number in 0..buffers {
+        match number {
+            10 => microphone.overload(),
+            _ => microphone.feed(
+                &[0.2; 128],
+                start + host_time_from_nanos(number * 128 * 1_000_000_000 / 48_000),
+            ),
+        }
+    }
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is complete", |session| {
+        !session.recording.is_finishing()
+    });
+    let told = "0.01 seconds of the recording are silent";
+    assert!(rig.notices()[0].starts_with(told), "{:?}", rig.notices());
+}
+
 /// From here on as with a device. The engine is offline, so it can open none.
 fn as_with_a_device(rig: &mut Rig) {
     rig.core.is_offline = false;

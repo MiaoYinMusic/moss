@@ -1082,6 +1082,8 @@ impl Recording {
                  then press R."
             });
         } else if lost > 0.0 {
+            // A short one would round to nothing.
+            let lost = lost.max(0.01);
             core.notice(format!(
                 "{lost:.2} seconds of the recording are silent, because the {computer} was too busy. \
                  Close other apps or choose a larger buffer.",
