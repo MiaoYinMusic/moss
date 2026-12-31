@@ -137,7 +137,7 @@ pub fn detail(editor: &Editor, edits: &[MixerEdit]) -> Detail {
     let mut names: Vec<String> = Vec::new();
     for edit in edits {
         let name = match editor.names_of_control(edit.of)[..] {
-            [track, bus] => t!("{track}, send to {bus}", track, bus),
+            [track, bus] => t!("{track} to {bus}", track, bus),
             [track] => track.to_owned(),
             _ => continue,
         };

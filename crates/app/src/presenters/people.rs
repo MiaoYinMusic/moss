@@ -1246,7 +1246,7 @@ mod tests {
             edit(&mut rig, &|e| e.set_send_level(send, level));
         }
         let lines = shown(&mut people, &rig);
-        let detail = "Bass, send to Reverb -∞ → -12.0 dB".replace("-∞", "−∞");
+        let detail = "Bass to Reverb -∞ → -12.0 dB".replace("-∞", "−∞");
         assert_eq!(lines[0], row("Change Send Level", &detail, 2));
     }
 

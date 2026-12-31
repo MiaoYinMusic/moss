@@ -11754,8 +11754,8 @@ msgstr "{tonic}小调"
 msgid "{track} selected"
 msgstr "已选择 {track}"
 
-msgid "{track}, send to {bus}"
-msgstr "{track}，发送到 {bus}"
+msgid "{track} to {bus}"
+msgstr "{track} 到 {bus}"
 
 msgid "{who} and {n} other"
 msgid_plural "{who} and {n} others"
