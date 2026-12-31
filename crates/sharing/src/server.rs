@@ -314,14 +314,14 @@ impl Server {
             project,
             changes: 0,
         };
-        for (socket, id) in clients.active.iter().chain(&clients.voices) {
+        for (socket, id) in clients.workers() {
             if *id == project {
                 wire::hang_up(socket);
             }
         }
         // Each worker finishes what it is writing, and leaves the list.
         let until = Instant::now() + CLOSING;
-        while (clients.active.iter().chain(&clients.voices)).any(|(_, id)| *id == project) {
+        while clients.workers().any(|(_, id)| *id == project) {
             drop(clients);
             if Instant::now() >= until {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -408,6 +408,8 @@ const GREETING: Duration = Duration::from_secs(3);
 /// How long the workers of a project have to finish what they are writing.
 const CLOSING: Duration = Duration::from_secs(1);
 const MAX_PENDING: usize = 64;
+/// The next one keeps its place, so that there are never too many threads.
+const MAX_LEAVING: usize = 8;
 
 #[derive(Default)]
 struct Clients {
@@ -416,6 +418,9 @@ struct Clients {
     active: Vec<(Arc<TcpStream>, Id)>,
     /// They take no place away from somebody who wants to open a project.
     voices: Vec<(Arc<TcpStream>, Id)>,
+    /// Their line has ended, but a file that they have sent is still being checked. That can take
+    /// minutes, and they come back at once.
+    leaving: Vec<(Arc<TcpStream>, Id)>,
     /// See [`Server::close_project`].
     closed: HashSet<Id>,
 }
@@ -499,11 +504,29 @@ impl Clients {
         Ok(())
     }
 
+    /// Who is in a project, or can still write into it.
+    fn workers(&self) -> impl Iterator<Item = &(Arc<TcpStream>, Id)> {
+        (self.active.iter())
+            .chain(&self.voices)
+            .chain(&self.leaving)
+    }
+
+    /// Somebody else can have this place now.
+    fn leave(&mut self, socket: &Arc<TcpStream>) {
+        if self.leaving.len() < MAX_LEAVING
+            && let Some(pos) = (self.active.iter()).position(|(s, _)| Arc::ptr_eq(s, socket))
+        {
+            let place = self.active.swap_remove(pos);
+            self.leaving.push(place);
+        }
+    }
+
     fn remove(&mut self, socket: &Arc<TcpStream>) {
         self.pending.retain(|p| !Arc::ptr_eq(&p.socket, socket));
         self.checking.retain(|s| !Arc::ptr_eq(s, socket));
         self.active.retain(|(s, _)| !Arc::ptr_eq(s, socket));
         self.voices.retain(|(s, _)| !Arc::ptr_eq(s, socket));
+        self.leaving.retain(|(s, _)| !Arc::ptr_eq(s, socket));
     }
 }
 
@@ -536,7 +559,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             // Eviction wakes a worker, but it may not have returned yet.
             // Bound the actual thread count even during rapid churn.
             workers.retain(|worker| !worker.is_finished());
-            while workers.len() >= MAX_PENDING + 2 * wire::MAX_CLIENTS
+            while workers.len() >= MAX_PENDING + 2 * wire::MAX_CLIENTS + MAX_LEAVING
                 && !projects.stop.load(Ordering::Acquire)
             {
                 thread::park_timeout(Duration::from_millis(1));
@@ -565,7 +588,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             .iter()
             .map(|p| &p.socket)
             .chain(&clients.checking)
-            .chain(clients.active.iter().chain(&clients.voices).map(|(s, _)| s))
+            .chain(clients.workers().map(|(s, _)| s))
         {
             wire::hang_up(socket);
         }
@@ -1393,6 +1416,8 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         live.presence();
         let person = hello.person.id;
         project.voice.trim(person, live.connections(person));
+        drop(live);
+        projects.clients.lock().expect("clients").leave(socket);
         drop(tx);
     });
     report(format!("{prefix} left"));
@@ -1661,6 +1686,11 @@ fn upload_loop(
     let mut refused = None;
     for request in requests {
         if closed.load(Ordering::Acquire) {
+            break;
+        }
+        if let Request::Offer { hash, .. } | Request::Put { hash, .. } = &request
+            && !project.files.wait(*hash, closed)
+        {
             break;
         }
         let (hash, result) = match request {
@@ -2564,6 +2594,107 @@ mod tests {
             assert!(matches!(next(), Reply::Resume(_, 0)));
             socket.shutdown(Shutdown::Both).unwrap();
         });
+    }
+
+    /// A server that lets one connection into each project, and somebody who has begun it.
+    fn server_for_one() -> (crate::tests::Temp, Server, TcpStream, Arc<Project>) {
+        let temp = crate::tests::Temp::new();
+        let server =
+            Server::start_configured(&temp.0, 0, None, 1_000_000, 0, 1_000_000, 1).unwrap();
+        let socket = connect_to(&server, &hello()).expect("the first one");
+        let projects = server.projects.upgrade().unwrap();
+        let project = projects.get(&hello(), || Ok(())).unwrap().unwrap();
+        (temp, server, socket, project)
+    }
+
+    fn connect_to(server: &Server, hello: &Hello) -> Option<TcpStream> {
+        let socket = TcpStream::connect(server.address()).unwrap();
+        let reply = wire::greet(&socket, hello, Instant::now() + GREETING).unwrap();
+        matches!(reply, Reply::Welcome).then_some(socket)
+    }
+
+    /// Whether somebody gets in soon, who tries again and again as Moss does.
+    fn gets_in(server: &Server) -> bool {
+        let again = Hello {
+            create: false,
+            ..hello()
+        };
+        let until = Instant::now() + GREETING;
+        while Instant::now() < until {
+            if connect_to(server, &again).is_some() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The same file is checked for somebody else, or for the connection before.
+    #[test]
+    fn a_lost_line_gives_its_place_back_while_its_file_waits_for_another_check() {
+        let (_temp, server, socket, project) = server_for_one();
+        let hash = [1; 32];
+        let lock = project.files.upload(hash);
+        let held = lock.lock().unwrap();
+        wire::write(&socket, &Request::Offer { hash, total: 1 }).unwrap();
+        let until = Instant::now() + GREETING;
+        while Arc::strong_count(&lock) < 2 {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(socket);
+        let is_free = gets_in(&server);
+        // It does not even wait any more, so the project can move elsewhere.
+        let closed = server.close_project(hello().project);
+        drop(held);
+        assert!(is_free, "the place is still taken");
+        closed.unwrap();
+    }
+
+    #[test]
+    fn only_some_of_those_who_leave_give_their_place_back() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut clients = Clients::default();
+        let mut people = Vec::new();
+        for n in 0..=MAX_LEAVING {
+            let s = Arc::new(socket.try_clone().unwrap());
+            clients.add(s.clone());
+            assert!(clients.complete(&s));
+            clients.admit(&s, [n as u8; 16], None, false).unwrap();
+            people.push(s);
+        }
+        people.iter().for_each(|s| clients.leave(s));
+        assert_eq!(
+            (clients.active.len(), clients.leaving.len()),
+            (1, MAX_LEAVING)
+        );
+        assert_eq!(clients.workers().count(), MAX_LEAVING + 1);
+        people.iter().for_each(|s| clients.remove(s));
+        assert_eq!(clients.workers().count(), 0);
+    }
+
+    #[test]
+    fn a_lost_line_gives_its_place_back_while_its_file_is_checked() {
+        let (_temp, server, socket, project) = server_for_one();
+        let hash = [1; 32];
+        fs::write(project.folder.join(hex(&hash)), b"x").unwrap();
+        let lock = project.files.upload(hash);
+        let check = project.files.stop_checks();
+        wire::write(&socket, &Request::Offer { hash, total: 1 }).unwrap();
+        let until = Instant::now() + GREETING;
+        while lock.try_lock().is_ok() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(socket);
+        let is_free = gets_in(&server);
+        let closed = server.close_project(hello().project);
+        drop(check);
+        assert!(is_free, "the place is still taken");
+        // What is checked can still get its name.
+        assert_eq!(closed.err().unwrap().kind(), io::ErrorKind::TimedOut);
+        server.close_project(hello().project).unwrap();
     }
 
     #[test]

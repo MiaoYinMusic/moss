@@ -55,6 +55,8 @@ Each Mac merges documents and renders audio locally.
 
 **Files leave the last part of every limit to edits.** That is a twentieth of the limit, but at most 200 MB per project and 1 GB for the whole server. Nothing takes a finished file away, so otherwise a few long recordings would also stop the edits of everybody until the server has more space.
 
+**A place is free as soon as the line is gone,** also while the server still checks a large file from it. Up to eight such checks go on without a place. Whoever only waits for the check of another connection stops waiting.
+
 ## Who is where
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.

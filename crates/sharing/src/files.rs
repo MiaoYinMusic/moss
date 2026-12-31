@@ -5,8 +5,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, TryLockError, Weak};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -96,6 +97,19 @@ impl Store {
         lock
     }
 
+    /// Until nobody else works on this file. `false` if the connection has ended before: a check
+    /// for somebody else can take minutes.
+    pub fn wait(&self, hash: Hash, closed: &AtomicBool) -> bool {
+        let lock = self.upload(hash);
+        while matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
+            if closed.load(Ordering::Acquire) {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
     fn stamp(path: &Path) -> io::Result<Stamp> {
         let meta = fs::metadata(path)?;
         Ok((meta.len(), meta.modified()?))
@@ -103,6 +117,12 @@ impl Store {
 
     fn remember(&self, hash: Hash, stamp: Stamp) {
         self.verified.lock().expect("verified").insert(hash, stamp);
+    }
+
+    /// Every check waits until the result is dropped.
+    #[cfg(test)]
+    pub fn stop_checks(&self) -> std::sync::MutexGuard<'_, impl Sized> {
+        self.verified.lock().expect("verified")
     }
 
     pub fn exists(&self, hash: Hash) -> io::Result<bool> {
