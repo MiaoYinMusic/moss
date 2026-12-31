@@ -709,10 +709,12 @@ impl MidiChain {
     }
 
     /// What it makes of these notes until this time.
-    pub fn plays(&self, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
+    pub fn plays(self, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
         let mut music = Performance::default();
         music.notes.extend_from_slice(notes);
-        self.clone().process(&mut music, [until]);
+        self.process(&mut music, [until]);
+        // The notes can go on behind it.
+        music.notes.retain(|note| note.start < until);
         music.notes
     }
 
@@ -852,18 +854,6 @@ impl Project {
             keys: self.keys().clone(),
             tempo: self.tempo().clone(),
         })
-    }
-
-    /// What one effect makes of these notes until this time. The player itself calculates it.
-    pub fn midi_preview(
-        &self,
-        slot: &Slot,
-        held: impl Fn(Automated) -> Option<f64>,
-        drawn: Option<&DrawnSteps>,
-        notes: &[PlayNote],
-        until: Ticks,
-    ) -> Option<Vec<PlayNote>> {
-        Some(self.midi_chain_of(slot, held, drawn)?.plays(notes, until))
     }
 
     /// How many active effects stand before this one, as [`MidiLight`] counts them. `None` if

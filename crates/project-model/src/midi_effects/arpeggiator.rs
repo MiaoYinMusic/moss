@@ -190,7 +190,8 @@ impl MidiChain {
 
     /// The lines on which its first effect strikes, from the last one at or before `from` on.
     /// `None` if that is no arpeggiator. With Restart at Chord these are the lines that a chord
-    /// waits for.
+    /// waits for. Catch can strike a little behind a line, and where a curve moves Rate, the
+    /// player goes over to the new steps before the next line that is given here.
     pub fn lines_from(&self, from: Ticks, count: usize) -> Option<MidiLines> {
         let stage = self.stages.first().filter(|stage| stage.is_arp())?;
         let first = self.lines(0, from, from).before(from).0;

@@ -274,8 +274,8 @@ pub struct EchoRow {
     /// How long after the strike each of them comes, also those that Repeats or the end of the
     /// row leaves out.
     pub at: [Ticks; ECHOES],
-    /// How many there are. Chance can still leave out some of them, and Pitch those that no
-    /// key has.
+    /// How many there are by their velocity and their time. Low Key, High Key and Chance can
+    /// still leave out some of them, and Pitch those that no key has.
     pub count: u8,
     /// Why there are fewer than Repeats.
     pub end: Option<EchoEnd>,

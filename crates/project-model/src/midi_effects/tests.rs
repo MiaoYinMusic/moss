@@ -795,7 +795,7 @@ fn the_lines_are_where_the_player_strikes() {
                 let values = [(3001, rate as i32), (3004, swing), (4001, restart)];
                 let mut chain = chain(vec![stage(Arpeggiator, &values)]);
                 chain.bars = bars.clone();
-                let played = chain.plays(&[note(0, end, 60, 100)], end);
+                let played = chain.clone().plays(&[note(0, end, 60, 100)], end);
                 let struck: Vec<_> = played.iter().map(|n| n.start).collect();
                 let lines = chain.lines_from(0, struck.len() + 1).unwrap();
                 let (next, before) = lines.ticks.split_last().unwrap();
@@ -853,6 +853,19 @@ fn a_preview_of_all_has_what_chance_leaves_out() {
         );
         values[0].1 = 100;
         assert_eq!(all, chain(vec![stage(effect, &values)]).plays(&struck, end));
+    }
+}
+
+#[test]
+fn a_preview_ends_at_its_right_edge() {
+    let notes = [note(0, Q, 60, 100), note(BAR, 2 * BAR, 64, 100)];
+    for effect in MidiEffect::ALL {
+        let played = MidiChain::alone(effect, &BTreeMap::new()).plays(&notes, Q);
+        assert!(!played.is_empty(), "{effect:?}");
+        assert!(
+            played.iter().all(|n| n.start < Q && n.end <= Q),
+            "{effect:?}"
+        );
     }
 }
 
@@ -1272,8 +1285,9 @@ fn the_scale_is_the_set_of_tones_that_pass() {
             for key in ["C", "F# minor"] {
                 chain.keys.set(0, Some(crate::KeySignature::parse(key)));
                 let (from, tones) = chain.scale(0).unwrap();
-                let passes =
-                    |tone: u8| chain.plays(&[note(0, Q, tone + 60, 100)], Q)[0].key == tone + 60;
+                let passes = |tone: u8| {
+                    chain.clone().plays(&[note(0, Q, tone + 60, 100)], Q)[0].key == tone + 60
+                };
                 for tone in 0..12 {
                     let is_in = tones >> ((tone + 12 - from) % 12) & 1 != 0;
                     assert_eq!(
@@ -1300,7 +1314,7 @@ fn touch_says_what_the_player_does() {
             let chain = MidiChain::alone(Velocity, &knobs);
             for key in [0, 40, 60, 96, 127] {
                 for velocity in 1..128 {
-                    let heard = chain.plays(&[note(0, Q, key, velocity)], Q)[0].velocity;
+                    let heard = chain.clone().plays(&[note(0, Q, key, velocity)], Q)[0].velocity;
                     assert_eq!(
                         touch(&knobs, key, velocity),
                         heard,
@@ -1327,7 +1341,9 @@ fn an_echo_row_ends_where_the_player_ends() {
         let key = knobs.get(&4357).map_or(60, |high| *high as u8);
         for velocity in [1, 30, 64, 100, 127] {
             let row = echo_row(&knobs, velocity);
-            let played = chain.plays(&[note(0, 100, key, velocity)], 64 * BAR);
+            let played = chain
+                .clone()
+                .plays(&[note(0, 100, key, velocity)], 64 * BAR);
             let echoes: Vec<_> = played.iter().skip(1).map(|n| n.start).collect();
             assert_eq!(row.at[..row.count.into()], echoes, "{knobs:?} {velocity}");
             let repeats = knobs.get(&3040).map_or(3, |repeats| *repeats as u8);

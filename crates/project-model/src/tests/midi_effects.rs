@@ -256,6 +256,18 @@ fn whoever_sets_the_old_scale_hears_it() {
     assert_eq!(both, blues);
 }
 
+/// What a window shows of a slot.
+fn preview(
+    p: &Project,
+    slot: SlotId,
+    held: impl Fn(Automated) -> Option<f64>,
+    drawn: Option<&DrawnSteps>,
+    (notes, until): (&[PlayNote], Ticks),
+) -> Option<Vec<PlayNote>> {
+    let chain = p.midi_chain_of(p.slot(slot).unwrap(), held, drawn)?;
+    Some(chain.plays(notes, until))
+}
+
 #[test]
 fn the_preview_is_what_plays() {
     let mut e = editor(0);
@@ -268,21 +280,20 @@ fn the_preview_is_what_plays() {
     let nothing_held = |_| None;
     let (without, _) = keys_with(&mut e, &[]);
     let p = e.project();
-    let slot = |id| e.project().slot(id).unwrap();
     let mut notes = p.performance(without).notes;
     // Each one gets what the one before has made.
     for id in [chord, arpeggiator] {
-        let made = p.midi_preview(slot(id), nothing_held, None, &notes, 4 * BAR);
+        let made = preview(p, id, nothing_held, None, (&notes, 4 * BAR));
         notes = made.unwrap();
     }
     assert_eq!(notes, p.performance(track).notes);
     // With a knob and a step in the hand, and the same when they are written.
     let latch = |of| (of == Automated::Knob(arpeggiator, 3000)).then_some(1.);
     let rest = steps(arpeggiator, StepLane::Kind, 0, &[1]);
-    let held = p.midi_preview(slot(arpeggiator), latch, Some(&rest), &notes, 4 * BAR);
+    let held = preview(p, arpeggiator, latch, Some(&rest), (&notes, 4 * BAR));
     assert_ne!(
         held,
-        p.midi_preview(slot(arpeggiator), nothing_held, None, &notes, 4 * BAR)
+        preview(p, arpeggiator, nothing_held, None, (&notes, 4 * BAR))
     );
     assert_eq!(
         (p.midi_place(chord), p.midi_place(arpeggiator)),
@@ -293,13 +304,12 @@ fn the_preview_is_what_plays() {
     // A window also shows an effect that is off.
     e.bypass_slot(arpeggiator, true).unwrap();
     let p = e.project();
-    let slot = p.slot(arpeggiator).unwrap();
-    let written = p.midi_preview(slot, nothing_held, None, &notes, 4 * BAR);
+    let written = preview(p, arpeggiator, nothing_held, None, (&notes, 4 * BAR));
     assert_eq!(held, written);
     assert_eq!(p.midi_place(arpeggiator), None);
     // An instrument has none.
-    let organ = &p.slots(track)[0];
-    assert_eq!(p.midi_preview(organ, nothing_held, None, &[], BAR), None);
+    let organ = p.slots(track)[0].id;
+    assert_eq!(preview(p, organ, nothing_held, None, (&[], BAR)), None);
 }
 
 /// How long a window waits for a picture. Run it with `--release`.
@@ -322,13 +332,12 @@ fn what_a_preview_costs() {
         }
         let p = e.project();
         for slot in &slots {
-            let slot = p.slot(*slot).unwrap();
             let begin = std::time::Instant::now();
             for _ in 0..1000 {
-                let notes = p.midi_preview(slot, |_| None, None, &held, 2 * BAR);
+                let notes = preview(p, *slot, |_| None, None, (&held, 2 * BAR));
                 std::hint::black_box(notes);
             }
-            let effect = slot.device.midi_effect().unwrap();
+            let effect = p.slot(*slot).unwrap().device.midi_effect().unwrap();
             let time = begin.elapsed().as_secs_f64() * 1000.;
             println!("{effect:?}, {points} points in the tempo: {time:.1} µs");
         }
