@@ -41,8 +41,10 @@ pub(in crate::effect_panel) const EMPTY: Family = Family {
 };
 
 /// Asks nothing and draws nothing.
+#[cfg(test)]
 pub(super) struct Still;
 
+#[cfg(test)]
 impl Alive for Still {
     fn pictures(&self, _: &Shown, _: Layout) -> Vec<Picture> {
         Vec::new()
