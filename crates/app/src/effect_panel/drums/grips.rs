@@ -87,7 +87,7 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
         // In a low window two names below each other do not fit.
         let side = match n {
             1 if is_low(layout) => {
-                Side::At(point(place(end).max(px(LEFT + 118.)), px(middle - 6.)))
+                Side::At(point(place(end).max(px(LEFT + 106.)), px(middle - 6.)))
             }
             _ => Side::Right,
         };

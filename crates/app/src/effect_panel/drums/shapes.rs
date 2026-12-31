@@ -110,12 +110,13 @@ fn outline(wave: &PadWave, until: f64, count: usize, hertz: Option<f64>, is_line
         };
         return Outline::Line((0..count).map(middle).collect());
     }
-    // A body is not silent between its peaks. Two waves have one of each of its tones.
-    let waves = hertz.map_or(0., |hertz| per_second * 2. / hertz) as usize;
+    // A body is not silent between its peaks. In four waves its tones are together at least once.
+    let waves = hertz.map_or(0., |hertz| per_second * 4. / hertz) as usize;
     if waves > 0 {
         let heights: Vec<_> = columns.iter().map(|it| root(peak(*it) / most)).collect();
         let peaks = Peaks::of(&heights, waves);
-        return Outline::Band((0..count).map(|n| peaks.height(place(n))).collect());
+        let height = |n| peaks.round(place(n), waves / 2);
+        return Outline::Band((0..count).map(height).collect());
     }
     let height = |n| root(part(n).map(peak).fold(0., f32::max) / most);
     Outline::Band((0..count).map(height).collect())
@@ -145,6 +146,15 @@ impl Peaks {
         let ((from, low), (to, high)) = (self.0[next.saturating_sub(1)], self.0[next]);
         let way = at.saturating_sub(from) as f32 / (to - from).max(1) as f32;
         low + (high - low) * way
+    }
+
+    /// The same without its corners: the middle of what is this far around it.
+    fn round(&self, at: usize, far: usize) -> f32 {
+        let last = self.0.last().map_or(0, |(last, _)| *last);
+        // A sound keeps its beginning and its end.
+        let far = far.min(at).min(last.saturating_sub(at));
+        let near = (0..=8).map(|n| self.height(at - far + n * far / 4));
+        near.sum::<f32>() / 9.
     }
 }
 

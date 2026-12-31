@@ -297,8 +297,8 @@ fn what_is_drawn_is_what_the_device_plays() {
                 }
                 Outline::Band(_) => {
                     let least = height(&sound, from, to);
-                    // Two waves of a snare.
-                    let most = height(&sound, from.saturating_sub(700), to + 700);
+                    // Four waves of a snare.
+                    let most = height(&sound, from.saturating_sub(1100), to + 1100);
                     let fits = (least - 0.12..=most + 0.02).contains(&drawn);
                     assert!(fits, "{what}: {drawn} is not in {least} to {most}");
                 }

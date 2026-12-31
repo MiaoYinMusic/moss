@@ -28,6 +28,8 @@ mod shapes;
 mod tests;
 mod tiles;
 
+const KEY: u32 = 0xd9dedf; // The name of its key on a pad.
+
 /// The buttons of the pages stand beside the preset.
 const LARGE: Layout = Layout::LARGE.with_preset_width(289.);
 const LOW: Layout = Layout::LOW.with_preset_width(289.);
@@ -210,12 +212,7 @@ fn face_of_pad(params: &Parameters, pad: usize, layout: Layout) -> Div {
         .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .child(div().min_w_0().truncate().child(Text(name).look_up()))
-        .child(
-            div()
-                .flex_none()
-                .text_color(rgb(look::DIM))
-                .child(key_name(key)),
-        );
+        .child(div().flex_none().text_color(rgb(KEY)).child(key_name(key)));
     let (_, _, _, high) = grid(layout, 0, pad);
     // Pads with the same number cut each other off.
     let group = (choke != 0.).then(|| {

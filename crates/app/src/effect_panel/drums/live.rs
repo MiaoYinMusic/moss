@@ -207,7 +207,7 @@ impl Alive for Beat {
                 ((left, axis + 9., 60., 16.), word)
             })
             .collect();
-        if let Some((place, hertz)) = pitch_at_rest(strike, &plan, seen) {
+        if let Some((place, hertz)) = pitch_at_rest(strike, &plan, seen, SPAN.map(scale)) {
             let word = dim().text_color(rgb(look::INK)).child(hertz);
             words.push(((x + place.0 + 10., y + place.1 - 8., 60., 16.), word));
         }
@@ -394,11 +394,17 @@ fn tick(at: f64, seen: f64) -> String {
 }
 
 /// Where the line of the pitch ends, and how high the body is there.
-fn pitch_at_rest(strike: &Strike, plan: &Plan, seen: f64) -> Option<((f32, f32), String)> {
-    let [_, foot] = plan.pitch?;
+fn pitch_at_rest(
+    strike: &Strike,
+    plan: &Plan,
+    seen: f64,
+    [above, under]: [f32; 2],
+) -> Option<((f32, f32), String)> {
+    let [top, foot] = plan.pitch?;
+    let rest = foot - under * (foot - top) / (above + under);
     let body = strike.layer(Of::Body)?;
     let x = WIDE * (body.end.min(seen * 0.82) / seen) as f32;
-    Some(((x, foot), hertz(body.hertz?)))
+    Some(((x, rest), hertz(body.hertz?)))
 }
 
 /// All that the strike is drawn from.
