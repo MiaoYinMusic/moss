@@ -609,3 +609,13 @@ fn a_lost_input_device_disconnects_the_input() {
     assert!(!input.is_connected());
     assert!(input.monitor.lost.load(Acquire));
 }
+
+#[test]
+fn a_script_opens_only_the_inputs_of_the_virtual_interface() {
+    let only = Some(&"moss-test:");
+    assert!(may_open("moss-test:six-pairs", only));
+    assert!(!may_open("BuiltInMicrophoneDevice", only));
+    // An input that does not tell its ID.
+    assert!(!may_open("", only));
+    assert!(may_open("BuiltInMicrophoneDevice", None));
+}
