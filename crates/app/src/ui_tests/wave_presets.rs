@@ -663,6 +663,47 @@ fn the_preset_menu_key_uses_the_marked_preset_and_leaves_search_alone(cx: &mut T
     assert!(r.is_shown(floor));
 }
 
+/// The window of a Wave Synth is higher than the smallest window of Moss, so it scrolls there.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_of_a_preset_out_of_sight_is_in_sight_in_a_small_window(cx: &mut TestAppContext) {
+    let test = "wave_presets::the_menu_of_a_preset_out_of_sight_is_in_sight_in_a_small_window";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    r.document.update(r.cx, |w, cx| {
+        for n in (0..40).rev() {
+            let name = format!("Own {n:02}");
+            w.change(cx, |s| {
+                s.save_instrument_preset(slot, &name, "Bass", None, true)
+            })
+            .unwrap();
+        }
+    });
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.tick();
+    click(&mut r, "preset-name");
+    let first = line(&r, "Own 00");
+    click(&mut r, first);
+    let panel: &str = format!("effect-{}", slot.raw()).leak();
+    let above_the_list = r.cx.debug_bounds(panel).unwrap().origin + point(px(300.), px(60.));
+    let turn = |r: &mut Rig, position, by| {
+        r.cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        r.frames();
+    };
+    let on_the_list = r.center(first);
+    turn(&mut r, on_the_list, -400.);
+    turn(&mut r, above_the_list, -400.);
+    assert!(!is_in_view(&mut r, slot, first));
+    press(&mut r, "menu");
+    assert!(is_in_view(&mut r, slot, "item-0"));
+}
+
 /// It has chosen in the menu, and then the page gets it. X11 does not say that it is held.
 #[cfg(target_os = "linux")]
 #[gpui::test]
