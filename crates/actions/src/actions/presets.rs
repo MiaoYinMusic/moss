@@ -46,7 +46,7 @@ pub(crate) enum PresetWork {
 struct SavePreset {
     slot: String,
     name: String,
-    /// A category from read presets. Required when the device has categories.
+    /// Only for an instrument whose presets have categories, which needs one from read presets.
     category: Option<String>,
     /// What it is good for, in a few words.
     good_for: Option<String>,
@@ -58,7 +58,16 @@ impl Act for SavePreset {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = s.slot(&self.slot)?.id;
         let device = device_at(s.project(), slot)?;
-        let category = category_of(device.categories(), self.category.as_deref())?;
+        let known = device.categories();
+        let given = self.category.as_deref().unwrap_or_default().trim();
+        // Those that come with Moss can have a group, which their rows call category.
+        if known.is_empty() && !given.is_empty() {
+            let name = device.name();
+            return Err(Problem::new(format!(
+                "Presets that you save for {name} have no category. Leave it out."
+            )));
+        }
+        let category = category_of(known, Some(given))?;
         *s.work = Some(Work::Preset(PresetWork::Save {
             slot,
             name: self.name,
