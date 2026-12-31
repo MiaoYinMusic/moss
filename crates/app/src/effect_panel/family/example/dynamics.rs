@@ -2,16 +2,21 @@
 
 use super::super::*;
 use crate::effect_panel::history::{History, Piece};
+use crate::widgets::icons::Icon;
 use drawing::{Shape, below, spot, straight};
 use live::{Picture, Wants};
 use parts::Frame;
-use parts::look::{GREEN, Ring::*, SILVER, Slot, Way, double, grip_at, knob_row, lit_card};
-use parts::tags::names;
+use parts::look::{GREEN, Ring::*, SILVER, Slot, Way, double, knob_row, lit_card};
+use parts::tags::{Side, names};
 use pull::Pull;
 use sketch::{Ink, Sketch};
 
 const THRESHOLD: u16 = 0;
 const AUTO_RELEASE: u16 = 5;
+const LOW_CUT: u16 = 12;
+const HOLD: u16 = 25;
+/// The two switches that let everybody hear something else than the sound.
+const MONITORS: [u16; 2] = [23, 28];
 /// The name of its scale: how many decibels below 0 the pictures show.
 const LEVEL: &str = "level";
 /// Half a grip and three points, so that it stands beside the history and not on it.
@@ -23,7 +28,19 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
     stage,
     cards,
     aside: |_| None,
-    notes: |_| BTreeMap::new(),
+    notes: |_| {
+        let named = |id, name| {
+            let name = Some(name);
+            (
+                id,
+                Note {
+                    name,
+                    ..Note::default()
+                },
+            )
+        };
+        [named(LOW_CUT, t!("Low Cut")), named(HOLD, t!("Hold"))].into()
+    },
     live: || Box::new(Dynamics::default()),
     sketch,
 };
@@ -72,12 +89,17 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let ids = vec![THRESHOLD];
     let value = move |at: Pos| vec![(THRESHOLD, f64::from(-seen * (at.y / px(h))))];
     let pull = Pull::to("compressor-threshold".into(), ids, at, value);
+    let inside = Bounds::new(Pos::default(), size(px(w), px(h)));
     let name = look::name(params, at, &[THRESHOLD]);
+    let name = name.side(Side::Left).within(inside);
+    let start = point(px(0.), at.y);
+    let whole = w + 2. * BESIDE;
     div()
+        .children(notice(panel, layout, cx))
         .child(
-            area(x, y, w + 2. * BESIDE, h)
+            area(x, y, whole, h)
                 .child(names(vec![name], Vec::new()).size_full())
-                .child(grip_at(params, at, Way::Up, pull)),
+                .child(look::line_grip(params, start, whole, at, Way::Up, pull)),
         )
         .children([0_u8, 12, 24, 36, 48, 60].into_iter().filter_map(|db| {
             let dy = f32::from(db) / seen * h;
@@ -99,6 +121,24 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         )
 }
 
+fn notice(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Option<Div> {
+    let params = panel.parameters.read(cx);
+    let [listen, delta] = MONITORS.map(|id| params.value(id) != 0.);
+    let says = match (listen, delta) {
+        (false, false) => return None,
+        (true, false) => "Everyone hears the detector",
+        (false, true) => "Everyone hears Delta",
+        (true, true) => "Everyone hears the detector + Delta",
+    };
+    let end = |panel: &mut Panel, cx: &mut Context<Panel>| {
+        let off = MONITORS.map(|id| (id, 0.)).to_vec();
+        (panel.parameters).update(cx, |params, cx| params.set(off, cx));
+    };
+    let notice = look::notice(panel, "monitor-notice", says.into(), end, cx);
+    let row = parts::placed(layout.stage_end()).flex().items_center();
+    Some(row.justify_end().child(notice))
+}
+
 fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let auto = look::switch(params, AUTO_RELEASE, n!("Auto Release"));
@@ -111,6 +151,9 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         Slot::new(8, Small),
     ];
     let [shape, detector] = Layout::split(layout.cards(), None);
+    let [listen, delta] = MONITORS;
+    let headphones = Some(Icon::Headphones);
+    let filter = look::list_and_number(params, n!("Filter"), [21, 22], 6.);
     let fields = |ids: &[u16]| {
         div().flex().gap(px(4.)).children(
             ids.iter()
@@ -131,7 +174,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(fields(&[2, 7]))
+                .child(double(params, n!("Range"), &[24, HOLD], 6.))
                 .child(look::tabs(params, 20)),
         )
         .child(
@@ -140,13 +183,20 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(fields(&[12, 11]))
                 .child(
                     div()
                         .flex()
                         .gap(px(4.))
-                        .child(fields(&[10]).flex_1())
-                        .child(double(params, n!("Filter"), &[21, 22], 6.).flex_1()),
+                        .child(fields(&[LOW_CUT]).flex_1())
+                        .child(filter.flex_1().min_w_0()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(fields(&[11, 10]).flex_1())
+                        .child(look::monitor(params, listen, headphones, n!("Listen")))
+                        .child(look::monitor(params, delta, None, n!("Delta"))),
                 ),
         )
 }

@@ -3,7 +3,8 @@
 use super::*;
 use crate::widgets::parameters::value_of;
 use live::{Picture, Wants};
-use parts::look::{Ring, Slot, knob_row};
+use parts::look::{Ring, Slot, Way, grip_at, knob_row, named_knob_row};
+use pull::Pull;
 use sketch::{Ink, Sketch};
 
 pub(in crate::effect_panel) const NARROW: Family = Family {
@@ -19,6 +20,7 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
             [(0, Ring::Large), (1, Ring::Middle), (2, Ring::Middle)],
         ))
     },
+    notes: |_| BTreeMap::new(),
     live: || Box::new(Gain::default()),
     sketch: |values, size| Sketch::wave(&gain_sketch(values), size),
     ..example::REVERB
@@ -39,6 +41,7 @@ pub(in crate::effect_panel) const DRUMS: Family = Family {
     },
     stage: drums_stage,
     cards: drums_cards,
+    notes: |_| BTreeMap::new(),
     live: || Box::new(Still),
     sketch: drum_sketch,
     ..example::REVERB
@@ -97,11 +100,22 @@ pub(in crate::effect_panel) fn data(effect: Face, slot: u128, sound: Sound) -> P
     }
 }
 
+/// Where the shape of the width stands.
+fn width_plot(layout: Layout) -> Frame {
+    let (x, y, width, _) = layout.stage();
+    (x + width * 0.6, y + 26., width * 0.32, 82.)
+}
+
 fn gain_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let (x, y, _, _) = layout.stage();
+    let (left, top, wide, high) = width_plot(layout);
+    let end = 0.5 - 0.45 * params.value(2) as f32 / 200.;
+    let pull = Pull::new("gain-width".into(), None, Some((2, 0.45 * high)));
+    let grip = grip_at(params, point(px(wide), px(end * high)), Way::Round, pull);
     let gain = value_of(params.parameter(0), params.value(0));
     div()
+        .child(area(left, top, wide, high).child(grip))
         .child(area(x + 22., y + 49., 64., 20.).child(parts::heading(t!("Input"))))
         .child(area(x + 105., y + 49., 64., 20.).child(parts::heading(t!("Change"))))
         .child(area(x + 187., y + 49., 64., 20.).child(parts::heading(t!("Output"))))
@@ -114,7 +128,7 @@ fn gain_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 }
 
 fn gain_pictures(shown: &Shown, layout: Layout) -> Vec<Picture> {
-    let (x, y, width, _) = layout.stage();
+    let (x, y, _, _) = layout.stage();
     let meter = |x, levels: [f32; 2], color| Picture {
         at: (x, y + 71., 64., 36.),
         of: levels.map(f64::from).to_vec(),
@@ -137,7 +151,7 @@ fn gain_pictures(shown: &Shown, layout: Layout) -> Vec<Picture> {
         meter(x + 22., shown.meters.input, theme::text_dim()),
         meter(x + 187., shown.meters.output, green),
         Picture {
-            at: (x + width * 0.6, y + 26., width * 0.32, 82.),
+            at: width_plot(layout),
             of: vec![width_value],
             draw: Box::new(move |b| {
                 let points = sketch
@@ -186,7 +200,13 @@ fn drums_cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         if id == 2103 { slot.level() } else { slot }
     });
     div()
-        .child(knob_row(layout.knobs(), n!("Kick"), params, on, dials))
+        .child(named_knob_row(
+            layout.knobs(),
+            n!("Kick"),
+            params,
+            on,
+            dials,
+        ))
         .child(
             parts::look::lit_card(layout.cards(), n!("Room"))
                 .p(px(8.))

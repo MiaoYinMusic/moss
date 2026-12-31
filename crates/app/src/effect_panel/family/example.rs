@@ -4,17 +4,22 @@ use super::*;
 use drawing::{spot, straight};
 use live::{Picture, Wants};
 use parts::look::{GREEN, Ring::*, Slot, Way, choice, detail_card, grip_at, knob_row, signal};
-use parts::tags::names;
+use parts::tags::{Side, names};
 use pull::Pull;
 use sketch::Sketch;
+use std::rc::Rc;
+use widgets::parameters::Lines;
 
 pub(in crate::effect_panel) mod dynamics;
 pub(in crate::effect_panel) mod notes;
 
-const DECAY: u16 = 2;
+const TYPE: u16 = 0;
 const SIZE: u16 = 1;
+const DECAY: u16 = 2;
+const PRE_DELAY: u16 = 3;
 const DRY: u16 = 10;
 const WET: u16 = 11;
+const PRE_DELAY_NOTE: u16 = 17;
 
 pub(in crate::effect_panel) const REVERB: Family = Family {
     sizes: |_| &[Layout::EFFECT],
@@ -73,7 +78,34 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         };
         (id, note)
     };
-    quiet.into_iter().map(note).collect()
+    let mut notes: BTreeMap<_, _> = quiet.into_iter().map(note).collect();
+    // So far the sound goes in this time.
+    let meters = shown.values[&PRE_DELAY] * 0.343;
+    notes.entry(PRE_DELAY).or_default().also = Some(format!("{meters:.0} m"));
+    let color = signal(shown.is_on, GREEN);
+    let sign = move |item| first_sound(item, color);
+    notes.entry(TYPE).or_default().lines = Lines::Signs(Rc::new(sign));
+    // T, plain and D below each other.
+    let note = notes.entry(PRE_DELAY_NOTE).or_default();
+    note.lines = Lines::Grid(3);
+    note.name = Some("Note");
+    notes
+}
+
+/// How fast a type of space rises, and how it fades.
+fn first_sound(space: usize, color: Hsla) -> Div {
+    let value = |id| match id {
+        TYPE => space as f64,
+        _ => Effect::Reverb.parameters()[usize::from(id)].default,
+    };
+    let echoes = moss_effects::reverb_echoes(&value, 120.);
+    let arrives = (echoes.arrives_ms - echoes.pre_ms) as f32;
+    let bars = (0..11u8).map(|i| {
+        let t = f32::from(i) / 10.;
+        let h = 13. * (-2. * t).exp() * ((t + 0.04) * 330. / arrives).min(1.);
+        area(1.25 + 2.2 * f32::from(i), 15. - h, 1.5, h).bg(color)
+    });
+    div().relative().w(px(26.)).h(px(16.)).children(bars)
 }
 
 fn plot(layout: Layout) -> Frame {
@@ -99,8 +131,8 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let (right, top, wide, _) = layout.stage_end();
     div()
-        .child(area(right + wide - 80., top + 3., 80., 24.).child(choice(params, 0)))
-        .child(area(right + wide - 244., top + 7., 90., 16.).child(t!("Level")))
+        .child(area(right + wide - 98., top + 3., 98., 24.).child(choice(params, TYPE)))
+        .child(area(right + wide - 262., top + 7., 90., 16.).child(t!("Level")))
         .child(tail_handle(panel, layout, cx))
 }
 
@@ -113,7 +145,11 @@ fn tail_handle(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         Some((SIZE, 0.4 * h)),
     );
     let at = tail_at(params, layout) - point(px(x), px(y));
+    // Clear of the lines, with a line of its own to the grip.
+    let beside = Side::At(at + point(px(24.), px(-28.)));
+    let inside = Bounds::new(Pos::default(), size(px(w), px(h)));
     let name = look::name(params, at, &[DECAY, SIZE]);
+    let name = name.side(beside).within(inside);
     area(x, y, w, h)
         .child(names(vec![name], Vec::new()).size_full())
         .child(grip_at(params, at, Way::Both, pull))
@@ -124,7 +160,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let on = !panel.data.bypassed;
     let dials = [
         Slot::new(DECAY, Large),
-        Slot::new(3, Middle).wide(156.),
+        Slot::new(PRE_DELAY, Middle).wide(156.),
         Slot::new(SIZE, Middle),
         Slot::new(9, Small),
         Slot::new(DRY, Middle),
@@ -138,7 +174,13 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     div()
         .child(knob_row(layout.knobs(), n!("Reverb"), params, on, dials))
         .child(detail_card(tone, n!("Tone"), tail, params, &[4, 5, 6]))
-        .child(detail_card(texture, n!("Texture"), taps, params, &[8, 7]))
+        .child(detail_card(
+            texture,
+            n!("Texture"),
+            taps,
+            params,
+            &[8, 7, PRE_DELAY_NOTE],
+        ))
 }
 
 #[derive(Default)]
@@ -156,7 +198,7 @@ impl Alive for Reverb {
         let (right, top, wide, _) = layout.stage_end();
         vec![
             tail_picture(shown, layout),
-            level_picture(shown, (right + wide - 150., top + 8., 64., 14.), self.level),
+            level_picture(shown, (right + wide - 168., top + 8., 64., 14.), self.level),
         ]
     }
 }
@@ -218,11 +260,11 @@ fn level_picture(shown: &Shown, at: Frame, [l, r]: [f32; 2]) -> Picture {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::effect_panel) mod tests {
     use super::*;
     use gpui::{FocusHandle, TestAppContext, VisualTestContext};
 
-    pub(super) fn open_example<'a>(
+    pub(in crate::effect_panel) fn open_example<'a>(
         cx: &'a mut TestAppContext,
         device: Face,
         family: &'static Family,

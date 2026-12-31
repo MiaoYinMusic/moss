@@ -15,6 +15,8 @@ mod browser_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
 #[cfg(test)]
+mod look_tests;
+#[cfg(test)]
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
