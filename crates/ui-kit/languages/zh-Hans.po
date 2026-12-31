@@ -3188,6 +3188,9 @@ msgstr "收听通话"
 msgid "Hear {who}"
 msgstr "听 {who} 说话"
 
+msgid "Held"
+msgstr "已保持"
+
 msgctxt "preset"
 msgid "Held Pulse"
 msgstr "持续脉动"
@@ -5250,6 +5253,9 @@ msgstr "还没有更改。"
 msgid "No connection could be made because the target machine actively refused it. (os error {n})"
 msgstr "连接被拒绝（错误 {n}）"
 
+msgid "No effect while the sound is held"
+msgstr "保持声音时不生效"
+
 msgid "No favorites."
 msgstr "没有个人收藏。"
 
@@ -6837,6 +6843,9 @@ msgstr "混响"
 msgctxt "search"
 msgid "Reverb"
 msgstr "混响"
+
+msgid "Reverb Level"
+msgstr "混响电平"
 
 msgid "Reverse"
 msgstr "倒转"

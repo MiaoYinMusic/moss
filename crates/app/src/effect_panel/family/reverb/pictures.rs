@@ -1,7 +1,9 @@
 //! What is drawn of a Reverb: the landscape on the stage and the small pictures on two cards.
 
 use super::super::space::{FLOOR, floor, hertz, shapes};
-use super::room::{DRY_X, EDGE, End, LEAN, RIDGES, Room, decibels, early_x, lift, mark, risen};
+use super::room::{
+    DRY_X, EDGE, End, HELD_END, LEAN, RIDGES, Ridge, Room, decibels, early_x, lift, mark, risen,
+};
 use super::*;
 use drawing::{Shape, below, filled, straight};
 use gpui::{Background, linear_color_stop, linear_gradient};
@@ -14,6 +16,7 @@ const FRONT: u32 = 0xade875; // From the ridges in front to those behind.
 const BEHIND: u32 = 0x39ad83;
 const UNDER_RIM: u32 = 0x112119;
 const OLD_RIM: u32 = 0xd6dcde;
+const CRESTS: [u32; 2] = [0x72cf89, 0xb6ed90]; // From a weak one to a strong one.
 
 /// A color on the way from one to the other.
 fn between(from: u32, to: u32, way: f64) -> u32 {
@@ -103,26 +106,41 @@ pub(super) fn first(b: Rect, room: &Room, &With { dry, on, .. }: &With) -> Vec<S
 }
 
 /// How each frequency falls, from behind to the front, and the surface where all of them begin.
-pub(super) fn tail(b: Rect, room: &Room, &With { speed, on, .. }: &With) -> Vec<Shape> {
+/// What Freeze holds does not fall.
+pub(super) fn tail(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
+    let &With { speed, on, .. } = with;
+    let head = |n: usize| -> (f32, f32) {
+        let ridge = &room.ridges[n];
+        match &with.held {
+            Some(levels) => {
+                let depth = ridge.end.depth;
+                let x = room.x(depth, 0., speed) as f32;
+                (x, floor(depth) - lift(levels[n]))
+            }
+            None => room.on(ridge, 0., speed),
+        }
+    };
     let mut all = Vec::new();
     for (n, ridge) in room.ridges.iter().enumerate().rev() {
         let End { depth, seconds } = ridge.end;
         let ground = floor(depth);
-        let tall = lift(ridge.db);
-        let at = |time: f64, up: f64| {
-            let left = 1. - time / seconds;
-            let x = room.x(depth, time, speed) as f32;
-            (x, ground - tall * (up * left) as f32)
-        };
-        let places = match room.rises(ridge.end) {
-            None => vec![at(0., 1.), at(seconds, 1.)],
-            Some(rise) => (0..=20)
-                .map(|n| f64::from(n) / 20.)
-                .map(|way| at(rise * way, (1. + risen(way) / 60.).max(0.)))
-                .chain([at(seconds, 1.)])
+        let at = |time| room.on(ridge, time, speed);
+        let places = match (&with.held, room.rises(ridge.end)) {
+            (Some(_), _) => vec![head(n), (HELD_END as f32, head(n).1)],
+            (_, None) => vec![at(0.), at(seconds)],
+            (_, Some(rise)) => (0..=20)
+                .map(|n| at(rise * f64::from(n) / 20.))
+                .chain([at(seconds)])
                 .collect(),
         };
-        let bright = 0.18 + 0.82 * (tall / 15.).min(1.);
+        let tall = match &with.held {
+            Some(levels) => lift(levels[n]),
+            None => lift(ridge.db),
+        };
+        let bright = match with.held {
+            Some(_) => 1.,
+            None => 0.18 + 0.82 * (tall / 15.).min(1.),
+        };
         if n == 0 {
             let points: Vec<_> = places.iter().copied().map(place(b)).collect();
             // 43 points above the floor it is brightest.
@@ -139,17 +157,17 @@ pub(super) fn tail(b: Rect, room: &Room, &With { speed, on, .. }: &With) -> Vec<
             all.extend(line(b, &places, 1.18, color));
         }
     }
-    if room.has_front() {
-        let head = |up: f32| {
-            move |n: usize| {
-                let ridge = &room.ridges[n];
-                let depth = ridge.end.depth;
-                let x = room.x(depth, 0., speed) as f32;
-                (x, floor(depth) - up * lift(ridge.db))
-            }
+    let has_front = match &with.held {
+        Some(levels) => levels.iter().any(|db| lift(*db) > 0.),
+        None => room.has_front(),
+    };
+    if has_front {
+        let heads: Vec<_> = (0..RIDGES).map(head).collect();
+        let foot = |n: usize| {
+            let depth = room.ridges[n].end.depth;
+            (room.x(depth, 0., speed) as f32, floor(depth))
         };
-        let heads: Vec<_> = (0..RIDGES).map(head(1.)).collect();
-        let feet = (0..RIDGES).rev().map(head(0.));
+        let feet = (0..RIDGES).rev().map(foot);
         let surface: Vec<_> = heads.iter().copied().chain(feet).map(place(b)).collect();
         let tint = |color, strength| signal(on, color).opacity(strength);
         all.extend(filled(
@@ -162,10 +180,86 @@ pub(super) fn tail(b: Rect, room: &Room, &With { speed, on, .. }: &With) -> Vec<
     all
 }
 
+/// A crest on its ridge, and how strong it still is, from 0 to 1.
+struct Swell<'a> {
+    ridge: &'a Ridge,
+    age: f64,
+    strength: f32,
+    bright: f32,
+}
+
+/// So many shapes of [`CREST_POINTS`] leave room for the strip of Ducking and the line in Tone in
+/// 3300 points.
+const MOST_CRESTS: usize = 116;
+const CREST_POINTS: usize = 26;
+
+/// What comes into a frequency runs along its ridge, and fades until the tail is over. Each is one
+/// thin shape that grows out of the ridge. With Reduce Motion it fades where it has come in.
+pub(super) fn crests(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
+    let swell = |crest: &Crest| {
+        let ridge = &room.ridges[crest.ridge];
+        let End { depth, seconds } = ridge.end;
+        let left = 1. - (crest.age / seconds) as f32;
+        let loud = ((crest.db + room.wet_db as f32 + 65.) / 38.).clamp(0., 1.);
+        let strength = loud * left.max(0.).sqrt() * (5. * left).clamp(0., 1.);
+        let bright = strength * (0.65 + 1.4 * depth * (1. - depth)) as f32;
+        (strength >= 0.025).then_some(Swell {
+            ridge,
+            age: crest.age,
+            strength,
+            bright,
+        })
+    };
+    let mut all: Vec<_> = with.crests.iter().filter_map(swell).collect();
+    if all.len() > MOST_CRESTS {
+        all.sort_by(|a, b| b.bright.total_cmp(&a.bright));
+        all.truncate(MOST_CRESTS);
+        all.sort_by(|a, b| a.ridge.end.depth.total_cmp(&b.ridge.end.depth));
+    }
+    let shape = |swell: &Swell| {
+        let Swell { ridge, bright, .. } = *swell;
+        let seconds = ridge.end.seconds;
+        let wide = (0.18 * seconds).min(0.166);
+        let (at, strength) = match with.is_still {
+            true => (wide, 0.6),
+            false => (swell.age.max(0.017), swell.strength),
+        };
+        let edge = |n: usize| {
+            let way = (n as f64 - 6.) / 6.;
+            let reach = if way < 0. { at } else { seconds - at }.min(wide);
+            let (x, y) = room.on(ridge, at + way * reach, with.speed);
+            let up = (way * std::f64::consts::FRAC_PI_2).cos().powi(2) as f32;
+            // Never over the preset above the landscape.
+            ((x, (y - 13.5 * strength * up).max(TOP)), 0.825 * up)
+        };
+        let half = 0..CREST_POINTS / 2;
+        let above = half.clone().map(|n| {
+            let ((x, y), thick) = edge(n);
+            (x, y - thick)
+        });
+        let below = half.rev().map(|n| {
+            let ((x, y), thick) = edge(n);
+            (x, y + thick)
+        });
+        let points: Vec<_> = above.chain(below).map(place(b)).collect();
+        let [weak, strong] = CRESTS;
+        let color = signal(with.on, between(weak, strong, f64::from(bright)));
+        filled(&points, color.opacity(0.9 * bright.min(1.).sqrt()))
+    };
+    // From behind to the front, as the ridges.
+    shapes(all.iter().rev().map(shape))
+}
+
+/// Below the row of the preset.
+const TOP: f32 = 39.;
+
 /// Where each frequency has lost 60 dB. `With::other` is another end of the tail that one compares
 /// it with: that of the press, or the one that is set while a curve lets one hear this one.
 pub(super) fn rim(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
     let &With { speed, on, .. } = with;
+    if with.held.is_some() {
+        return Vec::new();
+    }
     let places = |room: &Room| -> Vec<_> {
         let place = |end: &End| {
             let (x, y) = room.end(*end, speed);
@@ -209,6 +303,21 @@ pub(super) fn tone(b: Rect, room: &Room, &With { on, .. }: &With) -> Vec<Shape> 
         line(b, &decay, 1.25, signal(on, SILVER)),
         line(b, &cuts, 1.5, green),
     ])
+}
+
+/// How loud each frequency of the space is now, over the picture of Tone: 60 dB high.
+pub(super) fn tone_now(b: Rect, _: &Room, with: &With) -> Vec<Shape> {
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let unit = |db: &f32| (1. + db / 60.).clamp(0., 1.);
+    if with.spectrum.iter().all(|db| unit(db) == 0.) {
+        return Vec::new();
+    }
+    let place = |(n, db): (usize, &f32)| {
+        let x = w * n as f32 / (RIDGES - 1) as f32;
+        (x, h - 3. - (h - 7.) * unit(db))
+    };
+    let places: Vec<_> = with.spectrum.iter().enumerate().map(place).collect();
+    shapes([line(b, &places, 1.12, signal(with.on, PALE).opacity(0.86))])
 }
 
 /// What comes back in the first 200 ms behind the Pre-Delay: what is too dense for single lines, in
@@ -284,7 +393,10 @@ pub(super) fn texture(b: Rect, room: &Room, &With { on, .. }: &With) -> Vec<Shap
     )
 }
 
-/// Where the reduction of the last seconds runs, while it can be there.
+/// How far the space has stepped back in the last seconds, from the top down.
 pub(super) fn strip(b: Rect, _: &Room, with: &With) -> Vec<Shape> {
-    shapes([with.is_ducking.then(|| look::ground(b)).flatten()])
+    let ground = with.is_ducking.then(|| look::ground(b)).flatten();
+    let points: Vec<_> = with.ducked.iter().copied().map(place(b)).collect();
+    let line = parts::reduction::strip(&points, b.top(), with.on, true);
+    ground.into_iter().chain(line).collect()
 }

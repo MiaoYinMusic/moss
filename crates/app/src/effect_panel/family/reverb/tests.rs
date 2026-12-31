@@ -9,8 +9,8 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_audio_engine::Transport;
 use std::time::Instant;
 
-const DEVICE: Face = Face::Fx(Effect::Reverb);
-const SONG: Song = Song {
+pub(super) const DEVICE: Face = Face::Fx(Effect::Reverb);
+pub(super) const SONG: Song = Song {
     beat: 0.,
     bpm: 120.,
     rate: 48_000.,
@@ -18,7 +18,7 @@ const SONG: Song = Song {
 };
 
 /// A Reverb with these numbers and else as it is when it is new.
-fn values(own: &[(u16, f64)]) -> BTreeMap<u16, f64> {
+pub(super) fn values(own: &[(u16, f64)]) -> BTreeMap<u16, f64> {
     let new = Effect::Reverb.parameters().iter();
     let mut values: BTreeMap<_, _> = new.map(|p| (p.id, p.default)).collect();
     values.extend(own.iter().copied());
@@ -29,7 +29,7 @@ fn room(own: &[(u16, f64)]) -> Room {
     Room::new(Numbers::of(&values(own), SONG))
 }
 
-fn open<'a>(
+pub(super) fn open<'a>(
     cx: &'a mut TestAppContext,
     own: &[(u16, f64)],
 ) -> (Entity<Panels>, Entity<Panel>, &'a mut VisualTestContext) {
@@ -50,7 +50,7 @@ fn hear(panels: &Entity<Panels>, song: Song, cx: &mut VisualTestContext) {
     paint(cx);
 }
 
-fn paint(cx: &mut VisualTestContext) {
+pub(super) fn paint(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|w, cx| {
         w.refresh();
@@ -266,25 +266,26 @@ fn read_rim(room: &Room, hertz: f64, speed: f64) -> f64 {
     f64::from((x - lean - zero) / (first - zero)) * step
 }
 
+pub(super) const TRANSPORT: Transport = Transport {
+    playing: false,
+    bpm: SONG.bpm,
+    position_beats: 0.,
+    time_signature: (4, 4),
+    bar_start_beats: 0.,
+    bar: 0,
+    position_samples: 0,
+    continuous_samples: 0,
+    loop_beats: None,
+};
+
 /// What the device makes of one sample.
 fn impulse(own: &[(u16, f64)], seconds: f64) -> Vec<f64> {
     let (mut device, _) = moss_effects::create(Effect::Reverb, SONG.rate, own);
-    let transport = Transport {
-        playing: false,
-        bpm: SONG.bpm,
-        position_beats: 0.,
-        time_signature: (4, 4),
-        bar_start_beats: 0.,
-        bar: 0,
-        position_samples: 0,
-        continuous_samples: 0,
-        loop_beats: None,
-    };
     let mut left = vec![0.; (seconds * SONG.rate) as usize];
     left[0] = 1.;
     let mut right = left.clone();
     for (left, right) in left.chunks_mut(512).zip(right.chunks_mut(512)) {
-        device.process(&transport, &[], Instant::now(), left, right);
+        device.process(&TRANSPORT, &[], Instant::now(), left, right);
     }
     left.into_iter().map(f64::from).collect()
 }
@@ -418,7 +419,7 @@ fn bloom_rises_and_the_others_are_there_at_once() {
 }
 
 /// The window counts how often it has made each of its pictures.
-fn made(panel: &Entity<Panel>, cx: &mut VisualTestContext) -> [usize; 8] {
+pub(super) fn made(panel: &Entity<Panel>, cx: &mut VisualTestContext) -> [usize; 10] {
     paint(cx);
     cx.read(|cx| {
         let (_, live) = panel.read(cx).family.as_ref().unwrap();

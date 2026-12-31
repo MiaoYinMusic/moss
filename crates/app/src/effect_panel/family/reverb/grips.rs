@@ -155,6 +155,8 @@ pub(super) fn grips(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
         heard, set, speed, ..
     } = own.scene(&shown);
 
+    // A sound that Freeze holds has no end.
+    let is_held = own.sounding.held.is_some();
     let corners = [
         ("low-decay", LOW_DECAY, Some(LOW_DECAY_HZ)),
         ("decay", DECAY, None),
@@ -163,7 +165,8 @@ pub(super) fn grips(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
     let taken = strips(&heard, speed);
     let mut rim_names = Vec::new();
     let mut rim = Vec::new();
-    for ((key, id, moves), end) in corners.into_iter().zip(set.corners) {
+    let corners = corners.into_iter().zip(set.corners);
+    for ((key, id, moves), end) in corners.filter(|_| !is_held) {
         let (x, y) = set.end(end, speed);
         let at = point(px(x), px(y));
         let ids: Vec<_> = [id].into_iter().chain(moves).collect();

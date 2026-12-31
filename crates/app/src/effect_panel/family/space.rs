@@ -131,7 +131,6 @@ fn apart([low, high]: [f32; 2]) -> [f32; 2] {
 }
 
 /// How loud the space is, such as "Reverb Level −15.9 dB", at the right end of its place.
-#[cfg_attr(any(test, feature = "capture"), expect(dead_code))]
 pub(super) fn level(name: &'static str, db: f32, on: bool) -> Div {
     const BARS: u8 = 13;
     let lit = (f32::from(BARS) * (1. + db / SILENCE)).ceil();
@@ -169,10 +168,8 @@ const TOO_LOUD: u32 = 0xff8680;
 /// The highest peak that one still sees: it falls 24 dB in a second, and 60 dB below full it is
 /// gone.
 #[derive(Default)]
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 pub(super) struct Peak(Option<(Instant, f32)>);
 
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 impl Peak {
     /// `peak` is that of the sound since the last time, 1 at 0 dB. Returns true if one sees another
     /// number now.
@@ -193,10 +190,8 @@ impl Peak {
 
 /// The reduction of the last 4 seconds, for a yellow strip from now, at the right, back.
 #[derive(Default)]
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 pub(super) struct Last4s(VecDeque<(Instant, f32)>);
 
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 impl Last4s {
     const LONG: Duration = Duration::from_secs(4);
     /// Decibels from the top to the foot of the strip.

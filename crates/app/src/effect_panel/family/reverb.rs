@@ -4,12 +4,13 @@ use super::*;
 use crate::widgets::icons::Icon;
 use crate::widgets::parameters::{Lines, ms, name_of, value_of};
 use drawing::Shape;
-use live::Picture;
+use live::{Picture, Wants};
 use look::{GREEN, Ring::*, Share, Slot, signal};
 use moss_effects::{Echoes, Kind, Parameter, Unit, reverb_echoes};
 use parts::Frame;
-use room::{Numbers, Room};
+use room::{Numbers, RIDGES, Room};
 use sketch::{Ink, Sketch};
+use sounding::{Crest, QUIET_WHILE_HELD, Sounding};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -18,6 +19,9 @@ pub(in crate::effect_panel) mod captures;
 mod grips;
 mod pictures;
 mod room;
+mod sounding;
+#[cfg(test)]
+mod sounding_tests;
 #[cfg(test)]
 mod tests;
 
@@ -193,6 +197,12 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         let release = notes.entry(DUCKING_RELEASE).or_default();
         release.quiet = Some(t!("Works with Ducking"));
     }
+    if shown.meters.held {
+        for id in QUIET_WHILE_HELD {
+            let quiet = t!("No effect while the sound is held");
+            notes.entry(id).or_default().quiet = Some(quiet);
+        }
+    }
     notes
 }
 
@@ -212,21 +222,27 @@ fn first_sound(space: usize, color: Hsla) -> Div {
     div().relative().w(px(26.)).h(px(16.)).children(bars)
 }
 
+/// The list of spaces and Freeze, as wide as their longest words, so that nothing beside them moves
+/// with the space.
+const CHOICES: [f32; 2] = [116., 80.];
+
+/// The line before them.
+fn before_the_choices(layout: Layout) -> f32 {
+    let (x, _, w, _) = layout.stage_end();
+    x + w - CHOICES.iter().sum::<f32>() - 25.
+}
+
 fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
-    let (x, y, w, _) = layout.stage_end();
-    let space = div().flex_none().child(look::choice(params, TYPE));
-    let hold = look::switch_with(params, FREEZE, Some(Icon::Freeze), n!("Freeze"));
-    let choices = area(x, y + 3., w, 24.)
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(12.))
-        .child(look::divider().h(px(16.)))
-        .child(space)
-        .child(hold);
+    let (_, y, ..) = layout.stage_end();
+    let x = before_the_choices(layout);
+    let [space, hold] = CHOICES;
+    let kind = look::choice(params, TYPE);
+    let freeze = look::switch_with(params, FREEZE, Some(Icon::Freeze), n!("Freeze"));
     div()
-        .child(choices)
+        .child(area(x, y + 7., 1., 16.).child(look::divider().size_full()))
+        .child(area(x + 13., y + 3., space, 24.).child(kind.w_full()))
+        .child(area(x + 25. + space, y + 3., hold, 24.).child(freeze.w_full()))
         .child(grips::grips(panel, layout.stage(), cx))
 }
 
@@ -320,6 +336,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 #[derive(Default)]
 struct Reverb {
     rooms: RefCell<Vec<Rc<Room>>>,
+    sounding: Sounding,
 }
 
 /// The landscape as one sees it.
@@ -335,18 +352,30 @@ struct Scene {
 }
 
 /// What the pictures need besides the landscape that one hears.
-#[derive(Clone)]
 struct With {
     other: Option<Rc<Room>>,
     speed: f64,
     dry: f64,
     is_ducking: bool,
     on: bool,
+    is_still: bool,
+    /// The decibels of each ridge, while Freeze holds them.
+    held: Option<[f64; RIDGES]>,
+    crests: Vec<Crest>,
+    spectrum: Vec<f32>,
+    /// The line of the strip.
+    ducked: Vec<(f32, f32)>,
 }
 
 impl Reverb {
     fn room(&self, values: &BTreeMap<u16, f64>, song: Song) -> Rc<Room> {
-        let numbers = Numbers::of(values, song);
+        let mut numbers = Numbers::of(values, song);
+        if let Some(held) = &self.sounding.held {
+            // What is turned meanwhile counts when it is let go.
+            for id in QUIET_WHILE_HELD {
+                numbers.values.insert(id, held.numbers.values[&id]);
+            }
+        }
         let mut rooms = self.rooms.borrow_mut();
         let room = match rooms.iter().position(|room| room.numbers == numbers) {
             Some(n) => rooms.remove(n),
@@ -374,6 +403,11 @@ impl Reverb {
 }
 
 impl Alive for Reverb {
+    fn hear(&mut self, news: &News, _: Open) -> Wants {
+        let room = self.room(news.heard, news.song);
+        self.sounding.hear(news, &room)
+    }
+
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
         let rooms = [shown.heard, shown.values].map(|it| self.room(it, shown.song));
         let speed = |room: Rc<Room>| room.speed(room::REST);
@@ -389,13 +423,32 @@ impl Alive for Reverb {
             speed,
             ..
         } = self.scene(shown);
-        let with = With {
+        let is_ducking = shown.heard[&DUCKING] != 0.;
+        let sounding = &self.sounding;
+        // What sounds is seen only while the device is on.
+        let (_, _, wide, high) = strip(layout);
+        let held = sounding.held.as_ref().map(|held| held.levels(&room));
+        let with = Rc::new(With {
             other,
             speed,
             dry: shown.heard[&DRY],
-            is_ducking: shown.heard[&DUCKING] != 0.,
+            is_ducking,
             on: shown.is_on,
-        };
+            is_still: shown.is_still,
+            crests: match shown.is_on && held.is_none() {
+                true => sounding.crests(),
+                false => Vec::new(),
+            },
+            spectrum: match shown.is_on {
+                true => sounding.spectrum.db().to_vec(),
+                false => Vec::new(),
+            },
+            ducked: match shown.is_on && is_ducking {
+                true => sounding.ducked.line(wide, high),
+                false => Vec::new(),
+            },
+            held,
+        });
         let picture = |at, of: Vec<&[f64]>, draw: fn(Rect, &Room, &With) -> Vec<Shape>| {
             let (room, with) = (room.clone(), with.clone());
             Picture {
@@ -426,6 +479,17 @@ impl Alive for Reverb {
             .other
             .as_ref()
             .map_or(Vec::new(), |it| it.numbers.all());
+        let held = with.held.map_or(Vec::new(), |levels| levels.to_vec());
+        let crests = with.crests.iter();
+        let crests = crests.map(|it| [it.ridge as f64, it.age, f64::from(it.db)]);
+        let mut crests = crests.collect::<Vec<_>>().concat();
+        if !crests.is_empty() {
+            crests.extend(&whole);
+            crests.push(f64::from(u8::from(with.is_still)));
+        }
+        let spectrum: Vec<_> = with.spectrum.iter().map(|db| f64::from(*db)).collect();
+        let ducked = with.ducked.iter().flat_map(|&(x, y)| [x, y].map(f64::from));
+        let ducked: Vec<_> = ducked.chain([f64::from(u8::from(is_ducking))]).collect();
         let [tone, texture] = small_pictures(layout);
         vec![
             space::CutAxis::picture(stage, with.on),
@@ -435,19 +499,17 @@ impl Alive for Reverb {
                 vec![&early, &some(&[DISTANCE, WET]), &[with.dry]],
                 pictures::first,
             ),
-            picture(stage, vec![&whole], pictures::tail),
-            picture(stage, vec![&whole, &other], pictures::rim),
+            picture(stage, vec![&whole, &held], pictures::tail),
+            picture(stage, vec![&crests], pictures::crests),
+            picture(stage, vec![&whole, &other, &held], pictures::rim),
             picture(
                 tone,
                 vec![&rim, &some(&[LOW_CUT, HIGH_CUT]), &[room.numbers.rate]],
                 pictures::tone,
             ),
+            picture(tone, vec![&spectrum], pictures::tone_now),
             picture(texture, vec![&early, &dense, &late], pictures::texture),
-            picture(
-                strip(layout),
-                vec![&[f64::from(u8::from(with.is_ducking))]],
-                pictures::strip,
-            ),
+            picture(strip(layout), vec![&ducked], pictures::strip),
         ]
     }
 
@@ -469,9 +531,36 @@ impl Alive for Reverb {
             let frame = (x + room::DRY_X as f32 - 29., y + 103., 60., 16.);
             (frame, name.text_color(gpui::rgb(look::INK)))
         });
+        let sounding = &self.sounding;
+        let level = sounding.level.db().filter(|_| shown.is_on);
+        let level = level.map(|db| {
+            let (left, top, _, high) = layout.stage_end();
+            let right = before_the_choices(layout) - 12.;
+            let level = space::level(t!("Reverb Level"), db, true);
+            ((left, top, right - left, high), level.size_full())
+        });
+        let held = sounding.held.as_ref().map(|_| {
+            let held = div().text_right().text_size(px(13.)).line_height(px(16.));
+            let held = held.font_weight(gpui::FontWeight::BOLD);
+            let color = signal(shown.is_on, look::HELD_TEXT);
+            let frame = (x + room::HELD_END as f32 - 87., y + 43., 80., 16.);
+            (frame, held.text_color(color).child(t!("Held")))
+        });
+        let reduction = Some(sounding.reduction);
+        let reduction = reduction.filter(|reduction| *reduction >= 0.05 && shown.is_on);
+        let reduction = reduction.map(|reduction| {
+            let [.., (x, y, w, _)] = card_frames(layout);
+            let says = parts::reduction::text(Some(reduction), true);
+            let color = signal(true, look::GOLD);
+            let number = space::word(says).text_right().text_color(color);
+            let number = number.font_weight(gpui::FontWeight::SEMIBOLD);
+            let number = number.font_features(widgets::even_digits());
+            ((x + w - 79., y + 7., 70., 16.), number)
+        });
         space::CutAxis::words(stage)
             .chain(ruler)
             .chain(dry)
+            .chain([level, held, reduction].into_iter().flatten())
             .collect()
     }
 }

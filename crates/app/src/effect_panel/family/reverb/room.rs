@@ -11,6 +11,8 @@ pub(super) const DRY_X: f64 = 146.;
 pub(super) const REST: f64 = 675.;
 /// No frequency rings beyond this while a hand pulls.
 pub(super) const EDGE: f64 = 775.;
+/// So far goes a sound that Freeze holds, because it has no end.
+pub(super) const HELD_END: f64 = 783.;
 /// So far to the right lies 16 kHz of 50 Hz.
 pub(super) const LEAN: f64 = 31.;
 /// From the floor up to a sound at 0 dB. A sound at −60 dB lies on the floor.
@@ -117,6 +119,7 @@ pub(super) struct Room {
     pub echoes: Echoes,
     /// Where the tail begins at 50 Hz.
     pub start: f64,
+    pub wet_db: f64,
     /// From the front to the back, as the rim.
     pub ridges: [Ridge; RIDGES],
     /// Where each frequency has lost 60 dB.
@@ -136,10 +139,10 @@ impl Room {
             .map(|n| end(hertz(n as f64 / STEPS as f64)))
             .collect();
         let corners = numbers.corners().map(end);
-        let wet = decibels(numbers.values[&WET] / 100.) + echoes.late_db;
+        let wet_db = decibels(numbers.values[&WET] / 100.);
         let ridges = std::array::from_fn(|n| {
             let end = steps[4 * n];
-            let db = wet + numbers.cuts(hertz(end.depth));
+            let db = wet_db + echoes.late_db + numbers.cuts(hertz(end.depth));
             Ridge { end, db }
         });
         let mut rim = steps;
@@ -149,6 +152,7 @@ impl Room {
             start: early_x(echoes.tail_from_ms),
             numbers,
             echoes,
+            wet_db,
             ridges,
             rim,
             corners,
@@ -176,6 +180,18 @@ impl Room {
         let arrives = (self.echoes.arrives_ms - self.echoes.pre_ms) / 1000.;
         let is_bloom = self.numbers.values[&TYPE] == BLOOM;
         is_bloom.then(|| arrives.min(0.45 * end.seconds))
+    }
+
+    /// Where a ridge is after this time.
+    pub(super) fn on(&self, ridge: &Ridge, seconds: f64, speed: f64) -> (f32, f32) {
+        let end = ridge.end;
+        let up = self.rises(end).map_or(1., |rise| {
+            // Bloom is still on its way to its full level.
+            (1. + risen(seconds / rise) / 60.).max(0.)
+        });
+        let tall = lift(ridge.db) * (up * (1. - seconds / end.seconds)) as f32;
+        let x = self.x(end.depth, seconds, speed);
+        (x as f32, floor(end.depth) - tall)
     }
 
     /// Whether the tail has a front that one sees.
