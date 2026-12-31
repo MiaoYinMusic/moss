@@ -1996,6 +1996,7 @@ fn folder_limit_and_free_reserve_refuse_both_kinds_of_growth() {
             result,
             Event::FileError {
                 hash,
+                uploading: true,
                 reason: reason.into()
             }
         );
@@ -2353,6 +2354,7 @@ fn project_space_includes_stored_changes_and_partials_but_is_independent() {
         a.wait(|e| matches!(e, Event::FileError { .. } | Event::Uploaded { .. })),
         Event::FileError {
             hash,
+            uploading: true,
             reason: reason.into()
         }
     );
@@ -4197,6 +4199,101 @@ fn a_small_file_leaves_during_a_long_download() {
     line.anna.client.upload(small, &path);
     assert!(line.arrived() == small, "the download came first");
     assert_eq!(line.arrived(), long);
+}
+
+#[test]
+fn a_small_file_passes_a_recording_in_each_direction() {
+    use crate::transfers::{Job, Transfers};
+
+    let temp = Temp::new();
+    let server = temp.server();
+    let socket = raw(server.address());
+    let mut transfers = Transfers::default();
+    let take = vec![7; 3 * CHUNK_SIZE];
+    let settings: &[u8] = b"small";
+    let source = |bytes: &[u8]| {
+        let hash = Hash::from(Sha256::digest(bytes));
+        let path = temp.0.join(hex(&hash));
+        fs::write(&path, bytes).unwrap();
+        (hash, path)
+    };
+    let (long, take_path) = source(&take);
+    let (small, settings_path) = source(settings);
+    let exchange = |transfers: &mut Transfers| {
+        let request = transfers.request().unwrap().unwrap();
+        wire::write(&socket, &request).unwrap();
+        loop {
+            let answer = reply(&socket);
+            match answer {
+                Reply::People(_) => {}
+                Reply::Available(_) => assert!(transfers.receive(answer).unwrap().is_none()),
+                _ => return transfers.receive(answer).unwrap(),
+            }
+        }
+    };
+    let progressed = |event, expected, offset| {
+        assert!(
+            matches!(event, Event::FileProgress { hash, done, .. } if hash == expected && done == offset),
+            "{event:?}"
+        );
+    };
+
+    transfers.push(Job {
+        hash: long,
+        path: take_path,
+        upload: true,
+    });
+    let chunk = CHUNK_SIZE as u64;
+    progressed(exchange(&mut transfers).unwrap(), long, 0);
+    progressed(exchange(&mut transfers).unwrap(), long, chunk);
+    transfers.push(Job {
+        hash: small,
+        path: settings_path,
+        upload: true,
+    });
+    progressed(exchange(&mut transfers).unwrap(), small, 0);
+    assert_eq!(
+        exchange(&mut transfers),
+        Some(Event::Uploaded { hash: small })
+    );
+    progressed(exchange(&mut transfers).unwrap(), long, chunk);
+    progressed(exchange(&mut transfers).unwrap(), long, 2 * chunk);
+    assert_eq!(
+        exchange(&mut transfers),
+        Some(Event::Uploaded { hash: long })
+    );
+    assert_eq!(
+        fs::read(temp.folder().join(hex(&small)))
+            .unwrap()
+            .as_slice(),
+        settings
+    );
+    assert_eq!(fs::read(temp.folder().join(hex(&long))).unwrap(), take);
+
+    let fetch = |transfers: &mut Transfers, hash| {
+        transfers.push(Job {
+            hash,
+            path: temp.0.join("in"),
+            upload: false,
+        });
+    };
+    let get = |transfers: &mut Transfers| {
+        assert!(exchange(transfers).is_none());
+        disk_event(transfers)
+    };
+    let ready = |event, expected, bytes: &[u8]| {
+        let Event::FileReady { hash, path } = event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(hash, expected);
+        assert_eq!(fs::read(path).unwrap().as_slice(), bytes);
+    };
+    fetch(&mut transfers, long);
+    progressed(get(&mut transfers), long, chunk);
+    fetch(&mut transfers, small);
+    ready(get(&mut transfers), small, settings);
+    progressed(get(&mut transfers), long, 2 * chunk);
+    ready(get(&mut transfers), long, &take);
 }
 
 #[test]

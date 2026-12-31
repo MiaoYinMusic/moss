@@ -1,7 +1,7 @@
 //! In a shared song, a copy waits for the files that the others still have to send. Some of them
 //! may never come, so Moss asks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{AsyncWindowContext, WeakEntity};
 use moss_project_model::FileHash;
@@ -25,18 +25,26 @@ struct Patience {
     looks: u32,
     most_looks: u32,
     coming: BTreeSet<FileHash>,
-    /// How much of the next file had come.
-    received: f32,
+    received: BTreeMap<FileHash, u64>,
 }
 
 impl Patience {
     /// Returns whether it is at an end. One more file that is missing does not begin the half
     /// minute again, nor does one that breaks off again and again: both could go on for ever.
     fn ends(&mut self, missing: &MissingFiles) -> bool {
-        let received = missing.received.unwrap_or(0.0);
         let has_arrived = !self.coming.is_subset(&missing.coming);
-        if has_arrived || received > self.received {
-            (self.looks, self.received) = (0, received);
+        self.received
+            .retain(|file, _| missing.coming.contains(file));
+        let mut advanced = false;
+        for (&file, &bytes) in &missing.received {
+            if missing.coming.contains(&file) {
+                let most = self.received.entry(file).or_default();
+                advanced |= bytes > *most;
+                *most = (*most).max(bytes);
+            }
+        }
+        if has_arrived || advanced {
+            self.looks = 0;
         } else {
             self.looks += 1;
         }
@@ -63,7 +71,7 @@ pub(super) async fn wait(
         looks: 0,
         most_looks: LOOKS,
         coming: BTreeSet::new(),
-        received: 0.0,
+        received: BTreeMap::new(),
     };
     loop {
         let look = |this: &ProjectWindow, cx: &App| {
@@ -182,18 +190,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_second_file_that_is_making_progress_keeps_save_as_waiting() {
+        let [take, small] = [1, 2].map(|n| FileHash([n; 32]));
+        let mut patience = Patience {
+            looks: 0,
+            most_looks: 2,
+            coming: BTreeSet::new(),
+            received: BTreeMap::new(),
+        };
+        let mut missing = MissingFiles {
+            coming: [take, small].into(),
+            received: [(take, 80)].into(),
+            ..MissingFiles::default()
+        };
+        assert!(!patience.ends(&missing));
+        for done in [10, 20, 30] {
+            missing.received.insert(small, done);
+            assert!(!patience.ends(&missing));
+            assert_eq!(patience.looks, 0);
+        }
+        missing.received.remove(&small);
+        assert!(!patience.ends(&missing));
+        missing.received.insert(small, 10);
+        assert!(patience.ends(&missing));
+    }
+
+    #[test]
     fn only_what_comes_begins_the_half_minute_again() {
         let mut patience = Patience {
             looks: 0,
             most_looks: LOOKS,
             coming: BTreeSet::new(),
-            received: 0.0,
+            received: BTreeMap::new(),
         };
-        let mut looks = |files: &[u8], received: Option<f32>| {
+        let mut looks = |files: &[u8], received: Option<(u8, u64)>| {
             let coming = files.iter().map(|&file| FileHash([file; 32])).collect();
             let missing = MissingFiles {
                 coming,
-                received,
+                received: received
+                    .into_iter()
+                    .map(|(file, done)| (FileHash([file; 32]), done))
+                    .collect(),
                 ..Default::default()
             };
             patience.ends(&missing);
@@ -202,16 +239,16 @@ mod tests {
         assert_eq!(looks(&[1], None), 1);
         // Somebody records one after the other.
         assert_eq!(looks(&[1, 2], None), 2);
-        assert_eq!(looks(&[1, 2, 3], Some(0.0)), 3);
+        assert_eq!(looks(&[1, 2, 3], Some((3, 0))), 3);
         // A large one comes slowly.
-        assert_eq!(looks(&[1, 2, 3], Some(0.1)), 0);
-        assert_eq!(looks(&[1, 2, 3], Some(0.2)), 0);
+        assert_eq!(looks(&[1, 2, 3], Some((3, 1))), 0);
+        assert_eq!(looks(&[1, 2, 3], Some((3, 2))), 0);
         // It breaks off and begins again.
         assert_eq!(looks(&[1, 2, 3], None), 1);
-        assert_eq!(looks(&[1, 2, 3], Some(0.1)), 2);
-        assert_eq!(looks(&[1, 2, 3], Some(0.3)), 0);
+        assert_eq!(looks(&[1, 2, 3], Some((3, 1))), 2);
+        assert_eq!(looks(&[1, 2, 3], Some((3, 3))), 0);
         // It is here, and the next one begins.
-        assert_eq!(looks(&[1, 2], Some(0.1)), 0);
-        assert_eq!(looks(&[1, 2], Some(0.1)), 1);
+        assert_eq!(looks(&[1, 2], Some((2, 1))), 0);
+        assert_eq!(looks(&[1, 2], Some((2, 1))), 1);
     }
 }

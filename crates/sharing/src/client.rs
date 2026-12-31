@@ -269,8 +269,17 @@ pub enum Event {
     FileMissing {
         hash: Hash,
     },
+    /// The download remains queued without taking a transfer slot in the session.
+    DownloadDeferred {
+        hash: Hash,
+    },
+    /// The upload remains queued without taking a transfer slot in the session.
+    UploadDeferred {
+        hash: Hash,
+    },
     FileError {
         hash: Hash,
+        uploading: bool,
         reason: String,
     },
     Uploaded {

@@ -1,10 +1,9 @@
 //! Files on their way: to the server whatever this computer has, and from there
 //! what the project needs and the file somebody asked for.
 //!
-//! The client of `moss-sharing` has one file on its way at a time, and a long one makes
-//! way now and then for one that goes the other way. It only gets one of each kind from
-//! here, so what is needed soon never waits behind a long list. Another thread looks into
-//! the folder and puts there what has arrived, because both can take a while.
+//! The client can let a smaller file pass a long one. Keep the progress of both by
+//! file hash. Another thread looks into the folder and puts there what has arrived,
+//! because both can take a while.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -30,6 +29,9 @@ use crate::{FileState, Job, JobKind};
 const REST: Duration = Duration::from_millis(100);
 /// After an error, such as a full disk.
 const RETRY: Duration = Duration::from_secs(20);
+/// Only while more than this is left of a download is it worth asking for another one that may be
+/// smaller: the size comes with the first chunk, and one that is larger costs a round trip.
+const LONG: u64 = 16 << 20;
 
 fn linked(name: &str) -> String {
     format!("{name} is linked to another file and was not shared.")
@@ -62,11 +64,11 @@ pub(super) struct Files {
     retries: HashMap<FileHash, Retry>,
     /// A reconnect cannot fix a damaged or unsafe source file.
     blocked: HashSet<FileHash>,
-    to_check: VecDeque<(FileHash, PathBuf)>,
+    to_check: VecDeque<LocalFile>,
     /// The small ones first: they are settings and renders, and the others can play
     /// most of the project after a moment.
-    to_send: VecDeque<(FileHash, PathBuf)>,
-    sending: Option<Transfer>,
+    to_send: VecDeque<LocalFile>,
+    sending: Vec<Transfer>,
     /// What the project needs and is not here, the first one first.
     wanted: Vec<FileHash>,
     /// The same for the other alternatives, also deleted ones.
@@ -96,7 +98,7 @@ pub(super) struct Files {
     for_copies: Vec<Weak<BTreeSet<FileHash>>>,
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
-    receiving: Option<Transfer>,
+    receiving: Vec<Transfer>,
     failed: HashMap<FileHash, Instant>,
     arrived: Vec<FileHash>,
 }
@@ -111,7 +113,8 @@ struct ReadHere {
 struct Transfer {
     file: FileHash,
     name: String,
-    fraction: f32,
+    bytes: Option<(u64, u64)>,
+    deferred: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -151,9 +154,10 @@ impl Files {
         matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
-    /// How much of the file that is just coming is here.
-    pub fn received(&self) -> Option<f32> {
-        self.receiving.as_ref().map(|transfer| transfer.fraction)
+    pub fn received(&self) -> impl Iterator<Item = (FileHash, u64)> + '_ {
+        self.receiving
+            .iter()
+            .filter_map(|transfer| transfer.bytes.map(|(done, _)| (transfer.file, done)))
     }
 
     /// Whether [`Self::all_elsewhere`] says what is needed now that this one is open.
@@ -253,8 +257,8 @@ impl Files {
         self.to_check.clear();
         self.asked.clear();
         self.failed.clear();
-        self.sending = None;
-        self.receiving = None;
+        self.sending.clear();
+        self.receiving.clear();
         self.looked_at = None;
         self.look_again();
         self.project_changed();
@@ -345,7 +349,8 @@ impl Files {
         self.needs_downloads = false;
         self.to_send.clear();
         self.to_check.clear();
-        for (file, path) in scan.files {
+        for local in scan.files {
+            let file = local.hash;
             if !self.here.insert(file) {
                 continue;
             }
@@ -354,16 +359,16 @@ impl Files {
             }
             if self.checked.contains(&file)
                 || self.blocked.contains(&file)
-                || self.sending.as_ref().is_some_and(|t| t.file == file)
+                || self.sending.iter().any(|t| t.file == file)
             {
                 continue;
             }
             // A restored server may need an old file again. Check these last,
             // without making new recordings wait behind the entire project.
             if self.history.contains_key(&file) {
-                self.to_check.push_back((file, path));
+                self.to_check.push_back(local);
             } else {
-                self.to_send.push_back((file, path));
+                self.to_send.push_back(local);
             }
         }
         self.here.extend(scan.hard_links);
@@ -414,11 +419,9 @@ impl Files {
         if self.scan_error.is_some() {
             return;
         }
-        if self.sending.is_none()
-            && let Some((file, path)) = self
-                .to_send
-                .pop_front()
-                .or_else(|| self.to_check.pop_front())
+        if let Some(LocalFile {
+            hash: file, path, ..
+        }) = self.next_upload()
         {
             // A file can wait in the queue for a long time after the scan.
             let metadata = path
@@ -433,7 +436,8 @@ impl Files {
                 self.linked(core, file, &path);
                 return;
             }
-            self.sending = Some(Transfer::upload(&core.editor, file, &path));
+            self.sending
+                .push(Transfer::upload(&core.editor, file, &path));
             client.upload(file.0, path);
             core.changed.jobs = true;
         }
@@ -441,7 +445,14 @@ impl Files {
         let Some(missing) = missing else { return };
         // Until the folder has been read, a new file of this computer looks like one
         // that is missing.
-        if self.receiving.is_none()
+        let can_receive = match self.receiving.as_slice() {
+            [] => true,
+            [transfer] => transfer
+                .remaining()
+                .is_some_and(|remaining| remaining > LONG),
+            _ => false,
+        };
+        if can_receive
             && !self.is_stale
             && !self.is_looking
             && let Some(file) = self.next_download(missing)
@@ -452,7 +463,7 @@ impl Files {
             }
             client.download(file.0, incoming);
             self.asked.insert(file, Asked::Coming);
-            self.receiving = Some(Transfer::new(&core.editor, file));
+            self.receiving.push(Transfer::new(&core.editor, file));
             core.changed.jobs = true;
             core.changed.files.insert(file);
         }
@@ -476,6 +487,20 @@ impl Files {
             self.worker(&core.store, &song.join("incoming"))
                 .look_elsewhere(song, open, core.editor.me());
         }
+    }
+
+    fn next_upload(&mut self) -> Option<LocalFile> {
+        let mut active = self.sending.iter().filter(|transfer| !transfer.deferred);
+        let remaining = match (active.next(), active.next()) {
+            (None, _) => None,
+            (Some(transfer), None) => Some(transfer.remaining()?),
+            _ => return None,
+        };
+        let fits = |file: &LocalFile| remaining.is_none_or(|bytes| file.size < bytes);
+        [&mut self.to_send, &mut self.to_check]
+            .into_iter()
+            .find(|queue| queue.front().is_some_and(fits))?
+            .pop_front()
     }
 
     fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
@@ -509,16 +534,18 @@ impl Files {
                     self.remember(file, None);
                     self.errors_changed |= self.errors.remove(&file).is_some();
                 }
-                let transfer = match uploading {
-                    true => &mut self.sending,
-                    false => &mut self.receiving,
+                let transfers = if uploading {
+                    &mut self.sending
+                } else {
+                    &mut self.receiving
                 };
-                if transfer.as_ref().is_none_or(|it| it.file != file) {
-                    // One that had to wait for the server.
-                    *transfer = Some(Transfer::new(&core.editor, file));
-                }
-                if let Some(transfer) = transfer {
-                    transfer.fraction = done as f32 / total.max(1) as f32;
+                if let Some(transfer) = transfers.iter_mut().find(|it| it.file == file) {
+                    transfer.bytes = Some((done, total));
+                    transfer.deferred = false;
+                } else {
+                    let mut transfer = Transfer::new(&core.editor, file);
+                    transfer.bytes = Some((done, total));
+                    transfers.push(transfer);
                 }
                 if !uploading {
                     // The server may have found one it reported missing.
@@ -526,32 +553,58 @@ impl Files {
                     core.changed.files.insert(file);
                 }
             }
-            Event::Uploaded { hash } => self.confirmed(FileHash(hash)),
+            Event::Uploaded { hash } => {
+                let file = FileHash(hash);
+                self.confirmed(file);
+                self.sending.retain(|it| it.file != file);
+            }
             Event::FileReady { hash, path } => {
                 let file = FileHash(hash);
                 self.confirmed(file);
+                // The download may have raced a local import.
+                if !self.sending.iter().any(|it| it.file == file) {
+                    self.to_send.retain(|local| local.hash != file);
+                    self.to_check.retain(|local| local.hash != file);
+                }
                 self.asked.insert(file, Asked::Arrived);
+                self.receiving.retain(|it| it.file != file);
                 if let Some(incoming) = path.parent().map(Path::to_owned) {
                     self.worker(&core.store, &incoming).keep(file, path);
                 }
             }
             Event::FileMissing { hash } => {
                 self.asked.insert(FileHash(hash), Asked::Absent);
-                self.end_transfer(FileHash(hash));
+                self.receiving.retain(|it| it.file.0 != hash);
                 core.changed.files.insert(FileHash(hash));
             }
-            Event::FileError { hash, reason } => {
+            Event::DownloadDeferred { hash } => {
+                self.receiving.retain(|it| it.file.0 != hash);
                 let file = FileHash(hash);
-                if self.sending.as_ref().is_some_and(|t| t.file == file) {
+                self.asked.insert(file, Asked::Coming);
+                core.changed.files.insert(file);
+            }
+            Event::UploadDeferred { hash } => {
+                if let Some(transfer) = self.sending.iter_mut().find(|it| it.file.0 == hash) {
+                    transfer.deferred = true;
+                }
+            }
+            Event::FileError {
+                hash,
+                reason,
+                uploading,
+            } => {
+                let file = FileHash(hash);
+                if uploading {
                     self.rejected(core, file, reason);
+                    self.sending.retain(|it| it.file != file);
                 } else {
+                    self.receiving.retain(|it| it.file != file);
                     self.has_failed(
                         core,
                         file,
                         &format!("A file from the others did not arrive. {reason}"),
                     );
                 }
-                self.end_transfer(file);
             }
             _ => return,
         }
@@ -581,16 +634,6 @@ impl Files {
         self.checked.insert(file);
         self.remember(file, Some(Upload::Confirmed));
         self.errors_changed |= self.errors.remove(&file).is_some();
-        // An upload was already dequeued. A download may race a local import.
-        if self
-            .sending
-            .as_ref()
-            .is_none_or(|transfer| transfer.file != file)
-        {
-            self.to_send.retain(|(f, _)| *f != file);
-            self.to_check.retain(|(f, _)| *f != file);
-        }
-        self.end_transfer(file);
     }
 
     fn rejected(&mut self, core: &mut Core, file: FileHash, reason: String) {
@@ -601,7 +644,8 @@ impl Files {
         }
         let name = self
             .sending
-            .as_ref()
+            .iter()
+            .find(|it| it.file == file)
             .map(|t| t.name.clone())
             .unwrap_or_default();
         let message = format!("A file could not be sent to the others. “{name}” — {reason}");
@@ -645,12 +689,6 @@ impl Files {
         self.errors_changed = true;
     }
 
-    fn end_transfer(&mut self, file: FileHash) {
-        for transfer in [&mut self.sending, &mut self.receiving] {
-            transfer.take_if(|transfer| transfer.file == file);
-        }
-    }
-
     /// Tries again later, and says it only once.
     fn has_failed(&mut self, core: &mut Core, file: FileHash, text: &str) {
         self.asked.remove(&file);
@@ -664,8 +702,8 @@ impl Files {
     /// `None` for a file that nobody can send now. `is_missed` if the song has just found out
     /// that it needs it.
     pub fn progress(&self, file: FileHash, is_missed: bool, is_alone: bool) -> Option<FileState> {
-        if let Some(transfer) = self.receiving.as_ref().filter(|it| it.file == file) {
-            return Some(FileState::Downloading(transfer.fraction));
+        if let Some(transfer) = self.receiving.iter().find(|it| it.file == file) {
+            return Some(FileState::Downloading(transfer.fraction()));
         }
         let is_wanted = is_missed || self.wanted.contains(&file) || self.elsewhere.contains(&file);
         match self.asked.get(&file) {
@@ -681,24 +719,35 @@ impl Files {
         if self.scan_error.is_some() {
             return None;
         }
-        let count = self.to_send.len() + self.to_check.len() + usize::from(self.sending.is_some());
+        let count = self.to_send.len() + self.to_check.len() + self.sending.len();
         // An empty queue means little until the latest scan has returned.
         (count > 0 || (!self.is_stale && !self.is_looking)).then_some(count)
     }
 
     pub fn jobs(&self) -> Vec<Job> {
-        let job = |transfer: &Option<Transfer>, kind| {
-            let transfer = transfer.as_ref()?;
-            Some(Job {
-                kind,
-                name: transfer.name.clone(),
-                fraction: Some(transfer.fraction),
-            })
-        };
-        job(&self.sending, JobKind::Sending)
-            .into_iter()
-            .chain(job(&self.receiving, JobKind::Receiving))
-            .collect()
+        let downloading = self
+            .receiving
+            .iter()
+            .any(|transfer| transfer.bytes.is_some());
+        [
+            (JobKind::Sending, &self.sending),
+            (JobKind::Receiving, &self.receiving),
+        ]
+        .into_iter()
+        .flat_map(|(kind, transfers)| {
+            transfers
+                .iter()
+                // A probe can go back to waiting without starting another download.
+                .filter(move |transfer| {
+                    kind != JobKind::Receiving || !downloading || transfer.bytes.is_some()
+                })
+                .map(move |transfer| Job {
+                    kind,
+                    name: transfer.name.clone(),
+                    fraction: (!transfer.deferred).then(|| transfer.fraction()),
+                })
+        })
+        .collect()
     }
 
     fn worker(&mut self, store: &Store, incoming: &Path) -> &Worker {
@@ -718,7 +767,8 @@ impl Transfer {
         Self {
             file,
             name,
-            fraction: 0.0,
+            bytes: None,
+            deferred: false,
         }
     }
 
@@ -733,8 +783,18 @@ impl Transfer {
         Self {
             file,
             name: name.unwrap_or_else(|| "A file".into()),
-            fraction: 0.0,
+            bytes: None,
+            deferred: false,
         }
+    }
+
+    fn fraction(&self) -> f32 {
+        self.bytes
+            .map_or(0.0, |(done, total)| done as f32 / total.max(1) as f32)
+    }
+
+    fn remaining(&self) -> Option<u64> {
+        self.bytes.map(|(done, total)| total.saturating_sub(done))
     }
 }
 
@@ -957,15 +1017,21 @@ impl Worker {
 
 #[derive(Default)]
 struct Scan {
-    files: Vec<(FileHash, PathBuf)>,
+    files: Vec<LocalFile>,
     skipped: Vec<(FileHash, String)>,
     hard_links: Vec<FileHash>,
+}
+
+struct LocalFile {
+    hash: FileHash,
+    path: PathBuf,
+    size: u64,
 }
 
 /// Those that the server should have, also if they cannot be sent.
 pub(super) fn all_in(folder: &Path) -> io::Result<Vec<FileHash>> {
     let scan = files_in(folder)?;
-    let files = scan.files.into_iter().map(|it| it.0);
+    let files = scan.files.into_iter().map(|it| it.hash);
     Ok(files
         .chain(scan.skipped.into_iter().map(|it| it.0))
         .collect())
@@ -1018,7 +1084,7 @@ fn files_in(folder: &Path) -> io::Result<Scan> {
     files.sort();
     scan.files = files
         .into_iter()
-        .map(|(_, file, path)| (file, path))
+        .map(|(size, hash, path)| LocalFile { hash, path, size })
         .collect();
     Ok(scan)
 }
@@ -1326,7 +1392,7 @@ mod tests {
         rig.sharing.files.to_send = files_in(&folder).unwrap().files.into();
         fs::hard_link(&path, rig.folder().join("other")).unwrap();
         rig.tick();
-        assert!(rig.sharing.files.sending.is_none());
+        assert!(rig.sharing.files.sending.is_empty());
         let expected = format!("{name} is linked to another file and was not shared.");
         assert_eq!(rig.notices(), [expected.as_str()]);
 
@@ -1344,7 +1410,7 @@ mod tests {
             ]
         );
         assert!(rig.sharing.files.to_send.is_empty());
-        assert!(rig.sharing.files.sending.is_none());
+        assert!(rig.sharing.files.sending.is_empty());
         assert_eq!(rig.sharing().uploads, Some(0));
         assert_eq!(rig.sharing().upload_errors, rig.notices());
     }
@@ -1365,9 +1431,10 @@ mod tests {
                 "{name} is linked to another file and was not shared."
             ));
             for _ in 0..2 {
-                rig.sharing.files.sending = Some(Transfer::new(rig.editor(), FileHash(hash)));
+                let transfer = Transfer::new(rig.editor(), FileHash(hash));
+                rig.sharing.files.sending.push(transfer);
                 rig.sharing.client.as_ref().unwrap().upload(hash, &path);
-                rig.until("upload refusal", |s| s.sharing.files.sending.is_none());
+                rig.until("upload refusal", |s| s.sharing.files.sending.is_empty());
                 assert_eq!(rig.notices(), expected);
                 rig.sharing.files.start_again(None);
             }
@@ -1399,7 +1466,7 @@ mod tests {
         fs::write(folder.path().join("notes.txt"), b"not ours").unwrap();
         fs::write(folder.path().join(".half.tmp"), b"not complete").unwrap();
         let lengths: Vec<_> = (files_in(folder.path()).unwrap().files.iter())
-            .map(|(_, path)| fs::metadata(path).unwrap().len())
+            .map(|it| fs::metadata(&it.path).unwrap().len())
             .collect();
         assert_eq!(lengths, [20, 300, 1_000]);
     }
@@ -1435,7 +1502,7 @@ mod tests {
             assert!(rig.sharing.files.is_looking);
             rig.until("scan returned", |s| !s.sharing.files.is_looking);
             assert_eq!(rig.sharing().uploads, Some(1));
-            assert!(rig.sharing.files.sending.is_none());
+            assert!(rig.sharing.files.sending.is_empty());
         }
     }
 
@@ -1485,17 +1552,160 @@ mod tests {
         let active = file_hash(s.core.store.put_bytes(b"sending", "wav").unwrap());
         let files = &mut s.sharing.files;
         files.confirmed(old);
-        files.sending = Some(Transfer::new(&s.core.editor, active));
-        files.receiving = Some(Transfer::new(&s.core.editor, FileHash([8; 32])));
+        files.sending.push(Transfer::new(&s.core.editor, active));
+        files
+            .receiving
+            .push(Transfer::new(&s.core.editor, FileHash([8; 32])));
         s.sharing.handle(&mut s.core, Event::Connected);
         let files = &mut s.sharing.files;
-        assert_eq!(files.sending.as_ref().unwrap().file, active);
-        assert!(files.receiving.is_some());
+        assert_eq!(files.sending[0].file, active);
+        assert!(!files.receiving.is_empty());
         assert!(files.is_stale);
         let folder = s.core.editor.folder().unwrap().files();
         files.scanned(&mut s.core, files_in(&folder));
         assert_eq!(files.uploads(), Some(2));
-        assert_eq!(files.to_check[0].0, old);
+        assert_eq!(files.to_check[0].hash, old);
+    }
+
+    #[test]
+    fn a_new_upload_is_offered_only_if_it_fits_before_the_current_file() {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        let s: &mut crate::Session = &mut rig;
+        let client = s.sharing.client.as_ref().unwrap();
+        let folder = s.core.editor.folder().unwrap().files();
+        let take = file_hash(s.core.store.put_bytes(b"recorded", "wav").unwrap());
+        let mut files = Files::default();
+        files.scanned(&mut s.core, files_in(&folder));
+        files.tick(&mut s.core, Some(client), None);
+        files.handle(
+            &mut s.core,
+            Event::FileProgress {
+                hash: take.0,
+                done: 3,
+                total: 8,
+                uploading: true,
+            },
+        );
+
+        s.core.store.put_bytes(b"equal", "state").unwrap();
+        files.scanned(&mut s.core, files_in(&folder));
+        files.tick(&mut s.core, Some(client), None);
+        assert_eq!(files.jobs().len(), 1);
+
+        let small = file_hash(s.core.store.put_bytes(b"s", "state").unwrap());
+        files.scanned(&mut s.core, files_in(&folder));
+        files.tick(&mut s.core, Some(client), None);
+        let jobs = files.jobs();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1].name, format!("{small}.state"));
+        files.handle(&mut s.core, Event::Uploaded { hash: small.0 });
+        files.scanned(&mut s.core, files_in(&folder));
+        assert_eq!(files.jobs()[0].fraction, Some(0.375));
+        assert_eq!(files.uploads(), Some(2));
+    }
+
+    #[test]
+    fn a_deferred_upload_still_counts_but_leaves_room_for_a_smaller_one() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let [take, waiting, small] = [1, 2, 3].map(|n| FileHash([n; 32]));
+        let mut files = Files::default();
+        for file in [take, waiting] {
+            files.sending.push(Transfer::new(&rig.core.editor, file));
+        }
+        files.handle(
+            &mut rig.core,
+            Event::FileProgress {
+                hash: take.0,
+                done: 5,
+                total: 10,
+                uploading: true,
+            },
+        );
+        files.to_send.push_back(LocalFile {
+            hash: small,
+            path: PathBuf::new(),
+            size: 1,
+        });
+        assert!(files.next_upload().is_none());
+        files.handle(&mut rig.core, Event::UploadDeferred { hash: waiting.0 });
+        assert_eq!(files.uploads(), Some(3));
+        assert_eq!(files.next_upload().unwrap().hash, small);
+    }
+
+    #[test]
+    fn a_deferred_download_makes_room_to_ask_for_another_file() {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        let s: &mut crate::Session = &mut rig;
+        let client = s.sharing.client.as_ref().unwrap();
+        let [take, deferred, small] = [1, 2, 3].map(|n| FileHash([n; 32]));
+        let mut files = Files {
+            open: s.core.editor.alternative(),
+            wanted: vec![take, deferred, small],
+            ..Files::default()
+        };
+        let progress = |done, total| Event::FileProgress {
+            hash: take.0,
+            done,
+            total,
+            uploading: false,
+        };
+        files.tick(&mut s.core, Some(client), Some(&[]));
+        files.handle(&mut s.core, progress(LONG, 2 * LONG));
+        files.tick(&mut s.core, Some(client), Some(&[]));
+        assert!(!files.asked.contains_key(&deferred), "soon at its end");
+        files.handle(&mut s.core, progress(LONG, 4 * LONG));
+        files.tick(&mut s.core, Some(client), Some(&[]));
+        assert!(files.asked.contains_key(&deferred));
+        assert!(!files.asked.contains_key(&small));
+        assert_eq!(files.jobs().len(), 1);
+        files.handle(&mut s.core, Event::FileMissing { hash: deferred.0 });
+        assert!(files.is_absent(deferred));
+        files.handle(&mut s.core, Event::DownloadDeferred { hash: deferred.0 });
+        assert!(!files.is_absent(deferred));
+        files.tick(&mut s.core, Some(client), Some(&[]));
+        assert!(files.asked.contains_key(&small));
+        assert_eq!(
+            files.progress(take, true, false),
+            Some(FileState::Downloading(0.25))
+        );
+    }
+
+    #[test]
+    fn progress_for_a_small_download_keeps_the_recordings_place() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let mut files = Files::default();
+        let take = FileHash([1; 32]);
+        let small = FileHash([2; 32]);
+        for file in [take, small] {
+            files.handle(
+                &mut rig.core,
+                Event::FileProgress {
+                    hash: file.0,
+                    done: 25,
+                    total: 100,
+                    uploading: false,
+                },
+            );
+        }
+        assert_eq!(
+            files.progress(take, true, false),
+            Some(FileState::Downloading(0.25))
+        );
+        files.handle(
+            &mut rig.core,
+            Event::FileProgress {
+                hash: small.0,
+                done: 10,
+                total: 100,
+                uploading: true,
+            },
+        );
+        files.handle(&mut rig.core, Event::FileMissing { hash: small.0 });
+        assert_eq!(files.received().collect::<Vec<_>>(), [(take, 25)]);
+        assert!(files.is_absent(small));
+        assert_eq!(files.uploads(), Some(1));
     }
 
     #[test]
@@ -1519,7 +1729,7 @@ mod tests {
             assert!(!files.history.contains_key(&file));
             assert_eq!(files.take_errors(), Some(vec![]));
             assert_eq!(files.jobs()[0].kind, JobKind::Sending);
-            assert_eq!(files.received(), None);
+            assert_eq!(files.received().next(), None);
             let progress = Event::FileProgress {
                 hash: [4; 32],
                 done: 25,
@@ -1527,7 +1737,7 @@ mod tests {
                 uploading: false,
             };
             files.handle(&mut rig.core, progress);
-            assert_eq!(files.received(), Some(0.25));
+            assert_eq!(files.received().next(), Some((FileHash([4; 32]), 25)));
         }
     }
 
@@ -1538,11 +1748,12 @@ mod tests {
         rig.share().unwrap();
         let s: &mut crate::Session = &mut rig;
         let files = &mut s.sharing.files;
-        files.sending = Some(Transfer::new(&s.core.editor, file));
+        files.sending.push(Transfer::new(&s.core.editor, file));
         files.handle(
             &mut s.core,
             Event::FileError {
                 hash: file.0,
+                uploading: true,
                 reason: "Check take.wav and try again. Input/output error".into(),
             },
         );
@@ -1621,8 +1832,8 @@ mod tests {
             .join(format!("{file}.wav"));
         fs::write(path, b"wrong digest").unwrap();
         rig.share().unwrap();
-        rig.until("sending", |s| s.sharing.files.sending.is_some());
-        rig.until("refused", |s| s.sharing.files.sending.is_none());
+        rig.until("sending", |s| !s.sharing.files.sending.is_empty());
+        rig.until("refused", |s| s.sharing.files.sending.is_empty());
         rig.sharing.files.look_again();
         rig.until("scan returned", |s| {
             !s.sharing.files.is_looking && !s.sharing.files.is_stale

@@ -4394,9 +4394,6 @@ msgstr "镜像"
 msgid "Missing"
 msgstr "缺失"
 
-msgid "Missing download."
-msgstr "收到的文件没有对应的下载。"
-
 msgid "Missing file request."
 msgstr "收到的文件没有对应的请求。"
 

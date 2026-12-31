@@ -1,6 +1,6 @@
 //! What the window can ask about sharing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use moss_project_model::{ChangeId, FileHash, PersonId, ProjectFolder, TrackId};
@@ -46,8 +46,8 @@ pub struct MissingFiles {
     pub coming: BTreeSet<FileHash>,
     /// The server does not have these, and nobody else is there who could send them.
     pub nobody: BTreeSet<FileHash>,
-    /// How much of the file that is just coming is here.
-    pub received: Option<f32>,
+    /// Bytes received so far for each file on its way.
+    pub received: BTreeMap<FileHash, u64>,
 }
 
 /// Where Share takes a project. [`Session::is_shared_from_here`] says whether others may

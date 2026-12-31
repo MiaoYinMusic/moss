@@ -1398,11 +1398,17 @@ impl Sharing {
         // Without a connection, nobody knows.
         let is_alone = self.people.nobody_else_is_online();
         let missing = self.missing_in_all(core).into_iter();
-        let (nobody, coming) = missing.partition(|file| is_alone && self.files.is_absent(*file));
+        let (nobody, coming): (_, BTreeSet<_>) =
+            missing.partition(|file| is_alone && self.files.is_absent(*file));
+        let received = self
+            .files
+            .received()
+            .filter(|(file, _)| coming.contains(file))
+            .collect();
         MissingFiles {
             coming,
             nobody,
-            received: self.files.received(),
+            received,
         }
     }
 

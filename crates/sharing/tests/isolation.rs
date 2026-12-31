@@ -505,7 +505,7 @@ fn standalone_server_checks_and_syncs() {
 
     sender.upload([9; 32], source);
     wait_for(&sender, |e| {
-        matches!(e, Event::FileError { hash, reason }
+        matches!(e, Event::FileError { hash, reason, uploading: true }
         if *hash == [9; 32] && reason.contains("checksum"))
     });
     assert!(!folder.join("09".repeat(32)).with_extension("part").exists());
