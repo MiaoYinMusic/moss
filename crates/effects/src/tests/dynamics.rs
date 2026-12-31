@@ -1143,24 +1143,30 @@ fn what_sounds_while_the_song_stands_is_not_measured() {
 /// It is shorter than the pieces in which a Limiter counts.
 #[test]
 fn a_peak_just_before_stop_is_there_at_once() {
-    let (mut p, c) = create(Limiter, RATE, &[]);
-    render(&mut *p, &tone(SECOND / 20, 1000., 6.));
     let stopped = Transport {
         playing: false,
         ..TRANSPORT
     };
-    process(&mut *p, &stopped, &mut [0.; 64], &mut [0.; 64]);
-    let at_stop = c.loudness().unwrap();
-    assert!(
-        at_stop.true_peak > 0.5 && at_stop.reduction > 5.,
-        "{at_stop:?}"
-    );
-    process(&mut *p, &stopped, &mut [0.; SECOND], &mut [0.; SECOND]);
-    let later = c.loudness().unwrap();
-    assert_eq!(
-        (at_stop.true_peak, at_stop.reduction),
-        (later.true_peak, later.reduction)
-    );
+    for is_switched_off in [false, true] {
+        let (mut p, c) = create(Limiter, RATE, &[]);
+        render(&mut *p, &tone(SECOND / 20, 1000., 6.));
+        if is_switched_off {
+            p.silence();
+        } else {
+            process(&mut *p, &stopped, &mut [0.; 64], &mut [0.; 64]);
+        }
+        let at_stop = c.loudness().unwrap();
+        assert!(
+            at_stop.true_peak > 0.5 && at_stop.reduction > 5.,
+            "{at_stop:?}"
+        );
+        process(&mut *p, &stopped, &mut [0.; SECOND], &mut [0.; SECOND]);
+        let later = c.loudness().unwrap();
+        assert_eq!(
+            (at_stop.true_peak, at_stop.reduction),
+            (later.true_peak, later.reduction)
+        );
+    }
 }
 
 #[test]

@@ -214,6 +214,7 @@ impl Meter {
         let none = f32::NEG_INFINITY.to_bits();
         self.board.momentary.store(none, Relaxed);
         self.board.short_term.store(none, Relaxed);
+        self.tell_extremes();
     }
 
     pub fn is_silent(&self) -> bool {
