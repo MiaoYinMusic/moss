@@ -52,6 +52,10 @@ impl PartialEq for ZoneView {
     }
 }
 mod drawing;
+// Everybody sees the old panel until `Family::of` names the new window. It is built all the same,
+// because the check of the words reads only what is in a released Moss.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod drums;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]

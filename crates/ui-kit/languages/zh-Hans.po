@@ -3739,6 +3739,9 @@ msgstr "没有其他鼓的底鼓"
 msgid "Kind"
 msgstr "类型"
 
+msgid "Kit"
+msgstr "套鼓"
+
 msgid "Kit Drive"
 msgstr "套鼓驱动"
 
@@ -3798,6 +3801,9 @@ msgstr "稍后"
 
 msgid "Layer Fade"
 msgstr "力度层渐变"
+
+msgid "Layers"
+msgstr "层次"
 
 msgctxt "category"
 msgid "Lead"
@@ -5366,6 +5372,9 @@ msgstr "已将片段增益正常化。"
 msgid "Not Now"
 msgstr "以后"
 
+msgid "Not Used by This Sound"
+msgstr "此声音未使用"
+
 msgid "Not all files of the others can arrive any more. Save it again to go without them."
 msgstr "其他人有些文件已经传不过来了。再保存一次，就会略过缺少的文件。"
 
@@ -5862,6 +5871,9 @@ msgstr "铺底"
 msgctxt "preset"
 msgid "Pad Cloud"
 msgstr "铺底云"
+
+msgid "Pads"
+msgstr "鼓垫"
 
 msgid "Pads and guitars. Choose the voice as Side Chain"
 msgstr "铺底和吉他。请选取人声作为侧链"
@@ -6788,6 +6800,9 @@ msgstr "分辨率"
 msgid "Resonance"
 msgstr "共振"
 
+msgid "Response"
+msgstr "响应"
+
 msgid "Rest"
 msgstr "休止"
 
@@ -6900,6 +6915,9 @@ msgstr "滚动的贝斯"
 
 msgid "Room"
 msgstr "房间"
+
+msgid "Room & Vary"
+msgstr "房间与变化"
 
 msgid "Room Decay"
 msgstr "房间衰减"
@@ -8491,6 +8509,9 @@ msgstr "其他人的副本还在，但没有你这份副本，他们的更改就
 
 msgid "The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
 msgstr "峰值被削掉了。请将 Stereo Out 调低这么多，然后重新并轨。"
+
+msgid "The picture shows the pad without it"
+msgstr "图中的声音不含此项"
 
 msgid "The plug-in cannot display this value."
 msgstr "插件无法显示这个值。"
