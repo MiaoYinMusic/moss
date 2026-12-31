@@ -302,6 +302,250 @@ fn undoing_a_single_step_takes_along_what_i_did_on_top() {
 }
 
 #[test]
+fn undoing_an_older_gain_from_history_cannot_cross_a_collaborators_gain() {
+    for redone in [false, true] {
+        let (mut band, _, clip) = pair();
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        let bens_gain = band.editors[1].history().last().unwrap().id;
+        band.sync_all();
+        if redone {
+            undo(&mut band.editors[1]).unwrap();
+            band.sync_all();
+            redo(&mut band.editors[1]).unwrap();
+            band.sync_all();
+        }
+        band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+        band.sync_all();
+
+        let before = band.editors[0].document().clone();
+        let history: Vec<_> = band.editors.iter().map(Editor::history).collect();
+        let result = band.editors[0].undo_changes(&[first]);
+        assert!(
+            matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+                if who == "Ben" && *id == bens_gain),
+            "{result:?}"
+        );
+        assert_eq!(band.editors[0].unsent().count(), 0);
+        band.sync_all();
+        for (editor, rows) in band.editors.iter().zip(history) {
+            assert_eq!(*editor.document(), before);
+            assert_eq!(editor.history(), rows);
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, -9.0);
+        }
+    }
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_takes_along_my_later_gain() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    band.sync_all();
+
+    band.editors[0].undo_changes(&[first]).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, 0.0);
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_can_cross_an_undone_gain() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    band.sync_all();
+    undo(&mut band.editors[1]).unwrap();
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    band.sync_all();
+
+    band.editors[0].undo_changes(&[first]).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, 0.0);
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_leaves_other_collaborator_writes_alone() {
+    let (mut band, track, clip) = pair();
+    let other = band.editors[0].chords(track, 4 * BAR, BAR);
+    band.sync_all();
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[1].rename_clips(&[clip], "Verse").unwrap();
+    band.sync_all();
+    band.editors[1].set_clip_gain(&[other], -12.0).unwrap();
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    band.sync_all();
+
+    band.editors[0].undo_changes(&[first]).unwrap();
+    band.sync_all();
+    let project = band.editors[1].project();
+    let edited = project.clip(clip).unwrap();
+    assert_eq!((edited.gain_db, edited.name.as_str()), (-6.0, "Verse"));
+    assert_eq!(project.clip(other).unwrap().gain_db, -12.0);
+}
+
+#[test]
+fn undoing_a_redone_gain_from_history_can_restore_a_gain_that_arrived_late() {
+    for redone in [false, true] {
+        let mut band = Band::new(2);
+        let track = band.editors[0].audio_track();
+        let clip = band.editors[0]
+            .add_recording(track, two_bars(1), 0, 0, "Take")
+            .unwrap();
+        band.sync_all();
+        if redone {
+            let ben = &mut band.editors[1];
+            ben.set_clip_gain(&[clip], -12.0).unwrap();
+            ben.set_clip_gain(&[clip], -6.0).unwrap();
+            undo(ben).unwrap();
+            undo(ben).unwrap();
+            band.sync_all();
+        }
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        undo(&mut band.editors[0]).unwrap();
+        band.sync_all();
+
+        let ben = &mut band.editors[1];
+        if redone {
+            redo(ben).unwrap();
+            redo(ben).unwrap();
+        } else {
+            ben.set_clip_gain(&[clip], -6.0).unwrap();
+        }
+        let bens_gain = ben.history().last().unwrap().id;
+        band.editors[0].set_clock_correction(1000);
+        redo(&mut band.editors[0]).unwrap();
+        let annas_redo = band.editors[0].history().last().unwrap().id;
+        assert!(first < bens_gain && bens_gain < annas_redo);
+        band.sync_all();
+        assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, -3.0);
+        band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+        band.sync_all();
+
+        band.editors[0].undo_changes(&[first]).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, -6.0);
+    }
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_cannot_cross_a_gain_hidden_by_redo() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    let later = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    undo(&mut band.editors[0]).unwrap();
+    band.sync_all();
+
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    let bens_gain = band.editors[1].history().last().unwrap().id;
+    band.editors[0].set_clock_correction(1000);
+    redo(&mut band.editors[0]).unwrap();
+    let redone = band.editors[0].history().last().unwrap().id;
+    assert!(later < bens_gain && bens_gain < redone);
+    band.sync_all();
+
+    let result = band.editors[0].undo_changes(&[first]);
+    assert!(
+        matches!(&result, Err(EditError::UndoBlocked { blocking: Some(id), .. }) if *id == bens_gain),
+        "{result:?}"
+    );
+    band.sync_all();
+    assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, -9.0);
+}
+
+#[test]
+fn undoing_a_gain_from_history_checks_when_a_collaborator_redid_an_older_gain() {
+    for undone_again in [false, true] {
+        let (mut band, _, clip) = pair();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        let bens_gain = band.editors[1].history().last().unwrap().id;
+        band.sync_all();
+        undo(&mut band.editors[1]).unwrap();
+        band.sync_all();
+
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.editors[1].set_clock_correction(1000);
+        redo(&mut band.editors[1]).unwrap();
+        let redone = band.editors[1].history().last().unwrap().id;
+        assert!(bens_gain < first && first < redone);
+        band.sync_all();
+        assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -6.0);
+        if undone_again {
+            undo(&mut band.editors[1]).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+        }
+
+        band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+        band.sync_all();
+        let result = band.editors[0].undo_changes(&[first]);
+        if undone_again {
+            result.unwrap();
+        } else {
+            assert!(
+                matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+                    if who == "Ben" && *id == bens_gain),
+                "{result:?}"
+            );
+            assert_eq!(band.editors[0].unsent().count(), 0);
+        }
+        band.sync_all();
+        let expected = if undone_again { 0.0 } else { -9.0 };
+        for editor in &band.editors {
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, expected);
+        }
+    }
+}
+
+#[test]
+fn undoing_a_gain_from_history_cannot_cross_a_gain_hidden_by_undo() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    let bens_gain = band.editors[1].history().last().unwrap().id;
+    band.editors[0].set_clock_correction(1000);
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    let later = band.editors[0].history().last().unwrap().id;
+    assert!(first < bens_gain && bens_gain < later);
+    undo(&mut band.editors[0]).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+
+    let result = band.editors[0].undo_changes(&[first]);
+    assert!(
+        matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+            if who == "Ben" && *id == bens_gain),
+        "{result:?}"
+    );
+    assert_eq!(band.editors[0].unsent().count(), 0);
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(editor.project().clip(clip).unwrap().gain_db, -3.0);
+    }
+}
+
+#[test]
 fn undoing_twice_in_a_row_is_not_taken_for_somebody_else() {
     let (mut band, track, clip) = pair();
     for start in [BAR, 2 * BAR, 3 * BAR] {

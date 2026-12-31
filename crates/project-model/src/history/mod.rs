@@ -678,6 +678,7 @@ struct Restored {
     field: Field,
     value: Value,
     origin: ChangeId,
+    stamp: ChangeId,
 }
 
 impl Restored {
@@ -687,6 +688,7 @@ impl Restored {
             field,
             value: before.map_or(Value::Unset, |entry| entry.value.clone()),
             origin: before.map_or(ChangeId::NOBODY, |entry| entry.origin),
+            stamp: before.map_or(ChangeId::NOBODY, |entry| entry.stamp),
         }
     }
 }
@@ -1325,6 +1327,7 @@ impl Editor {
                                 field: Field::DELETED,
                                 value: Value::Flag(true),
                                 origin: *id,
+                                stamp: *id,
                             });
                         }
                         // If the value is older than this step, somebody has
@@ -1347,6 +1350,7 @@ impl Editor {
                                     field: Field::DELETED,
                                     value: Value::Flag(true),
                                     origin,
+                                    stamp: now.stamp,
                                 });
                             }
                             if now.origin == *id || now.origin == ChangeId::NOBODY {
@@ -1380,6 +1384,9 @@ impl Editor {
                         Some(Restored::new(object, write.field, before))
                     })
                     .collect::<Vec<_>>();
+                if matches!(by, UndoBy::History) {
+                    editor.check_intervening_writes(*id, &values, &undone)?;
+                }
                 // What came back with a newer step and goes back further with this one.
                 let is_place = |v: &&Restored| matches!(v.field, Field::PLACEMENT | Field::START);
                 let again = values.iter().filter(is_place).map(|v| (v.object, v.field));
@@ -2058,15 +2065,72 @@ impl Editor {
             let is_later = self.later_work(entry.origin, id, by)
                 || (is_music || went_back) && has_come(entry.origin);
             match is_later {
-                true => Err(self.changed_since(object, field, entry)),
+                true => Err(self.changed_since(object, field, entry.origin)),
                 false => Ok(()),
             }
         })
     }
 
-    fn changed_since(&self, object: ObjectId, field: Field, entry: &Entry) -> EditError {
+    fn changed_since(&self, object: ObjectId, field: Field, origin: ChangeId) -> EditError {
         let what = format!("has changed {} since", self.describe_field(object, field));
-        self.blocked(Some(entry.origin), what)
+        self.blocked(Some(origin), what)
+    }
+
+    fn check_intervening_writes(
+        &self,
+        id: ChangeId,
+        values: &[Restored],
+        undone: &Undone,
+    ) -> Result<(), EditError> {
+        let by = UndoBy::History;
+        let fields: HashMap<_, _> = values
+            .iter()
+            .filter_map(|value| {
+                let key = (value.object, value.field);
+                let now = self.document.entry(key.0, key.1)?;
+                // The value at either end may have been put back by Undo or Redo.
+                let from = id.max(value.stamp);
+                (from < now.stamp && id <= now.origin && self.can_undo(now.origin, by))
+                    .then_some((key, (from, now.stamp)))
+            })
+            .collect();
+        let Some(last) = fields.values().map(|&(_, now)| now).max() else {
+            return Ok(());
+        };
+        let changes = self.history.steps.iter().map(|step| &step.change);
+        let crossed = changes
+            .filter(|change| {
+                id < change.id
+                    && change.id < last
+                    && !undone.is_whole(change.id)
+                    && !self.history.taken_back.contains_key(&change.id)
+                    && match change.kind {
+                        ChangeKind::Undo(_) | ChangeKind::Automatic => false,
+                        ChangeKind::Redo(_) => change.takes_back().is_none(),
+                        _ => change.author.person != self.me,
+                    }
+            })
+            .filter_map(|change| {
+                change.writes.iter().find_map(|write| {
+                    let key = (write.object, write.field);
+                    let origin = match change.kind {
+                        ChangeKind::Redo(_) => write.origin.unwrap_or(ChangeId::NOBODY),
+                        _ => change.id,
+                    };
+                    let &(from, to) = fields.get(&key)?;
+                    (from < change.id
+                        && change.id < to
+                        && self.history.contains(origin)
+                        && self.is_work_of_others(origin, by)
+                        && !undone.includes(origin, key))
+                    .then_some((change.id, write, origin))
+                })
+            })
+            .max_by_key(|(stamp, _, _)| *stamp);
+        if let Some((_, write, other)) = crossed {
+            return Err(self.changed_since(write.object, write.field, other));
+        }
+        Ok(())
     }
 
     /// Fails if somebody else has changed later what step `id` wrote, or
@@ -2084,7 +2148,7 @@ impl Editor {
         let is_mine = |origin| self.can_undo(origin, by);
         let theirs = |origin| self.later_work(origin, id, by);
         let check = |object, field, entry: &Entry| match theirs(entry.origin) {
-            true => Err(self.changed_since(object, field, entry)),
+            true => Err(self.changed_since(object, field, entry.origin)),
             false => Ok(()),
         };
         let check_all = |object| self.check_all(object, id, by, redo);
