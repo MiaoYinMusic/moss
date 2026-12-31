@@ -106,6 +106,8 @@ icons! {
     Search = r##"<path stroke-width="2" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6"/>"##;
     Folder = r##"<path d="M3 7V5h7l2 3h9v11H3V7zm0 4h18"/>"##;
     Back = r##"<path d="M14 5l-7 7 7 7"/>"##;
+    // Things that belong together.
+    Link = r##"<g transform="rotate(-45 12 12)"><rect x="1.5" y="8" width="12.5" height="8" rx="4"/><rect x="10" y="8" width="12.5" height="8" rx="4"/></g>"##;
     Clock = r##"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"##;
     Download = r##"<path d="M12 3v12M7 10l5 5 5-5M4 16v4h16v-4"/>"##;
     Tracks = r##"<path fill="#000" stroke-width="1" d="M3 5h11v2H3zM7 11h14v2H7zM3 17h13v2H3z"/>"##;

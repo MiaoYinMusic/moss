@@ -42,7 +42,8 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 8] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 9] = [
+    drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
     examples::dynamics::captures::ROWS,
@@ -186,6 +187,12 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
         cx.run_until_parked();
+        // What is made behind the window begins with a picture, and the next with that of the last.
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            cx.run_until_parked();
+        }
     }
     cx.advance_clock(*delay);
     cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))

@@ -21,7 +21,7 @@ use std::time::SystemTime;
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
 pub(in crate::effect_panel) const INK: u32 = 0xe8eaea; // Values and pointers.
-pub(super) const DIM: u32 = 0xb6bcbd; // Secondary labels.
+pub(in crate::effect_panel) const DIM: u32 = 0xb6bcbd; // Secondary labels.
 const LEAD: u32 = 0xd4d8d9; // The names of large knobs.
 const FIELD: u32 = 0x363a3c; // Stage choices and the off button.
 const DATUM: u32 = 0x343839; // Compact fields.
@@ -36,6 +36,7 @@ pub(in crate::effect_panel) const HELD: u32 = 0xc7ff90; // A grip in the hand.
 pub(in crate::effect_panel) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
 const OUTLINE: u32 = 0x0c100f; // Around a grip.
 pub(in crate::effect_panel) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
+const WHOLE_RANGE: f32 = 160.; // How far a hand pulls from one end to the other, as at a knob.
 const DISC: u32 = 0x17191a; // The shadow under the knob.
 const MARK: u32 = 0x666b6c; // A short tick around a large knob.
 pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc and long ticks.
@@ -188,7 +189,8 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
         .children(layer(0., color, HELD))
 }
 
-fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
+/// Who else has this number in the hand.
+pub(in crate::effect_panel) fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
     params.note(id)?.hand.clone()
 }
 
@@ -203,8 +205,34 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         is_held: ids.iter().any(|&id| params.holds(id)),
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
         side: Side::Right,
+        has_grip: true,
+        ink: INK,
+        handle: None,
         bounds: None,
     }
+}
+
+/// The name of something that has no grip, such as a layer of a sound that ends at `at`. A hand
+/// pulls the name itself up and down.
+pub(in crate::effect_panel) fn name_to_pull(
+    params: &Parameters,
+    at: Pos,
+    id: u16,
+    key: String,
+) -> Name {
+    let pull = Pull::new(key, None, Some((id, WHOLE_RANGE)));
+    let tip = grip_tip(params, &pull);
+    let face = div()
+        .size_full()
+        .rounded(px(3.))
+        .cursor(Way::Up.cursor())
+        .hover(|s| s.bg(rgba(0xffffff18)));
+    let handle = params.handle(face, pull.says(tip)).occlude();
+    Name {
+        handle: Some(handle),
+        ..name(params, at, &[id])
+    }
+    .without_grip()
 }
 
 /// What a grip says under the pointer.
@@ -416,7 +444,7 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         return root.child(editor);
     }
     let quiet = is_quiet(params, id);
-    let large = ring.large();
+    let large = ring.large() || slot.leads;
     let ink = if params.holds(id) {
         signal(on, HELD_TEXT)
     } else {
@@ -466,6 +494,7 @@ pub(in crate::effect_panel) struct Slot {
     pub(super) id: u16,
     ring: Ring,
     is_level: bool,
+    leads: bool,
     width: Option<f32>,
     beside: Vec<AnyElement>,
 }
@@ -476,6 +505,7 @@ impl Slot {
             id,
             ring,
             is_level: false,
+            leads: false,
             width: None,
             beside: Vec::new(),
         }
@@ -484,6 +514,12 @@ impl Slot {
     /// An amount of sound, such as the level of a drum: its arc fills from the left end.
     pub fn level(mut self) -> Self {
         self.is_level = true;
+        self
+    }
+
+    /// One of the main knobs, also where the window has no room for a large ring.
+    pub fn leads(mut self) -> Self {
+        self.leads = true;
         self
     }
 
@@ -848,16 +884,25 @@ fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
 
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(params, id, 4., |button| button.flex_1())
+}
+
+/// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
+pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(params, id, 2., |button| button.w(px(24.)).px_0())
+}
+
+fn tabs_of(params: &Parameters, id: u16, gap: f32, size: impl Fn(Div) -> Div) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
         .relative()
         .flex()
-        .gap(px(4.))
+        .gap(px(gap))
         .children(params.place(id));
     params
         .each_item(frame, id, |label, is_lit| {
             let dot = automation(params, id, true).filter(|_| is_lit);
-            button(is_lit, quiet).flex_1().child(label).children(dot)
+            size(button(is_lit, quiet)).child(label).children(dot)
         })
         .children(hand_on_corner(params, id))
 }

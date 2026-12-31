@@ -864,6 +864,6 @@ impl Session {
     ) -> Result<(), SessionError> {
         let loading = Loading::of(&self.core.editor, slot, preset, &[])?;
         let sets = |knob| loading.sets(knob);
-        Ok(self.load_over_rides(slot, sets, |editor| loading.write(editor))?)
+        Ok(self.load_over_rides("Load Preset", slot, sets, |editor| loading.write(editor))?)
     }
 }

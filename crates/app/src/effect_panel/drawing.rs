@@ -158,25 +158,6 @@ pub(super) fn filled(points: &[Pos], color: impl Into<Background>) -> Option<Sha
     Some((line.build().ok()?, color.into()))
 }
 
-/// A surface with round corners.
-pub(super) fn rounded(b: Rect, radius: Pixels, color: impl Into<Background>) -> Option<Shape> {
-    let mut line = PathBuilder::fill();
-    let radii = point(radius, radius);
-    let (across, down) = (point(radius, px(0.)), point(px(0.), radius));
-    line.move_to(b.origin + across);
-    for (before, after) in [
-        (b.top_right() - across, b.top_right() + down),
-        (b.bottom_right() - down, b.bottom_right() - across),
-        (b.bottom_left() + across, b.bottom_left() - down),
-        (b.origin + down, b.origin + across),
-    ] {
-        line.line_to(before);
-        line.arc_to(radii, px(0.), false, true, after);
-    }
-    line.close();
-    Some((line.build().ok()?, color.into()))
-}
-
 /// A place on a line, with a dark ring around it.
 pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
     for (radius, color) in [(radius + 1.5, theme::lcd()), (radius, color)] {
@@ -190,6 +171,42 @@ pub(super) fn spot(at: Pos, radius: f32, color: impl Into<Background>) -> Option
     let mut path = PathBuilder::fill();
     circle_contour(&mut path, at, px(radius));
     Some((path.build().ok()?, color.into()))
+}
+
+/// A surface with round corners that can be kept with the rest of the picture.
+pub(super) fn rounded(b: Rect, radius: Pixels, color: impl Into<Background>) -> Option<Shape> {
+    let mut path = PathBuilder::fill();
+    rounded_contour(&mut path, b, radius);
+    Some((path.build().ok()?, color.into()))
+}
+
+/// The line around one, inside of its bounds.
+pub(super) fn rounded_line(
+    b: Rect,
+    radius: f32,
+    width: f32,
+    color: impl Into<Background>,
+) -> Option<Shape> {
+    let mut path = PathBuilder::stroke(px(width));
+    let half = width * 0.5;
+    rounded_contour(&mut path, b.inset(px(half)), px(radius - half));
+    Some((path.build().ok()?, color.into()))
+}
+
+fn rounded_contour(path: &mut PathBuilder, b: Rect, radius: Pixels) {
+    let radii = point(radius, radius);
+    let (left, right, top, bottom) = (b.left(), b.right(), b.top(), b.bottom());
+    path.move_to(point(left + radius, top));
+    for (straight, round) in [
+        (point(right - radius, top), point(right, top + radius)),
+        (point(right, bottom - radius), point(right - radius, bottom)),
+        (point(left + radius, bottom), point(left, bottom - radius)),
+        (point(left, top + radius), point(left + radius, top)),
+    ] {
+        path.line_to(straight);
+        path.arc_to(radii, px(0.), false, true, round);
+    }
+    path.close();
 }
 
 pub(super) fn circle_contour(path: &mut PathBuilder, at: Pos, radius: Pixels) {

@@ -1,11 +1,12 @@
 //! The names beside the grips of a picture, and where they have room.
 
-use super::look::{DIM, HELD_TEXT, INK, VIOLET};
+use super::look::{DIM, HELD_TEXT, VIOLET};
 use crate::effect_panel::{Pos, Rect};
 use crate::widgets::editor_paint::path;
 use gpui::{
-    Canvas, ContentMask, Div, FontWeight, Hsla, Pixels, SharedString, Size, TextAlign, TextRun,
-    canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    AnyElement, AvailableSpace, ContentMask, Div, FontWeight, Hsla, Pixels, ShapedLine,
+    SharedString, Size, Stateful, TextAlign, TextRun, canvas, div, fill, point, prelude::*, px,
+    rgb, rgba, size,
 };
 
 const LINE: f32 = 16.;
@@ -19,7 +20,6 @@ const LEADER: u32 = 0xb4c0bb80; // From a grip to its name.
 pub(in crate::effect_panel) enum Side {
     Right,
     Left,
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     Above,
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     Below,
@@ -40,6 +40,12 @@ pub(in crate::effect_panel) struct Name {
     /// It has no effect now.
     pub is_quiet: bool,
     pub side: Side,
+    /// Nothing lies on the place of one, but another name can lie where a layer of sound ends.
+    pub has_grip: bool,
+    /// The color of the values, such as that of the layer that they belong to.
+    pub ink: u32,
+    /// What a hand pulls, if that is the name itself. It lies below the words and is as large.
+    pub handle: Option<Stateful<Div>>,
     /// It can stand anywhere in here. Far from its grip a line leads to it. Without bounds it
     /// stands beside its grip or not at all.
     pub bounds: Option<Rect>,
@@ -48,6 +54,16 @@ pub(in crate::effect_panel) struct Name {
 impl Name {
     pub fn side(mut self, side: Side) -> Self {
         self.side = side;
+        self
+    }
+
+    pub fn without_grip(mut self) -> Self {
+        self.has_grip = false;
+        self
+    }
+
+    pub fn ink(mut self, ink: u32) -> Self {
+        self.ink = ink;
         self
     }
 
@@ -86,7 +102,7 @@ impl Name {
         for (n, (name, value)) in self.says.iter().enumerate() {
             let before = if n == 0 { "" } else { "   " };
             words.push((format!("{before}{name} "), medium, color(DIM)));
-            let ink = if self.is_quiet { DIM } else { INK };
+            let ink = if self.is_quiet { DIM } else { self.ink };
             words.push((value.clone(), bold, color(ink)));
         }
         if let Some(hand) = &self.hand {
@@ -96,63 +112,99 @@ impl Name {
     }
 }
 
+/// A name that has room.
+struct Placed {
+    at: Rect,
+    line: ShapedLine,
+    /// From its grip.
+    leader: Option<[Pos; 2]>,
+    handle: Option<AnyElement>,
+}
+
 /// The names that have room, and always that of a grip in the hand. `taken` is what they must not
 /// cover, inside this canvas.
-pub(in crate::effect_panel) fn names(names: Vec<Name>, taken: Vec<Rect>) -> Canvas<()> {
-    let paint = move |b: Rect, (), w: &mut gpui::Window, cx: &mut gpui::App| {
-        let lines: Vec<_> = names
-            .iter()
-            .map(|name| {
-                let words = name.words();
-                let run = |(text, weight, color): &(String, FontWeight, Hsla)| TextRun {
-                    len: text.len(),
-                    font: gpui::Font {
-                        weight: *weight,
-                        ..crate::widgets::font()
-                    },
-                    color: *color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let runs: Vec<_> = words.iter().map(run).collect();
-                let text: String = words.into_iter().map(|(text, ..)| text).collect();
-                let system = w.text_system();
-                system.shape_line(text.into(), px(11.), &runs, None)
-            })
-            .collect();
+pub(in crate::effect_panel) fn names(
+    names: Vec<Name>,
+    taken: Vec<Rect>,
+) -> impl IntoElement + Styled {
+    let place = move |b: Rect, w: &mut gpui::Window, cx: &mut gpui::App| {
+        let lines: Vec<_> = names.iter().map(|name| shaped(name, w)).collect();
         let grips = names.iter().zip(&lines).map(|(name, line)| Grip {
             at: name.at,
             name: size(line.width + px(2. * INSET), px(LINE)),
+            has_grip: name.has_grip,
             is_held: name.is_held,
             side: name.side,
             bounds: name.bounds,
         });
         let grips: Vec<_> = grips.collect();
         let places = name_places(&grips, taken, Rect::new(Pos::default(), b.size));
-        w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
-            for &(index, place) in &places {
-                if let Some(end) = leader(&grips[index], place) {
-                    let ends = [names[index].at, end].map(|at| b.origin + at);
-                    path(w, ends, 1., rgba(LEADER).into());
-                }
+        let mut all: Vec<_> = names.into_iter().zip(lines).map(Some).collect();
+        let placed = places.into_iter().map(|(index, mut at)| {
+            let (name, line) = all[index].take().expect("each name has one place");
+            let leader =
+                leader(&grips[index], at).map(|end| [name.at, end].map(|at| b.origin + at));
+            at.origin += b.origin;
+            let handle = name.handle.map(|handle| {
+                let mut handle = handle.into_any_element();
+                let room = at.size.map(AvailableSpace::Definite);
+                handle.prepaint_as_root(at.origin, room, w, cx);
+                handle
+            });
+            Placed {
+                at,
+                line,
+                leader,
+                handle,
             }
-            for (index, mut place) in places {
-                place.origin += b.origin;
-                w.paint_quad(fill(place, rgb(GROUND)).corner_radii(px(3.)));
-                let at = place.origin + point(px(INSET), px(0.));
-                let line = &lines[index];
+        });
+        placed.collect::<Vec<_>>()
+    };
+    let paint = |b: Rect, placed: Vec<Placed>, w: &mut gpui::Window, cx: &mut gpui::App| {
+        w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
+            for ends in placed.iter().filter_map(|name| name.leader) {
+                path(w, ends, 1., rgba(LEADER).into());
+            }
+            for Placed {
+                at, line, handle, ..
+            } in placed
+            {
+                w.paint_quad(fill(at, rgb(GROUND)).corner_radii(px(3.)));
+                if let Some(mut handle) = handle {
+                    handle.paint(w, cx);
+                }
+                let at = at.origin + point(px(INSET), px(0.));
                 line.paint(at, px(LINE), TextAlign::Left, None, w, cx).ok();
             }
         });
     };
-    canvas(|_, _, _| (), paint)
+    canvas(place, paint)
+}
+
+fn shaped(name: &Name, w: &gpui::Window) -> ShapedLine {
+    let words = name.words();
+    let run = |(text, weight, color): &(String, FontWeight, Hsla)| TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight: *weight,
+            ..crate::widgets::font()
+        },
+        color: *color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let runs: Vec<_> = words.iter().map(run).collect();
+    let text: String = words.into_iter().map(|(text, ..)| text).collect();
+    let system = w.text_system();
+    system.shape_line(text.into(), px(11.), &runs, None)
 }
 
 #[derive(Clone, Copy)]
 struct Grip {
     at: Pos,
     name: Size<Pixels>,
+    has_grip: bool,
     is_held: bool,
     side: Side,
     bounds: Option<Rect>,
@@ -161,7 +213,8 @@ struct Grip {
 /// Names clear the grips, each other and what is `taken`. That of a grip in the hand comes first.
 fn name_places(grips: &[Grip], mut taken: Vec<Rect>, within: Rect) -> Vec<(usize, Rect)> {
     // Even a grip later in the list needs its whole target free.
-    taken.extend(grips.iter().map(|grip| target(grip.at)));
+    let real = grips.iter().filter(|grip| grip.has_grip);
+    taken.extend(real.map(|grip| target(grip.at)));
     let mut order: Vec<_> = grips.iter().enumerate().collect();
     order.sort_by_key(|(_, grip)| !grip.is_held);
     let mut placed = Vec::new();
@@ -282,6 +335,7 @@ mod tests {
         Grip {
             at: point(px(x), px(y)),
             name: size(px(width), px(height)),
+            has_grip: true,
             is_held: false,
             side: Side::Right,
             bounds: None,
@@ -294,6 +348,19 @@ mod tests {
             places[index] = Some(place);
         }
         places
+    }
+
+    #[test]
+    fn a_name_can_lie_where_a_layer_without_a_grip_ends() {
+        let (layer, grip) = (grip(20., 50., 40., 10.), grip(50., 50., 40., 10.));
+        let within = rect(0., 0., 200., 100.);
+        let beside = Some(rect(34., 45., 40., 10.));
+        assert_ne!(places(&[layer, grip], &[], within)[0], beside);
+        let other = Grip {
+            has_grip: false,
+            ..grip
+        };
+        assert_eq!(places(&[layer, other], &[], within)[0], beside);
     }
 
     #[test]

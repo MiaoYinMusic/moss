@@ -351,6 +351,8 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. |
 | Sampler | Drag a file or audio region | Not on Windows and Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
+| Drums | Click a pad / ⌥-click / ⌥-drag / right-click | Click a pad / Alt-click / Alt-drag / right-click | Choose and hear it, louder near its top / only choose it / copy it to another pad / copy, paste or reset it |
+| Drums, when Tab has reached the pads | Arrow keys / Return / ⌘C and ⌘V | Arrow keys / Enter / Ctrl+C and Ctrl+V | Choose a pad / strike it / copy and paste it |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Windows and Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |

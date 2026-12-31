@@ -620,10 +620,9 @@ fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppCont
 fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut TestAppContext) {
     let mut r = file_drag::project(cx);
     let track = r.project(|p| p.tracks_in_order()[1].id);
-    for (drums, buttons, before, loaded, other_index, other, turn) in [
+    for (drums, before, loaded, other_index, other, turn) in [
         (
             true,
-            ["instrument-presets", "preset-1"].as_slice(),
             "Studio",
             "Dry Pocket",
             2,
@@ -632,8 +631,6 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
         ),
         (
             false,
-            // Its new window has the list and the arrows.
-            &["preset-next"],
             "Default",
             "Vocal Level",
             1,
@@ -666,9 +663,7 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
             assert_eq!(labels.filter(is_name).collect::<Vec<_>>(), [label]);
         };
 
-        for button in buttons {
-            r.click_and_draw(button);
-        }
+        r.click_and_draw("preset-next");
         shows(&mut r, loaded);
         r.press("cmd-z", false);
         shows(&mut r, before);
@@ -762,10 +757,10 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
     let instruments = instruments.map(Face::Instrument);
     let midi = MidiEffect::ALL.map(Face::Midi);
-    // In a new window they are in its browser, and that has tests of its own.
     let effects = Effect::ALL.iter().copied().map(Face::Fx);
-    let effects = effects.filter(|&face| !shows_settings(face));
-    for face in instruments.into_iter().chain(midi).chain(effects) {
+    let all = instruments.into_iter().chain(midi).chain(effects);
+    // In a new window they are in its browser, and that has tests of its own.
+    for face in all.filter(|&face| !shows_settings(face)) {
         let slot = r.document.update(r.cx, |w, cx| {
             w.with_session(cx, |s| match face {
                 Face::Instrument(kind) => s.insert_instrument(track, kind).unwrap(),

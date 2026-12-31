@@ -260,6 +260,7 @@ impl Effects {
             | PanelEvent::NameMacro { .. }
             | PanelEvent::NamePreset { .. }
             | PanelEvent::SavePreset { .. }
+            | PanelEvent::ChangePad { .. }
             | PanelEvent::LoadPreset { .. }
             | PanelEvent::Preset(..)
             | PanelEvent::Chord(..)
@@ -388,6 +389,9 @@ impl Effects {
                     Ok(session
                         .edit(|e| move_inside(e, slot, effect, *place))
                         .map(drop)?)
+                }
+                PanelEvent::ChangePad { slot, knobs } => {
+                    session.change_pad(SlotId::from_raw(*slot), knobs)
                 }
                 PanelEvent::LoadPreset { slot, preset } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)

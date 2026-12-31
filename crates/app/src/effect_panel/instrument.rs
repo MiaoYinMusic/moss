@@ -5,14 +5,13 @@ use crate::piano_roll::key_name;
 #[path = "waveform.rs"]
 mod waveform;
 use moss_project_model::{Zone, ZoneId};
-use moss_project_session::{FileState, PADS, SAMPLE_RATE, sampler::stage_level};
+use moss_project_session::{FileState, SAMPLE_RATE, sampler::stage_level};
 use waveform::Trim;
 use widgets::parameters::{EnvelopeKnobs, button, envelope_level};
 use widgets::{MenuLine, Menus};
 
 #[derive(Default)]
 pub(super) struct Selection {
-    pad: usize,
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
@@ -42,7 +41,7 @@ pub(super) fn named(
 }
 
 /// Two chords have the names of scales.
-fn preset_name(name: &'static str) -> &'static str {
+pub(super) fn preset_name(name: &'static str) -> &'static str {
     widgets::words::text("preset", name)
 }
 
@@ -228,60 +227,9 @@ impl Panel {
                         .map(|(y, name, ids)| params.card(area(10., y, 878., 106.), name, &ids)),
                 )
             }
-            Instrument::Drums => {
-                let mut body = body;
-                for (i, (key, name)) in PADS.into_iter().enumerate() {
-                    let name = widgets::words::text("", name);
-                    let pad = widgets::findable(
-                        button(name, self.selection.pad == i).relative(),
-                        format!("pad-{key}"),
-                        name,
-                    )
-                    .flex_col()
-                    .gap(px(4.))
-                    .size_full()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::text_dim())
-                            .child(key_name(key)),
-                    )
-                    .id(("pad", i))
-                    .debug_selector(move || format!("pad-{key}"))
-                    .accessibility_id(format!("pad-{key}"))
-                    .hover(|s| s.bg(theme::control_hover()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            if p.selection.pad != i
-                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish(true))
-                            {
-                                cx.emit(PanelEvent::edit(p.data.slot, edit));
-                            }
-                            p.selection.pad = i;
-                            p.strike(key, None, cx);
-                        }),
-                    );
-                    body = body.child(
-                        area(
-                            12. + 148. * (i % 4) as f32,
-                            45. + 67. * (3 - i / 4) as f32,
-                            140.,
-                            60.,
-                        )
-                        .child(pad),
-                    );
-                }
-                let ids: [u16; 5] =
-                    std::array::from_fn(|j| 2100 + (self.selection.pad * 5 + j) as u16);
-                body.child(params.card(
-                    area(12., 316., 584., 111.),
-                    PADS[self.selection.pad].1,
-                    &ids,
-                ))
-            }
             Instrument::Sampler => self.sampler(body, cx),
             Instrument::WaveSynth => self.wave_page(cx),
+            Instrument::Drums => unreachable!("its family draws it"),
         }
     }
     pub(super) fn learn_key(&mut self, key: u8, cx: &mut Context<Self>) -> bool {

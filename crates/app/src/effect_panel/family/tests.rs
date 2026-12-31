@@ -45,7 +45,7 @@ pub(super) fn drag(cx: &mut VisualTestContext, id: &'static str, offset: Pos) {
     cx.simulate_mouse_up(to, MouseButton::Left, none);
 }
 
-pub(super) fn key(name: &'static str) -> KeyDownEvent {
+pub(in crate::effect_panel) fn key(name: &'static str) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: gpui::Keystroke::parse(name).unwrap(),
         is_held: false,
@@ -53,7 +53,7 @@ pub(super) fn key(name: &'static str) -> KeyDownEvent {
     }
 }
 
-pub(super) fn page_key(
+pub(in crate::effect_panel) fn page_key(
     cx: &mut VisualTestContext,
     view: &Entity<Panels>,
     event: &KeyDownEvent,
@@ -478,10 +478,7 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
     const FAMILY: Family = Family {
         sizes: |_| &[Layout::EFFECT],
         title: |panel, layout, cx| vec![panel.title_side_chain(layout, cx)],
-        stage: |_, _, _| div(),
-        cards: |_, _, _| div(),
-        sketch: |_, _| Default::default(),
-        ..preview::DRUMS
+        ..preview::EMPTY
     };
     let source = "Ben’s vocal bus with a name that does not fit in the title";
     let (whole, cx) = Whole::open(cx, Effect::Eq, &FAMILY, Some(source));
@@ -905,7 +902,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
                 says: Some("as loud as before".into()),
                 ..Note::default()
             };
-            BTreeMap::from([(2108, note)])
+            BTreeMap::from([(2187, note)])
         },
         ..preview::DRUMS
     };
@@ -931,8 +928,8 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
         assert!(Parameters::tab(&[&params], false, w, cx));
     });
     cx.run_until_parked();
-    assert_eq!(name_in_focus(cx), "Level");
-    let before = cx.read(|cx| params.read(cx).value(2108));
+    assert_eq!(name_in_focus(cx), "Kit Level");
+    let before = cx.read(|cx| params.read(cx).value(2187));
     assert!(page_key(cx, &view, &key("down")));
     let PanelEvent::Turn {
         knobs, finished, ..
@@ -940,7 +937,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
     else {
         panic!("another event")
     };
-    assert!(finished && knobs[0].0 == 2108 && knobs[0].1 < before);
+    assert!(finished && knobs[0].0 == 2187 && knobs[0].1 < before);
     assert_eq!(knobs.len(), 1);
 
     // What the window says for the number, also here.
@@ -952,7 +949,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
     });
     assert!(said.contains("as loud as before"));
 
-    double(cx, "knob-2108");
+    double(cx, "knob-2187");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("field-2108").is_some());
+    assert!(cx.debug_bounds("field-2187").is_some());
 }

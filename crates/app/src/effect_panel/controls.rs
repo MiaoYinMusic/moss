@@ -303,6 +303,7 @@ impl Render for Panel {
             rings.read(cx).forget();
             self.move_on(w, cx);
         }
+        self.open_asked_card(w, cx);
         self.layers.begin(w, cx);
         if let Some(dots) = &self.dots {
             dots.read(cx).forget();

@@ -9,7 +9,7 @@ pub use library::{install as install_presets, refresh as refresh_presets};
 pub use preview::SamplePreview;
 pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use wave::measure as measure_wave_synth;
+pub(crate) use {drums::measure as measure_drums, wave::measure as measure_wave_synth};
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -52,6 +52,7 @@ impl PartialEq for ZoneView {
     }
 }
 mod drawing;
+mod drums;
 mod dynamics;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
@@ -75,7 +76,7 @@ mod capture;
 #[cfg(feature = "capture")]
 pub(crate) use capture::capture;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -180,6 +181,11 @@ pub enum PanelEvent {
         slot: u128,
         effect: &'static str,
         place: usize,
+    },
+    /// Gives a pad of the Drums another sound, with one number or with all of them.
+    ChangePad {
+        slot: u128,
+        knobs: Vec<(u16, f64)>,
     },
     LoadPreset {
         slot: u128,
@@ -708,14 +714,15 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
-        Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
-        Face::Fx(Effect::Compressor | Effect::Reverb) => unreachable!("its family has the size"),
+        Face::Instrument(Instrument::Drums) | Face::Fx(Effect::Compressor | Effect::Reverb) => {
+            unreachable!("its family has the size")
+        }
     };
     size(px(w), px(h))
 }
@@ -961,7 +968,10 @@ impl Panel {
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
-            p.open_tables(list.0, cx)
+            match p.list_card(cx) {
+                Some(card) => p.ask_for_card(card, cx),
+                None => p.open_tables(list.0, cx),
+            }
         })
         .detach();
         cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
@@ -1001,10 +1011,17 @@ impl Panel {
         let family = family.map(|family| {
             let live =
                 cx.new(|cx| Live::new(family, parameters.read(cx).values(), &data, open, alive));
+            // The pictures are a view of their own, which is drawn again without the controls.
+            cx.subscribe(&live, |_, _, _: &family::live::Arrived, cx| cx.notify())
+                .detach();
             (family, live)
         });
         let dots = family.as_ref().map(|(_, live)| {
-            let places = parameters.update(cx, |p, _| p.say_places());
+            let lists = live.read(cx).lists();
+            let places = parameters.update(cx, |p, _| {
+                p.set_own_lists(lists.map_or(&[], |(ids, _)| ids));
+                p.say_places()
+            });
             let live = live.clone();
             cx.new(|_| Dots { live, places })
         });
@@ -1204,6 +1221,7 @@ impl Panel {
             live.update(cx, |live, cx| {
                 let is_browsing = self.is_browsing();
                 live.follow(values, &self.data, is_browsing, self.open, is_pulled, cx);
+                live.hold(p.in_hand(), self.layers.open_card(), cx);
             });
         });
         self.follow_notes(cx);

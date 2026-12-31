@@ -37,7 +37,6 @@ impl Sketch {
     }
 
     /// The surface inside of these places.
-    #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
     pub(super) fn surface(self, places: Vec<Place>, ink: Ink) -> Self {
         self.with(Form::Surface, ink, places)
     }

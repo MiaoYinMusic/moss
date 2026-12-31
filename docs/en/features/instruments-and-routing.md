@@ -58,7 +58,7 @@ In Synth and Sampler, drag the first and last points of the Amp or Filter envelo
 
 ### Use Drums
 
-Click Presets or the name of the kit in the panel header to load one of 14 kits. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
+Click the name of the kit to load one of 14 kits, or step through them with the arrows beside it. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
 
 In a song with these Drums, use the same version of Moss together. Older versions know only Tune, Decay, Tone, Level and Pan of each pad. A kit loaded there turns these five and leaves all other knobs, so what you hear is neither the old kit nor the new one. Load a kit here to set everything again.
 
@@ -79,8 +79,20 @@ In a song with these Drums, use the same version of Moss together. Older version
 | Zap Electro | Electro | A kick and toms that fall fast from high up |
 | Hand Drums | Percussion to add | Congas, a block and shakers without a deep kick |
 
-- **Each pad has 20 knobs.** The panel shows Tune, Decay, Tone, Level and Pan of the chosen pad. You find the others in the menu of the automation lane, and an [agent](../agents/editing.md#drums) can turn all of them.
-- Sound chooses one of 32, for example a Deep Kick for the Kick pad or a Conga for a tom. The other knobs count from there.
+**Each pad shows the beginning of its sound, and beside the pads you see the whole hit of the chosen one.** Both are drawn from what Drums plays, without the room and the effects of the kit. The lines behind the hit are softer strikes.
+
+- **Click a pad** to choose and hear it, louder near its top and softer near its foot. Option-click only chooses it. While the song plays, the pads light up and a line runs through the hit.
+- **Pull Decay, Hold and Sweep right in the picture**, and the names of Body, Strike, Noise and Room up or down to set their levels. Escape during a pull gives the old value back. The knobs below are the same settings.
+- Click Layers, Shape, Response or Room & Vary to open more knobs. A pale one does nothing for the sound of this pad, but keeps its value for another sound.
+- **Mix** shows Level, Pan and Room of all pads together. Drag a bar sideways.
+- **Click the name beside Sound to try another one.** Sounds has 32, and Kits has this pad of each kit with all its knobs. The arrow keys go through the list, and you hear each one, in the song or, if it stands still, alone. Return keeps it. Escape brings the old one back. Reset Pad sets the pad as in the loaded kit.
+- **Right-click a pad** to copy, paste or reset it, or Option-drag it onto another one. A pasted pad keeps its key. ⌘Z takes a chosen, pasted or reset sound back.
+- With the keyboard, press Tab until the pads have the frame. The arrow keys choose a pad, Return strikes it, and Cmd-C and Cmd-V copy and paste it.
+
+What the knobs do:
+
+- **Each pad has 20 knobs.** Five are always in view, the others in Layers, Shape and Response. An [agent](../agents/editing.md#drums) can turn all of them, too.
+- Sound chooses for example a Deep Kick for the Kick pad or a Conga for a tom. The other knobs count from there.
 - A sound has up to three layers with a level each. Strike is the first contact, Body the skin or shell with its pitch, and Noise the wires, metal or air. Noise Decay changes the length of the noise alone.
 - Sweep starts the pitch that many semitones away and Sweep Time sets how fast it arrives. Attack fades a hit in and Hold keeps it up before it decays. Drive makes a pad denser and rougher. Filter takes highs away below 0 and lows above 0.
 - Room is how much of a pad goes to the room. Vel Range is how many decibels a soft hit is quieter, and Vel Tone how much duller it is. Pads with the same Choke number end each other, as the hi-hats do.

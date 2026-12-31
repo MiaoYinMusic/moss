@@ -12,7 +12,7 @@ pub(super) mod own;
 #[cfg(test)]
 mod ahead_tests;
 #[cfg(test)]
-mod ask_tests;
+pub(super) mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(any(test, feature = "capture"))]
@@ -32,7 +32,7 @@ mod space;
 #[cfg(test)]
 mod strike_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +74,7 @@ impl Family {
         match face {
             Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
             Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
+            Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
             _ => None,
         }
     }

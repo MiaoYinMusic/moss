@@ -144,7 +144,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 返回标题栏控件及其范围，使按下时由控件接收。侧链用 `title_side_chain`，电平用 `title_level`。有标题栏控件时，窗口框架会在关闭按钮前画一条分隔线。`aside` 在通道条名称后面加一句灰色的说明，按住它可以移动窗口。
 用 `Layout` 排好 `stage` 中的主显示区控件，以及 `cards` 中的旋钮行和卡片。
 把 `Layout::preset_row` 留给预置浏览器，主显示区的选项放进 `stage_end`。两处共用布局里的预置行宽度。设备需要不同宽度时，用 `with_preset_width` 设置。
-用 `knob_row` 排旋钮行，用 `parts/look.rs` 里的字段填卡片，它们都用面板的 `Parameters`。范围跨过零时，弧线从零开始。鼓的电平这类表示多少的数值用 `Slot::level`，弧线从左端填起。图上的手柄用 `grip_at` 加 `Pull`，整条线都能拖动时用 `line_grip`。`names` 把手柄的名称和数值放在有空位的地方，也可以用 `Side` 指定在哪一边。`Name::within` 让它们不超出一个范围。名称离手柄较远时，两者之间会画一条线。
+用 `knob_row` 排旋钮行，用 `parts/look.rs` 里的字段填卡片，它们都用面板的 `Parameters`。范围跨过零时，弧线从零开始。鼓的电平这类表示多少的数值用 `Slot::level`，弧线从左端填起。图上的手柄用 `grip_at` 加 `Pull`，整条线都能拖动时用 `line_grip`。`names` 把手柄的名称和数值放在有空位的地方，也可以用 `Side` 指定在哪一边。`Name::within` 让它们不超出一个范围。名称离手柄较远时，两者之间会画一条线。`name_to_pull` 是没有手柄的名称，可以直接上下拖它。
 `named_knob_row` 把旋钮行最前面的 80 点留给名称。`double` 在一个字段里放两个数值，`list_and_number` 放一个列表和一个数值，选中第一项时不显示数值。选项字段带一个三角形。不属于设备参数的列表用 `own_choice`。Listen 这类让所有人听到其他声音的开关用 `monitor`。打开期间，在预置行右端显示 `notice`，点按上面的叉号即可结束。
 卡片里要再放一排旋钮，用 `knobs`。`parts/pages.rs` 里的 `pages` 是一排切换页面的按钮，按 Tab 时只停一次，当前页后面的亮块会滑动。`die` 给 Seed 换一个数。`parts/notes.rs` 里的 `range_card` 把 Low Key 和 High Key 放在包含所有琴键的长条上。
 `Parameters` 统一处理按键。Tab 移到下一个旋钮或字段，方向键、Page Up 和 Page Down 调节数值，Return 与点按相同，⌥⌫ 恢复默认值，空格键始终播放歌曲。只有用过键盘后才显示焦点环。自己的按钮用 `stop_button`。音乐键入打开时，Tab 是它的延音键。
@@ -160,9 +160,9 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 用手画 Arpeggiator 的步骤时，每次移动都发送 `PanelEvent::Draw`，`finished` 之前只有这台电脑会播放。放弃手势时发送 `Undraw`。
 `parts/strikes.rs` 里的 `Strikes` 跟随听到的声音，记下 MIDI 效果的音符：哪些正按着，哪些正在响，以及播放器怎样处理最近 16 个音符中的每一个。它还说明图上显示的是不是示例。
 在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。
-旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区，每一行里用 `tiles::knobs` 排旋钮。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。
+旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区，每一行里用 `tiles::knobs` 排旋钮。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。`Alive::part_says` 在一块的图上写一个数值，`Alive::part_of` 让一块显示紫点，表示别人正拿着里面的数值。[Drums 的窗口](../../../crates/app/src/effect_panel/drums/mod.rs)是真正在用的一个，这些都用到了。
 一帧之内画不完的图，用 `Alive::ahead` 交出一个 `Job`，结果送到 `Alive::arrive`。同一时间只跑一个，等着的只有最新的数值。预置或对象已经换了，结果就丢掉，所以在新结果到来之前一直画上一次的。
-`Panel::toggle_card` 在主显示区右半边上方打开一张可供选择的 `Card`，关闭之前按键都归它。关闭时它的 `end` 会得知一次最后的选择是否保留，所以连续试听多项只算历史记录中的一步。按 Escape 会放弃这个选择，设备或歌曲消失时也一样。`Panel::with_menu` 给图里的一个对象加上菜单，用右键或 Control-Return 打开（在 Windows 和 Linux 上是菜单键或 Shift-F10），对象不在了菜单就关闭。
+`Panel::toggle_card` 在主显示区右半边上方打开一张可供选择的 `Card`，关闭之前按键都归它。它可以有一个放按钮的 `foot`。设备的某个选项用 `Alive::lists` 就会打开卡片，而不是列表。关闭时它的 `end` 会得知一次最后的选择是否保留，所以连续试听多项只算历史记录中的一步。按 Escape 会放弃这个选择，设备或歌曲消失时也一样。`Panel::with_menu` 给图里的一个对象加上菜单，用右键或 Control-Return 打开（在 Windows 和 Linux 上是菜单键或 Shift-F10），对象不在了菜单就关闭。
 打击垫（`parts::notes::pad`）和画出来的琴键（`Touch`）按敲击的位置决定力度。`Light` 是敲击后的亮光，0.28 秒熄灭。它没有定时器，亮度由消息里的时间算出。
 `History` 保存八拍电平，只重画当前这一拍。`parts/reduction.rs` 画出压缩器减去的部分，`parts/notes.rs` 提供小键盘、浅色琴键的宽键盘和包含所有琴键的长条，`parts/arcs.rs` 在旋钮外圈画出推动它的调制，`parts/shapes.rs` 画 LFO 的波形。小键盘上的琴键可以是按下、发声、属于音阶或不发声。
 使用共用的信号颜色处理旁通。

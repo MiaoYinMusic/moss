@@ -287,11 +287,12 @@ pub(in crate::effect_panel) fn sounding(cx: &Context<Panel>) -> Rc<Play> {
 }
 
 /// Plays this key as loud as the place where the pad is struck, 127 at its top and 1 at its foot,
-/// until the hand lets go. `struck` is what else a press does, such as choosing the pad.
+/// until the hand lets go. `struck` is what else a press does, such as choosing the pad. With
+/// Option, and while the device is off, a press does only that.
 pub(in crate::effect_panel) fn pad(
     face: Stateful<Div>,
     key: u8,
-    struck: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    struck: impl Fn(&mut Panel, &MouseDownEvent, &mut Context<Panel>) + 'static,
     cx: &Context<Panel>,
 ) -> Stateful<Div> {
     let place = Rc::new(Cell::new(Rect::default()));
@@ -299,8 +300,11 @@ pub(in crate::effect_panel) fn pad(
     let mark = canvas(|_, _, _| (), move |b, (), _, _| at.set(b));
     let press =
         move |p: &mut Panel, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Panel>| {
-            if !widgets::wants_menu(e) {
-                struck(p, cx);
+            if widgets::wants_menu(e) {
+                return;
+            }
+            struck(p, e, cx);
+            if !e.modifiers.alt && !p.data.bypassed {
                 p.strike(key, Some(pad_velocity(place.get(), e.position)), cx);
             }
         };

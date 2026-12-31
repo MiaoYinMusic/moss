@@ -2,10 +2,11 @@
 
 use super::*;
 use crate::widgets::parameters::value_of;
+pub(in crate::effect_panel) use drums::DRUMS;
 use live::{Picture, Wants};
-use parts::look::{Ring, Slot, Way, grip_at, knob_row, named_knob_row};
+use parts::look::{Ring, Way, grip_at, knob_row};
 use pull::Pull;
-use sketch::{Ink, Sketch};
+use sketch::Sketch;
 
 pub(in crate::effect_panel) const NARROW: Family = Family {
     sizes: |_| const { &[Layout::NARROW.with_preset_width(228.)] },
@@ -26,30 +27,24 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
     ..example::REVERB
 };
 
-/// The level of the second drum. A number in the title has no knob below, because both would be one
-/// stop for Tab.
-const TITLE_LEVEL: u16 = 2108;
-
-pub(in crate::effect_panel) const DRUMS: Family = Family {
+/// A window with nothing in it, for tests that need only its frame.
+#[cfg(test)]
+pub(in crate::effect_panel) const EMPTY: Family = Family {
     sizes: |_| &[Layout::LARGE, Layout::LOW],
-    title: |panel, _, cx| {
-        let width = 218.;
-        vec![(
-            (623., 5., width, 24.),
-            panel.title_level(TITLE_LEVEL, n!("Level"), width, (width - 157., 100.), cx),
-        )]
-    },
-    stage: drums_stage,
-    cards: drums_cards,
+    title: |_, _, _| vec![],
+    stage: |_, _, _| div(),
+    cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
     live: || Box::new(Still),
-    sketch: drum_sketch,
+    sketch: |_, _| Sketch::default(),
     ..example::REVERB
 };
 
 /// Asks nothing and draws nothing.
+#[cfg(test)]
 pub(super) struct Still;
 
+#[cfg(test)]
 impl Alive for Still {
     fn pictures(&self, _: &Shown, _: Layout) -> Vec<Picture> {
         Vec::new()
@@ -174,75 +169,6 @@ fn gain_pictures(shown: &Shown, layout: Layout) -> Vec<Picture> {
 fn gain_sketch(values: &BTreeMap<u16, f64>) -> Vec<f32> {
     let width = (values[&2] / 200.) as f32;
     vec![width, -width, width]
-}
-
-fn drums_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
-    let (x, y, _, _) = layout.stage();
-    let values = panel.parameters.read(cx).values();
-    let pads = [n!("Kick"), n!("Snare"), n!("Rim"), n!("Clap")];
-    div().children(pads.into_iter().enumerate().map(|(i, name)| {
-        let color = look::signal(!panel.data.bypassed, look::GREEN);
-        let shape = pad_sketch(values, i as u16);
-        area(x + 10. + i as f32 * 105., y + 60., 99., 83.)
-            .bg(theme::control())
-            .rounded(px(6.))
-            .p(px(6.))
-            .child(parts::heading(name.look_up()))
-            .child(drawing::sketch(&shape, color).w_full().h(px(52.)))
-    }))
-}
-
-fn drums_cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
-    let params = panel.parameters.read(cx);
-    let on = !panel.data.bypassed;
-    let dials = [2100, 2101, 2102, 2103, 2104].map(|id| {
-        let slot = Slot::new(id, Ring::Small);
-        if id == 2103 { slot.level() } else { slot }
-    });
-    div()
-        .child(named_knob_row(
-            layout.knobs(),
-            n!("Kick"),
-            params,
-            on,
-            dials,
-        ))
-        .child(
-            parts::look::lit_card(layout.cards(), n!("Room"))
-                .p(px(8.))
-                .child(parts::heading(t!("Room"))),
-        )
-}
-
-/// How four drums die away.
-fn drum_sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
-    let pad = width / 4.;
-    (0..4).fold(Sketch::default(), |sketch, n| {
-        let decay = (values[&(2101 + 5 * n)] / 100.) as f32;
-        let level = |t: f32| 0.45 * height * (1. - t).powf(2. / decay);
-        let side = |i: u8, sign: f32| {
-            let t = f32::from(i) / 9.;
-            (
-                pad * (f32::from(n) + 0.9 * t),
-                0.5 * height + sign * level(t),
-            )
-        };
-        let above = (0..10).map(|i| side(i, -1.));
-        let below = (0..10).rev().map(|i| side(i, 1.));
-        sketch.surface(above.chain(below).collect(), Ink::Front)
-    })
-}
-
-fn pad_sketch(values: &BTreeMap<u16, f64>, pad: u16) -> Vec<f32> {
-    let id = 2100 + 5 * pad;
-    let decay = (values[&(id + 1)] / 100.) as f32;
-    let tone = values[&(id + 2)] as f32 / 100.;
-    (0..20)
-        .map(|i| {
-            let t = i as f32 / 19.;
-            (t * (56. + 40. * tone)).sin() * (1. - t).powf(2. / decay)
-        })
-        .collect()
 }
 
 /// The pictures of `--capture`.

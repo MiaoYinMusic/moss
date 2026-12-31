@@ -211,6 +211,25 @@ fn opens(panel: &Panel, face: Stateful<Div>, part: u8, cx: &Context<Panel>) -> S
     })
 }
 
+/// Behind the name of a part: somebody else holds one of its numbers.
+fn hand_dot(panel: &Panel, part: u8, cx: &App) -> Option<Div> {
+    let (_, live) = panel.family.as_ref()?;
+    let live = live.read(cx);
+    let params = panel.parameters.read(cx);
+    let mut held = params
+        .values()
+        .keys()
+        .filter(|id| look::hand(params, **id).is_some());
+    held.any(|id| live.part_of(*id) == Some(part)).then(|| {
+        div()
+            .debug_selector(move || format!("hand-in-part-{part}"))
+            .flex_none()
+            .size(px(6.))
+            .rounded_full()
+            .bg(look::VIOLET)
+    })
+}
+
 /// What a tile says of a number.
 fn said(params: &Parameters, id: u16) -> String {
     let p = params.parameter(id);
@@ -227,7 +246,8 @@ fn tile(panel: &Panel, part: u8, tile: &Tile, at: Frame, cx: &Context<Panel>) ->
         .says
         .map(|id| (said(params, id), look::is_quiet(params, id)));
     let value = format!("{}, {}", says[0].0, says[1].0);
-    let wide = picture_of(at).0 - at.0 - 16.;
+    // Up to 3 before the picture: "Room Decay 0.25 s" needs nearly all of it.
+    let wide = picture_of(at).0 - at.0 - 13.;
     let (left, top, first, step) = match low {
         true => (8., 6., 22., 16.),
         false => (10., 8., 38., 20.),
@@ -247,7 +267,14 @@ fn tile(panel: &Panel, part: u8, tile: &Tile, at: Frame, cx: &Context<Panel>) ->
     let face = div()
         .rounded(px(7.))
         .cursor_pointer()
-        .child(placed((left, top, wide, 16.)).child(heading(name)))
+        .child(
+            placed((left, top, wide, 16.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(heading(name))
+                .children(hand_dot(panel, part, cx)),
+        )
         .when(!low, |face| {
             face.child(placed((at.2 - 23., 10., 12., 12.)).child(arrow))
         })
@@ -271,7 +298,16 @@ fn button(
         .font_weight(FontWeight::MEDIUM)
         .text_color(name_color(is_open, !panel.data.bypassed))
         .when(!is_open, |face| face.hover(|s| s.bg(rgba(0xffffff0a))))
-        .child(div().max_w_full().px(px(2.)).truncate().child(name));
+        .gap(px(2.))
+        .child(
+            div()
+                .max_w_full()
+                .min_w_0()
+                .px(px(2.))
+                .truncate()
+                .child(name),
+        )
+        .children(hand_dot(panel, part, cx));
     let face = named(face, key_of(part), name);
     let face = face.role(Role::Tab).aria_selected(is_open);
     opens(panel, face, part, cx)

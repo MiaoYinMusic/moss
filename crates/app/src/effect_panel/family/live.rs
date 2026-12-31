@@ -5,13 +5,15 @@ use super::super::{Panel, PanelData, Rect, look, parts, room};
 use super::{Family, Layout, Open};
 use crate::widgets::Scales;
 use gpui::{
-    App, Context, Div, Entity, Hsla, Task, Window, canvas, div, point, prelude::*, px, rgb, size,
+    App, Context, Div, Entity, EventEmitter, Hsla, Task, Window, canvas, div, point, prelude::*,
+    px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
 use moss_project_model::{Bars, MidiChain, MidiLights};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
+use parts::over::Card;
 use parts::tiles::{Change, Tile, faces};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -180,8 +182,12 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub open: Open,
     /// The settings at the press, while a hand is on a grip. A picture can show both.
     pub before: Option<&'a BTreeMap<u16, f64>>,
+    /// The number in the hand.
+    pub held: Option<u16>,
     /// Reduce Motion is on, so nothing in a picture travels or grows. It can still fade.
     pub is_still: bool,
+    /// The card that lies over the stage.
+    pub card: Option<&'static Card>,
     scales: &'a Scales,
 }
 
@@ -202,6 +208,12 @@ impl Panel {
     pub(in crate::effect_panel) fn scale(&self, name: &'static str, cx: &App) -> f32 {
         let (_, live) = self.family.as_ref().expect("a family window");
         seen(&live.read(cx).scales, name)
+    }
+
+    /// The card that the field of a choice opens here.
+    pub(in crate::effect_panel) fn list_card(&self, cx: &App) -> Option<&'static Card> {
+        let (_, live) = self.family.as_ref()?;
+        live.read(cx).lists().map(|(_, card)| card)
     }
 
     /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
@@ -261,6 +273,17 @@ pub(in crate::effect_panel) trait Alive: Any {
         }
     }
 
+    /// A number that moves over that picture, with its place in it.
+    fn part_says(&self, _: &Shown, _part: u8) -> Option<Div> {
+        None
+    }
+
+    /// The tile with this number, if it stands there. It says so while the hand of somebody else is
+    /// on it.
+    fn part_of(&self, _id: u16, _: Open) -> Option<u8> {
+        None
+    }
+
     /// What has to be made behind the window for these numbers. It is asked before each picture. One
     /// job runs at a time, and only the newest numbers wait for it, so a pull never makes a queue.
     /// Until [`Self::arrive`], draw what came last.
@@ -268,6 +291,11 @@ pub(in crate::effect_panel) trait Alive: Any {
         None
     }
     fn arrive(&mut self, _: Made) {}
+
+    /// The choices whose field opens a card of this window and not a list.
+    fn lists(&self) -> Option<(&'static [u16], &'static Card)> {
+        None
+    }
 
     /// Numbers that move above the pictures, each with its frame.
     fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
@@ -289,6 +317,8 @@ pub(in crate::effect_panel) struct Live {
     pub(in crate::effect_panel) change: Rc<Change>,
     /// The settings at the press, while a hand is on a grip.
     before: Option<BTreeMap<u16, f64>>,
+    held: Option<u16>,
+    card: Option<&'static Card>,
     is_still: bool,
     pub(in crate::effect_panel) kept: Kept<usize>,
     /// The job that runs now, and what the last one was made of.
@@ -324,6 +354,8 @@ impl Live {
             scales: Scales::default(),
             change: Rc::default(),
             before: None,
+            held: None,
+            card: None,
             is_still: false,
             kept: Kept::default(),
             job: None,
@@ -331,9 +363,34 @@ impl Live {
         }
     }
 
+    pub(in crate::effect_panel) fn part_of(&self, id: u16) -> Option<u8> {
+        self.alive.part_of(id, self.open)
+    }
+
+    pub(in crate::effect_panel) fn lists(&self) -> Option<(&'static [u16], &'static Card)> {
+        self.alive.lists()
+    }
+
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
         std::mem::replace(&mut self.alive, (self.family.live)())
+    }
+
+    /// The number that a hand has now, also one that it has not turned yet, and the open card.
+    pub(in crate::effect_panel) fn hold(
+        &mut self,
+        held: Option<u16>,
+        card: Option<&'static Card>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_other = |old: Option<&'static Card>| match (old, card) {
+            (Some(old), Some(card)) => !std::ptr::eq(old, card),
+            (old, card) => old.is_some() != card.is_some(),
+        };
+        if std::mem::replace(&mut self.held, held) != held || is_other(self.card) {
+            self.card = card;
+            cx.notify();
+        }
     }
 
     pub(in crate::effect_panel) fn follow(
@@ -419,7 +476,9 @@ impl Live {
             song: self.song,
             open: self.open,
             before: self.before.as_ref(),
+            held: self.held,
             is_still: self.is_still,
+            card: self.card,
             scales: &self.scales,
         }
     }
@@ -455,14 +514,20 @@ impl Live {
         }
         // The next picture begins the job for the numbers that have waited.
         cx.notify();
+        cx.emit(Arrived);
     }
 }
 
+/// What was made behind the window has come. The controls over the pictures stand by it.
+pub(in crate::effect_panel) struct Arrived;
+
+impl EventEmitter<Arrived> for Live {}
+
 impl Render for Live {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.is_still = cx.reduce_motion();
         self.work(cx);
         self.move_scales(w, cx);
-        self.is_still = cx.reduce_motion();
         let shown = self.shown();
         let layout = self.family.layout(shown.open, room(w));
         let is_on = shown.is_on;
@@ -507,7 +572,8 @@ impl Render for Live {
                 picture.of.push(part.into());
                 // One row stands for all of them.
                 let id = if is_row { 4 } else { usize::from(part) };
-                paint(OF_TILES + id, picture)
+                let says = self.alive.part_says(&shown, part);
+                paint(OF_TILES + id, picture).children(says)
             };
             faces(&tiles, layout, &self.change, picture, is_on)
         });
