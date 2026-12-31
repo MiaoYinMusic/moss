@@ -779,9 +779,22 @@ pub(super) fn value(params: &Parameters, id: u16, on: bool) -> Div {
 /// A button that is green while its switch is on. It is as wide as its name unless it is told
 /// otherwise.
 pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) -> Stateful<Div> {
+    switch_with(params, id, None, name)
+}
+
+/// The same with a sign before its name.
+pub(in crate::effect_panel) fn switch_with(
+    params: &Parameters,
+    id: u16,
+    shape: Option<Icon>,
+    name: Text,
+) -> Stateful<Div> {
     let is_lit = params.value(id) != 0.;
-    let face = button(is_lit, is_quiet(params, id))
+    let quiet = is_quiet(params, id);
+    let color = field_color(button_ink(is_lit, quiet), quiet);
+    let face = button(is_lit, quiet)
         .children(params.place(id))
+        .children(shape.map(|shape| icon(shape, 16., color)))
         .child(name.look_up())
         .children(automation(params, id, true))
         .children(hand_tag(params, id));
@@ -880,12 +893,16 @@ pub(in crate::effect_panel) fn notice(
     panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
 }
 
-fn button(is_lit: bool, quiet: bool) -> Div {
-    let ink = match (quiet, is_lit) {
+fn button_ink(is_lit: bool, quiet: bool) -> u32 {
+    match (quiet, is_lit) {
         (true, _) => DIM,
         (_, true) => LIT,
         (_, false) => INK,
-    };
+    }
+}
+
+fn button(is_lit: bool, quiet: bool) -> Div {
+    let ink = button_ink(is_lit, quiet);
     match is_lit {
         true => push_button(ink, LIT_FIELD, LIT_FIELD, quiet),
         false => push_button(ink, FIELD, HOVER, quiet),

@@ -89,6 +89,8 @@ icons! {
     ZoomHorizontal = r##"<path d="M4 12h16M7.2 8.8L4 12l3.2 3.2M16.8 8.8L20 12l-3.2 3.2"/>"##;
     Die = r##"<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path stroke-width="2.4" d="M8 8v.01M16 8v.01M12 12v.01M8 16v.01M16 16v.01"/>"##;
     Velocity = r##"<path d="M5.5 20v-6M12 20V9.5M18.5 20V6.5"/><circle fill="#000" cx="5.5" cy="12.5" r="1.2"/><circle fill="#000" cx="12" cy="8" r="1.2"/><circle fill="#000" cx="18.5" cy="5" r="1.2"/>"##;
+    // Holds a sound as it is.
+    Freeze = r##"<path d="M12 2v20M3 7l18 10M3 17L21 7M9 4l3 3 3-3M9 20l3-3 3 3"/>"##;
     // Small signs.
     Lock = r##"<rect fill="#000" x="5.5" y="11" width="13" height="8.5" rx="2"/><path stroke-width="2.2" d="M8.3 10.5V8.2a3.7 3.7 0 0 1 7.4 0v2.3"/>"##;
     Invite = r##"<circle cx="10" cy="8" r="3.5"/><path d="M3.5 19.5c.3-3.5 3-5.6 6.5-5.6 1.2 0 2.3.2 3.2.7M18 13.5v6M15 16.5h6"/>"##;
