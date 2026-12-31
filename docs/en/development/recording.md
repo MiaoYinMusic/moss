@@ -130,6 +130,8 @@ On stop, the whole set moves from `running` to `finishing`. Moss finishes the no
 
 An early undo hides every preview and silences the overlays. Once the change lands, Moss undoes it so redo still works. If the project write fails, Moss retries the whole set for recordings with notes. After a crash, it recovers note logs and individual audio files separately from `unfinished`.
 
+On opening, Moss puts empty recordings and files too torn to recover in `unfinished/discarded`. If Moss cannot read `unfinished`, a recording file or its placement note, it shows one notice and leaves the unreadable recordings in place. Reopen the project once the files can be read to get the recovery offer.
+
 ### Until the disk has the take
 
 macOS keeps what a program has written in memory for a while, and a power cut takes it. So the file in `unfinished` stays after the take has landed, until the disk has confirmed the log. Only a session without a project folder removes it at once, because after a power cut there is no project to find it in. The app gives every new song a folder. `recording/safety_copies.rs` does this:

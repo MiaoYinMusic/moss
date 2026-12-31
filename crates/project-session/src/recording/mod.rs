@@ -200,14 +200,20 @@ impl Recording {
         self.live = Some(live);
         (core.keyboards).set_transpose(core.preferences.keyboard_transpose);
         if let Some(folder) = core.unfinished_folder() {
-            let landed;
-            (self.interrupted, landed) = recovery::find(&folder, &core.editor);
-            if !landed.is_empty()
+            let scan = recovery::find(&folder, &core.editor);
+            self.interrupted = scan.recordings;
+            if scan.unreadable {
+                core.notice(
+                    "Moss could not read all interrupted recordings. The files stay in the project. \
+                     Reopen the project to try again.",
+                );
+            }
+            if !scan.landed.is_empty()
                 && let Some(folder) = core.editor.folder()
             {
                 folder.doubt_the_disk();
             }
-            for (path, take) in landed {
+            for (path, take) in scan.landed {
                 self.copies.landed(core, Some(&path), take.file);
             }
         }
@@ -1097,7 +1103,9 @@ impl Recording {
     }
 
     fn keep(&mut self, core: &mut Core, path: &Path, mut text: String) {
-        if let Some(kept) = recovery::look_at(path, &core.editor) {
+        // It is offered although its note cannot be read now. To recover it, that has to work.
+        let look = |read| recovery::look_at(path, &core.editor, read);
+        if let Ok(Some(kept)) = look(Unfinished::read).or_else(|_| look(Unfinished::without_note)) {
             text = format!("{text} {KEPT}");
             self.interrupted.push(kept);
             core.changed.recording = true;

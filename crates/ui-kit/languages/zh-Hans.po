@@ -4595,6 +4595,9 @@ msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。在�
 msgid "Moss could not put together what several people have edited there: {why}. It tries that again by itself."
 msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。Moss 会自动重试。"
 
+msgid "Moss could not read all interrupted recordings. The files stay in the project. Reopen the project to try again."
+msgstr "Moss 无法读取全部未完成的录音。文件仍保留在项目中。请重新打开项目再试。"
+
 msgid "Moss could not remember which files it has sent. Check your settings folder. {error}"
 msgstr "Moss 无法记住哪些文件已经传出去。请检查你的设置文件夹。{error}"
 

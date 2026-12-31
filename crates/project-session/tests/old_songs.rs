@@ -92,18 +92,26 @@ fn torn_reminders_and_recordings_do_not_hide_recoverable_music() {
     let complete = folder.join(".moss-1-1.bounce");
     fs::write(&complete, "MOSSBOUNCE1\nVerse.wav").unwrap();
     fs::write(folder.join("short.caf"), "caff").unwrap();
+    fs::write(folder.join("invalid.caf"), [0_u8; 68]).unwrap();
+    let header = "track = 11\nname = Pad\nfrom = 0\nstarts = 0\npass = 0\n";
+    fs::write(folder.join("empty.notes"), header).unwrap();
+    fs::write(folder.join("torn.notes"), "track = 11\nname = ").unwrap();
     let diary = folder.join("pad.notes");
     fs::write(
         &diary,
-        "track = 11\nname = Pad\nfrom = 0\nstarts = 0\npass = 0\n\
-         on = 0 0 60 95\noff = 0 960 60\nnow = 0 1920\non = 0 19",
+        format!("{header}on = 0 0 60 95\noff = 0 960 60\nnow = 0 1920\non = 0 19"),
     )
     .unwrap();
     rig.open();
     rig.tick();
     assert!(!complete.exists());
-    assert!(rig.notices().concat().contains("Verse.wav"));
-    assert!(folder.join("discarded/short.caf").exists());
+    let notices = rig.notices().concat();
+    assert!(notices.contains("Verse.wav"));
+    assert!(!notices.contains(UNREADABLE_RECORDINGS));
+    for name in ["short.caf", "invalid.caf", "empty.notes", "torn.notes"] {
+        assert!(!folder.join(name).exists());
+        assert!(folder.join("discarded").join(name).exists());
+    }
     assert_eq!(rig.interrupted_recordings().len(), 1);
     rig.recover_recording(&diary).unwrap();
     rig.open();
@@ -112,6 +120,166 @@ fn torn_reminders_and_recordings_do_not_hide_recoverable_music() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].key, 60);
     assert!(rig.interrupted_recordings().is_empty());
+}
+
+const UNREADABLE_RECORDINGS: &str = "Moss could not read all interrupted recordings";
+const MIDI_TAKE: &str = "track = 11\nname = Pad\nfrom = 0\nstarts = 0\npass = 0\n\
+                        on = 0 0 60 95\noff = 0 960 60\nnow = 0 1920\n";
+
+#[test]
+fn a_recording_that_cannot_be_read_now_stays_where_it_is() {
+    let mut rig = Rig::new("Anna");
+    rig.close();
+    let folder = rig.song().join("unfinished");
+    fs::create_dir_all(&folder).unwrap();
+    let ready = folder.join("ready.notes");
+    fs::write(&ready, MIDI_TAKE).unwrap();
+    let unreadable = ["one.notes", "two.notes"];
+    for name in unreadable {
+        let path = folder.join(name);
+        fs::write(&path, MIDI_TAKE).unwrap();
+        // Moss refuses to read a project file that has another name on disk.
+        fs::hard_link(path, rig.folder().join(name)).unwrap();
+    }
+    rig.open();
+    for name in unreadable {
+        assert!(
+            folder.join(name).exists(),
+            "the unreadable MIDI log was put away"
+        );
+        fs::remove_file(rig.folder().join(name)).unwrap();
+    }
+    let [found] = rig.interrupted_recordings() else {
+        panic!("expected the readable recording");
+    };
+    assert_eq!(found.path, ready);
+    rig.tick();
+    assert_eq!(
+        rig.notices()
+            .iter()
+            .filter(|it| it.starts_with(UNREADABLE_RECORDINGS))
+            .count(),
+        1
+    );
+
+    rig.open();
+    rig.tick();
+    let found = rig.interrupted_recordings();
+    assert_eq!(found.len(), 3);
+    for name in unreadable {
+        let path = folder.join(name);
+        assert!(found.iter().any(|it| it.path == path));
+    }
+    assert_eq!(
+        rig.notices()
+            .iter()
+            .filter(|it| it.starts_with(UNREADABLE_RECORDINGS))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_unreadable_unfinished_folder_is_reported_and_checked_again() {
+    let mut rig = Rig::new("Anna");
+    let notices = rig.tick().notices;
+    assert!(
+        !notices
+            .iter()
+            .any(|it| it.text.starts_with(UNREADABLE_RECORDINGS))
+    );
+    rig.close();
+    let folder = rig.song().join("unfinished");
+    let held = rig.song().join("held");
+    fs::create_dir(&held).unwrap();
+    fs::write(held.join("pad.notes"), MIDI_TAKE).unwrap();
+    fs::write(&folder, b"The project cannot read this as a folder.").unwrap();
+
+    rig.open();
+    assert!(rig.interrupted_recordings().is_empty());
+    let notices = rig.tick().notices;
+    assert!(
+        notices
+            .iter()
+            .any(|it| it.text.starts_with(UNREADABLE_RECORDINGS))
+    );
+    rig.close();
+    fs::remove_file(&folder).unwrap();
+    fs::rename(held, &folder).unwrap();
+
+    rig.open();
+    let [found] = rig.interrupted_recordings() else {
+        panic!("expected the recording in the restored folder");
+    };
+    assert_eq!(found.path, folder.join("pad.notes"));
+    let notices = rig.tick().notices;
+    assert!(
+        !notices
+            .iter()
+            .any(|it| it.text.starts_with(UNREADABLE_RECORDINGS))
+    );
+}
+
+#[test]
+fn an_audio_recording_waits_until_its_audio_and_its_note_can_be_read() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    rig.close();
+    let folder = rig.song().join("unfinished");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("voice.caf");
+    let mut file = moss_media_files::Recorder::create(&path, 48_000.0, 1).unwrap();
+    file.append(&[0.1; 4800]).unwrap();
+    drop(file);
+    rig.open();
+    assert_eq!(rig.interrupted_recordings()[0].track, "Recovered");
+    rig.close();
+
+    let note = path.with_extension("txt");
+    let bar = TICKS_PER_WHOLE;
+    fs::write(
+        &note,
+        format!(
+            "track = {:032x}\nfrom = {bar}\nbpm = 120\npass = 0\nrate = 48000\nname = Voice\n\
+             segment = 0 {bar} 0.64 0\n",
+            track.raw()
+        ),
+    )
+    .unwrap();
+    let other_name = rig.folder().join("held");
+    for (refused, what) in [(&path, "audio"), (&note, "placement note")] {
+        fs::hard_link(refused, &other_name).unwrap();
+        rig.open();
+        assert!(path.exists() && note.exists(), "the {what} was put away");
+        fs::remove_file(&other_name).unwrap();
+        assert!(
+            rig.interrupted_recordings().is_empty(),
+            "the recording was offered with unreadable {what}"
+        );
+        let notices = rig.tick().notices;
+        assert!(
+            notices
+                .iter()
+                .any(|it| it.text.starts_with(UNREADABLE_RECORDINGS))
+        );
+        rig.close();
+    }
+
+    rig.open();
+    let [found] = rig.interrupted_recordings() else {
+        panic!("expected the recording after both files became readable");
+    };
+    assert_eq!(found.path, path);
+    assert_eq!(found.track, "Voice");
+    fs::hard_link(&note, &other_name).unwrap();
+    let recovery = rig.recover_recording(&path);
+    fs::remove_file(other_name).unwrap();
+    assert!(recovery.is_err());
+    rig.recover_recording(&path).unwrap();
+    rig.until("the recording is recovered", |s| !s.has_pending_recording());
+    assert_eq!(rig.project().clips_on(track).next().unwrap().start, bar);
 }
 
 #[test]
