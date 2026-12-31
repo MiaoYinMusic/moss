@@ -420,6 +420,47 @@ fn a_bubble_says_who_has_brought_me_in(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_second_space_stops_a_play_the_room_has_not_answered(cx: &mut TestAppContext) {
+    use gpui::{InputEvent, KeyUpEvent};
+
+    let (mut anna, mut ben) = with_anna(cx);
+    choose(&mut ben, "play-together");
+    until(&mut anna, &mut ben, "Anna is in", |anna, _| {
+        anna.follow_state().is_following
+    });
+    let leader = Some(ben.session(|session| session.editor().me()));
+    assert_eq!(anna.follow_state().leader, None);
+    assert_eq!(ben.session(|session| session.follow_state().leader), None);
+
+    // Dispatch both keys before either session polls for room echoes or timeouts.
+    ben.cx.update(|window, cx| {
+        let space = crate::commands::pressed_keystroke("space");
+        for _ in 0..2 {
+            window.dispatch_keystroke(space.clone(), cx);
+            window.dispatch_event(
+                KeyUpEvent {
+                    keystroke: space.clone(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        }
+    });
+
+    until(
+        &mut anna,
+        &mut ben,
+        "Ben has stopped the room",
+        |anna, ben| {
+            anna.follow_state().leader == leader
+                && ben.session(|session| session.follow_state().leader) == leader
+                && !anna.transport().playing
+                && !ben.is_playing()
+        },
+    );
+}
+
+#[gpui::test]
 fn the_bubble_goes_with_what_it_says(cx: &mut TestAppContext) {
     let (mut anna, mut ben) = with_anna(cx);
     for (what, stays_in) in [

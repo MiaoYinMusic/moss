@@ -112,7 +112,7 @@ impl SharedPlayback {
     }
 
     /// Where I want to play, if the server has not answered to that yet.
-    fn asked(&self) -> Option<Ticks> {
+    pub fn asked(&self) -> Option<Ticks> {
         self.pending.as_ref().and_then(|pending| pending.play)
     }
 
@@ -239,6 +239,9 @@ impl SharedPlayback {
             // There is no reason to wait.
             self.start = None;
             core.stop_playing();
+        } else if self.asked().is_some() {
+            // Without an answer, this computer would begin alone in a moment.
+            self.pending = None;
         }
         is_told
     }
@@ -1276,7 +1279,7 @@ mod tests {
     }
 
     /// Anna plays, and Ben waits for the next command, as after a recording. Until the server has
-    /// answered to his Play, he still stands, so his Stop goes back to the beginning.
+    /// answered to his Play, he still stands, but his Stop goes to the room all the same.
     #[test]
     fn stop_right_after_play_counts_while_others_play() {
         for presses_play in [true, false] {
@@ -1303,6 +1306,42 @@ mod tests {
             // Without a Play of his own, he does not stop her.
             assert_eq!(session.follow_state().waits, !presses_play);
         }
+    }
+
+    #[test]
+    fn a_second_press_of_space_takes_a_play_back_before_the_room_answers() {
+        let mut rig = connected();
+        rig.follow(true);
+        let told = |rig: &crate::support::Rig| what_is_told(rig.sharing.client.as_ref().unwrap());
+        rig.seek(ticks(8.0));
+        assert!(!told(&rig).playing);
+        rig.play_or_stop();
+        let play = told(&rig);
+        assert!(play.playing && !rig.transport().playing);
+
+        rig.play_or_stop();
+        let stop = told(&rig);
+        assert_eq!((stop.playing, stop.beat), (false, 8.0));
+        for command in [play, stop] {
+            hear(&mut rig, Event::Room(command));
+            assert!(!rig.transport().playing);
+        }
+        assert!(rig.sharing.room.pending.is_none());
+        assert_eq!((rig.core.starts, rig.playhead()), (0, 8.0 * BEAT));
+    }
+
+    #[test]
+    fn a_play_that_was_taken_back_does_not_begin_when_the_line_breaks() {
+        let mut rig = connected();
+        rig.follow(true);
+        rig.play_or_stop();
+        assert!(what_is_told(rig.sharing.client.as_ref().unwrap()).playing);
+        // The line is gone, but this computer has not lost it for good yet.
+        rig.sharing.state.status = super::super::SharingStatus::Offline("cut".into());
+        rig.play_or_stop();
+        lose_the_line(&mut rig);
+        assert!(!rig.transport().playing);
+        assert_eq!(rig.core.starts, 0);
     }
 
     /// Ben has pressed Play and then Anna, and both come before the server says who is there.

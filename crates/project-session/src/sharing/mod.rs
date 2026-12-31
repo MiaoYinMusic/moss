@@ -1616,6 +1616,11 @@ impl Sharing {
         self.room.play(core, client, from)
     }
 
+    /// Play was pressed here, and the room has not answered yet.
+    pub fn has_asked_to_play(&self) -> bool {
+        self.room.asked().is_some()
+    }
+
     pub fn stop(&mut self, core: &mut Core) -> bool {
         let client = connected(&self.client, &self.state);
         self.room.stop(core, client)

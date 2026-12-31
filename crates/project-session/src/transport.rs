@@ -188,8 +188,8 @@ impl Session {
         }
     }
 
-    /// Stops where it is, and ends a recording. If nothing plays, goes back to the
-    /// start of the cycle or of the project.
+    /// Stops where it is, and ends a recording. Takes a Play back that the room has not answered
+    /// yet. If nothing plays, goes back to the start of the cycle or of the project.
     pub fn stop(&mut self) {
         let private = self.core.rest_position().is_some();
         self.end_audition();
@@ -199,7 +199,7 @@ impl Session {
         self.stop_sample(None);
         if self.core.transport.recording {
             self.punch_out();
-        } else if !self.core.transport.playing {
+        } else if !self.core.transport.playing && !self.sharing.has_asked_to_play() {
             self.recording.hear(&self.core);
             self.recording.release_keys();
             self.core.engine.stop();
@@ -214,7 +214,8 @@ impl Session {
 
     /// The space bar.
     pub fn play_or_stop(&mut self) {
-        if self.core.transport.playing || self.core.rest_position().is_some() {
+        let plays = self.core.transport.playing || self.sharing.has_asked_to_play();
+        if plays || self.core.rest_position().is_some() {
             self.stop();
         } else {
             self.play();
