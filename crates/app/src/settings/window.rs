@@ -62,10 +62,6 @@ struct InputTest {
 
 impl InputTest {
     fn poll(&mut self, buffers: u64, is_heard: bool) {
-        // The device was lost, or opened again.
-        if buffers < self.buffers {
-            *self = Self::default();
-        }
         if buffers == self.buffers {
             self.without_buffer += 1;
         } else {
@@ -86,10 +82,10 @@ impl InputTest {
         // Who has been heard may pause.
         (self.with_buffer >= QUIET && !self.was_heard).then(|| {
             t!(
-                "The device sends no sound, or too little to see. Check the socket and the gain, \
-                 and the phantom power (48 V) if the microphone needs it, also in the mixer app of \
-                 the interface. Moss must be allowed in System Settings → Privacy & Security → \
-                 Microphone."
+                "The device sends no sound, or too little to see. Check the socket. Check the \
+                 gain, and the phantom power (48 V) if the microphone needs it, also in the mixer \
+                 app of the interface. Moss must be allowed in System Settings → Privacy & \
+                 Security → Microphone."
             )
         })
     }
@@ -650,6 +646,11 @@ impl SettingsWindow {
                         self.begin_test(cx);
                         return cx.notify();
                     };
+                    // The device was lost, or opened again.
+                    if buffers < self.input_test.buffers {
+                        self.begin_test(cx);
+                        cx.notify();
+                    }
                     let mut levels = self.devices.input_levels(cx);
                     for (index, level) in levels.iter_mut().enumerate() {
                         let before = self.levels.get(index).copied().unwrap_or_default();
@@ -2982,9 +2983,9 @@ mod tests {
         assert!(!rig.shows("input-quiet"));
         rig.tick();
         assert!(rig.shows("input-quiet"));
-        let silence = "The device sends no sound, or too little to see. Check the socket and the \
-                       gain, and the phantom power (48 V) if the microphone needs it, also in the \
-                       mixer app of the interface. Moss must be allowed in System Settings → \
+        let silence = "The device sends no sound, or too little to see. Check the socket. Check \
+                       the gain, and the phantom power (48 V) if the microphone needs it, also in \
+                       the mixer app of the interface. Moss must be allowed in System Settings → \
                        Privacy & Security → Microphone.";
         assert_eq!(rig.labelled(silence), 1);
         rig.devices.levels.replace(Some(vec![0.0, 0.64]));
@@ -3083,6 +3084,20 @@ mod tests {
         rig.devices.stalled.set(true);
         rig.tick();
         assert!(!rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn a_device_that_comes_back_silent_is_named_although_it_was_heard(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.tick();
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.buffers.set(0);
+        for _ in 0..=QUIET {
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
     }
 
     #[gpui::test]
