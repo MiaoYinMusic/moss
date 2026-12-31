@@ -366,6 +366,12 @@ impl Panels {
             }) {
                 cx.emit(event);
             }
+            if let Some(event) = view.panel.update(cx, |p, cx| {
+                let edit = p.numbers.as_ref()?.update(cx, |p, _| p.finish())?;
+                p.number_event(&edit, cx)
+            }) {
+                cx.emit(event);
+            }
             let amounts = view.panel.read(cx).amounts.clone();
             let edit = amounts.and_then(|p| p.update(cx, |p, _| p.finish()));
             if let Some(edit) = edit {
@@ -404,7 +410,8 @@ impl Panels {
     /// Whether the presets of a panel are open, or the list of a parameter.
     pub fn has_menu(&self, cx: &App) -> bool {
         let mut panels = self.stack.iter().map(|f| f.panel.read(cx));
-        panels.any(|p| p.has_menu(cx) || p.menu.is_some() || p.parameters.read(cx).has_menu())
+        let has_list = |p: &Panel| p.sets().any(|p| p.read(cx).has_menu());
+        panels.any(|p| p.has_menu(cx) || p.menu.is_some() || has_list(p))
     }
 
     /// Returns false if none is. Then the key is for somebody else.
@@ -414,7 +421,8 @@ impl Panels {
             panel.update(cx, |p, cx| {
                 p.menu_key(event, window, cx)
                     || p.wave_menu_key(event, window, cx)
-                    || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
+                    || p.sets()
+                        .any(|p| p.update(cx, |p, cx| p.menu_key(event, cx)))
             })
         })
     }
@@ -471,7 +479,7 @@ impl Panels {
             f.panel.update(cx, |p, cx| {
                 p.close_menu(window, cx);
                 p.close_wave_menu(cx);
-                p.parameters.update(cx, |p, cx| p.close_menu(cx));
+                p.close_lists(cx);
             });
         }
     }
@@ -528,6 +536,7 @@ impl Panels {
             f.panel.update(cx, |p, cx| {
                 if p.parameters.update(cx, |p, _| p.update_values(values)) {
                     p.changed(cx);
+                    p.sync_numbers(cx);
                 }
             });
         }
@@ -570,19 +579,13 @@ impl Panels {
         let Some(panel) = self.get(slot).map(|f| &f.panel) else {
             return;
         };
-        let Some((family, live)) = &panel.read(cx).family else {
+        let Some((_, live)) = &panel.read(cx).family else {
             return;
         };
-        let (family, live) = (*family, live.clone());
-        let parameters = panel.read(cx).parameters.clone();
+        let live = live.clone();
         let (is_noted, wants) = live.update(cx, |live, cx| live.hear(news, cx));
         if is_noted {
-            let notes = (family.notes)(&live.read(cx).shown());
-            parameters.update(cx, |p, cx| {
-                if p.set_notes(notes) {
-                    cx.notify();
-                }
-            });
+            panel.update(cx, |panel, cx| panel.follow_notes(cx));
         }
         if wants.controls {
             panel.update(cx, |_, cx| cx.notify());
@@ -807,6 +810,8 @@ struct Panel {
     preview: Option<SamplePreview>,
     rate: f64,
     parameters: Entity<Parameters>,
+    /// Those of `Family::own`.
+    numbers: Option<Entity<Parameters>>,
     monitor: Option<Entity<Monitor>>,
     /// With the pictures below its controls.
     family: Option<(&'static Family, Entity<Live>)>,
@@ -928,6 +933,8 @@ impl Panel {
         };
         let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
             .then(|| cx.new(|_| Spectrum::default()));
+        let is_whole = matches!(data.effect, Face::Midi(_));
+        let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
         let sketch: Option<library::Sketch> =
             if data.effect == Face::Instrument(Instrument::WaveSynth) {
                 Some(wave::preset_sketch)
@@ -995,6 +1002,7 @@ impl Panel {
             tempo: 120.,
             band: 2,
             parameters,
+            numbers,
             selection: Selection::default(),
             wave,
             live,
@@ -1012,6 +1020,7 @@ impl Panel {
             refused: None,
         };
         panel.follow_family(cx);
+        panel.sync_numbers(cx);
         panel.follow_rings(cx);
         panel
     }
@@ -1102,27 +1111,49 @@ impl Panel {
         self.finish_preset_gesture(cx);
         self.open = open;
         self.follow_family(cx);
+        self.sync_numbers(cx);
         cx.notify();
     }
 
     fn follow_family(&self, cx: &mut App) {
-        if let Some((family, live)) = &self.family {
-            self.parameters.update(cx, |p, cx| {
-                let notes = live.update(cx, |live, cx| {
-                    live.follow(
-                        p.values(),
-                        &self.data,
-                        self.is_browsing(),
-                        self.open,
-                        p.pulls() || self.gesture.is_some(),
-                        cx,
-                    );
-                    (family.notes)(&live.shown())
-                });
-                if p.set_notes(notes) {
+        let Some((_, live)) = &self.family else {
+            return;
+        };
+        self.parameters.update(cx, |p, cx| {
+            let numbers = self.numbers.as_ref().map(|numbers| numbers.read(cx));
+            let is_pulled =
+                p.pulls() || self.gesture.is_some() || numbers.is_some_and(Parameters::pulls);
+            let both = numbers.map(|numbers| {
+                let mut both = numbers.values().clone();
+                both.extend(p.values());
+                both
+            });
+            let values = both.as_ref().unwrap_or(p.values());
+            live.update(cx, |live, cx| {
+                let is_browsing = self.is_browsing();
+                live.follow(values, &self.data, is_browsing, self.open, is_pulled, cx);
+            });
+        });
+        self.follow_notes(cx);
+    }
+
+    fn follow_notes(&self, cx: &mut App) {
+        let Some((family, live)) = &self.family else {
+            return;
+        };
+        let notes = (family.notes)(&live.read(cx).shown());
+        for set in self.sets() {
+            set.update(cx, |p, cx| {
+                if p.set_notes(notes.clone()) {
                     cx.notify();
                 }
             });
+        }
+    }
+
+    fn close_lists(&self, cx: &mut App) {
+        for set in self.sets() {
+            set.update(cx, |p, cx| p.close_menu(cx));
         }
     }
 
@@ -1178,6 +1209,7 @@ impl Panel {
             self.zones_changed(cx);
             self.changed(cx);
         }
+        self.sync_numbers(cx);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {

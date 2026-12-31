@@ -223,6 +223,7 @@ fn turning_a_midi_knob_keeps_the_trial_before_the_turn_is_finished(cx: &mut Test
         stage: |_, _, _| div(),
         cards: |_, _, _| div(),
         sketch: |_| Vec::new(),
+        own: None,
         ..preview::DRUMS
     };
     let mut rig = Rig::untitled("Anna");
@@ -693,6 +694,7 @@ fn the_sampler_note_sits_below_its_shelves_with_an_eight_point_bottom_inset(
         stage: |_, _, _| div(),
         cards: |_, _, _| div(),
         sketch: |_| vec![],
+        own: None,
         ..preview::DRUMS
     };
     let face = Face::Instrument(Instrument::Sampler);

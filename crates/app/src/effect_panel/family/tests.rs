@@ -470,6 +470,7 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
         stage: |_, _, _| div(),
         cards: |_, _, _| div(),
         sketch: |_| vec![],
+        own: None,
         ..preview::DRUMS
     };
     let source = "Ben’s vocal bus with a name that does not fit in the title";

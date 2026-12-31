@@ -32,6 +32,7 @@ pub(in crate::effect_panel) const NOTES: Family = Family {
     notes,
     live: || Box::new(Notes),
     sketch: |_| Vec::new(),
+    own: None,
 };
 
 pub(in crate::effect_panel) fn set_limits(data: &mut PanelData) {

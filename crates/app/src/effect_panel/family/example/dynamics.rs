@@ -32,6 +32,7 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
             })
             .collect()
     },
+    own: None,
 };
 
 fn plot(layout: Layout) -> Frame {

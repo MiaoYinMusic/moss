@@ -30,6 +30,7 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
             })
             .collect()
     },
+    own: None,
 };
 
 #[cfg(feature = "capture")]

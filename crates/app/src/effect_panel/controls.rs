@@ -346,8 +346,8 @@ impl Render for Panel {
             .panel(body, extent)
             .children(self.hand_tracker(cx))
             .children(preview.map(|v| v.wave(self.data.zones.is_empty())));
-        if let Some(amounts) = &self.amounts {
-            body = amounts.read(cx).panel(body, extent);
+        for more in self.amounts.iter().chain(&self.numbers) {
+            body = more.read(cx).panel(body, extent);
         }
         if height > room(w) {
             let content = div().relative().w_full().h(height - px(TITLE)).child(
