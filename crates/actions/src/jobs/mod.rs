@@ -1390,17 +1390,21 @@ impl Jobs {
                     self.pending.insert(number, Pending::Template(saving));
                     return Ok(running(None));
                 };
-                let saved = result.map(|template| {
-                    let agent = self.owners[&number].1.clone();
-                    let lost = saving.lost_settings.clone();
-                    let mut result = json!({"template":template.name});
-                    if !lost.is_empty() {
-                        result["remarks"] = json!([lost]);
+                let saved = match result {
+                    Ok(Some(template)) => {
+                        let agent = self.owners[&number].1.clone();
+                        let lost = saving.lost_settings.clone();
+                        let mut result = json!({"template":template.name});
+                        if !lost.is_empty() {
+                            result["remarks"] = json!([lost]);
+                        }
+                        self.templates.push((agent, template.name, lost));
+                        Ok(result)
                     }
-                    self.templates.push((agent, template.name, lost));
-                    result
-                });
-                Ok(done(saved.map_err(|e| e.to_string())))
+                    Ok(None) => Err("A newer save request superseded this one.".into()),
+                    Err(error) => Err(error.to_string()),
+                };
+                Ok(done(saved))
             }
             Pending::Search(search, what, step) => {
                 let Some(result) = search.poll(s) else {

@@ -590,7 +590,10 @@ fn a_recording_protects_the_existing_notes() {
     let clip = s.project().clip(alias).unwrap();
     assert_ne!(clip.source, backing.source);
     assert_eq!(clip.length, backing.length / 2);
-    assert_eq!(s.project().notes(clip.source)[0].length, notes[0].length / 2);
+    assert_eq!(
+        s.project().notes(clip.source)[0].length,
+        notes[0].length / 2
+    );
     assert_eq!(s.project().notes(backing.source), notes);
 }
 

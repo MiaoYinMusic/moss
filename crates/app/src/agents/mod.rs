@@ -1097,6 +1097,88 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn only_the_agent_copy_that_was_written_reports_a_save(cx: &mut gpui::TestAppContext) {
+        use crate::{presenters::support::Rig, project_window::workspace::Workspace};
+        use gpui::AppContext;
+        use moss_project_model::{ProjectFolder, TrackKind};
+        use moss_project_session::SavingTemplate;
+        use std::{io::BufReader, sync::mpsc};
+
+        let rig = Rig::without_project("Anna");
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let template = session.template("Rock").unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        document.update(cx, |w, cx| {
+            let (peer, other) = wire::UnixStream::pair().unwrap();
+            let wait = Duration::from_secs(30);
+            other.set_read_timeout(Some(wait)).unwrap();
+            let peer = Peer::start(peer).unwrap();
+            let shared = w.agents.shared.clone();
+            let mut client = Client::new(1, "Band".into(), peer, true, shared.clone());
+            let mut reader = BufReader::new(other);
+            // The first save has its turn until both others are chosen.
+            let (ready, reached) = mpsc::channel();
+            let (resume, gate) = mpsc::channel();
+            SavingTemplate::on_publish(move |begun| {
+                assert!(!begun, "it is cancelled before");
+                ready.send(()).unwrap();
+                gate.recv_timeout(wait).unwrap();
+            });
+            let mut save = |w: &mut Workspace, track_name: &str| {
+                w.session_mut()
+                    .edit(|e| e.rename_track(track, track_name))
+                    .unwrap();
+                let save = json!({
+                    "label":"Save", "actions":[{"do":"save_template","name":"Rock","replace":true}]
+                });
+                let queued = ask(&mut client, &mut reader, w.session_mut(), "do", save);
+                queued["job"].as_u64().unwrap()
+            };
+            let first = save(w, "Lead");
+            reached.recv_timeout(wait).unwrap();
+            let older = save(w, "Low");
+            let newer = save(w, "Harmony");
+            let cancel = json!({"job":first,"cancel":true});
+            let cancelled = ask(&mut client, &mut reader, w.session_mut(), "job", cancel);
+            assert_eq!(cancelled["error"], "Cancelled");
+            resume.send(()).unwrap();
+
+            let mut desk = ActionRunner::with_shared("Band", shared);
+            let mut finish = |w: &mut Workspace, job| {
+                let deadline = Instant::now() + wait;
+                loop {
+                    let answer = desk.job(w.session_mut(), job).unwrap();
+                    if answer["finished"] == true {
+                        return answer;
+                    }
+                    assert!(Instant::now() < deadline, "the template takes too long");
+                    std::thread::yield_now();
+                }
+            };
+            let skipped = finish(w, older);
+            assert_eq!(
+                skipped["error"],
+                "A newer save request superseded this one."
+            );
+            assert!(skipped["result"].is_null());
+            let written = finish(w, newer);
+            assert_eq!(written["result"], json!({"template":"Rock"}));
+            assert!(written["error"].is_null());
+            w.tick(cx);
+            let notices: Vec<_> = w.notices.newest_first().map(|n| n.text.clone()).collect();
+            assert_eq!(notices, ["Band saved the template “Rock”."]);
+            let saved = ProjectFolder::glance(&template.path).unwrap();
+            assert!(!saved.is_damaged);
+            assert_eq!(saved.project.track(track).unwrap().name, "Harmony");
+            w.close().unwrap();
+        });
+    }
+
+    #[cfg(debug_assertions)]
     #[derive(Clone, Copy)]
     enum CancelTemplate {
         Disconnect,
@@ -1119,7 +1201,8 @@ mod tests {
             .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
             .unwrap();
         let template = session.template("Rock").unwrap();
-        session.copy_for(&template).unwrap().write(false).unwrap();
+        let initial = session.copy_for(&template).unwrap();
+        initial.write(false).unwrap().unwrap();
         session.edit(|e| e.rename_track(track, "Lead")).unwrap();
         let document = cx.new(|_| Workspace::new(session));
         document.update(cx, |w, cx| {
@@ -1137,7 +1220,10 @@ mod tests {
             let mut reader = std::io::BufReader::new(other);
             let (ready, reached) = mpsc::channel();
             let (resume, gate) = mpsc::channel();
-            let publishing = matches!(how, CancelTemplate::Publishing | CancelTemplate::StagingLost);
+            let publishing = matches!(
+                how,
+                CancelTemplate::Publishing | CancelTemplate::StagingLost
+            );
             SavingTemplate::on_publish(move |started| {
                 if started == publishing {
                     ready.send(()).unwrap();
@@ -1157,7 +1243,10 @@ mod tests {
                     .unwrap()
                     .map(Result::unwrap)
                     .find(|entry| {
-                        entry.file_name().to_string_lossy().starts_with(".moss-unfinished-")
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".moss-unfinished-")
                     })
                     .unwrap();
                 moss_project_model::project_file::rename_folder(
@@ -1227,12 +1316,7 @@ mod tests {
                     );
                 }
                 CancelTemplate::StagingLost => {
-                    assert!(
-                        result["error"]
-                            .as_str()
-                            .unwrap()
-                            .starts_with("Cannot use ")
-                    );
+                    assert!(result["error"].as_str().unwrap().starts_with("Cannot use "));
                     assert!(w.notices.banner().is_none());
                 }
             }

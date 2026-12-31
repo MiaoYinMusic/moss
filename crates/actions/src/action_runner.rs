@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    Agent, ChangeId, ChangeKind, ClipId, EditError, HistoryEntry, LeftOut, NewNote, Project, TrackId,
-    TrackKind,
+    Agent, ChangeId, ChangeKind, ClipId, EditError, HistoryEntry, LeftOut, NewNote, Project,
+    TrackId, TrackKind,
 };
 use moss_project_session::Session;
 use schemars::JsonSchema;
@@ -1120,7 +1120,10 @@ fn changed_notes(before: &Project, after: &Project) -> Option<ClipId> {
             old != after.notes(c.source)
                 && used_sources
                     .get_or_insert_with(|| {
-                        after.clips().map(|clip| clip.source).collect::<BTreeSet<_>>()
+                        after
+                            .clips()
+                            .map(|clip| clip.source)
+                            .collect::<BTreeSet<_>>()
                     })
                     .contains(&c.source)
         })

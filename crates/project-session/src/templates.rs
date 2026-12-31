@@ -295,8 +295,8 @@ impl TemplateCopy {
     }
 
     /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
-    /// and in any case after an error. An outdated copy leaves the place to the newer one.
-    pub fn write(self, replace: bool) -> Result<Template, SessionError> {
+    /// and in any case after an error. Returns `None` if a newer copy was chosen before its turn.
+    pub fn write(self, replace: bool) -> Result<Option<Template>, SessionError> {
         self.write_if(replace, || true)
     }
 
@@ -304,13 +304,13 @@ impl TemplateCopy {
         mut self,
         replace: bool,
         publish: impl FnOnce() -> bool,
-    ) -> Result<Template, SessionError> {
+    ) -> Result<Option<Template>, SessionError> {
         if self.number.is_none() {
             self.choose();
         }
         let _turn = Turn::wait(&self.template);
         if self.is_outdated() {
-            return Ok(self.template);
+            return Ok(None);
         }
         let Template { name, path } = &self.template;
         let folder = path.parent().unwrap_or(Path::new(""));
@@ -327,13 +327,13 @@ impl TemplateCopy {
                 publish,
             )
             .map_err(|error| self.template.explain(error))?;
-        Ok(self.template)
+        Ok(Some(self.template))
     }
 }
 
 /// A template that is being written while the project goes on.
 pub struct SavingTemplate {
-    task: Task<Template>,
+    task: Task<Option<Template>>,
     /// See [`TemplateCopy::lost_settings`].
     pub lost_settings: String,
 }
@@ -388,7 +388,7 @@ impl SavingTemplate {
     }
 
     /// The result, once it is there. Do not ask again afterwards.
-    pub fn poll(&self) -> Option<Result<Template, SessionError>> {
+    pub fn poll(&self) -> Option<Result<Option<Template>, SessionError>> {
         self.task.poll()
     }
 }

@@ -1063,11 +1063,10 @@ pub fn save_template(
             None
         } else if is_complete {
             let written = cx.background_spawn(async move { copy.write(replace) });
-            Some(
-                written
-                    .await
-                    .map_err(|error| words::say(&error.to_string())),
-            )
+            written
+                .await
+                .transpose()
+                .map(|result| result.map_err(|error| words::say(&error.to_string())))
         } else {
             let why = match document.read_with(cx, |w, _| w.is_closed()) {
                 true => t!("The project was closed before all files of the others were here."),
@@ -3967,6 +3966,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_window_does_not_announce_a_copy_superseded_before_its_turn(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        add_track("Organ", cx);
+        let rock = template(&rig, "Rock");
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let older = document.update(cx, |w, _| w.session_mut().copy_for(&rock).unwrap());
+        add_track("Bass", cx);
+        let newer = document.update(cx, |w, _| w.session_mut().copy_for(&rock).unwrap());
+        let before = newest_notice(cx);
+        cx.update(|cx| save_template(older, true, false, document, cx));
+        // The first step only hands the copy to a worker.
+        assert!(cx.executor().tick());
+        drop(newer.write(true).unwrap());
+        cx.run_until_parked();
+
+        assert!(unsaved_templates(cx).is_empty());
+        assert_eq!(newest_notice(cx), before);
+        let written = moss_project_model::ProjectFolder::glance(&rock.path).unwrap();
+        assert!(!written.is_damaged);
+        assert_eq!(written.project.track_count(), 2);
+    }
+
+    #[gpui::test]
     fn a_newer_template_ends_the_wait_of_an_older_one(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         begin(&rig, &[], cx);
@@ -4579,7 +4603,7 @@ mod tests {
             w.with_session(cx, |session| {
                 for name in ["Rock", "Jazz"] {
                     let copy = session.copy_for(&template(&rig, name)).unwrap();
-                    copy.write(false).unwrap();
+                    copy.write(false).unwrap().unwrap();
                 }
             });
         });

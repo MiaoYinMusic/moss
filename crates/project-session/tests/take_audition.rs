@@ -731,7 +731,12 @@ fn a_template_keeps_the_same_plugin_settings_and_the_audition_goes_on() {
         let before = rig.project().slot(slot_of(&rig, clip)).unwrap().state;
         rig.plugin().turn_other(9);
         let template = Template::named(rig.profile.folder(), "Rock").unwrap();
-        let copy = rig.copy_for(&template).unwrap().write(true).unwrap();
+        let copy = rig
+            .copy_for(&template)
+            .unwrap()
+            .write(true)
+            .unwrap()
+            .unwrap();
         let path = rig.folder().join("New.moss");
         let new = copy.begin(&path, rig.profile.me().clone()).unwrap();
         let track = new.project().tracks_in_order()[0].id;
