@@ -224,6 +224,9 @@ fn a_preset_saved_on_a_bus_of_sends_keeps_its_wet_level() {
     assert_eq!((loaded.knobs[&10], loaded.knobs[&11]), (0., 40.));
 }
 
+    // The levels that others get here are an edit of this one.
+    rig.turn_knobs(slot, &[(11, Some(100.))]).unwrap();
+    assert!(preset.differs_from(&sound(rig.editor(), slot)));
 #[test]
 fn a_second_load_writes_nothing() {
     let mut rig = Rig::new("Anna");

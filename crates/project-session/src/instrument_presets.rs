@@ -201,15 +201,23 @@ impl InstrumentPreset {
 
     /// The same as it fits to the strip of this slot.
     fn fields_in(&self, project: &Project, slot: &Slot) -> BTreeMap<u16, Option<f64>> {
-        let mut fields: BTreeMap<_, _> = self.fields().into_iter().collect();
-        let fitted = Self::fitted(project, slot);
-        // One without a dry sound comes from such a bus, so its own level fits there.
-        let is_wet =
-            |(id, value): &(u16, _)| *value == Some(0.) && fields.get(id) == Some(&Some(0.));
-        if !fitted.iter().any(is_wet) {
-            fields.extend(fitted);
+        let own = self.fields();
+        let is_wet = self.is_wet(&own);
+        let mut fields: BTreeMap<_, _> = own.into_iter().collect();
+        if !is_wet {
+            fields.extend(Self::fitted(project, slot));
         }
         fields
+    }
+
+    /// Whether it has no dry sound. It comes from a bus that only gets sends then, so its own
+    /// level fits there.
+    fn is_wet(&self, fields: &[(u16, Option<f64>)]) -> bool {
+        let FactoryDevice::Fx(effect) = self.device else {
+            return false;
+        };
+        let mut knobs = only_its_own_sound(effect).into_iter();
+        knobs.any(|(id, value)| value == 0. && fields.contains(&(id, Some(0.))))
     }
 
     /// Where loading it into this slot puts the knobs.
@@ -244,11 +252,13 @@ impl InstrumentPreset {
 
     /// How many of its fields stand elsewhere, up to `most`.
     fn turned(&self, now: &Sound, most: usize) -> usize {
+        let fields = self.fields();
         let on_a_bus = match self.device {
-            FactoryDevice::Fx(effect) if now.is_on_a_bus => only_its_own_sound(effect),
+            FactoryDevice::Fx(effect) if now.is_on_a_bus && !self.is_wet(&fields) => {
+                only_its_own_sound(effect)
+            }
             _ => Vec::new(),
         };
-        let fields = self.fields();
         let count = |on_a_bus: &[(u16, f64)]| {
             let is_turned = |&&(id, value): &&(u16, Option<f64>)| {
                 let other = on_a_bus.iter().find(|knob| knob.0 == id);
