@@ -154,9 +154,9 @@ pub(super) fn spot(at: Pos, radius: f32, color: impl Into<Background>) -> Option
 }
 
 /// A surface with round corners that can be kept with the rest of the picture.
-pub(super) fn rounded(b: Rect, radius: f32, color: impl Into<Background>) -> Option<Shape> {
+pub(super) fn rounded(b: Rect, radius: Pixels, color: impl Into<Background>) -> Option<Shape> {
     let mut path = PathBuilder::fill();
-    rounded_contour(&mut path, b, px(radius));
+    rounded_contour(&mut path, b, radius);
     Some((path.build().ok()?, color.into()))
 }
 

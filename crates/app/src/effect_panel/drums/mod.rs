@@ -18,26 +18,29 @@ use parts::look::{self, Ring::*, Slot, named_knob_row};
 use parts::pages::{Pages, pages};
 use parts::tiles::{Row, controls, knobs};
 
+#[cfg(feature = "capture")]
+pub(super) mod captures;
+mod grips;
 mod live;
+mod mix;
+mod shapes;
 #[cfg(test)]
 mod tests;
+mod tiles;
+
+/// The buttons of the pages stand beside the preset.
+const LARGE: Layout = Layout::LARGE.with_preset_width(289.);
+const LOW: Layout = Layout::LOW.with_preset_width(289.);
 
 pub(super) const DRUMS: Family = Family {
-    sizes: |_| {
-        const {
-            &[
-                Layout::LARGE.with_preset_width(289.),
-                Layout::LOW.with_preset_width(289.),
-            ]
-        }
-    },
+    sizes: |_| &[LARGE, LOW],
     title,
     aside: |_| None,
     stage,
     cards,
     notes,
     live: || Box::new(Beat::default()),
-    sketch: |_, _| sketch::Sketch::default(),
+    sketch: live::sketch,
     own: None,
 };
 
@@ -78,7 +81,7 @@ fn is_used(sound: usize, of: Of) -> bool {
 }
 
 fn is_low(layout: Layout) -> bool {
-    layout.height == Layout::LOW.height
+    layout == LOW
 }
 
 /// Where a pad is. The low keys lie at the bottom, as on pads of hardware.
@@ -136,6 +139,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .child(pages(panel, (x + 309., top, 126., 24.), row, open, cx))
         .child(pads(panel, layout, cx))
         .child(parts::placed((x + 444., top, 290., 24.)).child(head(panel, cx)))
+        .children(grips::grips(panel, layout, cx))
 }
 
 /// The name and the key of the chosen pad, and the menu of its sound.
@@ -165,7 +169,10 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         let name = Text(name).look_up();
         let sound = params.says(knobs_of_pad(n)[Of::Sound as usize]);
         let face = div().size_full().rounded(px(7.)).cursor_pointer();
-        let face = face.child(face_of_pad(params, n, layout));
+        let face = face.child(match page {
+            MIX => mix::face(params, n, layout, !panel.data.bypassed),
+            _ => face_of_pad(params, n, layout),
+        });
         let face = named(face, name_of_pad(n), name)
             .role(gpui::Role::Button)
             .aria_selected(n == now)
@@ -231,7 +238,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let [pad, kit] = Layout::split(layout.knobs(), Some([530., 338.]));
     let low = is_low(layout);
     let large = |of| match low {
-        true => Slot::new(id(of), Middle),
+        true => Slot::new(id(of), Middle).leads(),
         false => Slot::new(id(of), Large).wide(102.),
     };
     let (tone, level) = match low {
@@ -263,9 +270,15 @@ fn part(panel: &Panel, Row { part, rest, .. }: Row, low: bool, cx: &Context<Pane
     let params = panel.parameters.read(cx);
     let on = !panel.data.bypassed;
     let id = |of| knob(panel.open, of);
+    let levels = [Of::Body, Of::Strike, Of::Noise].map(id);
     let row = |at: Frame, ids: &[u16], wide: &[f32]| {
-        let slots = ids.iter().enumerate().map(|(n, &id)| {
-            let slot = Slot::new(id, Small);
+        let slots = ids.iter().enumerate().map(|(n, id)| {
+            let slot = Slot::new(*id, Small);
+            let slot = if levels.contains(id) {
+                slot.level()
+            } else {
+                slot
+            };
             match wide.get(n).filter(|_| low) {
                 Some(wide) => slot.wide(*wide),
                 None => slot,
@@ -291,8 +304,7 @@ fn part(panel: &Panel, Row { part, rest, .. }: Row, low: bool, cx: &Context<Pane
         }
         2 => {
             let (x, y, w, h) = rest;
-            // The nine buttons of Choke are 24 wide.
-            let left = w - 249.;
+            let left = w - if low { 249. } else { 241. };
             let choke = id(Of::Choke);
             let name = div()
                 .text_center()
@@ -300,7 +312,7 @@ fn part(panel: &Panel, Row { part, rest, .. }: Row, low: bool, cx: &Context<Pane
                 .text_color(rgb(look::DIM))
                 .child(params.name(choke));
             let top = if low { 18. } else { 32. };
-            let buttons = look::tabs(params, choke).size_full();
+            let buttons = look::narrow_tabs(params, choke).size_full();
             div()
                 .child(row(
                     (x, y, left, h),
@@ -308,9 +320,9 @@ fn part(panel: &Panel, Row { part, rest, .. }: Row, low: bool, cx: &Context<Pane
                     &[],
                 ))
                 .child(
-                    parts::placed((x + left, y + if low { 0. } else { 1. }, 249., 17.)).child(name),
+                    parts::placed((x + left, y + if low { 0. } else { 1. }, 232., 17.)).child(name),
                 )
-                .child(parts::placed((x + left, y + top, 249., 24.)).child(buttons))
+                .child(parts::placed((x + left, y + top, 232., 24.)).child(buttons))
         }
         _ => row(rest, &[VARY, ROOM_DECAY, ROOM_GATE, LO_FI], &[]),
     }
@@ -332,38 +344,37 @@ fn filter(way: f64) -> Option<String> {
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let pad = chosen(shown.open);
     let ids = knobs_of_pad(pad);
+    let id = |of: Of| ids[of as usize];
     let sound = sound_of(shown.values, pad);
-    let all = [
+    let mut notes = BTreeMap::<u16, Note>::new();
+    for of in [
         Of::Strike,
         Of::Body,
         Of::Noise,
         Of::NoiseDecay,
         Of::Sweep,
         Of::SweepTime,
-    ];
-    let without = all.into_iter().filter(|&of| !is_used(sound, of));
-    let quiet = without.map(|of| {
-        let note = Note {
-            quiet: Some(t!("Not Used by This Sound")),
-            ..Note::default()
-        };
-        (ids[of as usize], note)
-    });
-    let corner = ids[Of::Filter as usize];
-    let corner = (
-        corner,
-        Note {
-            says: Some(filter(shown.values[&corner]).unwrap_or_else(|| t!("Off").into())),
-            ..Note::default()
-        },
-    );
-    let alone = [KIT_DRIVE, LO_FI].map(|id| {
+    ] {
+        if !is_used(sound, of) {
+            notes.entry(id(of)).or_default().quiet = Some(t!("Not Used by This Sound"));
+        }
+    }
+    for id in [KIT_DRIVE, LO_FI] {
         let tip = t!("The picture shows the pad without it");
-        let note = Note {
-            tip: Some(tip.into()),
-            ..Note::default()
-        };
-        (id, note)
-    });
-    quiet.chain([corner]).chain(alone).collect()
+        notes.entry(id).or_default().tip = Some(tip.into());
+    }
+    let corner = filter(shown.values[&id(Of::Filter)]);
+    notes.entry(id(Of::Filter)).or_default().says = corner;
+    // Some have no effect at 0, and a gate of 0 ms would sound as if there was no room. A level
+    // is silent at its left end.
+    let levels = (0..PADS.len()).map(|pad| knobs_of_pad(pad)[Of::Level as usize]);
+    let levels = levels.chain([Of::Body, Of::Strike, Of::Noise].map(id));
+    let levels = levels.chain([ROOM_LEVEL]).map(|id| (id, shapes::OFF));
+    let others = [id(Of::Drive), id(Of::Filter), ROOM_GATE, KIT_DRIVE, LO_FI];
+    for (id, off) in levels.chain(others.map(|id| (id, 0.))) {
+        if shown.values[&id] == off {
+            notes.entry(id).or_default().says = Some(t!("Off").into());
+        }
+    }
+    notes
 }
