@@ -330,7 +330,7 @@ mod streamed_inputs {
         let mut frames = [[0.0; 12]; 2];
         frames[0][11] = 0.5;
         frames[1][11] = -0.25;
-        test_host::record_a_buffer(0, &mut frames);
+        test_host::record_a_buffer(&mut frames);
         let mut levels = [0.0; 12];
         levels[11] = 0.5;
         assert_eq!(input.take_levels(), levels);
@@ -346,7 +346,7 @@ mod streamed_inputs {
         assert_eq!(input.info().channels, 2);
 
         let mut take = input.start_take(STEREO);
-        test_host::record_a_buffer(0, &mut [[0.25, -0.5], [0.5, -0.25]]);
+        test_host::record_a_buffer(&mut [[0.25, -0.5], [0.5, -0.25]]);
         assert_eq!(read_all(&mut take), [0.25, -0.5, 0.5, -0.25]);
     }
 }

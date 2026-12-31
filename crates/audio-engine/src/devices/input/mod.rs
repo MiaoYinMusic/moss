@@ -17,7 +17,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::devices::host_clock::{nanos_from_host, now_nanos};
 use crate::devices::latency::{self, Direction};
-use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of, supported_channels};
+use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
 use crate::engine::playhead::{Anchor, Playhead, Run};
 use crate::engine::realtime::AudioThreadGuard;
 use crate::voice_chat::VoiceIn;
@@ -846,8 +846,11 @@ pub(crate) fn open(
         input.stream = Some(stream);
         Ok(input)
     };
-    // The default format describes only the first Core Audio stream of a device.
-    if let Ok((channels, _)) = supported_channels(&device, Direction::Input)
+    // The default format counts the channels of the first Core Audio stream only, the supported
+    // ones those of all streams, as in `list`.
+    let all = (device.supported_input_configs().ok())
+        .and_then(|configs| configs.map(|config| config.channels()).max());
+    if let Some(channels) = all
         && channels > config.channels
         && let Ok(input) = start(channels)
     {

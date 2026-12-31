@@ -1334,6 +1334,8 @@ impl Recording {
         if on {
             // It can have gone since the last tick.
             self.look_at_input(core);
+            // An armed track has used it until now.
+            self.tested.get_mut().fill(0.0);
         }
         self.is_testing = on;
         if !on {
@@ -1586,7 +1588,11 @@ impl Recording {
                 device,
                 voice: None,
             });
-            if let Err(error) = self.fit_input(core) {
+            // A test that waits for a lost input does not keep the call from another one.
+            let is_testing = std::mem::take(&mut self.is_testing);
+            let result = self.fit_input(core);
+            self.is_testing = is_testing;
+            if let Err(error) = result {
                 self.talking = None;
                 return Err(error);
             }

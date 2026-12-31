@@ -68,12 +68,11 @@ pub(crate) fn refused_input_channels() -> Option<u16> {
     REFUSED_INPUT_CHANNELS.with(Cell::get)
 }
 
-/// Delivers interleaved frames to the last input opened, starting at `at` nanoseconds.
-pub(crate) fn record_a_buffer<const CHANNELS: usize>(at: u64, frames: &mut [[f32; CHANNELS]]) {
-    let at = StreamInstant::from_nanos(at);
+/// Brings these frames to the input that was opened last.
+pub(crate) fn record_a_buffer<const CHANNELS: usize>(frames: &mut [[f32; CHANNELS]]) {
     let timestamp = InputStreamTimestamp {
-        callback: at,
-        capture: at,
+        callback: StreamInstant::ZERO,
+        capture: StreamInstant::ZERO,
     };
     let samples = frames.as_flattened_mut();
     INPUT.with(|input| {
