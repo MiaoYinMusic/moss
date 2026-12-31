@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
+use moss_audio_engine::{Engine, EngineError, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
     Automated, ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field,
@@ -1779,22 +1779,47 @@ impl Session {
     }
 
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.
-    pub fn set_preferences(&mut self, mut new: Preferences) -> Result<(), SessionError> {
+    pub fn set_preferences(&mut self, new: Preferences) -> Result<(), SessionError> {
+        self.change_preferences(new, |engine, preferences| {
+            engine.set_output(preferences.output.clone(), preferences.buffer_frames)
+        })
+    }
+
+    pub(crate) fn change_preferences(
+        &mut self,
+        mut new: Preferences,
+        mut set_output: impl FnMut(&mut Engine, &Preferences) -> Result<(), EngineError>,
+    ) -> Result<(), SessionError> {
         new.check_ranges();
         self.recording.check_preferences(&self.core, &new)?;
         let old = self.core.preferences.clone();
-        if (&new.output, new.buffer_frames) != (&old.output, old.buffer_frames)
-            && !self.core.is_offline
-        {
-            let output = new.output.clone();
+        let has_new_size = new.buffer_frames != old.buffer_frames;
+        let has_new_output = !self.core.is_offline && (has_new_size || new.output != old.output);
+        let closed = match has_new_size {
+            true => self.recording.close_for_new_size(&mut self.core),
+            false => None,
+        };
+        if has_new_output {
             // An error can leave nothing that plays, and the window says why.
             self.core.changed.devices = true;
-            self.core.engine.set_output(output, new.buffer_frames)?;
+            if let Err(error) = set_output(&mut self.core.engine, &new) {
+                if closed.is_some() {
+                    self.recording.reopen_closed(&mut self.core);
+                }
+                return Err(error.into());
+            }
         }
         self.core.preferences = new;
-        let result = self.recording.preferences_changed(&mut self.core, &old);
+        let result = (self.recording).preferences_changed(&mut self.core, &old, closed.as_deref());
         if result.is_err() {
             self.core.preferences = old;
+            if has_new_output {
+                // If that fails, too, the window says why nothing plays.
+                let _ = set_output(&mut self.core.engine, &self.core.preferences);
+            }
+            if closed.is_some() {
+                self.recording.reopen_closed(&mut self.core);
+            }
         }
         self.set_keyboard_transpose(self.core.preferences.keyboard_transpose);
         self.core.update_metronome();

@@ -34,7 +34,7 @@ const PLACES: usize = MAX_TAKES + MAX_VOICES;
 const MAX_SEGMENTS: usize = 1024;
 /// Jumps of the transport within one callback that are told apart.
 const MAX_RUNS: usize = 16;
-/// The device has left something out if a buffer comes later than this.
+/// The device has left something out if a buffer comes later than this. A clock can shake by less.
 const GAP: u64 = 5_000_000;
 /// Silence that is written at once to make up for a gap.
 const MOST_SILENCE: usize = 1 << 14;
@@ -78,6 +78,8 @@ struct Shared {
     /// The bits of the highest level of each channel. See `PeakMeter`.
     levels: Box<[AtomicU32]>,
     buffers: AtomicU64,
+    /// The device has left something out before the next buffer.
+    overloaded: AtomicBool,
     failed: AtomicBool,
     closed: AtomicBool,
     /// Until when the test has played sound into an input without a device.
@@ -537,13 +539,14 @@ impl Recording {
         &mut self,
         buffer: &Buffer,
         at: u64,
+        gap: u64,
         rate: f64,
         playhead: &Playhead,
         pass_stop: u64,
     ) -> bool {
         match self.due_at {
             None => self.started_at = at,
-            Some(due) if at > due + GAP => {
+            Some(due) if at > due + gap => {
                 self.lose(((at - due) as f64 * 1e-9 * rate).round() as u64);
             }
             Some(_) => {}
@@ -722,6 +725,11 @@ impl Capture {
             captured_at,
             self.sample_rate,
         );
+        let gap = match self.shared.overloaded.swap(false, Relaxed) {
+            // A buffer or more is missing then, so less than half of one is only the clock.
+            true => GAP.min((buffer.frames() as f64 / self.sample_rate * 0.5e9) as u64),
+            false => GAP,
+        };
         let at = captured_at.saturating_sub(self.latency);
         // Keep each pass together and read its stop request only once per buffer.
         let mut previous = None;
@@ -734,7 +742,8 @@ impl Capture {
                 stop = pass.load(Relaxed);
             }
             let at = at.saturating_add_signed(-recording.correction);
-            !recording.record(buffer, at, self.sample_rate, &self.shared.playhead, stop)
+            let playhead = &self.shared.playhead;
+            !recording.record(buffer, at, gap, self.sample_rate, playhead, stop)
         });
         for recording in done {
             Self::finish(&mut self.finished, recording);
@@ -758,6 +767,7 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         playhead,
         levels: (0..info.channels).map(|_| AtomicU32::new(0)).collect(),
         buffers: AtomicU64::new(0),
+        overloaded: AtomicBool::new(false),
         failed: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         offline_until: is_offline.then(AtomicU64::default),
@@ -882,8 +892,9 @@ fn stream_error(
     realtime_denied: &AtomicBool,
 ) {
     match kind {
-        // The gap shows in the timestamps.
-        ErrorKind::Xrun => {}
+        // macOS says it before the next buffer, whose timestamp shows how much is missing. Other
+        // systems say it at other times, so their clocks alone decide.
+        ErrorKind::Xrun => shared.overloaded.store(cfg!(target_os = "macos"), Relaxed),
         // The stream still records, at a lower priority.
         ErrorKind::RealtimeDenied => realtime_denied.store(true, Relaxed),
         _ => {
@@ -929,6 +940,11 @@ impl OfflineInput {
         if let Some(until) = &self.capture.shared.offline_until {
             until.store(captured_at + length as u64, Relaxed);
         }
+    }
+
+    /// What macOS says when the computer was too busy. The next buffer comes later then.
+    pub fn overload(&mut self) {
+        self.capture.shared.overloaded.store(true, Relaxed);
     }
 
     /// What happens when the device is unplugged.
