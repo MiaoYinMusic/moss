@@ -7,7 +7,7 @@ use drawing::sketch;
 use live::Picture;
 use parts::Frame;
 use parts::look::{GREEN, Ring::*, datum, detail_card, knob_row, open_card, signal};
-use parts::notes::{Keys, Marks, Touch, range_grips};
+use parts::notes::{Keys, Look, Marks, Touch, range_grips};
 use std::rc::Rc;
 
 const SCALE: u16 = 3030;
@@ -156,8 +156,9 @@ impl Alive for Notes {
         let of = vec![f64::from(range.0), f64::from(range.1)];
         let marks = Marks {
             range: Some(range),
-            lit: LIT.map(|key| (key, GREEN)).to_vec(),
+            lit: LIT.map(|key| (key, Look::Sounds)).to_vec(),
             dots: vec![48, 60, 72, 84],
+            ..Marks::default()
         };
         vec![
             Picture {
@@ -168,7 +169,7 @@ impl Alive for Notes {
             Picture {
                 at: keyboard(layout),
                 of,
-                draw: Box::new(move |b| KEYBOARD.draw(b, &marks)),
+                draw: Box::new(move |b| KEYBOARD.draw(b, &marks, on)),
             },
         ]
     }

@@ -15,7 +15,10 @@ use std::rc::Rc;
 
 const EDGE: u32 = 0xe8eaea;
 const OUTLINE: u32 = 0x3a3f41;
+const PALE: u32 = 0xc1f49a;
 const STRIP_HEIGHT: f32 = 24.;
+/// So much lower lies a key that is pressed.
+const TRAVEL: f32 = 3.;
 
 #[derive(Clone, Copy)]
 pub(in crate::effect_panel) struct Keys {
@@ -25,11 +28,37 @@ pub(in crate::effect_panel) struct Keys {
 
 #[derive(Default)]
 pub(in crate::effect_panel) struct Marks {
-    /// Keys outside are only outlines.
+    /// Keys outside are only outlines, unless they are pressed or sound.
     pub range: Option<(u8, u8)>,
-    /// Keys in a color of their own, sounding or pressed.
-    pub lit: Vec<(u8, u32)>,
+    /// The first look of a key counts.
+    pub lit: Vec<(u8, Look)>,
+    /// Keys with a thin green line around them.
+    pub edges: Vec<u8>,
     pub dots: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::effect_panel) enum Look {
+    /// Somebody holds it.
+    Pressed,
+    Sounds,
+    /// It belongs to a chord or a scale that does not sound now.
+    Tone,
+    /// Nothing comes out if somebody plays it.
+    Asleep,
+}
+
+impl Look {
+    fn colors(self, sharp: bool) -> [u32; 2] {
+        match (self, sharp) {
+            (Self::Pressed, _) => [0xffffff, 0xc4cbca],
+            (Self::Sounds, _) => [PALE, 0x96d269],
+            (Self::Tone, false) => [0x3c5c30, 0x304f26],
+            (Self::Tone, true) => [0x304f26, 0x203c1c],
+            (Self::Asleep, false) => [0x393e40, 0x303436],
+            (Self::Asleep, true) => [0x101213, 0x090b0c],
+        }
+    }
 }
 
 fn sharp(key: u8) -> bool {
@@ -58,40 +87,43 @@ impl Keys {
         })
     }
 
-    pub fn draw(self, b: Rect, marks: &Marks) -> Vec<Shape> {
+    pub fn draw(self, b: Rect, marks: &Marks, on: bool) -> Vec<Shape> {
         let mut shapes = Vec::new();
         for (sharps, default) in [(false, [0x5d6365, 0x484d4f]), (true, [0x1b1d1e, 0x101213])] {
             let mut faces = Vec::new();
-            let mut outlines = None;
-            let mut dots = None;
+            let [mut outlines, mut edges, mut dots] = [const { None }; 3];
             for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
-                if marks
-                    .range
-                    .is_some_and(|(lo, hi)| !(lo..=hi).contains(&key))
-                {
-                    if sharp(key) {
+                let look = marks.lit.iter().find(|(lit, _)| *lit == key);
+                let look = look.map(|&(_, look)| look);
+                let is_inside = (marks.range).is_none_or(|(lo, hi)| (lo..=hi).contains(&key));
+                if is_inside || matches!(look, Some(Look::Pressed | Look::Sounds)) {
+                    let mut place = rect;
+                    if look == Some(Look::Pressed) {
+                        place.origin.y += px(TRAVEL);
+                        place.size.height -= px(TRAVEL);
+                    }
+                    let colors = look.map_or(default, |look| look.colors(sharps));
+                    face(&mut faces, place, colors);
+                } else {
+                    if sharps {
                         // The outlines of the naturals end where a sharp lies on them.
                         face(&mut faces, rect, [0x121514; 2]);
                     }
                     let outlines = outlines.get_or_insert_with(PathBuilder::fill);
                     edge(outlines, rect, px(0.75));
-                } else {
-                    let colors = marks
-                        .lit
-                        .iter()
-                        .find(|&&(note, _)| note == key)
-                        .map_or(default, |&(_, color)| [color; 2]);
-                    face(&mut faces, rect, colors);
+                }
+                if marks.edges.contains(&key) {
+                    edge(edges.get_or_insert_with(PathBuilder::fill), rect, px(1.25));
                 }
                 if marks.dots.contains(&key) {
                     dot(dots.get_or_insert_with(PathBuilder::fill), rect);
                 }
             }
-            shapes.extend(fills(faces, true));
+            shapes.extend(fills(faces, on));
             shapes.extend(
-                [(outlines, OUTLINE), (dots, EDGE)]
+                [(outlines, OUTLINE), (edges, PALE), (dots, EDGE)]
                     .into_iter()
-                    .filter_map(|(path, color)| filled(path?, [color; 2], true)),
+                    .filter_map(|(path, color)| filled(path?, [color; 2], on)),
             );
         }
         shapes
@@ -123,7 +155,7 @@ impl Keys {
             let mut faces = Vec::new();
             for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
                 let colors = if lit.contains(&key) {
-                    [0xc1f49a, 0x8cc860]
+                    [PALE, look::GREEN]
                 } else if (lo..=hi).contains(&key) {
                     inside
                 } else {
@@ -353,6 +385,53 @@ mod tests {
             assert_eq!(keys.at(b, point(b.left() - px(0.5), b.center().y)), None);
             assert_eq!(keys.at(b, point(b.right(), b.center().y)), None);
         }
+    }
+
+    #[test]
+    fn a_key_shows_what_it_does_and_a_pressed_one_lies_lower() {
+        let keys = Keys { from: 60, count: 5 };
+        let b = bounds(140.);
+        let draw = |lit: &[(u8, Look)], range, edges: &[u8]| {
+            let marks = Marks {
+                range,
+                lit: lit.to_vec(),
+                edges: edges.to_vec(),
+                ..Marks::default()
+            };
+            keys.draw(b, &marks, true)
+        };
+        // Whether this key alone has this look, so many points lower than it lies at rest.
+        let has = |shapes: &[Shape], key: u8, look: Look, lower: f32| {
+            let mut place = keys.place(b, key).unwrap();
+            place.origin.y += px(lower);
+            place.size.height -= px(lower);
+            let mut face = PathBuilder::fill();
+            rectangle(&mut face, place);
+            let face = filled(face, look.colors(key == 61), true);
+            let face = format!("{:?}", face.unwrap());
+            shapes.iter().any(|shape| format!("{shape:?}") == face)
+        };
+        let lit = [
+            (60, Look::Pressed),
+            (61, Look::Tone),
+            (62, Look::Sounds),
+            (64, Look::Asleep),
+            (60, Look::Tone),
+        ];
+        let all = draw(&lit, None, &[]);
+        assert!(has(&all, 60, Look::Pressed, TRAVEL));
+        for (key, look) in &lit[1..4] {
+            assert!(has(&all, *key, *look, 0.), "{key}");
+        }
+        assert!(!has(&all, 60, Look::Tone, 0.), "the first look counts");
+
+        // One can still see a hand on a key that the device leaves alone.
+        let outside = draw(&lit, Some((63, 63)), &[]);
+        assert!(has(&outside, 60, Look::Pressed, TRAVEL));
+        assert!(has(&outside, 62, Look::Sounds, 0.));
+        assert!(!has(&outside, 64, Look::Asleep, 0.));
+
+        assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
     }
 
     #[test]
