@@ -12,7 +12,7 @@ use moss_project_model::{
     NewNote, SlotId, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackKind, UndoScope,
 };
 use moss_project_session::{Instrument, SlotStatus};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -223,6 +223,99 @@ fn a_layer_at_off_lets_the_others_close_up() {
 
     let silent = plan(&[Of::Strike, Of::Noise, Of::Body]);
     assert!(silent.pitch.is_none() && silent.behind.is_empty() && silent.room.is_none());
+}
+
+#[gpui::test]
+fn every_layer_at_off_says_off(cx: &mut TestAppContext) {
+    let ids = knobs_of_pad(0);
+    for layout in SIZES {
+        let (panels, cx) = open(cx, layout);
+        let says_off = |cx: &mut VisualTestContext| cx.debug_bounds("strike-is-off").is_some();
+        assert!(!says_off(cx));
+        for off in [&[Of::Level][..], &[Of::Body, Of::Strike, Of::Noise]] {
+            let mut values = new_kit();
+            values.extend(off.iter().map(|&of| (ids[of as usize], shapes::OFF)));
+            set(cx, &panels, &values);
+            paint(cx);
+            assert!(says_off(cx));
+            assert!(cx.debug_bounds("strike-hold").is_some());
+            assert!(cx.debug_bounds("strike-sweep").is_none());
+            values.insert(ids[off[0] as usize], -20.);
+            set(cx, &panels, &values);
+            paint(cx);
+            assert!(!says_off(cx));
+        }
+    }
+}
+
+std::thread_local! {
+    /// The only number that Anna has in the hand.
+    pub(super) static HELD_ALONE: Cell<Option<u16>> = const { Cell::new(None) };
+}
+
+#[gpui::test]
+fn one_sees_which_number_somebody_else_holds(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (panels, cx) = open_example(cx, FACE, &HELD);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
+        let mut hidden = Vec::new();
+        for knob in FACE.parameters() {
+            let id = knob.id;
+            HELD_ALONE.set(Some(id));
+            let place = (0..PADS.len()).find_map(|pad| {
+                let of = knobs_of_pad(pad).iter().position(|it| *it == id)?;
+                Some((pad, of))
+            });
+            let there = |cx: &mut VisualTestContext, key: String| {
+                cx.debug_bounds(String::leak(key)).is_some()
+            };
+            let of_pad = place.map_or(0, |(pad, _)| pad);
+            for page in [0, MIX] {
+                // From another pad one sees at least which one it is on.
+                if let Some((pad, _)) = place {
+                    let chosen = Some(((pad + 1) % PADS.len()) as u128);
+                    show(
+                        cx,
+                        &panels,
+                        Open {
+                            page,
+                            chosen,
+                            ..Open::default()
+                        },
+                    );
+                    assert!(there(cx, format!("hand-on-pad-{pad}")), "{id}");
+                }
+                let chosen = Some(of_pad as u128);
+                show(
+                    cx,
+                    &panels,
+                    Open {
+                        page,
+                        chosen,
+                        ..Open::default()
+                    },
+                );
+                assert!(!there(cx, format!("hand-on-pad-{of_pad}")));
+                let seen = there(cx, format!("hand-{id}"));
+                let part = (0..4).find(|part| there(cx, format!("hand-in-part-{part}")));
+                assert!(seen || part.is_some(), "{id} on page {page}");
+                if let Some(part) = part {
+                    let open = Open {
+                        page,
+                        chosen,
+                        part: Some(part),
+                    };
+                    show(cx, &panels, open);
+                    assert!(there(cx, format!("hand-{id}")), "{id} in part {part}");
+                    hidden.push(id);
+                }
+            }
+        }
+        HELD_ALONE.set(None);
+        // Those of the tiles, on both pages: 14 of each pad and 4 of the kit.
+        assert_eq!(hidden.len(), 2 * (14 * PADS.len() + 4));
+    }
 }
 
 /// What the device plays of a kit without its room and its effects, one pad after the other.

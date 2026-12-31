@@ -52,6 +52,39 @@ pub(super) const DRUMS: Family = Family {
     own: None,
 };
 
+/// The same while Anna has some numbers in the hand. One hand holds only one, but this shows each
+/// place where one sees it.
+#[cfg(any(test, feature = "capture"))]
+static HELD: Family = Family {
+    notes: |shown| {
+        let mut notes = notes(shown);
+        for id in held_by_anna() {
+            notes.entry(id).or_default().hand = Some("Anna".into());
+        }
+        notes
+    },
+    ..DRUMS
+};
+#[cfg(any(test, feature = "capture"))]
+fn held_by_anna() -> Vec<u16> {
+    #[cfg(test)]
+    if let Some(id) = tests::HELD_ALONE.get() {
+        return vec![id];
+    }
+    let of = |pad: usize, of: Of| knobs_of_pad(pad)[of as usize];
+    vec![
+        of(0, Of::Decay),
+        of(0, Of::Strike),
+        of(0, Of::Sound),
+        of(5, Of::Tune),
+        of(9, Of::Room),
+        of(10, Of::Level),
+        GLUE,
+        KIT_LEVEL,
+        LO_FI,
+    ]
+}
+
 /// `Open::page` of the mixer. The other page is 0.
 const MIX: u8 = 1;
 
@@ -63,6 +96,19 @@ const GLUE: u16 = 2184;
 const KIT_DRIVE: u16 = 2185;
 const LO_FI: u16 = 2186;
 const KIT_LEVEL: u16 = 2187;
+
+/// The numbers in the four tiles.
+const LAYERS: [Of; 5] = [Of::Body, Of::Strike, Of::Noise, Of::NoiseDecay, Of::Room];
+const SHAPE: [Of; 6] = [
+    Of::Sweep,
+    Of::SweepTime,
+    Of::Attack,
+    Of::Hold,
+    Of::Drive,
+    Of::Filter,
+];
+const RESPONSE: [Of; 3] = [Of::Velocity, Of::VelTone, Of::Choke];
+const ROOM_AND_VARY: [u16; 4] = [VARY, ROOM_DECAY, ROOM_GATE, LO_FI];
 
 /// How hard a pad is struck without a hand on it: by Return, and in the pictures.
 const USUAL_VELOCITY: u8 = 104;
@@ -187,6 +233,14 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         let face = face.when(page == MIX, |face| {
             face.child(mix::handles(params, n, layout))
         });
+        // Its numbers are not all to be seen, so the pad itself says it.
+        let mut of_pad = knobs_of_pad(n).into_iter();
+        let is_held = n != now && of_pad.any(|id| look::hand(params, id).is_some());
+        let face = face.when(is_held, |face| {
+            let line = div().absolute().inset_0().rounded(px(7.)).border_2();
+            let line = line.border_color(look::VIOLET);
+            face.child(line.debug_selector(move || format!("hand-on-pad-{n}")))
+        });
         let face = named(face, name_of_pad(n), name)
             .role(gpui::Role::Button)
             .aria_selected(n == now)
@@ -273,21 +327,8 @@ fn part(panel: &Panel, Row { part, rest, .. }: Row, low: bool, cx: &Context<Pane
         knobs(params, at, on, slots)
     };
     match part {
-        0 => {
-            let all = [Of::Body, Of::Strike, Of::Noise, Of::NoiseDecay, Of::Room];
-            row(rest, &all.map(id), &[104., 104., 104., 130.])
-        }
-        1 => {
-            let all = [
-                Of::Sweep,
-                Of::SweepTime,
-                Of::Attack,
-                Of::Hold,
-                Of::Drive,
-                Of::Filter,
-            ];
-            row(rest, &all.map(id), &[102., 124., 87., 88., 87.])
-        }
+        0 => row(rest, &LAYERS.map(id), &[104., 104., 104., 130.]),
+        1 => row(rest, &SHAPE.map(id), &[102., 124., 87., 88., 87.]),
         2 => {
             let (x, y, w, h) = rest;
             let left = w - if low { 249. } else { 241. };
@@ -310,7 +351,7 @@ fn part(panel: &Panel, Row { part, rest, .. }: Row, low: bool, cx: &Context<Pane
                 )
                 .child(parts::placed((x + left, y + top, 232., 24.)).child(buttons))
         }
-        _ => row(rest, &[VARY, ROOM_DECAY, ROOM_GATE, LO_FI], &[]),
+        _ => row(rest, &ROOM_AND_VARY, &[]),
     }
 }
 

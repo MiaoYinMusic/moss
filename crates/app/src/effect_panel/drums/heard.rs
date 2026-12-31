@@ -14,8 +14,8 @@ pub(super) struct Heard {
     is_cut: [bool; PADS.len()],
     /// How hard each pad was hit the last time, as MIDI counts it. 0 before the first time.
     pub velocities: [u8; PADS.len()],
-    /// How loud each pad is, in decibels.
-    pub levels: [f32; PADS.len()],
+    /// How loud each pad is, in decibels. None before the first news.
+    pub levels: Option<[f32; PADS.len()]>,
     /// By how many decibels Glue makes the kit softer.
     pub reduction: f32,
     /// The seconds since the chosen pad was hit, while one hears it.
@@ -71,11 +71,11 @@ impl Heard {
         let is_new = self.at != at
             || self.reduction != reduction
             || self.velocities[now] != view.velocities[now]
-            || open.page == MIX && self.levels != levels;
+            || open.page == MIX && self.levels != Some(levels);
         self.at = at;
         self.reduction = reduction;
         self.velocities = view.velocities;
-        self.levels = levels;
+        self.levels = Some(levels);
         is_new
     }
 

@@ -59,8 +59,8 @@ pub(super) static SOUNDS: Card = Card {
             .min_w_0()
             .truncate()
             .child(Text(NAMES[item]).look_up());
-        let row = div().flex().items_center().gap(px(8.));
-        row.child(shape(panel, item, (36., 18.), cx)).child(name)
+        let row = div().flex().items_center().gap(px(6.));
+        row.child(shape(panel, item, (28., 18.), cx)).child(name)
     },
     choose: |panel, item, cx| {
         let sound = (knob(panel.open, Of::Sound), item as f64);

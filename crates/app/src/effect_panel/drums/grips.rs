@@ -33,10 +33,11 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
     let attack = value(Of::Attack);
     let start = (attack + value(Of::Hold)) * 0.001;
 
+    let is_off = Beat::is_off(strike, &shown);
     let mut grips = Vec::new();
     let mut words = Vec::new();
     let mut taken = Vec::new();
-    if let Some([top, foot]) = plan.pitch
+    if let Some([top, foot]) = plan.pitch.filter(|_| !is_off)
         && let Some(first) = strike.sweep_with(values)
     {
         let [above, under] = SPAN.map(scale);
@@ -75,8 +76,12 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
         grips.push(grip_at(params, at, Way::Across, pull));
     }
     let mut layer = |of: Of, end: f64, middle: f32, color: u32, side: Side| {
+        if is_off {
+            return;
+        }
         let at = point(place(end), px(middle));
         let name = name_to_pull(params, at, id(of), format!("layer-{}", id(of)));
+        let color = if shown.is_on { color } else { look::INK };
         words.push(name.ink(color).side(side));
     };
     for (n, &(of, middle, _)) in plan.behind.iter().enumerate() {

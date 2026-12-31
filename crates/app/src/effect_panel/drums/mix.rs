@@ -50,7 +50,17 @@ pub(super) fn handles(params: &Parameters, pad: usize, layout: Layout) -> Div {
         let tip = format!("{} {}", params.name(id), params.says(id));
         let pull = Pull::new(format!("mix-{key}-{pad}"), Some((id, wide)), None).says(tip);
         let face = div().size_full().cursor(CursorStyle::ResizeLeftRight);
-        let face = params.handle(face, pull).occlude();
+        let others = look::hand_tag(params, id).map(|who| {
+            let who = who.absolute().bottom(px(12.)).right(px(2.));
+            div()
+                .absolute()
+                .inset(px(1.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(look::VIOLET)
+                .child(who)
+        });
+        let face = params.handle(face.children(others), pull).occlude();
         parts::placed((left - 4., middle - 8., wide + 8., 16.)).child(face)
     });
     div().size_full().children(handles)
@@ -91,15 +101,11 @@ pub(super) struct Bars {
 
 impl Bars {
     pub fn of(beat: &Beat, pad: usize, shown: &Shown, layout: Layout) -> Self {
-        let level = f64::from(beat.heard.levels[pad]);
+        let levels = beat.heard.levels.filter(|_| shown.is_on);
         Self {
             at: bars(layout),
             units: ids(pad).map(|id| unit(id, shown.values[&id])),
-            heard: if shown.is_on {
-                unit(ids(pad)[0], level)
-            } else {
-                0.
-            },
+            heard: levels.map_or(0., |levels| unit(ids(pad)[0], levels[pad].into())),
         }
     }
 

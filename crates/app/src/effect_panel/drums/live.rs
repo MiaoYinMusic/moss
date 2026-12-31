@@ -99,6 +99,12 @@ impl Beat {
         Some((strike, Plan::new(strike, span, has_room, low)))
     }
 
+    /// One hears nothing of this pad, so there is only the axis.
+    pub fn is_off(strike: &Strike, shown: &Shown) -> bool {
+        let level = knobs_of_pad(strike.pad)[Of::Level as usize];
+        strike.layers.is_empty() || shown.values[&level] <= shapes::OFF
+    }
+
     fn strike_picture(&self, shown: &Shown, layout: Layout) -> Picture {
         let at = strike_at(layout);
         let scale = |name| shown.scale(name);
@@ -123,9 +129,15 @@ impl Beat {
             heights,
             touch,
             room: [room_gain(shown.values, strike.pad), room[0], room[1]],
+            is_off: Self::is_off(strike, shown),
             on: shown.is_on,
         };
-        let mut of = vec![self.strikes() as f64, scene.seen, layout.height.into()];
+        let mut of = vec![
+            f64::from(u8::from(scene.is_off)),
+            self.strikes() as f64,
+            scene.seen,
+            layout.height.into(),
+        ];
         of.extend(scene.span.map(f64::from));
         of.extend(heights.map(|(_, height)| f64::from(height)));
         of.extend(touch);
@@ -224,6 +236,13 @@ impl Beat {
                 ((left, axis + 9., 60., 16.), word)
             })
             .collect();
+        if Self::is_off(strike, shown) {
+            let middle = plan.axis * 0.5;
+            let word = dim().text_size(px(12.)).text_center().child(t!("Off"));
+            let word = word.debug_selector(|| "strike-is-off".into());
+            words.push(((x, y + middle, WIDE, 16.), word));
+            return words;
+        }
         if let Some((place, hertz)) = pitch_at_rest(strike, &plan, seen, SPAN.map(scale)) {
             let word = dim().text_color(rgb(look::INK)).child(hertz);
             words.push(((x + place.0 + 10., y + place.1 - 8., 60., 16.), word));
@@ -332,6 +351,13 @@ impl Alive for Beat {
 
     fn part(&self, shown: &Shown, part: u8, at: Frame, _: bool) -> Picture {
         tiles::picture(self, shown, part, at)
+    }
+
+    fn part_of(&self, id: u16, open: Open) -> Option<u8> {
+        let parts = [&LAYERS[..], &SHAPE, &RESPONSE];
+        let of_pad = parts.map(|part| part.iter().any(|of| knob(open, *of) == id));
+        let part = of_pad.into_iter().chain([ROOM_AND_VARY.contains(&id)]);
+        part.zip(0..).find_map(|(has, part)| has.then_some(part))
     }
 
     fn part_says(&self, shown: &Shown, part: u8) -> Option<Div> {
@@ -513,6 +539,7 @@ struct Scene {
     touch: [f64; 2],
     /// How loud it is, its decay and its gate.
     room: [f64; 3],
+    is_off: bool,
     on: bool,
 }
 
@@ -532,6 +559,9 @@ impl Scene {
 
     /// From the back to the front.
     fn shapes(&self, b: Rect) -> Vec<Shape> {
+        if self.is_off {
+            return self.axis(b);
+        }
         let mut all = Vec::new();
         all.extend(self.pitch(b));
         for &(of, middle, half) in &self.plan.behind {

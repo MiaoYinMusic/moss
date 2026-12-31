@@ -221,8 +221,9 @@ fn the_mixer_shows_how_loud_each_pad_is(cx: &mut TestAppContext) {
         ..Open::default()
     };
     show(cx, &player.panels, mixer);
-    let level =
-        |player: &Player, cx: &VisualTestContext| beat(cx, &player.panels, |it| it.heard.levels[8]);
+    let level = |player: &Player, cx: &VisualTestContext| {
+        beat(cx, &player.panels, |it| it.heard.levels.unwrap()[8])
+    };
     player.hear(0.1, cx);
     let made = player.times_made(8, cx);
     player.view.levels[8] = 0.5;
@@ -327,7 +328,7 @@ fn a_window_lights_what_the_song_plays(cx: &mut TestAppContext) {
     let own = |stand: &Stand, cx: &VisualTestContext| {
         stand.desk.own::<Beat, _>(stand.slot, cx, |beat| {
             let heard = &beat.heard;
-            (heard.at, heard.velocities, heard.levels)
+            (heard.at, heard.velocities, heard.levels.unwrap())
         })
     };
     // The first question begins the view.
