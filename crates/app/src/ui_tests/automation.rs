@@ -721,8 +721,8 @@ fn a_key_for_the_menus_does_not_answer_the_question(cx: &mut TestAppContext) {
         cx.set_menus(menus);
     });
     r.ride();
-    // Moss, File, Edit: Undo, Undo History, Cut.
-    r.cx.simulate_keystrokes("f10 right right down down enter");
+    // File, Edit: Undo, Undo History, Cut.
+    r.cx.simulate_keystrokes("f10 right down down enter");
     assert!(r.asks());
     r.cx.simulate_keystrokes("enter enter");
     assert!(r.asks());
@@ -1007,6 +1007,39 @@ fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppCo
     let point = r.on_curve(lane, 2 * BEAT, value);
     r.double_click(point);
     assert_eq!(r.ticks(VOLUME), [0, 6 * BEAT]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_point_without_changing_other_points(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, 0.), (2 * BEAT, 0.)]);
+    let a = r.on_curve(lane, BEAT, 0.);
+    let b = r.on_curve(lane, 2 * BEAT, 0.);
+    r.click(a);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 2 * BEAT]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    r.right_click(b);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_dragging_a_range_keeps_the_points_already_selected(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.25), (2 * BEAT, 0.25), (4 * BEAT, 0.5)]);
+    let a = r.on_curve(lane, BEAT, -0.25);
+    let from = r.on_curve(lane, 5 * BEAT, -0.9);
+    let to = r.on_curve(lane, 3 * BEAT, -0.9);
+    r.click(a);
+    r.modified_drag(from, to, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 4 * BEAT]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
 }
 
 #[gpui::test]
@@ -1369,7 +1402,8 @@ fn take_lanes_come_before_automation_and_both_work(cx: &mut TestAppContext) {
     });
     r.cx.run_until_parked();
     let below = r.at(BEAT, 2);
-    r.cx.simulate_keystrokes("alt-f a");
+    r.press("alt-f", false);
+    r.press("a", false);
     r.triangle(1);
     let lane = r.lanes(1)[1];
     // The drums already there become the first of three takes.

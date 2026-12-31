@@ -125,6 +125,27 @@ fn markers_are_made_at_the_playhead_and_by_hand(cx: &mut TestAppContext) {
     assert_eq!(label(&mut rig), "Rename Marker");
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_marker_without_changing_other_markers(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        e.add_marker(0, "Intro").unwrap();
+        e.add_marker(2 * BAR, "Verse").unwrap();
+    });
+    let [a, b] = r.project(|p| [p.markers()[0].id, p.markers()[1].id]);
+    let [first, second] = [BEAT, 2 * BAR + BEAT].map(|tick| r.global(Marker, tick));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Markers([a, b].into()));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Markers([a].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
 #[gpui::test]
 fn markers_move_and_are_copied_with_the_mouse(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -173,6 +194,53 @@ fn markers_move_and_are_copied_with_the_mouse(cx: &mut TestAppContext) {
     assert_eq!(rig.cycle(), (4 * BAR, end, true));
     rig.keys("alt-backspace");
     assert_eq!(ticks(&mut rig), [0]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_section_without_changing_other_sections(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        e.add_song_section("Intro", BAR).unwrap();
+        e.add_song_section("Verse", BAR).unwrap();
+    });
+    let [a, b] = r.project(|p| [p.song_sections()[0].id, p.song_sections()[1].id]);
+    let [first, second] = [BEAT, BAR + BEAT].map(|tick| r.global(Arrangement, tick));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Sections([a, b].into()));
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Sections([a].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_tempo_point_without_changing_other_tempo_points(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        e.add_points(Automated::Tempo, &[(BAR, 90.), (2 * BAR, 105.)])
+            .unwrap();
+    });
+    let [a, b] = r.project(|p| {
+        let points = p.points(Automated::Tempo);
+        [points[0].id, points[1].id]
+    });
+    let first = r.on_tempo(BAR, 90.);
+    let second = r.on_tempo(2 * BAR, 105.);
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(
+        r.what_is_selected(),
+        Selected::Tempo([Some(a), Some(b)].into())
+    );
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Tempo([Some(a)].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
 }
 
 #[gpui::test]
@@ -554,12 +622,7 @@ fn hold_the_keys_for_markers(says_it_repeats: bool, cx: &mut TestAppContext) {
         }
         let has_keys = rig.cx.update(|window, _| roll.is_focused(window));
         assert_eq!(has_keys, in_the_roll);
-        for key in [
-            "alt-'",
-            "ctrl-alt-'",
-            #[cfg(not(windows))]
-            "alt-shift-'",
-        ] {
+        for key in ["alt-'", "ctrl-alt-'", "alt-shift-'"] {
             // The next press counts.
             for _ in 0..2 {
                 let markers = rig.named_markers().len();
@@ -612,8 +675,7 @@ fn the_commands_for_markers_find_the_one_at_the_playhead(cx: &mut TestAppContext
 }
 
 /// What a keyboard sends for Shift+' has no Shift. With Option, the key of a Mac types Æ, but GPUI
-/// still names the sign.
-#[cfg(not(windows))]
+/// still names the sign. On a PC, a key with Alt types nothing.
 #[gpui::test]
 fn a_marker_is_renamed_and_made_with_shift(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -659,8 +721,12 @@ fn a_marker_is_renamed_and_made_with_shift(cx: &mut TestAppContext) {
     rig.cx.simulate_event(quote(none, "\""));
     rig.cx.simulate_event(quote(ALT, with_alt));
     rig.enter_text("Intro");
-    let named = [(start, format!("\"{with_alt}Intro"))];
-    assert_eq!(rig.named_markers(), named);
+    let named = if cfg!(target_os = "macos") {
+        "\"ÆIntro"
+    } else {
+        "\"Intro"
+    };
+    assert_eq!(rig.named_markers(), [(start, named.to_owned())]);
 }
 
 #[gpui::test]
@@ -1013,6 +1079,29 @@ fn only_confirming_a_proposal_extends_the_last_chord(cx: &mut TestAppContext) {
         let previous = if confirmed { "Am" } else { "C" };
         assert_eq!(rig.chords(), [(0, BAR, previous.into())]);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_chord_without_changing_other_chords(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        for (tick, name) in [(0, "Am"), (BAR, "D")] {
+            e.add_chord(tick, None, Chord::parse(name).unwrap())
+                .unwrap();
+        }
+    });
+    let [a, b] = r.project(|p| [p.chords()[0].id, p.chords()[1].id]);
+    let [first, second] = [BEAT, BAR + BEAT].map(|tick| r.global(Chords, tick));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Chords([a, b].into()));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Chords([a].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
 }
 
 #[gpui::test]

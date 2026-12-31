@@ -6,7 +6,7 @@ use crate::project_window::track_dialogs::Dialog;
 use crate::timeline::Tool;
 use crate::ui_tests::new_track::click_at_once;
 use crate::ui_tests::question::release;
-use crate::ui_tests::stacks::{ben_edits, command, shift, stack};
+use crate::ui_tests::stacks::{ben_edits, shift, stack};
 use crate::widgets::theme;
 use gpui::EntityInputHandler;
 use moss_project_model::StackKind;
@@ -100,10 +100,16 @@ impl Rig<'_> {
 fn stack_dialog_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let inside = vec![DRUMS_TRACK, BASS];
+    // On a PC, Alt+F opens a menu, and Shift+F in place of ⌥F types the letter.
+    let modifiers: &[_] = if cfg!(target_os = "macos") {
+        &["cmd", "ctrl", "alt"]
+    } else {
+        &["cmd", "ctrl"]
+    };
     for (key, _, kind, name) in KINDS {
         r.ask_for_stack();
         r.makes_none(|r| r.press(key, true));
-        for modifier in ["cmd", "ctrl", "alt"] {
+        for modifier in modifiers {
             r.makes_none(|r| r.press(format!("{modifier}-{key}").leak(), false));
         }
         assert_eq!(r.chosen_kind(), Some(StackKind::Summing));
@@ -449,7 +455,7 @@ fn the_two_commands_ask_nothing(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     for (key, (_, _, kind, name)) in ["shift-cmd-h", "shift-cmd-g"].into_iter().zip(KINDS) {
         r.pick(1, Modifiers::default());
-        r.pick(3, command());
+        r.pick(3, MOUSE_COMMAND);
         let new = r.makes_one(|r| r.press(key, false));
         assert_eq!(
             r.about_stack(new),

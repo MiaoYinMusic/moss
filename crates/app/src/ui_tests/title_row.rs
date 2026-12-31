@@ -582,6 +582,19 @@ fn the_other_buttons_of_the_row_end_what_is_typed_as_well(cx: &mut TestAppContex
     assert!(r.is_playing());
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_opens_an_alternative_without_its_menu(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    let at = r.tab(1).center();
+    r.cx.simulate_click(at, Modifiers::control());
+    r.frames();
+    assert_eq!(r.open_name(), "Slow");
+    assert!(!r.is_shown("Rename"));
+    r.right_click_tab(0);
+    assert!(r.is_shown("Rename"));
+}
+
 #[gpui::test]
 fn the_menu_of_a_tab_is_about_that_one(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow", "Short", "Live"], cx);
@@ -611,9 +624,7 @@ fn the_menu_of_a_tab_is_about_that_one(cx: &mut TestAppContext) {
     assert_eq!(r.shown_names(), ["Main", "Slow", "Short", "Live"]);
 
     let at = r.tab(1).center();
-    let control = Modifiers::control();
-    r.cx.simulate_mouse_down(at, MouseButton::Left, control);
-    r.cx.simulate_mouse_up(at, MouseButton::Left, control);
+    context_click(r.cx, at);
     r.frames();
     r.click_and_draw("Delete");
     assert_eq!(r.shown_names(), ["Main", "Short", "Live"]);

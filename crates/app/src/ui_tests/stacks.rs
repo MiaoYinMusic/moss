@@ -88,13 +88,6 @@ pub(super) fn shift() -> Modifiers {
     }
 }
 
-pub(super) fn command() -> Modifiers {
-    Modifiers {
-        platform: true,
-        ..Default::default()
-    }
-}
-
 pub(super) fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
     r.pick(first, Modifiers::default());
     if first != last {
@@ -147,7 +140,7 @@ fn an_unsteady_press_does_not_change_the_mix_or_send_an_edit(cx: &mut TestAppCon
     };
     wobble(&mut r, 4, 80., 20.);
     wobble(&mut r, 1, 40., 60.);
-    r.pick(4, command());
+    r.pick(4, MOUSE_COMMAND);
     wobble(&mut r, 1, 40., 20.);
     let arrow = r.header(1, 15., 39.);
     r.click(arrow);
@@ -159,7 +152,7 @@ fn a_selected_stack_and_its_children_do_not_count_as_drop_targets(cx: &mut TestA
     let mut r = Rig::new(cx);
     let main = stack(&mut r, 3, 4);
     r.pick(1, Modifiers::default());
-    r.pick(3, command());
+    r.pick(3, MOUSE_COMMAND);
     let (from, to) = (r.header(1, 40., 39.), r.header(3, 40., 10.));
     r.drag(from, to);
     let [synth, drums, bass, guitar, keys, strings] = [1, 2, 3, 4, 5, 6].map(TrackId::from_raw);

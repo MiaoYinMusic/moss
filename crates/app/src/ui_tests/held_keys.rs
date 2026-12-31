@@ -11,8 +11,7 @@ use crate::timeline::Tool;
 use crate::widgets;
 
 pub(super) fn as_on_x11(rig: &mut Rig) {
-    rig.cx
-        .update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+    rig.cx.update(|_, cx| crate::app_menu::pretend_x11(cx));
 }
 
 /// About as long as X11 waits before the first repeat, and then more of them. With the first press
