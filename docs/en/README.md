@@ -45,5 +45,6 @@ Choose a topic by task. Settings and menu names are those of Moss in English. If
 - [Plug-in hosting](development/plug-in-hosting.md) covers plug-in processes, processors and settings.
 - [Updates](development/updates.md) covers building, signing, notarizing and installing Moss.
 - [UI tests](development/ui-tests.md) explains how to run checks and write scripts for one or two people.
+- [Virtual audio interface](development/virtual-interface.md) checks inputs with an interface that nobody has to own.
 - [Motion](development/motion.md) says when something in the window may move, for how long and how to check it.
 - [Prototype report](development/prototype.md) gives the first measurements for the timeline, audio and plug-ins.

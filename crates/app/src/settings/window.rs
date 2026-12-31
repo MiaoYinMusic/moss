@@ -1021,7 +1021,11 @@ impl SettingsWindow {
             .child(div().w(px(320.0)).child(menu))
             .child(widgets::findable(
                 hint(details.clone()).relative(),
-                format!("{id}-details"),
+                if output {
+                    "output-details"
+                } else {
+                    "input-details"
+                },
                 details,
             ))
     }
