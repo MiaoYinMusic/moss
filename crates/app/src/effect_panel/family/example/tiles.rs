@@ -892,6 +892,15 @@ mod tests {
             click(cx, "pad-0");
             paint(cx);
             assert!(cx.debug_bounds("card-over-the-stage").is_none());
+            // The presets lie at the same place, so one of the two goes.
+            cx.update(|w, cx| panels.update(cx, |panels, cx| panels.search(w, cx)));
+            paint(cx);
+            cx.update(|w, cx| view.update(cx, |p, cx| p.toggle_card(&SOUNDS, w, cx)));
+            paint(cx);
+            assert!(cx.debug_bounds("card-over-the-stage").is_some());
+            assert!(!cx.read(|cx| view.read(cx).is_browsing()));
+            click(cx, "example-Sounds");
+            paint(cx);
             // And Escape gives up only the card.
             click(cx, "example-Sounds");
             paint(cx);

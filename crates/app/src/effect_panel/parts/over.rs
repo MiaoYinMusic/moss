@@ -325,8 +325,7 @@ impl Panel {
             });
             // Who tries sounds goes on when he starts the song in the bars above.
             let in_bars = e.position.y <= px(BARS_HEIGHT);
-            // The press belongs to a list that lies over the card.
-            if !is_free && !in_bars && !p.parameters.read(cx).has_menu() {
+            if !is_free && !in_bars {
                 p.close_card(true, cx);
             }
         });

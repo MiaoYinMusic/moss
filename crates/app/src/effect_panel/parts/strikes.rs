@@ -470,6 +470,20 @@ mod tests {
     }
 
     #[test]
+    fn a_track_that_was_made_anew_is_heard_from_its_beginning() {
+        let mut stand = Stand::new(&[]);
+        let mut strikes = open(&stand);
+        for key in 60..64 {
+            stand.press(Q, key, 100, false);
+        }
+        stand.picture(&mut strikes, None);
+        let mut stand = Stand::new(&[]);
+        stand.press(Q, 72, 100, false);
+        assert!(stand.picture(&mut strikes, None));
+        assert!(keys(&strikes.held).contains(&72));
+    }
+
+    #[test]
     fn an_effect_that_is_off_lets_all_notes_go() {
         let mut stand = Stand::new(&[]);
         let mut strikes = open(&stand);
