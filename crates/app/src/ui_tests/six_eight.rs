@@ -9,7 +9,7 @@ const EIGHTH: Ticks = TICKS_PER_QUARTER / 2;
 
 impl Rig<'_> {
     fn count_in(&mut self, beats: u8, unit: u8) {
-        self.edit(|e| drop(e.set_signature(0, TimeSignature::new(beats, unit)).unwrap()));
+        self.edit(|e| e.set_signature(0, TimeSignature::new(beats, unit)).unwrap());
     }
 
     fn divide(&mut self, division: u8) {

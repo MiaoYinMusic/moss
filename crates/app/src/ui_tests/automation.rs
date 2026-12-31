@@ -1214,7 +1214,7 @@ fn a_fast_option_pencil_stroke_holds_each_grid_step(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_steps_of_the_option_pencil_are_beats_if_the_division_does_not_fit(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.edit(|e| drop(e.set_signature(0, TimeSignature::new(6, 8)).unwrap()));
+    r.edit(|e| e.set_signature(0, TimeSignature::new(6, 8)).unwrap());
     r.timeline.update(r.cx, |t, _| t.grid.division = 12);
     let lane = r.pan_lane();
     r.click_widget("tool-pencil");
