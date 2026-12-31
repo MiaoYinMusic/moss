@@ -140,6 +140,10 @@ fn with_copies(e: &Editor) -> Option<(Project, Copies)> {
             let copy = ObjectId::from_raw((7 << 124) + copies.len() as u128);
             copies.insert((clip.id, track.id), ClipId(copy));
             for (field, entry) in document.record(clip.id.0).unwrap().entries() {
+                if field == Field::VERSION {
+                    // Chosen while somebody else moved the region up. It does not count there.
+                    continue;
+                }
                 let value = match &entry.value {
                     Value::Loop(_) if clip.looped != Loop::Off => until.clone(),
                     Value::Placement(place) => Value::Placement(Placement {
