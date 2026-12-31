@@ -5,7 +5,7 @@ use std::ptr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use gpui::{App, CursorStyle, Hsla, Rgba, Task, Window};
+use gpui::{App, CursorStyle, Hsla, Pixels, Rgba, Size, Task, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::widgets::icons::Icon;
@@ -71,6 +71,11 @@ unsafe extern "C" {
     ) -> i8;
     #[link_name = "objc_msgSend"]
     fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn set_place(receiver: Object, selector: Object, place: Place);
+    // Only on Apple silicon does it return a rectangle like any other value, and Moss needs that.
+    #[link_name = "objc_msgSend"]
+    fn send_for_frame(receiver: Object, selector: Object) -> Frame;
 }
 
 /// Whether [`trash`] can move it there. Almost every disk of a Mac has a Trash. For one without,
@@ -117,11 +122,20 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// An `NSPoint`.
+/// An `NSPoint` or an `NSSize`.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Place {
     x: f64,
     y: f64,
+}
+
+/// An `NSRect`. Its place is the lower left corner.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    at: Place,
+    size: Place,
 }
 
 // ---- blocks --------------------------------------------------------------------
@@ -232,13 +246,74 @@ unsafe fn submenu(menu: Object, title: &str) -> Object {
     }
 }
 
+/// The `NSWindow`, which a hidden Moss does not have.
+fn native_window(window: &Window) -> Option<Object> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: the view is alive, as the borrowed window owns it, and this is the main thread,
+    // where GPUI keeps its windows. The method takes nothing and returns an object.
+    let native = unsafe {
+        send(
+            handle.ns_view.as_ptr(),
+            sel_registerName(c"window".as_ptr()),
+        )
+    };
+    (!native.is_null()).then_some(native)
+}
+
+/// Says how small a window may become, which GPUI only does when it opens it. One that `has_grown`
+/// also comes back onto its screen.
+pub fn settle_window(window: &Window, least: Size<Pixels>, has_grown: bool, cx: &App) {
+    let Some(native) = native_window(window) else {
+        return;
+    };
+    let least = Place {
+        x: least.width.into(),
+        y: least.height.into(),
+    };
+    // SAFETY: the window is alive. The task releases it.
+    let native = unsafe { objc_retain(native) } as usize;
+    // GPUI changes the size in such a task, too, and this one comes after it. A window that moves
+    // tells GPUI at once, which is busy until then.
+    let task = async move {
+        let native = native as Object;
+        // SAFETY: the executor of GPUI for the foreground runs this on the main thread, and the
+        // window is retained. The methods have the signatures that the names of the functions say.
+        unsafe {
+            let selector = |name: &std::ffi::CStr| sel_registerName(name.as_ptr());
+            set_place(native, selector(c"setContentMinSize:"), least);
+            let screen = send(native, selector(c"screen"));
+            if has_grown && !screen.is_null() {
+                let frame = send_for_frame(native, selector(c"frame"));
+                let visible = send_for_frame(screen, selector(c"visibleFrame"));
+                set_place(native, selector(c"setFrameOrigin:"), inside(frame, visible));
+            }
+            objc_release(native);
+        }
+    };
+    cx.foreground_executor().spawn(task).detach();
+}
+
+/// Where a window lies inside of its screen. If it is too large for that, its title bar does.
+fn inside(window: Frame, screen: Frame) -> Place {
+    let within = |at: f64, size: f64, from: f64, length: f64| at.min(from + length - size);
+    Place {
+        x: within(window.at.x, window.size.x, screen.at.x, screen.size.x).max(screen.at.x),
+        y: within(
+            window.at.y.max(screen.at.y),
+            window.size.y,
+            screen.at.y,
+            screen.size.y,
+        ),
+    }
+}
+
 /// Gives the title bar the colour of what is below it, and white text. GPUI can
 /// only make it disappear.
 pub fn colour_title_bar(window: &Window, color: Hsla) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+    let Some(native) = native_window(window) else {
         return;
     };
     let Rgba { r, g, b, .. } = color.into();
@@ -247,14 +322,9 @@ pub fn colour_title_bar(window: &Window, color: Hsla) {
         // SAFETY: the name ends with a zero.
         unsafe { sel_registerName(name.as_ptr()) }
     };
-    // SAFETY: the view is alive, as the borrowed window owns it, and this is the main
-    // thread, where GPUI keeps its windows. The methods have the signatures that the
-    // names of the functions say. The window keeps the two objects that it is given.
+    // SAFETY: see `native_window`. The methods have the signatures that the names of the
+    // functions say. The window keeps the two objects that it is given.
     unsafe {
-        let native = send(handle.ns_view.as_ptr(), selector(c"window"));
-        if native.is_null() {
-            return;
-        }
         let color = send_rgba(
             objc_getClass(c"NSColor".as_ptr()),
             selector(c"colorWithSRGBRed:green:blue:alpha:"),
@@ -662,6 +732,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_window_that_has_grown_comes_back_onto_its_screen() {
+        let frame = |x: f64, y: f64, width: f64, height: f64| Frame {
+            at: Place { x, y },
+            size: Place {
+                x: width,
+                y: height,
+            },
+        };
+        // A second screen, left of the first one, with a Dock below.
+        let screen = frame(-1920., 70., 1920., 985.);
+        for (window, (x, y)) in [
+            (frame(-1500., 200., 700., 400.), (-1500., 200.)),
+            (frame(-600., 800., 700., 400.), (-700., 655.)),
+            (frame(-2000., 0., 700., 400.), (-1920., 70.)),
+            (frame(-1000., 0., 2000., 1200.), (-1920., -145.)),
+        ] {
+            assert_eq!(inside(window, screen), Place { x, y });
+        }
+    }
+
     /// Otherwise it would be higher each time its project is opened. Only on Apple silicon does
     /// `objc_msgSend` return a rectangle like any other value.
     #[cfg(target_arch = "aarch64")]
@@ -703,7 +794,9 @@ mod tests {
             width: 1200.0,
             height: 700.0,
         };
-        let style = match crate::application::title_bar(String::new()).appears_transparent {
+        let style = match crate::application::title_bar(String::new(), Default::default())
+            .appears_transparent
+        {
             true => WINDOW | FULL_SIZE_CONTENT,
             false => WINDOW,
         };

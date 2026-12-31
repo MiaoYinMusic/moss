@@ -337,6 +337,10 @@ impl Pasted {
 }
 
 impl RegionDrag {
+    pub(super) fn sets_fade(self) -> bool {
+        matches!(self.part, Part::Fade { .. })
+    }
+
     pub fn moves_pitch(self) -> bool {
         matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
     }

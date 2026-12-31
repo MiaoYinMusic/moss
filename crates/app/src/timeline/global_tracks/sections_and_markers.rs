@@ -429,7 +429,7 @@ impl Timeline {
                 if let Some(it) = grabbed.iter().find(|it| it.id == drag.grabbed) {
                     self.go_to(it.time.start, cx);
                 }
-            } else if !widgets::adds_to_selection(modifiers) {
+            } else if !self.ctrl.adds_to_selection(modifiers) {
                 self.select_box(drag.grabbed, false, cx);
             }
             return;

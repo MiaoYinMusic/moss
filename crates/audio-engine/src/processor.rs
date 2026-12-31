@@ -27,7 +27,7 @@ pub fn is_usable(sample: f32) -> bool {
 ///
 /// 1. The processor is created and activated on the main thread.
 /// 2. It is sent to the audio thread, which is then the only caller of the
-///    methods below.
+///    methods below. For a file, threads take turns, one at a time.
 /// 3. When replaced, it is sent back and dropped on the main thread. It is
 ///    never dropped on the audio thread, so `Drop` may deactivate and free.
 ///

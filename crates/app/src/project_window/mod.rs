@@ -42,8 +42,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
-    StyleRefinement, Task, Window, div, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, SharedString, StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_media_files::{MediaError, midi_file};
 use moss_project_model::{
@@ -90,7 +90,7 @@ use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
-use crate::{application, file_dialogs, widgets, widgets::theme};
+use crate::{application, file_dialogs, interface_size, widgets, widgets::theme};
 
 /// How often the session is looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
@@ -117,7 +117,7 @@ enum ImportFile {
 
 pub struct ProjectWindow {
     pub focus: FocusHandle,
-    mixer_focus: FocusHandle,
+    pub(crate) mixer_focus: FocusHandle,
     pub document: Entity<Workspace>,
     pub timeline: Entity<Timeline>,
     pub layout: Layout,
@@ -700,11 +700,16 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         let transport = w.session().transport();
         let (cycle, cycle_is_on) = w.session().personal_cycle();
-        let Bounds { origin, size } = window.window_bounds().get_bounds();
+        let factor = interface_size::of(cx);
+        let bounds = window.window_bounds().get_bounds();
+        let Bounds { origin, size } = bounds.map(|v| factor.to_system(v));
+        // Only changes that can be saved should write window state.
+        let mut layout = self.layout.clone();
+        layout.show_lower(layout.lower);
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
             playhead: w.session().resting_playhead() as Ticks,
-            layout: self.layout.clone(),
+            layout,
             view: self.timeline.read(cx).view(),
             cycle,
             cycle_is_on,
@@ -962,8 +967,7 @@ impl ProjectWindow {
             }
         });
         if matches!(event, RollEvent::Close) && self.layout.lower == Some(Lower::Editor) {
-            self.layout.lower = None;
-            self.focus_tracks(window, cx);
+            self.close_lower(window, cx);
         }
     }
 
@@ -1580,38 +1584,54 @@ impl ProjectWindow {
     }
 
     pub fn toggle_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.lower != Some(lower) {
-            return self.open_lower(lower, window, cx);
-        }
-        // Also ends what is heard of a note that is being held.
-        self.roll_event(&RollEvent::Close, window, cx);
-        self.leave_mixer(cx);
-        self.layout.lower = None;
-        self.focus_tracks(window, cx);
-    }
-
-    fn leave_mixer(&mut self, cx: &mut Context<Self>) {
-        if self.layout.lower == Some(Lower::Mixer) {
-            let mixer = &self.mixing.mixer;
-            mixer.update(cx, |mixer, cx| {
-                mixer.close_popups(cx);
-                mixer.let_go(cx);
-            });
-        }
+        let before = self.layout.lower;
+        self.layout.toggle_lower(lower);
+        self.lower_changed(before, window, cx);
     }
 
     pub fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
-        if lower != Lower::Mixer {
-            self.leave_mixer(cx);
+        let before = self.layout.lower;
+        self.layout.show_lower(Some(lower));
+        self.lower_changed(before, window, cx);
+    }
+
+    /// The close button of an editor puts the whole area away.
+    pub fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.layout.lower;
+        self.layout.show_lower(None);
+        self.lower_changed(before, window, cx);
+    }
+
+    /// Ends what goes on in the view that is gone, and gives the keys to the one that is there.
+    fn lower_changed(
+        &mut self,
+        before: Option<Lower>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if before != self.layout.lower {
+            self.splitter = None;
+            match before {
+                Some(Lower::Mixer) => self.mixing.mixer.update(cx, |mixer, cx| {
+                    mixer.close_popups(cx);
+                    mixer.let_go(cx);
+                }),
+                // Also ends what is heard of a note that is being held.
+                Some(Lower::Editor) => {
+                    self.roll.update(cx, |roll, cx| roll.cancel(cx));
+                    self.audio.update(cx, |audio, cx| audio.cancel(cx));
+                }
+                None => {}
+            }
         }
-        self.layout.lower = Some(lower);
-        let focus = match lower {
-            Lower::Editor if self.edits_audio(cx) => {
+        let focus = match self.layout.lower {
+            Some(Lower::Editor) if self.edits_audio(cx) => {
                 self.show_audio(cx);
                 self.audio.focus_handle(cx)
             }
-            Lower::Editor => self.roll.focus_handle(cx),
-            Lower::Mixer => self.mixer_focus.clone(),
+            Some(Lower::Editor) => self.roll.focus_handle(cx),
+            Some(Lower::Mixer) => self.mixer_focus.clone(),
+            None => return self.focus_tracks(window, cx),
         };
         focus.focus(window, cx);
         cx.notify();
@@ -2346,8 +2366,8 @@ impl Render for ProjectWindow {
             })
             .track_focus(&self.focus)
             // They change where files land, and the tool under the pointer.
-            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
-                this.timeline.update(cx, |_, cx| cx.notify());
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                (this.timeline).update(cx, |t, cx| t.keys_changed(event.modifiers, cx));
                 this.roll.update(cx, |_, cx| cx.notify());
                 this.audio.update(cx, |_, cx| cx.notify());
             }))

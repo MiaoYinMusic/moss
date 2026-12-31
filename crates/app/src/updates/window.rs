@@ -1,18 +1,20 @@
 //! The same window before and after installation.
 
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, FontStyle, FontWeight, Global, HighlightStyle,
-    InteractiveText, KeyDownEvent, LineFragment, Render, ScrollHandle, StyledText, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Context, Div, FocusHandle, FontStyle, FontWeight, Global, HighlightStyle, InteractiveText,
+    KeyDownEvent, LineFragment, Pixels, Render, ScrollHandle, Size, StyledText, TitlebarOptions,
+    Window, WindowOptions, div, prelude::*, px, size,
 };
 use moss_ui_kit::words::Text;
 
 use super::notes::{self, Block, Kind};
 use super::{Updates, Version};
 use crate::commands::as_mac;
+use crate::interface_size::{self, of};
 use crate::{application, widgets, widgets::theme};
 
 const WIDTH: f32 = 560.;
+pub const MIN_SIZE: Size<Pixels> = size(px(340.), px(160.));
 const BODY: f32 = 13.;
 const HEADING: f32 = 15.;
 const MONO: &str = if cfg!(target_os = "macos") {
@@ -36,9 +38,9 @@ enum Request {
 
 impl Global for Opening {}
 
-pub(super) struct NotesWindow {
+pub(crate) struct NotesWindow {
     pub title: String,
-    pub blocks: Vec<Block>,
+    pub(super) blocks: Vec<Block>,
     offer: Option<Version>,
     focus: FocusHandle,
     pub scroll: ScrollHandle,
@@ -114,8 +116,8 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
     };
     let bounds = size(px(WIDTH), height(&blocks, cx));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, bounds, cx))),
-        window_min_size: Some(size(px(340.), px(160.))),
+        window_bounds: Some(interface_size::centered(bounds, cx)),
+        window_min_size: Some(MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(title.clone().into()),
             ..Default::default()
@@ -170,7 +172,7 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
 fn height(blocks: &[Block], cx: &App) -> gpui::Pixels {
     let limit = cx
         .primary_display()
-        .map_or(px(600.), |d| d.bounds().size.height * 0.7);
+        .map_or(px(600.), |d| of(cx).to_moss(d.bounds().size.height) * 0.7);
     // Title, buttons and the padding above and below the notes.
     let mut height = px(144.);
     for block in blocks {

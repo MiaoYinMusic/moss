@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, render_offline_with};
@@ -99,6 +100,12 @@ pub(in crate::sounds) struct Written {
     /// Only for a freeze, which plays it at once.
     samples: Option<Arc<[f32]>>,
     _folder: Option<Arc<PrivateFolder>>,
+}
+
+/// How many threads help with a file that somebody waits for. More than seven bring almost
+/// nothing.
+fn helpers() -> usize {
+    thread::available_parallelism().map_or(0, |cores| (cores.get() - 1).min(7))
 }
 
 /// Made if it is not there.
@@ -580,8 +587,15 @@ impl Bouncing {
                 let task = Task::start(move |signals| {
                     let share = if meter.is_some() { 0.8 } else { 1.0 };
                     let go_on = |progress| signals.report(share * progress);
-                    let mut rendered =
-                        render_offline_with(&plan, processors, range, tail, SAMPLE_RATE, go_on);
+                    let mut rendered = render_offline_with(
+                        &plan,
+                        processors,
+                        range,
+                        tail,
+                        helpers(),
+                        SAMPLE_RATE,
+                        go_on,
+                    );
                     if !rendered.is_cancelled {
                         if let Some(meter) = meter {
                             rendered.samples.truncate(2 * rendered.tail_start);

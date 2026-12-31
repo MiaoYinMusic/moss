@@ -2469,6 +2469,7 @@ fn bus_cost() {
     }
 }
 
+mod helpers;
 mod note_path;
 mod punch;
 mod routing;

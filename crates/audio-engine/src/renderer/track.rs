@@ -363,6 +363,19 @@ pub(crate) struct Track {
     bypass_step: f32,
     /// Nothing was rendered yet, so nothing can click.
     is_unheard: bool,
+    /// How many nanoseconds our own devices take on the thread that renders, from this slot up to
+    /// the next plug-in. Only for the threads that share the work of a file, never for the sound.
+    pub costs: [u32; MAX_SLOTS],
+}
+
+/// How many nanoseconds a stretch takes on the thread that renders, after it has just taken `took`.
+/// On a slow core a helper needs up to four times as long. If that counted, the same work would wake
+/// more and more helpers.
+pub fn cost_for_renderer(before: u32, took: u32, is_helper: bool) -> u32 {
+    match is_helper {
+        true => before.clamp(took / 4, took),
+        false => took,
+    }
 }
 
 impl Track {
@@ -411,6 +424,7 @@ impl Track {
             peaks: [0.0; 2],
             bypass_step: (1.0 / (BYPASS_SECONDS * sample_rate)) as f32,
             is_unheard: true,
+            costs: [0; MAX_SLOTS],
         })
     }
 
@@ -891,31 +905,73 @@ impl Track {
         }
     }
 
-    /// Goes on with the block, and waits for processors until `until` at most.
-    /// Returns whether it is done.
-    pub fn go_on(&mut self, block: &Block, until: Instant, automation: &mut Automation) -> bool {
-        while let Some(slot) = self.slots.get_mut(self.stage) {
-            let [left, right] = &mut *self.signal;
-            let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
-            if let Some(processor) = &mut slot.processor {
-                if self.has_begun {
-                    if !processor.finish(until, left, right) {
-                        if super::now() < block.deadline {
-                            return false;
-                        }
-                        left.fill(0.0);
-                        right.fill(0.0);
-                    }
-                } else {
-                    let notes = match self.stage {
-                        0 => self.performance.events(),
-                        _ => &self.events,
-                    };
-                    processor.process(block.transport, notes, block.deadline, left, right);
-                }
+    /// Whether one of our own devices is next, so that nobody has to wait for it.
+    pub fn is_next_own(&self) -> bool {
+        self.stage < MAX_SLOTS && !self.has_begun
+    }
+
+    /// Plays our own devices, as far as the next processor that works elsewhere, and lets that
+    /// one begin. This touches nothing but the track and its state.
+    pub fn play_own(&mut self, block: &Block, automation: &mut Automation) {
+        while self.is_next_own() {
+            if let Some(processor) = &mut self.slots[self.stage].processor {
+                let notes = match self.stage {
+                    0 => self.performance.events(),
+                    _ => &self.events,
+                };
+                let [left, right] = &mut *self.signal;
+                let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
+                processor.process(block.transport, notes, block.deadline, left, right);
             }
             self.leave_slot(automation);
             self.begin(block, automation);
+        }
+    }
+
+    /// How many nanoseconds [`play_own`](Self::play_own) probably takes now.
+    pub fn cost(&self) -> u32 {
+        self.costs[self.stage]
+    }
+
+    /// Plays our own devices, and takes the time for the next [`cost`](Self::cost).
+    pub fn play_own_timed(&mut self, block: &Block, automation: &mut Automation, is_helper: bool) {
+        let (first, began) = (self.stage, Instant::now());
+        self.play_own(block, automation);
+        let took = began.elapsed().as_nanos() as u32;
+        self.costs[first] = cost_for_renderer(self.costs[first], took, is_helper);
+    }
+
+    /// Goes on with the block, and waits for processors until `until` at most.
+    /// Returns whether it is done.
+    ///
+    /// With helpers it also returns when one of our own devices follows on a plug-in, because
+    /// they can play that one.
+    pub fn go_on(
+        &mut self,
+        block: &Block,
+        until: Instant,
+        automation: &mut Automation,
+        has_helpers: bool,
+    ) -> bool {
+        self.play_own(block, automation);
+        while let Some(slot) = self.slots.get_mut(self.stage) {
+            let [left, right] = &mut *self.signal;
+            let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
+            if let Some(processor) = &mut slot.processor
+                && !processor.finish(until, left, right)
+            {
+                if super::now() < block.deadline {
+                    return false;
+                }
+                left.fill(0.0);
+                right.fill(0.0);
+            }
+            self.leave_slot(automation);
+            self.begin(block, automation);
+            if has_helpers && self.is_next_own() {
+                return false;
+            }
+            self.play_own(block, automation);
         }
         true
     }

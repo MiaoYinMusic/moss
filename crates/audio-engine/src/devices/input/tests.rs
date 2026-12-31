@@ -307,6 +307,84 @@ fn bare_input(channels: u16) -> (AudioInput, OfflineInput) {
     Engine::offline(Plan::default(), RATE).open_offline_input(10_000.0, channels, Duration::ZERO)
 }
 
+#[cfg(target_os = "linux")]
+mod streamed_inputs {
+    use cpal::DeviceDirection::Input;
+
+    use super::*;
+    use crate::devices::{input_devices, test_host};
+
+    #[test]
+    fn the_last_channel_behind_the_first_stream_is_metered_and_recorded() {
+        let id = test_host::MULTI_STREAM;
+        let _host = test_host::install(&[(id, Input)]);
+        let mut input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+
+        let mut take = input.start_take(InputChannels {
+            first: 11,
+            stereo: false,
+        });
+        let mut frames = [[0.0; 12]; 2];
+        frames[0][11] = 0.5;
+        frames[1][11] = -0.25;
+        test_host::record_a_buffer(&mut frames);
+        let mut levels = [0.0; 12];
+        levels[11] = 0.5;
+        assert_eq!(input.take_levels(), levels);
+        assert_eq!(read_all(&mut take), [0.5, -0.25]);
+    }
+
+    /// The input menu of a track goes by the list, and by the input while it is open. It must
+    /// not become shorter when somebody turns on monitoring.
+    #[test]
+    fn an_open_input_has_as_many_channels_as_the_list_names() {
+        let id = test_host::MULTI_STREAM;
+        let _host = test_host::install(&[(id, Input)]);
+        let listed = || {
+            let device = input_devices().into_iter().find(|d| d.id == id);
+            device.unwrap().channels
+        };
+        assert_eq!(listed(), 12);
+        let input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+        assert_eq!((listed(), input.info().channels), (12, 12));
+        drop(input);
+        assert_eq!(listed(), 12);
+    }
+
+    #[test]
+    fn a_device_that_refuses_all_its_channels_records_on_its_first_stream() {
+        let id = test_host::FIRST_STREAM_ONLY;
+        let _host = test_host::install(&[(id, Input)]);
+        let mut input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+        assert_eq!(test_host::refused_inputs(), [12]);
+        assert_eq!(input.info().channels, 2);
+
+        let mut take = input.start_take(STEREO);
+        test_host::record_a_buffer(&mut [[0.25, -0.5], [0.5, -0.25]]);
+        assert_eq!(read_all(&mut take), [0.25, -0.5, 0.5, -0.25]);
+    }
+
+    /// Most devices have one stream only. A second try would only take longer.
+    #[test]
+    fn a_device_with_one_stream_that_does_not_open_is_asked_once() {
+        let id = test_host::BUSY;
+        let _host = test_host::install(&[(id, Input)]);
+        assert!(open(Some(id), 256, Arc::default(), Arc::default()).is_err());
+        assert_eq!(test_host::refused_inputs(), [2]);
+    }
+}
+
+#[test]
+fn silent_buffers_are_counted_from_the_first_one() {
+    let (input, mut feed) = bare_input(1);
+    assert_eq!(input.buffers(), 0);
+    feed.feed(&[0.0; 100], ms(0));
+    assert_eq!(input.buffers(), 1);
+    feed.feed(&[0.0; 100], ms(10));
+    assert_eq!(input.buffers(), 2);
+    assert_eq!(input.take_levels(), [0.0]);
+}
+
 const MONO: InputChannels = InputChannels {
     first: 0,
     stereo: false,

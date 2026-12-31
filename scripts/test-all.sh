@@ -6,7 +6,8 @@
 # Returns 1 if anything fails. No agent, microphone or plug-in of others takes part.
 # On Linux it leaves out what scripts/linux-skips.txt names. On Windows it runs in Git Bash,
 # leaves out what scripts/windows-skips.txt names, too, and has no stories yet.
-# With MOSS_DRIVE_LANGUAGE=test the stories also look for forgotten and lost translations.
+# With MOSS_DRIVE_LANGUAGE=test the stories also look for forgotten and lost translations. With
+# MOSS_DRIVE_INTERFACE_SIZE=150 they run in a larger interface.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 unset CDPATH
@@ -19,11 +20,12 @@ out=$(cd "$out" && pwd) || exit
 # Settings of a trial by hand must not change what is tested here.
 timeout=${MOSS_DRIVE_TIMEOUT:-300}
 language=${MOSS_DRIVE_LANGUAGE:-}
+size=${MOSS_DRIVE_INTERFACE_SIZE:-}
 unset "${!MOSS_@}"
 # Python on Windows reads text in another encoding by itself.
 export PYTHONUTF8=1
 export MOSS_TEST_HIDDEN_EDITOR=1 MOSS_DRIVE_BUILD=0 MOSS_DRIVE_TIMEOUT=$timeout
-export MOSS_DRIVE_LANGUAGE=$language
+export MOSS_DRIVE_LANGUAGE=$language MOSS_DRIVE_INTERFACE_SIZE=$size
 
 # Each check has a process group of its own, which ends with this script.
 stop() {

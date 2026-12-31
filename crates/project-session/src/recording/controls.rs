@@ -449,6 +449,12 @@ impl Session {
         self.recording.input_levels()
     }
 
+    /// How many buffers have come from the input, silence too, while it is tested. A device that
+    /// sends nothing looks like a silent one in the levels.
+    pub fn tested_buffers(&self) -> Option<u64> {
+        self.recording.tested_buffers()
+    }
+
     /// The highest level that an armed track got from its input since the last call, left
     /// and right. `None` if it is not armed.
     pub fn take_input_level(&self, track: TrackId) -> Option<[f32; 2]> {
