@@ -2725,3 +2725,64 @@ fn what_arrives_on_a_track_that_came_back_does_not_go_with_it() {
         assert_eq!(*band.editors[0].project(), song, "{case}");
     }
 }
+
+#[test]
+fn undo_and_redo_never_cut_a_chord_that_somebody_added_since() {
+    for redoing in [false, true] {
+        for end in [BAR, 2 * BAR] {
+            let mut band = Band::new(2);
+            let chord = |symbol| crate::Chord::parse(symbol).unwrap();
+            let old = band.editors[0]
+                .add_chord(BAR, Some(BAR), chord("C"))
+                .unwrap();
+            band.sync_all();
+            match redoing {
+                true => drop(undo(&mut band.editors[0]).unwrap()),
+                false => band.editors[0].delete_chords(&[old]).unwrap(),
+            }
+            band.sync_all();
+            band.editors[1]
+                .add_chord(0, Some(end), chord("Am"))
+                .unwrap();
+            band.sync_all();
+            let played = band.editors[0].project().chords().to_vec();
+            assert_eq!((played[0].start, played[0].end()), (0, end));
+
+            let anna = &mut band.editors[0];
+            let result = if redoing { redo(anna) } else { undo(anna) };
+            band.sync_all();
+            for e in &band.editors {
+                assert_eq!(e.project().chord_at(0), Some(&played[0]));
+                let comes_back = e.project().chords().iter().any(|it| it.id == old);
+                assert_eq!(comes_back, end == BAR);
+            }
+            match result {
+                Err(EditError::UndoBlocked { who, .. }) => {
+                    assert_eq!((&*who, end), ("Ben", 2 * BAR))
+                }
+                result => assert_eq!((result.is_ok(), end), (true, BAR), "{result:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn undo_gives_a_later_chord_its_own_shorter_edge_back() {
+    let mut band = Band::new(2);
+    let chord = |symbol| crate::Chord::parse(symbol).unwrap();
+    let anna = &mut band.editors[0];
+    let old = anna.add_chord(4 * BAR, Some(BAR), chord("C")).unwrap();
+    anna.delete_chords(&[old]).unwrap();
+    let deletion = anna.history().last().unwrap().id;
+    band.sync_all();
+    let new = band.editors[1]
+        .add_chord(0, Some(BAR), chord("Am"))
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.resize_chord(new, 0, 2 * BAR).unwrap();
+    let longer = anna.history().last().unwrap().id;
+    anna.undo_changes(&[deletion, longer]).unwrap();
+    let ends: Vec<_> = anna.project().chords().iter().map(|it| it.end()).collect();
+    assert_eq!(ends, [BAR, 5 * BAR]);
+}

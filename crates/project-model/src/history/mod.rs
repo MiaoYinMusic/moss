@@ -10,9 +10,9 @@ use crate::project::build_project::slot_settings;
 use crate::project::takes::{entry_of_take, folder_of, source_of_take};
 use crate::project::value::Birth;
 use crate::{
-    Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, ControlKind, Document, Field,
-    ObjectId, PersonId, Project, SendId, Slot, SlotId, SourceId, Take, TakeFolderId, TrackId,
-    TrackKind, Value,
+    Author, Automated, Change, ChangeId, ChangeKind, ChordSpan, ClipId, CompId, ControlKind,
+    Document, Field, ObjectId, PersonId, Project, SendId, Slot, SlotId, SourceId, Take,
+    TakeFolderId, TrackId, TrackKind, Value,
 };
 
 mod change_queries;
@@ -1111,8 +1111,11 @@ impl Editor {
             for id in &undone {
                 editor.check_untouched(*id, by, true, &HashSet::new())?;
             }
+            let chords = editor.project.chords().to_vec();
             let first = undone.first().copied().unwrap_or(undo);
-            editor.restore(first, &[undo], values, &HashSet::new(), by, true)
+            editor.restore(first, &[undo], values, &HashSet::new(), by, true)?;
+            let oldest = undone.iter().copied().min().unwrap_or(undo);
+            editor.check_later_chords(&chords, oldest, by, Some(undo))
         })?;
         Ok(label)
     }
@@ -1226,6 +1229,7 @@ impl Editor {
         }
         let undone = self.history.undone();
         let result = self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
+            let chords = editor.project.chords().to_vec();
             let (mut notices, mut gone_steps) = (LeftOut::new(), Vec::new());
             let mut came_back = HashSet::new();
             for id in ids {
@@ -1441,6 +1445,9 @@ impl Editor {
                         }
                     }
                 }
+            }
+            if let Some(oldest) = gone_steps.iter().copied().min() {
+                editor.check_later_chords(&chords, oldest, by, None)?;
             }
             check(&editor.project)?;
             Ok(notices)
@@ -1795,6 +1802,35 @@ impl Editor {
             {
                 let what = format!("has written {}", self.describe(chord.id.0));
                 return Err(self.blocked(Some(who), what));
+            }
+        }
+        Ok(())
+    }
+
+    /// A chord that comes back must not cut or hide one that somebody else has added since the
+    /// step `first`, or since it was undone by `redo`.
+    fn check_later_chords(
+        &self,
+        before: &[ChordSpan],
+        first: ChangeId,
+        by: UndoBy,
+        redo: Option<ChangeId>,
+    ) -> Result<(), EditError> {
+        let after: HashMap<_, _> = self.project.chords().iter().map(|c| (c.id, c)).collect();
+        for chord in before {
+            let shown = after.get(&chord.id);
+            if shown.is_some_and(|now| now.length >= chord.length) {
+                continue;
+            }
+            let Some(birth) = self.document.entry(chord.id.0, Field::BIRTH) else {
+                continue;
+            };
+            let is_later = self.later_work(birth.origin, first, by)
+                || self.has_come_since(birth.origin, redo.unwrap_or(first), by, redo.is_some());
+            // The step may give the chord its own edges back.
+            if is_later && !self.has_just_written(chord.id.0) {
+                let what = format!("has changed {} since", self.describe(chord.id.0));
+                return Err(self.blocked(Some(birth.origin), what));
             }
         }
         Ok(())

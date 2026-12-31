@@ -1462,6 +1462,12 @@ impl Editor {
         });
     }
 
+    /// Whether the edit that is being made has written something of this object.
+    pub(crate) fn has_just_written(&self, object: ObjectId) -> bool {
+        let writes = self.draft.iter().flat_map(|draft| &draft.change.writes);
+        writes.into_iter().any(|write| write.object == object)
+    }
+
     pub(crate) fn label_of_draft(&self) -> &str {
         let draft = self.draft.as_ref();
         draft.map_or("", |draft| &draft.change.label)
