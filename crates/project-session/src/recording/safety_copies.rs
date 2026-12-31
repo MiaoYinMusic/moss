@@ -387,8 +387,10 @@ fn flush_all(
 ) -> Result<Vec<FileHash>, MediaError> {
     let mut found = Vec::new();
     for (copy, file) in audio {
-        // A power cut can take back the name of a file whose contents are on the disk.
-        if !store.contains(&media_hash(*file)) {
+        // A power cut can take back the name of a file whose contents are on the disk. And a disk
+        // or a backup can leave half a file under the right name. The copy goes after this, so a
+        // look at the name is not enough.
+        if !store.verify(&media_hash(*file))? {
             if file_hash(store.put_file(copy)?) != *file {
                 return Err(io::Error::from(io::ErrorKind::InvalidData).into());
             }

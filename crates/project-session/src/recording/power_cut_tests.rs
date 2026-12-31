@@ -17,7 +17,7 @@ use moss_project_model::{
 use super::capture_tests::send;
 use super::*;
 use crate::state::media_hash;
-use crate::support::{Rig, TICK, TempFolder, hold, wait_for_message};
+use crate::support::{Rig, TICK, TempFolder, hold, peak, wait_for_message};
 use crate::test_server::TestServer;
 use crate::{AutomationMode, FileState, ParameterEdit, Session, SharingStatus};
 
@@ -827,6 +827,91 @@ fn a_copy_that_outlives_the_flush_goes_without_a_word() {
         remove_audio(&player.rig);
         check(&player.rig, whole, Left::InSong, &take, &case);
     }
+}
+
+/// The power has gone just after a voice has landed. The song has only the first half of its
+/// audio file, and the safety copy is whole. Returns both files.
+fn left_with_half_a_voice() -> (Rig, FileHash, PathBuf, PathBuf) {
+    let mut player = Player::new(What::Voice, How::Straight);
+    player.record();
+    player.stop();
+    let project = player.rig.project();
+    let clip = project.clips().next().unwrap();
+    let file = project.recording(clip.source).unwrap().file;
+    let audio = player.rig.core.store.path(&media_hash(file)).unwrap();
+    let next = left_by_a_cut(&player.rig, log_length(&player.rig));
+    // That has asked the disk already and removed the copy.
+    let unfinished = Path::new("Song.moss/unfinished");
+    let copies_of_player = player.rig.folder().join(unfinished);
+    copy_folder(&copies_of_player, &next.folder().join(unfinished));
+    let audio = next.song().join("files").join(audio.file_name().unwrap());
+    let half = File::options().write(true).open(&audio).unwrap();
+    half.set_len(half.metadata().unwrap().len() / 2).unwrap();
+    let mut copies = copies(&next).into_iter();
+    let copy = copies.find(|it| it.extension().is_some_and(|it| it == "caf"));
+    (next, file, audio, copy.unwrap())
+}
+
+#[test]
+fn half_an_audio_file_in_the_song_is_replaced_before_its_copy_goes() {
+    let (mut next, file, ..) = left_with_half_a_voice();
+    next.open();
+    let disk = Held::by(&mut next);
+    wait_for_message([&mut next], "the disk is asked", |_| {
+        disk.waits_for_an_answer()
+    });
+    assert!(!next.core.store.verify(&media_hash(file)).unwrap());
+    disk.answer(true);
+    wait_for_message([&mut next], "Moss knows", |[rig]| {
+        !rig.recording.copies.is_flushing()
+    });
+    assert!(next.core.store.verify(&media_hash(file)).unwrap());
+    assert!(copies(&next).is_empty());
+    assert_eq!(next.project().clips().count(), 1);
+    assert!(next.interrupted_recordings().is_empty());
+}
+
+#[test]
+fn a_take_with_half_its_audio_file_plays_again() {
+    let (mut next, file, ..) = left_with_half_a_voice();
+    next.open();
+    let disk = Held::by(&mut next);
+    wait_for_message([&mut next], "Moss cannot read half a file", |[rig]| {
+        rig.file_state(file) == FileState::Damaged && disk.waits_for_an_answer()
+    });
+    disk.answer(true);
+    wait_for_message([&mut next], "the whole file is there", |[rig]| {
+        rig.file_state(file) == FileState::Ready
+    });
+    next.play_from(BAR + BEAT + BEAT / 2);
+    assert!(peak(&next.play_for(Duration::from_millis(250))) > 0.01);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_stays_if_half_an_audio_file_cannot_be_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut next, file, audio, copy) = left_with_half_a_voice();
+    let whole = fs::read(&copy).unwrap();
+    let files = audio.parent().unwrap();
+    let allow = |mode| fs::set_permissions(files, fs::Permissions::from_mode(mode)).unwrap();
+    next.open();
+    let disk = Held::by(&mut next);
+    allow(0o555);
+    disk.answer(true);
+    wait_for_message([&mut next], "the disk refuses", |[rig]| {
+        told(rig) == [REFUSED]
+    });
+    allow(0o755);
+    assert_eq!(fs::read(&copy).unwrap(), whole);
+
+    next.advance(Duration::from_secs(11));
+    disk.answer(true);
+    wait_for_message([&mut next], "Moss has tried again", |[rig]| {
+        copies(rig).is_empty()
+    });
+    assert!(next.core.store.verify(&media_hash(file)).unwrap());
 }
 
 /// Before Save As, Moss waits for the disk, and that can bring back an audio file whose name a
