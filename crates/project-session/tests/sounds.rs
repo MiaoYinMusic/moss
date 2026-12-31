@@ -465,6 +465,94 @@ fn closing_keeps_the_last_turn_of_a_knob() {
 }
 
 #[test]
+fn closing_keeps_an_edit_that_the_open_plugin_did_not_report() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let original = state(&rig, slot);
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    rig.plugin().turn_silently(7);
+    rig.close();
+
+    rig.open();
+    rig.until("it is ready", |session| is_ready(session, slot));
+    assert_eq!(rig.plugin().knob(), 7);
+    let saved = state(&rig, slot);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), original);
+    rig.redo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), saved);
+}
+
+#[test]
+fn closing_after_undo_does_not_save_the_previous_plugin_state() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let original = state(&rig, slot);
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    rig.plugin().turn_knob(5);
+    rig.until("the knob is saved", |session| {
+        state(session, slot) != original
+    });
+    rig.plugin().turn_silently(9);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), original);
+    assert_eq!(
+        rig.plugin().knob(),
+        9,
+        "the plug-in has yet to restore Undo"
+    );
+    rig.close();
+
+    rig.open();
+    assert_eq!(state(&rig, slot), original);
+}
+
+#[test]
+fn a_silent_plugin_edit_stays_in_the_alternative_where_it_was_made() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let original = state(&rig, slot);
+    let slow = rig.new_alternative("Slow").unwrap();
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    rig.plugin().turn_silently(7);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    rig.close();
+
+    rig.open();
+    assert_eq!(state(&rig, slot), original);
+    rig.open_alternative(slow).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    assert_eq!(rig.plugin().knob(), 7);
+}
+
+#[test]
+fn closing_names_an_open_plugin_whose_silent_edit_cannot_be_saved() {
+    for saving in [Saving::Refused, Saving::NoAnswer] {
+        let mut rig = Rig::new("Anna");
+        let (_, slot, _) = song(&mut rig);
+        rig.open_plugin_window(slot).unwrap();
+        rig.until("the window is open", |session| {
+            session.slot_state(slot).window_is_open
+        });
+        let plugin = rig.plugin();
+        plugin.turn_silently(7);
+        plugin.saving.set(saving);
+        let told = rig.try_to_close().unwrap().unwrap();
+        assert!(told.contains("last settings of “Fake Organ” on “Keys”"));
+    }
+}
+
+#[test]
 fn closing_names_a_plugin_that_does_not_give_its_settings() {
     let mut rig = Rig::new("Anna");
     let (track, organ, _) = song(&mut rig);

@@ -1796,6 +1796,135 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
 }
 
 #[test]
+fn closing_reads_the_open_plugin_again_after_an_older_snapshot() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the settings are saved and the window is open", |session| {
+        state(session, slot).is_some() && session.slot_state(slot).window_is_open
+    });
+    let plugin = stage.rig.plugin();
+    plugin.turn_knob(5);
+    plugin.keeps_settings.set(true);
+    stage.rig.sounds.slots.hurry();
+    stage.tick(&[]);
+    assert!(!stage.rig.sounds.slots.is_saved());
+    plugin.turn_silently(9);
+    plugin.keeps_settings.set(false);
+    drop(plugin);
+    stage.rig.close();
+
+    stage.rig.open();
+    stage
+        .rig
+        .until("it has started again", |session| is_ready(session, slot));
+    assert_eq!(stage.rig.plugin().knob(), 9);
+}
+
+#[test]
+fn closing_can_save_settings_that_an_earlier_pair_did_not_confirm() {
+    use super::plugins::live_instance::Phase;
+
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the settings are saved and the window is open", |session| {
+        state(session, slot).is_some() && session.slot_state(slot).window_is_open
+    });
+    let plugin = stage.rig.plugin();
+    plugin.turn_silently(5);
+    plugin.keeps_settings.set(true);
+    let live = stage
+        .rig
+        .sounds
+        .slots
+        .live
+        .iter_mut()
+        .find(|live| live.slot == slot)
+        .unwrap();
+    let Phase::Running(running) = &mut live.phase else {
+        panic!("the plug-in is running");
+    };
+    running.keeper.as_mut().unwrap().look(&*running.plugin);
+    stage.tick(&[]);
+    plugin.turn_silently(9);
+    plugin.keeps_settings.set(false);
+    drop(plugin);
+    stage.rig.close();
+
+    stage.rig.open();
+    stage
+        .rig
+        .until("it has started again", |session| is_ready(session, slot));
+    assert_eq!(stage.rig.plugin().knob(), 9);
+}
+
+#[test]
+fn closing_after_undo_discards_a_pending_snapshot_of_the_previous_state() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the settings are saved and the window is open", |session| {
+        state(session, slot).is_some() && session.slot_state(slot).window_is_open
+    });
+    let original = state(&stage.rig, slot);
+    let plugin = stage.rig.plugin();
+    plugin.turn_knob(5);
+    stage.until("the knob is saved", |session| {
+        state(session, slot) != original
+    });
+    plugin.turn_knob(9);
+    plugin.keeps_settings.set(true);
+    stage.rig.sounds.slots.hurry();
+    stage.tick(&[]);
+    stage
+        .rig
+        .undo(moss_project_model::UndoScope::Everything)
+        .unwrap();
+    assert_eq!(state(&stage.rig, slot), original);
+    plugin.keeps_settings.set(false);
+    drop(plugin);
+    stage.rig.close();
+
+    stage.rig.open();
+    assert_eq!(state(&stage.rig, slot), original);
+}
+
+#[test]
+fn closing_an_open_plugin_without_a_reported_edit_checks_that_its_settings_match() {
+    for reports_late in [false, true] {
+        let (host, mut stage) = moody();
+        let (_, slot, _) = stage.add_song("Keys", 1);
+        stage.rig.open_plugin_window(slot).unwrap();
+        stage.until("the settings are saved and the window is open", |session| {
+            state(session, slot).is_some() && session.slot_state(slot).window_is_open
+        });
+        let started = state(&stage.rig, slot);
+        let changes = stage.rig.history().len();
+        host.mood.is_forgetful.set(true);
+        if reports_late {
+            let plugin = host.fakes.running().remove(0);
+            let weak = Rc::downgrade(&plugin);
+            plugin.meanwhile.set(Some(Box::new(move || {
+                let plugin = weak.upgrade().unwrap();
+                plugin.turn_knob(plugin.knob());
+            })));
+        }
+        let warning = stage.rig.try_to_close().unwrap();
+        if reports_late {
+            assert!(warning.unwrap().contains("last settings of “Fake Organ”"));
+        } else {
+            assert_eq!(warning, None);
+        }
+        assert_eq!(host.mood.count.get(), 2, "two different reads");
+
+        stage.rig.open();
+        assert_eq!(state(&stage.rig, slot), started);
+        assert_eq!(stage.rig.history().len(), changes);
+    }
+}
+
+#[test]
 fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
     // How long it waits, in tenths of a second, if so much is missing after each of them.
     let waits = |left: fn(usize) -> [usize; 3]| {

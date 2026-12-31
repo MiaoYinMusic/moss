@@ -544,12 +544,13 @@ impl Live {
         {
             return Some(Event::First(settings));
         }
-        if running.parameters.waiting_for_agent() && keeper.is_settled() {
+        if running.parameters.waiting_for_agent() && !keeper.is_hurrying() {
             // The ordered state request behind the set owns this revision.
             // A background save would consume it under the wrong name.
             return None;
         }
-        match keeper.tick(&*running.plugin, store, now)? {
+        let parameters_are_set = !running.parameters.is_setting();
+        match keeper.tick(&*running.plugin, store, now, parameters_are_set)? {
             // What has come from the project meanwhile counts.
             Ok(_) if !has_settings => {
                 keeper.take_author();
@@ -635,6 +636,18 @@ impl Live {
         self.keeper().is_some_and(is_unsaved)
             || (self.running()).is_some_and(|running| running.parameters.is_setting())
             || self.owes_first()
+    }
+
+    pub fn look_in_open_editor(&mut self) {
+        if self.is_mine
+            && self.device.plugin().is_some()
+            && let Phase::Running(running) = &mut self.phase
+            && running.has(self.settings)
+            && running.plugin.is_editor_open()
+            && let Some(keeper) = &mut running.keeper
+        {
+            keeper.look_after_pending();
+        }
     }
 
     /// See [`PluginStateSaver::hurry`].

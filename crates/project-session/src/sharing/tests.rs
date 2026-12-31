@@ -363,12 +363,15 @@ fn cancelling_close_keeps_the_settings_warning_until_sent() {
     }
     let (mut rig, _server, _relay) = on_server();
     let (_, slot) = rig.add_instrument("Keys");
+    rig.open_plugin_window(slot).unwrap();
     rig.until("instrument shared", |s| {
         s.slot_state(slot).status == crate::SlotStatus::Ready
+            && s.slot_state(slot).window_is_open
+            && s.project().slot(slot).unwrap().state.is_some()
             && s.sharing().unsent == 0
             && s.sharing().uploads == Some(0)
     });
-    rig.plugin().turn_knob(42);
+    rig.plugin().turn_silently(42);
     for _ in 0..2 {
         assert!(
             rig.prepare_to_disconnect()
@@ -401,7 +404,9 @@ fn shutdown_sends_the_last_plugin_settings_with_the_edit() {
     });
     let first = rig.project().slot(slot).unwrap().state;
     let invite = rig.sharing().invite.clone().unwrap();
-    rig.plugin().turn_knob(42);
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |s| s.slot_state(slot).window_is_open);
+    rig.plugin().turn_silently(42);
     rig.close();
     let mut guest = Rig::without_project("Ben");
     guest.profile.set_tls_options(relay.options());

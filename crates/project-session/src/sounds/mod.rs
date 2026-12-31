@@ -617,7 +617,7 @@ impl crate::Session {
         self.sounds.overviews = Default::default();
         self.sounds.files = Files::default();
         self.sounds.frozen = FrozenTracks::default();
-        self.finish_settings(true);
+        self.finish_open_plugin_settings(true);
         // Of a song that is on no disk, nothing is left to open again.
         let unsaved = if tell_unsaved && self.core.editor.folder().is_some() {
             self.core
@@ -632,8 +632,13 @@ impl crate::Session {
         (imports.close(&self.core), unsaved)
     }
 
-    /// Before a disconnect question, capture the same settings as Close.
-    /// Leave imports and live gestures alone in case the user cancels.
+    /// An open editor can have changes even if the plug-in has reported none.
+    pub(crate) fn finish_open_plugin_settings(&mut self, closing: bool) -> bool {
+        self.sounds.slots.look_in_open_editors(&self.core);
+        self.finish_settings(closing)
+    }
+
+    /// Wait for pending settings and, when closing, imports.
     pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
         self.sounds.slots.hurry();
         let mut changed = false;

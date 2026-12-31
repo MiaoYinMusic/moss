@@ -621,6 +621,17 @@ impl Slots {
 
     // ---- settings -------------------------------------------------------------
 
+    pub fn look_in_open_editors(&mut self, core: &Core) {
+        let (project, me) = (core.editor.project(), core.editor.me());
+        for live in &mut self.live {
+            if project.slot(live.slot).is_some_and(|slot| {
+                slot.state == live.settings && slot.owner.is_none_or(|owner| owner == me)
+            }) {
+                live.look_in_open_editor();
+            }
+        }
+    }
+
     /// Puts changed settings into the project without waiting for a rest. See
     /// [`is_saved`](Self::is_saved).
     pub fn hurry(&mut self) {
@@ -818,6 +829,15 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             }
         }
         Event::Changed(settings, by) => {
+            // Undo or a collaborator can change the slot before the next normal tick.
+            if core
+                .editor
+                .project()
+                .slot(live.slot)
+                .is_none_or(|slot| slot.state != live.settings)
+            {
+                return None;
+            }
             let save = |e: &mut moss_project_model::Editor| e.set_slot_state(live.slot, settings);
             let result = if by.is_some() {
                 crate::session::job_edit(&mut core.editor, by.as_ref(), "Change Plug-in", save)
