@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 
 use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, TimeSignature};
-use moss_project_session::{Effect, Instrument, built_in_parameters, preset_knobs, presets};
+use moss_project_session::instrument_presets::load;
+use moss_project_session::{Effect, FactoryDevice, Instrument, built_in_parameters};
 
 use super::*;
 use crate::commands::{
@@ -673,7 +674,8 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
         shows(&mut r, loaded);
 
         super::stacks::ben_edits(&mut r, |e| {
-            Session::load_preset_in(e, slot, other_index).unwrap();
+            let device = FactoryDevice::of(&e.project().slot(slot).unwrap().device).unwrap();
+            load(e, slot, &device.presets()[other_index]).unwrap();
         });
         shows(&mut r, other);
         r.document.update(r.cx, |w, cx| {
@@ -688,7 +690,9 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
 fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let mut r = file_drag::project(cx);
     let track = r.project(|p| p.tracks_in_order()[1].id);
-    let instruments = Instrument::ALL.map(Face::Instrument);
+    // The Wave Synth has a list of its own.
+    let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
+    let instruments = instruments.map(Face::Instrument);
     let midi = MidiEffect::ALL.map(Face::Midi);
     let effects = Effect::ALL.iter().copied().map(Face::Fx);
     for face in instruments.into_iter().chain(midi).chain(effects) {
@@ -701,7 +705,7 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
         });
         let device = r.project(|p| p.slot(slot).unwrap().device.clone());
         let name = device.name();
-        let Some(last) = presets(&device).len().checked_sub(1) else {
+        let Some(last) = face.presets().len().checked_sub(1) else {
             continue;
         };
         r.shell.update(r.cx, |s, cx| {
@@ -732,7 +736,7 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
                 .find(|knob| knob.id == id)
                 .map(|knob| knob.default),
         };
-        let mut wanted = preset_knobs(&device, last).unwrap();
+        let mut wanted = r.project(|p| face.presets()[last].knobs_in(p, p.slot(slot).unwrap()));
         wanted.retain(|(id, value)| usual(*id) != Some(*value));
         let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
         assert_eq!(knobs, wanted.into_iter().collect(), "{name}");

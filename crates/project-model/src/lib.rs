@@ -29,8 +29,9 @@ mod midi_effects;
 mod project_folder;
 mod template;
 pub use midi_effects::{
-    CHORD_KEYS, DrawnSteps, MAX_MIDI_FX, MIDI_STEPS, MidiChain, MidiEffect, MidiInput, MidiKnob,
-    MidiLight, MidiLightKind, MidiLights, MidiPlayer, MidiPreset, MidiScore, StepLane, chord_start,
+    CHORD_KEYS, DrawnSteps, EchoEnd, EchoRow, MAX_MIDI_FX, MIDI_STEPS, MidiChain, MidiEffect,
+    MidiInput, MidiKnob, MidiLight, MidiLightKind, MidiLights, MidiLines, MidiPlayer, MidiPreset,
+    MidiScore, StepLane, chord_start, echo_row, touch,
 };
 mod playback;
 mod project;

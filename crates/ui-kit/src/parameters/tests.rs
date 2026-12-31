@@ -69,6 +69,65 @@ fn double(cx: &mut VisualTestContext, id: &'static str) {
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
 }
 
+#[test]
+fn times_round_to_the_precision_of_the_unit_on_screen() {
+    for (time, shown) in [
+        (-1250., "−1.25 s"),
+        (-0.04, "0 ms"),
+        (0.08, "0.1 ms"),
+        (5., "5 ms"),
+        (79.24, "79.2 ms"),
+        (99.96, "100 ms"),
+        (374.8, "375 ms"),
+        (999.49, "999 ms"),
+        (999.5, "1 s"),
+        (1254.9, "1.25 s"),
+    ] {
+        assert_eq!(ms(time), shown);
+    }
+}
+
+#[test]
+fn typed_times_accept_optional_units_and_require_a_finite_number() {
+    let time = range(1, "Time", Milliseconds, -2000., 0., 2000., 0.);
+    let read = |input| text::typed(&time, input);
+    for (input, time) in [
+        ("250", 250.),
+        ("250 ms", 250.),
+        ("  250  MS  ", 250.),
+        ("1.5 s", 1500.),
+        ("1.5s", 1500.),
+        ("−1.5S", -1500.),
+    ] {
+        assert_eq!(read(input), Some(time));
+    }
+    for input in ["", "s", "1.5 h", "NaN", "-Inf", "Infinity ms", "1e308 s"] {
+        assert_eq!(read(input), None);
+    }
+}
+
+#[gpui::test]
+fn accepting_a_rounded_time_without_typing_keeps_the_knob_value(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events::<Edit, _>(&view);
+    view.update(cx, |p, cx| {
+        p.put(2007, 12.34);
+        cx.notify();
+    });
+    double(cx, "knob-2007");
+    cx.read(|cx| {
+        let edit = view.read(cx).edit.as_ref().unwrap();
+        assert_eq!(edit.editor.field.read(cx).text(), "12.3 ms");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| {
+        let p = view.read(cx);
+        assert!(p.edit.is_none());
+        assert_eq!(p.value(2007), 12.34);
+    });
+    assert!(events.try_recv().is_err());
+}
+
 #[gpui::test]
 fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
@@ -317,6 +376,51 @@ fn a_later_vertical_move_starts_at_the_sustain_now_on_screen(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn escape_restores_a_pull_and_reports_every_knob_it_lets_go(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events::<Edit, _>(&view);
+    let none = Modifiers::none();
+    let start = center(cx, "envelope-2006-decay");
+    let across = start + point(px(20.), px(0.));
+    let down = across + point(px(0.), px(27.));
+    cx.simulate_mouse_down(start, MouseButton::Left, none);
+    cx.simulate_mouse_move(across, MouseButton::Left, none);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Edit::Turn {
+            finished: false,
+            ..
+        })
+    ));
+
+    // The second axis was free to follow the song until the hand moved it.
+    view.update(cx, |v, cx| {
+        v.update_values(&BTreeMap::from([(2008, 60.)]));
+        cx.notify();
+    });
+    cx.simulate_mouse_move(down, MouseButton::Left, none);
+    let Edit::Turn {
+        values,
+        finished: false,
+    } = events.try_recv().unwrap()
+    else {
+        panic!("the second axis must turn");
+    };
+    assert_eq!(
+        values.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [2007, 2008]
+    );
+
+    view.update(cx, |p, cx| {
+        assert!(p.escape(cx));
+        assert_eq!((p.value(2007), p.value(2008)), (380., 60.));
+    });
+    assert_eq!(events.try_recv().unwrap(), Edit::LetGo(vec![2007, 2008]));
+    cx.simulate_mouse_up(down, MouseButton::Left, none);
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
 fn losing_the_button_or_window_finishes_once(cx: &mut TestAppContext) {
     for deactivate in [false, true] {
         let (view, cx) = setup(cx);
@@ -394,7 +498,7 @@ fn hiding_the_second_axis_finishes_once(cx: &mut TestAppContext) {
                 finished: true
             })
         );
-        assert!(p.finish().is_none());
+        assert!(p.finish(true).is_none());
     });
     assert!(events.try_recv().is_err());
 }
@@ -447,3 +551,6 @@ fn hiding_a_field_does_not_focus_the_previous_control(cx: &mut TestAppContext) {
     assert_eq!(edit, Some(turn(2009, 555., true)));
     cx.update(|w, _| assert!(!previous.is_focused(w)));
 }
+
+mod keyboard;
+mod lists;

@@ -7,7 +7,8 @@ use moss_project_model::{
     CHORD_KEYS, Field, HistoryEntry, HistorySlot, MidiEffect, PersonId, Slot, StepLane,
     Value as StoredValue,
 };
-use moss_project_session::{Session, built_in_parameter, matching_preset, wave_synth};
+use moss_project_session::instrument_presets::matching_preset;
+use moss_project_session::{Session, built_in_parameter, wave_synth};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

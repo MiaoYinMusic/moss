@@ -4,6 +4,7 @@
 use super::*;
 use crate::application::WINDOW;
 use crate::benchmark::offscreen::{SharedRenderer, WithoutReadback};
+use crate::offline_session::TempProfile;
 use moss_project_session::Profile;
 use moss_project_session::wave_synth::{Modulation, Passing, Stage};
 use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc, time::Instant};
@@ -21,16 +22,15 @@ pub(crate) fn measure() -> ExitCode {
         Arc::new(()),
         move || Ok(Some(Box::new(WithoutReadback(for_window.clone())))),
     );
-    let folder = std::env::temp_dir().join(format!("moss-bench-{}", std::process::id()));
-    match Profile::open(&folder) {
-        Ok((profile, _)) => cx.update(|cx| {
-            library::install(&profile, cx);
-            library::read(cx);
-        }),
+    let profile = TempProfile::new();
+    match profile
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|temp| Profile::open(temp.folder()).map_err(|error| error.to_string()))
+    {
+        Ok((profile, _)) => cx.update(|cx| library::install(&profile, cx)),
         Err(error) => eprintln!("Without presets: {error}"),
     }
-    cx.run_until_parked();
-    let _ = std::fs::remove_dir_all(&folder);
     for (page, slots, pairs) in [
         (Page::Sound, 0, 0),
         (Page::Sound, 1, 0),
@@ -46,6 +46,7 @@ pub(crate) fn measure() -> ExitCode {
     ] {
         let window = cx.open_window(WINDOW, |_, cx| cx.new(|cx| panels(page, slots, pairs, cx)));
         let window = window.expect("a window without a screen opens");
+        cx.run_until_parked();
         let mut times = Vec::new();
         for n in 0..300 {
             let view = sounding(0.5 + 0.4 * (n as f32 * 0.05).sin());
@@ -95,12 +96,13 @@ fn panels(page: Page, slots: u128, pairs: usize, cx: &mut Context<Panels>) -> Pa
             track: "Lead".into(),
             side_chain: None,
             bypassed: false,
-            preset: None,
             values: [(4130, 1.), (4160, 1.), (4200, 1.)].into(),
             automated: BTreeSet::new(),
+            sound: Sound::default(),
+            is_tried: false,
+            fitted: Vec::new(),
             wave: WaveView {
                 modulations: modulations(pairs),
-                ..WaveView::default()
             },
         };
         layer.open(data, cx);

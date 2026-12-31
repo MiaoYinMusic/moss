@@ -4,14 +4,15 @@
 use super::{
     body::Body,
     chance::Chance,
+    filter::response,
     lines,
     parameters::{KNOBS, Knobs, Of, of},
     sounds::sound,
     step::FRAMES,
-    voice::{Hit, Voice},
+    voice::{Hit, PadFilter, Voice},
 };
 use crate::wave::transform;
-use moss_sound_kit::{Manual, log2, octaves, sine};
+use moss_sound_kit::{Manual, level::power_db, log2, octaves, sine};
 
 const RATE: f64 = 48000.;
 /// How many frames the spectrum hears. A third of a second.
@@ -19,61 +20,107 @@ const HEARD: usize = 1 << 14;
 /// The bands of a spectrum, from 20 Hz to 20 kHz.
 pub const BANDS: usize = 96;
 
-pub struct PadPicture {
-    /// How long the hit lasts.
+/// The wave of one hit.
+pub struct PadWave {
+    /// How long the columns are together.
     pub seconds: f64,
     /// The lowest and the highest sample of each part of that time.
     pub columns: Vec<[f32; 2]>,
     /// How high the body is there, in Hertz. 0 is no pitch.
     pub pitch: Vec<f32>,
+}
+
+/// The wave of a whole hit, and its spectrum.
+pub struct PadPicture {
+    pub seconds: f64,
+    pub columns: Vec<[f32; 2]>,
+    pub pitch: Vec<f32>,
     /// In decibels. A sine at full scale is 0.
     pub spectrum: [f32; BANDS],
 }
 
-/// One hit without the kit. It takes some milliseconds, so not on the main thread.
+/// One hit without the kit, from velocity 0 to 1. The columns share `span` seconds, or else the
+/// whole hit. What is behind the end of the hit is 0. A long hit takes some milliseconds, so not
+/// on the main thread.
+pub fn pad_wave(
+    values: &[(u16, f64)],
+    pad: usize,
+    velocity: f64,
+    span: Option<f64>,
+    columns: usize,
+) -> PadWave {
+    let frames = span.map(|seconds| (seconds.max(0.) * RATE).round() as usize);
+    Struck::new(values, pad, velocity, frames).columns(columns)
+}
+
 pub fn pad_picture(values: &[(u16, f64)], pad: usize, velocity: f64, columns: usize) -> PadPicture {
-    let mut knobs = Knobs::new(std::array::from_fn(|i| {
-        Manual::new(&KNOBS[i], values).get()
-    }));
-    // A picture does not turn, and it is the same each time.
-    knobs.set(of(pad, Of::Pan), 0.);
-    let sound = sound(knobs.pad(pad, Of::Sound) as usize);
-    if let Some(cymbal) = &sound.cymbal {
-        lines::build(cymbal.metal);
-    }
-    let hit = Hit {
-        pad,
-        number: 1,
-        sound,
-        velocity: velocity.clamp(1. / 127., 1.),
-        chance: &Chance::new(0, pad, 0.),
-        rate: RATE,
-    };
-    let mut voice = Voice::new(&hit, &knobs);
-    let (mut wave, mut pitches) = (Vec::new(), Vec::new());
-    while !voice.is_over() {
-        let mut mix = [[0.; FRAMES]; 3];
-        voice.add(&knobs, 1., &mut mix, FRAMES);
-        pitches.push(voice.pitch());
-        wave.extend(mix[0]);
-    }
-    let part = |column: usize, of: usize| column * of / columns.max(1);
-    let picture = (0..columns).map(|column| {
-        let (from, to) = (part(column, wave.len()), part(column + 1, wave.len()));
-        let part = &wave[from..to.max(from + 1).min(wave.len())];
-        let ends = part.iter().fold([f32::MAX, f32::MIN], |[low, high], x| {
-            [low.min(*x), high.max(*x)]
-        });
-        if part.is_empty() { [0.; 2] } else { ends }
-    });
+    let struck = Struck::new(values, pad, velocity, None);
+    let wave = struck.columns(columns);
     PadPicture {
-        seconds: wave.len() as f64 / RATE,
-        columns: picture.collect(),
-        pitch: (0..columns)
-            .map(|column| pitches.get(part(column, pitches.len())).copied())
-            .map(Option::unwrap_or_default)
-            .collect(),
-        spectrum: spectrum(&wave),
+        seconds: wave.seconds,
+        columns: wave.columns,
+        pitch: wave.pitch,
+        spectrum: spectrum(&struck.wave),
+    }
+}
+
+struct Struck {
+    wave: Vec<f32>,
+    /// Of each step.
+    pitches: Vec<f32>,
+}
+
+impl Struck {
+    /// So many frames of a hit, or all.
+    fn new(values: &[(u16, f64)], pad: usize, velocity: f64, frames: Option<usize>) -> Self {
+        let mut knobs = Knobs::new(std::array::from_fn(|i| {
+            Manual::new(&KNOBS[i], values).get()
+        }));
+        // A picture does not turn, and it is the same each time.
+        knobs.set(of(pad, Of::Pan), 0.);
+        let sound = sound(knobs.pad(pad, Of::Sound) as usize);
+        if let Some(cymbal) = &sound.cymbal {
+            lines::build(cymbal.metal);
+        }
+        let hit = Hit {
+            pad,
+            number: 1,
+            sound,
+            velocity: velocity.clamp(1. / 127., 1.),
+            chance: &Chance::new(0, pad, 0.),
+            rate: RATE,
+        };
+        let mut voice = Voice::new(&hit, &knobs);
+        let (mut wave, mut pitches) = (Vec::new(), Vec::new());
+        while !voice.is_over() && frames.is_none_or(|frames| wave.len() < frames) {
+            let mut mix = [[0.; FRAMES]; 3];
+            voice.add(&knobs, 1., &mut mix, FRAMES);
+            pitches.push(voice.pitch());
+            wave.extend(mix[0]);
+        }
+        wave.resize(frames.unwrap_or(wave.len()), 0.);
+        Self { wave, pitches }
+    }
+
+    fn columns(&self, columns: usize) -> PadWave {
+        let from = |column: usize| column * self.wave.len() / columns.max(1);
+        let ends = |column: usize| {
+            let part = &self.wave[from(column)..];
+            let length = (from(column + 1) - from(column)).max(1);
+            let ends = part.iter().take(length);
+            let ends = ends.fold([f32::MAX, f32::MIN], |[low, high], x| {
+                [low.min(*x), high.max(*x)]
+            });
+            if part.is_empty() { [0.; 2] } else { ends }
+        };
+        let pitch = |column| self.pitches.get(from(column) / FRAMES).copied();
+        PadWave {
+            seconds: self.wave.len() as f64 / RATE,
+            columns: (0..columns).map(ends).collect(),
+            pitch: (0..columns)
+                .map(|column| pitch(column).unwrap_or_default())
+                .collect(),
+        }
     }
 }
 
@@ -115,6 +162,31 @@ pub fn uses(number: usize) -> u32 {
         all &= !(bit(Of::Noise) | bit(Of::NoiseDecay));
     }
     all
+}
+
+/// The layer that a picture shows largest: Noise for a sound without a body and for the rides,
+/// whose metal rings on when the body is over, and otherwise Body.
+pub fn front(number: usize) -> Of {
+    let sound = sound(number);
+    if matches!(sound.body, Body::None) || sound.cymbal.is_some() {
+        Of::Noise
+    } else {
+        Of::Body
+    }
+}
+
+/// How much louder Filter at `knob` makes a sine, in decibels.
+pub fn pad_filter(knob: f64, hertz: f64) -> f64 {
+    let way = knob * 0.01;
+    let (pass, corner) = PadFilter::corner(way);
+    let wet = f64::from(PadFilter::share(way));
+    let [real, imaginary] = response(pass, corner, PadFilter::QUALITY, hertz, RATE);
+    power_db((1. + (real - 1.) * wet).powi(2) + (imaginary * wet).powi(2))
+}
+
+/// Where Filter at `knob` cuts, in Hertz. `None` where it lets everything through.
+pub fn pad_corner(knob: f64) -> Option<f64> {
+    (knob != 0.).then(|| PadFilter::corner(knob * 0.01).1)
 }
 
 /// How high the body of a sound is with this Tune, in Hertz. `None` if it has no pitch.

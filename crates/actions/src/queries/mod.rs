@@ -8,7 +8,7 @@ use crate::actions::{
         built_in, info, list_automation_value, own_effect, param_name, pattern, shown,
         somebody_elses, title,
     },
-    groups, pitch as tuning,
+    groups, pitch as tuning, presets,
     sampler::recording_id,
 };
 use moss_project_model::{
@@ -16,10 +16,10 @@ use moss_project_model::{
     SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::{
-    FreezeState, Session, Silence, instrument_presets::PresetsOfSlots, presets,
+    FactoryDevice, FreezeState, Session, Silence, instrument_presets::PresetsOfSlots,
     wave_synth::is_off_point,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::action_context::{Pointing, Regions};
 use crate::action_runner::open_alternative;
@@ -1769,7 +1769,8 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
             let sounds = moss_project_session::built_in_parameters(&i.device).unwrap_or_default();
             value["pad_sounds"] = (sounds.iter().filter(|knob| knob.name == "Sound"))
                 .map(|knob| {
-                    let sound = s.knob(i.id, knob.id).unwrap_or(knob.default);
+                    let sound = s.knob_of_song(i.id, knob.id);
+                    let sound = sound.unwrap_or(knob.default);
                     (knob.group.to_lowercase(), json!(knob.text(sound)))
                 })
                 .collect();
@@ -1867,35 +1868,21 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     }
 }
 
-/// Those presets of a device that the question asks for.
+/// Those presets of a device that the question asks for. A plug-in keeps its own.
 fn preset_list(
     s: &Session,
     device: &moss_project_model::Device,
     q: &Query,
 ) -> Result<Value, Problem> {
     let words = q.search.as_deref().unwrap_or_default();
-    if moss_project_session::wave_synth::is_wave_synth(device) {
-        let rows = crate::actions::presets::rows(s, q.category.as_deref(), words)?;
-        return Ok(page(q.skip, rows));
-    }
-    if q.category.is_some() {
-        return Err(Problem::new("These presets have no categories."));
-    }
-    let words = words.to_lowercase();
-    let mut presets = presets(device);
-    presets.retain(|preset| {
-        let name = preset.name.to_lowercase();
-        words.split_whitespace().all(|word| name.contains(word))
-    });
-    let names = presets.iter().map(|preset| json!(preset.name));
-    let mut result = page(q.skip, names);
-    let shown = presets.iter().skip(q.skip).take(MOST);
-    let good_for = shown.filter_map(|it| Some((it.name.to_owned(), json!(it.good_for?))));
-    let good_for: Map<_, _> = good_for.collect();
-    if !good_for.is_empty() {
-        result["good_for"] = Value::Object(good_for);
-    }
-    Ok(result)
+    let rows = match FactoryDevice::of(device) {
+        Some(device) => presets::rows(s, device, q.category.as_deref(), words)?,
+        None if q.category.is_some() => {
+            return Err(Problem::new("These presets have no categories."));
+        }
+        None => Vec::new(),
+    };
+    Ok(page(q.skip, rows))
 }
 
 /// The bands of an EQ have the same knobs, so one row tells them all: "Band 1–8 Gain", with one
@@ -2004,7 +1991,7 @@ fn knobs(s: &Session, id: SlotId, group: Option<&str>, skip: usize) -> Result<Va
         let mut result = page(
             skip,
             list.into_iter().map(|k| {
-                let v = s.knob(id, k.id).unwrap_or(k.default);
+                let v = s.knob_of_song(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
                 item["value"] = shown(k, v);
@@ -2017,15 +2004,17 @@ fn knobs(s: &Session, id: SlotId, group: Option<&str>, skip: usize) -> Result<Va
             result["groups"] = groups;
         }
         if !moss_project_session::wave_synth::is_wave_synth(&slot.device) {
-            let names = presets(&slot.device).into_iter().map(|preset| preset.name);
-            result["presets"] = names.collect();
+            let device = FactoryDevice::of(&slot.device).into_iter();
+            let names = device.flat_map(FactoryDevice::presets).map(|it| &it.name);
+            result["presets"] = names.map(|name| json!(name)).collect();
         }
         knob_notes(&slot.device, &mut result);
         if let Some(pattern) = pattern(slot, &[]) {
             result["pattern"] = pattern;
         }
-        let presets = PresetsOfSlots::new(s.instrument_presets());
-        crate::actions::wave_synth::describe(s, &presets, slot, &mut result);
+        let known = PresetsOfSlots::new(s.instrument_presets());
+        let _ = presets::describe(s.project(), &known, slot, &mut result);
+        crate::actions::wave_synth::describe(s.project(), slot, &mut result);
         if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {
             result["remarks"] = json!([why]);
         }

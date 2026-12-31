@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
+use moss_audio_engine::{Engine, EngineError, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
     Automated, ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field,
@@ -383,6 +383,7 @@ impl Session {
                 transport: Transport::default(),
                 own_cycle: None,
                 audition: None,
+                tried: None,
                 audition_tracks: Default::default(),
                 private: Vec::new(),
                 mix: Mix {
@@ -638,6 +639,9 @@ impl Session {
     fn shut_down(&mut self, tell_unsaved: bool) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(None);
+        }
+        if let Err(error) = self.keep_tried() {
+            self.core.notice(error.to_string());
         }
         // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
@@ -1783,22 +1787,47 @@ impl Session {
     }
 
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.
-    pub fn set_preferences(&mut self, mut new: Preferences) -> Result<(), SessionError> {
+    pub fn set_preferences(&mut self, new: Preferences) -> Result<(), SessionError> {
+        self.change_preferences(new, |engine, preferences| {
+            engine.set_output(preferences.output.clone(), preferences.buffer_frames)
+        })
+    }
+
+    pub(crate) fn change_preferences(
+        &mut self,
+        mut new: Preferences,
+        mut set_output: impl FnMut(&mut Engine, &Preferences) -> Result<(), EngineError>,
+    ) -> Result<(), SessionError> {
         new.check_ranges();
         self.recording.check_preferences(&self.core, &new)?;
         let old = self.core.preferences.clone();
-        if (&new.output, new.buffer_frames) != (&old.output, old.buffer_frames)
-            && !self.core.is_offline
-        {
-            let output = new.output.clone();
+        let has_new_size = new.buffer_frames != old.buffer_frames;
+        let has_new_output = !self.core.is_offline && (has_new_size || new.output != old.output);
+        let closed = match has_new_size {
+            true => self.recording.close_for_new_size(&mut self.core),
+            false => None,
+        };
+        if has_new_output {
             // An error can leave nothing that plays, and the window says why.
             self.core.changed.devices = true;
-            self.core.engine.set_output(output, new.buffer_frames)?;
+            if let Err(error) = set_output(&mut self.core.engine, &new) {
+                if closed.is_some() {
+                    self.recording.reopen_closed(&mut self.core);
+                }
+                return Err(error.into());
+            }
         }
         self.core.preferences = new;
-        let result = self.recording.preferences_changed(&mut self.core, &old);
+        let result = (self.recording).preferences_changed(&mut self.core, &old, closed.as_deref());
         if result.is_err() {
             self.core.preferences = old;
+            if has_new_output {
+                // If that fails, too, the window says why nothing plays.
+                let _ = set_output(&mut self.core.engine, &self.core.preferences);
+            }
+            if closed.is_some() {
+                self.recording.reopen_closed(&mut self.core);
+            }
         }
         self.set_keyboard_transpose(self.core.preferences.keyboard_transpose);
         self.core.update_metronome();
@@ -1883,6 +1912,8 @@ impl Session {
             }
             add(&mut dirty, &core.editor.take_dirty());
         }
+        self.refresh_tried(!dirty.is_empty());
+        let core = &mut self.core;
         add(&mut self.unseen, &dirty);
         let before = std::mem::take(&mut self.unseen);
         let playhead = core.engine.playhead() as Ticks;
@@ -1903,8 +1934,10 @@ impl Session {
         let news = self.sounds.tick(core, &around);
         self.recording.write_down(core, &mut self.sounds);
         self.turn_waiting_parameters();
+        self.unseen = self.core.editor.take_dirty();
+        // A freeze can take effect while sounds ticks.
+        self.refresh_tried(!self.unseen.is_empty());
         let core = &mut self.core;
-        self.unseen = core.editor.take_dirty();
         add(&mut dirty, &self.unseen);
 
         let is_shared = self.sharing.is_shared();
@@ -1990,12 +2023,17 @@ impl Session {
             self.planner.forget(dirty, &news.files, &news.tracks);
             self.unplanned = Default::default();
         }
-        let project = self.recording.project_for_playback(&self.core.editor);
-        let held = (!is_held && !self.held_gains.is_empty())
-            .then(|| project.with_clip_gains(&self.held_gains));
-        let project = held.as_ref().unwrap_or(project);
-        let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
-        let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
+        let plan = {
+            let project = self.recording.project_for_playback(&self.core.editor);
+            let project = self.playback_project(std::borrow::Cow::Borrowed(project), !is_held);
+            self.planner.plan(
+                &project,
+                &self.sounds,
+                &self.core.mix,
+                self.overlay.as_ref(),
+                is_held,
+            )
+        };
         self.core.engine.set_plan(plan);
         self.update_needs();
         self.core.mix.is_new = false;
@@ -2004,6 +2042,16 @@ impl Session {
     pub(crate) fn update_needs(&mut self) {
         let playhead = self.core.engine.playhead() as Ticks;
         self.needs = (self.planner.needs(playhead), playhead);
+    }
+
+    pub(crate) fn tried_changed(&mut self, slot: SlotId, track: TrackId) {
+        self.sounds.look_at_slots();
+        self.core.mix.is_new = true;
+        self.core.changed.slots.insert(slot);
+        let tracks = &mut self.unplanned.1.tracks;
+        if !tracks.contains(&track) {
+            tracks.push(track);
+        }
     }
 
     /// Plays on for at least this long, in blocks of 256 frames, and returns what is

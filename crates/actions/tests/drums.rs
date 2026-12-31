@@ -46,8 +46,13 @@ fn texts(all: &Value) -> Vec<&str> {
 fn an_agent_swaps_the_snare_only() {
     let (mut d, mut s, slot) = start();
     let kits = read(&mut d, &mut s, json!({"kind":"presets","slot":slot})).unwrap();
-    assert_eq!(texts(&kits["items"]), Instrument::Drums.presets());
-    assert_eq!(kits["good_for"]["Brush Room"], "Ballads and jazz");
+    let kits = kits["items"].as_array().unwrap();
+    let names: Vec<_> = kits.iter().map(|kit| kit["name"].clone()).collect();
+    assert_eq!(texts(&json!(names)), Instrument::Drums.presets());
+    let room = { kits.iter() }
+        .find(|kit| kit["name"] == "Brush Room")
+        .unwrap();
+    assert_eq!(room["good_for"], "Ballads and jazz");
     let found = moss_actions::find("swap the snare");
     assert_eq!(found[0].name, "set_pad");
     let before = read(&mut d, &mut s, json!({"kind":"strip","track":"Beat"})).unwrap();
@@ -221,8 +226,9 @@ fn kit_history_names_only_knobs_that_changed_from_the_previous_kit() {
         let row = &answer["effects"][0];
         assert_eq!(row["id"], slot);
         assert_eq!(row["preset"], preset);
-        assert_eq!(row["preset_inferred"], true);
-        let mut expected = Vec::new();
+        // The step has saved the name, so nothing has to be guessed from the knobs.
+        assert!(row["preset_inferred"].is_null());
+        let mut expected = vec!["preset".to_owned()];
         for knob in drums.parameters() {
             if studio[&knob.id] != sub[&knob.id] {
                 let name = format!("{} {}", knob.group, knob.name).trim().to_owned();

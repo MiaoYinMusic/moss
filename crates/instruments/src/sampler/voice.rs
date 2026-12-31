@@ -296,6 +296,11 @@ impl Glide {
     }
 }
 
+/// How loud a note is with this Velocity, from 0 to 100, against the hardest one.
+pub fn velocity_gain(velocity: f64, amount: f64) -> f64 {
+    1. - (1. - velocity) * amount * 0.01
+}
+
 /// A key that goes down, for all of its zones.
 #[derive(Clone, Copy)]
 pub struct Note {
@@ -533,8 +538,7 @@ impl Voice {
         let zone = &take.sample.0.zone;
         let knobs = &patch.knobs;
         let pitch = (!self.is_fixed).then_some(self.glide.pitch);
-        let quieter = (1. - self.velocity) * knobs.now(2005) * 0.01;
-        let mut loudness = self.layer * (1. - quieter);
+        let mut loudness = self.layer * velocity_gain(self.velocity, knobs.now(2005));
         let mut pan = zone.pan;
         if patch.amounts.is_any {
             loudness *= db(sources.level(&patch.amounts));

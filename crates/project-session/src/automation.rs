@@ -97,6 +97,8 @@ struct Ride {
     is_held: bool,
     /// `None` while nothing is written.
     pass: Option<Pass>,
+    /// A ride already in progress when the hand took over.
+    before_hold: Option<(Pass, f64)>,
 }
 
 /// A ride over a part of the song, without a jump.
@@ -237,6 +239,7 @@ impl Automation {
                     lead: of,
                     is_held: false,
                     pass: None,
+                    before_hold: None,
                 };
                 self.rides.insert(of, ride);
             }
@@ -267,9 +270,13 @@ impl Automation {
             let Some((start, end)) = around.filter(|_| last - here > TINY) else {
                 continue;
             };
-            let next = Pass::new(pass.began, start.min(here), *value);
+            let start = start.min(here);
+            let next = Pass::new(pass.began, start, *value);
             let done = std::mem::replace(pass, next);
             pass.note(here, *value);
+            if let Some((saved, value)) = &mut ride.before_hold {
+                *saved = Pass::new(saved.began, start, *value);
+            }
             finished.push((*of, done, End::OfCycle(end)));
         }
         write(core, finished);
@@ -282,6 +289,7 @@ impl Automation {
             if !which(core, *of) {
                 return true;
             }
+            ride.before_hold = None;
             if let Some(pass) = ride.pass.take() {
                 let last = pass.last();
                 finished.push((*of, pass, End::At(last)));
@@ -323,7 +331,14 @@ impl Automation {
             lead,
             is_held,
             pass: None,
+            before_hold: None,
         });
+        if is_held
+            && !ride.is_held
+            && let (Some(pass), Some(&value)) = (&ride.pass, core.mix.held.get(&of))
+        {
+            ride.before_hold = Some((pass.clone(), value));
+        }
         ride.lead = lead;
         ride.is_held = is_held;
         let value = core.editor.limit(of, value);
@@ -341,6 +356,16 @@ impl Automation {
         core.mix.is_new |= core.mix.held.insert(of, value) != Some(value);
     }
 
+    fn check_cycle(&mut self, core: &mut Core) {
+        // Letting go can be the first event after the cycle wraps.
+        if self.jumps == core.jumps && core.transport.active_cycle().is_some() {
+            let here = core.engine.playhead();
+            if here >= 0.0 {
+                self.go_on(core, here as Ticks);
+            }
+        }
+    }
+
     /// Returns what was in the hand, and its pass if it ends here.
     fn release(
         &mut self,
@@ -348,15 +373,10 @@ impl Automation {
         of: Automated,
         cancel: bool,
     ) -> Option<(f64, Option<Pass>)> {
-        // Mouse-up can be the first event after the cycle wraps.
-        if self.jumps == core.jumps && core.transport.active_cycle().is_some() {
-            let here = core.engine.playhead();
-            if here >= 0.0 {
-                self.go_on(core, here as Ticks);
-            }
-        }
+        self.check_cycle(core);
         let ride = self.rides.get_mut(&of)?;
         ride.is_held = false;
+        ride.before_hold = None;
         let mode = core.mix.mode_of(core.editor.project(), of);
         if !cancel && ride.pass.is_some() && mode != AutomationMode::Touch {
             return None;
@@ -917,7 +937,8 @@ impl Session {
     /// Loads a sound into a device. A knob that goes on there as a hand has left it, until playback
     /// stops, would hide its new value and write the old one over it. So it ends here, in the same
     /// step, and what it has written stays. In Write it goes on with the new value. A hand that
-    /// still holds a knob notices nothing, and neither does a knob that the sound leaves alone.
+    /// still holds a knob notices nothing, but what went on before it took the knob ends in the
+    /// same way. A knob that the sound leaves alone goes on.
     pub(crate) fn load_over_rides(
         &mut self,
         slot: SlotId,
@@ -926,10 +947,15 @@ impl Session {
     ) -> Result<(), EditError> {
         let (core, automation) = (&mut self.core, &mut self.automation);
         automation.tick(core);
-        let left = automation.rides.iter().filter(|(of, ride)| {
-            !ride.is_held && matches!(of, Automated::Knob(there, id) if *there == slot && has(*id))
+        let is_set =
+            |of: &Automated| matches!(of, Automated::Knob(there, id) if *there == slot && has(*id));
+        let left = automation.rides.iter().filter(|(of, _)| is_set(of));
+        let left = left.filter_map(|(of, ride)| match (&ride.before_hold, ride.is_held) {
+            (_, false) => Some((*of, ride.pass.clone())),
+            (Some((pass, _)), true) => Some((*of, Some(pass.clone()))),
+            (None, true) => None,
         });
-        let left: Vec<_> = left.map(|(of, ride)| (*of, ride.pass.clone())).collect();
+        let left: Vec<_> = left.collect();
         let is_write = |of| core.mix.mode_of(core.editor.project(), of) == AutomationMode::Write;
         let (going_on, over): (Vec<_>, Vec<_>) =
             left.into_iter().partition(|(of, _)| is_write(*of));
@@ -949,13 +975,31 @@ impl Session {
             })?;
         }
         for (of, _) in over {
+            if let Some(ride) = automation.rides.get_mut(&of).filter(|ride| ride.is_held) {
+                ride.before_hold = None;
+                continue;
+            }
             automation.rides.remove(&of);
             core.mix.held.remove(&of);
             core.mix.is_new = true;
         }
+        let here = core.engine.playhead() as Ticks;
         for (of, _) in going_on {
-            if let Some(value) = standing_at(core.editor.project(), of) {
-                automation.hold(core, of, of, value, false);
+            let Some(value) = standing_at(core.editor.project(), of) else {
+                continue;
+            };
+            match automation.rides.get_mut(&of).filter(|ride| ride.is_held) {
+                Some(ride) => {
+                    if let Some((pass, before)) = &mut ride.before_hold {
+                        if here >= pass.last() {
+                            // It stood still until now, although nobody has noted that.
+                            pass.note(here, *before);
+                            pass.note(here, value);
+                        }
+                        *before = value;
+                    }
+                }
+                None => automation.hold(core, of, of, value, false),
             }
         }
         Ok(())
@@ -965,6 +1009,46 @@ impl Session {
     pub fn cancel_hold(&mut self, of: Automated) {
         if let Err(error) = self.end_move(of, true) {
             self.core.notice(error);
+        }
+    }
+
+    /// Drops the hand's part of an open pass. Passes already closed stay in the song.
+    pub fn drop_hold(&mut self, slot: SlotId, knobs: &[u16]) {
+        let mut held = false;
+        for &id in knobs {
+            let of = Automated::Knob(slot, id);
+            self.automation.gestures.remove(&of);
+            held |= self.is_held(of);
+        }
+        if !held {
+            return;
+        }
+        let core = &mut self.core;
+        let automation = &mut self.automation;
+        // The transport can end a pass before the next tick sees it.
+        if automation.jumps != core.jumps {
+            automation.tick(core);
+        } else {
+            automation.check_cycle(core);
+        }
+        let here = core.engine.playhead() as Ticks;
+        for &id in knobs {
+            let of = Automated::Knob(slot, id);
+            let Some(ride) = automation.rides.get_mut(&of).filter(|ride| ride.is_held) else {
+                continue;
+            };
+            if let Some((mut pass, value)) = ride.before_hold.take() {
+                if here >= pass.last() {
+                    pass.note(here, value);
+                }
+                ride.pass = Some(pass);
+                ride.is_held = false;
+                core.mix.held.insert(of, value);
+            } else {
+                automation.rides.remove(&of);
+                core.mix.held.remove(&of);
+            }
+            core.mix.is_new = true;
         }
     }
 

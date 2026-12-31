@@ -1,0 +1,503 @@
+//! What goes into a MIDI effect and what comes out of it, at the moment when one hears it.
+
+use crate::effect_panel::News;
+use moss_project_model::{
+    MidiLight, MidiLightKind, PlayNote, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
+};
+use std::collections::VecDeque;
+
+/// A window can look back at so many strikes.
+const KEPT: usize = 16;
+/// Of more strikes in one picture, only the last ones are worked out.
+const AT_ONCE: usize = 8;
+/// The player is less than this ahead of what is heard. A light further ahead comes from the
+/// keyboard, whose clock is another one while the song stands.
+const AHEAD: Ticks = TICKS_PER_WHOLE;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::effect_panel) enum State {
+    /// Nobody has played yet.
+    Example,
+    Playing,
+    LastPlayed,
+}
+
+impl State {
+    /// The word in front of the notes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Example => t!("Example"),
+            Self::Playing => t!("Playing"),
+            Self::LastPlayed => t!("Last Played"),
+        }
+    }
+}
+
+/// A note that is there now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::effect_panel) struct Down {
+    pub key: u8,
+    pub velocity: u8,
+    /// When it was struck.
+    pub tick: Ticks,
+}
+
+/// A note that has come in, and what the effect makes of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::effect_panel) struct Strike {
+    pub note: Down,
+    /// As the player has it, luck included. Nobody knows yet when the note ends, so the ends of
+    /// these mean nothing.
+    pub out: Vec<PlayNote>,
+}
+
+/// Follows the lights of the player for the window of one effect.
+pub(in crate::effect_panel) struct Strikes {
+    /// What comes in and has not been released, in the order of the strikes.
+    pub held: Vec<Down>,
+    /// What comes out of the effect. A note of a [`Strike`] sounds if it is among these.
+    pub sounds: Vec<Down>,
+    /// The step at which an arpeggiator is.
+    pub step: Option<usize>,
+    /// The newest at the end.
+    pub last: Vec<Strike>,
+    reach: Ticks,
+    cursor: Option<u64>,
+    /// These are not heard yet.
+    waiting: VecDeque<MidiLight>,
+    /// Where the last light was that counted.
+    at: Ticks,
+    /// Where the song was in the last picture.
+    playhead: Ticks,
+    /// What was held before the last [`MidiLightKind::Clear`], which was at this time.
+    cleared: (Ticks, Vec<Down>),
+}
+
+impl Strikes {
+    /// `reach` is how long after a strike the window still shows what comes of it. With 0 nothing
+    /// is worked out: an arpeggiator plays all its keys together, and none of them alone.
+    pub fn new(reach: Ticks) -> Self {
+        Self {
+            held: Vec::new(),
+            sounds: Vec::new(),
+            step: None,
+            last: Vec::new(),
+            reach,
+            cursor: None,
+            waiting: VecDeque::new(),
+            at: Ticks::MIN,
+            playhead: Ticks::MIN,
+            cleared: (Ticks::MIN, Vec::new()),
+        }
+    }
+
+    pub fn state(&self) -> State {
+        if !self.held.is_empty() || !self.sounds.is_empty() {
+            State::Playing
+        } else if self.last.is_empty() {
+            State::Example
+        } else {
+            State::LastPlayed
+        }
+    }
+
+    /// For [`Alive::hear`], with each picture. Returns whether something is different now. It
+    /// asks for the chain only if a note has come in.
+    ///
+    /// [`Alive::hear`]: crate::effect_panel::family::live::Alive::hear
+    pub fn hear(&mut self, news: &News) -> bool {
+        let Some(lights) = news.ask.lights() else {
+            return self.clear(Ticks::MIN);
+        };
+        let Some(place) = news.ask.place() else {
+            self.cursor = Some(lights.now());
+            self.waiting.clear();
+            return self.clear(Ticks::MIN);
+        };
+        let cursor = self.cursor.get_or_insert_with(|| lights.now());
+        if lights.now() < *cursor {
+            // The track was made anew and counts from 0 again.
+            *cursor = 0;
+        }
+        lights.read(cursor, |light| self.waiting.push_back(light));
+
+        let playhead = (news.song.beat * TICKS_PER_QUARTER as f64).round() as Ticks;
+        let has_jumped_back = playhead < self.playhead;
+        self.playhead = playhead;
+        // So many of them are over, wherever they are.
+        let mut past = if !news.song.is_playing {
+            self.waiting.len()
+        } else if has_jumped_back {
+            let is_clear = |light: &MidiLight| light.kind == MidiLightKind::Clear;
+            self.waiting.iter().rposition(is_clear).map_or(0, |n| n + 1)
+        } else {
+            0
+        };
+        let mut is_new = false;
+        let mut struck = Vec::new();
+        while let Some(&light) = self.waiting.front()
+            && (past > 0 || self.is_heard(light))
+        {
+            self.waiting.pop_front();
+            past = past.saturating_sub(1);
+            self.at = light.tick;
+            is_new |= self.take(light, place, &mut struck);
+        }
+        if !news.song.is_playing {
+            self.at = Ticks::MIN;
+        }
+
+        let from = struck.len().saturating_sub(AT_ONCE);
+        let chain = (self.reach > 0 && !struck.is_empty()).then(|| news.ask.chain());
+        for &note in &struck[from..] {
+            let end = note.tick + self.reach;
+            let alone = PlayNote {
+                start: note.tick,
+                end,
+                key: note.key,
+                velocity: note.velocity,
+                hold: Default::default(),
+            };
+            let chain = chain.as_ref().and_then(Option::as_ref);
+            let out = chain.map(|chain| chain.clone().plays(&[alone], end));
+            let out = out.unwrap_or_default();
+            self.last.push(Strike { note, out });
+        }
+        self.last.drain(..self.last.len().saturating_sub(KEPT));
+        is_new
+    }
+
+    fn is_heard(&self, light: MidiLight) -> bool {
+        let ahead = |from| from..=from + AHEAD;
+        if light.kind == MidiLightKind::Clear && light.tick < self.at {
+            // The player has jumped back, and what is heard has not yet.
+            return !ahead(self.at).contains(&self.playhead);
+        }
+        light.tick <= self.playhead || !ahead(self.playhead).contains(&light.tick)
+    }
+
+    /// Returns whether something is different now.
+    fn take(&mut self, light: MidiLight, place: usize, struck: &mut Vec<Down>) -> bool {
+        let tick = light.tick;
+        let (key, velocity) = match light.kind {
+            MidiLightKind::Clear => return self.clear(tick),
+            MidiLightKind::Step(step) => {
+                let is_own = light.passed == place;
+                let step = if is_own { Some(step) } else { self.step };
+                return std::mem::replace(&mut self.step, step) != step;
+            }
+            MidiLightKind::Note { key, velocity } => (key, velocity),
+        };
+        let mut note = Down {
+            key,
+            velocity,
+            tick,
+        };
+        let is_in = light.passed == place;
+        if is_in && velocity != 0 {
+            // Behind a Clear comes what is still held, and that is no new strike.
+            let (cleared, before) = &mut self.cleared;
+            let place = before.iter().position(|old| old.key == key);
+            match place.filter(|_| *cleared == tick) {
+                Some(n) if before[n].tick <= tick => note = before.remove(n),
+                _ => struck.push(note),
+            }
+        }
+        let notes = if is_in {
+            &mut self.held
+        } else if light.passed == place + 1 {
+            &mut self.sounds
+        } else {
+            return false;
+        };
+        let count = notes.len();
+        notes.retain(|note| note.key != key);
+        if velocity == 0 {
+            return notes.len() != count;
+        }
+        let place = notes.partition_point(|old| old.tick <= note.tick);
+        notes.insert(place, note);
+        true
+    }
+
+    /// Nothing sounds any more. What was played last stays.
+    fn clear(&mut self, tick: Ticks) -> bool {
+        self.cleared = (tick, std::mem::take(&mut self.held));
+        let was_quiet = self.sounds.is_empty() && self.step.is_none();
+        self.sounds.clear();
+        self.step = None;
+        !was_quiet || !self.cleared.1.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::{Ask, Song};
+    use moss_project_model::{
+        MidiChain, MidiEffect, MidiInput, MidiLights, MidiPlayer, MidiScore, Performance,
+    };
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    const Q: Ticks = TICKS_PER_QUARTER;
+
+    /// One effect whose player is ahead of what is heard.
+    struct Stand {
+        lights: MidiLights,
+        chain: MidiChain,
+        score: MidiScore,
+        player: MidiPlayer,
+        is_on: bool,
+        asked: Cell<usize>,
+    }
+
+    impl Ask for Stand {
+        fn chain(&self) -> Option<MidiChain> {
+            self.asked.set(self.asked.get() + 1);
+            Some(self.chain.clone())
+        }
+        fn lights(&self) -> Option<&MidiLights> {
+            Some(&self.lights)
+        }
+        fn place(&self) -> Option<usize> {
+            self.is_on.then_some(0)
+        }
+    }
+
+    impl Stand {
+        /// A Transposer that goes up by an octave, with these notes in the song: start, end and
+        /// key.
+        fn new(notes: &[(Ticks, Ticks, u8)]) -> Self {
+            let chain = MidiChain::alone(MidiEffect::Transposer, &BTreeMap::from([(3020, 12.)]));
+            let notes = notes.iter().map(|&(start, end, key)| PlayNote {
+                start,
+                end,
+                key,
+                velocity: 100,
+                hold: Default::default(),
+            });
+            let music = Performance {
+                notes: notes.collect(),
+                ..Performance::default()
+            };
+            Self {
+                lights: MidiLights::default(),
+                score: chain.clone().score(&music, [4 * Q]),
+                chain,
+                player: MidiPlayer::default(),
+                is_on: true,
+                asked: Cell::new(0),
+            }
+        }
+
+        fn play(&mut self, until: Ticks) {
+            let lights = Some(&self.lights);
+            (self.player).run_lit(&self.score, until, true, &[], lights, |_, _, _| {});
+        }
+
+        /// Somebody strikes a key, or lets it go.
+        fn press(&mut self, tick: Ticks, key: u8, velocity: u8, is_playing: bool) {
+            let input = [(tick, MidiInput::Key { key, velocity })];
+            let lights = Some(&self.lights);
+            let until = tick + 1;
+            (self.player).run_lit(&self.score, until, is_playing, &input, lights, |_, _, _| {});
+        }
+
+        fn picture(&self, strikes: &mut Strikes, playhead: Option<Ticks>) -> bool {
+            let heard = BTreeMap::new();
+            let song = Song {
+                beat: playhead.unwrap_or(0) as f64 / Q as f64,
+                is_playing: playhead.is_some(),
+                ..Song::default()
+            };
+            strikes.hear(&News {
+                song,
+                ask: self,
+                ..News::quiet(&heard)
+            })
+        }
+    }
+
+    /// The window opens before anything has been played.
+    fn open(stand: &Stand) -> Strikes {
+        let mut strikes = Strikes::new(4 * Q);
+        assert!(!stand.picture(&mut strikes, None));
+        assert_eq!(strikes.state(), State::Example);
+        strikes
+    }
+
+    fn keys(notes: &[Down]) -> Vec<u8> {
+        notes.iter().map(|note| note.key).collect()
+    }
+
+    #[test]
+    fn an_example_becomes_the_played_notes_and_then_last_played() {
+        let mut stand = Stand::new(&[(Q, 2 * Q, 60), (Q, 3 * Q, 64)]);
+        let mut strikes = open(&stand);
+        stand.play(4 * Q);
+        assert!(stand.picture(&mut strikes, Some(Q)));
+        assert_eq!(strikes.state(), State::Playing);
+        assert_eq!(keys(&strikes.held), [60, 64]);
+        assert_eq!(keys(&strikes.sounds), [72, 76]);
+        let out = strikes.last.iter().map(|strike| strike.out[0]);
+        let out: Vec<_> = out.map(|note| (note.start, note.key)).collect();
+        assert_eq!(out, [(Q, 72), (Q, 76)]);
+        assert!(stand.picture(&mut strikes, Some(2 * Q)));
+        assert_eq!(keys(&strikes.held), [64]);
+        assert!(stand.picture(&mut strikes, Some(3 * Q)));
+        assert_eq!(strikes.state(), State::LastPlayed);
+        assert_eq!(strikes.last.len(), 2);
+    }
+
+    #[test]
+    fn a_light_waits_until_it_is_heard() {
+        let mut stand = Stand::new(&[(Q, 2 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(2 * Q);
+        assert!(!stand.picture(&mut strikes, Some(Q - 1)));
+        assert_eq!(strikes.state(), State::Example);
+        assert!(stand.picture(&mut strikes, Some(Q)));
+        assert_eq!(strikes.state(), State::Playing);
+
+        // While the song stands, the keyboard has a clock of its own.
+        let mut stand = Stand::new(&[]);
+        let mut strikes = open(&stand);
+        stand.press(70 * Q, 60, 100, false);
+        assert!(stand.picture(&mut strikes, None));
+        assert_eq!(strikes.held[0].tick, 70 * Q);
+        // Also if the song begins before the next picture.
+        stand.press(71 * Q, 64, 100, false);
+        stand.press(72 * Q, 60, 0, false);
+        assert!(stand.picture(&mut strikes, Some(0)));
+        assert_eq!(keys(&strikes.held), [64]);
+    }
+
+    #[test]
+    fn a_loop_is_shown_as_it_is_heard() {
+        // The player is half a beat ahead, and a picture comes at each quarter of a beat.
+        let mut stand = Stand::new(&[(0, Q / 2, 60), (Q, Q + Q / 2, 62), (2 * Q, 4 * Q, 64)]);
+        let mut strikes = open(&stand);
+        let (length, step) = (3 * Q, Q / 4);
+        let mut seen = Vec::new();
+        for n in 0..24 {
+            let (heard, ahead) = (n * step % length, (n * step + Q / 2) % length);
+            if ahead == 0 {
+                stand.play(length);
+                stand.player.seek(&stand.score, 0);
+            } else {
+                stand.play(ahead);
+            }
+            stand.picture(&mut strikes, Some(heard));
+            seen.push(keys(&strikes.held));
+        }
+        let once = |n: i64| match n * step {
+            at if at < Q / 2 => vec![60],
+            at if at < Q => vec![],
+            at if at < Q + Q / 2 => vec![62],
+            at if at < 2 * Q => vec![],
+            _ => vec![64],
+        };
+        let expected: Vec<_> = (0..24).map(|n| once(n % 12)).collect();
+        assert_eq!(seen, expected);
+        let struck: Vec<_> = strikes.last.iter().map(|strike| strike.note.key).collect();
+        assert_eq!(struck, [60, 62, 64, 60, 62, 64]);
+    }
+
+    #[test]
+    fn clear_takes_all_notes_away() {
+        let mut stand = Stand::new(&[(0, 4 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(Q);
+        stand.picture(&mut strikes, Some(Q));
+        assert_eq!(strikes.state(), State::Playing);
+        // A jump to where nothing is.
+        stand.player.seek(&stand.score, 5 * Q);
+        stand.play(6 * Q);
+        assert!(stand.picture(&mut strikes, Some(5 * Q)));
+        assert!(strikes.held.is_empty() && strikes.sounds.is_empty());
+        assert_eq!(strikes.state(), State::LastPlayed);
+    }
+
+    #[test]
+    fn a_key_that_is_held_over_the_end_of_a_region_is_struck_once() {
+        let mut stand = Stand::new(&[(0, 4 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(Q);
+        stand.press(Q, 67, 90, true);
+        stand.picture(&mut strikes, Some(Q));
+        stand.play(5 * Q);
+        assert!(stand.picture(&mut strikes, Some(4 * Q)));
+        assert_eq!(keys(&strikes.held), [67]);
+        assert_eq!(strikes.held[0].tick, Q);
+        assert_eq!(strikes.last.len(), 2);
+    }
+
+    #[test]
+    fn nine_strikes_in_a_frame_ask_for_eight() {
+        let notes: Vec<_> = (60..69).map(|key| (0, Q, key)).collect();
+        let mut stand = Stand::new(&notes);
+        let mut strikes = open(&stand);
+        stand.play(Q / 2);
+        stand.picture(&mut strikes, Some(Q / 2));
+        assert_eq!(strikes.held.len(), 9);
+        let struck: Vec<_> = strikes.last.iter().map(|strike| strike.note.key).collect();
+        assert_eq!(struck, (61..69).collect::<Vec<_>>());
+        assert_eq!(stand.asked.get(), 1, "one chain for all of them");
+    }
+
+    #[test]
+    fn an_idle_frame_asks_nothing() {
+        let mut stand = Stand::new(&[(0, Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(Q / 2);
+        stand.picture(&mut strikes, Some(0));
+        let asked = stand.asked.get();
+        for n in 1..=100 {
+            assert!(!stand.picture(&mut strikes, Some(n)));
+        }
+        assert_eq!(stand.asked.get(), asked);
+        // Also not when a key comes up, and never for an arpeggiator.
+        stand.play(2 * Q);
+        assert!(stand.picture(&mut strikes, Some(Q)));
+        assert_eq!(stand.asked.get(), asked);
+        let mut strikes = Strikes::new(0);
+        stand.picture(&mut strikes, None);
+        stand.press(3 * Q, 60, 100, false);
+        assert!(stand.picture(&mut strikes, None));
+        assert_eq!(keys(&strikes.held), [60]);
+        assert_eq!(stand.asked.get(), asked);
+    }
+
+    #[test]
+    fn a_track_that_was_made_anew_is_heard_from_its_beginning() {
+        let mut stand = Stand::new(&[]);
+        let mut strikes = open(&stand);
+        for key in 60..64 {
+            stand.press(Q, key, 100, false);
+        }
+        stand.picture(&mut strikes, None);
+        let mut stand = Stand::new(&[]);
+        stand.press(Q, 72, 100, false);
+        assert!(stand.picture(&mut strikes, None));
+        assert!(keys(&strikes.held).contains(&72));
+    }
+
+    #[test]
+    fn an_effect_that_is_off_lets_all_notes_go() {
+        let mut stand = Stand::new(&[]);
+        let mut strikes = open(&stand);
+        stand.press(Q, 60, 100, false);
+        stand.picture(&mut strikes, None);
+        stand.is_on = false;
+        assert!(stand.picture(&mut strikes, None));
+        assert_eq!(strikes.state(), State::LastPlayed);
+        stand.press(2 * Q, 64, 100, false);
+        assert!(!stand.picture(&mut strikes, None));
+        stand.is_on = true;
+        assert!(!stand.picture(&mut strikes, None));
+        stand.press(3 * Q, 67, 100, false);
+        assert!(stand.picture(&mut strikes, None));
+        assert_eq!(keys(&strikes.held), [67]);
+    }
+}

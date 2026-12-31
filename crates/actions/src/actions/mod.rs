@@ -126,6 +126,7 @@ pub fn all() -> &'static [Action] {
         effects::ACTIONS,
         eq::ACTIONS,
         drums::ACTIONS,
+        presets::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
         wave_synth::ACTIONS,

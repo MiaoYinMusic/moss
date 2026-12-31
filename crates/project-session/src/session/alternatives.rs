@@ -148,6 +148,7 @@ impl Session {
 
     /// Ends what somebody does in this song, and writes it there.
     fn leave_song(&mut self) -> Result<(), SessionError> {
+        self.keep_tried()?;
         self.end_audition();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);

@@ -919,6 +919,10 @@ impl Workspace {
     /// A step that somebody else has built on says so once. Asked again, it stays as it is
     /// and the one before it is undone.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(slot) = self.session().slot_tried() {
+            self.change(cx, |session| session.try_preset(slot, None));
+            return;
+        }
         const SCOPE: UndoScope = UndoScope::Edits;
         let refused = self.blocked_undo.take();
         let mut blocked = None;
@@ -1012,6 +1016,7 @@ impl Workspace {
 
     pub fn freeze_selected(&mut self, cx: &mut Context<Self>) {
         self.change(cx, |session| {
+            session.keep_tried()?;
             session.freeze_tracks(&session.selected_tracks())
         });
     }
@@ -1024,6 +1029,7 @@ impl Workspace {
 
     pub fn freeze_changed(&mut self, cx: &mut Context<Self>) {
         self.change(cx, |session| {
+            session.keep_tried()?;
             session.freeze_tracks(&session.changed_since_freeze())
         });
     }

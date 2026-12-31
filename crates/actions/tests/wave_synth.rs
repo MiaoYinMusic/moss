@@ -1,5 +1,4 @@
-//! The Wave Synth for agents. It has a file of its own because its switch is for the whole
-//! process, and all other tests see Moss without it.
+//! The Wave Synth for agents.
 
 #[path = "../../project-session/tests/support.rs"]
 mod support;
@@ -54,13 +53,7 @@ fn schemas() -> String {
     texts.collect()
 }
 
-const NEW: [&str; 5] = [
-    "modulate ",
-    "draw_lfo ",
-    "move_effect_inside ",
-    "save_preset ",
-    "edit_preset ",
-];
+const NEW: [&str; 3] = ["modulate ", "draw_lfo ", "move_effect_inside "];
 
 fn nothing_tells_of_it() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
@@ -68,6 +61,12 @@ fn nothing_tells_of_it() {
     for word in ["Wave Synth", "acro_", "LFO"].iter().chain(&NEW) {
         assert!(!texts.contains(word), "{word}");
     }
+    // The presets are for all devices.
+    assert!(
+        ["save_preset ", "edit_preset "]
+            .iter()
+            .all(|it| texts.contains(it))
+    );
     let refused = act(&mut d, &mut s, add()).unwrap_err().text;
     assert!(
         refused.contains("Choose Synth, Drums or Sampler."),
@@ -81,9 +80,17 @@ fn nothing_tells_of_it() {
     let insert = json!({"do":"add_effect","track":"Keys","effect":"Wave Synth"});
     let refused = act(&mut d, &mut s, insert).unwrap_err().text;
     assert!(
-        refused.contains("Synth, Drums, Sampler, Arpeggiator"),
+        refused.contains("Randomizer, Synth, Drums, Sampler)"),
         "{refused}"
     );
+    let star = json!({"do":"edit_preset","device":"Wave Synth","preset":"Growl","starred":true});
+    let refused = act(&mut d, &mut s, star).unwrap_err().text;
+    let other = refused.strip_prefix("There is no device “Wave Synth”.");
+    assert!(other.is_some_and(|it| !it.contains("Wave")), "{refused}");
+    let presets = json!({"kind":"presets","slot":"Wave Synth"});
+    let refused = d.read(&mut s, &Pointing::default(), presets);
+    let refused = refused.unwrap_err().text;
+    assert!(refused.contains("give a current slot"), "{refused}");
     let draw = json!({"do":"draw_lfo","slot":"s1","lfo":1,"shape":"Sine"});
     let refused = act(&mut d, &mut s, draw).unwrap_err().text;
     assert!(refused.contains("there is no action"), "{refused}");
@@ -102,6 +109,27 @@ fn agents_are_told_of_it_once_it_is_offered() {
     {
         assert!(texts.contains(word), "{word}");
     }
+    let actions = moss_actions::all();
+    let schema = |name| {
+        actions
+            .iter()
+            .find(|action| action.name == name)
+            .unwrap()
+            .schema()
+    };
+    let save = schema("save_preset");
+    assert_eq!(
+        save["properties"]["good_for"]["description"],
+        "What it is good for, in a few words."
+    );
+    assert!(
+        !save["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("category"))
+    );
+    let edit = schema("edit_preset");
+    assert_eq!(edit["required"], json!(["preset", "device"]));
     let built_in = read(&mut d, &mut s, json!({"kind":"plugins"}))["built_in"].take();
     assert_eq!(built_in["instruments"][3], "Wave Synth");
     // The old one keeps its exact name.
@@ -560,7 +588,7 @@ fn an_agent_renames_stars_and_deletes() {
     let save = json!({"do":"save_preset","slot":slot,"name":"Qualm","category":"Keys"});
     act(&mut d, &mut s, save).unwrap();
     let edit = |with: Value| {
-        let mut action = json!({"do":"edit_preset","preset":"Qualm"});
+        let mut action = json!({"do":"edit_preset","device":"Wave Synth","preset":"Qualm"});
         let fields = action.as_object_mut().unwrap();
         fields.extend(with.as_object().unwrap().clone());
         action
@@ -627,9 +655,67 @@ fn an_agent_renames_stars_and_deletes() {
     assert!(refused.contains("no categories"), "{refused}");
     let refused = wrong(&mut d, &mut s, json!({"kind":"project","search":"Bass"}));
     assert!(refused.contains("only for kind presets"), "{refused}");
+    // Effects have groups. What a row says finds it again.
+    let what = json!({"kind":"presets","slot":"EQ"});
+    let all = read(&mut d, &mut s, what)["items"].clone();
+    let group = &all[0]["category"];
+    let what = json!({"kind":"presets","slot":"EQ","category":group});
+    let some = read(&mut d, &mut s, what)["items"].clone();
+    let [all, some] = [&all, &some].map(|it| it.as_array().unwrap());
+    assert!(!some.is_empty() && some.len() < all.len());
+    assert!(some.iter().all(|it| it["category"] == *group));
     // The older instruments have few, and these can be searched, too.
     let what = json!({"kind":"presets","slot":"Synth","search":"bell"});
-    assert_eq!(read(&mut d, &mut s, what)["items"], json!(["Chiming Bell"]));
+    assert_eq!(
+        read(&mut d, &mut s, what)["items"],
+        json!([{"name":"Chiming Bell"}])
+    );
+}
+
+#[test]
+fn an_agent_saves_finds_loads_and_deletes_a_reverb_preset() {
+    let (mut d, mut s) = start();
+    act(
+        &mut d,
+        &mut s,
+        json!({"do":"add_track","kind":"audio","name":"Voice"}),
+    )
+    .unwrap();
+    let add = json!({"do":"add_effect","track":"Voice","effect":"Reverb","knobs":{"Decay":"4 s"}});
+    act(&mut d, &mut s, add).unwrap();
+    let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"Voice"}));
+    let slot = &strip["plug_ins"][0]["id"];
+    let name = "Quiet Space";
+    let save = json!({"do":"save_preset","slot":slot,"name":name,"good_for":"Close voices"});
+    assert_eq!(act(&mut d, &mut s, save).unwrap()["preset"], name);
+    let search = json!({"kind":"presets","slot":"Reverb","search":"close voices"});
+    let rows = read(&mut d, &mut s, search.clone());
+    assert_eq!(
+        rows["items"],
+        json!([{"name":name,"good_for":"Close voices","own":true}])
+    );
+    let all = read(&mut d, &mut s, json!({"kind":"presets","slot":slot}));
+    let all = all["items"].as_array().unwrap();
+    assert!(all.len() > 12 && all.contains(&rows["items"][0]));
+
+    let change = json!({"do":"set_effect","slot":slot,"knobs":{"Decay":"8 s"}});
+    act(&mut d, &mut s, change).unwrap();
+    let query = json!({"kind":"knobs","slots":[slot]});
+    let edited = read(&mut d, &mut s, query.clone());
+    assert_eq!(edited["items"][0]["edited"], true);
+    assert!(edited["items"][0]["knobs"]["Decay"].is_string());
+
+    let load = json!({"do":"set_effect","slot":slot,"preset":name});
+    act(&mut d, &mut s, load).unwrap();
+    let loaded = read(&mut d, &mut s, query);
+    assert_eq!(loaded["items"][0]["preset"], name);
+    assert_eq!(loaded["items"][0]["knobs"], json!({}));
+    assert!(loaded["items"][0].get("edited").is_none());
+
+    d.set_trash(|path| std::fs::remove_file(path).map_err(|error| error.to_string()));
+    let delete = json!({"do":"edit_preset","device":"Reverb","preset":name,"delete":true});
+    assert_eq!(act(&mut d, &mut s, delete).unwrap()["deleted"], name);
+    assert_eq!(read(&mut d, &mut s, search)["items"], json!([]));
 }
 
 /// The list of stars can be damaged, and the disk full.
@@ -639,7 +725,7 @@ fn a_new_name_and_a_star_come_together_or_not_at_all() {
     let slot = act(&mut d, &mut s, add()).unwrap()["slot"].clone();
     let save = json!({"do":"save_preset","slot":slot,"name":"Qualm","category":"Keys"});
     act(&mut d, &mut s, save).unwrap();
-    let edit = |preset: &str, name: &str, starred: bool| json!({"do":"edit_preset","preset":preset,"name":name,"starred":starred});
+    let edit = |preset: &str, name: &str, starred: bool| json!({"do":"edit_preset","device":"Wave Synth","preset":preset,"name":name,"starred":starred});
     let row = |d: &mut ActionRunner, s: &mut Rig| {
         let [row] = <[Value; 1]>::try_from(presets(d, s, json!({"search":"qualm"}))).unwrap();
         (row["name"].clone(), row["starred"] == true)

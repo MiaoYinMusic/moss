@@ -1,7 +1,7 @@
 //! The filter and the drive.
 
 use super::*;
-use moss_instruments::sampler::filter_response;
+use moss_instruments::sampler::{filter_response, velocity_gain};
 
 const LOW: (u16, f64) = (2000, 0.);
 const NO_ENVELOPE: (u16, f64) = (2003, 0.);
@@ -333,4 +333,30 @@ fn nothing_is_left_for_the_next_note() {
         assert!(side[48000..].iter().all(|x| *x == 0.));
     }
     assert!(player.play(64 * 1500, &note) == first);
+}
+
+#[test]
+fn a_softer_note_is_as_much_quieter_as_its_line() {
+    let heard = |amount, velocity| {
+        let note = event(0, 60, On { velocity });
+        play(
+            &[(2005, amount)],
+            vec![tone(431., 9000, 0.5)],
+            9000,
+            &[note],
+        )
+    };
+    for amount in [0., 65., 100.] {
+        let hard = heard(amount, 1.);
+        for velocity in [0.1, 0.5, 0.9] {
+            let gain = velocity_gain(velocity.into(), amount);
+            let soft = heard(amount, velocity);
+            let is_near = |(soft, hard): (&f64, &f64)| (soft - gain * hard).abs() < 1e-6;
+            assert!(soft.iter().zip(&hard).all(is_near), "{amount} {velocity}");
+        }
+    }
+    assert_eq!(
+        [0., 100.].map(|amount| velocity_gain(0.25, amount)),
+        [1., 0.25]
+    );
 }

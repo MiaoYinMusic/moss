@@ -384,6 +384,9 @@ impl People {
                     "Introduce" => n!("Set Name and Color").0.into(),
                     // Up to version 0.2.11. This is only for the check of the languages.
                     "Move Regions" => n!("Move Regions").0.into(),
+                    // The same, until all devices of Moss had presets.
+                    "Load Instrument Preset" => n!("Load Instrument Preset").0.into(),
+                    "Load MIDI FX Preset" => n!("Load MIDI FX Preset").0.into(),
                     _ => match given {
                         Some(given) => words::label(&entry.label, given),
                         None => entry.label,
