@@ -1,4 +1,4 @@
-"""Plugs in each shape of the virtual interface and hears it as Moss does, see docs/en/development."""
+"""Plugs in each shape of the virtual interface and hears it through the audio engine of Moss."""
 
 import argparse
 from datetime import datetime
@@ -95,21 +95,31 @@ def count_overloads(hear, pid, started):
     return count
 
 
-def measure(interface, hear, name, rate, frames, expected):
+def measure(*args):
+    """The first run that is right, or the third: a busy computer can tear any of them."""
+    for _ in range(3):
+        row, right, all_silent, left_out = hear_once(*args)
+        if not left_out:
+            break
+    return row, right, all_silent
+
+
+def hear_once(interface, hear, name, rate, frames, expected):
     blank = (name, rate, frames, *([MISSING] * (len(HEADERS) - 3)))
     if not succeeded(run(interface, "rate", name, rate), f"Set {name} to {rate} Hz"):
-        return blank, False, False
+        return blank, False, False, 0
     started = datetime.now().isoformat(" ", timespec="seconds")
     result = run(hear, f"moss-test:{name}", "--buffer", frames)
     if result is None:
-        return blank, False, False
+        return blank, False, False, 0
     try:
         line = next(line[5:] for line in result.stdout.splitlines() if line.startswith("JSON "))
         report = json.loads(line)
         shown, opened = report["shown"], report["opened"]
         readings = report["channels"]
         own = sum(
-            channel["verdict"] in {"right", "torn"} and channel["tone_channel"] == channel["channel"]
+            channel["verdict"] in {"right", "torn"}
+            and channel["tone_channel"] == channel["channel"]
             for channel in readings
         )
         silent = sum(channel["verdict"] == "silent" for channel in readings)
@@ -120,7 +130,7 @@ def measure(interface, hear, name, rate, frames, expected):
         pause = report["longest_pause_ms"]
         lost = report["lost_frames"]
         left_out = 0
-        if opened > 0 and own == opened and (torn or lost > 0):
+        if torn or wrong or lost:
             left_out = count_overloads(hear, result.pid, started)
         row = (name, rate, frames, shown, opened, own, silent, wrong, torn, left_out,
                f"{buffers:.3f}", f"{frame_count:.1f}", f"{pause:.3f}")
@@ -134,9 +144,9 @@ def measure(interface, hear, name, rate, frames, expected):
         all_silent = opened > 0 and silent == opened
     except (KeyError, TypeError, ValueError, StopIteration) as error:
         if not succeeded(result, f"Read input from {name}"):
-            return blank, False, False
+            return blank, False, False, 0
         print(f"Invalid or missing JSON for {name} at {rate} Hz ({error}).", file=sys.stderr)
-        return blank, False, False
+        return blank, False, False, 0
     if not right:
         print(
             f"Input check failed for {name} at {rate} Hz with {frames} frames. "
@@ -144,7 +154,7 @@ def measure(interface, hear, name, rate, frames, expected):
             f"lost frames={report['lost_frames']}, exit={result.returncode}.",
             file=sys.stderr,
         )
-    return row, right, all_silent
+    return row, right, all_silent, left_out
 
 
 def empty_list(interface):

@@ -1089,7 +1089,7 @@ impl SettingsWindow {
                         .h(relative(level.sqrt()))
                         .bg(color),
                 );
-            let bar = widgets::findable(bar, format!("input-meter-{index}"), "");
+            let bar = widgets::findable(bar, format!("input-meter-{index}"), format!("{level:.2}"));
             div()
                 .debug_selector(|| format!("input-meter-{index}"))
                 .w(px(18.0))

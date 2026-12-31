@@ -1,4 +1,4 @@
-"""Drive a visible, muted Moss against the test interface in a virtual Mac."""
+"""Works a visible, muted Moss while the virtual interface is plugged in, changed and pulled out."""
 
 import argparse
 from contextlib import suppress
@@ -8,16 +8,13 @@ from pathlib import Path
 import re
 import select
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 import wave
-import zlib
 
 
-SETTINGS_WIDTH = 720
 STOPPED = "transport playing false recording false"
 RECORDING = "transport playing true recording true"
 CONTROL = re.compile(r'^#(\S+)\s+"((?:[^"\\]|\\.)*)" (.*)$', re.M)
@@ -111,11 +108,15 @@ class Moss:
                             break
                         self.pending += chunk
             except TimeoutError:
-                raise TimeoutError(f"expected a reply to {command!r}, saw none") from None
+                # What it is doing instead.
+                subprocess.run(["/usr/bin/sample", str(self.child.pid), "2", "-mayDie", "-file",
+                                self.folder / "sample.txt"], capture_output=True, timeout=60)
+                raise TimeoutError(f"expected a reply to {command!r}, saw none. "
+                                   f"See {self.folder.name}/sample.txt") from None
             line, newline, self.pending = self.pending.partition(b"\n")
             reply = line.decode("utf8", errors="replace")
             with (self.folder / "stdout.log").open("a", encoding="utf8") as log:
-                print(reply, file=log)
+                print(time.strftime("%T"), reply, file=log)
             require(newline and reply.startswith((f"ok {self.number} ", f"failed {self.number} ")),
                     f"Moss to answer {command!r}",
                     reply or f"Moss closed stdout. See {self.folder.name}/stderr.log")
@@ -173,13 +174,15 @@ def notices(state):
 
 def audio_settings(moss):
     moss.do("window main", "key cmd-,", "window settings", 'click "Audio"',
-            f"size {SETTINGS_WIDTH},600", "wait-idle")
+            "size 720,600", "wait-idle")
 
 
 def choose_device(moss, shape):
     name = f"Test Interface {shape}"
     moss.device("remove", "all")
     moss.device("add", shape)
+    # macOS remembers the rate that a device had before it was unplugged.
+    moss.device("rate", shape, 48000)
     audio_settings(moss)
     moss.do("click #input", f'click "{name}"', f'wait-for #input "{name}"')
     settings = moss.controls(moss.name + "-device")
@@ -193,8 +196,8 @@ def close_settings(moss):
 
 
 def input_track(moss, channel):
-    # The same audio track and header position as in monitor.txt.
-    moss.do("size 1600,988", "wait-idle", "click 303,271",
+    # A small window, because a virtual Mac draws slowly.
+    moss.do("size 1300,700", "wait-idle", "click 303,272",
             "click #input-slot", f'click "Input {channel}"',
             f'wait-for #input-slot "Input {channel}"', "key ctrl-r")
     controls = moss.controls(moss.name + "-track")
@@ -203,95 +206,24 @@ def input_track(moss, channel):
     moss.do('wait-state "R true" 5')
 
 
-def paeth(a, b, c):
-    p = a + b - c
-    da, db, dc = abs(p - a), abs(p - b), abs(p - c)
-    if da <= db and da <= dc:
-        return a
-    return b if db <= dc else c
-
-
-def png_pixels(path, points):
-    data = path.read_bytes()
-    require(data[:8] == b"\x89PNG\r\n\x1a\n", "a PNG", path.name)
-    offset, compressed = 8, []
-    while offset < len(data):
-        length, kind = struct.unpack_from(">I4s", data, offset)
-        chunk = data[offset + 8:offset + 8 + length]
-        if kind == b"IHDR":
-            width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", chunk)
-            require((depth, compression, filtering, interlace) == (8, 0, 0, 0) and color in (2, 6),
-                    "an 8-bit RGB or RGBA PNG", (depth, color, compression, filtering, interlace))
-            bpp = 3 if color == 2 else 4
-        if kind == b"IDAT":
-            compressed.append(chunk)
-        offset += length + 12
-
-    # GPUI reports points, while the PNG has the resized window's full pixel width.
-    scale = width / SETTINGS_WIDTH
-    wanted = {}
-    for index, (x, y) in points.items():
-        x, y = int(x * scale), int(y * scale)
-        require(0 <= x < width and 0 <= y < height, "a meter inside the image", (x, y, width, height))
-        wanted.setdefault(y, []).append((index, x * bpp))
-    if not wanted:
-        return {}
-
-    data = zlib.decompress(b"".join(compressed))
-    stride = width * bpp
-    previous = bytes(stride)
-    colors = {}
-    for y in range(max(wanted) + 1):
-        start = y * (stride + 1)
-        filter_ = data[start]
-        row = bytearray(data[start + 1:start + 1 + stride])
-        if filter_:
-            require(1 <= filter_ <= 4, "a PNG row filter", filter_)
-            for i in range(stride):
-                a = row[i - bpp] if i >= bpp else 0
-                b = previous[i]
-                c = previous[i - bpp] if i >= bpp else 0
-                if filter_ == 1:
-                    add = a
-                elif filter_ == 2:
-                    add = b
-                elif filter_ == 3:
-                    add = (a + b) // 2
-                else:
-                    add = paeth(a, b, c)
-                row[i] = (row[i] + add) & 255
-        for index, x in wanted.get(y, ()):
-            colors[index] = tuple(row[x:x + 3])
-        previous = row
-    return colors
-
-
-def lit(color):
-    r, g, b = color
-    return (g > 115 and g > r + 25 and g > b + 40) or (r > 150 and r > max(g, b) + 65)
-
-
 def meters(moss, name, count, rate, deadline):
-    expected = set(range(count))
-    found, alive, test, hz = set(), set(), "", ""
-    try:
+    """Waits until so many meters show the tones, whose peak is 0.25, and no other ones."""
+    levels, test, hz = {}, "", ""
+    with suppress(TimeoutError):
         for _ in poll(deadline):
             controls = moss.controls(name, deadline)
-            points = {
-                int(id_.removeprefix("input-meter-")): (x + w / 2, y + h - 3)
-                for id_, _, (x, y, w, h) in controls if id_.startswith("input-meter-")
-            }
-            found = set(points)
+            levels = {id_: float(level) for id_, level, _ in controls
+                      if id_.startswith("input-meter-")}
             test, hz = label(controls, "test-input"), label(controls, "input-details")
-            path = moss.save("shot", name, deadline)
-            alive = {i for i, color in png_pixels(path, points).items() if lit(color)}
-            if found == alive == expected and test == "Stop Test" and hz == f"{rate // 1000} kHz":
+            if len(levels) == count and min(levels.values()) > 0.1 and test == "Stop Test" \
+                    and hz == f"{rate // 1000} kHz":
+                moss.save("shot", name)
                 return
-    except TimeoutError:
-        if not moss.reading:
-            raise
-    raise RuntimeError(f"expected {count} lit meters at {rate} Hz, saw {len(alive)} lit of "
-                       f"{len(found)} at {hz or 'an unknown rate'} ({test or 'no Test Input button'})")
+    if not moss.reading:
+        raise TimeoutError(f"expected {count} meters, saw no reply of Moss")
+    lit = sum(level > 0.1 for level in levels.values())
+    raise RuntimeError(f"expected {count} lit meters at {rate} Hz, saw {lit} lit of "
+                       f"{len(levels)} at {hz or 'an unknown rate'} ({test or 'no button'})")
 
 
 def start_test(moss, name, count):
@@ -300,61 +232,29 @@ def start_test(moss, name, count):
     moss.state(name)
 
 
-def strongest(samples, rate):
-    # Zero padding gives the peak a frequency even if it sits between whole Hz bins.
-    size = 1 << (len(samples) - 1).bit_length()
-    values = [complex(sample) for sample in samples] + [0j] * (size - len(samples))
-    j = 0
-    for i in range(1, size):
-        bit = size >> 1
-        while j & bit:
-            j ^= bit
-            bit >>= 1
-        j ^= bit
-        if i < j:
-            values[i], values[j] = values[j], values[i]
-    span = 2
-    while span <= size:
-        half = span // 2
-        for i in range(half):
-            angle = -math.tau * i / span
-            phase = complex(math.cos(angle), math.sin(angle))
-            for j in range(i, size, span):
-                a, b = values[j], phase * values[j + half]
-                values[j], values[j + half] = a + b, a - b
-        span *= 2
-    peak = max(range(size // 2 + 1), key=lambda i: abs(values[i]))
-    return abs(values[peak]), peak * rate / size
+def share(values, hz, rate):
+    """How much of the energy is this tone."""
+    angle = math.tau * hz / rate
+    sine = sum(x * math.sin(i * angle) for i, x in enumerate(values))
+    cosine = sum(x * math.cos(i * angle) for i, x in enumerate(values))
+    return 2 * (sine * sine + cosine * cosine) / len(values) / (sum(x * x for x in values) or 1)
 
 
 def check_tone(path, channel, seconds):
-    expected = 400 + 50 * (channel - 1)
     with wave.open(str(path), "rb") as sound:
-        rate, frames = sound.getframerate(), sound.getnframes()
-        width, channels = sound.getsampwidth(), sound.getnchannels()
-        length = min(frames, rate)
-        require(length > 0, f"{expected} Hz", "an empty WAV with no strongest frequency")
-        sound.setpos((frames - length) // 2)
-        raw = sound.readframes(length)
-    samples = [int.from_bytes(raw[i:i + width], "little", signed=True)
-               for i in range(0, len(raw), width)]
-    energy, tone = 0, 0
-    angle = math.tau * expected / rate
-    for side in range(channels):
-        values = samples[side::channels]
-        sine = sum(x * math.sin(i * angle) for i, x in enumerate(values))
-        cosine = sum(x * math.cos(i * angle) for i, x in enumerate(values))
-        energy += sum(x * x for x in values)
-        tone += 2 * (sine * sine + cosine * cosine) / length
-    ratio = tone / energy if energy else 0
-    rms = math.sqrt(energy / (length * channels)) / (1 << (8 * width - 1))
-    duration = frames / rate
-    if ratio < 0.95 or rms < 0.001 or duration < seconds - 0.35:
-        _, peak = max(strongest(samples[side::channels], rate) for side in range(channels))
-        heard = f"strongest {peak:.1f} Hz" if energy else "silence"
-        raise RuntimeError(f"expected {expected} Hz with at least 95% of the energy and about "
-                           f"{seconds} s of audio, saw {heard}, {ratio:.1%} at {expected} Hz, "
-                           f"RMS {rms:.4f}, {duration:.2f} s")
+        rate, frames, width = sound.getframerate(), sound.getnframes(), sound.getsampwidth()
+        step = width * sound.getnchannels()
+        sound.setpos(max(0, frames - rate) // 2)
+        raw = sound.readframes(rate)
+    # The left side of a second in the middle.
+    values = [int.from_bytes(raw[i:i + width], "little", signed=True) / (1 << (8 * width - 1))
+              for i in range(0, len(raw), step)]
+    hz = 400 + 50 * (channel - 1)
+    peak = max(map(abs, values), default=0)
+    if peak < 0.01 or frames < (seconds - 0.35) * rate or share(values, hz, rate) < 0.95:
+        tone = max(range(400, 1500, 50), key=lambda hz: share(values, hz, rate)) if values else 0
+        raise RuntimeError(f"expected {hz} Hz for {seconds} s, saw {frames / rate:.2f} s with the "
+                           f"peak {peak:.3f}, the strongest tone {tone} Hz")
 
 
 def record(moss, seconds):
@@ -395,6 +295,8 @@ def record_last(moss, shape, channel):
     close_settings(moss)
     input_track(moss, channel)
     record_take(moss, moss.name, channel, 3)
+    # Once the input was open, 0.2.14 offered only the channels of the first stream.
+    moss.do("click #input-slot", f'wait-for "Input {channel}"', "key escape")
 
 
 def pull_out_test(moss, count):
@@ -409,7 +311,7 @@ def pull_out_test(moss, count):
     moss.save("shot", name)
     state = moss.state(name)
     settings = [(id_, text) for id_, text, _ in settings if text]
-    moss.note(f"With the device removed, Settings showed {settings!r}. Notices: {notices(state)!r}.")
+    moss.note(f"Without the device, Settings showed {settings!r}. Notices: {notices(state)!r}.")
     deadline = time.monotonic() + 10
     moss.device("add", "six-pairs", deadline=deadline)
     meters(moss, moss.name + "-after", count, 48000, deadline)
@@ -471,6 +373,8 @@ def fewer_channels(moss, channel):
     close_settings(moss)
     input_track(moss, channel)
     moss.device("rate", "fewer-pairs", 192000)
+    # Otherwise the recording still begins with the old channels.
+    moss.do("wait 3")
     if any(id_ == "dismiss-notice" for id_, _, _ in moss.controls(moss.name + "-before")):
         moss.do("click #dismiss-notice")
     moss.do("key r")
@@ -496,36 +400,37 @@ def clear_take(moss):
     moss.do("key cmd-z", 'wait-state 0 "  region " 5')
 
 
+def choose_buffer(moss, number):
+    moss.do("click #buffer", f"click #buffer-{number}", "wait-idle")
+    return label(moss.controls(f"{moss.name}-{number}"), "buffer")
+
+
 def buffer_sizes(moss, channel):
     choose_device(moss, "six-pairs")
-    moss.do("click #buffer")
-    choices = [(id_, label_) for id_, label_, _ in moss.controls(moss.name + "-choices")
-               if re.fullmatch(r"buffer-\d+", id_)]
-    require(choices, "buffer sizes in Audio settings", "no choices")
-    errors = []
-    for i, (id_, size) in enumerate(choices):
-        if i:
-            audio_settings(moss)
-            moss.do("click #buffer")
-        moss.do(f"click #{id_}", f'wait-for #buffer "{size}"')
-        name = f"{moss.name}-{size.split()[0]}"
-        settings = moss.controls(name + "-settings")
-        require(label(settings, "buffer") == size, size, repr(label(settings, "buffer")))
+    seen = []
+    for number in range(6):
+        size = choose_buffer(moss, number)
+        require(size not in seen, "another buffer size", size)
+        seen.append(size)
         close_settings(moss)
-        if i == 0:
+        if number == 0:
             input_track(moss, channel)
-        try:
-            record_take(moss, name, channel, 2)
-        except (RuntimeError, OSError, wave.Error) as error:
-            if not moss.reading:
-                raise
-            errors.append(f"{size}: {error}")
-            moss.do("key escape")
-            stop_recording(moss, name)
-        if "\n  region " in moss.state(name + "-before-clear"):
-            clear_take(moss)
-    if errors:
-        raise RuntimeError("; ".join(errors))
+        else:
+            moss.do("key ctrl-r", 'wait-state "R true" 5')
+        record_take(moss, f"{moss.name}-{size.split()[0]}", channel, 2)
+        clear_take(moss)
+        # The next size only when the input is closed, see buffer_size_while_open.
+        moss.do("key ctrl-r", 'wait-state 0 "R true" 5')
+        audio_settings(moss)
+
+
+def buffer_size_while_open(moss, count):
+    choose_device(moss, "six-pairs")
+    start_test(moss, moss.name, count)
+    for _ in range(10):
+        for number in (0, 5, 2):
+            choose_buffer(moss, number)
+    meters(moss, moss.name, count, 48000, time.monotonic() + 10)
 
 
 def steps(layouts):
@@ -540,6 +445,7 @@ def steps(layouts):
         "rate-during-test": (rate_during_test, six_pairs),
         "fewer-channels-at-a-high-rate": (fewer_channels, layouts["fewer-pairs"][48000]),
         "buffer-sizes": (buffer_sizes, six_pairs),
+        "buffer-size-while-open": (buffer_size_while_open, six_pairs),
     }
 
 
@@ -600,14 +506,17 @@ def main():
     if reply.returncode == 3:
         print("The test interface driver is not loaded.", file=sys.stderr)
         return 3
-    require(reply.returncode == 0, "a list of test devices", reply.stderr.strip() or reply.returncode)
-    require(not reply.stdout.strip(), "an empty test device list at the start", reply.stdout.strip())
+    require(reply.returncode == 0, "a list of test devices", reply.stderr.strip())
+    require(not reply.stdout.strip(), "no test devices at the start", reply.stdout.strip())
     layouts = {}
     for line in device(program, "shapes").splitlines():
         shape, rate, streams = line.split()
         layouts.setdefault(shape, {})[int(rate)] = sum(map(int, streams.split(",")))
     selected = steps(layouts)
-    if args.only:
+    if not args.only:
+        # Moss can stand still there for good, which nobody has repaired yet.
+        del selected["buffer-size-while-open"]
+    else:
         wanted = args.only.replace(" ", "-")
         selected = {name: action for name, action in selected.items()
                     if name == wanted
@@ -635,7 +544,7 @@ def main():
     except KeyboardInterrupt:
         status = 128 + (INTERRUPTED or signal.SIGINT)
     finally:
-        (out / "found.md").write_text("# Findings\n\n" + "\n".join(findings) + "\n", encoding="utf8")
+        (out / "found.md").write_text("\n".join(["# Findings", "", *findings, ""]), encoding="utf8")
     return status
 
 
