@@ -221,6 +221,11 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         if let Err(error) = close_session(cx) {
             eprintln!("{error}");
         }
+        if let Some(library) = plugins_tab::library(cx)
+            && let Err(error) = library.update(cx, |library, _| library.stop())
+        {
+            eprintln!("Could not save the plug-in scan queue. {error}");
+        }
         updates::at_quit(cx);
         #[cfg(debug_assertions)]
         eprintln!(
@@ -1572,6 +1577,36 @@ mod tests {
         new_project(&rig, "Song", cx);
         cx.update(quit_now);
         assert_eq!(open_project_name(cx), None);
+    }
+
+    #[gpui::test]
+    fn quitting_saves_the_unfinished_plug_in_scan(cx: &mut TestAppContext) {
+        use moss_plugin_host::{BundleState, PluginLibrary};
+
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let folder = rig.folder().join("plug-ins");
+        std::fs::create_dir_all(folder.join("Keys.clap")).unwrap();
+        let cache = rig.folder().join("plugins.cache");
+        let (_release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let library = PluginLibrary::open_with_scanner(&cache, vec![folder.clone()], move |_| {
+            let _ = wait.lock().unwrap().recv();
+            Ok(vec![])
+        })
+        .unwrap();
+        assert_eq!(library.bundles()[0].state(), &BundleState::Scanning);
+        cx.update(|cx| {
+            plugins_tab::share(library, cx);
+            cx.shutdown();
+        });
+
+        let library =
+            PluginLibrary::open_with_scanner(cache, vec![folder], |_| Ok(vec![])).unwrap();
+        assert!(matches!(
+            library.bundles()[0].state(),
+            BundleState::Waiting | BundleState::Scanning
+        ));
     }
 
     #[gpui::test]

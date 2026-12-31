@@ -142,6 +142,8 @@ Changes with this tag or a build identifier for an agent’s plug-in use format 
 
 For Audio Units, Moss caches only disabled and recently used IDs. It stores VST3 and CLAP lists in `plugins.cache` in the profile. Older versions can read the cache. Path, size and modification time determine whether a bundle needs another scan. Moss remembers and skips bundles that crash or hang during scanning. Settings shows the reason under Plug-ins. While a scan or the list of macOS is still to come, a slot whose plug-in is not found says that Moss is still looking, and a bounce that needs it refuses instead of leaving it out (`PluginLibrary::is_searching`).
 
+On a normal quit, Moss saves completed results and returns unfinished loads to the queue. Scanning continues the next time Moss opens, including after an update restart. If scanning was paused, it stays paused. If Moss exits unexpectedly during a load, the bundle waits for **Scan Again** in Settings → Plug-ins.
+
 ## What remains unverified
 
 - Check loading and editor behavior with a real AUv3 extension. System components and test components registered in process do not cover this case.
