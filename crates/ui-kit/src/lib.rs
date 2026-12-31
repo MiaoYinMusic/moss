@@ -998,7 +998,12 @@ pub fn vertical_wheel(delta: Point<Pixels>, m: gpui::Modifiers) -> Pixels {
 /// high as for scrolling, each would nearly double the size.
 pub fn wheel_zoom(e: &gpui::ScrollEvent) -> f32 {
     let line = if cfg!(target_os = "macos") { 20. } else { 7. };
-    vertical_wheel(e.delta.pixel_delta(px(line)), e.modifiers).into()
+    let way = vertical_wheel(e.delta.pixel_delta(px(line)), e.modifiers).into();
+    if cfg!(target_os = "macos") {
+        return way;
+    }
+    // Windows can be set to a whole page for each notch, which arrives as four billion lines.
+    way.clamp(-70., 70.)
 }
 
 /// The rectangle that a drag from `a` to `b` draws.
@@ -1140,6 +1145,11 @@ mod tests {
         assert!(wheel_zooms(notch.modifiers));
         assert_eq!(wheel_zoom(&notch), 21.);
         assert!((1.2..1.3).contains(&(wheel_zoom(&notch) * 0.01).exp()));
+        let page = gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Lines(point(0., -(u32::MAX as f32))),
+            ..notch
+        };
+        assert!((0.4..0.6).contains(&(wheel_zoom(&page) * 0.01).exp()));
     }
 
     #[test]
