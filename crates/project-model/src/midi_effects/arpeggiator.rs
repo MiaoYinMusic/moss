@@ -182,14 +182,14 @@ impl MidiChain {
         (self.tempo.bpm_at(place as f64).get() * GATHER).round() as Ticks
     }
 
-    /// The first line from `at` on. Where a curve moves the lines, it looks again at each place
-    /// that it comes to, as [`MidiPlayer::step`] does.
-    pub(super) fn line_from(&self, i: usize, mut at: Ticks) -> Ticks {
+    /// The first line from `at` on, and its number. Where a curve moves the lines, it looks again
+    /// at each place that it comes to, as [`MidiPlayer::step`] does.
+    pub(super) fn line_from(&self, i: usize, mut at: Ticks) -> (Ticks, i64) {
         loop {
             let lines = self.lines(i, at, at);
             let (line, number) = lines.before(at);
             if line == at {
-                return at;
+                return (at, number);
             }
             at = lines.after(number).0;
         }
@@ -200,12 +200,13 @@ impl MidiChain {
     /// waits for. Catch can strike a little behind a line.
     pub fn lines_from(&self, from: Ticks, count: usize) -> Option<MidiLines> {
         let stage = self.stages.first().filter(|stage| stage.is_arp())?;
-        let first = self.lines(0, from, from).before(from).0;
-        let after = |line: &Ticks| Some(self.line_from(0, line + 1));
+        let first = self.lines(0, from, from).before(from);
+        let after = |line: &(Ticks, i64)| Some(self.line_from(0, line.0 + 1));
+        let lines = std::iter::successors(Some(first), after).take(count);
+        let (ticks, numbers) = lines.map(|(tick, number)| (tick, number as usize)).unzip();
         Some(MidiLines {
-            ticks: std::iter::successors(Some(first), after)
-                .take(count)
-                .collect(),
+            ticks,
+            numbers,
             step: STEPS[stage.value(arp::RATE, from) as usize],
         })
     }
@@ -215,6 +216,10 @@ impl MidiChain {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MidiLines {
     pub ticks: Vec<Ticks>,
+    /// How many steps each of them is behind the place where the pattern begins anew. The step of
+    /// a lane is this number modulo its length. With Restart at Chord the player counts from the
+    /// chord instead.
+    pub numbers: Vec<usize>,
     /// How long a step is without Swing.
     pub step: Ticks,
 }

@@ -725,7 +725,7 @@ impl MidiChain {
         let chain = Self::alone(MidiEffect::Arpeggiator, knobs);
         let mut lines = [0; 17];
         for i in 1..lines.len() {
-            lines[i] = chain.line_from(0, lines[i - 1] + 1);
+            lines[i] = chain.line_from(0, lines[i - 1] + 1).0;
         }
         let end = lines[16];
         let held = [60, 67, 64, 71].map(|key| PlayNote {

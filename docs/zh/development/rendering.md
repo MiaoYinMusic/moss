@@ -142,7 +142,7 @@
   哪个线程来查，就在自己的线程局部缓存（`thread_local`）里按轨道留着合并后的演奏，按起点把音符分给覆盖它且结束最晚的窗口。片段位置、源音符、控制器或效果链变化时重算。`Editor::apply_midi_effects` 为替身分离音符，写回所选片段并旁通轨道上的效果，合为一次撤销。
 - 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。Arpeggiator 音型的每一步、每一行都是插槽的一个字段（`StepLane`），两个人可以同时画不同的步。用 `Editor::set_midi_steps` 写入，拖动时用 `Session::draw_midi_steps`。
 
-  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset`，没有会话时用 `Editor::load_midi_preset`。内容在 `midi_effects/presets.rs`，[写法和所有设备的预置一样](project-model.md#通道条与自动化)。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_preview` 画音符：它用播放器本身算一个效果，旋钮取手上正在拧的值。`midi_preview_all` 把 Chance 可能略去的音符也全部算上，`midi_lines` 给出 Arpeggiator 各步从哪里开始，`midi_scale` 给出 Transposer 的音阶里有哪些音（移调之后）。`touch` 和 `echo_row` 不用播放器，直接算出一个力度和一串回声。预置的小图没有歌曲，用 `MidiChain::alone`。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
+  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset`，没有会话时用 `Editor::load_midi_preset`。内容在 `midi_effects/presets.rs`，[写法和所有设备的预置一样](project-model.md#通道条与自动化)。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_preview` 画音符：它用播放器本身算一个效果，旋钮取手上正在拧的值。`midi_preview_all` 把 Chance 可能略去的音符也全部算上，`midi_lines` 给出 Arpeggiator 各步从哪里开始、是图案里的第几步，`midi_scale` 给出 Transposer 的音阶里有哪些音（移调之后）。`touch` 和 `echo_row` 不用播放器，直接算出一个力度和一串回声。预置的小图没有歌曲，用 `MidiChain::alone`。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
 
   `Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
 

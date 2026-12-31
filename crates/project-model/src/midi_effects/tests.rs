@@ -833,6 +833,38 @@ fn the_lines_go_with_a_curve_as_the_player_does() {
     }
 }
 
+/// The lights of the player know the step only within Steps.
+#[test]
+fn a_line_says_which_step_of_the_pattern_begins_there() {
+    let end = 9 * BAR;
+    for (rate, swing, restart) in [(7, 50, 0), (7, 62, 1), (5, 50, 2), (3, 75, 3), (8, 50, 4)] {
+        let values = [(3001, rate), (3004, swing), (4001, restart), (4005, 11)];
+        let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+        chain.bars.set(5 * BAR, TimeSignature::new(7, 8));
+        let score = chain
+            .clone()
+            .score(&music(vec![note(0, end, 60, 100)]), [end]);
+        let lights = MidiLights::default();
+        let (mut player, mut cursor) = (MidiPlayer::default(), 0);
+        let mut shown = Vec::new();
+        for beat in 1..=36 {
+            player.run_lit(&score, beat * Q, true, &[], Some(&lights), |_, _, _| {});
+            lights.read(&mut cursor, |light| {
+                if let MidiLightKind::Step(step) = light.kind {
+                    shown.push((light.tick, step));
+                }
+            });
+        }
+        let lines = chain.lines_from(0, shown.len()).unwrap();
+        let steps = lines.numbers.iter().map(|number| number % 11);
+        let told: Vec<_> = lines.ticks.iter().copied().zip(steps).collect();
+        assert_eq!(told, shown, "{values:?}");
+        // In the middle of a pattern it goes on counting.
+        let middle = chain.lines_from(shown[9].0, 5).unwrap();
+        assert_eq!(middle.numbers, lines.numbers[9..14], "{values:?}");
+    }
+}
+
 #[test]
 fn a_preview_of_all_keeps_the_grid_of_a_drawn_chance_lane() {
     // Sixteen steps of a dotted 1/8 are three bars long, and only the chances are drawn. A
