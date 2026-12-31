@@ -236,6 +236,10 @@ impl Devices for SessionDevices {
         })
     }
 
+    fn tested_buffers(&self, cx: &App) -> Option<u64> {
+        self.project(cx)?.read(cx).session().tested_buffers()
+    }
+
     fn microphone(&self) -> MicrophoneAccess {
         macos::microphone()
     }
@@ -330,6 +334,7 @@ mod tests {
             project.update(cx, |w, _| w.close()).unwrap();
             assert_eq!(devices.output_latency_ms(cx), None);
             assert!(devices.input_levels(cx).is_empty());
+            assert_eq!(devices.tested_buffers(cx), None);
             assert!(
                 devices
                     .test_input(true, cx)
