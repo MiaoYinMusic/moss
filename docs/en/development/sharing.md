@@ -57,6 +57,8 @@ Each Mac merges documents and renders audio locally.
 
 **A place is free as soon as the line is gone,** also while the server still checks a large file from it. Up to eight such checks go on without a place. Whoever only waits for the check of another connection stops waiting.
 
+**At the entry point, nobody waits for a place either.** When more than 128 connections have not said yet what they want, the one goes that has been silent for longest. Those that the network process passes on have places of their own: 96 through the relay and 128 of the older kind.
+
 ## Who is where
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.

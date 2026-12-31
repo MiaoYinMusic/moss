@@ -1,13 +1,13 @@
 //! Negotiate connection offers and relay access over HTTP.
 
-use super::{TEN, copy_half};
+use super::{TEN, copy_half, server::greetings::Greeting};
 use serde::Deserialize;
 use std::{fmt, io, net::SocketAddr, sync::Arc};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::Notify,
+    sync::{Notify, Semaphore},
     task::spawn_blocking,
     time::{Instant, timeout, timeout_at},
 };
@@ -223,9 +223,25 @@ pub enum CheckError {
 
 pub(super) type Check = dyn Fn(&Auth) -> Result<(), CheckError> + Send + Sync;
 
+/// Where a connection goes that stays. These have places of their own, so they take none from
+/// people who have just come.
+pub(super) struct Onward {
+    to: SocketAddr,
+    places: Semaphore,
+}
+
+impl Onward {
+    pub fn new(to: SocketAddr, most: usize) -> Self {
+        Self {
+            to,
+            places: Semaphore::new(most),
+        }
+    }
+}
+
 pub(super) struct Entrance {
-    pub legacy: Option<SocketAddr>,
-    pub relay: SocketAddr,
+    pub legacy: Option<Onward>,
+    pub relay: Onward,
     pub check: Arc<Check>,
     pub offer: Offer,
 }
@@ -288,16 +304,22 @@ fn probe_response<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 }
 
 impl Entrance {
-    pub async fn handle(&self, mut socket: TcpStream) -> io::Result<()> {
+    pub async fn handle(&self, mut socket: TcpStream, greeting: Greeting) -> io::Result<()> {
         socket.set_nodelay(true)?;
         let mut buf = [0; 4096];
         let until = Instant::now() + TEN;
         let n = timeout_at(until, header(&mut socket, &mut buf)).await??;
+        greeting.has_asked();
         let bytes = &buf[..n];
         if bytes.starts_with(b"MOSS")
-            && let Some(server) = self.legacy
+            && let Some(server) = &self.legacy
         {
-            return forward(socket, bytes, server).await;
+            drop(greeting);
+            // Without an answer, these versions try again later.
+            let Ok(_place) = server.places.try_acquire() else {
+                return Ok(());
+            };
+            return forward(socket, bytes, server.to).await;
         }
         if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n")
             && let Ok(head) = std::str::from_utf8(&bytes[..end])
@@ -316,7 +338,11 @@ impl Entrance {
                         if !authorized_relay(lines, &self.offer.token) {
                             return empty(&mut socket, "403 Forbidden").await;
                         }
-                        return forward(socket, bytes, self.relay).await;
+                        drop(greeting);
+                        let Ok(_place) = self.relay.places.try_acquire() else {
+                            return empty(&mut socket, "503 Service Unavailable").await;
+                        };
+                        return forward(socket, bytes, self.relay.to).await;
                     }
                     // Answer a single probe. Never forward pipelined requests.
                     "/ping" => return empty(&mut socket, "200 OK").await,
