@@ -850,16 +850,36 @@ fn the_buffer_size_can_change_while_the_input_is_away() {
     rig.core.is_offline = false;
     rig.recording.input_is_fed = false;
     microphone.disconnect();
-    rig.tick();
-    assert!(rig.recording.input.is_none());
-    let smaller = Preferences {
-        buffer_frames: 32,
-        ..rig.preferences().clone()
+    // Before Moss has looked, and after.
+    for buffer_frames in [32, 64] {
+        let smaller = Preferences {
+            buffer_frames,
+            ..rig.preferences().clone()
+        };
+        let result = rig
+            .set_preferences(smaller)
+            .map_err(|error| error.to_string());
+        let size = rig.preferences().buffer_frames;
+        assert_eq!((result, size), (Ok(()), buffer_frames));
+        rig.tick();
+        assert!(rig.recording.input.is_none());
+    }
+}
+
+/// The system can use another input by now, such as headphones that came later.
+#[test]
+fn another_buffer_size_is_no_choice_of_another_input() {
+    let old = Preferences::default();
+    assert_eq!(old.input, None);
+    let new = Preferences {
+        input: Some("Moss: the interface".into()),
+        ..old.clone()
     };
-    let result = rig
-        .set_preferences(smaller)
-        .map_err(|error| error.to_string());
-    assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
+    let open = Some("Moss: the open one");
+    assert_eq!(input_to_open(&old, &old, open), Some(open));
+    assert_eq!(input_to_open(&new, &old, open), Some(new.input.as_deref()));
+    assert_eq!(input_to_open(&old, &new, open), Some(None));
+    assert_eq!(input_to_open(&old, &old, None), None);
 }
 
 #[test]
@@ -947,8 +967,9 @@ fn a_refused_buffer_size_keeps_the_input() {
     assert!(result.unwrap_err().to_string().contains("audio output"));
     assert_eq!(*rig.preferences(), before);
     assert!(rig.core.mix.armed.contains(&track));
-    // It was closed, and is the only one that Moss opens again.
+    // It was closed, and is the only one that Moss opens again. Here it is away, and Moss says so.
     assert_eq!(rig.recording.lost.as_ref().unwrap().id, id);
+    assert_eq!(rig.core.changed.notices[0].text, DISCONNECTED);
 }
 
 #[test]

@@ -1310,13 +1310,9 @@ impl Recording {
         old: &Preferences,
         closed: Option<&str>,
     ) -> Result<(), SessionError> {
-        if old.input != core.preferences.input {
-            let id = core.preferences.input.clone();
+        if let Some(id) = input_to_open(&core.preferences, old, closed) {
+            let id = id.map(str::to_owned);
             self.change_input(core, id.as_deref())?;
-            self.lost = None;
-        } else if closed.is_some() {
-            // The system can use another one by now, and nobody has chosen that.
-            self.change_input(core, closed)?;
             self.lost = None;
         }
         if let Some(input) = &mut self.input {
@@ -1905,6 +1901,20 @@ struct Lost {
 }
 
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// The input for the `new` preferences: its ID, or `None` for what the system uses. No answer if
+/// the open one stays. `closed` is the one that was closed for another buffer size.
+fn input_to_open<'a>(
+    new: &'a Preferences,
+    old: &Preferences,
+    closed: Option<&'a str>,
+) -> Option<Option<&'a str>> {
+    match old.input == new.input {
+        // The system can use another one by now, and nobody has chosen that.
+        true => closed.map(Some),
+        false => Some(new.input.as_deref()),
+    }
+}
 
 /// Only this one. Tests never open a device.
 fn find_input(core: &Core, id: &str) -> Option<AudioInput> {
