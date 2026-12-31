@@ -78,10 +78,20 @@ fn a_frame_and_a_name_stand_where_somebody_else_is(cx: &mut TestAppContext) {
     assert_eq!(show(true, &[2008]), [false, false, true]);
     assert_eq!(show(true, &[]), [false; 3]);
 
-    let said = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).description(&[2007, 2008]));
-    assert_eq!(said(cx), None);
-    view.update(cx, |p, _| p.set_notes([(2008, anna())].into()));
-    assert!(said(cx).unwrap().contains("Anna"), "the second of a grip");
+    // To a screen reader the knob says it, and each grip that turns it, also as its second number.
+    cx.simulate_accessibility_activation();
+    for (held, count) in [(vec![], 0), (vec![2007], 2), (vec![2008], 3)] {
+        view.update(cx, |p, _| {
+            p.set_notes(held.iter().map(|&id| (id, anna())).collect());
+        });
+        let tree = cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        });
+        let said = tree.matches("Anna is turning this control").count();
+        assert_eq!(said, count, "{held:?}");
+    }
 }
 
 #[gpui::test]
