@@ -2251,6 +2251,43 @@ fn lookahead_offers_only_to_delete_an_existing_curve(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_puts_a_pulled_knob_of_a_compressor_back(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.change(cx, |s| {
+            s.insert_effect(FIRST, moss_project_session::Effect::Compressor, None)
+        })
+        .unwrap()
+    });
+    r.shell.update(r.cx, |s, cx| {
+        let doc = s.document.clone();
+        doc.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
+    });
+    r.frames();
+    let now = |r: &Rig| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            (session.knob(slot, 0), session.editor().history().len())
+        })
+    };
+    let before = now(&r);
+    let at = r.center("knob-0");
+    let up = at - point(px(0.), px(40.));
+    let none = Modifiers::none();
+    r.cx.simulate_mouse_down(at, MouseButton::Left, none);
+    r.cx.simulate_mouse_move(up, MouseButton::Left, none);
+    r.tick();
+    assert_ne!(now(&r).0, before.0);
+    r.press("escape", false);
+    r.tick();
+    assert_eq!(now(&r), before);
+    r.cx.simulate_mouse_up(up, MouseButton::Left, none);
+    r.tick();
+    assert_eq!(now(&r), before);
+    assert!(r.is_shown("knob-0"));
+}
+
+#[gpui::test]
 fn the_curve_menu_creates_copies_and_deletes_at_the_pointer(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.press("a", false);
