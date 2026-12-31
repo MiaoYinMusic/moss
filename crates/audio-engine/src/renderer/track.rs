@@ -357,9 +357,9 @@ pub(crate) struct Track {
     bypass_step: f32,
     /// Nothing was rendered yet, so nothing can click.
     is_unheard: bool,
-    /// How many nanoseconds our own devices took last, from this slot up to the next plug-in.
-    /// Only for the threads that share the work of a file, never for the sound.
-    costs: [u32; MAX_SLOTS],
+    /// How many nanoseconds our own devices take on the thread that renders, from this slot up to
+    /// the next plug-in. Only for the threads that share the work of a file, never for the sound.
+    pub costs: [u32; MAX_SLOTS],
 }
 
 impl Track {
@@ -910,10 +910,13 @@ impl Track {
     }
 
     /// Plays our own devices, and takes the time for the next [`cost`](Self::cost).
-    pub fn play_own_timed(&mut self, block: &Block, automation: &mut Automation) {
+    pub fn play_own_timed(&mut self, block: &Block, automation: &mut Automation, is_helper: bool) {
         let (first, began) = (self.stage, Instant::now());
         self.play_own(block, automation);
-        self.costs[first] = began.elapsed().as_nanos() as u32;
+        let (cost, now) = (&mut self.costs[first], began.elapsed().as_nanos() as u32);
+        // On a slow core it takes up to four times as long. If that counted, the same work would
+        // wake more and more helpers.
+        *cost = if is_helper { now.min(*cost) } else { now };
     }
 
     /// Goes on with the block, and waits for processors until `until` at most.

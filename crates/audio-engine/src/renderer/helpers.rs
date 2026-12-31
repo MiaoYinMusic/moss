@@ -24,6 +24,9 @@ const LOOK_OUT: Duration = Duration::from_micros(50);
 /// take less, and then the renderer would wait for a helper that has only just woken up.
 const WORTH_A_THREAD: u64 = 50_000;
 
+/// After so many waves the renderer looks whether its helpers have saved any time.
+const TRIAL: u32 = 32;
+
 /// Does the piece with this number.
 type Work<'a> = dyn Fn(usize) + Sync + 'a;
 
@@ -111,10 +114,50 @@ fn rest() {
     }
 }
 
+/// Finds out whether helpers save any time. If other programs need the fast cores, helpers land on
+/// slow ones, and the renderer waits longer for them than it would take alone.
+#[derive(Default)]
+struct Trial {
+    waves: u32,
+    /// So many nanoseconds in these waves.
+    saved: i64,
+    /// How many waves the renderer does alone from now on, and how many it did last time.
+    alone: u32,
+    pause: u32,
+}
+
+impl Trial {
+    /// Whether helpers get a part of the next wave.
+    fn goes_on(&mut self) -> bool {
+        let goes_on = self.alone == 0;
+        self.alone = self.alone.saturating_sub(1);
+        goes_on
+    }
+
+    /// After a wave with helpers. As long as they save nothing, each pause is twice as long as the
+    /// one before, so in a whole song they cost next to nothing.
+    fn learn(&mut self, saved: i64) {
+        self.waves += 1;
+        self.saved += saved;
+        if self.waves == TRIAL {
+            let pause = match self.saved > 0 {
+                true => 0,
+                false => (2 * self.pause).clamp(TRIAL, 64 * TRIAL),
+            };
+            *self = Self {
+                alone: pause,
+                pause,
+                ..Self::default()
+            };
+        }
+    }
+}
+
 /// The helpers of one renderer. They end with it.
 pub struct Helpers {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
+    trial: Trial,
 }
 
 impl Helpers {
@@ -134,20 +177,26 @@ impl Helpers {
             thread.spawn(move || shared.help()).ok()
         };
         let threads = (1..=count).filter_map(start).collect();
-        Self { shared, threads }
+        Self {
+            shared,
+            threads,
+            trial: Trial::default(),
+        }
     }
 
     /// Calls `work` exactly once with each number below `count`, here and on the helpers. When it
     /// returns all are done, however long that takes. If one has panicked, it panics then.
     ///
-    /// Together they will take about `nanos`. That decides how many helpers wake up. A little is
-    /// done here alone, and then a panic ends it at once.
+    /// Here alone they would take about `nanos`. That decides how many helpers wake up. A little is
+    /// done here alone, and everything as long as helpers save no time. Then a panic ends it at
+    /// once.
     pub fn share(&mut self, count: usize, nanos: u64, work: &Work) {
         // One of the pieces is for this thread.
         let wanted = (count.saturating_sub(1)).min((nanos / WORTH_A_THREAD) as usize);
-        if wanted == 0 {
+        if wanted == 0 || !self.trial.goes_on() {
             return (0..count).for_each(work);
         }
+        let began = Instant::now();
         let shared = &*self.shared;
         let pieces = u16::try_from(count).expect("so many tracks do not exist");
         // SAFETY: only the lifetime changes. Nobody looks at the work without a piece in the
@@ -170,6 +219,8 @@ impl Helpers {
                 false => thread::yield_now(),
             }
         }
+        let took = began.elapsed().as_nanos() as i64;
+        self.trial.learn(nanos as i64 - took);
         if shared.has_panicked.swap(false, Relaxed) {
             // Its message is out already.
             resume_unwind(Box::new(()));
@@ -288,6 +339,29 @@ mod tests {
         assert!(share(8, 7 * WORTH_A_THREAD));
         assert!(!share(8, WORTH_A_THREAD - 1));
         assert!(!share(1, MUCH), "nobody can help with a single piece");
+    }
+
+    /// As on slow cores, when other programs need the fast ones.
+    #[test]
+    fn helpers_that_only_hold_up_the_renderer_are_left_alone() {
+        let mut helpers = Helpers::new(1);
+        let here = thread::current().id();
+        let mut helped = |nanos| {
+            let helped = AtomicU32::new(0);
+            for _ in 0..8 * TRIAL {
+                helpers.share(2, nanos, &|_| {
+                    let is_helper = thread::current().id() != here;
+                    thread::sleep(Duration::from_micros(if is_helper { 500 } else { 50 }));
+                    helped.fetch_add(is_helper.into(), Relaxed);
+                });
+            }
+            helped.into_inner()
+        };
+        // A trial, a pause of the same length, a trial, a pause twice as long, and a trial.
+        let held_up = helped(2 * WORTH_A_THREAD);
+        assert!(held_up <= 3 * TRIAL, "{held_up} times");
+        // They are asked again.
+        assert!(helped(MUCH) > 0);
     }
 
     /// Threads begin and end while pieces are on their way.

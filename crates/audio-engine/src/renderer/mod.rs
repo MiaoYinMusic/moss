@@ -45,6 +45,7 @@ pub(super) mod routing;
 pub(super) mod track;
 
 use std::cmp::Reverse;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks};
@@ -1280,6 +1281,7 @@ impl Renderer {
                 let tracks = Items::new(&mut self.tracks);
                 let states = Items::new(&mut self.plan.states);
                 let (plan, timeline) = (&self.plan.plan, &self.plan.timeline);
+                let renderer = thread::current().id();
                 helpers.share(self.wave.len(), nanos, &|piece| {
                     // SAFETY: each track is in the wave once, and nobody else touches it.
                     let track = unsafe { &mut *tracks.at(self.wave[piece]) };
@@ -1291,7 +1293,8 @@ impl Renderer {
                         state: unsafe { &mut *states.at(place) },
                         frames,
                     };
-                    track.play_own_timed(&block, &mut automation);
+                    let is_helper = thread::current().id() != renderer;
+                    track.play_own_timed(&block, &mut automation, is_helper);
                 });
             }
 

@@ -259,57 +259,75 @@ fn helpers_do_not_allocate() {
     assert_eq!(violations, 0);
 }
 
-/// Takes its time, and counts the blocks that a helper has played.
-struct Stretch {
-    lasts: Duration,
-    renderer: ThreadId,
-    helped: Arc<AtomicU64>,
-}
-
-impl AudioProcessor for Stretch {
-    fn process(
-        &mut self,
-        _: &Transport,
-        _: &[NoteEvent],
-        _: Instant,
-        _: &mut [f32],
-        _: &mut [f32],
-    ) {
-        if !self.lasts.is_zero() {
-            thread::sleep(self.lasts);
-        }
-        let is_helper = thread::current().id() != self.renderer;
-        self.helped.fetch_add(is_helper.into(), Relaxed);
-    }
-}
-
-/// Else a dear instrument would wake helpers for the small effects behind a plug-in. A busy
-/// computer can make a small one slow too, so a few blocks are allowed.
+/// Else a dear instrument would wake helpers for the small effects behind a plug-in.
 #[test]
 fn a_track_knows_how_long_it_takes_up_to_each_plugin() {
+    struct Dear;
+    impl AudioProcessor for Dear {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            _: &mut [f32],
+            _: &mut [f32],
+        ) {
+            thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.renderer = rig.renderer.with_helpers(1);
+    rig.send(Message::Insert(TRACK, 0, Some(Box::new(Dear))));
+    rig.send(Message::Insert(TRACK, 1, Some(Box::new(Elsewhere::new()))));
+    let small = Box::new(Here(Elsewhere::new()));
+    rig.send(Message::Insert(TRACK, 2, Some(small)));
+    let mut least = u32::MAX;
+    for _ in 0..20 {
+        rig.render(&mut [0.0; 2 * 480], 2);
+        let [dear, _, small, ..] = rig.renderer.tracks[0].costs;
+        assert!(dear >= 200_000, "{dear} ns");
+        // The system can stop the thread there, but not each time.
+        least = least.min(small);
+    }
+    assert!(least < 100_000, "{least} ns");
+}
+
+/// As on a slow core. Else the same work would wake more and more helpers.
+#[test]
+fn a_slow_helper_does_not_make_a_track_dearer() {
+    struct SlowOnHelpers(ThreadId);
+    impl AudioProcessor for SlowOnHelpers {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            _: &mut [f32],
+            _: &mut [f32],
+        ) {
+            let is_helper = thread::current().id() != self.0;
+            let millis = if is_helper { 20 } else { 1 };
+            thread::sleep(Duration::from_millis(millis));
+        }
+    }
+
     let tracks = (0..2).map(|key| PlanTrack {
         key,
         ..instrument(&[])
     });
     let mut rig = Rig::new(plan(125.0, tracks.collect()));
     rig.renderer = rig.renderer.with_helpers(1);
-    let [dear, cheap] = [200, 0].map(|micros| (Duration::from_micros(micros), Arc::default()));
     for track in 0..2 {
-        let stretch = |(lasts, helped): &(Duration, Arc<AtomicU64>)| {
-            Box::new(Stretch {
-                lasts: *lasts,
-                renderer: thread::current().id(),
-                helped: helped.clone(),
-            })
-        };
-        rig.send(Message::Insert(track, 0, Some(stretch(&dear))));
-        rig.send(Message::Insert(track, 1, Some(Box::new(Elsewhere::new()))));
-        rig.send(Message::Insert(track, 2, Some(stretch(&cheap))));
+        let slow = Box::new(SlowOnHelpers(thread::current().id()));
+        rig.send(Message::Insert(track, 0, Some(slow)));
     }
-    let mut out = [0.0; 2 * 480];
-    for _ in 0..200 {
-        rig.render(&mut out, 2);
+    let mut dear = 0;
+    for _ in 0..20 {
+        rig.render(&mut [0.0; 2 * 480], 2);
+        let tracks = &rig.renderer.tracks;
+        dear += usize::from(tracks.iter().any(|track| track.costs[0] >= 20_000_000));
     }
-    let [dear, cheap] = [dear, cheap].map(|(_, helped)| helped.load(Relaxed));
-    assert!(dear > 0 && cheap < 50, "{dear} dear, {cheap} cheap");
+    // The system can stop the renderer for so long, but not each time.
+    assert!(dear < 5, "in {dear} of 20 blocks");
 }
