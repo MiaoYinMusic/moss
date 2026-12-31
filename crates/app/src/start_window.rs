@@ -862,6 +862,13 @@ impl StartWindow {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_os = "macos"))]
+        if crate::app_menu::has_taken_key(cx) {
+            return cx.stop_propagation();
+        }
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
@@ -886,6 +893,9 @@ impl StartWindow {
                 _ => return,
             }
             return cx.stop_propagation();
+        }
+        if !cfg!(target_os = "macos") && modifiers.control {
+            return;
         }
         // Only these leave the field, and not that of a copy. Editing and confirmation belong
         // to it, including the input method's candidate list.
@@ -1037,6 +1047,21 @@ impl StartWindow {
             self.give_keys(matches!(subject, Subject::Project(_)), window, cx);
             self.menu = Some((subject.clone(), event.position));
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn project_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.place_on_stage() else {
+            return;
+        };
+        let Some(row) = self.scroll.bounds_for_item(i) else {
+            return;
+        };
+        let at = row.center() + self.scroll.offset();
+        let at = crate::app_menu::menu_position(at, self.scroll.bounds());
+        let subject = Subject::Project(self.data.recents[i].path.clone());
+        self.menu = Some((subject, at));
+        cx.notify();
     }
 
     /// Its line becomes a field.
@@ -1614,21 +1639,34 @@ impl Render for StartWindow {
             Page::New => self.new_page(window, cx),
             Page::Join(_) => self.join_page(window, cx),
         };
+        let keys = "TextField";
+        #[cfg(not(target_os = "macos"))]
+        let keys = if matches!(self.page, Page::New) && self.focus.is_focused(window) {
+            "TextField StartSelection"
+        } else {
+            keys
+        };
         let chooser = div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::panel())
-            .key_context("TextField")
+            .key_context(keys)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
-            .on_key_down(|_, _, cx| cx.stop_propagation())
+            .on_key_down(|event, _, cx| widgets::keep_key(&event.keystroke, cx))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(self.toolbar(cx))
             .child(page)
             .when(self.has_footer(cx), |it| it.child(self.footer(cx)));
-        #[cfg(target_os = "linux")]
-        let chooser = crate::app_menu_linux::above(chooser);
+        #[cfg(not(target_os = "macos"))]
+        let chooser = crate::app_menu::above(chooser.on_action(cx.listener(
+            |this, _: &crate::commands::OpenContextMenu, _, cx| {
+                if this.menu.is_none() {
+                    this.project_menu(cx);
+                }
+            },
+        )));
         let window = div()
             .size_full()
             .font(widgets::font())
@@ -2409,6 +2447,26 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn the_menu_key_opens_the_chosen_project_menu_but_does_nothing_in_the_name(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::commands::bind_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
+        cx.simulate_keystrokes("menu");
+        assert!(cx.debug_bounds("project-show").is_none());
+        click(cx, "recent-2");
+        let focus = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_keystrokes("shift-f10");
+        assert!(cx.debug_bounds("project-show").is_some());
+        assert!(cx.debug_bounds("project-trash").is_some());
+        cx.simulate_keystrokes("down escape");
+        assert!(cx.debug_bounds("project-show").is_none());
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), focus);
+    }
+
     #[gpui::test]
     fn the_right_button_opens_the_menu_of_a_project(cx: &mut TestAppContext) {
         let (view, cx) =
@@ -2448,12 +2506,10 @@ mod tests {
             matches!(events.try_recv(), Ok(StartEvent::Forget { path }) if path == Path::new("Music/Chorus"))
         );
 
-        // The picture on the stage has it, too, also with Control.
+        // The picture on the stage has it, too.
         click(cx, "recent-0");
         let position = cx.debug_bounds("stage").unwrap().center();
-        let modifiers = gpui::Modifiers::control();
-        cx.simulate_mouse_down(position, MouseButton::Left, modifiers);
-        cx.simulate_mouse_up(position, MouseButton::Left, modifiers);
+        crate::ui_tests::context_click(cx, position);
         assert!(cx.debug_bounds("project-trash").is_some());
         cx.simulate_keystrokes("up");
         view.update_in(cx, |this, window, cx| {
@@ -3062,6 +3118,19 @@ mod tests {
         cx.simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
         assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn altgr_and_super_do_not_open_a_project(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        cx.simulate_resize(size(px(425.), px(420. + MENUS_HEIGHT)));
+        cx.simulate_keystrokes("down ctrl-alt-enter super-enter");
+        assert!(events.try_recv().is_err());
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-enter"));
+        assert!(matches!(events.try_recv(), Ok(StartEvent::Open { .. })));
     }
 
     #[gpui::test]

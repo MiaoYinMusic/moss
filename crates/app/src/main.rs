@@ -8,9 +8,9 @@ extern crate moss_project_session;
 extern crate moss_ui_kit;
 
 pub(crate) mod agents;
-#[cfg(target_os = "linux")]
-#[path = "menus/app_menu_linux.rs"]
-mod app_menu_linux;
+#[cfg(not(target_os = "macos"))]
+#[path = "menus/app_menu.rs"]
+mod app_menu;
 
 mod application;
 mod args;

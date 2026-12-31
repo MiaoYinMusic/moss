@@ -1149,10 +1149,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
                     show_alternatives(&workspace, cx);
                 }
                 Err(error) => {
-                    #[cfg(not(target_os = "linux"))]
-                    let problem = t!("macOS could not open the window. {error}", error);
-                    #[cfg(target_os = "linux")]
-                    let problem = t!("The window could not be opened. {error}", error);
+                    let problem = window_open_failed(error);
                     return show_start(Some(problem), cx);
                 }
             }
@@ -1163,6 +1160,14 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+fn window_open_failed(error: impl std::fmt::Display) -> String {
+    if cfg!(target_os = "macos") {
+        t!("macOS could not open the window. {error}", error)
+    } else {
+        t!("The window could not be opened. {error}", error)
+    }
 }
 
 fn activate_project(cx: &mut App) {
@@ -1550,6 +1555,16 @@ mod tests {
                 .as_ref()
                 .map(|start| start.0)
         })
+    }
+
+    #[test]
+    fn a_window_error_names_macos_only_on_a_mac() {
+        let expected = if cfg!(target_os = "macos") {
+            "macOS could not open the window. No display."
+        } else {
+            "The window could not be opened. No display."
+        };
+        assert_eq!(window_open_failed("No display."), expected);
     }
 
     #[gpui::test]
