@@ -160,6 +160,7 @@ impl ProjectWindow {
     pub(super) fn render_card(
         &self,
         it: &Alternative,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let (_, Card::Shown(last)) = self
@@ -170,7 +171,7 @@ impl ProjectWindow {
         else {
             return None;
         };
-        if self.has_dialog(cx) {
+        if self.has_dialog(cx) || widgets::menu_strip_is_open(window, cx) || self.shows_menu(cx) {
             return None;
         }
         let pictures = self.alternatives.read(cx);

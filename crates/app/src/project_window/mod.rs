@@ -1657,6 +1657,26 @@ impl ProjectWindow {
                 .is_some_and(|form| form.read(cx).has_menu())
     }
 
+    pub(crate) fn shows_menu(&self, cx: &App) -> bool {
+        if self.document.read(cx).is_closed() {
+            return false;
+        }
+        self.has_menu(cx)
+            || self.layout.inspector && self.mixing.inspector.read(cx).shows_popup(cx)
+            || self.layout.side == Some(Side::Audio) && self.audio_panel.read(cx).shows_menu()
+            || self
+                .timeline
+                .read(cx)
+                .new_track_form()
+                .is_some_and(|form| form.read(cx).shows_browser())
+            || match self.layout.lower {
+                Some(Lower::Mixer) => self.mixing.mixer.read(cx).shows_menu(cx),
+                Some(Lower::Editor) if self.edits_audio(cx) => self.audio.read(cx).has_menu(cx),
+                Some(Lower::Editor) => self.roll.read(cx).has_menu(cx),
+                None => false,
+            }
+    }
+
     /// Somebody else has added the first track while the cards were in use in the lanes.
     /// They go on in the dialog, but never take the keys from something else.
     fn show_waiting_cards(&mut self, window: &Window, cx: &mut Context<Self>) {

@@ -95,6 +95,112 @@ impl Rig<'_> {
 }
 
 #[gpui::test]
+fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let button = r.center("menu-division");
+    let tip = "The length of a division";
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.frames();
+    assert!(!r.is_shown(tip));
+
+    r.shell.update(r.cx, |shell, cx| {
+        shell.open_popup = Some(Popup::Division);
+        cx.notify();
+    });
+    r.frames();
+    assert!(r.is_shown("menu-division-list"));
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(!r.is_shown(tip));
+
+    r.press("escape", false);
+    r.frames();
+    let away = r.at(BAR / 4, 0);
+    r.cx.simulate_mouse_move(away, None, Modifiers::default());
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(!r.is_shown("menu-division-list"));
+    assert!(r.is_shown(tip));
+}
+
+#[gpui::test]
+fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_delay();
+    r.click_and_draw("instrument-presets");
+    let row = r.center("preset-0");
+    r.cx.simulate_mouse_move(row, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown("preset-list"));
+    assert!(!r.is_shown("One close echo that thickens a voice"));
+}
+
+#[gpui::test]
+fn the_controller_menu_hides_the_tooltip_of_its_button(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.double_click(region);
+    r.tick();
+    let button = r.center("roll-strip");
+    let tip = "Choose velocity or a controller";
+    // It is on its way when the menu opens.
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.click_and_draw("roll-strip");
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown("roll-show-velocity"));
+    assert!(!r.is_shown(tip));
+
+    r.press("escape", false);
+    r.frames();
+    r.cx.simulate_mouse_move(region, None, Modifiers::default());
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(!r.is_shown("roll-show-velocity"));
+    assert!(r.is_shown(tip));
+}
+
+#[gpui::test]
+fn the_closed_project_has_no_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.double_click(region);
+    r.tick();
+    assert!(r.is_shown("roll-strip"));
+    assert_eq!(r.selected(), [MIDI]);
+
+    r.document.update(r.cx, |w, _| w.close().unwrap());
+    assert!(!r.cx.read(|cx| r.shell.read(cx).shows_menu(cx)));
+}
+
+#[gpui::test]
+fn opening_a_menu_hides_the_list_of_background_jobs(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.look_for_sounds();
+    pretend(&mut r, &[], Some(JobKind::Rendering), false);
+    let ring = r.center("busy");
+    r.cx.simulate_mouse_move(ring, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown("busy-list"));
+
+    let shell = r.shell.clone();
+    shell.update_in(r.cx, |shell, window, cx| {
+        let menu = crate::menus::OpenMenu {
+            popup: Popup::Display,
+            at: ring,
+        };
+        shell.open_menu(&menu, window, cx);
+    });
+    r.frames();
+    assert!(r.is_shown("menu-display-list"));
+    assert!(!r.is_shown("busy-list"));
+}
+
+#[gpui::test]
 fn the_menus_of_the_window_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let region = r.at(BAR / 4, 0);

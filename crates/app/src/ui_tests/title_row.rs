@@ -1221,6 +1221,30 @@ fn a_press_takes_the_card_away_until_the_pointer_has_left_the_tab(cx: &mut TestA
 }
 
 #[gpui::test]
+fn an_open_menu_hides_the_card_of_an_alternative(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let tab = r.tab(0).center();
+    assert!(r.rests_at(tab, REST));
+
+    let shell = r.shell.clone();
+    shell.update_in(r.cx, |shell, window, cx| {
+        let menu = crate::menus::OpenMenu {
+            popup: Popup::Alternative(ChangeId::MAIN),
+            at: tab,
+        };
+        shell.open_menu(&menu, window, cx);
+    });
+    r.frames();
+    assert!(r.is_shown("menu-alternative-list"));
+    assert!(!r.is_shown("alternative-card"));
+
+    r.type_keys("escape");
+    let aside = r.beside_the_name();
+    r.rests_at(aside, Duration::ZERO);
+    assert!(r.rests_at(tab, REST));
+}
+
+#[gpui::test]
 fn no_card_comes_in_the_middle_of_a_drag(cx: &mut TestAppContext) {
     let mut r = alternatives::demo_song(cx);
     let start = r.clip(DRUMS).1;

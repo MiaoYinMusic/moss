@@ -477,10 +477,7 @@ impl ProjectWindow {
                     theme::alarm(),
                     transport.recording.then(theme::alarm),
                 )
-                // It would stay in front of the menu.
-                .when(self.open_popup != Some(Popup::Record), |button| {
-                    button.tooltip(widgets::tip(record_hint(overlapping)))
-                })
+                .tooltip(widgets::tip(record_hint(overlapping)))
                 .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if widgets::wants_menu(event) {
                         let (popup, at) = (Popup::Record, event.position);
@@ -913,7 +910,7 @@ impl ProjectWindow {
                 .flex()
                 .flex_col()
                 .items_center()
-                .tooltip(move |_, cx| {
+                .tooltip(widgets::hide_tip_while_menu_is_open(move |_, cx| {
                     cx.new(|cx| {
                         let Some(shell) = shell.upgrade() else {
                             return widgets::Tip(String::new());
@@ -929,7 +926,7 @@ impl ProjectWindow {
                         widgets::Tip(shell.read(cx).load_tip(cx))
                     })
                     .into()
-                })
+                }))
                 .child(small_digits(number).when(is_much, |text| text.text_color(theme::cycle())))
                 .child(caption(name)),
         )

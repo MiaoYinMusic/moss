@@ -320,7 +320,7 @@ impl ProjectWindow {
         let press = Rc::new(press);
         let other = press.clone();
         tab.child(self.watch_tab(id, cx))
-            .children(self.render_card(it, cx))
+            .children(self.render_card(it, window, cx))
             .px(px(PADDING))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 press(event, window, cx);

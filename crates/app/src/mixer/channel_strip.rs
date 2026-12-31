@@ -485,6 +485,15 @@ impl ChannelStrip {
         })
     }
 
+    pub(super) fn shows_menu(&self, cx: &App) -> bool {
+        let controls = self.controls.read(cx);
+        controls.menu.is_some()
+            || controls
+                .group_menu
+                .as_ref()
+                .is_some_and(|(_, panel)| !panel.read(cx).settings_open())
+    }
+
     pub(crate) fn close_popups(&self, cx: &mut App) {
         self.controls.update(cx, |controls, cx| {
             controls.menu = None;
@@ -1046,7 +1055,7 @@ impl Controls {
             .h(px(25.))
             .line_height(px(25.))
             .cursor_pointer()
-            .tooltip(move |_, cx| cx.new(|_| widgets::Tip(name.clone())).into())
+            .tooltip(widgets::tip(name))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1362,7 +1371,7 @@ impl Controls {
                 d.border_1().border_color(theme::text())
             })
             .when(slot.is_off(), |d| d.text_color(theme::text_dim()))
-            .tooltip(move |_, cx| cx.new(|_| widgets::Tip(tip.clone())).into())
+            .tooltip(widgets::tip(tip))
             .child(
                 div()
                     .absolute()
