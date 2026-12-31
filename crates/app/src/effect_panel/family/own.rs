@@ -40,13 +40,15 @@ impl Panel {
             numbers.say_places();
             numbers
         });
-        cx.subscribe(&numbers, |panel, _, edit: &Edit, cx| {
+        cx.subscribe(&numbers, |panel, set, edit: &Edit, cx| {
+            panel.touch(&set, Some(edit), cx);
             if let Some(event) = panel.number_event(edit, cx) {
                 cx.emit(event);
             }
         })
         .detach();
-        cx.observe(&numbers, |panel, _, cx| {
+        cx.observe(&numbers, |panel, set, cx| {
+            panel.touch(&set, None, cx);
             panel.follow_family(cx);
             cx.notify();
         })

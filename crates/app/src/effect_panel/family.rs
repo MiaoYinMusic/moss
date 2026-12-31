@@ -18,6 +18,8 @@ mod browser_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
 #[cfg(test)]
+mod hands_tests;
+#[cfg(test)]
 pub(super) mod homes;
 #[cfg(test)]
 mod look_tests;
