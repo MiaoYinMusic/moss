@@ -510,6 +510,7 @@ impl Parameters {
                     .id(("option", i))
                     .debug_selector(move || format!("option-{i}"))
                     .role(gpui::Role::ListItem)
+                    .aria_label(name.clone())
                     .aria_selected(is_chosen)
                     .when(is_chosen, |d| d.text_color(theme::accent()))
                     .child(div().flex_1().child(name.clone()))

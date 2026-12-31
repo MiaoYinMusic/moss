@@ -474,6 +474,22 @@ fn a_list_of_an_eq_opens_at_its_field_too(cx: &mut TestAppContext) {
     assert_eq!(list.top(), field.bottom() + px(4.));
 }
 
+/// The names of what a screen reader calls chosen.
+fn chosen(cx: &mut VisualTestContext, role: &str) -> Vec<String> {
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    let nodes = nodes.map(|node| &node["aria"]);
+    let nodes = nodes.filter(|aria| aria["role"] == role && aria["selected"] == true);
+    let name = |aria: &serde_json::Value| aria["label"].as_str().unwrap_or_default().to_owned();
+    nodes.map(name).collect()
+}
+
 /// In the order of a list, and as a song has them: up to 0.2.13 there were only three.
 #[gpui::test]
 fn each_slope_writes_its_own_number(cx: &mut TestAppContext) {
@@ -494,12 +510,14 @@ fn each_slope_writes_its_own_number(cx: &mut TestAppContext) {
         assert!(page_key(cx, &panels, &key(name)), "{name}");
         paint(cx);
     };
+    let names = cx.read(|cx| params.read(cx).parameter(SLOPE).items().unwrap());
     for n in [0, 5, 1, 4, 2, 3] {
         let button = format!("tab-{LAST_SLOPE}-{n}").leak();
         let at = center(cx, button);
         cx.simulate_click(at, Modifiers::none());
         paint(cx);
         assert_eq!(place(cx, LAST_SLOPE), n);
+        assert_eq!(chosen(cx, "Tab"), [names[n]]);
     }
     for id in [SLOPE, LAST_SLOPE] {
         while cx.update(|w, cx| params.read(cx).focused(w)) != Some(id) {
@@ -536,9 +554,10 @@ fn each_slope_writes_its_own_number(cx: &mut TestAppContext) {
         cx.simulate_click(line, Modifiers::none());
         paint(cx);
         assert_eq!(place(cx, SLOPE), n);
-        // The list opens with the mark on it.
+        // The list opens with the check and the mark of the keys on it.
         cx.simulate_click(field, Modifiers::none());
         paint(cx);
+        assert_eq!(chosen(cx, "ListItem"), [names[n]]);
         press(cx, "enter");
         assert_eq!(place(cx, SLOPE), n);
     }
