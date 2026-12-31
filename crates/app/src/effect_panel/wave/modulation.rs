@@ -2,11 +2,11 @@
 //! that it can move have a ring in its colour, and over one of them the pointer already turns the
 //! amount up and down before it lets go.
 
-use super::rings::{place, reach};
 use super::*;
 use crate::presenters::wave_synth::{FIRST_AMOUNT, amount_text};
 use gpui::{MouseMoveEvent, Task};
 use moss_project_session::wave_synth::{Part, is_centred, pair, unpair};
+use parts::arcs::{place, reach};
 use std::sync::OnceLock;
 use std::time::Duration;
 
