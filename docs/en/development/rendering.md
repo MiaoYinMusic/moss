@@ -246,7 +246,9 @@ See [Mixing](../features/mixing.md) for design and behavior. This section covers
 - **Routing.** Buses and Stereo Out are tracks in `Plan`. `renderer/graph.rs` orders outputs and sends and computes the wait on each path. Even disabled sends count so enabling one leaves latency unchanged.
 
   If the project contains a cycle because two people each connected half, Moss ignores the later connection. Every computer breaks the same link. Old routes fade over a few milliseconds on rerouting.
-- **Side chains.** `PlanTrack::side_chains` uses slot indexes. After sorting the graph, the engine separates detector paths from ordinary mix paths. Each source track shares one pre-fader delay buffer. The destination waits for the source latency minus the latency before the slot. An early detector signal waits until the slot input arrives.
+- **Side chains.** `PlanTrack::side_chains` uses slot indexes. After sorting the graph, the engine separates detector paths from ordinary mix paths. Detectors share the source track's pre-fader history, including monitored input. The destination waits for the source latency minus the latency before the slot. An early detector signal waits until the slot input arrives.
+
+  On a track without inserts, the mix history leaves out the monitored input so its fade plays once. After inserts, the mix history uses an estimate because the effects can process the input and regions together.
 
   `AudioProcessor::side_chain` applies only to the next block. VST3 selects the first auxiliary input on activation. Blocks with no connection skip the side-chain sample copy.
 - **Multiple instrument outputs.** `Track::input` and `PlanTrack::input` hold the source track and zero-based output pair index. Pair 0 goes through the track’s own effects. A bus aligns `AudioProcessor::output_pair` from slot 0 with its sends before doing its own processing.

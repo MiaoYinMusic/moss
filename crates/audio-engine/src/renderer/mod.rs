@@ -6,9 +6,8 @@
 //! typically within a few milliseconds. Anything with unbounded latency is
 //! therefore forbidden:
 //!
-//! * **No allocation and no freeing.** Buffers are allocated on the main thread,
-//!   in [`Renderer::new`] and [`Track::new`]. Replaced objects are sent back
-//!   through the garbage ring and freed on the main thread.
+//! * **No allocation and no freeing.** Buffers are prepared on the main thread.
+//!   Replaced objects go back through the garbage ring to be freed there.
 //! * **No locks.** Messages arrive through a wait-free ring buffer and status
 //!   leaves through atomics.
 //! * **No logging, and no syscalls**, with one exception: a plugin in a process of
@@ -81,7 +80,11 @@ pub(crate) enum Message {
     LiveTracks(Destinations),
     ResetInput,
     Input(Box<crate::devices::monitor::Reader>),
-    Monitor(TrackKey, Option<crate::devices::monitor::Selection>),
+    Monitor(
+        TrackKey,
+        Option<crate::devices::monitor::Selection>,
+        Option<DelayLine>,
+    ),
 }
 
 /// Objects the audio thread is done with, on their way to being freed.
@@ -89,6 +92,7 @@ pub(crate) enum Garbage {
     Destinations(Destinations),
     Input(Box<crate::devices::monitor::Reader>),
     Plan(#[allow(dead_code, reason = "only dropped")] Box<Compiled>),
+    MonitorHistory(#[allow(dead_code, reason = "only dropped")] DelayLine),
     Track(Box<Track>),
     Processor(Box<dyn AudioProcessor>),
 }
@@ -97,7 +101,7 @@ impl Garbage {
     /// Drops everything else.
     pub fn into_processors(self) -> Vec<Box<dyn AudioProcessor>> {
         match self {
-            Self::Plan(_) => Vec::new(),
+            Self::Plan(_) | Self::MonitorHistory(_) => Vec::new(),
             Self::Destinations(old) => {
                 drop(old);
                 Vec::new()
@@ -572,9 +576,15 @@ impl Renderer {
                         track.monitor.select(None);
                     }
                 }
-                Message::Monitor(key, source) => {
+                Message::Monitor(key, source, mut history) => {
                     if let Some(track) = self.track(key) {
                         track.monitor.select(source);
+                        if track.detector_delay.is_none() {
+                            track.detector_delay = history.take();
+                        }
+                    }
+                    if let Some(unused) = history {
+                        self.retire(Garbage::MonitorHistory(unused));
                     }
                 }
                 Message::LiveTracks(new) => {
