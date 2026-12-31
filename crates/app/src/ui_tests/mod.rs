@@ -108,6 +108,18 @@ impl<'a> Rig<'a> {
         Self::with(session, parts, cx)
     }
 
+    fn close_and_reopen(&mut self) -> Session {
+        let shell = self.shell.clone();
+        let document = self.document.clone();
+        self.cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.put_away(window, cx));
+            assert_eq!(document.update(cx, |w, _| w.close()).unwrap(), None);
+            window.remove_window();
+        });
+        let (session, _) = Session::open(&self.parts.song(), self.parts.setup()).unwrap();
+        session
+    }
+
     fn with_punch(range: (Ticks, Ticks), cx: &'a mut TestAppContext) -> Self {
         let parts = support::Rig::without_project("window");
         let session = Session::with_editor(demo::editor(40, 7), parts.setup()).unwrap();

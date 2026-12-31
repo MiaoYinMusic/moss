@@ -643,7 +643,8 @@ impl Session {
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
         // Not as a notice: the session is gone before anybody can read one.
-        let refused = self.automation.close(&mut self.core).err();
+        let mut refused = Vec::from_iter(self.automation.close(&mut self.core).err());
+        refused.extend(self.keep_region_gains().err());
         let mut lost = self.recording.lost();
         let (files, unsaved) = self.close_sounds(tell_unsaved);
         lost.extend(files);
@@ -749,6 +750,17 @@ impl Session {
 
     pub fn project(&self) -> &Project {
         self.core.editor.project()
+    }
+
+    /// The song closes, and somebody still holds them.
+    fn keep_region_gains(&mut self) -> Result<(), SessionError> {
+        let mut gains = std::mem::take(&mut self.held_gains);
+        let project = self.core.editor.project();
+        gains.retain(|&id, db| project.clip(id).is_some_and(|clip| clip.gain_db != *db));
+        match gains.is_empty() {
+            true => Ok(()),
+            false => Ok(self.edit(|e| e.set_clip_gains(&gains))?),
+        }
     }
 
     /// What to show and play during a drag. An empty map lets go without an edit.
