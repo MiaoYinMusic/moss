@@ -1,23 +1,17 @@
-//! A small Velocity example with silent keys. Velocity has no range of keys today, so its two
-//! limits stand for one and are said as notes.
+//! A small Velocity example with silent keys.
 
 use super::super::*;
-use crate::piano_roll::key_name;
 use drawing::sketch;
 use live::Picture;
 use parts::Frame;
-use parts::look::{GREEN, Ring::*, datum, detail_card, knob_row, open_card, signal};
-use parts::notes::{Keys, Look, Marks, Touch, range_grips};
+use parts::look::{GREEN, Ring::*, detail_card, knob_row, signal};
+use parts::notes::{Keys, Look, Marks, Touch, range_card, range_picture};
 use std::rc::Rc;
 
 const SCALE: u16 = 3030;
 const FIXED: u16 = 3031;
-const LIMITS: [u16; 2] = [3032, 3033];
+const LIMITS: [u16; 2] = [4323, 4324];
 const KEY_TRACK: u16 = 3034;
-const STRIP: Keys = Keys {
-    from: 0,
-    count: 128,
-};
 const KEYBOARD: Keys = Keys {
     from: 36,
     count: 61,
@@ -35,46 +29,26 @@ pub(in crate::effect_panel) const NOTES: Family = Family {
     own: None,
 };
 
+pub(in crate::effect_panel) const KNOBS: [(u16, Option<f64>); 2] =
+    [(LIMITS[0], Some(40.)), (LIMITS[1], Some(89.))];
+
 pub(in crate::effect_panel) fn set_limits(data: &mut PanelData) {
-    data.values.extend(LIMITS.into_iter().zip([40., 89.]));
+    let knobs = KNOBS.into_iter();
+    (data.values).extend(knobs.filter_map(|(id, value)| Some((id, value?))));
 }
 
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
-    let range = LIMITS.map(|id| {
-        let note = Note {
-            says: Some(key_name(shown.values[&id].round() as u8)),
-            typed: Some(Rc::new(key_of)),
-            ..Note::default()
-        };
-        (id, note)
-    });
-    let mut notes = BTreeMap::from(range);
-    if shown.heard[&FIXED] > 0. {
-        let note = Note {
-            // Not in the language files, because no released Moss has this window.
-            quiet: Some("Fixed replaces it"),
-            ..Note::default()
-        };
-        notes.insert(SCALE, note);
-    }
-    notes
-}
-
-/// Reads what `key_name` says, with # too.
-fn key_of(text: &str) -> Option<f64> {
-    let text = text.trim().replace('#', "♯");
-    (0..128)
-        .find(|&key| key_name(key).eq_ignore_ascii_case(&text))
-        .map(f64::from)
+    let note = Note {
+        // Not in the language files, because no released Moss has this window.
+        quiet: Some("Fixed replaces it"),
+        ..Note::default()
+    };
+    let is_fixed = shown.heard[&FIXED] > 0.;
+    is_fixed.then_some((SCALE, note)).into_iter().collect()
 }
 
 fn card_frames(layout: Layout) -> [Frame; 2] {
     Layout::split(layout.cards(), Some([300., 228.]))
-}
-
-fn strip(layout: Layout) -> Frame {
-    let [(x, y, w, _), _] = card_frames(layout);
-    (x + 44., y + 8., w - 52., 24.)
 }
 
 fn keyboard(layout: Layout) -> Frame {
@@ -104,7 +78,6 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let [range, track] = card_frames(layout);
     let slope = (params.value(KEY_TRACK) / 127.) as f32;
     let line = sketch(&[-slope, slope], signal(on, GREEN));
-    let fields = LIMITS.map(|id| div().flex_1().min_w_0().child(datum(params, id)));
     div()
         .child(knob_row(
             layout.knobs(),
@@ -113,22 +86,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             on,
             [(SCALE, Large), (FIXED, Middle)],
         ))
-        .child(
-            open_card(range, n!("Keys"))
-                .child(
-                    area(8., 8., 36., 24.)
-                        .flex()
-                        .items_center()
-                        .child(parts::heading(t!("Keys"))),
-                )
-                .child(
-                    area(8., 38., range.2 - 16., 24.)
-                        .flex()
-                        .gap(px(4.))
-                        .children(fields),
-                ),
-        )
-        .child(range_grips(params, strip(layout), STRIP, LIMITS))
+        .child(range_card(params, range, LIMITS, &[]))
         .child(detail_card(
             track,
             n!("Key Track"),
@@ -136,11 +94,6 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             params,
             &[KEY_TRACK],
         ))
-}
-
-fn limits(shown: &Shown) -> (u8, u8) {
-    let [lo, hi] = LIMITS.map(|id| shown.values[&id].round() as u8);
-    (lo, hi)
 }
 
 struct Notes;
@@ -152,24 +105,20 @@ impl Alive for Notes {
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
-        let range = limits(shown);
+        let [low, high] = LIMITS.map(|id| shown.heard[&id].round() as u8);
         let on = shown.is_on;
-        let of = vec![f64::from(range.0), f64::from(range.1)];
         let marks = Marks {
-            range: Some(range),
+            range: Some((low, high)),
             lit: LIT.map(|key| (key, Look::Sounds)).to_vec(),
             dots: vec![48, 60, 72, 84],
             ..Marks::default()
         };
+        let [range, _] = card_frames(layout);
         vec![
-            Picture {
-                at: strip(layout),
-                of: of.clone(),
-                draw: Box::new(move |b| STRIP.strip(b, range, &LIT, on)),
-            },
+            range_picture(shown, range, LIMITS, LIT.to_vec()),
             Picture {
                 at: keyboard(layout),
-                of,
+                of: vec![low.into(), high.into()],
                 draw: Box::new(move |b| KEYBOARD.draw(b, &marks, on)),
             },
         ]
@@ -181,7 +130,9 @@ mod tests {
     use super::*;
     use crate::effect_panel::family::example::tests::open_example;
     use crate::effect_panel::family::tests::drag;
+    use crate::effect_panel::tests::{center, double};
     use gpui::{Modifiers, MouseButton, TestAppContext};
+    use parts::notes::ALL;
 
     #[gpui::test]
     fn a_key_sounds_until_the_hand_lets_go_of_it_anywhere(cx: &mut TestAppContext) {
@@ -216,11 +167,12 @@ mod tests {
     fn each_velocity_range_grip_turns_its_own_limit(cx: &mut TestAppContext) {
         let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
         let mut events = cx.events(&panels);
-        let strip = live::bounds(strip(Layout::NARROW));
-        let x = |key| STRIP.place(strip, key).unwrap().center().x;
+        let [(x, y, w, _), _] = card_frames(Layout::NARROW);
+        let strip = live::bounds((x + 44., y + 8., w - 52., 24.));
+        let x = |key| ALL.place(strip, key).unwrap().center().x;
         for (id, selector, from, to) in [
-            (LIMITS[0], "range-grip-3032", 40, 50),
-            (LIMITS[1], "range-grip-3033", 89, 80),
+            (LIMITS[0], "range-grip-4323", 40, 50),
+            (LIMITS[1], "range-grip-4324", 89, 80),
         ] {
             drag(cx, selector, point(x(to) - x(from), px(0.)));
             let mut finished = false;
@@ -253,16 +205,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_note_is_read_as_it_is_said() {
-        for key in [0, 60, 61, 127] {
-            assert_eq!(key_of(&key_name(key)), Some(f64::from(key)));
+    #[gpui::test]
+    fn a_key_is_typed_as_it_is_said(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
+        let mut events = cx.events(&panels);
+        for (text, key) in [("g2", 55.), ("G♯2", 56.), ("43", 43.)] {
+            double(cx, "knob-4323");
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            let turn = PanelEvent::Turn {
+                slot: 7,
+                knobs: vec![(LIMITS[0], key)],
+                finished: true,
+            };
+            assert_eq!(events.try_recv().unwrap(), turn, "{text}");
         }
-        assert_eq!(key_of(" f#3 "), Some(66.));
-        assert_eq!(
-            key_of("66"),
-            None,
-            "the field reads the plain number itself"
-        );
+    }
+
+    #[gpui::test]
+    fn a_range_without_a_key_says_pass_through_beside_its_grips(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
+        assert!(cx.debug_bounds("pass-through").is_none());
+        for range in [[127., 0.], [40., 38.], [127., 120.], [90., 30.]] {
+            let values = LIMITS.into_iter().zip(range).collect();
+            panels.update(cx, |panels, cx| panels.set_values(7, &values, cx));
+            cx.run_until_parked();
+            let word = cx.debug_bounds("pass-through").unwrap();
+            for grip in ["range-grip-4323", "range-grip-4324"] {
+                let bar = Rect::centered_at(center(cx, grip), size(px(8.), px(24.)));
+                assert!(!bar.intersects(&word), "{range:?} {grip}");
+            }
+        }
     }
 }
