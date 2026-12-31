@@ -277,7 +277,7 @@ impl Project {
         start: Ticks,
     ) -> BTreeMap<ControlKind, f64> {
         let mut values = BTreeMap::new();
-        if !rests && let Some(lanes) = self.region_points.get(&track) {
+        if let Some(lanes) = self.region_points.get(&track) {
             for &of in lanes.keys() {
                 let Automated::Parameter(slot, parameter) = of else {
                     continue;
@@ -298,7 +298,9 @@ impl Project {
             }
         }
         if !values.is_empty() {
-            for event in self.controls(source).iter() {
+            // A knob whose curve rests stays where an earlier region of the track has left it.
+            let is_heard = |event: &&crate::Control| !rests || !event.kind.is_parameter();
+            for event in self.controls(source).iter().filter(is_heard) {
                 values.remove(&event.kind);
             }
         }

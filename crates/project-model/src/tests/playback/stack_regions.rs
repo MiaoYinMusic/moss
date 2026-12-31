@@ -358,10 +358,15 @@ fn plug_in_curves_rest_on_the_main_track_and_come_back_below() {
         assert!(p.performance(track).parameters.is_empty());
         assert_eq!(p.performance(track).notes.len(), 4);
     }
+    // What an earlier region of Keys has done to the knob is heard on, live and in the file.
     let earlier = e.chords(keys, 0, BAR);
     e.add_points(of, &[(0, 0.5)]).unwrap();
-    assert_eq!(part(&e, keys), plain[0]);
+    let moved = part(&e, keys);
+    assert_eq!(moved[0].initial.get(&kind), Some(&0.5));
+    assert_ne!(moved[0].recipe, plain[0][0].recipe);
+    assert_eq!(part(&e, pad), plain[1]);
     e.delete_clips(&[earlier]).unwrap();
+    assert_eq!(part(&e, keys), plain[0]);
 
     let effect = e
         .add_slot(keys, plugin("Filter", false), Some(0), None)
@@ -643,6 +648,7 @@ fn a_main_region_keeps_its_row_when_the_last_player_leaves() {
     assert!(e.project().track(main).unwrap().is_shown);
     assert_eq!(e.project().all_played().count(), 0);
     assert_eq!(e.project().played(clip, keys), e.project().clip(clip));
+    e.move_clips(&[target(clip, main, BAR)]).unwrap();
     check(e);
     e.open_alternative(original).unwrap();
     assert_eq!(e.project().played(clip, keys).unwrap().above, Some(main));
