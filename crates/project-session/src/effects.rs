@@ -2,8 +2,8 @@
 
 use moss_effects::{Effect, Slice as EffectSlice};
 use moss_project_model::{
-    Automated, BuiltIn, Curve, Device, DrawnSteps, EditError, Editor, MidiLights, PlayNote,
-    Project, Slot, SlotId, Ticks, TrackId, TrackKind,
+    Automated, BuiltIn, Curve, Device, DrawnSteps, EditError, Editor, MidiLights, Project, Slot,
+    SlotId, TrackId, TrackKind,
 };
 use std::collections::BTreeMap;
 
@@ -489,15 +489,16 @@ impl Session {
         controls.map_or(0, |controls| controls.recent_pair(left, right))
     }
 
-    /// What a Compressor, a Gate or a Limiter has done since the `seen` slices that a window
-    /// knows, for its picture over time. See [`moss_effects::Controls::since`].
+    /// What any effect but an EQ and a Reverb has done since the `seen` slices that a window
+    /// knows, and where in the song, for its picture over time. See [`moss_effects::Controls::since`].
     pub fn effect_history(&self, slot: SlotId, seen: u64, into: &mut [EffectSlice]) -> u64 {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.since(seen, into))
     }
 
-    /// How loud a Limiter's sound has been since it was loaded, or since somebody has called
-    /// [`Self::restart_effect_loudness`]. Stop, Play and jumps end nothing.
+    /// How loud a Limiter's sound is now, and how loud the song has been since the Limiter was
+    /// loaded or since somebody has called [`Self::restart_effect_loudness`]. Stop, Play and jumps
+    /// end nothing, and what sounds while the song stands does not count.
     pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
         self.sounds.controls(slot)?.loudness()
     }
@@ -590,17 +591,6 @@ impl Session {
     pub fn midi_fields(&self, slot: SlotId) -> BTreeMap<u16, f64> {
         let fields = |slot| Project::midi_fields(slot, self.core.mix.drawn.as_ref());
         self.slot_heard(slot).and_then(fields).unwrap_or_default()
-    }
-    /// What one MIDI effect makes of these notes until this time, with the numbers that
-    /// somebody here holds or draws just now. For the picture in its window.
-    pub fn midi_preview(&self, slot: SlotId, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
-        let mix = &self.core.mix;
-        let held = |of| mix.held.get(&of).copied();
-        let preview = |slot| {
-            let drawn = mix.drawn.as_ref();
-            (self.project()).midi_preview(slot, held, drawn, notes, until)
-        };
-        self.slot_heard(slot).and_then(preview).unwrap_or_default()
     }
     /// What the MIDI effects of a track do just now. See [`Project::midi_place`].
     pub fn midi_lights(&self, track: TrackId) -> Option<&MidiLights> {

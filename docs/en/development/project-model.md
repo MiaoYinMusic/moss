@@ -214,7 +214,7 @@ Built-in instruments and effects run inside Moss. They need no installation and 
 ## Chords
 
 - `Chord { root, kind, extensions, bass }` preserves spelling (C♯ differs from D♭). `Chord::parse` reads Logic Pro notation and common forms such as `maj7`, `M7`, `Δ`, `-7`, `ø`, `°7`, `♭` and `♯`. `Display` uses one canonical spelling that parses back to the same chord.
-- `Chord::pitch_classes()` returns the chord tones.
+- `Chord::pitch_classes()` returns the chord tones. `Chord::of_pitches` finds the name of pitches that belong to one of the usual chords.
 - Each chord starts as a separate `Birth::Chord { start, length, chord, author }`. Its origin `START` begins at `start`. Edge offsets `LEFT` and `RIGHT` begin at 0 and `length`.
 - `LEFT` can be negative. Adding each offset to the origin gives start and end. Only the part within the song appears. If the edges meet or cross, the chord disappears. Gaps between chords are valid.
 - Moving writes only `START`. Dragging an edge writes only that edge. Editing the symbol writes only `CHORD`. Concurrent edits to opposite ends both count, as do a move and a trim. Rewriting a sequence reuses IDs and skips writes for chords whose position, length and symbol stay the same.

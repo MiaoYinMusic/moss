@@ -268,6 +268,10 @@ impl Limiter {
 }
 
 impl Dsp for Limiter {
+    fn begin(&mut self, song: Option<i64>) {
+        self.meter.begin(song.is_some());
+    }
+
     fn configure(&mut self, v: &[f64], s: Settings) {
         let &[drive, ceiling, release, auto, lookahead, delta] = v else {
             unreachable!("the table of the Limiter has six numbers");

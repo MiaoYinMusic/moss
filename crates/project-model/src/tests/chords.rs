@@ -184,6 +184,68 @@ fn tones_and_preview_keep_the_bass_first_and_never_double_a_pitch() {
     }
 }
 
+#[test]
+fn a_chord_is_named_from_its_pitches() {
+    let named = |pitches: &[u8]| Chord::of_pitches(pitches).map(|c| c.symbol());
+    for root in "C C♯ D E♭ E F F♯ G A♭ A B♭ B".split(' ') {
+        for kind in ["", "m", "aug", "dim", "sus4", "sus2", "5"] {
+            let text = format!("{root}{kind}");
+            assert_eq!(named(&chord(&text).notes()), Some(text));
+        }
+    }
+    for (pitches, name) in [
+        (&[60, 64, 67, 71][..], "Cmaj7"),
+        (&[67, 60, 76, 64, 64], "C"),
+        (&[52, 60, 67], "C/E"),
+        (&[55, 60, 64], "C/G"),
+        (&[57, 60, 64, 67], "Am7"),
+        (&[60, 64, 67, 69], "C6"),
+        (&[53, 59, 62, 67], "G/F"),
+        (&[50, 60, 64, 67], "C/D"),
+        (&[59, 62, 65, 69], "Bm7♭5"),
+        (&[59, 62, 65, 68], "Bdim7"),
+        (&[60, 64, 67, 70, 74, 81], "C13(9)"),
+        (&[60, 64, 67, 70, 75], "C7♯9"),
+        (&[62, 67, 69, 72], "D7sus4"),
+        (&[67, 60], "C5"),
+        (&[55, 60], "C5/G"),
+    ] {
+        assert_eq!(named(pitches).as_deref(), Some(name), "{pitches:?}");
+    }
+    for pitches in [
+        &[][..],
+        &[60],
+        &[60, 72],
+        &[60, 64],
+        &[60, 61, 62],
+        &[127, 126, 125],
+    ] {
+        assert_eq!(named(pitches), None, "{pitches:?}");
+    }
+}
+
+#[test]
+fn a_named_chord_has_the_pitches_that_it_was_named_from() {
+    let mut count = 0;
+    for set in 1..1 << 12 {
+        let tones: Vec<u8> = (0..12).filter(|tone| set >> tone & 1 != 0).collect();
+        for lowest in &tones {
+            let pitches: Vec<u8> = { tones.iter() }
+                .map(|tone| 48 + tone + 12 * u8::from(tone < lowest))
+                .collect();
+            let Some(chord) = Chord::of_pitches(&pitches) else {
+                continue;
+            };
+            count += 1;
+            let mut classes = chord.pitch_classes();
+            assert_eq!(classes[0], *lowest, "{chord}");
+            classes.sort_unstable();
+            assert_eq!(classes, tones, "{chord}");
+        }
+    }
+    assert!(count > 1000, "{count}");
+}
+
 fn layout(e: &Editor) -> Vec<(Ticks, Ticks, String)> {
     e.project()
         .chords()

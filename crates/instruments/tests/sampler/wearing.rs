@@ -1,6 +1,7 @@
 //! Sample Rate and Bits: how a sample gets old.
 
 use super::*;
+use moss_instruments::sampler::worn;
 
 const RATE_KNOB: u16 = 2052;
 const BITS: u16 = 2053;
@@ -138,5 +139,68 @@ fn few_bits_are_few_steps() {
     for bits in [6., 8., 12.] {
         let wanted = db(2. / f64::exp2(bits) / 12f64.sqrt());
         assert!((of(bits) - wanted).abs() < 0.5, "{bits}: {}", of(bits));
+    }
+}
+
+#[test]
+fn the_sine_in_the_picture_is_what_the_knobs_make_of_a_sine() {
+    // Ten columns for each of the 96 frames, so that a sound can be some tenths of a frame late.
+    const FINE: usize = 10;
+    let heard = |drive, rate, bits| {
+        let knobs = [(2051, drive), (RATE_KNOB, rate), (BITS, bits)];
+        play(&knobs, vec![tone(800., 24000, 1.)], 9000, &[on(0, 60)])
+    };
+    // The same turns again and again: 60 frames, or 120 for the values of 6 kHz.
+    let shown = |[drive, rate, bits]: [f64; 3]| {
+        let [before, after] = worn(drive, rate, bits, 96 * FINE);
+        for (column, x) in before.iter().enumerate() {
+            assert!((f64::from(*x) - wave(800. / FINE as f64, column)).abs() < 1e-6);
+        }
+        after
+    };
+    let untouched = shown([0., 48000., 16.]);
+    assert_eq!([&untouched; 2], worn(0., 48000., 16., 96 * FINE).each_ref());
+
+    // Without Drive, every frame lies between what the picture has just before and behind it.
+    for (rate, bits) in [
+        (48000., 4.),
+        (48000., 8.),
+        (6000., 16.),
+        (12000., 6.),
+        (20000., 16.),
+        (32000., 16.),
+        (44000., 16.),
+    ] {
+        let (sound, shown) = (heard(0., rate, bits), shown([0., rate, bits]));
+        for frame in 1..95 {
+            let near = &shown[(frame - 1) * FINE..=(frame + 1) * FINE];
+            let ends = [f32::min, f32::max].map(|end| near.iter().copied().reduce(end).unwrap());
+            let x = sound[2400 + frame] as f32;
+            assert!(
+                (ends[0] - 0.01..=ends[1] + 0.01).contains(&x),
+                "{rate} Hz, {bits} bits, {frame}: {x} in {ends:?}"
+            );
+        }
+    }
+    // Drive comes later, by the low pass in front of its clip, which also rounds the steps.
+    for (knobs, most) in [
+        ([1., 48000., 16.], -40.),
+        ([6., 48000., 16.], -35.),
+        ([24., 48000., 16.], -23.),
+        ([12., 6000., 16.], -14.),
+        ([12., 12000., 5.], -17.),
+    ] {
+        let (sound, shown) = (heard(knobs[0], knobs[1], knobs[2]), shown(knobs));
+        let away = (0..20 * FINE).map(|late| {
+            let differences: Vec<_> = (0..70)
+                .map(|frame| {
+                    sound[2400 + 20 + frame] - f64::from(shown[(20 + frame) * FINE - late])
+                })
+                .collect();
+            db(rms(&differences) / rms(&sound[2400..2520]))
+        });
+        let away = away.fold(f64::MAX, f64::min);
+        println!("{knobs:?}: {away:.1} dB");
+        assert!(away < most, "{knobs:?}: {away:.1}");
     }
 }

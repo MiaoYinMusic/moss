@@ -1,7 +1,10 @@
 //! What people and agents do to the Drums in one step: give one pad another sound. A kit is a
-//! preset like that of any other device.
+//! preset like that of any other device. A window also finds here what its pictures ask.
 
-pub use moss_instruments::drums::knobs_of_pad;
+pub use moss_instruments::drums::{
+    NAMES, Of, PadWave, View, front, knobs_of_pad, pad_corner, pad_filter, pad_wave, pitch, uses,
+    velocity_gain, velocity_tone,
+};
 use moss_project_model::{EditError, Editor, Slot, SlotId};
 
 use crate::effects::{instrument_of, write_as_a_whole};

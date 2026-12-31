@@ -6,12 +6,15 @@ mod mapping;
 mod numbers;
 mod playback;
 mod presets;
+pub use arpeggiator::MidiLines;
 pub use lights::{MidiLight, MidiLightKind, MidiLights};
+pub use mapping::{EchoEnd, EchoRow, echo_row, touch};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
 pub use presets::MidiPreset;
 
 use crate::{
-    Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, TempoMap, Ticks, TrackId,
+    Automated, Bars, Curve, Device, Keys, Performance, PlayNote, Project, Slot, SlotId, TempoMap,
+    Ticks, TrackId,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::RangeInclusive};
@@ -591,6 +594,8 @@ struct Stage {
     ordinal: u8,
     /// Only the arpeggiator has one.
     pattern: Option<Box<arpeggiator::Pattern>>,
+    /// Chance leaves nothing out. Only in a picture that also shows what is not heard.
+    lets_all: bool,
 }
 
 impl Stage {
@@ -616,6 +621,7 @@ impl Stage {
             knobs,
             curves,
             ordinal,
+            lets_all: false,
         }
     }
 
@@ -683,38 +689,53 @@ pub struct MidiChain {
 }
 
 impl MidiChain {
-    /// A held C major seventh for the panel: where sixteen steps begin and the last one ends,
-    /// and their notes. Keep the order of the strikes different from the pitch order so that
-    /// As Played has a distinct shape.
-    pub fn arpeggio_preview(knobs: &BTreeMap<u16, f64>) -> ([Ticks; 17], Vec<crate::PlayNote>) {
-        let chain = Self {
-            stages: vec![Stage::new(
-                MidiEffect::Arpeggiator,
-                knobs.clone(),
-                Vec::new(),
-                0,
-            )],
+    /// One effect without a song: in 4/4, in C major and at 120 BPM.
+    pub fn alone(effect: MidiEffect, knobs: &BTreeMap<u16, f64>) -> Self {
+        Self {
+            stages: vec![Stage::new(effect, knobs.clone(), Vec::new(), 0)],
             bars: Bars::default(),
             keys: Keys::default(),
             tempo: TempoMap::default(),
-        };
+        }
+    }
+
+    /// The same chain, but Chance leaves nothing out. So it strikes a key whenever the chain
+    /// itself does, and more often. A note can end earlier, with the next strike of its key.
+    pub fn letting_all(mut self) -> Self {
+        for stage in &mut self.stages {
+            stage.lets_all = true;
+        }
+        self
+    }
+
+    /// What it makes of these notes until this time.
+    pub fn plays(self, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
+        let mut music = Performance::default();
+        music.notes.extend_from_slice(notes);
+        self.process(&mut music, [until]);
+        // The notes can go on behind it.
+        music.notes.retain(|note| note.start < until);
+        music.notes
+    }
+
+    /// A held C major seventh for the panel: where sixteen steps begin and the last one ends,
+    /// and their notes. Keep the order of the strikes different from the pitch order so that
+    /// As Played has a distinct shape.
+    pub fn arpeggio_preview(knobs: &BTreeMap<u16, f64>) -> ([Ticks; 17], Vec<PlayNote>) {
+        let chain = Self::alone(MidiEffect::Arpeggiator, knobs);
         let mut lines = [0; 17];
         for i in 1..lines.len() {
-            lines[i] = chain.line_after(0, lines[i - 1]);
+            lines[i] = chain.line_from(0, lines[i - 1] + 1).0;
         }
         let end = lines[16];
-        let mut music = crate::Performance::default();
-        music
-            .notes
-            .extend([60, 67, 64, 71].map(|key| crate::PlayNote {
-                hold: Default::default(),
-                start: 0,
-                end,
-                key,
-                velocity: 100,
-            }));
-        chain.process(&mut music, [end]);
-        (lines, music.notes)
+        let held = [60, 67, 64, 71].map(|key| PlayNote {
+            hold: Default::default(),
+            start: 0,
+            end,
+            key,
+            velocity: 100,
+        });
+        (lines, chain.plays(&held, end))
     }
 }
 
@@ -815,27 +836,20 @@ impl Project {
         Some(Stage::new(effect, knobs, curves, same.count() as u8))
     }
 
-    /// What one effect makes of these notes until this time, for the picture in its window.
-    /// The player itself calculates it, with the numbers that somebody holds or draws just now
-    /// and also if the effect is off.
-    pub fn midi_preview(
+    /// One effect in this song, for the pictures in its window: with the numbers that somebody
+    /// holds or draws just now, and also if the effect is off. `None` for a slot without one.
+    pub fn midi_chain_of(
         &self,
         slot: &Slot,
         held: impl Fn(Automated) -> Option<f64>,
         drawn: Option<&DrawnSteps>,
-        notes: &[crate::PlayNote],
-        until: Ticks,
-    ) -> Option<Vec<crate::PlayNote>> {
-        let chain = MidiChain {
+    ) -> Option<MidiChain> {
+        Some(MidiChain {
             stages: vec![self.midi_stage(slot, &held, drawn)?],
             bars: self.bars().clone(),
             keys: self.keys().clone(),
             tempo: self.tempo().clone(),
-        };
-        let mut music = crate::Performance::default();
-        music.notes.extend_from_slice(notes);
-        chain.process(&mut music, [until]);
-        Some(music.notes)
+        })
     }
 
     /// How many active effects stand before this one, as [`MidiLight`] counts them. `None` if

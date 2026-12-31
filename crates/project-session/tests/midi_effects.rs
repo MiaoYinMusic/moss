@@ -10,8 +10,8 @@ use moss_media_files::write_wav;
 use moss_project_model::{
     Automated, Bpm, DrawnSteps, KeySignature,
     MidiEffect::{self, *},
-    NewNote, PlayNote, SlotId, StepLane, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
-    UndoScope,
+    NewNote, PlayNote, SlotId, StepLane, TICKS_PER_QUARTER as BEAT, Ticks, TimeSignature, TrackId,
+    TrackKind, UndoScope,
 };
 use moss_project_session::{Format, Instrument, LevelMeter, RegionLevels};
 use support::{Rig, peak};
@@ -128,6 +128,67 @@ fn a_window_shows_what_the_hand_does_and_the_song_gets_it_then() {
     rig.draw_midi_steps(rest, true).unwrap();
     assert_eq!(shown(&rig), held);
     assert_eq!(heard(&rig), held);
+}
+
+#[test]
+fn the_grid_of_a_window_is_that_of_the_song_and_of_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let part = synth(
+        "Reed Piano",
+        &[(Arpeggiator, "Ascending", &[])],
+        Vec::new(),
+        0.,
+    );
+    let (track, slots) = add(&mut rig, 4, &part);
+    let slot = slots[0];
+    let seven = TimeSignature::new(7, 8);
+    rig.edit(|e| e.set_signature(BAR, seven)).unwrap();
+    let from = |rig: &Rig, from| rig.midi_lines(slot, from, 3).unwrap();
+    assert_eq!(from(&rig, 100).ticks, [0, SIXTEENTH, 2 * SIXTEENTH]);
+
+    // Rate in the hand, at 1/4. The bar of 7/8 ends with half a step.
+    rig.hold(Automated::Knob(slot, 3001), 1. / 11.);
+    let shown = from(&rig, BAR + 2 * BEAT);
+    assert_eq!(shown.step, BEAT);
+    let bar = BAR + 7 * BEAT / 2;
+    assert_eq!(shown.ticks, [BAR + 2 * BEAT, BAR + 3 * BEAT, bar]);
+
+    // Chance in the hand at 0: nothing is heard, but the picture still knows the steps.
+    rig.hold(Automated::Knob(slot, 4004), 0.);
+    let key = [PlayNote {
+        hold: Default::default(),
+        start: 0,
+        end: BAR,
+        key: 60,
+        velocity: 100,
+    }];
+    assert_eq!(rig.midi_preview(slot, &key, BAR), []);
+    let all = rig.midi_preview_all(slot, &key, BAR);
+    let starts: Vec<_> = all.iter().map(|note| note.start).collect();
+    assert_eq!(starts, [0, BEAT, 2 * BEAT, 3 * BEAT]);
+
+    let instrument = rig.project().slots(track)[0].id;
+    assert_eq!(rig.midi_lines(instrument, 0, 3), None);
+    assert_eq!(rig.midi_preview_all(instrument, &key, BAR), []);
+}
+
+#[test]
+fn a_window_knows_the_scale_of_a_transposer_in_the_song_and_in_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let slot = rig.insert_midi_effect(track.unwrap(), Transposer, None);
+    let slot = slot.unwrap();
+    let minor = KeySignature::parse("A minor");
+    rig.edit(|e| e.set_key(BAR, minor, false)).unwrap();
+    // Nothing is corrected until somebody has Song Key in the hand.
+    assert_eq!(rig.midi_scale(slot, 0), Some((0, 0)));
+    rig.hold(Automated::Knob(slot, 4289), 1. / 15.);
+    let tones = |tones: &[u16]| tones.iter().fold(0, |all, tone| all | 1 << tone);
+    let major = tones(&[0, 2, 4, 5, 7, 9, 11]);
+    assert_eq!(rig.midi_scale(slot, BAR - 1), Some((0, major)));
+    let minor = tones(&[0, 2, 3, 5, 7, 8, 10]);
+    assert_eq!(rig.midi_scale(slot, BAR), Some((9, minor)));
+    rig.release(Automated::Knob(slot, 4289)).unwrap();
 }
 
 #[test]

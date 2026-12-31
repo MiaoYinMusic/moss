@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     clock::FRAMES,
+    db,
     wave::{
         filter::{damping, resonate, warped},
         step::{Ramp, STEP},
@@ -247,6 +248,17 @@ impl Drive {
                 lanes[c][s] = late[c] + added - self.constant[c];
             }
         }
+    }
+}
+
+/// What becomes of a sample behind Drive at so many decibels, if the zone sounds like `data`:
+/// without the low pass in front of the clip, which only a high tone hears.
+pub fn driven(drive: f64, data: &[f32]) -> impl Fn(f32) -> f32 {
+    let [hardness, level, way] = Drive::shape(db(drive), 1., &Losses::new(data), 0.);
+    move |x| {
+        let bent = x * hardness;
+        let clipped = x / (1. + bent * bent).sqrt() * level;
+        x + (clipped - x) * way
     }
 }
 

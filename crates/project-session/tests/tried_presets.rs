@@ -215,6 +215,46 @@ fn the_window_gets_the_drawn_steps_of_a_tried_preset() {
 }
 
 #[test]
+fn a_preview_knows_a_preset_that_is_only_tried() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let keys = [60, 64, 67].map(|key| PlayNote {
+        hold: Default::default(),
+        start: 0,
+        end: BAR,
+        key,
+        velocity: 100,
+    });
+    for effect in MidiEffect::ALL {
+        let slot = rig.insert_midi_effect(track, effect, None).unwrap();
+        let shown = |rig: &Rig| {
+            let notes = rig.midi_preview(slot, &keys, BAR);
+            let all = rig.midi_preview_all(slot, &keys, BAR);
+            let lines = rig.midi_lines(slot, 0, 17);
+            (notes, all, lines, rig.midi_scale(slot, 0))
+        };
+        // Each one is tried over the one before.
+        for preset in FactoryDevice::Midi(effect).presets() {
+            let name = &preset.name;
+            let (before, history) = (shown(&rig), rig.editor().history_len());
+            rig.try_preset(slot, Some(preset)).unwrap();
+            let tried = shown(&rig);
+            if name == "Canter" {
+                let starts = tried.0.iter().map(|note| note.start * 4 / BEAT);
+                assert_eq!(starts.take(6).collect::<Vec<_>>(), [0, 2, 3, 4, 6, 7]);
+            }
+            rig.try_preset(slot, None).unwrap();
+            assert_eq!(shown(&rig), before, "{name}");
+            assert_eq!(rig.editor().history_len(), history, "{name}");
+            rig.load_instrument_preset(slot, preset).unwrap();
+            assert_eq!(shown(&rig), tried, "{name}");
+        }
+    }
+}
+
+#[test]
 fn a_tried_one_shot_is_not_started_when_playing_from_inside_its_note() {
     let mut rig = Rig::new("Anna");
     let (voice, file) = sing(&mut rig);
