@@ -187,15 +187,24 @@ impl AlternativeList {
         this
     }
 
+    fn in_main_list(&self, it: &Alternative) -> bool {
+        !it.is_gone || it.id == self.open
+    }
+
     fn shown(&self) -> impl Iterator<Item = &(Alternative, SharedString)> {
-        self.rows.iter().filter(|(it, _)| !it.is_gone)
+        self.rows.iter().filter(|(it, _)| self.in_main_list(it))
     }
 
     /// Somebody can have deleted what is selected, and the name that is typed there.
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rows = rows(self.document.read(cx).session());
-        let is_shown = |id| self.shown().any(|(it, _)| it.id == id);
-        if !is_shown(self.selected) || self.renaming.as_ref().is_some_and(|it| !is_shown(it.id)) {
+        let selected_is_shown = self.shown().any(|(it, _)| it.id == self.selected);
+        let can_keep_renaming = self.renaming.as_ref().is_none_or(|rename| {
+            self.rows
+                .iter()
+                .any(|(it, _)| it.id == rename.id && !it.is_gone)
+        });
+        if !selected_is_shown || !can_keep_renaming {
             self.select_open(window, cx);
         }
         self.pictures.update(cx, |it, _| it.want());
@@ -252,7 +261,7 @@ impl AlternativeList {
         if self.renaming.as_ref().is_some_and(|it| it.id == id) {
             return;
         }
-        let Some((it, _)) = self.shown().find(|(it, _)| it.id == id) else {
+        let Some((it, _)) = self.shown().find(|(it, _)| it.id == id && !it.is_gone) else {
             return;
         };
         let close = |this: &mut Self| {
@@ -330,15 +339,6 @@ impl AlternativeList {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(rename.editor.field.clone());
         }
-        let open = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(3.0))
-            .text_size(px(11.0))
-            .text_color(theme::accent())
-            .child(icon(Icon::Check, 12.0, theme::accent()))
-            .child(t!("Open" as alternatives));
         let name = div().min_w_0().truncate().text_size(px(14.0));
         div()
             .h(px(22.0))
@@ -346,7 +346,21 @@ impl AlternativeList {
             .items_center()
             .gap_2()
             .child(name.font_weight(FontWeight::SEMIBOLD).child(shown_name(it)))
-            .when(it.id == self.open, |name| name.child(open))
+            .when(it.id == self.open, |name| {
+                let status = if it.is_gone {
+                    widgets::text("alternative-deleted-status", t!("Deleted"))
+                        .text_color(theme::text_dim())
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .text_color(theme::accent())
+                        .child(icon(Icon::Check, 12.0, theme::accent()))
+                        .child(t!("Open" as alternatives))
+                };
+                name.child(status.flex_none().text_size(px(11.0)))
+            })
     }
 
     fn render_buttons(&self, index: usize, it: &Alternative, cx: &Context<Self>) -> Div {
@@ -381,6 +395,7 @@ impl AlternativeList {
         cx: &Context<Self>,
     ) -> Div {
         let (id, is_selected) = (it.id, self.selected == it.id);
+        let in_main_list = self.in_main_list(it);
         let known = pictures.of(it);
         let main = pictures.main.as_ref().map(|it| &it.picture);
         let when = time.clone();
@@ -429,7 +444,7 @@ impl AlternativeList {
             .flex()
             .items_center()
             .when(is_selected, |row| row.bg(theme::card()))
-            .when(!it.is_gone, |row| {
+            .when(in_main_list, |row| {
                 row.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
@@ -441,7 +456,7 @@ impl AlternativeList {
             })
             .child(line.bg(theme::divider()))
             .when(is_selected, |row| row.child(bar))
-            .child(text.when(it.is_gone, |text| text.opacity(0.6)))
+            .child(text.when(!in_main_list, |text| text.opacity(0.6)))
             .child(
                 div()
                     .ml(px(12.0))
@@ -459,7 +474,7 @@ impl AlternativeList {
             true => Icon::Chevron,
             false => Icon::ChevronRight,
         };
-        let has_deleted = self.rows.iter().any(|(it, _)| it.is_gone);
+        let has_deleted = self.rows.iter().any(|(it, _)| !self.in_main_list(it));
         let deleted = has_deleted.then(|| {
             let title = div()
                 .id("alternatives-deleted")
@@ -595,13 +610,12 @@ impl Pictures {
 
 impl Render for AlternativeList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_shown = |it: &Alternative| !it.is_gone || self.shows_deleted;
+        let is_shown = |it: &Alternative| self.in_main_list(it) || self.shows_deleted;
         let shown = self.rows.iter().map(|(it, _)| it).filter(|it| is_shown(it));
         let pictures = Pictures::new(self.pictures.read(cx), shown);
         let all = || self.rows.iter().enumerate();
-        // What was deleted comes last.
-        let there = all().filter(|(_, (it, _))| !it.is_gone);
-        let deleted = all().filter(|(_, (it, _))| it.is_gone && self.shows_deleted);
+        let there = all().filter(|(_, (it, _))| self.in_main_list(it));
+        let deleted = all().filter(|(_, (it, _))| self.shows_deleted && !self.in_main_list(it));
         let rows = there.chain(deleted);
         let rows: Vec<_> = rows
             .map(|(index, row)| self.render_row(index, row, &pictures, cx))

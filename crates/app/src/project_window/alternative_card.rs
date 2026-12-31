@@ -216,6 +216,16 @@ impl ProjectWindow {
                     .flex_col()
                     .gap(px(2.0))
                     .child(name.font_weight(FontWeight::SEMIBOLD))
+                    .when(it.is_gone, |card| {
+                        card.child(
+                            widgets::text(
+                                "alternative-card-deleted",
+                                t!("This alternative was deleted. You can keep working in it."),
+                            )
+                            .text_size(px(12.0))
+                            .text_color(theme::text_dim()),
+                        )
+                    })
                     .children(difference.map(|text| {
                         widgets::text("alternative-difference", text).text_size(px(12.0))
                     })),

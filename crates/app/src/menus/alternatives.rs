@@ -16,10 +16,11 @@ fn act(
 
 impl ProjectWindow {
     pub(super) fn alternative_items(&self, id: ChangeId, cx: &Context<Self>) -> Vec<Vec<Item>> {
-        let open = self.document.read(cx).session().editor().alternative();
-        let rename = match id {
-            ChangeId::MAIN => dimmed(t!("Rename")),
-            _ => act(t!("Rename"), move |shell, window, cx| {
+        let editor = self.document.read(cx).session().editor();
+        let open = editor.alternative();
+        let rename = match id == ChangeId::MAIN || editor.alternative_deleted_by(id).is_some() {
+            true => dimmed(t!("Rename")),
+            false => act(t!("Rename"), move |shell, window, cx| {
                 shell.rename_tab(id, window, cx);
             }),
         };

@@ -2091,6 +2091,9 @@ msgstr "要删除 {tracks} 和 {regions} 吗？"
 msgid "Delete “{name}”"
 msgstr "删除“{name}”"
 
+msgid "Deleted"
+msgstr "已删除"
+
 msgid "Deleted Alternatives"
 msgstr "已删除的备选"
 
@@ -8845,6 +8848,9 @@ msgstr "这段 MIDI 太长。请导出较短的选区。"
 
 msgid "This alternative is open. Open another one, and then delete it."
 msgstr "这个备选已打开。请先打开另一个备选，然后再删除它。"
+
+msgid "This alternative was deleted. You can keep working in it."
+msgstr "这个备选已删除。你仍可继续编辑。"
 
 msgid "This band does not follow the sound. Choose a bell or a shelf."
 msgstr "这个频段不会跟着声音动。请选取钟形或搁架。"

@@ -178,30 +178,62 @@ fn a_long_name_of_the_song_leaves_room_for_the_tabs(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("song-name").unwrap().left() >= px(150.0));
 }
 
-/// Once alternatives are shared, somebody else can do this.
 #[gpui::test]
-fn the_open_one_keeps_its_tab_if_it_is_deleted(cx: &mut TestAppContext) {
+fn the_open_tab_and_its_card_show_when_the_alternative_is_deleted(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow"], cx);
     let slow = r.alternatives()[1].id;
-    r.open_alternative(ChangeId::MAIN);
-    let deleted = r.document.update(r.cx, |w, cx| {
-        w.change(cx, |session| session.delete_alternative(slow));
-        let deleted = w.session().editor().unsent().last().unwrap().clone();
-        w.change(cx, |session| session.restore_alternative(slow));
-        deleted
+    let mut ben = r.join_ben();
+    let tab = r.tab(1);
+    assert!(r.rests_at(tab.center(), REST));
+    assert!(!r.is_shown("alternative-tab-strike"));
+    assert!(!r.is_shown("alternative-card-deleted"));
+
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
     });
-    r.open_alternative(slow);
-    // The later one of two counts, and Moss orders them by milliseconds.
-    std::thread::sleep(Duration::from_millis(2));
-    let deleted = alternatives::from_ben(deleted);
-    (r.document).update(r.cx, |w, cx| {
-        w.edit(cx, |e| e.receive([(100_000, deleted)]))
-    });
-    r.tick();
-    r.frames();
-    assert!(r.alternatives()[1].is_gone);
     assert_eq!((r.tabs(), r.open_name()), (vec![0, 1], "Slow".into()));
     assert!(r.has_arrow(1));
+    let strike = r.cx.debug_bounds("alternative-tab-strike").unwrap();
+    assert!(tab.contains(&strike.center()));
+    assert!(strike.right() <= r.cx.debug_bounds("alternative-menu").unwrap().left());
+    assert!(r.is_shown("alternative-card-deleted"));
+
+    ben.restore_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is restored", |anna, _| {
+        !anna.alternatives()[1].is_gone
+    });
+    assert!(r.is_shown("alternative-card"));
+    assert!(!r.is_shown("alternative-tab-strike"));
+    assert!(!r.is_shown("alternative-card-deleted"));
+}
+
+#[gpui::test]
+fn deleting_the_open_tab_ends_its_rename_and_gives_back_the_keys(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    assert!(r.is_shown("alternative-tab-name"));
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Slower");
+
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
+    });
+    assert!(!r.is_shown("alternative-tab-name"));
+    assert!(r.is_shown("alternative-tab-strike"));
+    assert_eq!(r.open_name(), "Slow");
+    r.press("space", false);
+    assert!(r.is_playing());
+
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    assert!(r.is_shown("Edit Alternatives…"));
+    assert!(!r.is_shown("alternative-tab-name"));
 }
 
 /// Once alternatives are shared, somebody else can delete it meanwhile.
