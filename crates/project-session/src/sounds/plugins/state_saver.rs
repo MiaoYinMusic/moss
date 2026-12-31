@@ -176,9 +176,8 @@ impl PluginStateSaver {
         if let Some(bytes) = &self.known
             && matches!(self.first, First::Open)
         {
-            let (store, content) = (store.clone(), bytes.clone());
-            let put = move |_: &_| Ok(file_hash(store.put_bytes(&content, "state")?));
-            self.first = First::Writing(Task::start(put));
+            let content = bytes.clone();
+            self.first = First::Writing(self.write(store, content));
         }
         let First::Writing(file) = &self.first else {
             return None;
@@ -345,21 +344,25 @@ impl PluginStateSaver {
             }
             return Step::Idle;
         }
-        let (store, content) = (store.clone(), bytes.clone());
-        #[cfg(test)]
-        let held = self.hold_next_write.take();
         Step::Writing {
-            file: Task::start(move |_| {
-                #[cfg(test)]
-                if let Some((started, held)) = held {
-                    let _ = started.send(());
-                    let _ = held.recv();
-                }
-                Ok(file_hash(store.put_bytes(&content, "state")?))
-            }),
+            file: self.write(store, bytes.clone()),
             bytes,
             changes,
         }
+    }
+
+    fn write(&mut self, store: &Store, bytes: Vec<u8>) -> Task<FileHash> {
+        let store = store.clone();
+        #[cfg(test)]
+        let held = self.hold_next_write.take();
+        Task::start(move |_| {
+            #[cfg(test)]
+            if let Some((started, held)) = held {
+                let _ = started.send(());
+                let _ = held.recv();
+            }
+            Ok(file_hash(store.put_bytes(&bytes, "state")?))
+        })
     }
 
     fn finish(&mut self, plugin: &dyn LoadedPlugin, changes: u32, now: Instant) {
@@ -487,6 +490,12 @@ impl PluginStateSaver {
             0
         };
         first + next + final_read
+    }
+
+    /// Whether the plug-in has given settings that the disk does not have yet.
+    pub fn is_writing(&self) -> bool {
+        matches!(&self.first, First::Writing(file) if file.is_at_work())
+            || matches!(&self.step, Step::Writing { file, .. } if file.is_at_work())
     }
 
     /// The settings have to go into another store than the one it has begun with.
