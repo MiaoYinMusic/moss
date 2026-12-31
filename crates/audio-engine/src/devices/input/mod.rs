@@ -910,7 +910,7 @@ fn open_stream(
     )
 }
 
-/// Not through cpal, see the output. It also takes a device that is just being pulled out for an
+/// Not through cpal, see the output. cpal also takes a device that is just being pulled out for an
 /// output, and records what the whole computer plays there.
 #[cfg(target_os = "macos")]
 fn open_stream(
