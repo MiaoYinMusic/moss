@@ -1,6 +1,6 @@
 //! The names beside the grips of a picture, and where they have room.
 
-use super::look::{DIM, HELD_TEXT, INK, VIOLET};
+use super::look::{DIM, HELD_TEXT, VIOLET};
 use crate::effect_panel::{Pos, Rect};
 use crate::widgets::editor_paint::path;
 use gpui::{
@@ -37,6 +37,8 @@ pub(in crate::effect_panel) struct Name {
     /// It has no effect now.
     pub is_quiet: bool,
     pub side: Side,
+    /// The color of the values, such as that of the layer that they belong to.
+    pub ink: u32,
     /// It can stand anywhere in here. Far from its grip a line leads to it. Without bounds it
     /// stands beside its grip or not at all.
     pub bounds: Option<Rect>,
@@ -45,6 +47,11 @@ pub(in crate::effect_panel) struct Name {
 impl Name {
     pub fn side(mut self, side: Side) -> Self {
         self.side = side;
+        self
+    }
+
+    pub fn ink(mut self, ink: u32) -> Self {
+        self.ink = ink;
         self
     }
 
@@ -66,7 +73,7 @@ impl Name {
         for (n, (name, value)) in self.says.iter().enumerate() {
             let before = if n == 0 { "" } else { "   " };
             words.push((format!("{before}{name} "), medium, color(DIM)));
-            let ink = if self.is_quiet { DIM } else { INK };
+            let ink = if self.is_quiet { DIM } else { self.ink };
             words.push((value.clone(), bold, color(ink)));
         }
         if let Some(hand) = &self.hand {
