@@ -1760,6 +1760,8 @@ mod tests {
             assert!(!is_open(cx));
         }
 
+        /// Only Linux has file panels in another program.
+        #[cfg(target_os = "linux")]
         #[gpui::test]
         fn a_key_already_down_cannot_choose_or_close_a_menu(cx: &mut TestAppContext) {
             let (_parts, cx) = start(cx);
