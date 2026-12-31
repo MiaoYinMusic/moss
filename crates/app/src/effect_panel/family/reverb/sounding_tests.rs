@@ -221,7 +221,7 @@ fn at_most_3300_points_move() {
         spectrum: Vec::new(),
         ducked: Vec::new(),
     };
-    let b = live::bounds(Layout::EFFECT.stage());
+    let b = live::bounds(LAYOUT.stage());
     let crests = pictures::crests(b, &bench.room(), &with).len();
     assert_eq!(crests, 116);
     // With the line in Tone and four seconds of Ducking.
@@ -343,10 +343,7 @@ fn a_held_sound_is_level_and_the_landscape_comes_back(cx: &mut TestAppContext) {
             let panel = panel.read(cx);
             let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
             let own: &Reverb = panel.own(cx);
-            let of = own
-                .pictures(&shown, Layout::EFFECT)
-                .into_iter()
-                .map(|it| it.of);
+            let of = own.pictures(&shown, LAYOUT).into_iter().map(|it| it.of);
             of.collect::<Vec<_>>()
         })
     };
@@ -443,7 +440,7 @@ fn with_reduce_motion_the_crests_stand_still(cx: &mut TestAppContext) {
             let shown = panel.read(cx).family.as_ref().unwrap().1.read(cx).shown();
             assert!(shown.is_still);
             let own: &Reverb = panel.read(cx).own(cx);
-            let picture = own.pictures(&shown, Layout::EFFECT).remove(4);
+            let picture = own.pictures(&shown, LAYOUT).remove(4);
             let shapes = (picture.draw)(live::bounds(picture.at)).into_iter();
             shapes
                 .map(|(path, color)| (format!("{path:?}"), format!("{color:?}")))

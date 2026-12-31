@@ -447,7 +447,7 @@ fn what_one_turns_is_drawn_again(cx: &mut TestAppContext) {
         paint(cx);
         let pictures = cx.read(|cx| {
             let (_, live) = panel.read(cx).family.as_ref().unwrap();
-            Reverb::default().pictures(&live.read(cx).shown(), Layout::EFFECT)
+            Reverb::default().pictures(&live.read(cx).shown(), LAYOUT)
         });
         let drawn = pictures.into_iter().map(|picture| {
             let shapes = (picture.draw)(live::bounds(picture.at));

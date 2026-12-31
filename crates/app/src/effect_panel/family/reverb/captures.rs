@@ -6,7 +6,7 @@ use crate::effect_panel::capture::{FamilyCapture, Input, open_list, parameters};
 use gpui::{MouseMoveEvent, PlatformInput};
 
 const DEVICE: Face = Face::Fx(Effect::Reverb);
-const PLAIN: FamilyCapture = FamilyCapture::new(DEVICE, Layout::EFFECT, &REVERB);
+const PLAIN: FamilyCapture = FamilyCapture::new(DEVICE, LAYOUT, &REVERB);
 const HALL: FamilyCapture = FamilyCapture {
     prepare: Some(hall),
     ..PLAIN
@@ -103,11 +103,15 @@ fn hall(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
 }
 
 fn load(panels: &mut Panels, mut data: PanelData, name: &str, cx: &mut Context<Panels>) {
+    set_preset(&mut data, name);
+    show(panels, data, cx);
+}
+
+fn set_preset(data: &mut PanelData, name: &str) {
     if let Some(preset) = DEVICE.presets().iter().find(|preset| preset.name == name) {
         data.sound = preset.to_sound().expect("one of ours");
         data.values = data.sound.knobs.clone();
     }
-    show(panels, data, cx);
 }
 
 fn show(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
@@ -170,6 +174,7 @@ fn drum(panels: &mut Panels, slot: u128, bench: &mut Bench, pictures: usize, cx:
 
 /// The widest text in each field, to see that it has room.
 fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+    set_preset(&mut data, "Drum Ambience");
     data.values.extend([
         (TYPE, 3.),
         (DECAY, 18.8),

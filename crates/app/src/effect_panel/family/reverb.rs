@@ -62,8 +62,11 @@ const CUTS: space::CutAxis = space::CutAxis {
     ids: [LOW_CUT, HIGH_CUT],
 };
 
+/// A name such as "Drum Ambience" gets all the room up to the level.
+const LAYOUT: Layout = Layout::EFFECT.with_preset_width(330.);
+
 pub(in crate::effect_panel) const REVERB: Family = Family {
-    sizes: |_| &[Layout::EFFECT],
+    sizes: |_| &[LAYOUT],
     title: |_, _, _| Vec::new(),
     aside: |panel| is_on_a_bus(&panel.data).then(from_the_track),
     stage,
