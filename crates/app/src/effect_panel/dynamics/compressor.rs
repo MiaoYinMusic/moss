@@ -787,6 +787,185 @@ fn threshold(layout: Layout, shown: &Shown) -> Picture {
     }
 }
 
+/// Hidden pictures of the window. A real device plays what they show.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures {
+    use super::*;
+    use crate::effect_panel::capture::{FamilyCapture, open_list};
+    use bench::{Bench, Sound, drums, kick, voice};
+
+    const PLAIN: FamilyCapture =
+        FamilyCapture::new(Face::Fx(Effect::Compressor), Layout::EFFECT, &COMPRESSOR);
+    const DRUMS: FamilyCapture = FamilyCapture {
+        prepare: Some(|panels, data, cx| drum_bus(panels, data, &[], cx)),
+        ..PLAIN
+    };
+
+    pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
+        ("effect-compressor", DRUMS),
+        (
+            "effect-compressor-voice",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let data = preset(data, "Vocal Level", "Vocals");
+                    let heard = data.values.clone();
+                    play(panels, data, &heard, &voice, cx);
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-compressor-parallel",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let data = preset(data, "Parallel Drums", "Drums");
+                    let heard = data.values.clone();
+                    play(panels, data, &heard, &drums, cx);
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-compressor-list",
+            FamilyCapture {
+                input: Some(|panels, w, cx| open_list(panels, FILTER, w, cx)),
+                ..DRUMS
+            },
+        ),
+        (
+            "effect-compressor-presets",
+            FamilyCapture {
+                input: Some(|panels, w, cx| {
+                    panels.update(cx, |panels, cx| panels.search(w, cx));
+                }),
+                ..DRUMS
+            },
+        ),
+        (
+            "effect-compressor-pulled",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    drum_bus(panels, data, &[(THRESHOLD, -34.)], cx);
+                }),
+                input: Some(hold_threshold),
+                ..PLAIN
+            },
+        ),
+        // A curve has taken Threshold from where it is set.
+        (
+            "effect-compressor-curve",
+            FamilyCapture {
+                prepare: Some(|panels, mut data, cx| {
+                    data.automated = [THRESHOLD].into();
+                    let data = preset(data, "Drum Bus", "Drums");
+                    let heard = with(&data.values, &[(THRESHOLD, -36.)]);
+                    play(panels, data, &heard, &drums, cx);
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-compressor-listen",
+            FamilyCapture {
+                prepare: Some(|panels, mut data, cx| {
+                    data.side_chain = Some("Kick".into());
+                    drum_bus(panels, data, &[(LISTEN, 1.), (RANGE, 9.)], cx);
+                }),
+                ..PLAIN
+            },
+        ),
+        // Two bars, and then the song has stopped.
+        (
+            "effect-compressor-rest",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let data = preset(data, "Drum Bus", "Drums");
+                    let slot = data.slot;
+                    let mut bench = Bench::new(Effect::Compressor, &data.values);
+                    panels.set_data(vec![data], cx);
+                    bench.show(7.98, (&drums, None), slot, panels, cx);
+                    bench.stand(480, &drums);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                }),
+                ..PLAIN
+            },
+        ),
+        // Nothing has sounded since the window was opened.
+        (
+            "effect-compressor-fresh",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let data = preset(data, "Drum Bus", "Drums");
+                    let slot = data.slot;
+                    let bench = Bench::new(Effect::Compressor, &data.values);
+                    panels.set_data(vec![data], cx);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                }),
+                ..PLAIN
+            },
+        ),
+    ];
+
+    /// A hand has the line of the threshold.
+    fn hold_threshold(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+        let at = {
+            let floating = panels.read(cx).get(1).expect("the window");
+            let panel = floating.panel.read(cx);
+            let (x, y, ..) = panel.layout(w).expect("the layout").stage();
+            let grip = Grips::of(panel.parameters.read(cx).values()).threshold;
+            floating.origin.expect("the window has been placed") + point(px(x), px(y)) + grip
+        };
+        let press = MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        w.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+    }
+
+    fn preset(mut data: PanelData, name: &str, track: &str) -> PanelData {
+        let presets = data.effect.presets();
+        let mut named = presets.iter().filter(|preset| preset.name == name);
+        let preset = named.next().expect("a factory preset");
+        data.sound = preset.to_sound().expect("factory presets can be read");
+        data.values = data.sound.knobs.clone();
+        data.track = track.into();
+        data
+    }
+
+    fn drum_bus(
+        panels: &mut Panels,
+        data: PanelData,
+        changes: &[(u16, f64)],
+        cx: &mut Context<Panels>,
+    ) {
+        let mut data = preset(data, "Drum Bus", "Drums");
+        data.values.insert(RATIO, 4.);
+        data.values.extend(changes.iter().copied());
+        data.sound.knobs = data.values.clone();
+        let heard = data.values.clone();
+        play(panels, data, &heard, &drums, cx);
+    }
+
+    /// Two bars, and then most of the first one again.
+    fn play(
+        panels: &mut Panels,
+        data: PanelData,
+        heard: &Values,
+        sound: &Sound,
+        cx: &mut Context<Panels>,
+    ) {
+        let (slot, key) = (data.slot, data.side_chain.is_some());
+        let mut bench = Bench::new(Effect::Compressor, heard);
+        panels.set_data(vec![data], cx);
+        let sounds = (sound, key.then_some(&kick as &Sound));
+        bench.show(8., sounds, slot, panels, cx);
+        bench.at = 0;
+        bench.show(3.06, sounds, slot, panels, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::bench::{Bench, RATE, drums, kick};
