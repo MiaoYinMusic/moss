@@ -11,7 +11,7 @@ use crate::widgets::parameters::{
 use crate::widgets::words::Text;
 use gpui::{
     AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, SharedString,
-    Stateful, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point,
+    Stateful, Svg, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point,
     prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
@@ -172,14 +172,6 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
         .group("picture-grip")
 }
 
-fn said(params: &Parameters, ids: &[u16]) -> Vec<(String, String)> {
-    let one = |&id: &u16| {
-        let name = name_of(params.parameter(id)).to_owned();
-        (name, params.says(id))
-    };
-    ids.iter().map(one).collect()
-}
-
 fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
     params.note(id)?.hand.clone()
 }
@@ -188,7 +180,9 @@ fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
 pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -> Name {
     Name {
         at,
-        says: said(params, ids),
+        says: (ids.iter())
+            .map(|&id| (params.name(id).to_owned(), params.says(id)))
+            .collect(),
         hand: ids.iter().find_map(|&id| hand(params, id)),
         is_held: ids.iter().any(|&id| params.holds(id)),
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
@@ -199,10 +193,8 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
 
 /// What a grip says under the pointer.
 fn grip_tip(params: &Parameters, pull: &Pull) -> String {
-    let said = said(params, pull.ids()).into_iter();
-    let said: Vec<_> = said
-        .map(|(name, value)| format!("{name} {value}"))
-        .collect();
+    let says = |&id: &u16| format!("{} {}", name_of(params.parameter(id)), params.says(id));
+    let said: Vec<_> = pull.ids().iter().map(says).collect();
     said.join(" · ")
 }
 
@@ -354,7 +346,7 @@ fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .text_size(px(if large { 12. } else { 11. }))
         .text_color(ink)
         .when(large, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(div().min_w_0().truncate().child(name_of(p)))
+        .child(drawn_name(params, id))
         .children(automation(params, id, on))
         .children(hand_tag(params, id));
     let marks = if large { marks(p) } else { Vec::new() };
@@ -392,6 +384,14 @@ fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .child(dial)
         .child(value);
     root.child(params.ring_knob(face, id))
+}
+
+fn drawn_name(params: &Parameters, id: u16) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .debug_selector(move || format!("name-{id}"))
+        .child(params.name(id))
 }
 
 /// How wide a knob with its name is where a button stands beside it.
@@ -447,9 +447,46 @@ pub(in crate::effect_panel) fn knob_row(
     on: bool,
     slots: impl IntoIterator<Item: Into<Slot>>,
 ) -> Stateful<Div> {
+    row(lit_card(frame, name), params, on, slots)
+}
+
+/// The same with its name in the first 80 points, such as that of a drum.
+pub(in crate::effect_panel) fn named_knob_row(
+    frame: Frame,
+    name: Text,
+    params: &Parameters,
+    on: bool,
+    slots: impl IntoIterator<Item: Into<Slot>>,
+) -> Stateful<Div> {
+    let lead = centered()
+        .relative()
+        .w(px(80.))
+        .h_full()
+        .flex_none()
+        .px(px(8.))
+        .child(heading(name.look_up()).min_w_0().truncate())
+        .child(line_before().left(px(79.)));
+    row(lit_card(frame, name).child(lead), params, on, slots)
+}
+
+/// A line at the left end of a slot, as high as the rings.
+fn line_before() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(gpui::relative(0.22))
+        .h(gpui::relative(0.56))
+        .child(divider())
+}
+
+fn row(
+    card: Stateful<Div>,
+    params: &Parameters,
+    on: bool,
+    slots: impl IntoIterator<Item: Into<Slot>>,
+) -> Stateful<Div> {
     let mut previous = None::<Ring>;
-    lit_card(frame, name)
-        .flex()
+    card.flex()
         .items_center()
         .children(slots.into_iter().map(|slot| {
             let slot = slot.into();
@@ -480,16 +517,7 @@ pub(in crate::effect_panel) fn knob_row(
                 cell.child(dial.ml(px(-edge)).mr(px(gap - edge)))
                     .child(buttons.occlude().children(beside))
             };
-            cell.when(divider_before, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(gpui::relative(0.22))
-                        .h(gpui::relative(0.56))
-                        .child(divider()),
-                )
-            })
+            cell.when(divider_before, |d| d.child(line_before()))
         }))
 }
 
@@ -552,12 +580,20 @@ pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
                 .min_w_0()
                 .gap(px(4.))
                 .text_color(rgb(DIM))
-                .child(div().min_w_0().truncate().child(name_of(p)))
+                .child(drawn_name(params, id))
                 .children(automation(params, id, true)),
         )
         .children(hand_tag(params, id))
-        .child(value(params, id, true));
+        .child(value(params, id, true))
+        .children(triangle(params, id));
     edited(params, id, face)
+}
+
+/// The sign of a field that opens a list.
+fn triangle(params: &Parameters, id: u16) -> Option<Svg> {
+    params.parameter(id).items()?;
+    let color = field_color(INK, is_quiet(params, id));
+    Some(icon(Icon::TriangleDown, 11., color))
 }
 
 pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
@@ -567,8 +603,9 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .children(automation(params, id, true))
         .children(hand_tag(params, id))
+        .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true))
-        .child(icon(Icon::TriangleDown, 11., field_color(INK, quiet)));
+        .children(triangle(params, id));
     edited(params, id, face)
 }
 
@@ -648,12 +685,21 @@ fn field(background: u32, inset: f32, quiet: bool) -> Div {
 }
 
 fn value(params: &Parameters, id: u16, on: bool) -> Div {
-    div()
+    let also = params.note(id).and_then(|note| note.also.clone());
+    let value = div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
         .when(is_quiet(params, id), |d| d.text_color(rgb(DIM)))
         .when(params.holds(id), |d| d.text_color(signal(on, HELD_TEXT)))
-        .child(params.says(id))
+        .child(params.says(id));
+    let Some(also) = also else { return value };
+    let also = div()
+        .text_size(px(11.))
+        .text_color(rgb(DIM))
+        .debug_selector(move || format!("also-{id}"))
+        .child(also);
+    let both = div().flex_none().flex().items_baseline().gap(px(6.));
+    both.child(value).child(also)
 }
 
 /// A button that is green while its switch is on. It is as wide as its name unless it is told
@@ -718,52 +764,109 @@ pub(in crate::effect_panel) fn double(
     inset: f32,
 ) -> Div {
     let quiet = ids.iter().all(|&id| is_quiet(params, id));
-    field(DATUM, inset, quiet)
+    field(DATUM, 0., quiet)
         .h(px(24.))
         .gap_0()
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .pl(px(inset))
                 .truncate()
                 .text_color(rgb(DIM))
                 .child(name.look_up()),
         )
         .children(ids.iter().enumerate().map(|(index, &id)| {
-            let is_list = params.parameter(id).items().is_some();
-            let face = centered()
-                .relative()
-                .h_full()
-                .px(px(4.))
-                .gap(px(4.))
-                .rounded(px(5.))
-                .cursor(match is_list {
-                    true => CursorStyle::PointingHand,
-                    false => CursorStyle::ResizeUpDown,
-                })
-                .children(params.place(id))
-                .children(automation(params, id, true))
-                .children(hand_tag(params, id))
-                .child(value(params, id, true))
-                .children(is_list.then(|| {
-                    let color = field_color(INK, is_quiet(params, id));
-                    icon(Icon::TriangleDown, 11., color)
-                }));
-            let part = div().relative().h_full();
-            let part = if let Some(editor) = params.editor(id) {
-                // Leave room for the same readout while the other numbers keep their places.
-                part.child(face.invisible())
-                    .child(editor.absolute().inset_0().h_full())
-            } else {
-                let hover = field_color(HOVER, is_quiet(params, id));
-                part.child(params.knob(face, id).hover(move |s| s.bg(hover)))
-            };
+            // A name of its own, such as "Release" for "Ducking Release".
+            let name = params.note(id).and_then(|note| note.name);
+            let name = name.map(|_| drawn_name(params, id).text_color(rgb(DIM)));
+            let is_last = index + 1 == ids.len();
+            let face = half(params, id)
+                .when(is_last, |face| face.pr(px(inset)))
+                .children(name)
+                .children(readout(params, id));
             centered()
                 .h_full()
                 .flex_none()
                 .when(index != 0, |d| d.child(divider().h(gpui::relative(0.56))))
-                .child(part)
+                .child(edited_half(params, id, face))
         }))
+}
+
+fn half(params: &Parameters, id: u16) -> Div {
+    centered()
+        .relative()
+        .h_full()
+        .px(px(4.))
+        .gap(px(4.))
+        .rounded(px(5.))
+        .cursor(match params.parameter(id).items() {
+            Some(_) => CursorStyle::PointingHand,
+            None => CursorStyle::ResizeUpDown,
+        })
+        .children(params.place(id))
+}
+
+/// What stands at the right end of a field.
+fn readout(params: &Parameters, id: u16) -> impl Iterator<Item = AnyElement> {
+    let parts = [
+        automation(params, id, true).map(Div::into_any_element),
+        hand_tag(params, id).map(Div::into_any_element),
+        Some(value(params, id, true).into_any_element()),
+        triangle(params, id).map(Svg::into_any_element),
+    ];
+    parts.into_iter().flatten()
+}
+
+fn edited_half(params: &Parameters, id: u16, face: Div) -> Div {
+    let part = div().relative().h_full();
+    if let Some(editor) = params.editor(id) {
+        // Leave room for the same readout while the other numbers keep their places.
+        part.child(face.invisible())
+            .child(editor.absolute().inset_0().h_full())
+    } else {
+        let hover = field_color(HOVER, is_quiet(params, id));
+        part.child(params.knob(face, id).hover(move |s| s.bg(hover)))
+    }
+}
+
+/// A list and a number that has a meaning only with some of its entries, such as the kind of a
+/// filter and its frequency. At the first entry, Off, the list has the whole field.
+pub(in crate::effect_panel) fn list_and_number(
+    params: &Parameters,
+    name: Text,
+    [list, number]: [u16; 2],
+    inset: f32,
+) -> Div {
+    let quiet = is_quiet(params, list);
+    let is_off = params.parameter(list).item(params.value(list)) == 0;
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_color(rgb(DIM))
+        .child(name.look_up());
+    let face = half(params, list)
+        .w_full()
+        .pl(px(inset))
+        .child(words)
+        .children(readout(params, list));
+    field(DATUM, 0., quiet)
+        .h(px(24.))
+        .gap_0()
+        .child(edited_half(params, list, face).flex_1().min_w_0())
+        .when(!is_off, |field| {
+            let face = half(params, number)
+                .pr(px(inset))
+                .children(readout(params, number));
+            field.child(
+                centered()
+                    .h_full()
+                    .flex_none()
+                    .child(divider().h(gpui::relative(0.56)))
+                    .child(edited_half(params, number, face)),
+            )
+        })
 }
 
 #[cfg(test)]
