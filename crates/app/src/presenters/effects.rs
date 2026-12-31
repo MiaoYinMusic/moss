@@ -211,6 +211,7 @@ impl Effects {
             PanelEvent::Turn { .. }
             | PanelEvent::Reset { .. }
             | PanelEvent::DrawLfo { .. }
+            | PanelEvent::Draw { .. }
             | PanelEvent::Assign { .. }
             | PanelEvent::Unassign { .. }
             | PanelEvent::Reassign { .. }
@@ -233,6 +234,7 @@ impl Effects {
             | PanelEvent::DropSamples(..)
             | PanelEvent::DropFile(..)
             | PanelEvent::LetGo { .. }
+            | PanelEvent::Undraw
             | PanelEvent::Bypass { .. }
             | PanelEvent::RestartLoudness { .. }
             | PanelEvent::SideChain { .. }
@@ -242,6 +244,14 @@ impl Effects {
         match *event {
             PanelEvent::Chord(slot, key, ref notes) => {
                 session.set_midi_chord(SlotId::from_raw(slot), key, notes)
+            }
+            PanelEvent::Draw {
+                ref steps,
+                finished,
+            } => session.draw_midi_steps(steps.clone(), finished),
+            PanelEvent::Undraw => {
+                session.cancel_midi_steps();
+                Ok(())
             }
             PanelEvent::Preset(slot, i) => session.load_preset(SlotId::from_raw(slot), i),
             PanelEvent::Play(slot, key, down) => {

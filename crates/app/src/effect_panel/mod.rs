@@ -141,6 +141,13 @@ pub enum PanelEvent {
         slot: u128,
         knobs: Vec<u16>,
     },
+    /// Steps of an arpeggiator. Until it is finished, only this computer plays them.
+    Draw {
+        steps: moss_project_model::DrawnSteps,
+        finished: bool,
+    },
+    /// Those that are not finished were never drawn.
+    Undraw,
     /// Gives an LFO of a Wave Synth these points. The first is 0.
     DrawLfo {
         slot: u128,
