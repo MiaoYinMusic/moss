@@ -199,7 +199,10 @@ fn the_window_gets_the_drawn_steps_of_a_tried_preset() {
         key,
         velocity: 100,
     });
-    let shown = |rig: &Rig| (rig.midi_fields(slot), rig.midi_preview(slot, &keys, BAR));
+    let shown = |rig: &Rig| {
+        let chain = rig.midi_chain_of(slot).unwrap();
+        (rig.midi_fields(slot), chain.plays(&keys, BAR))
+    };
     let before = shown(&rig);
     assert!(before.0.is_empty());
 
@@ -230,10 +233,10 @@ fn a_preview_knows_a_preset_that_is_only_tried() {
     for effect in MidiEffect::ALL {
         let slot = rig.insert_midi_effect(track, effect, None).unwrap();
         let shown = |rig: &Rig| {
-            let notes = rig.midi_preview(slot, &keys, BAR);
-            let all = rig.midi_preview_all(slot, &keys, BAR);
-            let lines = rig.midi_lines(slot, 0, 17);
-            (notes, all, lines, rig.midi_scale(slot, 0))
+            let chain = rig.midi_chain_of(slot).unwrap();
+            let all = chain.clone().letting_all().plays(&keys, BAR);
+            let (lines, scale) = (chain.lines_from(0, 17), chain.scale(0));
+            (chain.plays(&keys, BAR), all, lines, scale)
         };
         // Each one is tried over the one before.
         for preset in FactoryDevice::Midi(effect).presets() {

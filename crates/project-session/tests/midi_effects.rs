@@ -90,6 +90,11 @@ fn synth(sound: &'static str, effects: &[Loaded], strikes: Vec<Strike>, decibels
     }
 }
 
+/// What an effect alone makes of these notes in the first bar.
+fn plays(rig: &Rig, slot: SlotId, notes: &[PlayNote]) -> Vec<PlayNote> {
+    rig.midi_chain_of(slot).unwrap().plays(notes, BAR)
+}
+
 #[test]
 fn a_window_shows_what_the_hand_does_and_the_song_gets_it_then() {
     let mut rig = Rig::new("Anna");
@@ -104,7 +109,7 @@ fn a_window_shows_what_the_hand_does_and_the_song_gets_it_then() {
         key,
         velocity: 100,
     });
-    let shown = |rig: &Rig| rig.midi_preview(slot, &keys, BAR);
+    let shown = |rig: &Rig| plays(rig, slot, &keys);
     let heard = |rig: &Rig| rig.project().performance(track).notes;
     let before = shown(&rig);
     assert_eq!(before, heard(&rig));
@@ -143,7 +148,12 @@ fn the_grid_of_a_window_is_that_of_the_song_and_of_the_hand() {
     let slot = slots[0];
     let seven = TimeSignature::new(7, 8);
     rig.edit(|e| e.set_signature(BAR, seven)).unwrap();
-    let from = |rig: &Rig, from| rig.midi_lines(slot, from, 3).unwrap();
+    let from = |rig: &Rig, from| {
+        rig.midi_chain_of(slot)
+            .unwrap()
+            .lines_from(from, 3)
+            .unwrap()
+    };
     assert_eq!(from(&rig, 100).ticks, [0, SIXTEENTH, 2 * SIXTEENTH]);
 
     // Rate in the hand, at 1/4. The bar of 7/8 ends with half a step.
@@ -162,14 +172,14 @@ fn the_grid_of_a_window_is_that_of_the_song_and_of_the_hand() {
         key: 60,
         velocity: 100,
     }];
-    assert_eq!(rig.midi_preview(slot, &key, BAR), []);
-    let all = rig.midi_preview_all(slot, &key, BAR);
+    assert_eq!(plays(&rig, slot, &key), []);
+    let chain = rig.midi_chain_of(slot).unwrap();
+    let all = chain.letting_all().plays(&key, BAR);
     let starts: Vec<_> = all.iter().map(|note| note.start).collect();
     assert_eq!(starts, [0, BEAT, 2 * BEAT, 3 * BEAT]);
 
     let instrument = rig.project().slots(track)[0].id;
-    assert_eq!(rig.midi_lines(instrument, 0, 3), None);
-    assert_eq!(rig.midi_preview_all(instrument, &key, BAR), []);
+    assert_eq!(rig.midi_chain_of(instrument), None);
 }
 
 #[test]
@@ -180,14 +190,15 @@ fn a_window_knows_the_scale_of_a_transposer_in_the_song_and_in_the_hand() {
     let slot = slot.unwrap();
     let minor = KeySignature::parse("A minor");
     rig.edit(|e| e.set_key(BAR, minor, false)).unwrap();
+    let scale = |rig: &Rig, at| rig.midi_chain_of(slot).unwrap().scale(at);
     // Nothing is corrected until somebody has Song Key in the hand.
-    assert_eq!(rig.midi_scale(slot, 0), Some((0, 0)));
+    assert_eq!(scale(&rig, 0), Some((0, 0)));
     rig.hold(Automated::Knob(slot, 4289), 1. / 15.);
     let tones = |tones: &[u16]| tones.iter().fold(0, |all, tone| all | 1 << tone);
     let major = tones(&[0, 2, 4, 5, 7, 9, 11]);
-    assert_eq!(rig.midi_scale(slot, BAR - 1), Some((0, major)));
+    assert_eq!(scale(&rig, BAR - 1), Some((0, major)));
     let minor = tones(&[0, 2, 3, 5, 7, 8, 10]);
-    assert_eq!(rig.midi_scale(slot, BAR), Some((9, minor)));
+    assert_eq!(scale(&rig, BAR), Some((9, minor)));
     rig.release(Automated::Knob(slot, 4289)).unwrap();
 }
 
@@ -205,7 +216,7 @@ fn undoing_a_slot_removal_does_not_restore_its_unfinished_drawing() {
         key: 60,
         velocity: 100,
     }];
-    let heard = |rig: &Rig| rig.midi_preview(slot, &notes, BAR);
+    let heard = |rig: &Rig| plays(rig, slot, &notes);
     let before = heard(&rig);
     let rest = DrawnSteps {
         slot,
