@@ -33,7 +33,6 @@ fn written(track: TrackId, from: Ticks, frames: u64) -> Written {
         file: FileHash([7; 32]),
         frames,
         facts,
-        alignment: Alignment::default(),
         lost: 0,
         was_unplugged: false,
     }
@@ -398,343 +397,29 @@ fn a_loop_under_a_recording_is_silent() {
     assert!(!clip(&editor, old).muted);
 }
 
-fn recorded(folder: &TempFolder, facts: Facts, pieces: &[(u64, f32)]) -> (Written, Store, PathBuf) {
-    let store = Store::open(folder.path().join("files")).unwrap();
-    let path = folder.path().join("voice.caf");
-    let mut recorder = Recorder::create(&path, facts.rate, 1).unwrap();
-    for &(frames, level) in pieces {
-        recorder.append(&vec![level; frames as usize]).unwrap();
-    }
-    recorder.finish().unwrap();
-    write_note(&path, &facts).unwrap();
-    let frames = pieces.iter().map(|&(frames, _)| frames).sum();
-    let mut take = AudioTake::of_file(&path, facts, frames, store.clone()).unwrap();
-    assert!(take.wait(Instant::now() + LIMIT));
-    (take.take_result().unwrap().unwrap(), store, path)
-}
-
-fn samples(path: &Path) -> Vec<f32> {
-    let bytes = fs::read(path).unwrap();
-    let size = i64::from_be_bytes(bytes[56..64].try_into().unwrap());
-    assert_eq!(size, bytes.len() as i64 - 64);
-    bytes[recovery::HEADER..]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&bytes| f32::from_le_bytes(bytes))
-        .collect()
-}
-
 #[test]
-fn a_dropout_is_silent_inside_one_take() {
+fn a_dropout_in_a_pass_makes_no_takes() {
     let (mut editor, track) = editor();
-    let old = add_old(&mut editor, track, 0, 4);
-    let mut facts = written(track, 0, 0).facts;
-    let first = facts.segments[0];
-    facts.segments.push(Segment {
-        frame: 2 * BAR_FRAMES,
-        tick: first.tick_at(2 * BAR_FRAMES + 24_000),
-        ..first
-    });
-    let folder = TempFolder::new("dropout");
-    let pieces = [(2 * BAR_FRAMES, 0.25), (2 * BAR_FRAMES - 24_000, 0.5)];
-    let (take, store, safety) = recorded(&folder, facts, &pieces);
-    land(&mut editor, &take).unwrap();
-    let region = clip(&editor, old);
-    let takes = &editor.project().takes_of(&region).unwrap().takes;
-    assert_eq!(takes.len(), 2);
-    assert_eq!(takes[1].name, "Take 2");
-    let original = takes[0].id;
-    let id = takes[1].id;
-    let expected = [(0, 4 * BAR, true)];
-    let spans = |editor: &Editor| {
-        editor
-            .project()
-            .audio_spans(track)
-            .into_iter()
-            .map(|span| (span.start, span.end, span.file == take.file))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(spans(&editor), expected);
-    editor.undo(moss_project_model::UndoScope::Edits).unwrap();
-    assert_eq!(spans(&editor), [(0, 4 * BAR, false)]);
-    editor.redo(moss_project_model::UndoScope::Edits).unwrap();
-    assert_eq!(spans(&editor), expected);
-    editor.choose_take(old, Choice::Take(id)).unwrap();
-    assert_eq!(spans(&editor), expected);
-    let file = store.path(&crate::state::media_hash(take.file)).unwrap();
-    let sound = samples(&file);
-    assert_eq!(sound.len(), 4 * BAR_FRAMES as usize);
-    let gap = 2 * BAR_FRAMES as usize;
-    assert_eq!(&sound[gap - 1..gap + 1], &[0.25, 0.0]);
-    assert!(sound[gap..gap + 24_000].iter().all(|&s| s == 0.0));
-    assert!(sound[gap + 24_000..].iter().all(|&s| s == 0.5));
-    assert_eq!(samples(&safety)[gap], 0.5);
-    editor.choose_take(old, Choice::Take(original)).unwrap();
-    assert_eq!(spans(&editor), [(0, 4 * BAR, false)]);
-}
-
-#[test]
-fn the_sound_between_two_dropouts_survives_even_if_it_is_shorter_than_a_tick() {
-    let (_, track) = editor();
-    for length in [1, 10] {
-        let mut facts = written(track, 0, 0).facts;
-        let first = facts.segments[0];
-        facts.segments.extend([
-            Segment {
-                frame: BAR_FRAMES,
-                tick: first.tick_at(BAR_FRAMES + 24_000) + 0.55,
+    let mut written = written(track, 0, 4 * BAR_FRAMES);
+    let first = written.facts.segments[0];
+    // The music has gone on for a beat, or comes back by a moment.
+    for shift in [24_000.0, -480.0] {
+        let tick = (2 * BAR) as f64 + shift * first.ticks_per_frame;
+        let frame = 2 * BAR_FRAMES;
+        written.facts.segments = vec![
+            first,
+            moss_audio_engine::Segment {
+                frame,
+                tick,
                 ..first
             },
-            Segment {
-                frame: BAR_FRAMES + length,
-                tick: first.tick_at(BAR_FRAMES + 36_000 + length) + 0.55,
-                ..first
-            },
-        ]);
-        let folder = TempFolder::new("short-piece");
-        let pieces = [(BAR_FRAMES, 0.25), (length, 0.5), (BAR_FRAMES, 0.75)];
-        let (take, store, _) = recorded(&folder, facts, &pieces);
-        let sound = samples(&store.path(&crate::state::media_hash(take.file)).unwrap());
-        let end = 120_001 + length as usize;
-        let resume = 132_001 + length as usize;
-        assert_eq!(sound[120_000], 0.0);
-        assert!(sound[120_001..end].iter().all(|&sample| sample == 0.5));
-        assert_eq!(sound[end], 0.0);
-        assert_eq!(&sound[resume - 1..resume + 1], &[0., 0.75]);
+        ];
+        land(&mut editor, &written).unwrap();
+        let clips: Vec<_> = editor.project().clips_on(track).cloned().collect();
+        assert_eq!(clips.len(), 2);
+        assert!(clips.iter().all(|clip| clip.chosen.is_none()));
+        editor.undo(moss_project_model::UndoScope::Edits).unwrap();
     }
-}
-
-#[test]
-fn rounding_the_take_range_does_not_copy_a_sample_across_a_dropout() {
-    let (_, track) = editor();
-    let mut facts = written(track, 0, 0).facts;
-    let first = facts.segments[0];
-    facts.segments.push(Segment {
-        frame: BAR_FRAMES,
-        tick: first.tick_at(BAR_FRAMES + 24_000) + 0.38,
-        ..first
-    });
-    let folder = TempFolder::new("fractional-dropout");
-    let pieces = [(BAR_FRAMES, 0.25), (BAR_FRAMES, 0.5)];
-    let (take, store, _) = recorded(&folder, facts, &pieces);
-    let sound = samples(&store.path(&crate::state::media_hash(take.file)).unwrap());
-    assert_eq!(&sound[95_999..96_001], &[0.25, 0.]);
-    assert!(sound[96_000..120_001].iter().all(|&sample| sample == 0.));
-    assert_eq!(sound[120_001], 0.5);
-}
-
-#[test]
-fn several_dropouts_leave_one_take_per_cycle_pass() {
-    let (mut editor, track) = editor();
-    let old = add_old(&mut editor, track, 0, 4);
-    let old_parts = NewTakes {
-        file: FileHash([2; 32]),
-        frames: 4 * BAR_FRAMES - 24_000,
-        bpm: Bpm::default(),
-        takes: vec![
-            NewTake {
-                start: 0,
-                end: 2 * BAR,
-                frame: 0.0,
-            },
-            NewTake {
-                start: 2 * BAR + BAR / 4,
-                end: 4 * BAR,
-                frame: (2 * BAR_FRAMES) as f64,
-            },
-        ],
-    };
-    editor.record_takes(track, &old_parts, "Old").unwrap();
-    let region = clip(&editor, old);
-    let previous = editor.project().takes_of(&region).unwrap().takes.clone();
-    assert_eq!(previous.len(), 3);
-    let mut facts = written(track, 0, 0).facts;
-    facts.cycle = Some((0, 4 * BAR));
-    let first = facts.segments[0];
-    let jump = 4 * BAR_FRAMES - 36_000;
-    let second = Segment {
-        frame: jump,
-        pass: 1,
-        ..first
-    };
-    facts.segments.extend([
-        Segment {
-            frame: BAR_FRAMES,
-            tick: first.tick_at(BAR_FRAMES + 24_000),
-            ..first
-        },
-        Segment {
-            frame: 2 * BAR_FRAMES,
-            tick: first.tick_at(2 * BAR_FRAMES + 36_000),
-            ..first
-        },
-        second,
-        Segment {
-            frame: jump + BAR_FRAMES,
-            tick: first.tick_at(BAR_FRAMES - 480),
-            ..second
-        },
-    ]);
-    let folder = TempFolder::new("cycle-dropout");
-    let pieces = [
-        (BAR_FRAMES, 0.125),
-        (BAR_FRAMES, 0.25),
-        (jump - 2 * BAR_FRAMES, 0.375),
-        (BAR_FRAMES, 0.5),
-        (3 * BAR_FRAMES + 480, 0.625),
-    ];
-    let (take, store, _) = recorded(&folder, facts, &pieces);
-    land(&mut editor, &take).unwrap();
-    let region = clip(&editor, old);
-    let takes = &editor.project().takes_of(&region).unwrap().takes;
-    assert_eq!(&takes[..previous.len()], previous.as_slice());
-    let ranges: Vec<_> = takes[previous.len()..]
-        .iter()
-        .map(|t| (t.name.as_str(), t.start, t.end))
-        .collect();
-    assert_eq!(ranges, [("Take 4", 0, 4 * BAR), ("Take 5", 0, 4 * BAR)]);
-    let file = store.path(&crate::state::media_hash(take.file)).unwrap();
-    let sound = samples(&file);
-    let bar = BAR_FRAMES as usize;
-    assert!(sound[bar..bar + 24_000].iter().all(|&s| s == 0.0));
-    assert_eq!(sound[bar + 24_000], 0.25);
-    assert!(
-        sound[2 * bar + 24_000..2 * bar + 36_000]
-            .iter()
-            .all(|&s| s == 0.0)
-    );
-    assert_eq!(sound[2 * bar + 36_000], 0.375);
-    assert_eq!(&sound[4 * bar - 1..4 * bar + 1], &[0.375, 0.5]);
-    let resumed = 5 * bar - 480;
-    assert_eq!(&sound[resumed - 1..resumed + 1], &[0.5, 0.625]);
-    let spans = editor.project().audio_spans(track);
-    assert_eq!(
-        (spans[0].file, spans[0].first_frame),
-        (take.file, 4 * BAR_FRAMES)
-    );
-}
-
-#[test]
-fn a_short_punch_with_a_dropout_is_kept_once_in_each_cycle() {
-    let (mut editor, track) = editor();
-    let old = add_old(&mut editor, track, 0, 1);
-    let (left, right) = (BAR / 2, 3 * BAR / 4);
-    let mut facts = written(track, left, 0).facts;
-    facts.cycle = Some((left, right));
-    facts.punch = Some(Punch { left, right });
-    let first = facts.segments[0];
-    facts.segments.extend([
-        Segment {
-            frame: 8_000,
-            tick: first.tick_at(12_800),
-            ..first
-        },
-        Segment {
-            frame: 19_200,
-            pass: 1,
-            ..first
-        },
-        Segment {
-            frame: 43_200,
-            pass: 2,
-            ..first
-        },
-    ]);
-    let folder = TempFolder::new("punch-dropout");
-    let pieces = [(8_000, 0.125), (11_200, 0.25), (24_000, 0.5), (8_000, 0.75)];
-    let (take, _, _) = recorded(&folder, facts, &pieces);
-    land(&mut editor, &take).unwrap();
-    let region = clip(&editor, old);
-    let takes = &editor.project().takes_of(&region).unwrap().takes;
-    let ranges: Vec<_> = takes.iter().map(|t| (t.start, t.end)).collect();
-    assert_eq!(ranges, [(0, BAR), (left, right), (left, right)]);
-    let spans = editor.project().audio_spans(track);
-    assert_eq!((spans[1].start, spans[1].end), (left, right));
-    assert_eq!((spans[1].file, spans[1].first_frame), (take.file, 24_000));
-}
-
-#[test]
-fn a_dropout_across_a_tempo_change_keeps_the_resume_frame() {
-    let (mut editor, track) = editor();
-    editor
-        .add_points(moss_project_model::Automated::Tempo, &[(BAR, 60.)])
-        .unwrap();
-    let mut facts = written(track, 0, 0).facts;
-    facts.tempo = editor.project().tempo().clone();
-    let first = facts.segments[0];
-    facts.segments.push(Segment {
-        frame: BAR_FRAMES - 12_000,
-        tick: (BAR + BAR / 16) as f64,
-        ticks_per_frame: first.ticks_per_frame / 2.0,
-        ..first
-    });
-    let folder = TempFolder::new("tempo-dropout");
-    let pieces = [(BAR_FRAMES - 12_000, 0.25), (2 * BAR_FRAMES - 12_000, 0.5)];
-    let (take, store, _) = recorded(&folder, facts, &pieces);
-    let made = land(&mut editor, &take).unwrap();
-    assert_eq!(made.len(), 1);
-    assert_eq!(clip(&editor, made[0]).end(), 2 * BAR);
-    let file = store.path(&crate::state::media_hash(take.file)).unwrap();
-    let sound = samples(&file);
-    assert_eq!(sound.len(), 3 * BAR_FRAMES as usize);
-    assert!(sound[84_000..108_000].iter().all(|&s| s == 0.0));
-    assert_eq!(&sound[83_999..84_001], &[0.25, 0.0]);
-    assert_eq!(sound[108_000], 0.5);
-}
-
-#[test]
-fn the_safety_copy_can_restore_a_take_with_a_dropout() {
-    let (_, track) = editor();
-    let mut facts = written(track, 0, 0).facts;
-    let first = facts.segments[0];
-    facts.segments.push(Segment {
-        frame: BAR_FRAMES,
-        tick: first.tick_at(BAR_FRAMES + 24_000),
-        ..first
-    });
-    let folder = TempFolder::new("recover-dropout");
-    let pieces = [(BAR_FRAMES, 0.25), (BAR_FRAMES, 0.5)];
-    let (take, store, path) = recorded(&folder, facts, &pieces);
-    let hash = crate::state::media_hash(take.file);
-    let stored = fs::read(store.path(&hash).unwrap()).unwrap();
-    assert_ne!(fs::read(&path).unwrap(), stored);
-    let restored = Store::open(folder.path().join("restored")).unwrap();
-    restore_file(&path, &restored, take.file).unwrap();
-    assert_eq!(restored.list().unwrap(), [hash]);
-    assert_eq!(fs::read(restored.path(&hash).unwrap()).unwrap(), stored);
-
-    // A project saved by an older Moss can still refer to the raw recording.
-    let raw = store.put_file(&path).unwrap();
-    let restored_old = Store::open(folder.path().join("restored-old")).unwrap();
-    restore_file(&path, &restored_old, crate::state::file_hash(raw)).unwrap();
-    assert_eq!(restored_old.list().unwrap(), [raw]);
-}
-
-#[test]
-fn a_dropout_file_stays_unfinished_if_its_placement_note_is_missing() {
-    let (_, track) = editor();
-    let mut facts = written(track, 0, 0).facts;
-    let first = facts.segments[0];
-    facts.segments.push(Segment {
-        frame: BAR_FRAMES,
-        tick: first.tick_at(BAR_FRAMES + 24_000),
-        ..first
-    });
-    let folder = TempFolder::new("missing-note");
-    let path = folder.path().join("voice.caf");
-    let store = Store::open(folder.path().join("files")).unwrap();
-    let mut recorder = Recorder::create(&path, facts.rate, 1).unwrap();
-    recorder
-        .append(&vec![0.5; 2 * BAR_FRAMES as usize])
-        .unwrap();
-    recorder.finish().unwrap();
-    let result = Alignment::store(&path, &facts, 2 * BAR_FRAMES, &store);
-    assert!(
-        matches!(result, Err(MediaError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
-    );
-    assert!(store.list().unwrap().is_empty());
-    assert!(path.is_file());
 }
 
 #[test]

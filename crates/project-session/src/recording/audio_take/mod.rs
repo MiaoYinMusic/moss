@@ -1,8 +1,6 @@
 //! A take from the microphone: the thread that writes its file, and how it becomes
 //! regions.
 
-mod alignment;
-
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
@@ -19,11 +17,10 @@ use moss_project_model::{
     Ticks, TrackId, TrackKind,
 };
 
-use super::take_placement::{CYCLE_TAIL_RATE, Facts, Stretch, passes};
+use super::take_placement::Facts;
 use super::{Punch, recovery};
 use crate::SessionError;
-use alignment::Alignment;
-pub(super) use alignment::restore_file;
+use crate::state::file_hash;
 
 /// How often the writer looks for new samples.
 const PAUSE: Duration = Duration::from_millis(15);
@@ -46,10 +43,9 @@ fn lock(preview: &Preview) -> MutexGuard<'_, Option<(Arc<Peaks>, Vec<Segment>)>>
 /// A complete file that is in the store.
 pub(super) struct Written {
     pub file: FileHash,
-    /// In the safety copy, at the recorded rate.
+    /// At the rate of the file.
     pub frames: u64,
     pub facts: Facts,
-    alignment: Alignment,
     /// Frames that the computer was too slow for.
     pub lost: u64,
     pub was_unplugged: bool,
@@ -159,15 +155,13 @@ impl AudioTake {
         let (done_in, done) = mpsc::channel();
         let (file, known) = (path.to_owned(), facts.clone());
         let work = move || {
-            let written =
-                Alignment::store(&file, &known, frames, &store).map(|(file, alignment)| Written {
-                    file,
-                    frames,
-                    facts: known,
-                    alignment,
-                    lost: 0,
-                    was_unplugged: false,
-                });
+            let written = store.put_file(&file).map(|hash| Written {
+                file: file_hash(hash),
+                frames,
+                facts: known,
+                lost: 0,
+                was_unplugged: false,
+            });
             // The project may be closed.
             let _ = done_in.send(written);
         };
@@ -370,7 +364,7 @@ fn parts(
                 // It stands still, so that it makes no region. At zero, 0.2.10 would
                 // stop reading.
                 let still = Segment {
-                    ticks_per_frame: CYCLE_TAIL_RATE,
+                    ticks_per_frame: 1e-9,
                     ..*segment
                 };
                 keep(tail, still);
@@ -406,12 +400,10 @@ impl Writer {
         // After an error, what is in the file can be recovered later.
         let written = copied.and_then(|frames| {
             recorder.finish()?;
-            let (file, alignment) = Alignment::store(&path, &facts, frames, &store)?;
             Ok(Written {
-                file,
+                file: file_hash(store.put_file(&path)?),
                 frames,
                 facts,
-                alignment,
                 lost: handle.lost_frames(),
                 was_unplugged: handle.status() == TakeStatus::Disconnected,
             })
@@ -514,8 +506,7 @@ fn put_away(recorder: Recorder, path: &Path, facts: &Facts, copied: Result<u64, 
     // With its length, for somebody who wants it back after all. Without one, it can
     // be read all the same.
     let _ = recorder.finish();
-    let is_empty = |frames| !passes(&facts.stretches(frames)).any(|pass| pass.has_music());
-    match copied.is_ok_and(is_empty) {
+    match copied.is_ok_and(|frames| facts.stretches(frames).is_empty()) {
         true => remove(path),
         // If this fails, it is offered after the next start.
         false => drop(recovery::discard(path)),
@@ -558,15 +549,14 @@ pub(super) fn remove(path: &Path) {
 pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>, EditError> {
     let facts = &written.facts;
     let stretches = facts.stretches(written.frames);
-    let passes = passes(&stretches).filter(Stretch::has_music).collect();
-    let passes = facts.without_remains(passes, editor.project().bars());
-    if passes.is_empty() {
+    let stretches = facts.without_remains(stretches, editor.project().bars());
+    if stretches.is_empty() {
         return Ok(Vec::new());
     }
     // If somebody has changed the tempo, it still begins where it was sung, and lasts
     // as long, which is another number of beats now. A punch still ends at its right edge.
     let tempo = editor.project().tempo();
-    let takes = passes.iter().map(|stretch| {
+    let takes = stretches.iter().map(|stretch| {
         let (start, end) = (stretch.start, stretch.end);
         let length = match (tempo.constant(), facts.tempo.constant()) {
             (Some(now), Some(old)) => (end - start) as f64 * (now.get() / old.get()),
@@ -576,17 +566,17 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
         NewTake {
             start,
             end: facts.punch.map_or(end, |punch| end.min(punch.right)),
-            frame: written.alignment.frame(stretch.frame) * SAMPLE_RATE / facts.rate,
+            frame: stretch.frame * SAMPLE_RATE / facts.rate,
         }
     });
     let takes: Vec<_> = takes.collect();
-    let sung_until = passes.iter().map(|it| it.end).max().unwrap_or(0);
+    let sung_until = stretches.iter().map(|it| it.end).max().unwrap_or(0);
     let ends = takes.iter().map(|take| take.end);
-    let complete_until = facts.complete_until(passes.iter().zip(ends));
+    let complete_until = facts.complete_until(stretches.iter().zip(ends));
     let takes = (takes.into_iter()).filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
     let new = NewTakes {
         file: written.file,
-        frames: facts.model_frames(written.alignment.frames(written.frames)),
+        frames: facts.model_frames(written.frames),
         bpm: facts.tempo.bpm_at(0.),
         takes: takes.collect(),
     };

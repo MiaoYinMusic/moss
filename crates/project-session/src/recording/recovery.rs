@@ -10,7 +10,7 @@ use moss_project_model::{Bpm, Editor, Landed, project_file};
 use super::audio_take::note_of;
 use super::controls::InterruptedRecording;
 use super::notes;
-use super::take_placement::{Facts, Stretch, passes};
+use super::take_placement::Facts;
 use crate::state::UNFINISHED;
 
 /// Where files go that nobody wants.
@@ -21,20 +21,7 @@ pub(super) const AUDIO: &str = "caf";
 pub(super) const NOTES: &str = "notes";
 
 /// What [`moss_media_files::Recorder`] writes before the samples.
-pub(super) const HEADER: usize = 68;
-
-pub(super) fn read_header(file: &mut fs::File) -> io::Result<([u8; HEADER], f64, u32)> {
-    let mut header = [0; HEADER];
-    file.read_exact(&mut header)?;
-    let field = |at: usize| header[at..].first_chunk::<4>().copied().unwrap_or_default();
-    let rate = u64::from(u32::from_be_bytes(field(20))) << 32;
-    let rate = f64::from_bits(rate | u64::from(u32::from_be_bytes(field(24))));
-    let channels = u32::from_be_bytes(field(44));
-    if &header[..4] != b"caff" || !(1.0..1e7).contains(&rate) || !(1..=2).contains(&channels) {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    Ok((header, rate, channels))
-}
+const HEADER: u64 = 68;
 
 /// An unfinished file with what is known about it.
 pub(super) struct Unfinished {
@@ -45,14 +32,18 @@ pub(super) struct Unfinished {
 impl Unfinished {
     /// The audio alone, as if there was no note beside it. `bpm` is the tempo of the project.
     pub fn without_note(path: &Path, bpm: Bpm) -> io::Result<Self> {
+        let mut header = [0; HEADER as usize];
         let mut file = project_file::open(path)?;
-        let (_, rate, channels) = read_header(&mut file)?;
+        file.read_exact(&mut header)?;
         // The length is written last, so it is not there after a crash.
-        let bytes = file
-            .metadata()?
-            .len()
-            .checked_sub(HEADER as u64)
-            .ok_or(ErrorKind::UnexpectedEof)?;
+        let bytes = file.metadata()?.len() - HEADER;
+        let field = |at: usize| header[at..].first_chunk::<4>().copied().unwrap_or_default();
+        let rate = u64::from(u32::from_be_bytes(field(20))) << 32;
+        let rate = f64::from_bits(rate | u64::from(u32::from_be_bytes(field(24))));
+        let channels = u32::from_be_bytes(field(44));
+        if &header[..4] != b"caff" || !(1.0..1e7).contains(&rate) || !(1..=2).contains(&channels) {
+            return Err(ErrorKind::InvalidData.into());
+        }
         let frames = bytes / (4 * u64::from(channels));
         let mut lost = Self {
             facts: Facts::of_lost_file(rate, bpm),
@@ -90,8 +81,8 @@ impl Unfinished {
     /// How long the music is, without the count-in.
     fn seconds(&self) -> f64 {
         let stretches = self.facts.stretches(self.frames);
-        passes(&stretches)
-            .filter(Stretch::has_music)
+        stretches
+            .iter()
             .map(|s| self.facts.tempo.frames_between(s.start, s.end))
             .sum::<f64>()
             / crate::SAMPLE_RATE

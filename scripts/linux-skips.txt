@@ -145,14 +145,6 @@ mixing
 new-track
 prints
 project-audio
-recording::audio_take::tests::a_dropout_across_a_tempo_change_keeps_the_resume_frame
-recording::audio_take::tests::a_dropout_file_stays_unfinished_if_its_placement_note_is_missing
-recording::audio_take::tests::a_dropout_is_silent_inside_one_take
-recording::audio_take::tests::a_short_punch_with_a_dropout_is_kept_once_in_each_cycle
-recording::audio_take::tests::rounding_the_take_range_does_not_copy_a_sample_across_a_dropout
-recording::audio_take::tests::several_dropouts_leave_one_take_per_cycle_pass
-recording::audio_take::tests::the_safety_copy_can_restore_a_take_with_a_dropout
-recording::audio_take::tests::the_sound_between_two_dropouts_survives_even_if_it_is_shorter_than_a_tick
 regions
 server
 stacks

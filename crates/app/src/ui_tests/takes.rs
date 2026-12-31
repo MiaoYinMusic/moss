@@ -260,12 +260,12 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
         let file = w.project().recording(drums.source).unwrap().file;
         let peaks = w.peaks(file).unwrap();
         let whole = (0, BAR);
-        // The last one is what is played now. Only the waveform starts later after a dropout.
-        let ways: [(&[(Ticks, Ticks)], Ticks); 4] = [
-            (&[(0, BEAT)], 0),
-            (&[whole, (0, BEAT)], 0),
-            (&[whole, whole], 0),
-            (&[whole, (0, 2 * BEAT)], BEAT),
+        // The last one is what is played now. A dropout makes two of a pass.
+        let ways: [&[(Ticks, Ticks)]; 4] = [
+            &[(0, BEAT)],
+            &[whole, (0, BEAT)],
+            &[whole, whole],
+            &[whole, (0, BEAT), (BEAT, 2 * BEAT)],
         ];
         for (start, new_region, takes) in [
             (drums.start, false, 1),
@@ -273,7 +273,7 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
             (drums.start, true, 0),
             (folder.start, true, 0),
         ] {
-            for (passes, previous_start) in ways {
+            for passes in ways {
                 let passes = passes.iter().map(|it| (start + it.0, start + it.1));
                 let passes: Vec<_> = passes.collect();
                 let is_second = passes.len() > 1;
@@ -290,7 +290,7 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
                     makes_takes: true,
                     new_region,
                     previous: is_second.then_some(PreviousPass {
-                        start: start + previous_start,
+                        start,
                         end: start + BAR,
                         first_frame: 0,
                         frames: 96_000,

@@ -683,49 +683,6 @@ fn an_existing_store_is_opened_without_making_one() {
 }
 
 #[test]
-fn a_completed_write_is_published_under_its_hash() {
-    use std::io::Write;
-
-    let tmp = Temp::new();
-    let store = Store::open(tmp.path("store")).unwrap();
-    let hash = store
-        .put_with("caf", None, |file| file.write_all(b"finished"))
-        .unwrap();
-    assert!(store.verify(&hash).unwrap());
-    assert_eq!(fs::read(store.path(&hash).unwrap()).unwrap(), b"finished");
-}
-
-#[test]
-fn a_failed_write_leaves_no_file_in_the_store() {
-    use std::io::Write;
-
-    let tmp = Temp::new();
-    let folder = tmp.path("store");
-    let store = Store::open(&folder).unwrap();
-    let result = store.put_with("caf", None, |file| {
-        file.write_all(b"partial")?;
-        Err(io::ErrorKind::WriteZero.into())
-    });
-    assert!(
-        matches!(result, Err(MediaError::Io(error)) if error.kind() == io::ErrorKind::WriteZero)
-    );
-    assert!(fs::read_dir(&folder).unwrap().next().is_none());
-}
-
-#[test]
-fn a_write_with_the_wrong_hash_leaves_no_file_in_the_store() {
-    use std::io::Write;
-
-    let tmp = Temp::new();
-    let folder = tmp.path("store");
-    let store = Store::open(&folder).unwrap();
-    let expected = Hash([0; 32]);
-    let result = store.put_with("caf", Some(expected), |file| file.write_all(b"wrong"));
-    assert!(matches!(result, Err(MediaError::Io(e)) if e.kind() == io::ErrorKind::InvalidData));
-    assert!(fs::read_dir(&folder).unwrap().next().is_none());
-}
-
-#[test]
 fn concurrent_publication_ignores_interrupted_copies() {
     const CHILD: &str = "MOSS_TEST_SHARED_FOLDER";
     let bytes = vec![37; 512 * 1024 + 3];

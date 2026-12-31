@@ -53,9 +53,10 @@ pub struct RecordingPreview {
     pub makes_takes: bool,
     /// Whether it becomes a region of its own, whatever lies underneath. Only for audio.
     pub new_region: bool,
-    /// The waveform preview of the previous pass. Only for audio.
+    /// The pass before this one, which will be a take of its own. Only for audio.
     pub previous: Option<PreviousPass>,
-    /// All passes until now, this one last, each from its start to its end. Only for audio.
+    /// All passes until now, this one last, each from its start to its end. After a dropout, a pass
+    /// is two of them. Only for audio.
     pub passes: Vec<(Ticks, Ticks)>,
     /// How far those through a punch range go that nobody has stopped, or its left edge if there
     /// is none. For [`Editor::take_numbers`](moss_project_model::Editor::take_numbers), like the
