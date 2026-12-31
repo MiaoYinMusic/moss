@@ -292,6 +292,27 @@ fn flatten_does_not_lock_the_notes_of_an_alias_on_an_instrument_of_moss() {
 }
 
 #[test]
+fn a_region_that_borrows_an_instrument_does_not_lock_what_was_handed_down() {
+    offer_stack_regions();
+    let mut band = Band::new(2);
+    let keys = owned_instrument(&mut band.editors[0], "Keys").0;
+    let (strings, _) = owned_instrument(&mut band.editors[1], "Strings");
+    let bens = band.editors[1].chords(strings, 0, BAR);
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let main = summing_stack(e, &[keys]);
+    let targets = [target(bens, keys, 2 * BAR), target(bens, main, 0)];
+    let borrowed = e.copy_clips(&targets, true).unwrap()[0];
+    let borrowed = e.project().clip(borrowed).unwrap();
+    assert_eq!((borrowed.track, borrowed.sound_from), (keys, strings));
+    let heard = performance(e, &[keys, strings]);
+    e.flatten_track_stack(main).unwrap();
+    assert_eq!(performance(e, &[keys, strings]), heard);
+    let own = at(e, keys, 0).source;
+    e.add_notes(own, &[note(BEAT, BEAT, 91)]).unwrap();
+}
+
+#[test]
 fn a_held_note_stays_one_when_half_of_a_region_is_handed_down() {
     offer_stack_regions();
     for is_nested in [false, true] {

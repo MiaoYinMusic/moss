@@ -337,12 +337,13 @@ impl Editor {
             .collect()
     }
 
-    /// The notes that a track plays from other regions than those of this main track. One can be
-    /// the other half of a split region, and only the same notes sound on from half to half.
+    /// The notes that the instruments of a track play from other regions than those of this main
+    /// track. One can be the other half of a split region, and only the same notes sound on from
+    /// half to half. A region that borrows its instrument is no such half.
     fn sources_besides(&self, main: TrackId, track: TrackId) -> BTreeSet<SourceId> {
         let players = std::iter::once(track).chain(self.project.players(track));
         let played = players.flat_map(|id| self.project.played_on(id));
-        let played = played.filter(|clip| clip.above != Some(main));
+        let played = played.filter(|c| c.above != Some(main) && c.sound_from == c.track);
         played.map(|clip| clip.source).collect()
     }
 
