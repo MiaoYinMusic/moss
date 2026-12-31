@@ -11,8 +11,9 @@ pub(in crate::effect_panel) struct Own {
     pub parameters: fn() -> &'static [Parameter],
     /// Where they stand, made of what the song has.
     pub values: fn(&Shown) -> Numbers,
-    /// What it means for the song that a hand has left them like this.
-    pub turn: fn(&Numbers, Open) -> Turned,
+    /// What it means for the song that a hand has left them like this. `Shown` has what they leave
+    /// out, such as the rest of the thing that is open.
+    pub turn: fn(&Numbers, &Shown) -> Turned,
 }
 
 #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
@@ -69,7 +70,8 @@ impl Panel {
         edit: &Edit,
         cx: &App,
     ) -> Option<PanelEvent> {
-        let own = self.family.as_ref()?.0.own.as_ref()?;
+        let (family, live) = self.family.as_ref()?;
+        let own = family.own.as_ref()?;
         let finished = match edit {
             Edit::Turn { finished, .. } => *finished,
             Edit::Reset(_) => true,
@@ -77,7 +79,7 @@ impl Panel {
             Edit::Menu { .. } => return None,
         };
         let slot = self.data.slot;
-        match (own.turn)(self.numbers(cx).values(), self.open) {
+        match (own.turn)(self.numbers(cx).values(), &live.read(cx).shown()) {
             Turned::Knobs(knobs) if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::LetGo {
                 slot,
                 knobs: knobs.into_iter().map(|(id, _)| id).collect(),

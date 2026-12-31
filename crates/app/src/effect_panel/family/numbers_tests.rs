@@ -83,9 +83,16 @@ static CHORD: Family = Family {
             let stored = |id| shown.data.values.get(&(from + id - 1)).copied();
             VOICES.map(|id| (id, stored(id).unwrap_or(OFF))).into()
         },
-        turn: |numbers, open| {
-            let notes = numbers.values().filter(|&&key| key != OFF);
-            Turned::Chord(chosen(open), notes.map(|&key| key as u8).collect())
+        turn: |numbers, shown| {
+            let key = chosen(shown.open);
+            let voices = numbers.values().filter(|&&key| key != OFF);
+            // Those that this window has no room for.
+            let rest = shown
+                .data
+                .values
+                .range(chord_start(key) + 2..chord_start(key + 1));
+            let notes = voices.chain(rest.map(|(_, key)| key));
+            Turned::Chord(key, notes.map(|&key| key as u8).collect())
         },
     }),
 };
@@ -202,6 +209,20 @@ fn own_numbers_are_written_as_what_they_mean(cx: &mut TestAppContext) {
     let song = data(MidiEffect::Chord, &stored(62, &[40]));
     panels.update(cx, |panels, cx| panels.set_data(vec![song], cx));
     assert_eq!(numbers(cx, &panels), [(1, 40.), (2, OFF)].into());
+}
+
+/// The window shows two voices of three.
+#[gpui::test]
+fn a_turn_keeps_what_the_numbers_do_not_show(cx: &mut TestAppContext) {
+    let song = data(MidiEffect::Chord, &stored(62, &[50, 57, 64]));
+    let (panels, cx) = open(cx, song, &CHORD);
+    show_key(cx, &panels, 62);
+    let mut events = cx.events(&panels);
+    drag(cx, "knob-1", point(px(0.), px(20.)));
+    let PanelEvent::Chord(7, 62, notes) = events.try_recv().unwrap() else {
+        panic!("a chord");
+    };
+    assert!(notes[0] < 50 && notes[1..] == [57, 64], "{notes:?}");
 }
 
 #[gpui::test]

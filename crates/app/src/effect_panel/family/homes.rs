@@ -138,9 +138,11 @@ impl Shown {
         }
         let own = cx.read(|cx| {
             let own = family.own.as_ref()?;
-            let numbers = panel.read(cx).numbers(cx);
+            let panel = panel.read(cx);
+            let numbers = panel.numbers(cx);
+            let (_, live) = panel.family.as_ref()?;
             let is_seen = !numbers.homes().is_empty();
-            is_seen.then(|| (own.turn)(numbers.values(), look.open))
+            is_seen.then(|| (own.turn)(numbers.values(), &live.read(cx).shown()))
         });
         if let Some(own::Turned::Knobs(knobs)) = own {
             for (id, _) in knobs {
