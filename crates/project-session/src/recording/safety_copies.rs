@@ -362,6 +362,7 @@ impl SafetyCopies {
                 self.waiting.drain(..ended.edits);
                 // What cannot be removed is looked at again after the next start.
                 let copies = takes.iter().filter_map(|it| it.copy.as_deref());
+                let copies = copies.filter(|copy| super::is_here(core, copy));
                 copies.for_each(audio_take::remove);
                 self.refusals = 0;
                 self.has_told_refusal = false;

@@ -624,6 +624,36 @@ fn a_cut_right_after_save_as_leaves_the_take_in_the_old_song() {
     }
 }
 
+/// The new disk can have room for the song and not for this file, too.
+#[test]
+fn what_save_as_cannot_copy_can_be_recovered_and_stays_in_the_old_song() {
+    for discards in [false, true] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        player.record();
+        player.stop();
+        let mut rig = after_a_cut(&player.rig, player.on_disk);
+        let old = rig.song();
+        let path = rig.interrupted_recordings()[0].path.clone();
+        // Moss copies no file that has two names.
+        let name = rig.folder().join("second.notes");
+        fs::hard_link(&path, &name).unwrap();
+        let copy = rig.folder().join("Copy.moss");
+        rig.save_as(&copy).unwrap();
+        fs::remove_file(name).unwrap();
+
+        if discards {
+            rig.discard_recording(&path).unwrap();
+        } else {
+            rig.recover_recording(&path).unwrap();
+            assert_ne!(music(rig.project()), player.before);
+        }
+        rig.tick();
+        assert!(rig.interrupted_recordings().is_empty());
+        let (old, _) = Session::open(&old, rig.setup()).unwrap();
+        assert_eq!(old.interrupted_recordings().len(), 1, "{discards}");
+    }
+}
+
 #[test]
 fn save_as_waits_for_the_disk_and_leaves_no_copies_behind() {
     let mut player = Player::new(What::Band, How::Straight);

@@ -1726,10 +1726,12 @@ impl Recording {
         landed.is_some()
     }
 
-    pub fn discard(&mut self, _core: &mut Core, path: &Path) -> Result<(), SessionError> {
+    pub fn discard(&mut self, core: &mut Core, path: &Path) -> Result<(), SessionError> {
         let place = self.place_of(path)?;
-        recovery::discard(path)
-            .map_err(|error| SessionError::Io("The recording could not be put away", error))?;
+        if is_here(core, path) {
+            recovery::discard(path)
+                .map_err(|error| SessionError::Io("The recording could not be put away", error))?;
+        }
         self.interrupted.remove(place);
         Ok(())
     }
@@ -1857,6 +1859,12 @@ fn check_instrument(core: &Core, track: TrackId) -> Result<(), SessionError> {
 /// A position for [`AudioTake::stop`].
 fn place_of(heard: Option<Heard>) -> Option<(f64, u32)> {
     heard.filter(|h| h.playing).map(|h| (h.tick, h.pass))
+}
+
+/// Whether this project has the file. What Save As could not copy is still in the old one, which
+/// keeps it.
+fn is_here(core: &Core, path: &Path) -> bool {
+    path.parent() == Some(unfinished_folder(core).as_path())
 }
 
 /// A project that is not on disk keeps its recordings with the files that are
