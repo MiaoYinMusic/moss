@@ -965,6 +965,9 @@ impl Panel {
         let family = family.map(|family| {
             let live =
                 cx.new(|cx| Live::new(family, parameters.read(cx).values(), &data, open, alive));
+            // The pictures are a view of their own, which is drawn again without the controls.
+            cx.subscribe(&live, |_, _, _: &family::live::Arrived, cx| cx.notify())
+                .detach();
             (family, live)
         });
         let dots = family.as_ref().map(|(_, live)| {

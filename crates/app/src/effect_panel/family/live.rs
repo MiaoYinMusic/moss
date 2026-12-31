@@ -5,7 +5,8 @@ use super::super::{Panel, PanelData, Rect, look, parts, room};
 use super::{Family, Layout, Open};
 use crate::widgets::Scales;
 use gpui::{
-    App, Context, Div, Entity, Hsla, Task, Window, canvas, div, point, prelude::*, px, rgb, size,
+    App, Context, Div, Entity, EventEmitter, Hsla, Task, Window, canvas, div, point, prelude::*,
+    px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
 use moss_project_model::{Bars, MidiChain, MidiLights};
@@ -449,8 +450,14 @@ impl Live {
         }
         // The next picture begins the job for the numbers that have waited.
         cx.notify();
+        cx.emit(Arrived);
     }
 }
+
+/// What was made behind the window has come. The controls over the pictures stand by it.
+pub(in crate::effect_panel) struct Arrived;
+
+impl EventEmitter<Arrived> for Live {}
 
 impl Render for Live {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
