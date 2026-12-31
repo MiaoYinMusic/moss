@@ -9,8 +9,6 @@ mod platform;
 #[cfg(test)]
 mod tests;
 
-use std::rc::Rc;
-
 use gpui::{
     AnyWindowHandle, App, Application, Bounds, Entity, Pixels, Point, Size, Window, WindowBounds,
     point, px,
@@ -35,7 +33,7 @@ pub const SIZES: &[u16] = match cfg!(windows) {
 pub fn application(size: &InterfaceSize) -> Application {
     let real = gpui_platform::current_platform(false);
     #[cfg(not(windows))]
-    let real = Rc::new(platform::ScaledPlatform {
+    let real = std::rc::Rc::new(platform::ScaledPlatform {
         real,
         size: size.clone(),
     });
@@ -47,9 +45,14 @@ pub fn application(size: &InterfaceSize) -> Application {
 /// Before the first window opens. From then on, the windows follow the settings and the screens.
 pub fn follow(settings: &Entity<Settings>, cx: &mut App) {
     cx.default_global::<InterfaceSize>();
-    apply(settings.read(cx).interface_size, cx);
-    cx.observe(settings, |settings, cx| {
-        apply(settings.read(cx).interface_size, cx)
+    let mut chosen = settings.read(cx).interface_size;
+    apply(chosen, cx);
+    cx.observe(settings, move |settings, cx| {
+        // The Dock can have taken room since then. Another setting is no reason to shrink.
+        let before = std::mem::replace(&mut chosen, settings.read(cx).interface_size);
+        if chosen != before {
+            apply(chosen, cx);
+        }
     })
     .detach();
     let settings = settings.clone();
@@ -171,7 +174,8 @@ fn needs(window: AnyWindowHandle) -> Option<Needs> {
     })
 }
 
-fn apply(chosen: u16, cx: &mut App) {
+/// Nothing happens if the windows have this size already.
+pub fn apply(chosen: u16, cx: &mut App) {
     let size = of(cx);
     let (before, now) = (size.factor(), factor(chosen, cx));
     if before == now {

@@ -1,5 +1,3 @@
-use std::cell::RefCell;
-
 use gpui::{TestAppContext, size};
 
 use super::*;
@@ -105,7 +103,9 @@ fn the_buttons_of_macos_stay_in_the_middle_of_their_row(cx: &mut TestAppContext)
 #[cfg(not(windows))]
 mod window_system {
     // GPUI has another one.
+    use std::cell::RefCell;
     use std::prelude::v1::test;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use futures_channel::oneshot::Receiver;
@@ -399,6 +399,10 @@ mod window_system {
                 PlatformInput::MouseMove(it) => vec![it.position],
                 PlatformInput::MouseExited(it) => vec![it.position],
                 PlatformInput::Pinch(it) => vec![it.position],
+                PlatformInput::BackGesture(it) => vec![it.start_position],
+                PlatformInput::LongPress(it) => vec![it.start_position, it.position],
+                PlatformInput::TouchDrag(it) => vec![it.start_position, it.position],
+                PlatformInput::Touch(it) => vec![it.position, it.predicted_position.unwrap()],
                 PlatformInput::Scroll(it) => match it.delta {
                     ScrollDelta::Pixels(delta) => vec![it.position, delta],
                     // Lines have no length.
@@ -445,6 +449,25 @@ mod window_system {
             }),
             PlatformInput::Pinch(PinchEvent {
                 position,
+                ..Default::default()
+            }),
+            PlatformInput::BackGesture(BackGestureEvent {
+                start_position,
+                ..Default::default()
+            }),
+            PlatformInput::LongPress(LongPressEvent {
+                start_position,
+                position,
+                ..Default::default()
+            }),
+            PlatformInput::TouchDrag(TouchDragEvent {
+                start_position,
+                position,
+                phase: TouchPhase::Started,
+            }),
+            PlatformInput::Touch(TouchEvent {
+                position,
+                predicted_position: Some(start_position),
                 ..Default::default()
             }),
             scroll(ScrollDelta::Pixels(start_position)),

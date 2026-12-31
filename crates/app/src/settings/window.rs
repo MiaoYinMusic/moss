@@ -852,6 +852,9 @@ impl SettingsWindow {
             cx,
             |this, size, cx| {
                 this.change(cx, |s| s.interface_size = size);
+                // The same one again counts if there was no room for it until now.
+                let chosen = this.current.read(cx).interface_size;
+                cx.defer(move |cx| interface_size::apply(chosen, cx));
             },
         );
         let row = row("").child(div().w(px(272.0)).child(menu));
@@ -1419,6 +1422,8 @@ mod fixtures {
         pub denied: Cell<bool>,
         /// No audio device can be opened.
         pub refuses: Cell<bool>,
+        /// The open project does not take a new setting.
+        pub settings_refused: Cell<bool>,
         pub realtime_denied: Cell<bool>,
         pub inputs: RefCell<Vec<InputInfo>>,
         pub disabled: RefCell<Vec<InputId>>,
@@ -1450,6 +1455,12 @@ mod fixtures {
     impl Devices for Fake {
         fn profile(&self) -> Option<&moss_project_session::Profile> {
             self.profile.as_ref()
+        }
+        fn apply_settings(&self, _: &Settings, _: &mut App) -> Result<(), String> {
+            match self.settings_refused.get() {
+                true => Err("Reconnect the USB interface.".into()),
+                false => Ok(()),
+            }
         }
         fn outputs(&self) -> Vec<DeviceInfo> {
             vec![
@@ -2268,6 +2279,35 @@ mod tests {
         assert_eq!(profile.server_address(), "original.test:8443");
         assert!(profile.server_key().is_empty());
         assert_eq!(profile.servers().len(), 1);
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn the_same_size_of_the_interface_counts_when_there_is_room_again(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        let room = |width: f32, cx: &mut VisualTestContext| {
+            let room = size(px(width), px(1000.));
+            cx.update(|_, cx| cx.set_global(interface_size::Screen(room)));
+        };
+        room(1500., rig.cx);
+        rig.cx.update(|_, cx| {
+            change_settings(cx, |s| s.interface_size = 150).unwrap();
+            let settings = cx.global::<Preferences>().current.clone();
+            interface_size::follow(&settings, cx);
+        });
+        let running = |rig: &Rig| rig.cx.read(interface_size::running);
+        assert_eq!(running(&rig), 125);
+        // The Dock is gone, about which GPUI says nothing.
+        room(1900., rig.cx);
+        rig.click("General");
+        rig.click("interface-size");
+        rig.click("interface-size-3");
+        assert_eq!((running(&rig), rig.saved().interface_size), (150, 150));
+
+        rig.devices.settings_refused.set(true);
+        rig.click("interface-size");
+        rig.click("interface-size-1");
+        assert_eq!((running(&rig), rig.saved().interface_size), (150, 150));
     }
 
     /// Tests speak English, on every computer.

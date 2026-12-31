@@ -172,8 +172,7 @@ pub fn input_to_moss(mut input: PlatformInput, size: &InterfaceSize) -> Platform
     match &mut input {
         PlatformInput::KeyDown(_)
         | PlatformInput::KeyUp(_)
-        | PlatformInput::ModifiersChanged(_)
-        | PlatformInput::BackGesture(_) => {}
+        | PlatformInput::ModifiersChanged(_) => {}
         PlatformInput::MouseDown(event) => to_moss(&mut event.position),
         PlatformInput::MouseUp(event) => to_moss(&mut event.position),
         PlatformInput::MousePressure(event) => to_moss(&mut event.position),
@@ -186,6 +185,7 @@ pub fn input_to_moss(mut input: PlatformInput, size: &InterfaceSize) -> Platform
             }
         }
         PlatformInput::Pinch(event) => to_moss(&mut event.position),
+        PlatformInput::BackGesture(event) => to_moss(&mut event.start_position),
         PlatformInput::LongPress(event) => {
             to_moss(&mut event.start_position);
             to_moss(&mut event.position);

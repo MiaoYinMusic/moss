@@ -1580,6 +1580,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     fn choose_size(percent: u16, cx: &mut TestAppContext) {
         cx.update(|cx| settings_window::change_settings(cx, |s| s.interface_size = percent))
             .unwrap();
@@ -1587,6 +1588,7 @@ mod tests {
     }
 
     /// Inside, by the title of the window. Rounded, because the factors are.
+    #[cfg(not(windows))]
     fn sizes(cx: &mut TestAppContext) -> Vec<(String, f32, f32)> {
         let windows = cx.windows();
         let sizes = windows.into_iter().map(|window| {
@@ -1640,6 +1642,25 @@ mod tests {
         // It keeps what it shows, too.
         choose_size(110, cx);
         assert_eq!(start(cx), (976., 640. + MENUS_HEIGHT));
+    }
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn another_setting_leaves_the_size_of_the_interface_alone(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &["--demo"], cx);
+        choose_size(150, cx);
+        let before = sizes(cx);
+        // The Dock has taken room.
+        cx.update(|cx| cx.set_global(interface_size::Screen(size(px(1500.), px(1000.)))));
+        cx.update(|cx| settings_window::change_settings(cx, |s| s.new_track_details ^= true))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| interface_size::running(cx)), 150);
+        assert_eq!(sizes(cx), before);
+        // A new choice counts with the room that is there now.
+        choose_size(175, cx);
+        assert_eq!(cx.update(|cx| interface_size::running(cx)), 125);
     }
 
     #[cfg(not(windows))]
