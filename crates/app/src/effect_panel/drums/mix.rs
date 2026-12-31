@@ -32,7 +32,8 @@ pub(super) fn bars(layout: Layout) -> [Bar; 3] {
     ]
 }
 
-fn ids(pad: usize) -> [u16; 3] {
+/// The numbers of a pad that one sees here.
+pub(super) fn ids(pad: usize) -> [u16; 3] {
     [Of::Level, Of::Pan, Of::Room].map(|of| knobs_of_pad(pad)[of as usize])
 }
 

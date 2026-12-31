@@ -204,9 +204,10 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         let face = face.when(page == MIX, |face| {
             face.child(mix::handles(params, n, layout))
         });
-        // Its numbers are not all to be seen, so the pad itself says it.
-        let mut of_pad = knobs_of_pad(n).into_iter();
-        let is_held = n != now && of_pad.any(|id| params.hand(id).is_some());
+        // Of its numbers that one does not see the pad itself says it.
+        let is_seen = |id: &u16| page == MIX && mix::ids(n).contains(id);
+        let mut hidden = knobs_of_pad(n).into_iter().filter(|id| !is_seen(id));
+        let is_held = n != now && hidden.any(|id| params.hand(id).is_some());
         let face = face.when(is_held, |face| {
             let dot = div().absolute().top(px(-2.)).right(px(-2.));
             let dot = dot.debug_selector(move || format!("hand-on-pad-{n}"));
@@ -216,6 +217,7 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
             .role(gpui::Role::Button)
             .aria_selected(n == now)
             .aria_value(format!("{}, {sound}", key_name(key)));
+        let face = look::say_hand(face, is_held);
         let menu = move |panel: &Panel, cx: &App| sounds::commands(panel, n, cx);
         let face = panel.with_menu(face, name_of_pad(n), menu, cx);
         let struck = move |panel: &mut Panel, press: &MouseDownEvent, cx: &mut Context<Panel>| {

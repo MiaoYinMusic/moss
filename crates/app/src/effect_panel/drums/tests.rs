@@ -278,7 +278,15 @@ fn one_sees_which_number_somebody_else_holds(cx: &mut TestAppContext) {
                             ..Open::default()
                         },
                     );
-                    assert!(there(cx, format!("hand-on-pad-{pad}")), "{id}");
+                    let dot = there(cx, format!("hand-on-pad-{pad}"));
+                    // Where the number is seen, the name stands there.
+                    assert_ne!(dot, there(cx, format!("hand-{id}")), "{id} on page {page}");
+                    if pad == 0 && page == 0 {
+                        assert!(
+                            homes::said(cx).contains(t!("Somebody else is in there")),
+                            "{id}"
+                        );
+                    }
                 }
                 let chosen = Some(of_pad as u128);
                 show(
