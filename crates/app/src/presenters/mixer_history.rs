@@ -55,6 +55,7 @@ pub fn fold(
         let goes_on = last.is_some_and(|last| {
             last.author == entry.author
                 && last.is_undone == entry.is_undone
+                && last.made_in == entry.made_in
                 && last.unix_ms.abs_diff(entry.unix_ms) <= PAUSE_MS
         });
         if !goes_on {
@@ -234,6 +235,24 @@ mod tests {
             says.starts_with(&format!("{is_at} →")),
             "{says}, not {is_at}"
         );
+    }
+
+    /// Whoever undoes the newest line there keeps what the alternative began with.
+    #[test]
+    fn a_line_ends_where_an_alternative_begins() {
+        let mut rig = Rig::new("Anna");
+        let bass = track(&mut rig, "Bass");
+        rig.edit(|e| e.set_volume(bass, -3.0)).unwrap();
+        for (name, db) in [("Slow", -6.0), ("Slower", -9.0)] {
+            rig.new_alternative(name).unwrap();
+            rig.edit(|e| e.set_volume(bass, db)).unwrap();
+        }
+        let mut people = People::default();
+        let lines = people.history_lines(&rig);
+        assert!(lines.iter().all(|line| line.fold.is_none()));
+        let undo = HistoryEvent::Undo { id: lines[0].id };
+        people.history_event(&mut rig, &undo).unwrap();
+        assert_eq!(rig.project().track(bass).unwrap().volume_db, -6.0);
     }
 
     /// Where all faders, pan knobs, mute switches and sends stand.

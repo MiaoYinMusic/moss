@@ -1296,6 +1296,7 @@ mod tests {
             label: label.into(),
             is_undone: false,
             unix_ms: 0,
+            made_in: ChangeId::MAIN,
         };
         let history = [
             entry(1, ChangeKind::Edit, "Rename Track", None),

@@ -126,6 +126,8 @@ pub struct HistoryEntry {
     pub is_undone: bool,
     /// When it was made, in milliseconds since 1970.
     pub unix_ms: u64,
+    /// The alternative in which it was made. Those that began later have it, too.
+    pub made_in: ChangeId,
 }
 
 impl HistoryEntry {
@@ -2696,6 +2698,7 @@ impl Editor {
                 label: step.change.label.clone(),
                 is_undone: undone.whole.contains(&step.change.id),
                 unix_ms: step.change.id.unix_ms(),
+                made_in: step.stored().made_in(),
             })
             .collect()
     }
