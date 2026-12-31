@@ -1,9 +1,9 @@
 //! What stands on the strike: the grips of Sweep, Hold and Decay, and the names of the layers with
-//! their values.
+//! their values, which a hand pulls up and down.
 
-use super::live::{Beat, LEFT, PALE, SPAN, TIME, WIDE, strike_at};
+use super::live::{Beat, LEFT, OF_DECAY, PALE, SPAN, TIME, WIDE, strike_at};
 use super::*;
-use parts::look::{Way, grip_at, name};
+use parts::look::{Way, grip_at, name, name_to_pull};
 use parts::tags::{Side, names};
 use pull::Pull;
 
@@ -15,10 +15,11 @@ const OF_ROOM: u32 = 0xa9df7f;
 /// Nothing while the strike of another pad is still seen, or if there is no room for one.
 pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Option<Div> {
     let params = panel.parameters.read(cx);
-    let values = params.values();
-    let scale = |name| panel.scale(name, cx);
-    let beat = panel.own::<Beat>(cx);
-    let (strike, plan) = beat.seen(values, panel.open, layout, scale)?;
+    let (_, live) = panel.family.as_ref()?;
+    let shown = live.read(cx).shown();
+    let values = shown.values;
+    let scale = |name| shown.scale(name);
+    let (strike, plan) = panel.own::<Beat>(cx).seen(&shown, layout)?;
     if strike.pad != chosen(panel.open) {
         return None;
     }
@@ -61,7 +62,8 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
         grips.push(grip_at(params, at, Way::Across, pull));
         at
     };
-    if let Some(percent) = strike.of_decay() {
+    if strike.of_decay().is_some() {
+        let percent = f64::from(scale(OF_DECAY));
         let mut at = point(place(start + percent * value(Of::Decay)), axis);
         if at.x - hold.x < px(24.) {
             at.y -= px(25.);
@@ -74,7 +76,7 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
     }
     let mut layer = |of: Of, end: f64, middle: f32, color: u32, side: Side| {
         let at = point(place(end), px(middle));
-        let name = name(params, at, &[id(of)]).without_grip();
+        let name = name_to_pull(params, at, id(of), format!("layer-{}", id(of)));
         words.push(name.ink(color).side(side));
     };
     for (n, &(of, middle, _)) in plan.behind.iter().enumerate() {

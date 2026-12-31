@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 const NARROW: Family = preview::NARROW;
 
 /// A song with windows whose devices are heard.
-pub(super) struct Desk {
+pub(in crate::effect_panel) struct Desk {
     pub rig: Rig,
     pub effects: Effects,
     pub track: TrackId,

@@ -1,12 +1,16 @@
 use super::live::Beat;
 use super::shapes::{self, Outline, Plan, Strike};
 use super::*;
+use crate::effect_panel::family::ask_tests::Desk;
 use crate::effect_panel::family::example::tests::open_example;
 use crate::effect_panel::family::homes::{self, Look};
 use crate::effect_panel::tests::{center, name_in_focus};
+use crate::presenters::effects::Effects;
 use crate::presenters::support::Rig;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
-use moss_project_model::{NewNote, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackKind};
+use moss_project_model::{
+    NewNote, SlotId, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackKind, UndoScope,
+};
 use moss_project_session::{Instrument, SlotStatus};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -47,9 +51,8 @@ fn paint(cx: &mut VisualTestContext) {
 fn told(cx: &mut VisualTestContext, panels: &Entity<Panels>) -> Rc<RefCell<Vec<PanelEvent>>> {
     let told: Rc<RefCell<Vec<PanelEvent>>> = Rc::default();
     let keep = told.clone();
-    let panel = panel(cx, panels);
     cx.update(|_, cx| {
-        cx.subscribe(&panel, move |_, event: &PanelEvent, _| {
+        cx.subscribe(panels, move |_, event: &PanelEvent, _| {
             keep.borrow_mut().push(event.clone());
         })
         .detach();
@@ -369,34 +372,281 @@ fn only_what_has_changed_is_made_again(cx: &mut TestAppContext) {
     assert_eq!(times(cx), expected);
 }
 
+fn press(cx: &mut VisualTestContext, at: Pos) {
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+}
+
+fn pull_to(cx: &mut VisualTestContext, at: Pos) {
+    cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+}
+
+fn let_go(cx: &mut VisualTestContext, at: Pos) {
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+}
+
+fn value(cx: &VisualTestContext, panels: &Entity<Panels>, id: u16) -> f64 {
+    let panel = panel(cx, panels);
+    cx.read(|cx| panel.read(cx).parameters.read(cx).value(id))
+}
+
+fn scale(cx: &VisualTestContext, panels: &Entity<Panels>, name: &'static str) -> f32 {
+    let panel = panel(cx, panels);
+    cx.read(|cx| panel.read(cx).scale(name, cx))
+}
+
+/// The time below this place of the strike, as its axis says it.
+fn time_at(cx: &VisualTestContext, panels: &Entity<Panels>, x: Pixels, layout: Layout) -> f64 {
+    let window = cx.read(|cx| panels.read(cx).get(7).unwrap().origin.unwrap());
+    let (left, ..) = live::strike_at(layout);
+    let way = f32::from(x - window.x) - left - live::LEFT;
+    f64::from(way / live::WIDE * scale(cx, panels, live::TIME))
+}
+
 #[gpui::test]
-fn the_grips_of_the_strike_turn_their_knobs(cx: &mut TestAppContext) {
-    let none = Modifiers::none();
+fn the_grip_stays_under_the_hand(cx: &mut TestAppContext) {
     for layout in SIZES {
         let (panels, cx) = open(cx, layout);
-        let params = panel(cx, &panels);
-        let params = cx.read(|cx| params.read(cx).parameters.clone());
-        for (key, of, (x, y)) in [
-            ("strike-sweep", Of::Sweep, (0., -4.)),
-            ("strike-hold", Of::Hold, (60., 0.)),
-            ("strike-decay", Of::Decay, (40., 0.)),
+        let kick = knobs_of_pad(0);
+        for (key, of, places) in [
+            ("strike-hold", Of::Hold, [30., 60., 5., 90., 20.]),
+            ("strike-decay", Of::Decay, [-60., 40., -110., 12., 25.]),
+            ("strike-sweep", Of::Sweep, [-4., 2., -7., 5., -2.]),
         ] {
-            let id = knobs_of_pad(0)[of as usize];
-            let before = cx.read(|cx| params.read(cx).value(id));
+            let id = kick[of as usize];
             let from = center(cx, key);
-            let to = from + point(px(x), px(y));
-            cx.simulate_mouse_down(from, MouseButton::Left, none);
-            cx.simulate_mouse_move(to, MouseButton::Left, none);
-            let value = cx.read(|cx| params.read(cx).value(id));
-            assert!(value > before, "{key}: {before} to {value}");
-            // The grip is under the hand.
-            cx.update(|w, cx| w.draw(cx).clear(cx));
-            let way = center(cx, key) - to;
-            // The end of the new wave follows Decay only nearly.
-            assert!(way.magnitude() < 3., "{key} is {way:?} from the hand");
-            cx.simulate_mouse_up(to, MouseButton::Left, none);
-            paint(cx);
+            press(cx, from);
+            for place in places {
+                let to = from
+                    + match of {
+                        Of::Sweep => point(px(0.), px(place)),
+                        _ => point(px(place), px(0.)),
+                    };
+                pull_to(cx, to);
+                // With the wave of this number there, too.
+                let way = center(cx, key) - to;
+                assert!(way.magnitude() < 1., "{key} at {place} is {way:?} away");
+                if of == Of::Hold {
+                    let expected = time_at(cx, &panels, to.x, layout) * 1000.;
+                    let hold = value(cx, &panels, id);
+                    assert!((hold - expected).abs() < 0.6, "{hold} for {expected} ms");
+                }
+            }
+            let_go(cx, from);
         }
+    }
+}
+
+#[gpui::test]
+fn decay_and_hold_stand_where_one_hears_them(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, LARGE);
+    let ids = knobs_of_pad(0);
+    let mut values = new_kit();
+    for id in [VARY, GLUE, KIT_DRIVE, LO_FI] {
+        values.insert(id, 0.);
+    }
+    for (of, value) in [
+        (Of::Strike, shapes::OFF),
+        (Of::Noise, shapes::OFF),
+        (Of::Pan, 0.),
+        (Of::Decay, 50.),
+        (Of::Hold, 60.),
+    ] {
+        values.insert(ids[of as usize], value);
+    }
+    values.insert(ROOM_LEVEL, shapes::OFF);
+    set(cx, &panels, &values);
+    paint(cx);
+    let sound = heard(&values, &[0]).remove(0);
+    let most = height(&sound, 0, sound.len());
+    let seconds = |cx: &mut VisualTestContext, key| {
+        let at = center(cx, key).x;
+        time_at(cx, &panels, at, LARGE)
+    };
+    // 60 dB is a thousandth, and heights are roots.
+    let end = sound
+        .iter()
+        .rposition(|x| x.abs().sqrt() > most * 1e-3_f32.sqrt());
+    let (end, grip) = (end.unwrap() as f64 / 48_000., seconds(cx, "strike-decay"));
+    assert!(
+        (end - grip).abs() < 0.006,
+        "it ends at {end} and not {grip}"
+    );
+    // Until there it does not get softer.
+    let hold = seconds(cx, "strike-hold");
+    assert!((hold - 0.06).abs() < 0.001, "{hold}");
+    let of = |from: f64, to: f64| height(&sound, (from * 48e3) as usize, (to * 48e3) as usize);
+    let (first, last) = (of(0.01, 0.035), of(hold - 0.025, hold));
+    assert!(last > first * 0.95, "{first} to {last}");
+    assert!(of(hold + 0.08, hold + 0.105) < last * 0.7);
+}
+
+#[gpui::test]
+fn the_axis_waits_for_the_hand(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (panels, cx) = open(cx, layout);
+        let id = knobs_of_pad(0)[Of::Decay as usize];
+        let from = center(cx, "strike-decay");
+        assert_eq!(scale(cx, &panels, live::TIME), 0.8);
+        press(cx, from);
+        for way in [60., 120., 180.] {
+            pull_to(cx, from + point(px(way), px(0.)));
+            assert_eq!(scale(cx, &panels, live::TIME), 0.8);
+        }
+        let decay = value(cx, &panels, id);
+        assert!(decay > 150., "{decay}: the hand can go past the end");
+        let_go(cx, from + point(px(180.), px(0.)));
+        assert_eq!(value(cx, &panels, id), decay);
+        assert_eq!(scale(cx, &panels, live::TIME), 1.5);
+        let end = beat(cx, &panels, |beat| beat.strike.as_ref().unwrap().end());
+        let x = center(cx, "strike-decay").x;
+        let grip = time_at(cx, &panels, x, layout);
+        assert!((grip - end).abs() < 0.004, "{grip} and {end}");
+    }
+}
+
+/// The window in front of a real session.
+struct Stand {
+    desk: Desk,
+    slot: SlotId,
+    panels: Entity<Panels>,
+    events: Rc<RefCell<Vec<PanelEvent>>>,
+}
+
+struct Root(Entity<Panels>);
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+impl Stand {
+    fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
+        let (mut desk, slot) = Desk::with(Instrument::Drums, cx);
+        desk.run();
+        desk.open(slot, &DRUMS, cx);
+        let panels = desk.effects.panels.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Root(panels.clone()));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
+        let events = told(cx, &panels);
+        let mut stand = Self {
+            desk,
+            slot,
+            panels,
+            events,
+        };
+        stand.settle(cx);
+        (stand, cx)
+    }
+
+    /// The song takes what the window says, and the window shows what the song has then. Returns
+    /// what it has said.
+    fn settle(&mut self, cx: &mut VisualTestContext) -> Vec<PanelEvent> {
+        paint(cx);
+        let told = self.events.take();
+        for event in &told {
+            Effects::event(&mut self.desk.rig, event).unwrap();
+        }
+        cx.update(|_, cx| self.desk.effects.frame(&self.desk.rig, cx));
+        paint(cx);
+        told
+    }
+
+    fn steps(&self) -> usize {
+        self.desk.rig.editor().history_len()
+    }
+
+    fn knob(&self, id: u16) -> f64 {
+        self.desk.rig.knob(self.slot, id).unwrap()
+    }
+
+    fn strike<R>(&self, cx: &VisualTestContext, read: impl FnOnce(&Strike) -> R) -> R {
+        cx.read(|cx| {
+            let panels = self.panels.read(cx);
+            let panel = panels.get(self.slot.raw()).unwrap().panel.read(cx);
+            read(panel.own::<Beat>(cx).strike.as_ref().unwrap())
+        })
+    }
+}
+
+#[gpui::test]
+fn a_pull_is_one_step_to_undo_and_escape_gives_the_pad_back(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let ids = knobs_of_pad(0);
+    for (key, of, way) in [
+        ("strike-decay".into(), Of::Decay, point(px(-60.), px(0.))),
+        ("strike-hold".into(), Of::Hold, point(px(50.), px(0.))),
+        ("strike-sweep".into(), Of::Sweep, point(px(0.), px(-5.))),
+        (layer(0, Of::Noise), Of::Noise, point(px(0.), px(20.))),
+    ] {
+        let id = ids[of as usize];
+        let (before, steps) = (stand.knob(id), stand.steps());
+        let drawn = stand.strike(cx, |strike| strike.numbers.clone());
+        for is_kept in [false, true] {
+            let from = center(cx, String::leak(key.clone()));
+            press(cx, from);
+            for part in [0.3, 0.7, 1.] {
+                pull_to(cx, from + way * part);
+                stand.settle(cx);
+                assert_ne!(stand.knob(id), before, "{key} is heard in the hand");
+            }
+            assert!(stand.strike(cx, |strike| strike.numbers != drawn), "{key}");
+            assert_eq!(stand.steps(), steps);
+            if !is_kept {
+                assert!(cx.update(|_, cx| stand.panels.update(cx, |p, cx| p.escape(cx))));
+            }
+            let_go(cx, from + way);
+            stand.settle(cx);
+            let is_there = stand.strike(cx, |strike| strike.numbers == drawn);
+            assert_eq!((stand.knob(id) != before, !is_there), (is_kept, is_kept));
+            assert_eq!(stand.steps(), steps + usize::from(is_kept), "{key}");
+        }
+        stand.desk.rig.undo(UndoScope::Everything).unwrap();
+        stand.settle(cx);
+        assert_eq!(stand.knob(id), before);
+        assert!(stand.strike(cx, |strike| strike.numbers == drawn), "{key}");
+    }
+}
+
+fn layer(pad: usize, of: Of) -> String {
+    format!("layer-{}", knobs_of_pad(pad)[of as usize])
+}
+
+#[gpui::test]
+fn the_name_of_a_layer_pulls_its_level_down_to_off(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (panels, cx) = open(cx, layout);
+        for of in [Of::Strike, Of::Noise, Of::Room, Of::Body] {
+            let key: &str = String::leak(layer(0, of));
+            let id = knobs_of_pad(0)[of as usize];
+            let from = center(cx, key);
+            let before = value(cx, &panels, id);
+            press(cx, from);
+            pull_to(cx, from + point(px(0.), px(16.)));
+            // A tenth of the way that a knob has from one end to the other.
+            let range = FACE.parameter(id).unwrap();
+            let way = range.to_unit(before) - range.to_unit(value(cx, &panels, id));
+            assert!((way - 0.1).abs() < 0.02, "{key}: {way}");
+            let place = cx.debug_bounds(key).unwrap().origin;
+            pull_to(cx, from + point(px(0.), px(200.)));
+            let least = if of == Of::Room { 0. } else { shapes::OFF };
+            assert_eq!(value(cx, &panels, id), least);
+            assert_eq!(
+                center(cx, key),
+                place,
+                "{key} stays while it is in the hand"
+            );
+            let_go(cx, from);
+            assert!(cx.debug_bounds(key).is_none(), "{key} has nothing to show");
+        }
+        let layers = beat(cx, &panels, |beat| {
+            beat.strike.as_ref().unwrap().layers.len()
+        });
+        assert_eq!(layers, 0);
     }
 }
 

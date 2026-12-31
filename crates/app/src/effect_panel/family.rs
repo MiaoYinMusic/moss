@@ -12,7 +12,7 @@ pub(super) mod own;
 #[cfg(test)]
 mod ahead_tests;
 #[cfg(test)]
-mod ask_tests;
+pub(super) mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(any(test, feature = "capture"))]

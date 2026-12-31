@@ -31,6 +31,9 @@ pub(super) const TIME: &str = "time";
 const ABOVE: &str = "above";
 const UNDER: &str = "under";
 pub(super) const SPAN: [&str; 2] = [ABOVE, UNDER];
+/// How many seconds a percent of Decay is. While a hand pulls it, each new wave says it a little
+/// differently.
+pub(super) const OF_DECAY: &str = "of decay";
 
 /// How wide the axis of the strike is, and how far from the left side of its frame it begins.
 pub(super) const WIDE: f32 = 400.;
@@ -75,24 +78,21 @@ impl Beat {
 
     /// The strike of the chosen pad, unless that one is still being made or there is no room for
     /// it, and where its parts are.
-    pub fn seen(
-        &self,
-        values: &BTreeMap<u16, f64>,
-        open: Open,
-        layout: Layout,
-        span: impl Fn(&'static str) -> f32,
-    ) -> Option<(&Rc<Strike>, Plan)> {
+    pub fn seen(&self, shown: &Shown, layout: Layout) -> Option<(&Rc<Strike>, Plan)> {
         let low = is_low(layout);
-        let strike = self.strike.as_ref().filter(|_| !low || open.page != MIX)?;
-        let has_room = room_gain(values, strike.pad) > 0.;
-        let span = SPAN.map(span).iter().sum();
+        let strike = self.strike.as_ref();
+        let strike = strike.filter(|_| !low || shown.open.page != MIX)?;
+        // While a hand pulls its name down to 0, the room keeps its place.
+        let mut both = [Some(shown.values), shown.before].into_iter().flatten();
+        let has_room = both.any(|values| room_gain(values, strike.pad) > 0.);
+        let span = SPAN.map(|name| shown.scale(name)).iter().sum();
         Some((strike, Plan::new(strike, span, has_room, low)))
     }
 
     fn strike_picture(&self, shown: &Shown, layout: Layout) -> Picture {
         let at = strike_at(layout);
         let scale = |name| shown.scale(name);
-        let Some((strike, plan)) = self.seen(shown.values, shown.open, layout, scale) else {
+        let Some((strike, plan)) = self.seen(shown, layout) else {
             return Picture {
                 at,
                 of: Vec::new(),
@@ -172,7 +172,10 @@ impl Alive for Beat {
         };
         let [above, under] = strike.span(shown.values);
         let seconds = shapes::axis(strike.end_with(shown.values)) as f32;
-        vec![(TIME, seconds), (ABOVE, above), (UNDER, under)]
+        let percent = strike.of_decay().map(|it| (OF_DECAY, it as f32));
+        let mut scales = vec![(TIME, seconds), (ABOVE, above), (UNDER, under)];
+        scales.extend(percent);
+        scales
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
@@ -181,10 +184,10 @@ impl Alive for Beat {
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
-        let scale = |name| shown.scale(name);
-        let Some((strike, plan)) = self.seen(shown.values, shown.open, layout, scale) else {
+        let Some((strike, plan)) = self.seen(shown, layout) else {
             return Vec::new();
         };
+        let scale = |name| shown.scale(name);
         let seen = scale(TIME).into();
         let (x, y, ..) = strike_at(layout);
         let (x, axis) = (x + LEFT, y + plan.axis);
@@ -236,7 +239,7 @@ impl Alive for Beat {
     /// First the strike, because a hand can be on it, and then the pads whose numbers are new.
     fn ahead(&self, shown: &Shown) -> Option<Job> {
         let now = chosen(shown.open);
-        let numbers = shapes::numbers(shown.values, now);
+        let numbers = numbers_of_strike(shown, now);
         let is_new = |strike: &Rc<Strike>| strike.pad != now || strike.numbers != numbers;
         if self.strike.as_ref().is_none_or(is_new) {
             let mut of = vec![now as f64];
@@ -287,6 +290,21 @@ impl Alive for Beat {
             }
         }
     }
+}
+
+/// A layer that a hand has pulled down to Off keeps its place until the hand lets go.
+fn numbers_of_strike(shown: &Shown, pad: usize) -> Numbers {
+    let mut numbers = shapes::numbers(shown.values, pad);
+    let Some(before) = shown.before else {
+        return numbers;
+    };
+    let layers = [Of::Body, Of::Strike, Of::Noise].map(|of| knobs_of_pad(pad)[of as usize]);
+    for (id, value) in &mut numbers {
+        if layers.contains(id) && before[id] > shapes::OFF {
+            *value = value.max(shapes::OFF + 0.1);
+        }
+    }
+    numbers
 }
 
 /// The first two layers that the sound has, for the tile that shows them.
