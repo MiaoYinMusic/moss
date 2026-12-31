@@ -904,6 +904,20 @@ pub(in crate::effect_panel) fn monitor(
     params.knob(face, id)
 }
 
+/// A button that does something once and is no number, such as Reset. It fills the width around it.
+pub(in crate::effect_panel) fn action(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    is_quiet: bool,
+    press: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let name = name.look_up();
+    let face = named(button(false, is_quiet).child(name), key.into(), name).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
+}
+
 /// Says in the preset row that one hears something else than the sound. All of it, not only its
 /// cross, calls `end`. As the first in the stage it is the first stop behind the presets.
 pub(in crate::effect_panel) fn notice(
