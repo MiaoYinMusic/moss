@@ -244,9 +244,11 @@ impl People {
         self.followers(here).next().is_some()
     }
 
-    pub fn may_be_playing(&self, here: ChangeId) -> bool {
+    /// Whoever has just lost the line may play on, and hears what the room says once they return.
+    pub fn may_be_playing(&self, here: ChangeId, now: Instant) -> bool {
         !self.is_known
             || self.others.values().any(|other| !other.has_status)
+            || self.returning.values().any(|&until| now < until)
             || self.somebody_follows(here)
     }
 

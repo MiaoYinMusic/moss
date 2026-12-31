@@ -967,6 +967,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_jump_does_not_stop_a_listener_whose_line_just_broke() {
+        let mut rig = connected();
+        let session: &mut crate::Session = &mut rig;
+        let play = an_old_play(session, 100.);
+        hear(session, Event::Room(play));
+        session.sharing.room.wait(&mut session.core);
+        hear(session, Event::People(vec![anna(true, HER_BEAT)]));
+        hear(session, Event::People(vec![]));
+
+        session.seek(ticks(8.));
+        assert_eq!(session.playhead(), 8. * BEAT);
+        assert!(session.sharing.room.pending.is_none());
+    }
+
     fn plays_on_after_recording(listener: Option<moss_sharing::Person>) -> crate::support::Rig {
         let mut rig = connected();
         let (track, _) = rig.add_instrument("Keys");

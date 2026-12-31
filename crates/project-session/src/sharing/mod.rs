@@ -1620,9 +1620,10 @@ impl Sharing {
     pub fn seek(&mut self, core: &mut Core, tick: Ticks) -> bool {
         let client = connected(&self.client, &self.state);
         // A jump at rest sends a Stop. It would also stop a listener whose playhead is far away.
-        let others_may_play = client
-            .filter(|client| client.knows_time())
-            .map(|_| self.people.may_be_playing(core.editor.alternative()));
+        let others_may_play = client.filter(|client| client.knows_time()).map(|_| {
+            self.people
+                .may_be_playing(core.editor.alternative(), Instant::now())
+        });
         self.room.seek(core, client, others_may_play, tick)
     }
 
