@@ -64,8 +64,14 @@ impl Parameters {
         self.is_framed = true;
     }
 
-    /// `ids` are those that this control turns.
-    pub(super) fn framed(&self, control: Stateful<Div>, ids: &[u16], round: bool) -> Stateful<Div> {
+    /// `ids` are those that this control turns. The name stands over the corner on the right,
+    /// where words are rare, and leaves a grip free, which can be a point of a picture.
+    pub(super) fn framed(
+        &self,
+        control: Stateful<Div>,
+        ids: &[u16],
+        is_grip: bool,
+    ) -> Stateful<Div> {
         let held = ids.iter().find(|&&id| self.hand(id).is_some());
         let Some(tag) = held
             .filter(|_| self.is_framed)
@@ -78,10 +84,10 @@ impl Parameters {
             .inset_0()
             .border(px(1.5))
             .border_color(theme::other_hand())
-            .rounded(if round { px(99.) } else { px(5.) });
-        let above = div().absolute().top(px(-8.)).left(px(-20.)).right(px(-20.));
+            .rounded(px(if is_grip { 8. } else { 5. }));
+        let top = px(if is_grip { -13. } else { -8. });
         control
             .child(frame)
-            .child(above.flex().justify_center().child(tag))
+            .child(tag.absolute().top(top).right(px(-3.)))
     }
 }

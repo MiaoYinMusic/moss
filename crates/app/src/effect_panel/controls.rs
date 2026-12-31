@@ -101,7 +101,7 @@ impl Panel {
         let is_look = self.family.is_some();
         let is_held = is_look && params.holds(id);
         let on = !is_look || !self.data.bypassed;
-        let others = look::hand_tag(params, id);
+        let others = look::hand_tag(params, id).filter(|_| is_look);
         let slider = area(x - 5., 1., track + 10., 22.).cursor_pointer().child(
             area(5., 9., track, 4.)
                 .rounded_full()
