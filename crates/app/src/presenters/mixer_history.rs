@@ -37,7 +37,8 @@ pub struct Folds {
 /// exactly what the lines below it say, and changes nothing on the line marked Current.
 ///
 /// Only mute switches that are all as before leave no line, if nothing else has happened meanwhile.
-/// A line can go on behind them, because that is still true then.
+/// A line can go on behind them, because that is still true then. A switch that somebody else had
+/// put there is not as before, because they cannot undo that any more.
 pub fn fold(
     history: &[HistoryEntry],
     edits: &HashMap<ChangeId, Vec<MixerEdit>>,
@@ -99,7 +100,10 @@ impl Run {
                 }
                 return;
             }
-            self.states.insert(before, self.lines.len());
+            match moved.iter().any(|edit| edit.was_theirs) {
+                true => self.states.clear(),
+                false => drop(self.states.insert(before, self.lines.len())),
+            }
         } else {
             self.states.clear();
             let last = self.lines.last_mut().map(|(_, line)| line);
@@ -377,6 +381,46 @@ mod tests {
         e.receive(news.skip(e.seen() as usize).collect::<Vec<_>>())
     }
 
+    fn ben() -> Editor {
+        Editor::in_memory(Person {
+            id: PersonId::generate(),
+            name: "Ben".into(),
+            colour: None,
+        })
+    }
+
+    /// Otherwise nothing in the window says why Anna cannot undo hers.
+    #[test]
+    fn a_switch_of_somebody_else_is_not_as_before_once_it_has_been_moved() {
+        let mut rig = Rig::untitled("Anna");
+        let bass = track(&mut rig, "Bass");
+        let (mut server, mut ben) = (Vec::new(), ben());
+        let mut both_meet = |rig: &mut Rig, ben: &mut Editor| {
+            meet(&mut server, ben).unwrap();
+            rig.edit(|e| meet(&mut server, e)).unwrap();
+            meet(&mut server, ben).unwrap();
+        };
+        both_meet(&mut rig, &mut ben);
+        rig.edit(|e| e.mute_tracks(&[bass], true)).unwrap();
+        both_meet(&mut rig, &mut ben);
+        for muted in [false, true, false, true] {
+            ben.mute_tracks(&[bass], muted).unwrap();
+        }
+        both_meet(&mut rig, &mut ben);
+        let mut people = People::default();
+        let lines = people.history_lines(&rig);
+        let shown = lines
+            .iter()
+            .map(|line| (line.label.as_str(), line.person.you));
+        // Ben has done the same twice, and the second time changes nothing.
+        let ends = [("Mute Track", false), ("Unmute Track", false)];
+        let expected = [ends[0], ends[1], ("Mute Track", true)];
+        assert_eq!(shown.take(3).collect::<Vec<_>>(), expected);
+        let undo = HistoryEvent::Undo { id: lines[2].id };
+        let refused = people.history_event(&mut rig, &undo).unwrap_err();
+        assert!(refused.contains("Ben has "), "{refused}");
+    }
+
     /// Two people, who are not always connected. On the way up from line to line, the mixer
     /// changes as the lines say, and in no other way.
     #[test]
@@ -390,12 +434,7 @@ mod tests {
                 rig.edit(|e| e.add_send_to_new_bus(track, "Reverb"))
                     .unwrap();
             }
-            let mut ben = Editor::in_memory(Person {
-                id: PersonId::generate(),
-                name: "Ben".into(),
-                colour: None,
-            });
-            let mut server = Vec::new();
+            let (mut server, mut ben) = (Vec::new(), ben());
             rig.edit(|e| meet(&mut server, e)).unwrap();
             meet(&mut server, &mut ben).unwrap();
             for _ in 0..40 {
@@ -450,6 +489,7 @@ mod tests {
                     from: before[of],
                     to: here[of],
                     is_crossed: false,
+                    was_theirs: false,
                 };
                 let is = of.iter().map(edit).collect::<Vec<_>>();
                 let is = moves.map(|_| detail(rig.editor(), &is).value);
@@ -478,6 +518,7 @@ mod tests {
             from,
             to,
             is_crossed: false,
+            was_theirs: false,
         };
         (entry, moved.iter().map(edit).collect())
     }

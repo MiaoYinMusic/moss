@@ -14,6 +14,8 @@ pub struct MixerEdit {
     pub to: f64,
     /// Whether it did differ, or this move does not count because a newer one was there already.
     pub is_crossed: bool,
+    /// Whether somebody else had put it there. They cannot undo that any more.
+    pub was_theirs: bool,
 }
 
 /// All that has been written to one control, in the order of the history.
@@ -30,6 +32,8 @@ struct Move {
     made: (ChangeId, f64),
     /// The one that counts among this and all before it.
     newest: (ChangeId, f64),
+    /// Whose that is.
+    by: PersonId,
 }
 
 impl Moves {
@@ -42,16 +46,18 @@ impl Moves {
         known.map(|(_, value)| value)
     }
 
-    fn add(&mut self, person: PersonId, number: u64, made: (ChangeId, f64)) {
-        let newest = match self.all.last() {
-            Some(last) if last.newest.0 > made.0 => last.newest,
-            _ => made,
+    /// `whose` can be somebody else, as an undo gives back what they had put there.
+    fn add(&mut self, person: PersonId, number: u64, made: (ChangeId, f64), whose: PersonId) {
+        let (newest, by) = match self.all.last() {
+            Some(last) if last.newest.0 > made.0 => (last.newest, last.by),
+            _ => (made, whose),
         };
         self.own.insert(person, self.all.len());
         self.all.push(Move {
             number,
             made,
             newest,
+            by,
         });
     }
 }
@@ -87,15 +93,19 @@ impl Editor {
                 let moves = controls.entry(of).or_default();
                 let from = moves.known_to(person, known);
                 let from = from.unwrap_or_else(|| unwritten(of));
-                let newest = moves.all.last().map(|last| last.newest);
-                let stood = newest.map_or(unwritten(of), |(_, value)| value);
-                let is_older = newest.is_some_and(|(id, _)| id > change.id);
-                moves.add(person, number, (change.id, to));
+                let last = moves.all.last();
+                let stood = last.map_or(unwritten(of), |last| last.newest.1);
+                let is_older = last.is_some_and(|last| last.newest.0 > change.id);
+                let was_theirs = last.is_some_and(|last| last.by != person);
+                let origin = write.origin.and_then(|id| self.history.step(id));
+                let whose = origin.map_or(person, |step| step.change.author.person);
+                moves.add(person, number, (change.id, to), whose);
                 moved.push(MixerEdit {
                     of,
                     from,
                     to,
                     is_crossed: from != stood || is_older,
+                    was_theirs,
                 });
             }
             let is_edit = matches!(

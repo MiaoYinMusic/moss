@@ -2652,6 +2652,7 @@ fn the_history_says_from_where_and_to_where_a_fader_went() {
         from: 0.0,
         to: 1.0,
         is_crossed: false,
+        was_theirs: false,
     };
     assert_eq!(e.mixer_edits()[&last], [mute(track), mute(midi)]);
     e.rename_track(track, "Voice").unwrap();
