@@ -86,8 +86,10 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
     }
 
     let inside = |tick: f64| tick >= left - 10.0 * t.viewport.ticks_per_px() && tick <= right;
+    let marked = t.marked_points(of);
+    let is_marked = |id| marked.is_some_and(|ids| ids.contains(&id));
     let selected: Vec<_> = (shown.points.iter())
-        .filter(|point| t.automation.is_selected(of, point.id))
+        .filter(|point| is_marked(point.id))
         .map(|point| point.tick as f64)
         .collect();
     if let ([first, .., last], true) = (selected.as_slice(), selected.len() > 1) {
@@ -111,9 +113,8 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
             continue;
         }
         let at = point(x(it.tick as f64), lane.y_of(it.value));
-        let is_marked = t.automation.is_selected(of, it.id)
-            || shown.grabbed.is_some_and(|grabbed| grabbed == *it);
-        let (width, fill) = match is_marked {
+        let highlighted = is_marked(it.id) || shown.grabbed.is_some_and(|grabbed| grabbed == *it);
+        let (width, fill) = match highlighted {
             true => (DOT + 2.0, theme::text()),
             false => (DOT, colour),
         };

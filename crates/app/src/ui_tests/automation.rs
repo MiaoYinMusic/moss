@@ -1074,6 +1074,102 @@ fn passing_points_is_reversible_until_release(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn select_all_leaves_the_point_in_the_hand(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.5), (6 * BEAT, 0.5)]);
+    let before = r.points(PAN);
+    let [from, middle, to] = [BEAT, 2 * BEAT, 3 * BEAT].map(|tick| r.on_curve(lane, tick, -0.5));
+    r.drag_moves(from, middle, Modifiers::default());
+    let mut expected = before.clone();
+    expected[0].tick = 2 * BEAT;
+    assert_eq!(r.shown(lane), expected);
+
+    r.press("cmd-a", false);
+    assert_eq!(r.selected().len(), r.project(|p| p.clips().len()));
+    assert_eq!(r.shown(lane), expected);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    expected[0].tick = 3 * BEAT;
+    assert_eq!(r.shown(lane), expected);
+    assert_eq!(r.points(PAN), before);
+    r.lift(to);
+    assert_eq!(r.points(PAN), expected);
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), before);
+}
+
+#[gpui::test]
+fn select_all_before_moving_keeps_the_bend_in_the_copy(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.bend_course(PAN, &[(BEAT, -0.5, 0.5), (3 * BEAT, 0.5, 0.)]);
+    let first = r.on_curve(lane, BEAT, -0.5);
+    let last = r.on_curve(lane, 3 * BEAT, 0.5);
+    r.click(first);
+    r.cx.simulate_click(last, Modifiers::shift());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 3 * BEAT]);
+    let from = r.on_curve(lane, 2 * BEAT, -0.9);
+    let to = r.on_curve(lane, 6 * BEAT, -0.9);
+    r.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    r.press("cmd-a", false);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
+
+    let ticks = [1, 3, 5, 7].map(|beat| beat * BEAT);
+    let shown = r.shown(lane);
+    assert_eq!(shown.iter().map(|p| p.tick).collect::<Vec<_>>(), ticks);
+    assert_eq!(shown[2].bend.get(), 0.5);
+    r.lift(to);
+    assert_eq!(r.ticks(PAN), ticks);
+    assert_eq!(r.bends(PAN)[2], 0.5);
+}
+
+#[gpui::test]
+fn a_point_that_replaces_one_in_the_hand_stays_where_it_is(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.5), (3 * BEAT, 0.5)]);
+    let from = r.on_curve(lane, BEAT, -0.5);
+    let other = r.on_curve(lane, 3 * BEAT, 0.5);
+    let to = r.on_curve(lane, 2 * BEAT, -0.5);
+    r.click(from);
+    r.cx.simulate_click(other, Modifiers::shift());
+    let id = r.points(PAN)[1].id;
+    r.drag_moves(from, to, Modifiers::default());
+    r.press("cmd-a", false);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_points(PAN, &[id])).unwrap();
+    });
+    r.add_points(PAN, &[(3 * BEAT, 0.25)]);
+    let mut expected = r.points(PAN);
+    assert_ne!(expected[1].id, id);
+    expected[0].tick = 2 * BEAT;
+    assert_eq!(r.shown(lane), expected);
+    r.lift(to);
+    assert_eq!(r.points(PAN), expected);
+}
+
+#[gpui::test]
+fn a_copy_with_no_points_left_keeps_the_point_at_the_start(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, 0.), (BEAT, -0.5)]);
+    let id = r.points(PAN)[1].id;
+    let from = r.on_curve(lane, BEAT, -0.5);
+    let to = r.on_curve(lane, 3 * BEAT, -0.5);
+    r.drag_moves(from, to, Modifiers::alt());
+    r.press("cmd-a", false);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_points(PAN, &[id])).unwrap();
+    });
+    let remaining = r.points(PAN);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].tick, 0);
+    assert_eq!(r.shown(lane), remaining);
+    r.lift(to);
+    assert_eq!(r.points(PAN), remaining);
+}
+
+#[gpui::test]
 fn control_during_a_drag_moves_a_tenth_as_far(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let lane = r.pan_lane();
