@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use moss_media_files::{Sound, write_wav};
 use moss_project_model::{
-    Bpm, ClipId, FileHash, Loop, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER, TrackId,
-    TrackKind, UndoScope,
+    Bpm, ChangeId, ClipId, FileHash, Loop, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER,
+    TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     AudioConfig, BounceRange, ExportOptions, FileFormat, FileKind, FileRate, FileState, Format,
@@ -60,6 +60,95 @@ fn song(rig: &mut Rig) -> (TrackId, SlotId, ClipId) {
     let (clip, _) = add_region(rig, track, 0, 69);
     rig.until("the instrument is ready", |session| is_ready(session, slot));
     (track, slot, clip)
+}
+
+#[test]
+fn late_blocks_add_up_by_track_and_outlast_the_plugins() {
+    let mut rig = Rig::new("Anna");
+    let (keys, _, _) = song(&mut rig);
+    let organ = rig.plugin();
+    let gain = rig.insert_plugin(keys, effect(), None).unwrap();
+    rig.until("the effect is ready", |session| is_ready(session, gain));
+    let effect = rig.plugin();
+    rig.plugins.timing.set(moss_plugin_host::Timing {
+        silent: 40,
+        ..Default::default()
+    });
+    let (bass, slot) = rig.add_instrument("Bass");
+    add_region(&mut rig, bass, 0, 45);
+    rig.until("the bass is ready", |session| is_ready(session, slot));
+    let bass_plugin = rig.plugin();
+    assert_eq!(rig.plugin_dropouts(), (0, None));
+
+    rig.play_from(0);
+    organ.miss_blocks(2);
+    bass_plugin.miss_blocks(3);
+    rig.play_for(Duration::from_millis(50));
+    assert_eq!(rig.plugin_dropouts(), (5, Some(bass)));
+
+    effect.miss_blocks(2);
+    rig.play_for(Duration::from_millis(50));
+    assert_eq!(rig.plugin_dropouts(), (7, Some(keys)));
+
+    rig.remove_plugin(gain).unwrap();
+    rig.tick();
+    // The engine still has the effect for its bypass fade.
+    effect.miss_blocks(1);
+    rig.advance(Duration::from_millis(10));
+    assert_eq!(effect.missed_blocks(), 3);
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+
+    rig.stop();
+    let alternative = rig.new_alternative("Alternate").unwrap();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+    rig.edit(|editor| editor.delete_tracks(&[keys])).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(bass)));
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+    rig.redo(UndoScope::Edits).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(bass)));
+    rig.edit(|editor| editor.delete_tracks(&[bass])).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, None));
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+    rig.open_alternative(alternative).unwrap();
+    assert_eq!(rig.plugin_dropouts(), (8, None));
+    rig.close();
+    rig.open();
+    assert_eq!(rig.plugin_dropouts(), (0, None));
+}
+
+#[test]
+fn a_moved_plugin_counts_late_blocks_on_the_track_that_played_them() {
+    let mut rig = Rig::new("Anna");
+    let (keys, _, _) = song(&mut rig);
+    let (bass, instrument) = rig.add_instrument("Bass");
+    add_region(&mut rig, bass, 0, 45);
+    rig.until("the bass is ready", |session| is_ready(session, instrument));
+    let gain = rig.insert_plugin(keys, effect(), None).unwrap();
+    rig.until("the effect is ready", |session| is_ready(session, gain));
+    let effect = rig.plugin();
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(50));
+
+    rig.move_plugin(gain, bass, 0).unwrap();
+    rig.tick();
+    effect.miss_blocks(1);
+    rig.advance(Duration::from_millis(10));
+    assert_eq!(effect.missed_blocks(), 1);
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (1, Some(keys)));
+
+    effect.miss_blocks(2);
+    rig.until("the effect plays on the bass", |session| {
+        session.plugin_dropouts().0 == 3
+    });
+    assert_eq!(rig.plugin_dropouts(), (3, Some(bass)));
 }
 
 /// Plays the first second from the start, and stops again.
@@ -445,7 +534,7 @@ fn closing_names_no_plugin_that_owes_nothing() {
 #[test]
 fn a_crashed_instrument_comes_back_with_its_settings() {
     let mut rig = Rig::new("Anna");
-    let (_, slot, _) = song(&mut rig);
+    let (track, slot, _) = song(&mut rig);
     let (_, other) = rig.add_instrument("Bass");
     rig.until("both are ready", |session| {
         is_ready(session, slot) && is_ready(session, other)
@@ -454,6 +543,9 @@ fn a_crashed_instrument_comes_back_with_its_settings() {
     plugin.turn_knob(120);
     until_saved(&mut rig, slot);
     let sound = listen(&mut rig);
+    plugin.miss_blocks(1);
+    rig.play_from(0);
+    rig.advance(Duration::from_millis(10));
     plugin.crash();
     rig.until("the crash is noticed", |session| {
         matches!(session.slot_state(slot).status, SlotStatus::Crashed(_))
@@ -462,12 +554,17 @@ fn a_crashed_instrument_comes_back_with_its_settings() {
     assert!(notices[0].contains("Fake Organ"), "{notices:?}");
     assert!(is_ready(&rig, other), "the others do not notice");
     assert_eq!(peak(&listen(&mut rig)), 0.0);
+    assert_eq!(rig.plugin_dropouts(), (1, Some(track)));
 
     drop(plugin);
     rig.restart_plugin(slot).unwrap();
     rig.until("it is ready", |session| is_ready(session, slot));
     assert_eq!(difference(&listen(&mut rig), &sound), 0.0);
     assert_eq!(rig.plugins.running().len(), 2);
+    rig.plugin().miss_blocks(1);
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(50));
+    assert_eq!(rig.plugin_dropouts(), (2, Some(track)));
 }
 
 #[test]

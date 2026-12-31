@@ -3060,6 +3060,103 @@ fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dropouts_count_late_plugins_and_name_the_track(cx: &mut TestAppContext) {
+    use moss_project_session::SlotStatus;
+
+    let parts = support::Rig::without_project("window");
+    let editor = moss_project_model::Editor::in_memory(parts.profile.me().clone());
+    let mut session = Session::with_editor(editor, parts.setup()).unwrap();
+    let track = session
+        .edit(|editor| {
+            let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = editor.add_midi_clip(track, 0, BAR, "")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            editor.add_notes(
+                source,
+                &[moss_project_model::NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: BAR,
+                    key: 60,
+                    velocity: 100,
+                }],
+            )?;
+            Ok(track)
+        })
+        .unwrap();
+    let slot = session
+        .insert_plugin(track, support::instrument(), None)
+        .unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    let started = std::time::Instant::now();
+    while !r
+        .cx
+        .read(|cx| r.document.read(cx).session().slot_state(slot).status == SlotStatus::Ready)
+    {
+        assert!(started.elapsed() < support::LIMIT);
+        r.tick();
+    }
+    r.cx.simulate_resize(MIN_WINDOW);
+    assert!(!r.shell(|shell| shell.has_dropouts));
+    r.parts.plugin().miss_blocks(2);
+    r.document.update(r.cx, |w, _| w.session_mut().play_from(0));
+    r.advance(50);
+    for _ in 0..3 {
+        r.tick();
+    }
+    assert!(r.shell(|shell| shell.has_dropouts && shell.meters.underruns == 0));
+
+    r.frames();
+    let load = r.center("load");
+    r.cx.simulate_mouse_move(load, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown(concat!(
+        "Offline\n48.0 kHz, 256 frames, 0 ms\n2 dropouts\n",
+        "2 late plug-in blocks\nMost late blocks on “Keys”",
+    )));
+
+    r.document.update(r.cx, |w, cx| {
+        w.change(cx, |s| s.edit(|editor| editor.rename_track(track, "Piano")))
+            .unwrap();
+    });
+    for _ in 0..3 {
+        r.tick();
+    }
+    r.frames();
+    assert!(r.is_shown(concat!(
+        "Offline\n48.0 kHz, 256 frames, 0 ms\n2 dropouts\n",
+        "2 late plug-in blocks\nMost late blocks on “Piano”",
+    )));
+
+    r.cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::default());
+    r.shell.clone().update(r.cx, |shell, cx| {
+        shell.output_problem = Some("No output device".into());
+        cx.notify();
+    });
+    r.frames();
+    let load = r.center("load");
+    r.cx.simulate_mouse_move(load, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    r.shell.clone().update(r.cx, |shell, cx| {
+        shell.meters.underruns = 1;
+        cx.notify();
+    });
+    r.frames();
+    assert!(r.is_shown(concat!(
+        "No output device\n3 dropouts\n",
+        "2 late plug-in blocks\nMost late blocks on “Piano”",
+    )));
+
+    r.cx.executor().advance_clock(Duration::from_secs(10));
+    for _ in 0..3 {
+        r.tick();
+    }
+    assert!(!r.shell(|shell| shell.has_dropouts));
+}
+
+#[gpui::test]
 fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.cx.simulate_resize(size(px(1120.0), WINDOW.height));

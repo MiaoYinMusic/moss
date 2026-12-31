@@ -898,24 +898,13 @@ impl ProjectWindow {
     /// How hard the computer works, or for a while how often the sound has been
     /// interrupted. The rest is told when somebody asks.
     fn render_load(&self, cx: &Context<Self>) -> Div {
-        let session = self.document.read(cx).session();
         let percent = self.status.cpu_percent;
-        let output = session.output();
-        let about = match &self.output_problem {
-            Some(problem) => problem.to_string(),
-            None => t!(
-                "{device}\n{khz} kHz, {frames} frames, {ms} ms\n{dropouts} dropouts",
-                device = output.device,
-                khz = format_args!("{:.1}", output.sample_rate / 1e3),
-                frames = output.buffer_frames,
-                ms = format_args!("{:.0}", output.latency.as_secs_f64() * 1e3),
-                dropouts = self.meters.underruns
-            ),
-        };
+        let dropouts = self.meters.underruns + self.late_blocks;
         let (number, name, is_much) = match self.has_dropouts {
-            true => (self.meters.underruns.to_string(), t!("Dropouts"), true),
+            true => (dropouts.to_string(), t!("Dropouts"), true),
             false => (format!("{percent}%"), t!("CPU"), percent >= 80),
         };
+        let shell = cx.entity().downgrade();
         div().child(
             div()
                 .id("load")
@@ -924,10 +913,61 @@ impl ProjectWindow {
                 .flex()
                 .flex_col()
                 .items_center()
-                .tooltip(widgets::tip(about))
+                .tooltip(move |_, cx| {
+                    cx.new(|cx| {
+                        let Some(shell) = shell.upgrade() else {
+                            return widgets::Tip(String::new());
+                        };
+                        cx.observe(&shell, |tip: &mut widgets::Tip, shell, cx| {
+                            let about = shell.read(cx).load_tip(cx);
+                            if tip.0 != about {
+                                tip.0 = about;
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        widgets::Tip(shell.read(cx).load_tip(cx))
+                    })
+                    .into()
+                })
                 .child(small_digits(number).when(is_much, |text| text.text_color(theme::cycle())))
                 .child(caption(name)),
         )
+    }
+
+    fn load_tip(&self, cx: &App) -> String {
+        let document = self.document.read(cx);
+        if document.is_closed() {
+            return String::new();
+        }
+        let output = document.session().output();
+        let dropouts = self.meters.underruns + self.late_blocks;
+        let mut about = match &self.output_problem {
+            Some(problem) => problem.to_string(),
+            None => t!(
+                "{device}\n{khz} kHz, {frames} frames, {ms} ms",
+                device = output.device,
+                khz = format_args!("{:.1}", output.sample_rate / 1e3),
+                frames = output.buffer_frames,
+                ms = format_args!("{:.0}", output.latency.as_secs_f64() * 1e3),
+            ),
+        };
+        if self.output_problem.is_none() || dropouts > 0 {
+            about.push('\n');
+            about.push_str(&t!(dropouts, "{n} dropout" | "{n} dropouts"));
+        }
+        if self.late_blocks > 0 {
+            about.push('\n');
+            about.push_str(&t!(
+                self.late_blocks,
+                "{n} late plug-in block" | "{n} late plug-in blocks"
+            ));
+            if let Some(name) = &self.late_track {
+                about.push('\n');
+                about.push_str(&t!("Most late blocks on “{name}”", name));
+            }
+        }
+        about
     }
 
     fn lcd_number(

@@ -133,6 +133,8 @@ pub struct ProjectWindow {
 
     /// Levels and load with a slow fall, so short peaks stay readable.
     pub meters: Meters,
+    late_blocks: u64,
+    late_track: Option<String>,
     last_dropout: Option<Instant>,
     /// The sound was interrupted a short while ago.
     pub has_dropouts: bool,
@@ -403,6 +405,8 @@ impl ProjectWindow {
             share_dialog: None,
             bounce_dialog: None,
             meters: Meters::default(),
+            late_blocks: 0,
+            late_track: None,
             last_dropout: None,
             has_dropouts: false,
             output_problem: output_problem(w.session()),
@@ -622,14 +626,30 @@ impl ProjectWindow {
             load: fall(old.load, new.load),
             underruns: new.underruns,
         };
-        if new.underruns > old.underruns {
-            self.last_dropout = Some(Instant::now());
+        let session = self.document.read(cx).session();
+        let (late, track) = session.plugin_dropouts();
+        let name = match track {
+            Some(TrackId::OUTPUT) => Some(t!("Stereo Out")),
+            Some(id) => session.project().track(id).map(|track| track.name.as_str()),
+            None => None,
+        };
+        let track_changed = self.late_track.as_deref() != name;
+        if track_changed {
+            self.late_track = name.map(str::to_owned);
         }
-        let last = self.last_dropout;
-        let has_dropouts = last.is_some_and(|at| at.elapsed() < DROPOUTS_SHOWN);
+        let old_late = std::mem::replace(&mut self.late_blocks, late);
+        let now = cx.background_executor().now();
+        if new.underruns > old.underruns || late > old_late {
+            self.last_dropout = Some(now);
+        }
+        let has_dropouts = self
+            .last_dropout
+            .is_some_and(|at| now - at < DROPOUTS_SHOWN);
         let had_dropouts = std::mem::replace(&mut self.has_dropouts, has_dropouts);
         if (self.meters.levels, self.meters.underruns, has_dropouts)
             != (old.levels, old.underruns, had_dropouts)
+            || late != old_late
+            || track_changed
         {
             cx.notify();
         }

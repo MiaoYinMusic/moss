@@ -337,6 +337,10 @@ impl Sounds {
         self.slots.timings()
     }
 
+    pub fn plugin_dropouts(&self, project: &Project) -> (u64, Option<TrackId>) {
+        self.slots.plugin_dropouts(project)
+    }
+
     /// Why a plug-in that does not run here is not heard, and whether that will change.
     /// Only for one that is not in what is played.
     pub fn why_not_heard(&self, core: &Core, slot: &Slot) -> String {
