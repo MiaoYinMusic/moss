@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::application::MIN_WINDOW;
-use gpui::{FocusHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
+use gpui::{
+    FocusHandle, InputEvent, Modifiers, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext,
+};
 use std::{cell::Cell, rc::Rc};
 
 #[test]
@@ -52,6 +55,26 @@ pub(super) fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
 pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     let at = center(cx, id);
     cx.simulate_click(at, Modifiers::none());
+}
+
+/// A tap that ends before the next picture is drawn.
+pub(super) fn tap(cx: &mut VisualTestContext, position: Pos) {
+    let button = MouseButton::Left;
+    let down = MouseDownEvent {
+        position,
+        button,
+        ..Default::default()
+    };
+    let up = MouseUpEvent {
+        position,
+        button,
+        ..Default::default()
+    };
+    cx.update(|w, cx| {
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    cx.run_until_parked();
 }
 
 /// The name of what has the keys, as a screen reader says it.
@@ -2199,6 +2222,28 @@ fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
     assert_eq!(
         events.try_recv().ok(),
         Some(PanelEvent::Release(7, 38)),
+#[gpui::test]
+fn a_quick_tap_lets_go_of_its_pad(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut layer = Panels::default();
+        layer.open(
+            PanelData {
+                effect: Face::Instrument(Instrument::Drums),
+                ..data(Effect::Gain)
+            },
+            cx,
+        );
+        layer
+    });
+    cx.simulate_resize(MIN_WINDOW);
+    let mut events = cx.events(&view);
+    let pad = center(cx, "pad-38");
+    tap(cx, pad);
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 38));
+    assert!(events.try_recv().is_err());
+}
+
         "the note sounds on"
     );
 }

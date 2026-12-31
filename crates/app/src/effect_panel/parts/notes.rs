@@ -336,8 +336,7 @@ impl RenderOnce for Touch {
             cx.on_release(end).detach();
             Finger::default()
         });
-        let Finger { over, down } = *finger.read(cx);
-        let edges = [(over, 1.), (self.cursor, 2.)];
+        let edges = [(finger.read(cx).over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
         let (moved, pressed) = (place.clone(), place.clone());
         let lit = finger.clone();
@@ -349,13 +348,14 @@ impl RenderOnce for Touch {
                 }
             });
         };
-        let stop = down.map(|key| {
-            let (finger, play) = (finger.clone(), play.clone());
-            widgets::pointer_tracker(move |at, _, cx| {
-                if at.is_none() && finger.update(cx, |finger, _| finger.down.take()).is_some() {
-                    play(key, None, cx);
-                }
-            })
+        // It always listens, because a tap can end before the next picture.
+        let (hand, ended) = (finger.clone(), play.clone());
+        let stop = widgets::pointer_tracker(move |at, _, cx| {
+            if at.is_none()
+                && let Some(key) = hand.update(cx, |finger, _| finger.down.take())
+            {
+                ended(key, None, cx);
+            }
         });
         let left = light.clone();
         let paint = move |b, (), w: &mut Window, _: &mut App| {
@@ -386,15 +386,12 @@ impl RenderOnce for Touch {
             .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 if let Some((key, depth)) = keys.at(pressed.get(), e.position) {
                     cx.stop_propagation();
-                    finger.update(cx, |finger, cx| {
-                        finger.down = Some(key);
-                        cx.notify();
-                    });
+                    finger.update(cx, |finger, _| finger.down = Some(key));
                     play(key, Some(velocity(depth)), cx);
                 }
             })
             .child(canvas(|_, _, _| (), paint).size_full())
-            .children(stop)
+            .child(stop)
     }
 }
 

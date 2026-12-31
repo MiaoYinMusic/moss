@@ -145,9 +145,10 @@ mod tests {
     use super::*;
     use crate::effect_panel::family::example::tests::open_example;
     use crate::effect_panel::family::tests::drag;
-    use crate::effect_panel::tests::{center, double};
+    use crate::effect_panel::tests::{center, double, tap};
     use gpui::{Modifiers, MouseButton, TestAppContext};
     use parts::notes::ALL;
+    use std::{cell::RefCell, rc::Rc};
 
     #[gpui::test]
     fn a_key_sounds_until_the_hand_lets_go_of_it_anywhere(cx: &mut TestAppContext) {
@@ -165,6 +166,31 @@ mod tests {
         assert!(events.try_recv().is_err());
         cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
         assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 61));
+    }
+
+    /// Also where a key does not sound but only is chosen, such as the voices of a Chord.
+    #[gpui::test]
+    fn a_quick_tap_lets_go_of_its_key(cx: &mut TestAppContext) {
+        struct Board(Rc<RefCell<Vec<(u8, bool)>>>);
+        impl Render for Board {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let said = self.0.clone();
+                let play = move |key, velocity: Option<u8>, _: &mut App| {
+                    said.borrow_mut().push((key, velocity.is_some()));
+                };
+                div().w(px(488.)).h(px(60.)).child(Touch {
+                    id: "keys",
+                    keys: KEYBOARD,
+                    cursor: None,
+                    play: Rc::new(play),
+                })
+            }
+        }
+        let said = Rc::<RefCell<Vec<_>>>::default();
+        let (_, cx) = cx.add_window_view(|_, _| Board(said.clone()));
+        let board = cx.debug_bounds("keys").unwrap();
+        tap(cx, KEYBOARD.place(board, 61).unwrap().center());
+        assert_eq!(*said.borrow(), [(61, true), (61, false)]);
     }
 
     #[gpui::test]

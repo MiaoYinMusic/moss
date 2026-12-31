@@ -105,13 +105,12 @@ impl Panel {
         }
     }
 
-    /// Follows the hand also outside of the window. It always listens, because a tap can end before
-    /// the next picture.
+    /// Follows the hand also outside of the window, for a gesture and for a key that sounds. It
+    /// always listens, because a tap can end before the next picture.
     pub(in crate::effect_panel) fn hand_tracker(
         &self,
         cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        self.family.as_ref()?;
+    ) -> impl IntoElement + use<> {
         let panel = cx.weak_entity();
         let follow = canvas(
             |_, _, _| (),
@@ -123,7 +122,7 @@ impl Panel {
                             panel.move_hand(at, cx);
                         }
                         if is_over {
-                            panel.end_gesture(true, cx);
+                            panel.let_go(true, cx);
                         }
                     });
                 };
@@ -136,6 +135,6 @@ impl Panel {
                 );
             },
         );
-        Some(follow.absolute())
+        follow.absolute()
     }
 }

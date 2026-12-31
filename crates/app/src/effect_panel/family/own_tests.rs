@@ -2,10 +2,10 @@
 //! sounds and a search that takes its time.
 
 use super::*;
-use crate::effect_panel::tests::{center, name_in_focus};
+use crate::effect_panel::tests::{center, name_in_focus, tap};
 use crate::widgets::parameters::Press;
 use gesture::{Hand, Phase};
-use gpui::{InputEvent, Modifiers, MouseUpEvent, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::{Picture, Wants};
 use moss_project_model::{FileHash, Zone, ZoneId};
 use moss_project_session::FileState;
@@ -280,22 +280,8 @@ fn a_stroke_is_kept_when_the_window_goes_and_given_up_at_escape(cx: &mut TestApp
 fn a_tap_that_ends_before_the_next_picture_is_a_whole_stroke(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx);
     let mut events = cx.events(&panels);
-    let position = note(cx, 64);
-    let button = MouseButton::Left;
-    let down = MouseDownEvent {
-        position,
-        button,
-        ..Default::default()
-    };
-    let up = MouseUpEvent {
-        position,
-        button,
-        ..Default::default()
-    };
-    cx.update(|w, cx| {
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(up.to_platform_input(), cx);
-    });
+    let at = note(cx, 64);
+    tap(cx, at);
     assert_eq!(chords(|| events.try_recv().ok()), [[64]]);
 }
 
