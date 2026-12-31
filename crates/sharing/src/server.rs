@@ -1322,9 +1322,15 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     if hello.seen == wire::VOICE {
         return serve_voice(socket, &project, hello.person.id, &prefix);
     }
-    let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
+    let (offset, is_empty) = {
+        let log = project.log.lock().expect("change log");
+        (log.offset(hello.seen), log.count() == 0)
+    };
+    let Some(offset) = offset else {
         return deny(wire::MISSING_CHANGES);
     };
+    // Who shares a song brings all that is in it.
+    let begins = hello.create && is_empty;
     let mut file = File::open(project.folder.join("changes")).inspect_err(&failed)?;
     file.seek(SeekFrom::Start(offset))?;
     let (wake, rx) = mpsc::sync_channel(1);
@@ -1375,7 +1381,8 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
             }
         });
         if writer.is_ok() && uploader.is_ok() {
-            let _ = read_loop(socket, &hello, &project, &tx, uploads, &projects.refusals);
+            let refusals = &projects.refusals;
+            let _ = read_loop(socket, &hello, begins, &project, &tx, uploads, refusals);
         } else {
             drop(uploads);
         }
@@ -1478,6 +1485,7 @@ fn write_loop(
 fn read_loop(
     socket: &Arc<TcpStream>,
     hello: &Hello,
+    begins: bool,
     project: &Project,
     tx: &Outbox,
     uploads: mpsc::SyncSender<Request>,
@@ -1548,7 +1556,12 @@ fn read_loop(
                 }
                 let numbers = {
                     let mut log = project.log.lock().expect("change log");
-                    let numbers = match log.append(&changes) {
+                    let checked = if begins {
+                        Ok(())
+                    } else {
+                        log.check_times(&changes)
+                    };
+                    let numbers = match checked.and_then(|()| log.append(&changes)) {
                         Ok(numbers) => numbers,
                         Err(e) => {
                             let reason = if storage_limits::full(&e) {
@@ -2050,6 +2063,7 @@ mod tests {
             let error = read_loop(
                 &socket,
                 &hello(),
+                false,
                 &project,
                 &tx,
                 uploads,

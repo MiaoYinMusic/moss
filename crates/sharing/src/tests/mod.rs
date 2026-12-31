@@ -4375,3 +4375,50 @@ fn the_owner_cuts_a_history_before_what_nobody_can_read() {
     });
     carla.wait(|e| matches!(e, Event::Refused { reason } if reason == wire::MISSING_CHANGES));
 }
+
+/// The later change wins, so there has to be a time for one, also with an older Moss.
+#[test]
+fn a_change_leaves_time_for_all_later_ones() {
+    let at = |time: u64, n: u64| {
+        let id = (u128::from(time) << 64 | u128::from(n)).to_be_bytes();
+        Change {
+            id,
+            bytes: change_bytes(id, 0, 64),
+            ..change(1)
+        }
+    };
+    let (end, last) = (1 << 61, 1 << 62);
+    let temp = Temp::new();
+    let server = temp.server();
+    let send = |socket: &TcpStream, change: Change| {
+        wire::write(socket, &Request::Send(change)).unwrap();
+        loop {
+            match reply(socket) {
+                Reply::Refused(why) => break Err(why),
+                Reply::Ack(_, number) => break Ok(number),
+                _ => (),
+            }
+        }
+    };
+    let late = Err(change_check::TOO_LATE.to_owned());
+    // Whoever shares a song brings all of it. One that has got such a change once can be
+    // edited again, so it can also be shared again.
+    let host = raw(server.address());
+    assert_eq!(send(&host, at(5, 1)), Ok(1));
+    for time in [last, last - 1, end + (1 << 33)] {
+        assert_eq!(send(&raw(server.address()), at(time, 2)), late);
+    }
+    let guest = raw(server.address());
+    // The clock of a computer can be wrong, and people go on from there.
+    assert_eq!(send(&guest, at(end, 2)), Ok(2));
+    assert_eq!(send(&guest, at(end + 1000, 2)), Ok(3));
+    assert_eq!(send(&host, at(last, 1)), Ok(4));
+    // Again, as after a reconnect, and then what somebody has made who has followed it.
+    assert_eq!(send(&guest, at(last, 1)), Ok(4));
+    assert_eq!(send(&guest, at(last - 1, 2)), Ok(5));
+    drop((guest, server));
+
+    let server = temp.server();
+    let guest = raw(server.address());
+    assert_eq!(send(&guest, at(last - 1, 3)), Ok(6));
+}

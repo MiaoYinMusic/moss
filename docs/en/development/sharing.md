@@ -51,6 +51,8 @@ Each Mac merges documents and renders audio locally.
 
 **A change gets a number only if everybody can read it.** The server cannot take a change out of a history again, and whoever cannot read one stops there, because leaving it out would make another song of it. So `Log::append` reads each new change as far as `Change::from_bytes` does and refuses one that is damaged. [change_check.rs](../../../crates/sharing/src/change_check.rs) does it on its own, because the server knows nothing of the project model. A test in `project-session` shares songs of all released versions through it. A format that is newer than the server passes unread. If nobody can read a change all the same, `moss-server --history` finds it and [ends the history before it](../guide/sharing-server-linux.md#if-nobody-can-read-a-change).
 
+**A change leaves time for all later ones.** The later change wins, so there must always be a later time. No clock shows one after the year 3084, and nobody makes four billion changes before the others have them. The server refuses a change from far behind that. This also keeps songs editable for people with an older Moss, while a newer one [sees to it itself](project-model.md#when-two-people-edit-at-once). Whoever shares a song brings all that is in it, so a song that has such a change already can be shared again.
+
 ## Who is where
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.

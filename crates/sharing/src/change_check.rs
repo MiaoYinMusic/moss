@@ -12,6 +12,8 @@ use crate::{Change, Id, wire::invalid};
 
 pub const UNREADABLE: &str = "The server cannot read one of your changes. Update Moss, and then \
     connect again.";
+pub const TOO_LATE: &str = "One of your changes has a time that no clock shows. Choose \
+    File → Save As… and share the new project. Send a new invitation.";
 
 /// The last format that is known here. Newer ones pass unread: an honest newer Moss may send
 /// them to others like it.
@@ -19,6 +21,11 @@ const NEWEST_FORMAT: u8 = 4;
 
 /// The greatest time that any Moss reads.
 const LATEST: u64 = 1 << 62;
+
+/// As for the clock of the project model: the latest time that one shows, and more changes than
+/// anybody makes before the others have them.
+const END: u64 = 1 << 61;
+const MOST_AHEAD: u64 = 1 << 32;
 
 /// Number pairs name changes, people and objects.
 type Pair = (u64, u64);
@@ -77,6 +84,21 @@ pub fn is_readable(change: &Change) -> bool {
     };
     let body = postcard::take_from_bytes::<Body>(body);
     body.is_ok_and(|((Named((time, session)), ..), _)| change.id == id(time, session))
+}
+
+/// The later change wins, so there must be a later time for whatever somebody still does, also
+/// with an older Moss. Whoever counts on from `latest`, the latest time in the history, stays
+/// far below this.
+pub fn check_time(change: &Change, latest: u64) -> io::Result<()> {
+    if time(change.id) > latest.max(END).saturating_add(MOST_AHEAD) {
+        return Err(invalid(TOO_LATE));
+    }
+    Ok(())
+}
+
+/// When a change was made, in milliseconds times 2^16.
+pub fn time(id: Id) -> u64 {
+    (u128::from_be_bytes(id) >> 64) as u64
 }
 
 fn id(time: u64, session: u64) -> Id {

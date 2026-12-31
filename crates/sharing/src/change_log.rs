@@ -26,6 +26,8 @@ pub struct Log {
     numbers: HashMap<Id, u64>,
     // End of record n, including the empty prefix at index 0.
     ends: Vec<u64>,
+    /// Of all changes, see [`change_check::check_time`].
+    latest_time: u64,
     /// What the owner of the server should read about the opening.
     pub notice: Option<String>,
     /// How often it has waited for the disk.
@@ -53,6 +55,7 @@ impl Log {
             file,
             numbers: HashMap::new(),
             ends: vec![0],
+            latest_time: 0,
             notice: None,
             #[cfg(test)]
             syncs: 0,
@@ -68,6 +71,7 @@ impl Log {
                         return Err(invalid(DAMAGED));
                     }
                     log.ends.push(log.file.stream_position()?);
+                    log.latest_time = log.latest_time.max(change_check::time(change.id));
                 }
                 Err(e)
                     if matches!(
@@ -159,6 +163,19 @@ impl Log {
         self.ends.get(usize::try_from(seen).ok()?).copied()
     }
 
+    /// Whether these times leave room for all later ones. Those that are here already do not
+    /// matter: Moss sends some again after a reconnect.
+    pub fn check_times(&self, changes: &[Change]) -> io::Result<()> {
+        let mut latest = self.latest_time;
+        for change in changes {
+            if !self.numbers.contains_key(&change.id) {
+                change_check::check_time(change, latest)?;
+                latest = latest.max(change_check::time(change.id));
+            }
+        }
+        Ok(())
+    }
+
     /// Returns their numbers once all of them are on the disk. That takes about 5 ms,
     /// for a hundred changes as for one.
     pub fn append(&mut self, changes: &[Change]) -> io::Result<Vec<u64>> {
@@ -202,6 +219,8 @@ impl Log {
         self.space
             .grow(records.len() as u64, None, || self.file.write_all(&records))?;
         self.sync()?;
+        let times = new.keys().map(|id| change_check::time(*id));
+        self.latest_time = times.fold(self.latest_time, u64::max);
         self.numbers.extend(new);
         self.ends.extend(ends);
         Ok(numbers)

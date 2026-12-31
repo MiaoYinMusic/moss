@@ -5,7 +5,9 @@
 use std::fs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Agent, Change, Editor, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
+use moss_project_model::{
+    Agent, Change, ChangeId, Editor, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope,
+};
 use moss_sharing::{ClockCorrection, Event};
 
 use super::{Others, Sent, SharingStatus};
@@ -799,6 +801,68 @@ fn a_server_takes_songs_of_all_released_versions() {
         }
     }
     assert!(songs >= 22, "{songs}");
+}
+
+/// A change with the last time that every Moss still reads.
+fn from_the_end_of_time() -> Change {
+    let mut change = changes().swap_remove(0);
+    let mut id = change.id.to_bytes();
+    id[..8].copy_from_slice(&(1_u64 << 62).to_be_bytes());
+    change.id = ChangeId::from_bytes(id);
+    change
+}
+
+/// Then it is like any other song.
+#[test]
+fn a_song_with_a_change_from_the_end_of_time_can_be_shared_again() {
+    let late = from_the_end_of_time();
+    let mut a = Rig::new("Anna");
+    a.edit(|editor| editor.add_track(TrackKind::Audio, "Zero", None))
+        .unwrap();
+    let number = a.editor().seen() + 1;
+    a.core.editor.receive([(number, late)]).unwrap();
+    let copy = a.folder().join("Copy.moss");
+    a.save_as(&copy).unwrap();
+    a.share().unwrap();
+    let mut b = Rig::without_project("Ben");
+    b.join(&a.sharing().invite.clone().unwrap());
+    for name in ["Two", "Three"] {
+        for rig in [&mut a, &mut b] {
+            rig.edit(|editor| editor.add_track(TrackKind::Audio, name, None))
+                .unwrap();
+        }
+    }
+    until([&mut a, &mut b], "both have all", |rigs| {
+        let mut rigs = rigs.iter();
+        rigs.all(|it| it.project().track_count() == 6 && it.sharing().unsent == 0)
+    });
+    assert_eq!(a.project(), b.project());
+}
+
+/// It reaches nobody, so nobody else has to do anything about it.
+#[test]
+fn a_change_from_the_end_of_time_only_ends_the_sharing_of_who_sends_it() {
+    let mut a = shared();
+    let mut b = Rig::without_project("Ben");
+    b.join(&a.sharing().invite.clone().unwrap());
+    until([&mut a, &mut b], "Ben is there", |[_, b]| {
+        b.sharing().unsent == 0
+    });
+    let late = from_the_end_of_time();
+    let sent = moss_sharing::Change {
+        id: late.id.to_bytes(),
+        author: late.author.person.to_bytes(),
+        bytes: late.to_bytes(),
+    };
+    b.sharing.client.as_ref().unwrap().send(sent).unwrap();
+    until([&mut a, &mut b], "Ben hears why", |[_, b]| {
+        matches!(b.sharing().status, SharingStatus::Refused(_))
+    });
+    assert!(refusal(&b).contains("Save As"), "{}", refusal(&b));
+    a.edit(|editor| editor.add_track(TrackKind::Audio, "Mine", None))
+        .unwrap();
+    a.until("it goes on", |session| session.sharing().unsent == 0);
+    assert_eq!(a.project().track_count(), 1);
 }
 
 /// Play and stop right after each other: when the server answers to play, I have
