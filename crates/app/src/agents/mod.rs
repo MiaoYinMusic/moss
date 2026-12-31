@@ -1086,8 +1086,8 @@ mod tests {
                  on “Voice”."
             );
             assert!(w.session().template("Rock").unwrap().exists());
-            let id = json!({"job":queued["job"]});
-            let answer = ask(&mut client, &mut reader, w.session_mut(), "job", id);
+            let id = queued["job"].as_u64().unwrap();
+            let answer = client.desk.job(w.session_mut(), id).unwrap();
             assert_eq!(
                 answer["result"]["remarks"],
                 json!(["Moss did not get the last settings of “Fake Gain” on “Voice”."]),
