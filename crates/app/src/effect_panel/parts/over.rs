@@ -4,6 +4,7 @@
 use super::look::{self, INK};
 use super::{Frame, heading, placed};
 use crate::effect_panel::family::Layout;
+use crate::effect_panel::keys::goes_back;
 use crate::effect_panel::reveal::Reveal;
 use crate::effect_panel::{Panel, Rect, instrument::named};
 use crate::project_window::layout::BARS_HEIGHT;
@@ -218,9 +219,8 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let card = self.layers.card.as_ref()?.card;
-        let key = &event.keystroke;
-        if key.key == "tab" && !key.modifiers.modified() {
-            return Some(self.tab_in_card(key.modifiers.shift, w, cx));
+        if let Some(back) = goes_back(event) {
+            return Some(self.tab_in_card(back, w, cx));
         }
         let (across, down) = match Press::of(event, cx) {
             Some(Press::Step { across, up, .. }) => (isize::from(across), -isize::from(up)),

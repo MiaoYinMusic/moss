@@ -863,6 +863,10 @@ mod tests {
             // Tab stays in the card.
             assert!(key(cx, "tab"));
             assert_eq!(name_in_focus(cx), "Close");
+            assert!(key(cx, "shift-tab"));
+            assert_eq!(line_in_focus(cx), NAMES[20], "back again");
+            assert!(key(cx, "shift-tab"));
+            assert_eq!(name_in_focus(cx), "Close");
             assert!(key(cx, "tab"));
             assert_eq!(line_in_focus(cx), NAMES[20], "and not the button");
             assert!(cx.read(|cx| panels.read(cx).takes_keys(cx)));

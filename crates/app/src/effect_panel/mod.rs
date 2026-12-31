@@ -472,10 +472,7 @@ impl Panels {
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn selection_menu(&self, window: &Window, cx: &mut App) -> bool {
         self.front_in_hand().is_some_and(|front| {
-            let origin = front.origin.unwrap_or_default();
-            let open = |p: &mut Panel, cx: &mut Context<Panel>| {
-                p.preset_selection_menu(origin, window, cx)
-            };
+            let open = |p: &mut Panel, cx: &mut Context<Panel>| p.preset_selection_menu(window, cx);
             front.panel.update(cx, open)
         })
     }

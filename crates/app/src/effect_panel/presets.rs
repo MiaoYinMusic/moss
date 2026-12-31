@@ -994,14 +994,8 @@ impl Panel {
         }
     }
 
-    /// The panel stands at `origin` in the window.
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn preset_selection_menu(
-        &mut self,
-        origin: Pos,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn preset_selection_menu(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
         if !self.is_browsing() {
             return false;
         }
@@ -1010,6 +1004,13 @@ impl Panel {
             let place = self.shown(&all, cx).iter().position(|it| *it == n);
             let at = self.below(place.unwrap_or(0), &all, w, cx);
             let list = self.browser.scroll.0.borrow().base_handle.bounds();
+            // A panel that is higher than the window can have scrolled, and the list with it.
+            let Places {
+                whole,
+                list: at_list,
+                ..
+            } = self.places(w);
+            let origin = list.origin - point(px(whole.0 + at_list.0), px(whole.1 + at_list.1));
             let viewport = gpui::Bounds::new(Pos::default(), w.viewport_size());
             let at = crate::app_menu::menu_position(at + origin, list.intersect(&viewport));
             self.open_preset_menu(&all[n].preset, at - origin, cx);

@@ -3,6 +3,14 @@
 use super::*;
 use crate::widgets::parameters::Press;
 
+/// Whether Tab goes to the stop before, as with Shift. `None` for all other keys.
+pub(super) fn goes_back(event: &KeyDownEvent) -> Option<bool> {
+    let key = &event.keystroke;
+    let mut other = key.modifiers;
+    other.shift = false;
+    (key.key == "tab" && !other.modified()).then_some(key.modifiers.shift)
+}
+
 impl Panels {
     /// Whether the last press was in a panel whose open page takes the plain keys.
     pub fn takes_keys(&self, cx: &App) -> bool {
@@ -66,15 +74,11 @@ impl Panel {
             return is_taken;
         }
         let key = &event.keystroke;
-        let mut other = key.modifiers;
-        other.shift = false;
         if self.family.is_some()
             && !self.is_wave()
-            && key.key == "tab"
-            && !other.modified()
+            && let Some(back) = goes_back(event)
             && (!is_typing || self.browser.has_focus(w, cx))
         {
-            let back = key.modifiers.shift;
             return self.tab_in_form(back, w, cx) || {
                 let search = self.browser.search_focus(cx);
                 let sets: Vec<_> = self.sets().collect();
