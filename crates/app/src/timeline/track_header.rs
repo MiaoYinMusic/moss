@@ -1,5 +1,7 @@
 //! Header controls use the same geometry for hit testing and painting.
 
+use std::collections::HashMap;
+
 use crate::menus::{OpenMenu, Popup};
 use crate::mixer::Levels;
 use crate::presenters::mixing::turn;
@@ -14,7 +16,7 @@ use gpui::{
     App, Bounds, Context, Corners, Hsla, MouseDownEvent, Pixels, Point, Window, point, px, size,
 };
 use moss_project_model::{Automated, Track, TrackId, TrackKind, fader_decibels, fader_position};
-use moss_project_session::{AutomationMode, Session};
+use moss_project_session::{AutomationMode, Session, Silence};
 
 type Pt = Point<Pixels>;
 type Rect = Bounds<Pixels>;
@@ -730,11 +732,22 @@ pub fn icon_of(kind: TrackKind) -> Icon {
     }
 }
 
+/// Of the name of a track and what stands beside it.
+pub fn ink(silence: Option<Silence>) -> Hsla {
+    match silence {
+        Some(_) => theme::text_silent(),
+        None => theme::text(),
+    }
+}
+
+/// `bars` has the color of each stack in this frame. All that is in a stack draws its bar, but
+/// whether a folder is silent can take a look at all that is in it.
 pub fn paint_header(
     t: &Timeline,
     index: usize,
     number: usize,
     track: &Track,
+    bars: &mut HashMap<TrackId, Hsla>,
     p: &mut Painter,
     cx: &Context<Timeline>,
 ) {
@@ -756,9 +769,9 @@ pub fn paint_header(
             .iter()
             .any(|take| w.session().visible_parent(take.track, false) == track.id);
     let value = |of| w.session().value_of(of).unwrap_or_default();
-    let muted = value(Automated::Mute(track.id)) >= 0.5;
+    let silence = w.session().silence(track.id);
     let selected = w.session().strip_selected(track.id);
-    let color = colors(track.created, track.colour, false).wave;
+    let ink = ink(silence);
     let visible = row.intersect(&headers);
     if selected {
         p.rect(
@@ -789,7 +802,12 @@ pub fn paint_header(
         let Some(main) = w.project().track(id) else {
             continue;
         };
-        let tint = colors(main.created, main.colour, false).wave;
+        let tint = *bars.entry(id).or_insert_with(|| {
+            #[cfg(test)]
+            super::regions::BARS_ASKED.set(super::regions::BARS_ASKED.get() + 1);
+            let is_silent = w.session().silence(id).is_some();
+            colors(main.created, main.colour, is_silent).wave
+        });
         p.rect(
             rect(
                 row.origin,
@@ -812,7 +830,7 @@ pub fn paint_header(
             point(layout.tile.left() - px(13.), middle),
             16.,
             visible,
-            theme::text(),
+            ink,
         );
     } else {
         p.label(
@@ -825,10 +843,15 @@ pub fn paint_header(
     let tile = layout.tile;
     let width = f32::from(tile.size.width);
     let icon = icon_of(track.kind);
-    let quiet = muted || state.silenced_by_solo;
-    let back = if quiet { theme::control_hover() } else { color };
+    let (back, front) = match silence {
+        Some(_) => (theme::control_hover(), ink),
+        None => {
+            let back = colors(track.created, track.colour, false).wave;
+            (back, theme::on(back))
+        }
+    };
     p.rounded(tile, width * 0.25, back);
-    p.icon(icon, tile.center(), width * 0.66, visible, theme::on(back));
+    p.icon(icon, tile.center(), width * 0.66, visible, front);
     let locked = w
         .project()
         .instrument(track.id)
@@ -847,7 +870,7 @@ pub fn paint_header(
             b.origin + point(px(5.), px(2.)),
             b.intersect(&headers),
             if track.flex.is_some() {
-                theme::text()
+                ink
             } else {
                 theme::text_dim()
             },
@@ -857,12 +880,13 @@ pub fn paint_header(
         track.name.clone(),
         name.origin + point(px(0.), px(2.)),
         name.intersect(&headers),
-        theme::text(),
+        ink,
     );
     let off = match selected {
         true => theme::panel(),
         false => theme::control(),
     };
+    let muted = silence == Some(Silence::Muted);
     for (i, (label, on, lit)) in [
         ("M", muted, theme::mute()),
         ("S", state.soloed, theme::cycle()),
@@ -894,12 +918,12 @@ pub fn paint_header(
         p.shape(b, corners, bg);
         let fg = if on {
             theme::on(lit)
-        } else if i == 0 && state.silenced_by_solo {
+        } else if i == 0 && silence.is_some() {
             theme::mute()
         } else if i == 2 && (ready || track.kind == TrackKind::Audio) {
             theme::alarm()
         } else {
-            theme::text()
+            ink
         };
         let half = match i {
             0 => 4.8,
@@ -922,7 +946,11 @@ pub fn paint_header(
         let knob = groove.left()
             + px(END)
             + (groove.size.width - px(2. * END)) * fader_position(db) as f32;
-        p.level_groove(groove, levels, knob);
+        let handle = match silence {
+            Some(_) => theme::handle_silent(),
+            None => theme::handle(),
+        };
+        p.level_groove(groove, levels, knob, handle);
         if track.kind != TrackKind::Folder {
             let round = |center: Pt, size: f32| rect(center, -size / 2., -size / 2., size, size);
             let center = layout.pan.center();
@@ -933,11 +961,11 @@ pub fn paint_header(
                 center.x + px(5. * angle.sin()),
                 center.y - px(5. * angle.cos()),
             );
-            p.rounded(round(dot, 3.), 1.5, theme::text());
+            p.rounded(round(dot, 3.), 1.5, ink);
         }
     }
     for header in t.lane_headers(index, track.id, cx) {
-        paint_lane_header(t, &header, track, off, p, cx);
+        paint_lane_header(t, &header, track, off, ink, p, cx);
     }
     if row.bottom() < headers.bottom() {
         p.horizontal_line(row.bottom(), row.left(), row.right(), theme::border());
@@ -949,6 +977,7 @@ fn paint_lane_header(
     header: &LaneHeader,
     track: &Track,
     back: Hsla,
+    ink: Hsla,
     p: &mut Painter,
     cx: &Context<Timeline>,
 ) {
@@ -976,12 +1005,7 @@ fn paint_lane_header(
     let text = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
     let mut room = visible(b);
     room.size.width -= px(16.);
-    p.label(
-        text,
-        b.origin + point(px(17.), px(2.5)),
-        room,
-        theme::text(),
-    );
+    p.label(text, b.origin + point(px(17.), px(2.5)), room, ink);
     let chevron = point(b.right() - px(9.), b.center().y);
     p.icon(Icon::Chevron, chevron, 9., visible(b), theme::text_dim());
     if let Some(b) = header.triangle {
@@ -1009,7 +1033,7 @@ fn paint_lane_header(
     for (b, icon) in [(header.add, Icon::Plus), (header.remove, Icon::Close)] {
         if let Some(b) = b {
             p.rounded(b, 4., back);
-            p.icon(icon, b.center(), 11., visible(b), theme::text());
+            p.icon(icon, b.center(), 11., visible(b), ink);
         }
     }
 }

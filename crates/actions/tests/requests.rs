@@ -501,7 +501,7 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
         &mut rig,
         &request(json!([
             {"do":"create_track_stack","kind":"folder","tracks":["Organ"],"name":"Layers"},
-            {"do":"set_strip","track":"Layers","volume_db":-5}
+            {"do":"set_strip","track":"Layers","volume_db":-5,"mute":true}
         ])),
     )
     .unwrap();
@@ -514,6 +514,10 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
     assert_eq!(parent["subtracks"][0], organ["id"]);
     assert_eq!(organ["effective_volume_db"], -5.);
     assert_eq!(organ["stack"], *folder);
+    assert_eq!(organ["muted_by"], *folder);
+    assert!(organ.get("muted").is_none());
+    assert_eq!(parent["muted"], true);
+    assert!(parent.get("muted_by").is_none());
     perform(
         &mut d,
         &mut rig,
@@ -531,6 +535,7 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
         .unwrap();
     assert_eq!(organ.get("stack"), Some(&Value::Null));
     assert!(organ.get("effective_volume_db").is_none());
+    assert!(organ.get("muted_by").is_none());
 }
 
 fn organ_track(rig: &Rig) -> moss_project_model::TrackId {

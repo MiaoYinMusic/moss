@@ -43,7 +43,7 @@ use moss_project_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature, TrackId, TrackKind, demo,
 };
-use moss_project_session::{Job, JobKind, Session, SharingStatus, Transport};
+use moss_project_session::{Job, JobKind, Session, SharingStatus, Silence, Transport};
 
 use crate::application::{MIN_WINDOW, WINDOW};
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
@@ -1582,6 +1582,10 @@ impl Rig<'_> {
         self.cx.read(|cx| self.document.read(cx).track_state(id))
     }
 
+    fn silence(&self, id: TrackId) -> Option<Silence> {
+        (self.cx).read(|cx| self.document.read(cx).session().silence(id))
+    }
+
     fn modified_drag(&mut self, from: Point<Pixels>, to: Point<Pixels>, m: Modifiers) {
         self.cx.simulate_mouse_down(from, MouseButton::Left, m);
         self.cx.simulate_mouse_move(to, MouseButton::Left, m);
@@ -2353,7 +2357,8 @@ fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
     assert!(!r.project(|p| p.track(a).unwrap().muted));
     r.press("s", false);
     r.press("ctrl-r", false);
-    assert!(r.state(a).armed && r.state(a).soloed && r.state(b).silenced);
+    assert!(r.state(a).armed && r.state(a).soloed);
+    assert_eq!(r.silence(b), Some(Silence::Solo));
     let solo = r.header(1, 103., 52.);
     r.cx.simulate_click(
         solo,
@@ -2362,7 +2367,7 @@ fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
             ..Default::default()
         },
     );
-    assert!(!r.state(b).silenced);
+    assert_eq!(r.silence(b), None);
     // Both have the same input.
     let arm = r.header(2, 134., 52.);
     r.click(arm);

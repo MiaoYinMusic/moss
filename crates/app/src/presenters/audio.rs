@@ -38,6 +38,7 @@ pub enum Cuts {
 pub struct Audio {
     track: Option<TrackId>,
     selected: Vec<ClipId>,
+    is_silent: bool,
 }
 
 /// The audio track that the editor shows. It is the selected one, unless regions
@@ -61,6 +62,10 @@ pub fn flex_track(w: &Workspace) -> Option<TrackId> {
     focused.or(first).or_else(|| track_of(w))
 }
 
+fn is_silent(w: &Workspace, track: Option<TrackId>) -> bool {
+    track.is_some_and(|track| w.session().silence(track).is_some())
+}
+
 fn audio_track(w: &Workspace, track: TrackId) -> Option<TrackId> {
     let track = w.project().track(track)?;
     (track.kind == TrackKind::Audio).then_some(track.id)
@@ -77,7 +82,9 @@ impl Audio {
     ) {
         let track = track_of(w);
         let selected = &w.selection().regions;
-        let is_same = self.track == track && self.selected == *selected;
+        let is_same = self.track == track
+            && self.selected == *selected
+            && self.is_silent == is_silent(w, track);
         // Of nothing, nothing can change.
         let is_quiet =
             changed.project.is_empty() && changed.files.is_empty() && !changed.region_gains;
@@ -92,6 +99,7 @@ impl Audio {
 
     pub fn refresh(&mut self, w: &Workspace, editor: &Entity<AudioEditor>, cx: &mut App) {
         self.track = track_of(w);
+        self.is_silent = is_silent(w, self.track);
         self.selected = w.selection().regions.clone();
         let content = self.track.and_then(|track| content(w, track));
         let selected = self.selected.clone();
@@ -109,6 +117,7 @@ impl Audio {
 
 fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     let (project, session) = (w.project(), w.session());
+    let is_silent = is_silent(w, Some(track));
     let track = project.track(track)?;
     let region = |mut clip: Clip, take: Option<&Take>, period| {
         clip.gain_db = session.region_gain(&clip);
@@ -134,7 +143,7 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
             peaks: w.peaks(recording.file),
             frames: session.frames(recording.file),
             name,
-            colors: colors(track.created, colour, clip.muted || track.muted),
+            colors: colors(track.created, colour, clip.muted || is_silent),
             clip,
             recording,
         })

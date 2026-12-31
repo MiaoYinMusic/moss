@@ -145,7 +145,7 @@ impl BounceDialog {
         let w = self.document.read(cx);
         let draw = || {
             Rc::new(Lines::of(w.project(), |track| {
-                w.track_state(track).silenced
+                w.session().track_state(track).silenced_by_solo
             }))
         };
         self.lines.get_or_insert_with(draw).clone()

@@ -467,7 +467,7 @@ pub fn slider_with(
                     point(bounds.left(), middle - height / 2.0),
                     size(bounds.size.width, height),
                 );
-                paint_level_groove(groove, levels, at, window);
+                paint_level_groove(groove, levels, at, theme::handle(), window);
             } else {
                 for (width, color) in [
                     (bounds.size.width, theme::lcd()),
@@ -477,7 +477,7 @@ pub fn slider_with(
                     let groove = fill(Bounds::new(left, size(width, px(3.0))), color);
                     window.paint_quad(groove.corner_radii(px(1.5)));
                 }
-                paint_knob(at, KNOB_WIDTH - 2.0, window);
+                paint_knob(at, KNOB_WIDTH - 2.0, theme::handle(), window);
             }
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
 
@@ -510,11 +510,12 @@ pub fn slider_with(
 }
 
 /// The groove of a volume that lies on its side, with the levels in it and its
-/// handle at `knob`.
+/// handle at `knob` in this `color`.
 pub fn paint_level_groove(
     groove: Bounds<Pixels>,
     levels: [f32; 2],
     knob: Point<Pixels>,
+    color: Hsla,
     window: &mut Window,
 ) {
     let height = groove.size.height;
@@ -538,7 +539,7 @@ pub fn paint_level_groove(
         };
         window.paint_quad(fill(Bounds::new(at, size(width, px(2.0))), color));
     }
-    paint_knob(knob, f32::from(height) - 2.0, window);
+    paint_knob(knob, f32::from(height) - 2.0, color, window);
 }
 
 /// How far something is, from 0 to 1.
@@ -555,11 +556,11 @@ pub fn even_digits() -> FontFeatures {
 }
 
 /// The round handle of a slider.
-fn paint_knob(at: Point<Pixels>, width: f32, window: &mut Window) {
+fn paint_knob(at: Point<Pixels>, width: f32, color: Hsla, window: &mut Window) {
     let around = |width: f32| Bounds::centered_at(at, size(px(width), px(width)));
     let shade = fill(around(width + 2.0), theme::lcd().opacity(0.6));
     window.paint_quad(shade.corner_radii(px(width / 2.0 + 1.0)));
-    let knob = fill(around(width), gpui::rgb(0xc9cdcf));
+    let knob = fill(around(width), color);
     window.paint_quad(knob.corner_radii(px(width / 2.0)));
 }
 
