@@ -2,7 +2,7 @@
 //! have room at once, and the row with the knobs of one of them, which takes their place.
 
 use super::look::{self, DIM, INK, Slot, lit};
-use super::{Frame, heading, placed};
+use super::{Frame, heading, over, placed};
 use crate::effect_panel::family::{Layout, Open};
 use crate::effect_panel::{Panel, instrument::named};
 use crate::widgets::icons::{Icon, icon};
@@ -193,11 +193,12 @@ pub(in crate::effect_panel) fn controls(
                     cx,
                 );
             });
-            layer(seen)
-                .track_focus(&panel.layers.row)
-                .children(tabs)
-                .child(beside(row))
-                .child(placed(cross(layout)).child(close))
+            layer(seen).child(
+                over::around(&panel.layers.row)
+                    .children(tabs)
+                    .child(beside(row))
+                    .child(placed(cross(layout)).child(close)),
+            )
         }
     };
     // What goes away takes no press any more.

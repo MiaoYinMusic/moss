@@ -121,6 +121,13 @@ impl Layers {
     }
 }
 
+/// Says whether something in it has the keys. It has no size itself, because GPUI would give it the
+/// keys at each press, even while the tracks have them.
+pub(super) fn around(focus: &FocusHandle) -> Div {
+    let nowhere = div().absolute().left_0().top_0().size_0();
+    nowhere.track_focus(focus)
+}
+
 impl Panel {
     pub(in crate::effect_panel) fn has_card(&self, card: &'static Card) -> bool {
         let open = self.layers.card.as_ref();
@@ -302,15 +309,17 @@ impl Panel {
         let shadow = |color: u32| BoxShadow::new(px(-4.), px(1.), rgba(color).into());
         let face = super::card((x, y, wide, high), name)
             .debug_selector(|| "card-over-the-stage".into())
-            .track_focus(&self.layers.around_card)
             .occlude()
             .on_mouse_down_out(outside)
             .rounded(px(7.))
             .bg(rgb(0x282b2c))
             .shadow(vec![shadow(0x00000044).blur_radius(px(10.))])
-            .child(head)
-            .child(placed((6., 38., wide - 12., high - 44.)).child(lines))
-            .child(placed((wide - 32., 8., 24., 24.)).child(close));
+            .child(
+                around(&self.layers.around_card)
+                    .child(head)
+                    .child(placed((6., 38., wide - 12., high - 44.)).child(lines))
+                    .child(placed((wide - 32., 8., 24., 24.)).child(close)),
+            );
         Some(face)
     }
 

@@ -653,6 +653,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_press_leaves_the_keys_with_the_tracks(cx: &mut TestAppContext) {
+        let (_panels, cx) = open(cx, Layout::LARGE);
+        let tracks = cx.update(|w, cx| {
+            let tracks = cx.focus_handle();
+            tracks.focus(w, cx);
+            tracks
+        });
+        let press = |cx: &mut VisualTestContext, at| {
+            cx.simulate_click(at, NONE);
+            paint(cx);
+            assert!(cx.update(|w, _| tracks.is_focused(w)));
+        };
+        click(cx, "part-0");
+        settle(cx);
+        // Between the last knob and the cross, and beside the pads.
+        let cross = cx.debug_bounds("part-close").unwrap();
+        press(cx, cross.origin - point(px(3.), px(0.)));
+        let pad = cx.debug_bounds("pad-0").unwrap();
+        press(cx, pad.origin - point(px(3.), px(0.)));
+        click(cx, "example-Sounds");
+        paint(cx);
+        let card = cx.debug_bounds("card-over-the-stage").unwrap();
+        press(cx, card.origin + point(px(4.), px(4.)));
+        assert!(cx.debug_bounds("card-over-the-stage").is_some());
+    }
+
+    #[gpui::test]
     fn a_card_over_the_stage_takes_the_keys_and_gives_them_back(cx: &mut TestAppContext) {
         for layout in [Layout::LARGE, Layout::LOW] {
             let (panels, cx) = open(cx, layout);
