@@ -1825,6 +1825,14 @@ impl ProjectWindow {
         if event.keystroke.key == "escape" && widgets::is_held(event, cx) {
             return cx.stop_propagation();
         }
+        if event.keystroke.key == "enter"
+            && matches!(self.timeline.read(cx).dialog, Some(Dialog::Delete(_)))
+        {
+            if !widgets::is_held(event, cx) && !event.keystroke.modifiers.modified() {
+                self.timeline.update(cx, Timeline::answer_delete);
+            }
+            return cx.stop_propagation();
+        }
         if matches!(
             self.timeline.read(cx).dialog,
             Some(track_dialogs::Dialog::Automation(..))

@@ -97,6 +97,13 @@ impl Timeline {
         }
     }
 
+    pub(super) fn answer_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::Delete(ids)) = &self.dialog {
+            let ids = ids.clone();
+            self.delete_tracks(&ids, cx);
+        }
+    }
+
     fn delete_tracks(&mut self, ids: &[TrackId], cx: &mut Context<Self>) {
         self.dialog = None;
         self.document.update(cx, |w, cx| {
@@ -533,7 +540,6 @@ impl Timeline {
                     )
             }
             Dialog::Delete(ids) => {
-                let ids = ids.clone();
                 let project = self.document.read(cx).project();
                 let count: usize = ids.iter().map(|&id| project.clips_on(id).count()).sum();
                 let question = t!(
@@ -559,9 +565,7 @@ impl Timeline {
                                 t!("Delete"),
                                 true,
                             )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.delete_tracks(&ids, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| this.answer_delete(cx))),
                         ),
                     )
             }
