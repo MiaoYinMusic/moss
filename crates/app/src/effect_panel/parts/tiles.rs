@@ -178,7 +178,7 @@ pub(in crate::effect_panel) fn controls(
     let has_dot = |n: u8| {
         let open = part.map(|part| &held[usize::from(part)]);
         let is_new = |id| open.is_none_or(|open| !open.contains(id));
-        part != Some(n) && held[usize::from(n)].iter().any(is_new)
+        held[usize::from(n)].iter().any(is_new)
     };
     let layer = match part {
         None => {
@@ -196,6 +196,7 @@ pub(in crate::effect_panel) fn controls(
                 let at = tab(layout, n);
                 let dot = placed((at.2 - 8., 2., 6., 6.));
                 let dot = dot.child(look::hand_dot());
+                let button = button(panel, n, it, n == part, cx);
                 placed(at)
                     .child(look::say_hand(button, has_dot(n)))
                     .children(has_dot(n).then_some(dot))

@@ -80,7 +80,8 @@ fn faults(
     faults
 }
 
-/// The closed tiles and pages that say nothing of a hand in them. Of each, one number is enough.
+/// The closed tiles and pages that say nothing of a hand in them, and the open tiles that say it of
+/// one that is seen. Of each, one number is enough.
 fn without_dot(
     device: Face,
     family: &'static Family,
@@ -89,6 +90,22 @@ fn without_dot(
 ) -> Vec<String> {
     let mut faults = Vec::new();
     let of_device: BTreeSet<_> = device.parameters().iter().map(|knob| knob.id).collect();
+    for (here, layout, near) in seen.iter().filter(|(here, ..)| here.open.part.is_some()) {
+        let is_other = |(there, other, _): &&(Look, Layout, _)| {
+            other == layout && there.open.part != here.open.part
+        };
+        let others = seen.iter().filter(is_other).flat_map(|(.., far)| far);
+        let others: BTreeSet<_> = others.collect();
+        let mut own = (near.iter()).filter(|id| of_device.contains(id) && !others.contains(id));
+        if let Some(&id) = own.next() {
+            let (_, panels, cx) = open(device, family, *here, *layout, cx);
+            show_hands(&panels, &[id], cx);
+            if cx.debug_bounds("hand-dot").is_some() {
+                let name = name(device, family, id);
+                faults.push(format!("{here:?} shows {name}, and a dot for it"));
+            }
+        }
+    }
     for (n, (here, layout, near)) in seen.iter().enumerate() {
         // From the first of its size to all others, and back.
         let first = seen.iter().position(|(_, other, _)| other == layout);

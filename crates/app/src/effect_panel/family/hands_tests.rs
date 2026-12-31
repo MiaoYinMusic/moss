@@ -61,11 +61,11 @@ impl Person {
         }
     }
 
-    fn open(&mut self, slot: SlotId, family: &'static Family) {
+    fn open(&mut self, slot: SlotId, family: Option<&'static Family>) {
         let data = crate::presenters::effects::panel(&self.rig, slot).unwrap();
         let panels = self.effects.panels.clone();
         self.cx.update(|_, cx| {
-            panels.update(cx, |panels, cx| panels.open_as(data, Some(family), cx));
+            panels.update(cx, |panels, cx| panels.open_as(data, family, cx));
         });
     }
 
@@ -121,11 +121,23 @@ impl Both {
         let mut a = Rig::new("Anna");
         let track = a.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
         let slot = a.insert_effect(track.unwrap(), effect, None).unwrap();
+        Self::at(a, slot, Some(family), cx)
+    }
+
+    /// Both have this device of Anna's song open.
+    fn at(
+        mut a: Rig,
+        slot: SlotId,
+        family: Option<&'static Family>,
+        cx: &mut TestAppContext,
+    ) -> Self {
         a.share().unwrap();
         let mut b = Rig::without_project("Ben");
         b.join(a.sharing().invite.as_ref().unwrap());
-        crate::presenters::support::until([&mut a, &mut b], "Ben has it", |[a, b]| {
-            b.project().slot(slot).is_some() && a.people().len() == 2
+        crate::presenters::support::until([&mut a, &mut b], "both have it all", |[a, b]| {
+            // Ben introduces himself, which is a step in the history of both.
+            let is_known = a.project().person(b.editor().me()).is_some();
+            is_known && b.project().slot(slot).is_some() && a.people().len() == 2
         });
         let [mut anna, mut ben] = [a, b].map(|rig| Person::new(rig, cx));
         anna.open(slot, family);
@@ -205,6 +217,22 @@ fn a_name_stands_at_a_knob_until_the_hand_is_gone(cx: &mut TestAppContext) {
         both.beats(60);
         assert!(!both.anna.sees("hand-2"), "{name}");
     }
+}
+
+/// She opens hers while he holds something in his.
+#[gpui::test]
+fn a_window_that_opens_later_has_the_name_too(cx: &mut TestAppContext) {
+    let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
+    let (slot, effects) = (both.slot, &both.anna.effects);
+    both.anna.cx.update(|_, cx| effects.close(slot, cx));
+    both.ben.press("knob-2");
+    both.until("she knows of it", |both| {
+        both.anna.rig.hands().next().is_some()
+    });
+    both.beats(2);
+    both.anna.open(slot, Some(&example::REVERB));
+    both.anna.cx.run_until_parked();
+    assert!(both.anna.sees("hand-2"));
 }
 
 /// Anna removes the device under his hand.
@@ -413,4 +441,88 @@ fn a_number_of_the_window_itself_stands_for_the_knobs_that_it_turns(cx: &mut Tes
     let hand = both.anna.rig.hands().next().unwrap().0;
     assert_eq!(hand.numbers, [Some(1), Some(2)], "it leaves the gain alone");
     assert!(!both.anna.sees("hand-0"));
+
+    // Also if it is over before the others hear of it the next time.
+    let panel = both.ben.panel(both.slot);
+    let own = both
+        .ben
+        .cx
+        .read(|cx| panel.read(cx).numbers.clone().unwrap());
+    own.update(&mut both.ben.cx, |own, cx| own.close_menu(cx));
+    both.anna_sees_nothing_any_more("hand-900", "the list");
+    both.ben.press("knob-900");
+    both.ben.release(at);
+    own.update(&mut both.ben.cx, |own, cx| own.close_menu(cx));
+    both.anna_sees("hand-900");
+    both.anna_sees_nothing_any_more("hand-900", "a list that closes at once");
+    own.update(&mut both.ben.cx, |own, cx| own.set(vec![(PAIR, 1.)], cx));
+    both.anna_sees("hand-900");
+}
+
+/// The amounts of the Wave Synth are numbers of a set of their own.
+#[gpui::test]
+fn an_amount_in_the_matrix_says_whose_hand_it_is_in(cx: &mut TestAppContext) {
+    use moss_project_session::wave_synth::{Part, assign, pair};
+    use moss_project_session::{Instrument, offer_wave_synth};
+    offer_wave_synth();
+    cx.update(|cx| cx.set_global(widgets::Still));
+    let mut a = Rig::new("Anna");
+    let track = a.edit(|e| e.add_track(TrackKind::Instrument, "Lead", None));
+    let slot = a.insert_instrument(track.unwrap(), Instrument::WaveSynth);
+    let slot = slot.unwrap();
+    a.edit(|e| assign(e, slot, (3, 0), 40., None, None))
+        .unwrap();
+    let mut both = Both::at(a, slot, None, cx);
+    for person in [&mut both.anna, &mut both.ben] {
+        person.cx.simulate_resize(size(px(1400.), px(900.)));
+        person.cx.run_until_parked();
+        let matrix = person.press("wave-Matrix");
+        person.release(matrix);
+    }
+    let tag = format!("hand-{}", pair(3, 0, Part::Amount)).leak();
+    let amount = "matrix-amount-0";
+    let panel = both.ben.panel(slot);
+    let amounts = both.ben.cx.read(|cx| panel.read(cx).amounts.clone());
+    let id = pair(3, 0, Part::Amount);
+    let set = |p: &mut Parameters, cx: &mut Context<Parameters>| p.set(vec![(id, 50.)], cx);
+    amounts.unwrap().update(&mut both.ben.cx, set);
+    both.anna_sees(tag);
+    both.anna_sees_nothing_any_more(tag, "a key");
+
+    let at = both.ben.press(amount);
+    both.ben.release(at);
+    both.anna_sees(tag);
+    both.anna_sees_nothing_any_more(tag, "a click");
+
+    both.ben.press(amount);
+    both.anna_sees(tag);
+    let is_said = homes::said(&mut both.anna.cx).contains("Ben is turning this control");
+    assert!(is_said, "to a screen reader, too");
+    let start = Instant::now();
+    both.until("a second", |both| {
+        assert!(both.anna.sees(tag), "it does not go and come");
+        start.elapsed() > Duration::from_secs(1)
+    });
+    both.anna.press(amount);
+    both.anna.cx.run_until_parked();
+    assert!(!both.anna.sees(tag), "one's own hand wins");
+    both.ben.release(at);
+    both.until("his hand is gone", |both| {
+        both.anna.rig.hands().next().is_none()
+    });
+
+    // A grip that turns only one of its two numbers, and is over at once, is still that grip.
+    for door in ["wave-Sound", "wave-Env-1"] {
+        let at = both.ben.press(door);
+        both.ben.release(at);
+    }
+    let at = both.ben.press("envelope-4300-decay");
+    let to = at + point(px(9.), px(0.));
+    (both.ben.cx).simulate_mouse_move(to, MouseButton::Left, NONE);
+    both.ben.release(to);
+    both.until("she hears of the grip", |both| {
+        both.anna.rig.hands().next().is_some()
+    });
+    let hand = both.anna.rig.hands().next().unwrap().0;
+    assert_eq!(hand.numbers, [Some(4302), Some(4303)], "decay and sustain");
 }
