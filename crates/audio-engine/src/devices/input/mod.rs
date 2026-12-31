@@ -9,12 +9,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, InputCallbackInfo, Stream, StreamConfig};
+use cpal::traits::DeviceTrait;
+#[cfg(not(target_os = "macos"))]
+use cpal::{BufferSize, InputCallbackInfo, Stream as InputStream, traits::StreamTrait};
+use cpal::{Device, ErrorKind, StreamConfig};
 use moss_project_model::InputChannels;
 use rtrb::chunks::ChunkError;
 use rtrb::{Consumer, Producer, RingBuffer};
 
+#[cfg(target_os = "macos")]
+use crate::devices::device_stream::DeviceStream as InputStream;
 use crate::devices::host_clock::{nanos_from_host, now_nanos};
 use crate::devices::latency::{self, Direction};
 use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
@@ -60,7 +64,7 @@ pub struct InputInfo {
 pub struct AudioInput {
     pub(crate) reader: Option<Box<crate::devices::monitor::Reader>>,
     pub(crate) monitor: Arc<crate::devices::monitor::Status>,
-    stream: Option<Stream>,
+    stream: Option<InputStream>,
     to_callback: Producer<Recording>,
     finished: Consumer<Recording>,
     /// Includes takes still waiting for their first callback.
@@ -827,8 +831,8 @@ pub(crate) fn open(
     }
     // The device's own rate, as for the output.
     let supported = device.default_input_config()?;
-    let mut config = supported.config();
-    config.buffer_size = BufferSize::Fixed(allowed_buffer(buffer_frames, *supported.buffer_size()));
+    let config = supported.config();
+    let frames = allowed_buffer(buffer_frames, *supported.buffer_size());
     let sample_rate = f64::from(config.sample_rate);
 
     let info = InputInfo {
@@ -850,22 +854,20 @@ pub(crate) fn open(
         let on_error = input.shared.clone();
         let lost = input.monitor.clone();
         let realtime_denied = realtime_denied.clone();
-        let stream = device.build_input_stream::<f32, _, _>(
+        let stream = open_stream(
+            &device,
             config,
-            move |samples: &[f32], info: &InputCallbackInfo| {
+            frames,
+            move |samples, captured_at| {
                 let _guard = AudioThreadGuard::enter();
                 let buffer = Buffer { samples, channels };
-                // cpal's `callback` is the time of the first frame. Whatever it is, all
-                // of the buffer was captured before now.
-                let captured_at = info.timestamp().callback.as_nanos() as u64;
+                // Whatever the time of the first frame is, all of the buffer was captured
+                // before now.
                 let length = (buffer.frames() as f64 / sample_rate * 1e9) as u64;
                 let latest = now_nanos().saturating_sub(length);
                 capture.receive(&buffer, captured_at.min(latest));
             },
-            move |error: cpal::Error| {
-                stream_error(error.kind(), &lost, &on_error, &realtime_denied)
-            },
-            None,
+            move |kind| stream_error(kind, &lost, &on_error, &realtime_denied),
         )?;
         stream.play()?;
         input.stream = Some(stream);
@@ -882,6 +884,44 @@ pub(crate) fn open(
         return Ok(input);
     }
     start(config.channels)
+}
+
+/// `on_samples` gets each buffer and the time of its first frame.
+#[cfg(not(target_os = "macos"))]
+fn open_stream(
+    device: &Device,
+    config: StreamConfig,
+    frames: u32,
+    mut on_samples: impl FnMut(&[f32], u64) + Send + 'static,
+    on_error: impl Fn(ErrorKind) + Send + Sync + 'static,
+) -> Result<InputStream, cpal::Error> {
+    let buffer_size = BufferSize::Fixed(frames);
+    let config = StreamConfig {
+        buffer_size,
+        ..config
+    };
+    device.build_input_stream::<f32, _, _>(
+        config,
+        move |samples: &[f32], info: &InputCallbackInfo| {
+            on_samples(samples, info.timestamp().callback.as_nanos() as u64);
+        },
+        move |error: cpal::Error| on_error(error.kind()),
+        None,
+    )
+}
+
+/// Not through cpal, see the output. It also takes a device that is just being pulled out for an
+/// output, and records what the whole computer plays there.
+#[cfg(target_os = "macos")]
+fn open_stream(
+    device: &Device,
+    config: StreamConfig,
+    frames: u32,
+    on_samples: impl FnMut(&[f32], u64) + Send + 'static,
+    on_error: impl Fn(ErrorKind) + Send + Sync + 'static,
+) -> Result<InputStream, cpal::Error> {
+    let id = id_of(device).ok_or(ErrorKind::DeviceNotAvailable)?;
+    InputStream::input(&id, config.channels, frames, on_samples, on_error)
 }
 
 /// Can come from the audio thread, see the output.

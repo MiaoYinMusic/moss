@@ -4,9 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{BufferSize, Device, ErrorKind, OutputCallbackInfo, Stream};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use cpal::Stream as OutputStream;
+use cpal::traits::DeviceTrait;
+#[cfg(not(target_os = "macos"))]
+use cpal::{BufferSize, OutputCallbackInfo, traits::StreamTrait};
+use cpal::{Device, ErrorKind, StreamConfig};
 
+#[cfg(target_os = "macos")]
+pub(crate) use crate::devices::device_stream::DeviceStream as OutputStream;
 use crate::devices::host_clock::now_nanos;
 use crate::devices::latency::{self, Direction};
 use crate::devices::resample::Converter;
@@ -57,6 +63,7 @@ impl Shared {
         told.checked_sub(1).map(Duration::from_nanos)
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
     pub fn set_heard_after(&self, after: Duration) {
         let nanos = after.as_nanos() as u64;
         self.heard_after.store(nanos.saturating_add(1), Relaxed);
@@ -173,53 +180,35 @@ pub(crate) fn open(
     sample_rate: f64,
     renderer: &Arc<RendererCell>,
     shared: &Arc<Shared>,
-) -> Result<(Stream, OutputInfo), EngineError> {
+) -> Result<(OutputStream, OutputInfo), EngineError> {
     let device = find(id, Direction::Output)?;
     // Keep the device's own sample rate: asking for another one makes cpal switch
     // the hardware for every application.
     let supported = device.default_output_config()?;
-    let mut config = supported.config();
-    config.buffer_size = BufferSize::Fixed(allowed_buffer(buffer_frames, *supported.buffer_size()));
+    let config = supported.config();
+    let frames = allowed_buffer(buffer_frames, *supported.buffer_size());
     let device_rate = f64::from(config.sample_rate);
     let channels = usize::from(config.channels);
 
     shared.reset_for_new_stream();
-    let (renderer, on_audio, on_error) = (renderer.clone(), shared.clone(), shared.clone());
+    let (renderer, on_audio) = (renderer.clone(), shared.clone());
     let mut converter =
         (device_rate != sample_rate).then(|| Converter::new(sample_rate, device_rate));
-    let stream = device.build_output_stream::<f32, _, _>(
-        config,
-        move |output: &mut [f32], info: &OutputCallbackInfo| {
-            let _guard = AudioThreadGuard::enter();
-            // Despite its name, `callback` is when the first frame reaches the
-            // hardware on a Mac. cpal's `playback` counts the buffer twice there.
-            // On Linux it is when the cycle begins, on Windows the time of the call, and
-            // `playback` is right on both.
-            let timestamp = info.timestamp();
-            let at_hardware = match cfg!(target_os = "macos") {
-                true => timestamp.callback,
-                false => timestamp.playback,
-            };
-            let at_hardware = at_hardware.as_nanos() as u64;
-            let now = now_nanos();
-            if !cfg!(target_os = "macos") {
-                let after = timestamp.playback.duration_since(timestamp.callback);
-                on_audio.set_heard_after(after);
+    let fill = move |output: &mut [f32], at_hardware: u64| {
+        let _guard = AudioThreadGuard::enter();
+        let now = now_nanos();
+        // What is left as it is, is silent.
+        renderer.borrow(|renderer| match &mut converter {
+            None => {
+                on_audio.callback(renderer, output, channels, sample_rate, now, at_hardware);
             }
-            // What is left as it is, is silent.
-            renderer.borrow(|renderer| match &mut converter {
-                None => {
-                    on_audio.callback(renderer, output, channels, sample_rate, now, at_hardware);
-                }
-                Some(converter) => converter.fill(output, channels, |source, early| {
-                    let at_hardware = at_hardware.saturating_add_signed(early);
-                    on_audio.callback(renderer, source, 2, sample_rate, now, at_hardware);
-                }),
-            });
-        },
-        move |error: cpal::Error| on_error.stream_error(error.kind()),
-        None,
-    )?;
+            Some(converter) => converter.fill(output, channels, |source, early| {
+                let at_hardware = at_hardware.saturating_add_signed(early);
+                on_audio.callback(renderer, source, 2, sample_rate, now, at_hardware);
+            }),
+        });
+    };
+    let stream = open_stream(&device, id.is_none(), config, frames, shared, fill)?;
 
     let mut info = OutputInfo {
         device: name_of(&device).unwrap_or_else(|| "Unknown output".to_owned()),
@@ -234,6 +223,57 @@ pub(crate) fn open(
     Ok((stream, info))
 }
 
+/// `fill` gets each buffer, full of silence, and when its first frame reaches the hardware.
+#[cfg(not(target_os = "macos"))]
+fn open_stream(
+    device: &Device,
+    _is_default: bool,
+    config: StreamConfig,
+    frames: u32,
+    shared: &Arc<Shared>,
+    mut fill: impl FnMut(&mut [f32], u64) + Send + 'static,
+) -> Result<OutputStream, cpal::Error> {
+    let buffer_size = BufferSize::Fixed(frames);
+    let config = StreamConfig {
+        buffer_size,
+        ..config
+    };
+    let (on_audio, on_error) = (shared.clone(), shared.clone());
+    device.build_output_stream::<f32, _, _>(
+        config,
+        move |output: &mut [f32], info: &OutputCallbackInfo| {
+            // On Linux, `callback` is when the cycle begins, on Windows the time of the call.
+            let timestamp = info.timestamp();
+            let after = timestamp.playback.duration_since(timestamp.callback);
+            on_audio.set_heard_after(after);
+            fill(output, timestamp.playback.as_nanos() as u64);
+        },
+        move |error: cpal::Error| on_error.stream_error(error.kind()),
+        None,
+    )
+}
+
+/// Not through cpal, whose audio units make Moss wait for ever when a device is pulled out.
+#[cfg(target_os = "macos")]
+fn open_stream(
+    device: &Device,
+    is_default: bool,
+    config: StreamConfig,
+    frames: u32,
+    shared: &Arc<Shared>,
+    fill: impl FnMut(&mut [f32], u64) + Send + 'static,
+) -> Result<OutputStream, cpal::Error> {
+    let id = id_of(device).ok_or(ErrorKind::DeviceNotAvailable)?;
+    let on_error = shared.clone();
+    let on_error = move |kind| on_error.stream_error(kind);
+    OutputStream::output(&id, is_default, config.channels, frames, fill, on_error)
+}
+
+/// The output that is chosen in the system settings.
+pub(crate) fn default_id() -> Option<String> {
+    id_of(&find(None, Direction::Output).ok()?)
+}
+
 fn measure_latency(id: Option<&str>, info: &mut OutputInfo, shared: &Shared) {
     let Some(device) = latency::of_device(id, Direction::Output) else {
         return;
@@ -245,7 +285,7 @@ fn measure_latency(id: Option<&str>, info: &mut OutputInfo, shared: &Shared) {
 
 /// cpal has moved the stream to a new default device. It does not tell when a
 /// device merely changes its sample rate; the latency is then off.
-pub(crate) fn follow_default(stream: &Stream, info: &mut OutputInfo, shared: &Shared) {
+pub(crate) fn follow_default(stream: &OutputStream, info: &mut OutputInfo, shared: &Shared) {
     take_default(find(None, Direction::Output).ok(), info, shared);
     if let Ok(frames) = stream.buffer_size() {
         info.buffer_frames = frames;
