@@ -51,7 +51,7 @@ use moss_project_model::{
     TrackId, TrackKind, UndoScope,
 };
 
-pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
+pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview, TestedInput};
 pub use keyboards::Keyboards;
 
 use crate::playback_plan::{Overlay, plan_control};
@@ -118,6 +118,8 @@ pub(crate) struct Recording {
 
     monitor: input_monitoring::Monitoring,
     input: Option<AudioInput>,
+    /// How many inputs were opened until now.
+    streams: u64,
     /// A test feeds it. No microphone may take its place.
     input_is_fed: bool,
     /// Why there is none, as the user was told.
@@ -1394,9 +1396,12 @@ impl Recording {
         std::mem::replace(&mut tested, silence)
     }
 
-    pub fn tested_buffers(&self) -> Option<u64> {
-        let buffers = self.input.as_ref().map_or(0, AudioInput::buffers);
-        self.is_testing.then_some(buffers)
+    pub fn tested_input(&self) -> Option<TestedInput> {
+        let tested = self.input.as_ref().map(|input| TestedInput {
+            stream: self.streams,
+            buffers: input.buffers(),
+        });
+        self.is_testing.then(|| tested.unwrap_or_default())
     }
 
     /// The highest level that an armed track got from its input since the last call, left
@@ -1586,6 +1591,7 @@ impl Recording {
         self.clear_levels();
         correct(&mut input, &core.preferences);
         self.input = Some(input);
+        self.streams += 1;
         self.listen_to_talk();
     }
 
