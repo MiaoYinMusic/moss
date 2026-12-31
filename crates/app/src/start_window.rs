@@ -1994,6 +1994,7 @@ pub(crate) mod preview {
                             unsent: if name == "offline" { 4 } else { 0 },
                             uploads: Some(0),
                             upload_errors: vec![],
+                            downloads_to_retry: false,
                             invite,
                             people,
                             is_host,

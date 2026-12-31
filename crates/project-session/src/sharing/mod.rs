@@ -868,6 +868,9 @@ impl Sharing {
             core.changed.sharing |= self.state.upload_errors != errors;
             self.state.upload_errors = errors;
         }
+        let downloads_to_retry = self.files.has_downloads_to_retry(missing);
+        core.changed.sharing |= self.state.downloads_to_retry != downloads_to_retry;
+        self.state.downloads_to_retry = downloads_to_retry;
         let uploads = self.files.uploads();
         // With those that still wait for the disk here.
         let unsent = self.unsent.len() + core.editor.outgoing().len();
@@ -960,6 +963,7 @@ impl Sharing {
         timeout: Duration,
     ) -> Result<(), SessionError> {
         if self.invite.is_some() {
+            self.files.retry_downloads();
             if !self.state.upload_errors.is_empty() {
                 self.files.retry_uploads();
                 self.state.uploads = self.files.uploads();

@@ -27,8 +27,6 @@ use crate::{FileState, Job, JobKind};
 
 /// Edits come in bursts. The folder is read once for many of them.
 const REST: Duration = Duration::from_millis(100);
-/// After an error, such as a full disk.
-const RETRY: Duration = Duration::from_secs(20);
 /// Only while more than this is left of a download is it worth asking for another one that may be
 /// smaller: the size comes with the first chunk, and one that is larger costs a round trip.
 const LONG: u64 = 16 << 20;
@@ -99,7 +97,7 @@ pub(super) struct Files {
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Vec<Transfer>,
-    failed: HashMap<FileHash, Instant>,
+    download_retries: HashMap<FileHash, Retry>,
     arrived: Vec<FileHash>,
 }
 
@@ -221,6 +219,7 @@ impl Files {
     /// The client resumes its active transfers, but a restored server can
     /// have lost files it confirmed on the previous connection.
     pub fn connected(&mut self) {
+        self.retry_downloads();
         if !self.checked.is_empty() {
             self.checked.clear();
             self.look_again();
@@ -236,6 +235,10 @@ impl Files {
         self.retries.clear();
         self.looked_at = None;
         self.look_again();
+    }
+
+    pub fn retry_downloads(&mut self) {
+        self.download_retries.clear();
     }
 
     fn retry_due(&mut self, now: Instant) {
@@ -256,7 +259,7 @@ impl Files {
         self.to_send.clear();
         self.to_check.clear();
         self.asked.clear();
-        self.failed.clear();
+        self.retry_downloads();
         self.sending.clear();
         self.receiving.clear();
         self.looked_at = None;
@@ -311,6 +314,7 @@ impl Files {
             self.elsewhere.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
+            self.download_retries.retain(|file, _| !here.contains(file));
             // It can also have been put there by hand, which nobody else has noticed.
             for requested in &mut self.requested {
                 self.arrived
@@ -455,7 +459,7 @@ impl Files {
         if can_receive
             && !self.is_stale
             && !self.is_looking
-            && let Some(file) = self.next_download(missing)
+            && let Some(file) = self.next_download(missing, Instant::now())
         {
             if let Err(error) = project_file::directory(&incoming) {
                 self.has_failed(core, file, &format!("Cannot receive this file. {error}"));
@@ -503,7 +507,25 @@ impl Files {
             .pop_front()
     }
 
-    fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
+    pub fn has_downloads_to_retry(&self, missing: &[FileHash]) -> bool {
+        !self.download_retries.is_empty()
+            && self
+                .unasked_downloads(missing)
+                .any(|file| self.download_retries.contains_key(&file))
+    }
+
+    fn next_download(&self, missing: &[FileHash], now: Instant) -> Option<FileHash> {
+        self.unasked_downloads(missing).find(|file| {
+            self.download_retries
+                .get(file)
+                .is_none_or(|retry| retry.at <= now)
+        })
+    }
+
+    fn unasked_downloads<'a>(
+        &'a self,
+        missing: &'a [FileHash],
+    ) -> impl Iterator<Item = FileHash> + 'a {
         let for_copies = self.for_copies.iter().filter_map(Weak::upgrade);
         missing
             .iter()
@@ -512,11 +534,7 @@ impl Files {
             .chain(self.requested.into_iter().flatten())
             .chain(for_copies.flat_map(|files| BTreeSet::clone(&files)))
             .chain(self.elsewhere.iter().chain(&self.wanted_too).copied())
-            .find(|file| {
-                !self.here.contains(file)
-                    && !self.asked.contains_key(file)
-                    && self.failed.get(file).is_none_or(|at| at.elapsed() > RETRY)
-            })
+            .filter(|file| !self.here.contains(file) && !self.asked.contains_key(file))
     }
 
     /// What the client says about files.
@@ -694,7 +712,12 @@ impl Files {
         self.asked.remove(&file);
         core.changed.files.insert(file);
         self.is_stale = true;
-        if self.failed.insert(file, Instant::now()).is_none() {
+        let retry = Retry::after_with_limits(
+            self.download_retries.get(&file),
+            Duration::from_secs(20),
+            Duration::from_secs(300),
+        );
+        if self.download_retries.insert(file, retry).is_none() {
             core.notice(text);
         }
     }
@@ -1117,6 +1140,7 @@ fn start_of(path: &Path) -> io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::links::symlink;
+    use crate::sharing::local_server;
     use crate::support::TempFolder;
     use moss_project_model::{Change, Device, NewPrint, NewRecording, Person, TrackId, TrackKind};
 
@@ -1361,11 +1385,12 @@ mod tests {
         files.fetch_for_copy(&copy);
         // Of one that nobody wants any more, such as after Cancel.
         files.fetch_for_copy(&Arc::new(BTreeSet::from([file(9)])));
+        let now = Instant::now();
         for number in 0..=7 {
-            assert_eq!(files.next_download(&[file(0)]), Some(file(number)));
+            assert_eq!(files.next_download(&[file(0)], now), Some(file(number)));
             files.here.insert(file(number));
         }
-        assert_eq!(files.next_download(&[file(0)]), None);
+        assert_eq!(files.next_download(&[file(0)], now), None);
     }
 
     #[test]
@@ -1706,6 +1731,148 @@ mod tests {
         assert_eq!(files.received().collect::<Vec<_>>(), [(take, 25)]);
         assert!(files.is_absent(small));
         assert_eq!(files.uploads(), Some(1));
+    }
+
+    #[test]
+    fn a_failed_download_waits_longer_each_time_up_to_five_minutes() {
+        let mut rig = crate::support::Rig::new("Ben");
+        let [take, other] = [1, 2].map(|n| FileHash([n; 32]));
+        let mut files = Files::default();
+        for seconds in [20, 40, 80, 160, 300, 300] {
+            files.handle(
+                &mut rig.core,
+                Event::FileProgress {
+                    hash: take.0,
+                    done: 90,
+                    total: 100,
+                    uploading: false,
+                },
+            );
+            assert!(!files.has_downloads_to_retry(&[take]));
+            let pause = Duration::from_secs(seconds);
+            let before = Instant::now() + pause - Duration::from_millis(1);
+            files.handle(
+                &mut rig.core,
+                Event::FileError {
+                    hash: take.0,
+                    uploading: false,
+                    reason: "Input/output error".into(),
+                },
+            );
+            let after = Instant::now() + pause;
+            let retry = files.download_retries[&take];
+            assert_eq!(retry.delay, pause);
+            assert!(files.has_downloads_to_retry(&[take, other]));
+            assert!(!files.has_downloads_to_retry(&[other]));
+            assert_eq!(files.next_download(&[take, other], before), Some(other));
+            assert_eq!(files.next_download(&[take, other], after), Some(take));
+            assert_eq!(
+                files.next_download(&[take, other], retry.at - Duration::from_millis(1)),
+                Some(other)
+            );
+            assert_eq!(files.next_download(&[take, other], retry.at), Some(take));
+        }
+    }
+
+    #[test]
+    fn a_failed_download_can_start_over_after_try_again_or_a_new_connection() {
+        let mut rig = crate::support::Rig::new("Ben");
+        rig.share().unwrap();
+        let s: &mut crate::Session = &mut rig;
+        let take = FileHash([1; 32]);
+        let fail = |s: &mut crate::Session| {
+            s.sharing.handle(
+                &mut s.core,
+                Event::FileError {
+                    hash: take.0,
+                    uploading: false,
+                    reason: "Input/output error".into(),
+                },
+            );
+        };
+        let resets: [fn(&mut crate::Session); 3] = [
+            |s| s.begin_share().unwrap(),
+            |s| s.sharing.handle(&mut s.core, Event::Connected),
+            |s| s.sharing.files.start_again(None),
+        ];
+        fail(s);
+        for reset in resets {
+            fail(s);
+            let before = s.sharing.files.download_retries[&take].at - Duration::from_millis(1);
+            assert_eq!(s.sharing.files.next_download(&[take], before), None);
+            reset(s);
+            assert_eq!(s.sharing.files.next_download(&[take], before), Some(take));
+            fail(s);
+            assert_eq!(
+                s.sharing.files.download_retries[&take].delay,
+                Duration::from_secs(20)
+            );
+        }
+    }
+
+    #[test]
+    fn a_download_that_cannot_be_saved_waits_longer_after_a_read_error() {
+        let mut rig = crate::support::Rig::new("Ben");
+        let (done, results) = mpsc::channel();
+        let (tasks, _todo) = mpsc::channel();
+        let mut files = Files {
+            worker: Some(Worker { tasks, results }),
+            ..Files::default()
+        };
+        let take = FileHash([1; 32]);
+        let path = rig.folder().join("download");
+        files.handle(
+            &mut rig.core,
+            Event::FileError {
+                hash: take.0,
+                uploading: false,
+                reason: "Input/output error".into(),
+            },
+        );
+        files.handle(&mut rig.core, Event::FileReady { hash: take.0, path });
+        assert!(
+            done.send(Done::Kept(take, Err("Disk is full".into())))
+                .is_ok()
+        );
+        files.collect(&mut rig.core);
+        let retry = files.download_retries[&take];
+        assert_eq!(retry.delay, Duration::from_secs(40));
+        assert_eq!(files.next_download(&[take], retry.at), Some(take));
+    }
+
+    #[test]
+    fn a_file_that_can_be_read_again_arrives_without_try_again() {
+        let mut anna = crate::support::Rig::new("Anna");
+        let bytes: &[u8] = b"settings";
+        let file = file_hash(anna.core.store.put_bytes(bytes, "state").unwrap());
+        anna.share().unwrap();
+        anna.until("uploaded", |s| s.sharing().uploads == Some(0));
+        let project = anna.sharing.invite.as_ref().unwrap().project;
+        let on_server =
+            local_server::folder_of(anna.profile.folder(), &project).join(file.to_string());
+        fs::remove_file(&on_server).unwrap();
+        fs::create_dir(&on_server).unwrap();
+        fs::write(on_server.join("obstacle"), b"").unwrap();
+
+        let mut ben = crate::support::Rig::without_project("Ben");
+        ben.join(anna.sharing().invite.as_deref().unwrap());
+        ben.fetch_file(Some(file));
+        ben.until("a download is waiting to retry", |s| {
+            s.sharing().downloads_to_retry
+        });
+        fs::remove_dir_all(&on_server).unwrap();
+        fs::write(&on_server, bytes).unwrap();
+        ben.sharing
+            .files
+            .download_retries
+            .get_mut(&file)
+            .unwrap()
+            .at = Instant::now();
+        ben.until("download kept", |s| s.sharing.files.here.contains(&file));
+        let path = ben.core.store.path(&media_hash(file)).unwrap();
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(!ben.sharing.files.download_retries.contains_key(&file));
+        assert!(!ben.sharing().downloads_to_retry);
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub struct SharingState {
     pub uploads: Option<usize>,
     /// Failed or skipped files and scan errors for the Share dialog.
     pub upload_errors: Vec<String>,
+    /// Needed downloads waiting to retry after an error.
+    pub downloads_to_retry: bool,
     /// The project leaves this Mac for the server in the settings.
     pub moving: bool,
     /// Why the project is still shared on this Mac, after Share Through Server.
@@ -84,6 +86,7 @@ impl std::fmt::Debug for SharingState {
             .field("unsent", &self.unsent)
             .field("uploads", &self.uploads)
             .field("upload_errors", &self.upload_errors)
+            .field("downloads_to_retry", &self.downloads_to_retry)
             .field("moving", &self.moving)
             .field("not_moved", &self.not_moved)
             .finish_non_exhaustive()
@@ -240,7 +243,7 @@ impl Session {
 
     /// As in [`Session::share`], but finish a new share in subsequent
     /// ticks. The invitation appears only after the server accepts the project.
-    /// When connected, retry failed uploads without reconnecting.
+    /// When connected, retry failed transfers without reconnecting.
     pub fn begin_share(&mut self) -> Result<(), SessionError> {
         self.sharing.begin_share(&mut self.core)
     }

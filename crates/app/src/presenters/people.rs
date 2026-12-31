@@ -610,6 +610,7 @@ fn presence(
         upload_errors: (sharing.upload_errors.iter())
             .map(|error| words::say(error))
             .collect(),
+        downloads_to_retry: sharing.downloads_to_retry,
         invite: sharing.invite.clone(),
         people: people.clone(),
         is_host: sharing.is_host,
