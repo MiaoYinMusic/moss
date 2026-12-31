@@ -278,6 +278,12 @@ pub(in crate::effect_panel) trait Alive: Any {
         None
     }
 
+    /// The tile with this number, if it stands there. It says so while the hand of somebody else is
+    /// on it.
+    fn part_of(&self, _id: u16, _: Open) -> Option<u8> {
+        None
+    }
+
     /// What has to be made behind the window for these numbers. It is asked before each picture. One
     /// job runs at a time, and only the newest numbers wait for it, so a pull never makes a queue.
     /// Until [`Self::arrive`], draw what came last.
@@ -355,6 +361,10 @@ impl Live {
             job: None,
             last_job: None,
         }
+    }
+
+    pub(in crate::effect_panel) fn part_of(&self, id: u16) -> Option<u8> {
+        self.alive.part_of(id, self.open)
     }
 
     pub(in crate::effect_panel) fn lists(&self) -> Option<(&'static [u16], &'static Card)> {

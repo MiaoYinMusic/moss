@@ -190,7 +190,8 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
         .children(layer(0., color, HELD))
 }
 
-fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
+/// Who else has this number in the hand.
+pub(in crate::effect_panel) fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
     params.note(id)?.hand.clone()
 }
 
