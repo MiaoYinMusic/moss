@@ -20,6 +20,7 @@ struct Voices {
     hands: Vec<(Hand, Phase)>,
     /// How far a search is that somebody else does.
     done: Option<u8>,
+    has_no_keyboard: bool,
 }
 
 impl Alive for Voices {
@@ -84,9 +85,9 @@ static VOICES: Family = Family {
         let lanes = look::own_choice(panel, "lane", n!("Page"), lanes, lane.into(), choose, cx);
         let lanes = area(600., 60., 100., 24.).child(lanes);
         let stage = div().children(said).child(lanes);
-        match panel.open.page {
-            0 => stage,
-            _ => stage.child((example::notes::NOTES.stage)(panel, layout, cx)),
+        match panel.open.page == 0 || panel.own::<Voices>(cx).has_no_keyboard {
+            true => stage,
+            false => stage.child((example::notes::NOTES.stage)(panel, layout, cx)),
         }
     },
     cards: |panel, _, cx| {
@@ -189,6 +190,25 @@ fn a_key_ends_once_whatever_takes_its_picture_from_the_hand(cx: &mut TestAppCont
         paint(cx);
         assert!(downs().is_empty());
     }
+}
+
+#[gpui::test]
+fn a_page_that_goes_lets_its_key_go(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    let at = center(cx, "velocity-keyboard");
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    assert!(matches!(events.try_recv(), Ok(PanelEvent::Play(7, ..))));
+    // Nobody says that the page goes. Its picture is not drawn any more.
+    let panel = panel(cx, &panels);
+    panel.update(cx, |p, cx| {
+        p.tell(cx, |own: &mut Voices| own.has_no_keyboard = true);
+    });
+    paint(cx);
+    assert!(matches!(events.try_recv(), Ok(PanelEvent::Release(7, _))));
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert!(events.try_recv().is_err());
 }
 
 /// The place of a note in the main window.
