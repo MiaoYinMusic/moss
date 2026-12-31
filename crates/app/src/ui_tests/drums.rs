@@ -118,6 +118,11 @@ fn reset_gives_a_pad_what_its_kit_has(cx: &mut TestAppContext) {
         w.with_session(cx, |s| s.load_preset(slot, kit).unwrap());
     });
     assert_eq!(turned_and_reset(&mut r), in_kit(kit));
+    // A song of an older Moss has the knobs of a kit without its name.
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.edit(|e| e.set_preset_name(slot, "")).unwrap());
+    });
+    assert_eq!(turned_and_reset(&mut r), in_kit(kit));
 }
 
 #[gpui::test]
