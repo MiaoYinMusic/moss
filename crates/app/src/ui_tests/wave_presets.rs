@@ -605,9 +605,14 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
         press(&mut r, key);
     }
     assert!(files(&r).named(WAVE, "Rubber Floor").unwrap().is_starred);
+    let (tried, before) = (heard(&r, slot), sound(&mut r, slot));
+    assert_ne!(tried.knobs, before.knobs);
     for key in ["ctrl-enter", "down", "enter", "cmd-a"] {
         press(&mut r, key);
     }
+    // The form alone leaves the song as it is.
+    assert!(r.is_shown("preset-ok"));
+    assert_eq!(sound(&mut r, slot), before);
     r.cx.simulate_input("Mine");
     // The arrows choose the category.
     for key in ["down", "down", "up", "enter"] {
@@ -615,7 +620,10 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     }
     let mine = files(&r).named(WAVE, "Mine").unwrap();
     assert_eq!((mine.is_own(), mine.category()), (true, "Lead"));
-    assert_eq!(name(&mut r), "Mine");
+    // The song and the file have what sounded.
+    let now = sound(&mut r, slot);
+    assert_eq!((&now.name[..], &now.knobs), ("Mine", &tried.knobs));
+    assert!(!mine.differs_from(&now));
     // To the own ones, over the favorites.
     press(&mut r, "cmd-f");
     press(&mut r, "cmd-a");

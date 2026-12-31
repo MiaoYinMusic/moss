@@ -1283,6 +1283,7 @@ fn only_a_name_makes_save_as_keep_what_somebody_tries(cx: &mut TestAppContext) {
     cx.update(|cx| library::install(&rig.borrow().profile, cx));
     let initial = data(&rig.borrow(), slot);
     let steps = rig.borrow().editor().history_len();
+    let before = written(&rig, slot);
     let song = Some(rig.clone());
     let (_, cx) = open(cx, initial.clone(), &example::REVERB, Layout::EFFECT, song);
     for is_saved in [false, true] {
@@ -1291,12 +1292,20 @@ fn only_a_name_makes_save_as_keep_what_somebody_tries(cx: &mut TestAppContext) {
         paint(cx);
         click(cx, line(&rig, "Halo Verse"));
         assert_eq!(rig.borrow().slot_tried(), Some(slot));
+        let tried = heard(&rig, slot);
+        assert_ne!(tried.knobs, before.knobs);
         click(cx, "preset-save-as");
+        assert_eq!(written(&rig, slot), before);
         if is_saved {
             cx.simulate_input("Copper");
             cx.simulate_keystrokes("enter");
             paint(cx);
             assert_eq!(rig.borrow().slot_tried(), None);
+            // The song and the file have what sounded.
+            let now = written(&rig, slot);
+            assert_eq!(now.knobs, tried.knobs);
+            let files = rig.borrow().instrument_presets();
+            assert!(!files.named(REVERB, "Copper").unwrap().differs_from(&now));
         } else {
             cx.simulate_keystrokes("escape");
             paint(cx);
