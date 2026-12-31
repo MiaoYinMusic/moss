@@ -1587,7 +1587,10 @@ impl Jobs {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }
-            // It is there in a moment.
+            Some(Pending::Template(saving)) if saving.cancel() => {
+                self.pending.insert(number, Pending::Cancelled);
+                true
+            }
             Some(Pending::Cancelled | Pending::Template(_)) => false,
             Some(Pending::Freezing(freezing)) => freezing.cancel(s),
             Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),

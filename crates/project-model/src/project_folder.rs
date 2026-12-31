@@ -293,6 +293,7 @@ pub enum FolderError {
     /// By another copy of Moss, or by another window.
     InUse(PathBuf),
     TooNew,
+    Cancelled,
     Io(PathBuf, io::Error),
 }
 
@@ -317,6 +318,7 @@ impl fmt::Display for FolderError {
                 name(path)
             ),
             Self::TooNew => ChangeError::TooNew.fmt(f),
+            Self::Cancelled => f.write_str("cancelled"),
             Self::Io(path, error) => write!(f, "cannot use {}: {error}", path.display()),
         }
     }

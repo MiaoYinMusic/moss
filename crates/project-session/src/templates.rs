@@ -296,7 +296,15 @@ impl TemplateCopy {
 
     /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
     /// and in any case after an error. An outdated copy leaves the place to the newer one.
-    pub fn write(mut self, replace: bool) -> Result<Template, SessionError> {
+    pub fn write(self, replace: bool) -> Result<Template, SessionError> {
+        self.write_if(replace, || true)
+    }
+
+    fn write_if(
+        mut self,
+        replace: bool,
+        publish: impl FnOnce() -> bool,
+    ) -> Result<Template, SessionError> {
         if self.number.is_none() {
             self.choose();
         }
@@ -310,7 +318,14 @@ impl TemplateCopy {
             SessionError::Io("Moss could not make the folder for templates", error)
         })?;
         (self.snapshot)
-            .write(path, name, "Save as Template", &self.files, replace)
+            .write_if(
+                path,
+                name,
+                "Save as Template",
+                &self.files,
+                replace,
+                publish,
+            )
             .map_err(|error| self.template.explain(error))?;
         Ok(self.template)
     }
@@ -323,13 +338,53 @@ pub struct SavingTemplate {
     pub lost_settings: String,
 }
 
+#[cfg(debug_assertions)]
+type PublishHook = Box<dyn FnMut(bool) + Send>;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static ON_PUBLISH: std::cell::RefCell<Option<PublishHook>> = const { std::cell::RefCell::new(None) };
+}
+
 impl SavingTemplate {
     pub fn start(mut copy: TemplateCopy, replace: bool) -> Self {
         copy.choose();
+        #[cfg(debug_assertions)]
+        let mut hook = ON_PUBLISH.with(|hook| hook.borrow_mut().take());
+        let lost_settings = copy.lost_settings.clone();
+        let task = Task::start(move |signals| {
+            copy.write_if(replace, || {
+                #[cfg(debug_assertions)]
+                if let Some(hook) = &mut hook {
+                    hook(false);
+                }
+                if !signals.begin_finishing() {
+                    return false;
+                }
+                #[cfg(debug_assertions)]
+                if let Some(hook) = &mut hook {
+                    hook(true);
+                }
+                true
+            })
+        });
         Self {
-            lost_settings: copy.lost_settings.clone(),
-            task: Task::start(move |_| copy.write(replace)),
+            task,
+            lost_settings,
         }
+    }
+
+    /// Lets tests pause the next save's worker before publication (`false`) or just after
+    /// it has begun (`true`).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn on_publish(hook: impl FnMut(bool) + Send + 'static) {
+        ON_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    /// Returns whether cancellation won before the worker began publishing the folder.
+    pub fn cancel(&self) -> bool {
+        self.task.cancel()
     }
 
     /// The result, once it is there. Do not ask again afterwards.

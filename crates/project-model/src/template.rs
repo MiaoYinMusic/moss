@@ -135,12 +135,26 @@ impl Snapshot {
     ///
     /// It leaves out files that are missing.
     pub fn write(
+        self,
+        path: &Path,
+        name: &str,
+        label: &str,
+        files: &Path,
+        replace: bool,
+    ) -> Result<(), FolderError> {
+        self.write_if(path, name, label, files, replace, || true)
+    }
+
+    /// Like [`Self::write`], but asks `publish` before moving a staged folder into place.
+    /// If it refuses, the staged folder is discarded.
+    pub fn write_if(
         mut self,
         path: &Path,
         name: &str,
         label: &str,
         files: &Path,
         replace: bool,
+        publish: impl FnOnce() -> bool,
     ) -> Result<(), FolderError> {
         let folder = path.parent().unwrap_or(Path::new(""));
         bring_back(folder);
@@ -176,12 +190,17 @@ impl Snapshot {
             // somebody opens now, too.
             #[cfg(windows)]
             drop((_new, _closed));
-            match id() {
+            let now = id();
+            if now.is_some() && now != old {
+                return Err(taken());
+            }
+            if !publish() {
+                return Err(FolderError::Cancelled);
+            }
+            match now {
                 // Never onto a folder with something in it.
                 None => project_file::rename_folder(&unfinished, path).map_err(error),
-                // The old one is gone with the next line.
-                now if now == old => project_file::exchange(&unfinished, path).map_err(error),
-                Some(_) => Err(taken()),
+                Some(_) => project_file::exchange(&unfinished, path).map_err(error),
             }
         });
         remove_folder(&unfinished);
