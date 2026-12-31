@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{ChangeId, PersonId, Project, TICKS_PER_QUARTER, TrackId};
+use moss_project_model::{ChangeId, PersonId, Project, SlotId, TICKS_PER_QUARTER, TrackId};
 use moss_sharing::Client;
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,16 @@ struct Status {
     /// Where I am, if that is not Main. Then everything above except `formats` is empty: an
     /// older Moss takes it for something that happens in Main.
     elsewhere: Option<Place>,
+    /// Wherever I am, because an older Moss does not get this far.
+    hand: Option<Hand>,
+}
+
+/// The numbers of a device that somebody holds or has just turned: one of them, or both of a
+/// point in a picture. The slot is the same for everybody, wherever the device is in its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hand {
+    pub device: SlotId,
+    pub numbers: [Option<u32>; 2],
 }
 
 /// An alternative, and what somebody does there.
@@ -83,16 +93,18 @@ impl Status {
     /// And whether that Moss knows only Main. `None` for a greeting that is empty, which says
     /// nothing about the version, and for what nobody sends.
     fn read(bytes: &[u8]) -> Option<(Self, bool)> {
-        // 0.2.7 to 0.2.14 end before `elsewhere`, 0.2.2 to 0.2.6 before `formats`, and 0.2.1
-        // before `also_recording`. Supply exactly what is missing: a byte for each.
-        (0..=3).find_map(|missing| {
-            let padded = [bytes, &[0; 3][..missing]].concat();
+        // Some that were never published end before `hand`, 0.2.7 to 0.2.14 before `elsewhere`,
+        // 0.2.2 to 0.2.6 before `formats`, and 0.2.1 before `also_recording`. Supply exactly what
+        // is missing: a byte for each.
+        (0..=4).find_map(|missing| {
+            let padded = [bytes, &[0; 4][..missing]].concat();
             let status = postcard::from_bytes::<Self>(&padded).ok()?;
             // Something else has been completed with them, and would be wrong.
-            let is_cut = missing > 0 && status.elsewhere.is_some()
-                || missing > 2 && status.also_recording.is_some();
+            let is_cut = missing > 0 && status.hand.is_some()
+                || missing > 1 && status.elsewhere.is_some()
+                || missing > 3 && status.also_recording.is_some();
             let is_right = status.playhead.is_finite() && status.place().playhead.is_finite();
-            (is_right && !is_cut).then_some((status, missing > 0))
+            (is_right && !is_cut).then_some((status, missing > 1))
         })
     }
 
@@ -302,9 +314,9 @@ impl People {
         let Ok(bytes) = postcard::to_stdvec(&status) else {
             return;
         };
-        // It ends before `elsewhere`, which is one byte in Main.
+        // It ends before `elsewhere` and `hand`, which are a byte each in Main.
         #[cfg(test)]
-        let bytes = bytes[..bytes.len() - usize::from(core.is_older)].to_vec();
+        let bytes = bytes[..bytes.len() - 2 * usize::from(core.is_older)].to_vec();
         if client.set_status(bytes).is_ok() {
             self.told = Some((Instant::now(), status));
         }
@@ -337,6 +349,7 @@ impl People {
             also_recording: place.also_recording,
             formats,
             elsewhere: None,
+            hand: None,
         }
     }
 
@@ -412,10 +425,13 @@ mod tests {
         4, // the newest changes that it reads
         // 0.2.10 to 0.2.14 end here, and 0.2.7 to 0.2.9 with a 3.
         0, // not elsewhere
+        // Some that were never published end here.
+        0, // no hand on anything
     ];
     const UP_TO_0_2_1: usize = 19;
     const UP_TO_0_2_6: usize = 22;
-    const UP_TO_0_2_13: usize = 23;
+    const UP_TO_0_2_14: usize = 23;
+    const UP_TO_ELSEWHERE: usize = 24;
 
     /// The same person in another alternative, all of it behind what 0.2.14 reads.
     const SENT_ELSEWHERE: &[u8] = &[
@@ -426,6 +442,14 @@ mod tests {
         1, 0, 9, // also recording
         1, // playing
         0, 0, 0, 0, 0, 0, 0x16, 0x40, // at tick 5.5
+        0,    // no hand on anything
+    ];
+
+    /// Instead of the last byte, with a hand on two numbers of a device.
+    const WITH_A_HAND: &[u8] = &[
+        1, 0, 6, // the device
+        1, 0xb8, 0x17, // the number 3000
+        1, 1, // and the number 1
     ];
 
     fn sent() -> Status {
@@ -439,6 +463,7 @@ mod tests {
             also_recording: Some(TrackId::from_raw(9)),
             formats: 4,
             elsewhere: None,
+            hand: None,
         }
     }
 
@@ -459,6 +484,27 @@ mod tests {
         }
     }
 
+    /// What is sent, and what it says.
+    fn all_sent() -> [(Vec<u8>, Status); 4] {
+        let with_a_hand = |(sent, status): (&[u8], Status)| {
+            let sent = [&sent[..sent.len() - 1], WITH_A_HAND].concat();
+            let hand = Hand {
+                device: SlotId::from_raw(6),
+                numbers: [Some(3000), Some(1)],
+            };
+            let hand = Some(hand);
+            (sent, Status { hand, ..status })
+        };
+        let there = (SENT, sent());
+        let elsewhere = (SENT_ELSEWHERE, sent_elsewhere());
+        [
+            (there.0.to_vec(), there.1),
+            (elsewhere.0.to_vec(), elsewhere.1),
+            with_a_hand(there),
+            with_a_hand(elsewhere),
+        ]
+    }
+
     fn ben(status: &[u8]) -> Vec<moss_sharing::Person> {
         vec![moss_sharing::Person {
             id: PersonId::from_raw(2).to_bytes(),
@@ -469,11 +515,11 @@ mod tests {
     }
 
     #[test]
-    fn a_status_of_0_2_13_is_no_old_version() {
+    fn a_status_of_0_2_14_is_no_old_version() {
         let now = Instant::now();
         let warns = |status| People::default().set(ben(status), PersonId::from_raw(1), now);
         assert!(!warns(&[]));
-        assert!(!warns(&SENT[..UP_TO_0_2_13]));
+        assert!(!warns(&SENT[..UP_TO_0_2_14]));
         assert!(!warns(SENT) && !warns(SENT_ELSEWHERE));
         assert!(warns(&SENT[..UP_TO_0_2_6]) && warns(&SENT[..UP_TO_0_2_1]));
         let of_0_2_9 = [&SENT[..UP_TO_0_2_6], &[3]].concat();
@@ -538,7 +584,7 @@ mod tests {
         let later = now + 2 * COMING_BACK;
         assert!(!people.nobody_else_is_there(later));
 
-        people.set(ben(&SENT[..UP_TO_0_2_13]), me, later);
+        people.set(ben(&SENT[..UP_TO_0_2_14]), me, later);
         assert!(people.nobody_else_is_there(later));
     }
 
@@ -595,10 +641,10 @@ mod tests {
 
     #[test]
     fn a_status_of_another_version_is_no_error() {
-        for (sent, status) in [(SENT, sent()), (SENT_ELSEWHERE, sent_elsewhere())] {
+        for (sent, status) in all_sent() {
             assert_eq!(postcard::to_stdvec(&status).unwrap(), sent);
-            assert_eq!(Status::read(sent), Some((status, false)));
-            let newer = [sent, &[1, 2, 3]].concat();
+            assert_eq!(Status::read(&sent), Some((status, false)));
+            let newer = [&sent[..], &[1, 2, 3]].concat();
             assert_eq!(Status::read(&newer), Some((status, false)));
         }
         assert_eq!(Status::read(&[9, 9, 9]), None);
@@ -614,17 +660,23 @@ mod tests {
     /// Cut anywhere else, it is nothing that a Moss has sent, and must not say something wrong.
     #[test]
     fn each_status_cut_at_each_byte_is_read_or_ignored() {
-        for (sent, whole, [first, second, third]) in [
-            (SENT, sent(), [UP_TO_0_2_1, UP_TO_0_2_6, UP_TO_0_2_13]),
-            (SENT_ELSEWHERE, sent_elsewhere(), [13, 14, 15]),
-        ] {
-            let of_0_2_13 = Status {
-                elsewhere: None,
+        for (sent, whole) in all_sent() {
+            // Elsewhere, what older versions read is empty, and so one byte for each field.
+            let (ends, before_hand) = match whole.elsewhere {
+                None => ([UP_TO_0_2_1, UP_TO_0_2_6, UP_TO_0_2_14], UP_TO_ELSEWHERE),
+                Some(_) => ([13, 14, 15], SENT_ELSEWHERE.len() - 1),
+            };
+            let without_hand = Status {
+                hand: None,
                 ..whole
+            };
+            let of_0_2_14 = Status {
+                elsewhere: None,
+                ..without_hand
             };
             let of_0_2_6 = Status {
                 formats: 0,
-                ..of_0_2_13
+                ..of_0_2_14
             };
             let of_0_2_1 = Status {
                 also_recording: None,
@@ -633,9 +685,10 @@ mod tests {
             for length in 0..=sent.len() {
                 let expected = match length {
                     _ if length == sent.len() => Some((whole, false)),
-                    _ if length == third => Some((of_0_2_13, true)),
-                    _ if length == second => Some((of_0_2_6, true)),
-                    _ if length == first => Some((of_0_2_1, true)),
+                    _ if length == before_hand => Some((without_hand, false)),
+                    _ if length == ends[2] => Some((of_0_2_14, true)),
+                    _ if length == ends[1] => Some((of_0_2_6, true)),
+                    _ if length == ends[0] => Some((of_0_2_1, true)),
                     _ => None,
                 };
                 assert_eq!(Status::read(&sent[..length]), expected, "{length} bytes");
@@ -707,7 +760,8 @@ mod tests {
             also_recording: Option<TrackId>,
             formats: u8,
         }
-        let read = |bytes| postcard::from_bytes::<Old>(bytes).unwrap();
+        let [main, elsewhere, hand_in_main, hand_elsewhere] =
+            all_sent().map(|(sent, _)| postcard::from_bytes::<Old>(&sent).unwrap());
         let there = Old {
             selected: Some(TrackId::from_raw(7)),
             recording: Some(TrackId::from_raw(8)),
@@ -718,12 +772,12 @@ mod tests {
             also_recording: Some(TrackId::from_raw(9)),
             formats: 4,
         };
-        assert_eq!(read(SENT), there);
+        assert_eq!([main, hand_in_main], [there; 2]);
         // It draws nothing, and warns of nothing: 4 is the newest that it knows.
         let nothing = Old {
             formats: 4,
             ..Old::default()
         };
-        assert_eq!(read(SENT_ELSEWHERE), nothing);
+        assert_eq!([elsewhere, hand_elsewhere], [nothing; 2]);
     }
 }
