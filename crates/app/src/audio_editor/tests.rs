@@ -547,12 +547,14 @@ fn a_slip_on_a_note_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
     }
 }
 
-/// Eighth triplets have no lines in 6/8, sixteenth triplets have.
+/// Eighth triplets have no lines in 6/8, sixteenth triplets have. The song begins in 4/4, but
+/// where the note is counts.
 #[gpui::test]
 fn the_keys_move_a_pitch_by_a_beat_if_the_division_does_not_fit(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let signature = moss_project_model::TimeSignature::new(6, 8);
-    rig.project.set_signature(0, signature).unwrap();
+    let before_the_note = TICKS_PER_QUARTER / 4;
+    (rig.project.set_signature(before_the_note, signature)).unwrap();
     rig.turn_on_flex_pitch();
     let note = rig.read(|e| {
         let r = e.region(DRUMS).unwrap();

@@ -374,6 +374,17 @@ mod tests {
             ..bar
         };
         assert_eq!(at(off, 1_287.2, 100.0, NONE), 1_287 * T);
+        // Eighth triplets have no lines in 6/8, so it takes eighths and halves of them.
+        let triplets = Grid {
+            division: 12,
+            ..bar
+        };
+        let in_six_eight = |ticks_per_px| {
+            let bars = in_signature(6, 8);
+            triplets.snap(650.0 * T as f64, &bars, ticks_per_px * T as f64, CONTROL)
+        };
+        assert_eq!(in_six_eight(30.0), 480 * T);
+        assert_eq!(in_six_eight(10.0), 600 * T);
     }
 
     #[test]
@@ -483,7 +494,7 @@ mod tests {
         for (beats, unit) in [(4, 4), (2, 4), (6, 4), (4, 8)] {
             assert!(has_own(6, beats, unit) && has_own(12, beats, unit));
         }
-        for (beats, unit) in [(6, 8), (12, 8), (3, 8), (5, 8), (7, 8)] {
+        for (beats, unit) in [(6, 8), (9, 8), (12, 8), (3, 8), (5, 8), (7, 8)] {
             assert!(!has_own(6, beats, unit) && !has_own(12, beats, unit));
             assert!(has_own(24, beats, unit));
         }

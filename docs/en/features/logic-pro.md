@@ -79,7 +79,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Moss | Logic | Why |
 | --- | --- | --- |
 | In 6/8, 9/8, 12/8 and other signatures with groups of three eighths or shorter notes, the metronome plays the first beat of a bar high, the first of each other group lower and the rest softly. The ruler has longer lines for the groups. There is nothing to set | Beat Grouping in the Time Signature dialog sets the groups, also others such as 2+2+3 | You hear the two halves of a 6/8 bar at once, also in songs that you made before |
-| A triplet division that does not fill the bar, or a group of three beats, has no lines, and nothing snaps to it. The beats take its place. This concerns `/6` and `/12` in 6/8, 12/8, 3/8, 5/8 and 7/8, and `/6` in 3/4. A finer triplet has all their places: `/24`, or `/12` in 3/4. Quantize (Q) still uses the division you chose | The guide does not say what the ruler shows | Lines at uneven distances look like a broken ruler. Quarter triplets fill a bar of 4/4, but not one of 6/8 |
+| A triplet division that does not fill the bar, or a group of three beats, has no lines, and nothing snaps to it. The beats take its place. Examples are `/6` and `/12` in 6/8, 9/8, 12/8, 3/8, 5/8 and 7/8, and `/6` in 3/4 and 5/4. A finer triplet has all their places: `/24`, or `/12` in 3/4 and 5/4. The tip of Division in the LCD names it. Quantize (Q) still uses the division you chose | The guide does not say what the ruler shows | Lines at uneven distances look like a broken ruler. Quarter triplets fill a bar of 4/4, but not one of 6/8 |
 
 ### Tracks and mixer
 

@@ -4,6 +4,7 @@ use moss_ui_kit::words;
 
 use super::automation::speaks;
 use super::*;
+use crate::widgets::theme;
 
 const EIGHTH: Ticks = TICKS_PER_QUARTER / 2;
 
@@ -18,6 +19,79 @@ impl Rig<'_> {
             cx.notify();
         });
         self.frames();
+    }
+
+    /// The lines of the second bar, from the left: how high they stand in the ruler, and how
+    /// light they are in the lanes.
+    fn lines_of_a_bar(&mut self) -> (Vec<Pixels>, Vec<f32>) {
+        self.frames();
+        let bar = self.project(|p| p.bars().get(1));
+        let (seek, lanes) = self.timeline(|t| (t.areas.seek, t.areas.lanes));
+        let [from, to] = [bar.start, bar.end].map(|tick| self.at(tick, 0).x - px(1.0));
+        let (mut heights, mut colors) = (Vec::new(), Vec::new());
+        self.cx.update(|window, _| {
+            for quad in window.painted_quads() {
+                let at = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+                let (top, bottom) = (at.top(), at.bottom());
+                if at.size.width > px(1.0) || at.left() < from || at.left() >= to {
+                    continue;
+                }
+                if bottom == seek.bottom() && top >= seek.top() {
+                    heights.push((at.left(), at.size.height));
+                }
+                if bottom == lanes.bottom() && top == lanes.top() {
+                    let color = quad.background.as_solid().unwrap();
+                    let below = theme::lane().l * (1.0 - color.a);
+                    colors.push((at.left(), color.l * color.a + below));
+                }
+            }
+        });
+        heights.sort_by_key(|line| line.0);
+        colors.sort_by_key(|line| line.0);
+        (
+            heights.into_iter().map(|line| line.1).collect(),
+            colors.into_iter().map(|line| line.1).collect(),
+        )
+    }
+}
+
+#[gpui::test]
+fn the_ruler_and_the_lanes_show_the_groups_of_six_eight_apart_from_bars_and_beats(
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    r.count_in(6, 8);
+    r.divide(6);
+    let (heights, colors) = r.lines_of_a_bar();
+    let whole = r.timeline(|t| t.areas.seek.size.height);
+    assert_eq!(heights, [whole, px(6.), px(6.), px(10.), px(6.), px(6.)]);
+    let [bar, beat, _, group, ..] = colors[..] else {
+        panic!("{colors:?}")
+    };
+    assert_eq!(colors, [bar, beat, beat, group, beat, beat]);
+    assert!(bar > group && group > beat, "{colors:?}");
+}
+
+#[gpui::test]
+fn the_lcd_says_which_division_to_take_if_one_does_not_fit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.count_in(6, 8);
+    let button = r.center("menu-division");
+    let away = r.at(BAR, 0);
+    for (division, tip) in [
+        (
+            6,
+            "/6 does not fit 6/8, so only the beats have lines.\n/24 fits and covers every position of /6.",
+        ),
+        (24, "The length of a division"),
+    ] {
+        r.divide(division);
+        for to in [away, button] {
+            (r.cx).simulate_mouse_move(to, None, Modifiers::default());
+            r.cx.executor().advance_clock(Duration::from_secs(1));
+            r.frames();
+        }
+        assert!(r.is_shown(tip), "/{division}");
     }
 }
 
@@ -67,6 +141,7 @@ fn the_division_menu_names_the_note_values_and_what_does_not_fit(cx: &mut TestAp
     r.frames();
     r.count_in(4, 4);
     r.frames();
+    assert!(r.is_shown("menu-division-list"));
     for key in ["down", "down", "down", "enter"] {
         r.press(key, false);
     }

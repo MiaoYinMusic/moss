@@ -178,6 +178,10 @@ mod tests {
             let text = |tick| Position::of(tick, &bars, division).to_string();
             assert_eq!(text((480 + 400) * T), "1 2 1 401");
             assert_eq!(text(4 * 480 * T), "1 5 1 1");
+            // Typed, the second one is the next beat.
+            let typed = |text| parse_position(text, &bars, division, &TempoMap::default());
+            assert_eq!(typed("1 2 1 401"), Some((480 + 400) * T));
+            assert_eq!(typed("1 2 2 1"), Some(2 * 480 * T));
         }
         // Sixteenth triplets have some.
         let text = Position::of((480 + 400) * T, &bars, 160 * T).to_string();

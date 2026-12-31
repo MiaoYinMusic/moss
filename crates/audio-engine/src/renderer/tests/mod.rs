@@ -2022,6 +2022,16 @@ fn a_cycle_and_a_count_in_from_the_middle_of_a_bar_keep_the_accents_of_six_eight
         levels(&audio),
         [0.125, 0.125, 0.25, 0.125, 0.125, 0.25, 0.125, 0.125]
     );
+
+    // After a bar of 4/4, it counts in as the 6/8 that is recorded.
+    let mut song = notes_plan(&[]);
+    song.bars.set(4 * BEAT, signature(6, 8));
+    let mut rig = Rig::new(song);
+    rig.send(Message::Record(4 * BEAT, 1));
+    let audio = rig.run(3 * FRAMES_PER_BEAT, 512);
+    assert_eq!(levels(&audio), [0.25, 0.125, 0.125, 0.25, 0.125, 0.125]);
+    let is_bar: Vec<_> = accents(&audio).iter().map(|click| click.2).collect();
+    assert_eq!(is_bar, [true, false, false, false, false, false]);
 }
 
 #[test]
