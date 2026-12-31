@@ -18,7 +18,6 @@ const LEADER: u32 = 0xb4c0bb80; // From a grip to its name.
 pub(in crate::effect_panel) enum Side {
     Right,
     Left,
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     Above,
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     Below,
@@ -37,6 +36,8 @@ pub(in crate::effect_panel) struct Name {
     /// It has no effect now.
     pub is_quiet: bool,
     pub side: Side,
+    /// Nothing lies on the place of one, but another name can lie where a layer of sound ends.
+    pub has_grip: bool,
     /// The color of the values, such as that of the layer that they belong to.
     pub ink: u32,
     /// It can stand anywhere in here. Far from its grip a line leads to it. Without bounds it
@@ -47,6 +48,11 @@ pub(in crate::effect_panel) struct Name {
 impl Name {
     pub fn side(mut self, side: Side) -> Self {
         self.side = side;
+        self
+    }
+
+    pub fn without_grip(mut self) -> Self {
+        self.has_grip = false;
         self
     }
 
@@ -111,6 +117,7 @@ pub(in crate::effect_panel) fn names(names: Vec<Name>, taken: Vec<Rect>) -> Canv
         let grips = names.iter().zip(&lines).map(|(name, line)| Grip {
             at: name.at,
             name: size(line.width + px(2. * INSET), px(LINE)),
+            has_grip: name.has_grip,
             is_held: name.is_held,
             side: name.side,
             bounds: name.bounds,
@@ -140,6 +147,7 @@ pub(in crate::effect_panel) fn names(names: Vec<Name>, taken: Vec<Rect>) -> Canv
 struct Grip {
     at: Pos,
     name: Size<Pixels>,
+    has_grip: bool,
     is_held: bool,
     side: Side,
     bounds: Option<Rect>,
@@ -148,7 +156,8 @@ struct Grip {
 /// Names clear the grips, each other and what is `taken`. That of a grip in the hand comes first.
 fn name_places(grips: &[Grip], mut taken: Vec<Rect>, within: Rect) -> Vec<(usize, Rect)> {
     // Even a grip later in the list needs its whole target free.
-    taken.extend(grips.iter().map(|grip| target(grip.at)));
+    let real = grips.iter().filter(|grip| grip.has_grip);
+    taken.extend(real.map(|grip| target(grip.at)));
     let mut order: Vec<_> = grips.iter().enumerate().collect();
     order.sort_by_key(|(_, grip)| !grip.is_held);
     let mut placed = Vec::new();
@@ -261,6 +270,7 @@ mod tests {
         Grip {
             at: point(px(x), px(y)),
             name: size(px(width), px(height)),
+            has_grip: true,
             is_held: false,
             side: Side::Right,
             bounds: None,
@@ -273,6 +283,19 @@ mod tests {
             places[index] = Some(place);
         }
         places
+    }
+
+    #[test]
+    fn a_name_can_lie_where_a_layer_without_a_grip_ends() {
+        let (layer, grip) = (grip(20., 50., 40., 10.), grip(50., 50., 40., 10.));
+        let within = rect(0., 0., 200., 100.);
+        let beside = Some(rect(34., 45., 40., 10.));
+        assert_ne!(places(&[layer, grip], &[], within)[0], beside);
+        let other = Grip {
+            has_grip: false,
+            ..grip
+        };
+        assert_eq!(places(&[layer, other], &[], within)[0], beside);
     }
 
     #[test]
