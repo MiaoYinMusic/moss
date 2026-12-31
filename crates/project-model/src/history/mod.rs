@@ -442,6 +442,31 @@ impl History {
         steps
     }
 
+    /// What Go Back has taken out of the song, where it has not been undone itself.
+    fn left_by_go_back(&self, undone: &Undone) -> HashSet<ChangeId> {
+        let steps = self.in_order();
+        let mut left = HashSet::new();
+        // From the end, because one can have taken another one out.
+        for (place, step) in steps.iter().enumerate().rev() {
+            let back = &step.change;
+            if let ChangeKind::GoBack(to) = back.kind
+                && !left.contains(&back.id)
+                && !undone.is_whole(back.id)
+                && !self.taken_back.contains_key(&back.id)
+                && let Some(to) = steps.iter().position(|step| step.change.id == to)
+            {
+                let between = steps.get(to + 1..place).unwrap_or_default();
+                let was_there = between.iter().filter(|step| {
+                    let number = step.number_here_or_before();
+                    step.change.author.person == back.author.person
+                        || number.is_some_and(|number| number <= back.seen)
+                });
+                left.extend(was_there.map(|step| step.change.id));
+            }
+        }
+        left
+    }
+
     /// Who else has deleted these, the newest of them for each. If all who had made it have
     /// taken that back, it counts, too. Not if it has been there again since, as after Go Back.
     fn other_deletes(
@@ -2097,12 +2122,14 @@ impl Editor {
         let Some(last) = fields.values().map(|&(_, now)| now).max() else {
             return Ok(());
         };
+        let left = self.history.left_by_go_back(undone);
         let changes = self.history.steps.iter().map(|step| &step.change);
         let crossed = changes
             .filter(|change| {
                 id < change.id
                     && change.id < last
                     && !undone.is_whole(change.id)
+                    && !left.contains(&change.id)
                     && !self.history.taken_back.contains_key(&change.id)
                     && match change.kind {
                         ChangeKind::Undo(_) | ChangeKind::Automatic => false,

@@ -545,6 +545,79 @@ fn undoing_a_gain_from_history_cannot_cross_a_gain_hidden_by_undo() {
     }
 }
 
+/// Go Back has taken that gain away, as an undo would have.
+#[test]
+fn undoing_an_older_gain_from_history_can_cross_a_gain_that_go_back_took_away() {
+    for is_changed_again in [false, true] {
+        let (mut band, _, clip) = pair();
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        band.sync_all();
+        let anna = &mut band.editors[0];
+        anna.go_back_to(first).unwrap();
+        assert_eq!(anna.project().clip(clip).unwrap().gain_db, -3.0);
+        if is_changed_again {
+            anna.set_clip_gain(&[clip], -9.0).unwrap();
+        }
+
+        anna.undo_changes(&[first]).unwrap();
+        band.sync_all();
+        for editor in &band.editors {
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, 0.0);
+        }
+    }
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_cannot_cross_a_gain_that_go_back_left() {
+    // Go Back to Ben's gain, an undone Go Back to the one before, and one that did not know it.
+    for case in ["kept", "undone", "unknown"] {
+        let (mut band, _, clip) = pair();
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        let bens_gain = band.editors[1].history().last().unwrap().id;
+        if case == "unknown" {
+            band.editors[0].set_clock_correction(1000);
+        } else {
+            band.sync_all();
+        }
+        let anna = &mut band.editors[0];
+        anna.set_clip_gain(&[clip], -9.0).unwrap();
+        anna.go_back_to(if case == "kept" { bens_gain } else { first })
+            .unwrap();
+        if case == "undone" {
+            undo(anna).unwrap();
+        }
+        // The gain of Ben gets its number first.
+        band.sync(1);
+        band.sync_all();
+        let expected = match case {
+            "kept" => -6.0,
+            "undone" => -9.0,
+            _ => -3.0,
+        };
+        assert_eq!(
+            band.editors[0].project().clip(clip).unwrap().gain_db,
+            expected
+        );
+
+        let result = band.editors[0].undo_changes(&[first]);
+        assert!(
+            matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+                if who == "Ben" && *id == bens_gain),
+            "{case}: {result:?}"
+        );
+        band.sync_all();
+        for editor in &band.editors {
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, expected);
+        }
+    }
+}
+
 #[test]
 fn undoing_twice_in_a_row_is_not_taken_for_somebody_else() {
     let (mut band, track, clip) = pair();
