@@ -1,6 +1,8 @@
 //! Notices when the user has changed the settings of a plugin, and puts them into
 //! the store.
 
+#[cfg(test)]
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
@@ -46,6 +48,9 @@ pub(in crate::sounds) struct PluginStateSaver {
     /// Read again after the current snapshot. An older reply can have the same change count.
     look_after_pending: bool,
     has_complained: bool,
+    after_refusal: bool,
+    #[cfg(test)]
+    hold_next_write: Option<(Sender<()>, Receiver<()>)>,
 }
 
 enum First {
@@ -91,7 +96,33 @@ impl PluginStateSaver {
             is_look: false,
             look_after_pending: false,
             has_complained: false,
+            after_refusal: false,
+            #[cfg(test)]
+            hold_next_write: None,
         }
+    }
+
+    pub(super) fn after_refusal(plugin: &dyn LoadedPlugin, now: Instant) -> Self {
+        let mut keeper = Self::new(plugin, true, now);
+        keeper.after_refusal = true;
+        keeper
+    }
+
+    pub(super) fn discard_pending(&mut self, plugin: &dyn LoadedPlugin, now: Instant) {
+        self.step = Step::Idle;
+        self.first = First::Done;
+        self.author = None;
+        self.hurry = None;
+        self.look_after_pending = false;
+        self.schedule = Schedule::new(plugin.changes(), now);
+    }
+
+    #[cfg(test)]
+    pub(in crate::sounds) fn hold_next_write(&mut self) -> (Receiver<()>, Sender<()>) {
+        let (started, snapshot) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        self.hold_next_write = Some((started, held));
+        (snapshot, release)
     }
 
     pub fn is_baseline(&self, bytes: &[u8]) -> bool {
@@ -226,6 +257,7 @@ impl PluginStateSaver {
                 } => match file.poll() {
                     Some(Ok(file)) => {
                         self.is_restless = false;
+                        self.after_refusal = false;
                         self.known = Some(bytes);
                         self.finish(plugin, changes, now);
                         self.has_settings = true;
@@ -284,8 +316,15 @@ impl PluginStateSaver {
             }
             bytes = ordered;
         }
+        let unreported = changes == self.schedule.saved;
+        if self.after_refusal && unreported && self.author.is_none() && self.known.is_none() {
+            // The first readable state can still be the sound left by the refusal.
+            self.known = Some(bytes);
+            self.finish(plugin, changes, now);
+            return Step::Idle;
+        }
         // Some settings are different each time, also if nobody has turned anything.
-        let is_by_hand = self.was_open && !(self.is_look && changes == self.schedule.saved);
+        let is_by_hand = self.was_open && !(unreported && (self.is_look || self.after_refusal));
         // Who has tried out something and gone back to the first sound has chosen it.
         // A newer version of the plugin may start with another one.
         let is_chosen = is_by_hand && !self.has_settings;
@@ -305,8 +344,17 @@ impl PluginStateSaver {
             return Step::Idle;
         }
         let (store, content) = (store.clone(), bytes.clone());
+        #[cfg(test)]
+        let held = self.hold_next_write.take();
         Step::Writing {
-            file: Task::start(move |_| Ok(file_hash(store.put_bytes(&content, "state")?))),
+            file: Task::start(move |_| {
+                #[cfg(test)]
+                if let Some((started, held)) = held {
+                    let _ = started.send(());
+                    let _ = held.recv();
+                }
+                Ok(file_hash(store.put_bytes(&content, "state")?))
+            }),
             bytes,
             changes,
         }

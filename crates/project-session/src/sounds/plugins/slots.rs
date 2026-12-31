@@ -293,7 +293,7 @@ impl Slots {
                 live.bypassed = slot.bypassed;
                 live.is_in_files =
                     in_files.contains(&slot.id) || needs_file && slot.device.is_instrument();
-                live.settings = slot.state;
+                live.request_settings(slot.state, core.editor.slot_state_revision(slot.id), now);
                 live.first_is_due |= plugin.is_some()
                     && slot.state.is_none()
                     && !self.unset_at_open.contains(&slot.id)
@@ -622,12 +622,19 @@ impl Slots {
     // ---- settings -------------------------------------------------------------
 
     pub fn look_in_open_editors(&mut self, core: &Core) {
-        let (project, me) = (core.editor.project(), core.editor.me());
         for live in &mut self.live {
-            if project.slot(live.slot).is_some_and(|slot| {
-                slot.state == live.settings && slot.owner.is_none_or(|owner| owner == me)
-            }) {
+            if live.request_is_current(&core.editor) {
                 live.look_in_open_editor();
+            }
+        }
+    }
+
+    /// Closing can save settings before a normal tick has followed the latest edits.
+    pub fn discard_superseded_saves(&mut self, core: &Core) {
+        let now = Instant::now();
+        for live in &mut self.live {
+            if live.is_mine && !live.request_is_current(&core.editor) {
+                live.discard_save(now);
             }
         }
     }
@@ -816,12 +823,15 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             return live.stop(Phase::Failed(why));
         }
         Event::First(settings) => {
+            if !live.request_is_current(&core.editor) {
+                return None;
+            }
             match core.editor.set_first_state(live.slot, settings) {
                 Ok(()) => {
                     // It may have been removed meanwhile.
                     let slot = core.editor.project().slot(live.slot);
                     if slot.is_some_and(|slot| slot.state == Some(settings)) {
-                        live.saved(settings);
+                        live.saved(settings, &core.editor);
                         core.profile.plugin_saved(&core.editor, live.slot);
                     }
                 }
@@ -830,12 +840,7 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
         }
         Event::Changed(settings, by) => {
             // Undo or a collaborator can change the slot before the next normal tick.
-            if core
-                .editor
-                .project()
-                .slot(live.slot)
-                .is_none_or(|slot| slot.state != live.settings)
-            {
+            if !live.request_is_current(&core.editor) {
                 return None;
             }
             let save = |e: &mut moss_project_model::Editor| e.set_slot_state(live.slot, settings);
@@ -846,7 +851,7 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             };
             match result {
                 Ok(()) => {
-                    live.saved(settings);
+                    live.saved(settings, &core.editor);
                     core.profile.plugin_saved(&core.editor, live.slot);
                 }
                 Err(error @ EditError::Disk(_)) => {

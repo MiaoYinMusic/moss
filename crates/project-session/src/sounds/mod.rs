@@ -640,6 +640,7 @@ impl crate::Session {
 
     /// Wait for pending settings and, when closing, imports.
     pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
+        self.sounds.slots.discard_superseded_saves(&self.core);
         self.sounds.slots.hurry();
         let mut changed = false;
         let mut patience = Patience::new(self.sounds.slots.unsaved(), Instant::now());

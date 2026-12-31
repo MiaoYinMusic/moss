@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use moss_audio_engine::AudioProcessor;
-use moss_media_files::{Format, write_wav};
+use moss_media_files::{Format, Hash, write_wav};
 use moss_plugin_host::{
     AudioConfig, Health, KeyPress,
     ParameterEdit::{Moved, Released, Touched},
@@ -1888,6 +1888,215 @@ fn closing_after_undo_discards_a_pending_snapshot_of_the_previous_state() {
 
     stage.rig.open();
     assert_eq!(state(&stage.rig, slot), original);
+}
+
+fn plugin_with_history() -> (Stage, SlotId, ChangeId, FileHash) {
+    let mut stage = Stage::new();
+    let (_, slot) = stage.rig.add_instrument("Keys");
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until(
+        "the first settings are saved and the window is open",
+        |session| state(session, slot).is_some() && session.slot_state(slot).window_is_open,
+    );
+    let first = state(&stage.rig, slot);
+    stage.rig.plugin().turn_knob(5);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the first sound is saved in History", |session| {
+        state(session, slot) != first
+    });
+    let a = state(&stage.rig, slot).unwrap();
+    let at_a = stage.rig.history().last().unwrap().id;
+    stage.rig.plugin().turn_knob(7);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the second sound is saved in History", |session| {
+        state(session, slot) != Some(a)
+    });
+    (stage, slot, at_a, a)
+}
+
+fn hold_knob_save(stage: &mut Stage, slot: SlotId) -> std::sync::mpsc::Sender<()> {
+    use super::plugins::live_instance::Phase;
+
+    let live = stage
+        .rig
+        .sounds
+        .slots
+        .live
+        .iter_mut()
+        .find(|live| live.slot == slot)
+        .unwrap();
+    let Phase::Running(running) = &mut live.phase else {
+        panic!("the plug-in is running");
+    };
+    let (snapshot, release) = running.keeper.as_mut().unwrap().hold_next_write();
+    stage.rig.plugin().turn_knob(9);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the snapshot has reached the file task", |_| {
+        snapshot.try_recv().is_ok()
+    });
+    assert!(!stage.rig.sounds.slots.is_saved());
+    release
+}
+
+fn wait_for_held_save(stage: &mut Stage, files: &[Hash]) {
+    stage.until(
+        "the held snapshot is written and the slot settles",
+        |session| {
+            session.core.store.list().unwrap().as_slice() != files
+                && session.sounds.slots.is_settled()
+                && session.sounds.slots.is_saved()
+        },
+    );
+}
+
+fn refusal_is_reported(session: &Session) -> bool {
+    session.core.changed.notices.iter().any(|notice| {
+        notice.text.contains("keeps the sound that it had")
+            && notice.text.contains("it has no sample")
+    })
+}
+
+#[test]
+fn a_refused_history_restore_keeps_its_choice_after_a_pending_save() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let files = stage.rig.core.store.list().unwrap();
+    let plugin = stage.rig.plugin();
+    let write = hold_knob_save(&mut stage, slot);
+    plugin.refuse_load.set(true);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+    stage.until("the refusal is reported", refusal_is_reported);
+    assert_eq!(plugin.knob(), 9);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+
+    drop(write);
+    wait_for_held_save(&mut stage, &files);
+    stage.rig.finish_open_plugin_settings(false);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
+
+    plugin.turn_knob(11);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the next deliberate edit is saved", |session| {
+        state(session, slot) != Some(a)
+    });
+    let saved = state(&stage.rig, slot).unwrap();
+    let path = stage.rig.core.store.path(&media_hash(saved)).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), [1, 11, 1]);
+
+    plugin.refuse_load.set(false);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    stage.until("the plug-in takes the old sound this time", |_| {
+        plugin.knob() == 5
+    });
+    assert_eq!(state(&stage.rig, slot), Some(a));
+}
+
+#[test]
+fn returning_to_the_last_sound_discards_the_save_from_before_a_restore() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let b = state(&stage.rig, slot);
+    let at_b = stage.rig.history().last().unwrap().id;
+    let path = stage.rig.core.store.path(&media_hash(a)).unwrap();
+    std::fs::rename(path, stage.rig.folder().join("A.state")).unwrap();
+    let files = stage.rig.core.store.list().unwrap();
+    let write = hold_knob_save(&mut stage, slot);
+    stage.is_shared = true;
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    stage.until("the requested settings are missing", |session| {
+        session.sounds.missing() == [a]
+    });
+
+    stage.rig.edit(|e| e.go_back_to(at_b)).unwrap();
+    let history = stage.rig.history();
+    drop(write);
+    wait_for_held_save(&mut stage, &files);
+    assert_eq!(state(&stage.rig, slot), b);
+    assert_eq!(stage.rig.history(), history);
+    assert_eq!(stage.rig.plugin().knob(), 7);
+}
+
+#[test]
+fn undoing_a_history_restore_before_the_next_tick_discards_the_older_save() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let b = state(&stage.rig, slot);
+    let files = stage.rig.core.store.list().unwrap();
+    let write = hold_knob_save(&mut stage, slot);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    let restore = stage.rig.history().last().unwrap().id;
+    stage.rig.undo_changes(&[restore]).unwrap();
+    assert_eq!(state(&stage.rig, slot), b);
+    let history = stage.rig.history();
+
+    drop(write);
+    wait_for_held_save(&mut stage, &files);
+    assert_eq!(state(&stage.rig, slot), b);
+    assert_eq!(stage.rig.history(), history);
+    assert_eq!(stage.rig.plugin().knob(), 7);
+}
+
+#[test]
+fn closing_before_the_next_tick_does_not_wait_for_the_superseded_save() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let files = stage.rig.core.store.list().unwrap();
+    let write = hold_knob_save(&mut stage, slot);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+
+    stage.rig.close();
+    drop(write);
+    stage.rig.open();
+    wait_for_held_save(&mut stage, &files);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
+}
+
+#[test]
+fn closing_keeps_the_refused_history_choice_when_the_baseline_could_not_be_read() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let plugin = stage.rig.plugin();
+    plugin.refuse_load.set(true);
+    plugin.saving.set(Saving::Refused);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+    stage.until("the refusal is reported", refusal_is_reported);
+    assert_eq!(plugin.knob(), 7);
+    plugin.saving.set(Saving::Works);
+    plugin.refuse_load.set(false);
+    stage.rig.close();
+
+    stage.rig.open();
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
+}
+
+#[test]
+fn a_history_restore_discards_an_agent_snapshot_that_still_waits_for_its_turn() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    stage.until("its knobs are known", |session| {
+        session.plugin_parameters(slot).is_some()
+    });
+    let plugin = stage.rig.plugin();
+    plugin.delay_set.set(true);
+    let by = stage.rig.agent_edit("Helper", "Turn Knobs");
+    let task = by.agent.task;
+    stage
+        .rig
+        .set_plugin_parameters_for(slot, &[(7, 0.4)], by)
+        .unwrap();
+    assert!(stage.rig.parameter_edit_pending(slot, task));
+    plugin.refuse_load.set(true);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+    stage.until("the refusal is reported", refusal_is_reported);
+    plugin.delay_set.set(false);
+    stage.until("the earlier turn is settled", |session| {
+        !session.parameter_edit_pending(slot, task)
+    });
+    assert_eq!(plugin.knob(), 7);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
 }
 
 #[test]
