@@ -419,7 +419,7 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         return root.child(editor);
     }
     let quiet = is_quiet(params, id);
-    let large = ring.large();
+    let large = ring.large() || slot.leads;
     let ink = if params.holds(id) {
         signal(on, HELD_TEXT)
     } else {
@@ -469,6 +469,7 @@ pub(in crate::effect_panel) struct Slot {
     pub(super) id: u16,
     ring: Ring,
     is_level: bool,
+    leads: bool,
     width: Option<f32>,
     beside: Vec<AnyElement>,
 }
@@ -479,6 +480,7 @@ impl Slot {
             id,
             ring,
             is_level: false,
+            leads: false,
             width: None,
             beside: Vec::new(),
         }
@@ -487,6 +489,12 @@ impl Slot {
     /// An amount of sound, such as the level of a drum: its arc fills from the left end.
     pub fn level(mut self) -> Self {
         self.is_level = true;
+        self
+    }
+
+    /// One of the main knobs, also where the window has no room for a large ring.
+    pub fn leads(mut self) -> Self {
+        self.leads = true;
         self
     }
 
@@ -827,15 +835,24 @@ fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
 
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(params, id, 4., |button| button.flex_1())
+}
+
+/// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
+pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(params, id, 2., |button| button.w(px(24.)).px_0())
+}
+
+fn tabs_of(params: &Parameters, id: u16, gap: f32, size: impl Fn(Div) -> Div) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
         .relative()
         .flex()
-        .gap(px(4.))
+        .gap(px(gap))
         .children(params.place(id));
     params.each_item(frame, id, |label, is_lit| {
         let dot = automation(params, id, true).filter(|_| is_lit);
-        button(is_lit, quiet).flex_1().child(label).children(dot)
+        size(button(is_lit, quiet)).child(label).children(dot)
     })
 }
 
