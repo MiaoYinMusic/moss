@@ -6,6 +6,7 @@ use moss_project_session::wave_synth::{Part, pair};
 fn hold(panels: &Entity<Panels>, ids: &[u16], cx: &mut VisualTestContext) {
     let hands = ids.iter().map(|&id| ((SLOT, id), "Anna".into()));
     panels.update(cx, |panels, cx| panels.set_hands(hands.collect(), cx));
+use crate::effect_panel::family::homes::said;
     cx.run_until_parked();
 }
 
@@ -14,6 +15,10 @@ fn has_dot(cx: &mut VisualTestContext) -> bool {
 }
 
 /// A drawn LFO, so that its points can be held too, and the amount of a pair.
+fn is_said(cx: &mut VisualTestContext) -> bool {
+    said(cx).contains(t!("Somebody else is in there"))
+}
+
 fn with_points_and_a_pair() -> PanelData {
     let mut data = data();
     data.values.extend([(4400, 6.), (4410, 1.)]);
@@ -71,6 +76,8 @@ fn a_closed_page_says_that_somebody_is_in_it(cx: &mut TestAppContext) {
             let tag = find(cx, format!("hand-{id}"));
             // All four letters, even at a point that is smaller than them.
             assert!(
+        assert!(!is_said(cx), "{page}");
+        let mut doors = 0;
                 tag.is_none_or(|tag| tag.size.width > px(30.)),
                 "{page}: {id} {tag:?}"
             );
@@ -82,3 +89,9 @@ fn a_closed_page_says_that_somebody_is_in_it(cx: &mut TestAppContext) {
         }
     }
 }
+            // Each door says it in the same way, so one number of a group is enough.
+            if has_dot && (id % 100 == 0 || id == amount) {
+                assert!(is_said(cx), "{page}: {id}");
+                doors += 1;
+            }
+        assert!(doors > 0, "{page}");

@@ -576,6 +576,9 @@ impl Panel {
             .aria_numeric_value(m.amount)
             .aria_min_numeric_value(-100.)
             .aria_max_numeric_value(100.)
+            .when_some(params.description(&[id]), |handle, description| {
+                handle.aria_description(description)
+            })
             .cursor(CursorStyle::ResizeLeftRight)
             // The wheel is for the list.
             .on_any_mouse_down(cx.listener(move |p, e: &MouseDownEvent, w, cx| {

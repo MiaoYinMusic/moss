@@ -125,13 +125,16 @@ impl Parameters {
         }
     }
 
-    pub(super) fn description(&self, id: u16) -> Option<String> {
+    /// What a screen reader says of the control for these numbers besides its value. Of a grip that
+    /// turns two, somebody else can hold either.
+    pub fn description(&self, ids: &[u16]) -> Option<String> {
+        let id = *ids.first()?;
         let mut words = Vec::new();
         words.extend(self.hint(None, &[id]));
         if self.automated.contains(&id) {
             words.push(crate::t!("Automated").into());
         }
-        if let Some(who) = self.note(id).and_then(|note| note.hand.as_ref()) {
+        if let Some(who) = ids.iter().find_map(|&id| self.hand(id)) {
             words.push(crate::t!("{who} is turning this control", who));
         }
         (!words.is_empty()).then(|| words.join(crate::t!(", " as list)))

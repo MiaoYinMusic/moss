@@ -581,7 +581,8 @@ impl Panel {
             .top(px(3.))
             .right(px(3.))
             .child(look::hand_dot());
-        let dot = self.has_hand_behind(open).then_some(dot);
+        let has_hand = self.has_hand_behind(open);
+        let dot = has_hand.then_some(dot);
         let marks = self
             .rings
             .as_ref()
@@ -592,7 +593,8 @@ impl Panel {
             };
             canvas(|_, _, _| (), note).absolute().inset_0()
         });
-        named(element.children(door).children(dot), id, text).on_mouse_down(
+        let button = named(element.children(door).children(dot), id, text);
+        look::say_hand(button, has_hand).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |p, _, _, cx| p.go(open, cx)),
         )

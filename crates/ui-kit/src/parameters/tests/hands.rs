@@ -54,14 +54,14 @@ fn a_number_is_in_use_from_the_press_until_it_is_over(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_frame_and_a_name_stand_where_somebody_else_is(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
+    let anna = || Note {
+        hand: Some("Anna".into()),
+        ..Note::default()
+    };
     let mut show = |is_framed: bool, held: &[u16]| {
         view.update(cx, |p, cx| {
             p.is_framed = is_framed;
-            let note = Note {
-                hand: Some("Anna".into()),
-                ..Note::default()
-            };
-            p.set_notes(held.iter().map(|&id| (id, note.clone())).collect());
+            p.set_notes(held.iter().map(|&id| (id, anna())).collect());
             cx.notify();
         });
         cx.run_until_parked();
@@ -77,6 +77,11 @@ fn a_frame_and_a_name_stand_where_somebody_else_is(cx: &mut TestAppContext) {
     assert_eq!(show(true, &[2007]), [false, true, false]);
     assert_eq!(show(true, &[2008]), [false, false, true]);
     assert_eq!(show(true, &[]), [false; 3]);
+
+    let said = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).description(&[2007, 2008]));
+    assert_eq!(said(cx), None);
+    view.update(cx, |p, _| p.set_notes([(2008, anna())].into()));
+    assert!(said(cx).unwrap().contains("Anna"), "the second of a grip");
 }
 
 #[gpui::test]

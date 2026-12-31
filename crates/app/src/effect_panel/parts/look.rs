@@ -741,7 +741,14 @@ pub(in crate::effect_panel) fn hand_dot() -> Div {
     dot.flex_none().size(px(6.)).rounded_full().bg(VIOLET)
 }
 
-/// The same for a button, which is only as wide as its name: over its upper corner.
+/// The same for a screen reader, which does not see the dot.
+pub(in crate::effect_panel) fn say_hand(button: Stateful<Div>, has_hand: bool) -> Stateful<Div> {
+    button.when(has_hand, |button| {
+        button.aria_description(t!("Somebody else is in there"))
+    })
+}
+
+/// The name for a button, which is only as wide as its own: over its upper corner.
 fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
     params.hand_over_corner(id, 8.)
 }

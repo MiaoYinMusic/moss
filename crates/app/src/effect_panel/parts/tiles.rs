@@ -197,7 +197,7 @@ pub(in crate::effect_panel) fn controls(
                 let dot = placed((at.2 - 8., 2., 6., 6.));
                 let dot = dot.child(look::hand_dot());
                 placed(at)
-                    .child(button(panel, n, it, n == part, cx))
+                    .child(look::say_hand(button, has_dot(n)))
                     .children(has_dot(n).then_some(dot))
             });
             let close = over::cross(panel, "part-close", cx, |p, cx| {
@@ -290,6 +290,7 @@ fn tile(
         })
         .children(lines);
     let face = named(face, key_of(part), name).aria_value(value);
+    let face = look::say_hand(face, has_hand);
     placed(at).child(opens(panel, face, part, cx))
 }
 

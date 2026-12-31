@@ -247,7 +247,7 @@ impl Parameters {
             .debug_selector(|| key.clone())
             .accessibility_id(key.clone())
             .aria_label(label)
-            .when_some(self.description(id), |button, description| {
+            .when_some(self.description(ids), |button, description| {
                 button.aria_description(description)
             })
             .map(|button| {

@@ -114,10 +114,25 @@ fn without_dot(
                     "{} × {}: in {here:?} nothing says that somebody is at {name} in {there:?}",
                     layout.width, layout.height
                 ));
+            } else if !said(cx).contains(t!("Somebody else is in there")) {
+                faults.push(format!(
+                    "{} × {}: in {here:?} a reader does not hear of the dot for {there:?}",
+                    layout.width, layout.height
+                ));
             }
         }
     }
     faults
+}
+
+/// All that a screen reader can say of the window.
+pub(in crate::effect_panel) fn said(cx: &mut VisualTestContext) -> String {
+    cx.simulate_accessibility_activation();
+    cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.debug_a11y_tree_json().unwrap()
+    })
 }
 
 fn show_hands(panels: &Entity<Panels>, ids: &[u16], cx: &mut VisualTestContext) {

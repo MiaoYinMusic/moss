@@ -293,7 +293,7 @@ impl Panel {
             .child(look::hand_dot());
         let face = face.children(has_hand.then_some(dot));
         let text = format!("wave-effect-{id}");
-        let button = named(face, text, name)
+        let button = look::say_hand(named(face, text, name), has_hand)
             .role(gpui::Role::Tab)
             .aria_selected(is_open)
             .hover(lit_softly)
