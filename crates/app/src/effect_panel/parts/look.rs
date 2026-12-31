@@ -744,8 +744,14 @@ pub(in crate::effect_panel) fn hand_tag(params: &Parameters, id: u16) -> Option<
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(0x151219))
             .bg(VIOLET)
+            .debug_selector(move || format!("hand-{id}"))
             .child(name),
     )
+}
+
+/// The same for a button, which is only as wide as its name: over its upper corner.
+fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
+    hand_tag(params, id).map(|tag| tag.absolute().top(px(-8.)).right(px(-3.)))
 }
 
 fn field(background: u32, inset: f32, quiet: bool) -> Div {
@@ -786,7 +792,7 @@ pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) 
         .children(params.place(id))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
 }
 
@@ -831,10 +837,12 @@ pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
         .flex()
         .gap(px(4.))
         .children(params.place(id));
-    params.each_item(frame, id, |label, is_lit| {
-        let dot = automation(params, id, true).filter(|_| is_lit);
-        button(is_lit, quiet).flex_1().child(label).children(dot)
-    })
+    params
+        .each_item(frame, id, |label, is_lit| {
+            let dot = automation(params, id, true).filter(|_| is_lit);
+            button(is_lit, quiet).flex_1().child(label).children(dot)
+        })
+        .children(hand_on_corner(params, id))
 }
 
 /// The same for a switch that lets one hear something else than the sound, such as the detector:
@@ -856,7 +864,7 @@ pub(in crate::effect_panel) fn monitor(
         .children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
 }
 
