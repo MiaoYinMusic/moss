@@ -33,7 +33,7 @@ const UNDER: &str = "under";
 pub(super) const SPAN: [&str; 2] = [ABOVE, UNDER];
 /// How many seconds a percent of Decay is. While a hand pulls it, each new wave says it a little
 /// differently.
-pub(super) const OF_DECAY: &str = "of decay";
+pub(super) const OF_DECAY: &str = "decay";
 
 /// How wide the axis of the strike is, and how far from the left side of its frame it begins.
 pub(super) const WIDE: f32 = 400.;
@@ -290,7 +290,8 @@ impl Alive for Beat {
     fn hear(&mut self, news: &News, open: Open) -> Wants {
         let strike = self.strike.as_ref();
         let strike = strike.filter(|strike| strike.pad == chosen(open));
-        let end = strike.map_or(0., |strike| strike.end());
+        // While it is still being made, nobody knows where it ends.
+        let end = strike.map_or(f64::INFINITY, |strike| strike.end());
         Wants::pictures(self.heard.hear(news, open, end))
     }
 

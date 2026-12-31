@@ -1341,6 +1341,9 @@ msgstr "选取服务器…"
 msgid "Choose Share again when you reopen this project."
 msgstr "重新打开这个项目后，请再次选取“共享”。"
 
+msgid "Choose Sound…"
+msgstr "选取声音…"
+
 msgid "Choose Together. Others join automatically unless they’re playing or recording."
 msgstr "选“一起”，其他人会自动加入，正在播放或录音的人除外。"
 
@@ -1714,6 +1717,9 @@ msgstr "拷贝标记"
 msgid "Copy Notes"
 msgstr "拷贝音符"
 
+msgid "Copy Pad"
+msgstr "拷贝鼓垫"
+
 msgid "Copy Region"
 msgstr "拷贝片段"
 
@@ -1917,6 +1923,9 @@ msgstr "循环模式"
 
 msgid "Cycle Range"
 msgstr "循环范围"
+
+msgid "Cymbals"
+msgstr "镲片"
 
 msgid "Cymbals with less of the drums"
 msgstr "突出镲片，减少鼓声"
@@ -3169,6 +3178,9 @@ msgctxt "preset"
 msgid "Hat Doubles"
 msgstr "踏钹加倍"
 
+msgid "Hats"
+msgstr "踏钹"
+
 msgid "Hats and percussion, from side to side"
 msgstr "踏钹和打击乐，左右来回"
 
@@ -3736,6 +3748,9 @@ msgstr "底鼓冲击"
 msgid "Kick drum without the rest of the kit"
 msgstr "没有其他鼓的底鼓"
 
+msgid "Kicks"
+msgstr "底鼓"
+
 msgid "Kind"
 msgstr "类型"
 
@@ -3747,6 +3762,9 @@ msgstr "套鼓驱动"
 
 msgid "Kit Level"
 msgstr "套鼓电平"
+
+msgid "Kits"
+msgstr "套鼓"
 
 msgid "Kits that sound programmed. They play a little later"
 msgstr "听起来像编程的鼓组。会稍晚一点"
@@ -5941,6 +5959,9 @@ msgstr "粘贴和弦"
 msgid "Paste Notes"
 msgstr "粘贴音符"
 
+msgid "Paste Pad"
+msgstr "粘贴鼓垫"
+
 msgid "Paste Pitch Notes"
 msgstr "粘贴 Flex Pitch 音符"
 
@@ -5996,6 +6017,9 @@ msgstr "每个轨道一个"
 
 msgid "Per Track Equally"
 msgstr "按轨道统一"
+
+msgid "Percussion"
+msgstr "打击乐"
 
 msgctxt "preset"
 msgid "Percussion"
@@ -6776,6 +6800,9 @@ msgstr "请还原其中一个的 Flex 编辑"
 msgid "Reset Keyboard Transpose"
 msgstr "还原键盘移调"
 
+msgid "Reset Pad"
+msgstr "还原鼓垫"
+
 msgid "Reset Pitch"
 msgstr "还原音高"
 
@@ -6894,6 +6921,9 @@ msgstr "右侧到两边"
 
 msgid "Rim"
 msgstr "鼓边"
+
+msgid "Rim & Clap"
+msgstr "鼓边与拍手"
 
 msgctxt "drawing"
 msgid "Rise"
@@ -7640,6 +7670,9 @@ msgstr "小军鼓：一击变三击"
 msgid "Snare, two strokes for one"
 msgstr "小军鼓：一击变两击"
 
+msgid "Snares"
+msgstr "小军鼓"
+
 msgid "Snares on keys 38 to 40. The clap on 39 of Drums rolls, too"
 msgstr "38 到 40 号键的小军鼓。Drums 在 39 上的拍手也会滚奏"
 
@@ -7793,6 +7826,9 @@ msgstr "声音"
 msgctxt "synth"
 msgid "Sound"
 msgstr "音色"
+
+msgid "Sounds"
+msgstr "声音"
 
 msgid "Source"
 msgstr "来源"
@@ -9188,6 +9224,9 @@ msgstr "开关通道条独奏"
 
 msgid "Toggle Track Record Enable"
 msgstr "开关轨道录音启用"
+
+msgid "Toms"
+msgstr "嗵嗵鼓"
 
 msgctxt "preset"
 msgid "Toms"
