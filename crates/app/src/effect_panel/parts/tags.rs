@@ -4,8 +4,8 @@ use super::look::{DIM, HELD_TEXT, INK, VIOLET};
 use crate::effect_panel::{Pos, Rect};
 use crate::widgets::editor_paint::path;
 use gpui::{
-    Canvas, ContentMask, FontWeight, Hsla, Pixels, SharedString, Size, TextAlign, TextRun, canvas,
-    fill, point, px, rgb, rgba, size,
+    Canvas, ContentMask, Div, FontWeight, Hsla, Pixels, SharedString, Size, TextAlign, TextRun,
+    canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 
 const LINE: f32 = 16.;
@@ -52,6 +52,23 @@ impl Name {
     pub fn within(mut self, bounds: Rect) -> Self {
         self.bounds = Some(bounds);
         self
+    }
+
+    /// The words as texts, for a name that has a place of its own and looks for none.
+    pub fn texts(&self) -> impl Iterator<Item = Div> {
+        let words = self.words().into_iter();
+        words
+            .filter(|(text, ..)| !text.is_empty())
+            .map(|(text, weight, color)| {
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .font_weight(weight)
+                    .text_color(color)
+                    .child(text.trim().to_owned())
+            })
     }
 
     /// The words, each with its weight and color.
