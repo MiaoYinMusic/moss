@@ -700,10 +700,14 @@ impl Editor {
             ..clip.placement_for(reversed)
         };
         self.put(to, Field::PLACEMENT, placement);
-        if clip.pinned.is_some()
+        let changes_instrument = clip.pinned.is_some()
             && sound_from != clip.sound_from
-            && self.project.instrument(sound_from).is_some()
-        {
+            && self.project.instrument(sound_from).is_some();
+        // A main track has no version, and does not show one that a friend has chosen meanwhile.
+        // It must not come back on another instrument.
+        let is_on_main = self.is_main_track(target.track) || self.is_main_track(clip.track);
+        let is_kept = || self.document.value(to.0, Field::VERSION) != &Value::Unset;
+        if changes_instrument || is_on_main && is_kept() {
             self.put(to, Field::VERSION, Value::Unset);
         }
         let layer_offset = (layer_offset != 0).then_some(layer_offset);
@@ -1471,7 +1475,7 @@ impl Editor {
                 let clip = editor.find_clip(id)?;
                 // A loop of another track that makes the song longer is no edit of a frozen one,
                 // on which a region can loop until that end.
-                if editor.is_to_note(clip.track) {
+                if editor.is_to_note(clip.track) || editor.has_player_to_note(clip.track) {
                     editor.settle();
                 }
                 editor.write_loop(&clip, looped);
@@ -1860,6 +1864,11 @@ impl Editor {
             return Err(EditError::Impossible("there is no such version"));
         }
         let value = Value::from(version.map(|version| Value::Object(version.0)));
+        if version.is_some() && self.is_main_track(self.find_clip(clip)?.track) {
+            return Err(EditError::WrongKind(
+                "move the region to an instrument track before choosing a version",
+            ));
+        }
         self.change_clips("Change Version", &[clip], |_| {
             (Field::VERSION, value.clone())
         })

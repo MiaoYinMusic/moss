@@ -1,11 +1,13 @@
 //! Editing regions on the main track of a Summing Stack and reading their changes.
 
-use super::{BAR, BEAT, Band, editor, note, two_bars};
+mod rights;
+
+use super::{BAR, BEAT, Band, editor, note, plugin, two_bars};
 use crate::change::Write;
 use crate::{
     Change, ChangeError, ChangeKind, ClipId, ClipTarget, EditError, Editor, Field, NewMidiTake,
-    NoteCopies, Placement, SourceId, StackKind, Ticks, TrackId, TrackKind, UndoScope, Value,
-    newest_format, offer_stack_regions,
+    NoteCopies, Placement, SlotId, SourceId, StackKind, Ticks, TrackId, TrackKind, UndoScope,
+    Value, newest_format, offer_stack_regions,
 };
 
 const NO_BUS_REGIONS: &str = "a bus has no regions; it plays what other tracks send into it";
@@ -17,6 +19,12 @@ fn instruments(e: &mut Editor) -> [TrackId; 2] {
 pub(super) fn summing_stack(e: &mut Editor, tracks: &[TrackId]) -> TrackId {
     e.create_track_stack(tracks, StackKind::Summing, "Band")
         .unwrap()
+}
+
+fn owned_instrument(e: &mut Editor, name: &str) -> (TrackId, SlotId) {
+    let id = e.add_track(TrackKind::Instrument, name, None).unwrap();
+    let slot = e.add_slot(id, plugin(name, true), None, None).unwrap();
+    (id, slot)
 }
 
 pub(super) fn source(e: &Editor, clip: ClipId) -> SourceId {

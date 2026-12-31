@@ -344,6 +344,11 @@ pub enum EditError {
     PitchRoom(i64, i64),
     SliceLimit(usize),
     LowerFader(String),
+    /// The track also plays regions from a main track, and its MIDI effects must stay on.
+    MidiFromAbove {
+        track: String,
+        stack: String,
+    },
     /// Recordings of one performance that could not stay together.
     NotTogether {
         clips: [ClipId; 2],
@@ -403,6 +408,11 @@ impl fmt::Display for EditError {
             Self::LowerFader(name) => write!(
                 f,
                 "lower the volume of ‘{name}’ before flattening to stay below +6 dB"
+            ),
+            Self::MidiFromAbove { track, stack } => write!(
+                f,
+                "“{track}” also plays regions of “{stack}”, and this would switch its MIDI \
+                 effects off for them. Drag them down first."
             ),
             Self::NotTogether {
                 names: [a, b], why, ..

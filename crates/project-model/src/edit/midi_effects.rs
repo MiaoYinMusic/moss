@@ -144,6 +144,14 @@ impl Editor {
         let mut tracks = BTreeMap::<_, Vec<_>>::new();
         for id in ids.iter().copied().collect::<BTreeSet<_>>() {
             let c = self.find_clip(id)?;
+            // The MIDI effects of the track are off afterwards, also for these.
+            let layers = self.project.layers.get(&c.track);
+            if let Some(main) = layers.and_then(|clips| clips.first()?.above) {
+                return Err(EditError::MidiFromAbove {
+                    track: self.find_track(c.track)?.name.clone(),
+                    stack: self.find_track(main)?.name.clone(),
+                });
+            }
             self.check_notes(c.source)?;
             self.check_midi_track(c.track)?;
             if c.track != c.sound_from || c.pinned.is_some() {

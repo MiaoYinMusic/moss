@@ -84,11 +84,24 @@ impl Editor {
         track.is_some_and(|track| track.kind == TrackKind::Bus)
     }
 
-    /// What keeps me from changing the notes of a source. Once for each region.
+    pub(crate) fn has_main_regions(&self) -> bool {
+        let mut tracks = self.project.tracks_with_clips();
+        tracks.any(|id| self.is_main_track(id))
+    }
+
+    /// What keeps me from changing the notes of a source. Once for each region. The notes on a
+    /// main track are everybody's, whoever plays an alias of them elsewhere.
     fn notes_locks(&self, source: SourceId) -> impl Iterator<Item = &Slot> {
-        let clips = self.project.clips().filter(move |c| c.source == source);
-        let instruments = clips.filter_map(|c| self.project.instrument(c.sound_from));
-        instruments.filter(|slot| self.is_foreign(slot))
+        let mut locks = Vec::new();
+        for clip in self.project.clips().filter(|c| c.source == source) {
+            if self.is_main_track(clip.track) {
+                locks.clear();
+                break;
+            }
+            let instrument = self.project.instrument(clip.sound_from);
+            locks.extend(instrument.filter(|slot| self.is_foreign(slot)));
+        }
+        locks.into_iter()
     }
 
     fn is_foreign(&self, slot: &Slot) -> bool {
