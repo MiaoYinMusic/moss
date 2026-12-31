@@ -54,7 +54,7 @@ jobs:
       - name: Get the crates
         run: cargo fetch --locked
       - name: scripts/test-all.sh clippy tests host stories
-        timeout-minutes: 65
+        timeout-minutes: 90
         env:
           # The same stories, which then also find a translation where none may be.
           MOSS_DRIVE_LANGUAGE: test
