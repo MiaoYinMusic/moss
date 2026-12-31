@@ -4,8 +4,6 @@ his move back before he is done, and she sees that:
 scripts/ui-tests/run-two-windows.sh target/pending scripts/ui-tests/pending-take-back.py
 """
 
-import time
-
 BAR = 61_440
 # At 1600 x 988, zoomed out three times, as in arrangement.py.
 SECTIONS, VOICE = 169, 332 + 6 * 84 + 50
@@ -37,31 +35,6 @@ def names(project):
     return [name for _, name in sections(project)]
 
 
-def cross(later):
-    """Both move a section, each before knowing what the other one does, and he lets go so many
-    milliseconds later, or she if there are fewer than none. Whoever comes second at the server has
-    to take it back. If that is Anna, it happens at once. Returns whether his waits, and whether
-    hers was taken back."""
-    first, second, third = names(agree())
-    ben.do(f"click {at(6, 143)}", "key r")
-    ben.until("recording true")
-    ben.do("wait 2.5")
-    anna.until(" recording [")
-    together(f"drag {at(10, SECTIONS)} {at(1.2, SECTIONS)} {400 - min(0, later)}",
-             f"drag {at(2, SECTIONS)} {at(8.8, SECTIONS)} {400 + max(0, later)}")
-    end = time.monotonic() + 1.5
-    # The line comes after five seconds, on a slow computer later. Too late costs only one try.
-    for state in anna.states(12):
-        if WAITS in state:
-            return True, False
-        hers_went = names(state) == [second, first, third]
-        if hers_went and time.monotonic() > end:
-            break
-    print(f"{later} ms later,", "hers was second" if hers_went else "one knew what the other did")
-    ben.do("key space", "wait-recorded", "key cmd-z")
-    return False, hers_went
-
-
 print("1  Anna sings two bars, and the song gets three sections")
 both("size 1600,988")
 anna.do("click 359,716", "microphone 330", "key enter", "key cmd-k", "key r")
@@ -85,20 +58,23 @@ anna.do("move 700,560", "wait-idle", "shot before.png")
 assert WAITS not in anna.state()
 
 print("2  Ben records while both move a section at the same moment")
-later = middle = misses = 0
-for tries in range(1, 21):
-    waits, hers_went = cross(later)
-    if waits:
-        break
-    if hers_went:
-        later = middle = later + 12
-        misses = 0
-    else:
-        # Nobody can see which of them knew. So look on both sides, further away each time.
-        misses += 1
-        later = middle + (misses + 1) // 2 * (-12 if misses % 2 else 12)
-assert waits, "Ben never came second at the server without knowing her move"
-print(f"His move waits after {tries} tries, {later} ms later")
+ben.do(f"click {at(6, 143)}", "key r")
+ben.until("recording true")
+ben.do("wait 2.5")
+anna.until(" recording [")
+# Nothing gets from one to the other here. So neither knows what the other one does, however long
+# a window needs for its drag.
+with way.held():
+    together(f"drag {at(10, SECTIONS)} {at(1.2, SECTIONS)} 400",
+             f"drag {at(2, SECTIONS)} {at(8.8, SECTIONS)} 400")
+    hers, his = names(anna.state()), names(ben.state())
+    assert (hers, his) == (["Outro", "Verse", "Chorus"], ["Chorus", "Verse", "Outro"]), (hers, his)
+    # Her Moss sends her move with its next look around, and has the server in it. His comes after
+    # hers now, so he has to take it back.
+    anna.do("wait-idle")
+    anna.until("sharing Connected host true unsent 0")
+# After five seconds, on a slow computer later.
+anna.until(WAITS)
 state = anna.state()
 assert is_told(state), state
 assert f'person "Ben" online playing recording ["Vocals"]{WAITS}' in state, state

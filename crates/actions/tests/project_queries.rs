@@ -567,8 +567,11 @@ fn people_have_their_names_in_an_older_alternative() {
     anna.new_alternative("Slow").unwrap();
     let mut ben = Rig::without_project("Ben");
     ben.join(anna.sharing().invite.as_deref().unwrap());
-    until([&mut anna, &mut ben], "Ben is there", |[anna, ben]| {
-        ben.sharing().unsent == 0 && anna.people().len() == 2
+    let him = ben.editor().me();
+    // The server says who is there before the history has his name.
+    until([&mut anna, &mut ben], "Ben is there", |[anna, _]| {
+        anna.editor().name_of(him) == "Ben"
+            && anna.people().iter().any(|it| it.is_online && !it.is_me)
     });
     let people = read(&mut d, &mut anna, json!({"kind":"people"}));
     let ben = json!({"name":"Ben","online":true,"alternative":"Main"});
