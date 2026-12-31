@@ -335,7 +335,7 @@ When `set_signature` changes meter mid-bar, the reply includes `shortened_bar` (
 
 ### Templates
 
-- `save_template` keeps the project as it is now as a [template](../guide/key-commands.md#templates). Give only a `name`, never a path. The project does not change, and `result.template` gives the name. Read `{"kind":"templates"}` for the names that exist.
+- `save_template` keeps the project as it is now as a [template](../guide/key-commands.md#templates). Give only a `name`, never a path. The project does not change, and `result.template` gives the name. `remarks` names plug-ins that did not give Moss their last settings. Read `{"kind":"templates"}` for the names that exist.
 - If a template of this name exists, Moss refuses. Ask the person before you set `"replace":true`. Nobody can undo that.
 - Moss also refuses during a recording, while files of the others are on their way, and if the template is open as a project.
 - Agents cannot begin a project from a template, because they work only in the open project. A person does that in **File → New from Template**.

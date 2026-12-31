@@ -1086,6 +1086,13 @@ mod tests {
                  on “Voice”."
             );
             assert!(w.session().template("Rock").unwrap().exists());
+            let id = json!({"job":queued["job"]});
+            let answer = ask(&mut client, &mut reader, w.session_mut(), "job", id);
+            assert_eq!(
+                answer["result"]["remarks"],
+                json!(["Moss did not get the last settings of “Fake Gain” on “Voice”."]),
+                "{answer}"
+            );
         });
     }
 

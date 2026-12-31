@@ -1393,8 +1393,12 @@ impl Jobs {
                 let saved = result.map(|template| {
                     let agent = self.owners[&number].1.clone();
                     let lost = saving.lost_settings.clone();
-                    self.templates.push((agent, template.name.clone(), lost));
-                    json!({"template":template.name})
+                    let mut result = json!({"template":template.name});
+                    if !lost.is_empty() {
+                        result["remarks"] = json!([lost]);
+                    }
+                    self.templates.push((agent, template.name, lost));
+                    result
                 });
                 Ok(done(saved.map_err(|e| e.to_string())))
             }

@@ -335,7 +335,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 
 ### 模板
 
-- `save_template` 把项目现在的样子存成[模板](../guide/key-commands.md#模板)。只给 `name`，不能给路径。项目不变，`result.template` 是模板名。已有哪些模板，用 `{"kind":"templates"}` 读。
+- `save_template` 把项目现在的样子存成[模板](../guide/key-commands.md#模板)。只给 `name`，不能给路径。项目不变，`result.template` 是模板名。有插件没有交出最后的设置时，`remarks` 会写明是哪些。已有哪些模板，用 `{"kind":"templates"}` 读。
 - 已有同名模板时会拒绝。先问过用户，再给 `"replace":true`。替换不能撤销。
 - 录音时、别人的文件还在路上时，或这个模板正作为项目打开时，也会拒绝。
 - 智能体只在打开的项目里工作，不能从模板开始新项目，要由人在**文件 → 从模板新建**里选。
