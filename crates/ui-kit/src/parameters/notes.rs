@@ -10,8 +10,13 @@ pub struct Note {
     pub quiet: Option<&'static str>,
     /// Somebody else has it in the hand: their name.
     pub hand: Option<SharedString>,
-    /// Instead of the value of the table, such as "1/8 D  375 ms" or "Off".
+    /// What the window calls it where the whole name is too long, such as "Low Cut" for
+    /// "Detector Low Cut". A reader and the tip say the whole one.
+    pub name: Option<&'static str>,
+    /// Instead of the value of the table, such as "1/8 D" or "Off".
     pub says: Option<String>,
+    /// Smaller behind the value, such as the "375 ms" of "1/8 D".
+    pub also: Option<String>,
     /// Reads a typed value before the table does.
     pub typed: Option<Rc<Read>>,
     /// Up makes it smaller, and the ring runs the other way round.
@@ -22,7 +27,9 @@ impl Note {
     fn same_picture(&self, other: &Self) -> bool {
         self.quiet == other.quiet
             && self.hand == other.hand
+            && self.name == other.name
             && self.says == other.says
+            && self.also == other.also
             && self.turned == other.turned
     }
 }
@@ -46,7 +53,22 @@ impl Parameters {
         self.notes.get(&id)
     }
 
-    /// The value as shown in the panel and spoken by a reader.
+    /// The name as shown in the panel.
+    pub fn name(&self, id: u16) -> &'static str {
+        let own = self.note(id).and_then(|note| note.name);
+        own.unwrap_or_else(|| name_of(self.parameter(id)))
+    }
+
+    /// The value with what stands behind it.
+    pub(super) fn spoken(&self, id: u16) -> String {
+        let also = self.note(id).and_then(|note| note.also.as_deref());
+        match also {
+            Some(also) => format!("{} {also}", self.says(id)),
+            None => self.says(id),
+        }
+    }
+
+    /// The value as shown in the panel.
     pub fn says(&self, id: u16) -> String {
         let p = self.parameter(id);
         self.note(id)

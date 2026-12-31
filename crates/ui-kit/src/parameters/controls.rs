@@ -226,6 +226,9 @@ impl Parameters {
         let quiet = ids
             .iter()
             .find_map(|&id| self.note(id).and_then(|note| note.quiet));
+        let is_short = matches!(target, Target::Knob(_) | Target::Ring(_))
+            && self.note(id).is_some_and(|note| note.name.is_some());
+        let tip = tip.or_else(|| is_short.then(|| label.to_owned()));
         let tip = match (tip, quiet) {
             (Some(tip), Some(why)) => Some(format!("{tip} · {why}")),
             (Some(tip), None) => Some(tip),
@@ -245,15 +248,15 @@ impl Parameters {
                         .role(gpui::Role::Tab)
                         .aria_selected(p.item(value) == i)
                         .when(p.item(value) == i, |button| {
-                            button.aria_value(self.says(id))
+                            button.aria_value(self.spoken(id))
                         });
                 }
-                let mut text = self.says(id);
+                let mut text = self.spoken(id);
                 if let Target::Handle(ref g) = target
                     && let &[_, second] = g.ids()
                 {
                     let other = self.parameter(second);
-                    let (name, value) = (name_of(other), self.says(second));
+                    let (name, value) = (name_of(other), self.spoken(second));
                     text = format!("{text}, {name} {value}");
                 }
                 let button = button.aria_value(text);
