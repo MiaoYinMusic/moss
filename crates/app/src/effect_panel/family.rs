@@ -68,8 +68,11 @@ pub(super) struct Family {
 
 impl Family {
     /// None until a device has its new window.
-    pub(super) fn of(_face: Face) -> Option<&'static Self> {
-        None
+    pub(super) fn of(face: Face) -> Option<&'static Self> {
+        match face {
+            Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
+            _ => None,
+        }
     }
 
     pub(super) fn layout(&self, open: Open, room: Pixels) -> Layout {

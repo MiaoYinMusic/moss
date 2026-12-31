@@ -20,7 +20,7 @@ struct Played<'a>(&'a View);
 
 impl Ask for Played<'_> {
     fn drums(&self) -> Option<View> {
-        Some(self.0.clone())
+        Some(*self.0)
     }
 }
 
@@ -289,6 +289,35 @@ fn another_pad_finishes_a_pull_before_it_strikes(cx: &mut TestAppContext) {
     let struck = |event: &PanelEvent| matches!(event, PanelEvent::Play(7, 38, _));
     let [finished, struck] = [all.iter().position(finished), all.iter().position(struck)];
     assert!(finished.is_some() && finished < struck, "{all:?}");
+}
+
+#[gpui::test]
+fn a_typed_number_goes_to_its_pad_before_another_one_is_struck(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, LARGE);
+    let events = told(cx, &panels);
+    let tune = center(cx, "knob-2100");
+    for clicks in 1..=2 {
+        cx.simulate_event(MouseDownEvent {
+            position: tune,
+            click_count: clicks,
+            ..MouseDownEvent::default()
+        });
+        let_go(cx, tune);
+    }
+    cx.simulate_input("5");
+    let snare = center(cx, "pad-38");
+    press(cx, snare);
+    let_go(cx, snare);
+    let played = [
+        PanelEvent::Turn {
+            slot: 7,
+            knobs: vec![(2100, 5.)],
+            finished: true,
+        },
+        PanelEvent::Play(7, 38, Some(64)),
+        PanelEvent::Release(7, 38),
+    ];
+    assert_eq!(events.take(), played);
 }
 
 #[gpui::test]

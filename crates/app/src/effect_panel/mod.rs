@@ -52,9 +52,6 @@ impl PartialEq for ZoneView {
     }
 }
 mod drawing;
-// Everybody sees the old panel until `Family::of` names the new window. It is built all the same,
-// because the check of the words reads only what is in a released Moss.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod drums;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
@@ -673,7 +670,6 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
-        Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
@@ -682,6 +678,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
+        Face::Instrument(Instrument::Drums) => unreachable!("its family has the size"),
     };
     size(px(w), px(h))
 }

@@ -18,15 +18,14 @@ fn leaked(name: String) -> &'static str {
 
 impl Stand {
     fn panel(&self, cx: &VisualTestContext) -> Entity<Panel> {
-        let panels = cx.read(|cx| {
+        cx.read(|cx| {
             self.panels
                 .read(cx)
                 .get(self.slot.raw())
                 .unwrap()
                 .panel
                 .clone()
-        });
-        panels
+        })
     }
 
     fn choose(&mut self, pad: usize, cx: &mut VisualTestContext) {

@@ -5,6 +5,7 @@ use crate::effect_panel::tests::{center, name_in_focus};
 use crate::ui_tests::automation::in_each_language;
 use crate::widgets::parameters::name_of;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use parts::look::{Ring, Slot, named_knob_row};
 use tests::drag;
 
 const LANGUAGES: &[&str] = &["en", "zh-Hans"];
@@ -217,7 +218,21 @@ fn a_second_value_stands_behind_the_first_and_is_said(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_named_row_keeps_its_first_80_points_for_the_name(cx: &mut TestAppContext) {
     let drums = Face::Instrument(Instrument::Drums);
-    let (_, cx) = example::tests::open_example(cx, drums, &preview::DRUMS);
+    static ROW: Family = Family {
+        cards: |panel, layout, cx| {
+            let knobs = [2100, 2101, 2102, 2103, 2104].map(|id| Slot::new(id, Ring::Small));
+            let params = panel.parameters.read(cx);
+            div().child(named_knob_row(
+                layout.knobs(),
+                n!("Kick"),
+                params,
+                true,
+                knobs,
+            ))
+        },
+        ..preview::EMPTY
+    };
+    let (_, cx) = example::tests::open_example(cx, drums, &ROW);
     let panel = cx.debug_bounds("effect-7").unwrap();
     let knobs = [2100, 2101, 2102, 2103, 2104]
         .map(|id| cx.debug_bounds(format!("knob-{id}").leak()).unwrap());

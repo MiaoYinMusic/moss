@@ -60,18 +60,21 @@ pub(super) struct Beat {
     /// The line of the card that somebody tries before it closes, and what it turns.
     pub tried: Option<(usize, Numbers)>,
     /// The shapes for the lines of the card that was open last, and what they were made of.
-    list: Option<((usize, Numbers), Vec<Rc<Outline>>)>,
+    list: Option<(Listed, Vec<Rc<Outline>>)>,
     /// The pad that somebody has copied. Its numbers are read when he pastes it.
     pub copied: Option<usize>,
     /// The pad below a hand that carries another one.
     pub target: Option<usize>,
 }
 
+/// The chosen pad and its numbers, or no numbers for the pads of the kits.
+type Listed = (usize, Numbers);
+
 /// What comes back from behind the window.
 enum Ready {
     Strike(Strike),
     Pads(Vec<(usize, Numbers, Outline)>),
-    List((usize, Numbers), Vec<Outline>),
+    List(Listed, Vec<Outline>),
 }
 
 /// How much of the sound of a pad gets into the room, from 0.
