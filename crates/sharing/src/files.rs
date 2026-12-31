@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
-use crate::storage_limits::StorageLimits;
+use crate::storage_limits::{Purpose, StorageLimits};
 use crate::wire::{Reply, invalid};
 use crate::{CHUNK_SIZE, Hash, hex};
 
@@ -135,8 +135,11 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e),
         };
-        self.space
-            .check(total - offset, offset == 0 && !part.try_exists()?)?;
+        let purpose = match offset == 0 && !part.try_exists()? {
+            true => Purpose::NewFile,
+            false => Purpose::File,
+        };
+        self.space.check(total - offset, purpose)?;
         Ok(Reply::Resume(hash, offset))
     }
 

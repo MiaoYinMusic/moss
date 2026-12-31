@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::change_log::{self, Log};
-use crate::storage_limits::{self, StorageLimits};
+use crate::storage_limits::{self, Purpose, StorageLimits};
 use crate::voice_chat;
 use crate::wire::{self, BAD_INVITE, Hello, Reply, Request, invalid};
 use crate::{
@@ -665,7 +665,7 @@ impl ProjectSlot {
         // Reserve the connection before creating anything or opening history.
         admit()?;
         if cached.is_none() {
-            space.check(key.len() as u64, false)?;
+            space.check(key.len() as u64, Purpose::Edits)?;
             fs::create_dir_all(folder)?;
             let temp = folder.join("key.tmp");
             let mut file = File::create(&temp)?;

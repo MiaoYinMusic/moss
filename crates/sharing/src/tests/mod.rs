@@ -2212,12 +2212,17 @@ fn local_disk_failure_drains_the_window_before_the_next_job() {
     assert!(matches!(jobs.request(),Some(Ok(Request::Offer{hash:h,total:4})) if h==[2;32]));
 }
 
+/// A limit up to which files can use so many bytes.
+fn with_room_for_edits(files: u64) -> u64 {
+    files * 20 / 19 + 1
+}
+
 #[test]
 fn two_projects_cannot_spend_the_same_remaining_space() {
     let temp = Temp::new();
     let root = temp.0.join("server");
     let amount = CHUNK_SIZE * 2;
-    let max = 64 + amount as u64;
+    let max = with_room_for_edits(64 + amount as u64);
     let server = Server::start_with_limits(&root, 0, None, max, 0).unwrap();
     let addr = server.address();
     let a = raw(addr);
@@ -2853,7 +2858,8 @@ fn mixed_uploaders_share_only_the_missing_bytes() {
     let total = bytes.len() as u64;
     let hash = Sha256::digest(&bytes).into();
     // Just enough for the project key and one copy of the file.
-    let server = Server::start_with_limits(temp.0.join("server"), 0, None, total + 32, 0).unwrap();
+    let max = with_room_for_edits(total + 32);
+    let server = Server::start_with_limits(temp.0.join("server"), 0, None, max, 0).unwrap();
     let short = raw(server.address());
     let full = raw(server.address());
     let end = Instant::now() + LIMIT;
@@ -4281,6 +4287,39 @@ fn a_file_that_cannot_be_written_disconnects_nobody() {
     anna.wait(|e| *e == Event::Uploaded { hash });
     assert!(!anna.events.iter().any(failed), "{:?}", anna.events);
     assert!(fs::read(there).unwrap() == take);
+}
+
+/// Nothing deletes a finished file. If files could take all the space, the edits of everybody
+/// would wait for the owner of the server.
+#[test]
+fn files_that_fill_a_project_or_the_server_leave_room_for_edits() {
+    // Who edits: somebody in the same project, or in another one on the same server.
+    for (server, project, edited) in [(2_000_000, 1_000_000, 1), (1_000_000, 2_000_000, 2)] {
+        let temp = Temp::new();
+        let root = temp.0.join("server");
+        let folder = |n: u8| root.join(hex(&[n; 16]));
+        for n in [1, 2] {
+            fs::create_dir_all(folder(n)).unwrap();
+        }
+        let space = storage_limits::StorageLimits::open(&root, server, 0, project).unwrap();
+        let mut log =
+            change_log::Log::open_in(&folder(edited).join("changes"), space.project([edited; 16]))
+                .unwrap();
+        log.append(&[change(1)]).unwrap();
+
+        let store = files::Store::open(folder(1), Arc::default(), space.project([1; 16]));
+        let (mut size, mut n) = (CHUNK_SIZE, 0);
+        while size > 0 {
+            n += 1;
+            let bytes = vec![n; size];
+            let hash = Sha256::digest(&bytes).into();
+            if store.put(hash, size as u64, 0, bytes).is_err() {
+                size /= 2;
+            }
+        }
+        let result = log.append(&[change(2)]);
+        assert_eq!(result.expect("an edit after the last file"), [2]);
+    }
 }
 
 /// Nobody could read what comes behind such a change, now or later.

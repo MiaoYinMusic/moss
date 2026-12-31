@@ -53,6 +53,8 @@ Each Mac merges documents and renders audio locally.
 
 **A change leaves time for all later ones.** The later change wins, so there must always be a later time. No clock shows one after the year 3084, and nobody makes four billion changes before the others have them. The server refuses a change from far behind that. This also keeps songs editable for people with an older Moss, while a newer one [sees to it itself](project-model.md#when-two-people-edit-at-once). Whoever shares a song brings all that is in it, so a song that has such a change already can be shared again.
 
+**Files leave the last part of every limit to edits.** That is a twentieth of the limit, but at most 200 MB per project and 1 GB for the whole server. Nothing takes a finished file away, so otherwise a few long recordings would also stop the edits of everybody until the server has more space.
+
 ## Who is where
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.

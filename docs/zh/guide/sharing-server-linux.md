@@ -56,6 +56,8 @@ scripts/relay/install.sh '<ssh-host>' --funnel
 
 `moss-server` 用 `--key-file <文件>` 读取创建项目所需的密钥。服务默认限制数据目录总量为 50 GB（`--max-gb`），每个项目为 10 GB（`--project-gb`），并保留 5 GB 磁盘可用空间（`--reserve-gb`）。
 
+文件会把每个上限的最后一部分留给编辑：二十分之一，但每个项目最多 200 MB，整台服务器最多 1 GB。所以放不下新的录音时，大家仍然可以一起编辑。
+
 每个项目默认最多保存 1,000,000 条修改（`--project-changes <n>`）。如需调整，在 `scripts/relay/moss-relay.service` 的 `ExecStart` 行末加上对应选项和整数值，例如 `--project-gb 15`，再运行安装脚本。
 
 每个项目默认最多同时有 8 个连接（`--project-connections <n>`），整台服务器最多 32 个。语音通话另外计数，上限相同：每个项目最多 8 个通话连接，整台服务器最多 32 个。

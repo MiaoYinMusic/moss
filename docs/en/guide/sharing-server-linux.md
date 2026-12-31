@@ -56,6 +56,8 @@ If the script reports missing cache entries, try again on a Mac with a complete 
 
 `moss-server` reads the key for creating projects with `--key-file <file>`. By default, the service limits the data directory to 50 GB (`--max-gb`) and each project to 10 GB (`--project-gb`). It reserves 5 GB of free disk space (`--reserve-gb`).
 
+Files leave the last part of each limit to edits: a twentieth, but at most 200 MB per project and 1 GB for the whole server. So people can still edit together when there is no room for another recording.
+
 Each project can store 1,000,000 changes by default (`--project-changes <n>`). To change a limit, append the option and an integer, such as `--project-gb 15`, to the `ExecStart` line in `scripts/relay/moss-relay.service`. Run the installer again.
 
 By default, each project accepts 8 simultaneous connections (`--project-connections <n>`) and the server accepts 32 in all. Voice calls count separately with the same limits of 8 per project and 32 per server.
