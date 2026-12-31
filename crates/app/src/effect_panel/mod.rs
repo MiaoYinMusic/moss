@@ -1085,10 +1085,13 @@ impl Panel {
     }
 
     /// Ends what a hand does here besides turning a knob. Returns false if that is no more than a
-    /// key that sounds.
+    /// key or a zone that sounds.
     fn let_go(&mut self, keep: bool, cx: &mut Context<Self>) -> bool {
         if let Some(key) = self.sounding {
             self.release(key, cx);
+        }
+        if let Some(zone) = self.selection.held.take() {
+            cx.emit(PanelEvent::Preview(zone, false));
         }
         self.end_gesture(keep, cx)
     }

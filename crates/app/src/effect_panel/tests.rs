@@ -2269,6 +2269,18 @@ fn a_quick_tap_lets_go_of_its_pad(cx: &mut TestAppContext) {
     assert!(events.try_recv().is_err());
 }
 
+#[gpui::test]
+fn a_quick_tap_lets_go_of_its_zone(cx: &mut TestAppContext) {
+    let (view, cx) = sampler_panel(cx, 0);
+    let mut events = cx.events(&view);
+    let zone = center(cx, "zone-0");
+    tap(cx, zone);
+    let id = moss_project_model::ZoneId::from_raw(1);
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Preview(id, true));
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Preview(id, false));
+    assert!(events.try_recv().is_err());
+}
+
 /// “V” hides all panels, also while the button is down on a pad.
 #[gpui::test]
 fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {

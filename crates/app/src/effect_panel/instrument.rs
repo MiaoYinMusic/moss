@@ -19,7 +19,7 @@ pub(super) struct Selection {
     menu: bool,
     menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
-    held: Option<ZoneId>,
+    pub(super) held: Option<ZoneId>,
     wave: waveform::Wave,
 }
 
@@ -633,8 +633,7 @@ impl Panel {
     }
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.selection.held.is_none() && self.selection.trim.is_none() && !self.slice_dragging()
-        {
+        if self.selection.trim.is_none() && !self.slice_dragging() {
             return None;
         }
         let view = cx.weak_entity();
@@ -650,9 +649,6 @@ impl Panel {
                     }
                 } else {
                     p.release_slice(cx);
-                    if let Some(id) = p.selection.held.take() {
-                        cx.emit(PanelEvent::Preview(id, false));
-                    }
                     if let Some(t) = p.selection.trim.take()
                         && t.preview != t.initial
                     {
