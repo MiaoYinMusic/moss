@@ -326,7 +326,6 @@ fn swell(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
         let reduction = (20. * input.log10() + 18.).max(0.) * 0.75;
         let output = input * 10_f32.powf(-reduction / 20.);
         let news = News {
-            heard: &heard,
             meters: Meters {
                 input: [input; 2],
                 output: [output; 2],
@@ -334,7 +333,6 @@ fn swell(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
                 reduction,
                 held: false,
             },
-            ask: &(),
             song: Song {
                 // Stop before wrapping so the whole picture is still in the same pass.
                 beat: f64::from(n) / 160. * 7.999,
@@ -342,6 +340,7 @@ fn swell(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
                 rate: 48000.,
                 is_playing: true,
             },
+            ..News::quiet(&heard)
         };
         panels.hear(data.slot, &news, cx);
     }
@@ -438,10 +437,8 @@ fn automation(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>
     panels.hear(
         slot,
         &News {
-            heard: &heard,
             meters: EXAMPLE_METERS,
-            ask: &(),
-            song: Song::default(),
+            ..News::quiet(&heard)
         },
         cx,
     );
@@ -640,11 +637,10 @@ const EXAMPLE_METERS: Meters = Meters {
 
 fn readings(panels: &mut Panels, cx: &mut App) {
     panels.set_meters(|_| EXAMPLE_METERS, cx);
+    let heard = BTreeMap::new();
     let news = News {
-        heard: &BTreeMap::new(),
         meters: EXAMPLE_METERS,
-        ask: &(),
-        song: Song::default(),
+        ..News::quiet(&heard)
     };
     for slot in panels.listening(cx) {
         panels.hear(slot, &news, cx);

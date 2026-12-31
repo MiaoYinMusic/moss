@@ -150,7 +150,8 @@ Say in `notes` why a control has no effect now, and which words stand for its va
 In `Alive::pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
 Put the levels in their own picture so a meter can move without rebuilding the plot. Return numbers that run with the sound from `Alive::words` with their frames. The open browser hides only what it covers.
 The pictures lie below the controls. For a picture in a card, name the card in `Alive::grounds` and put its controls in an `open_card`.
-The controls show the settings. `Alive::hear` gets the heard values, meters, sound and song position. A ring has a white dot where a curve is heard and not the setting.
+The controls show the settings. `Alive::hear` gets the heard values, the meters, the place in the song, the time of the picture and what is open. A ring has a white dot where a curve is heard and not the setting.
+All else the window asks through `News::ask`: samples, what an effect has done over time and where in the song, the loudness, the bars, the pads of the Drums, the notes of the Sampler or the `MidiChain` of a MIDI effect. `Ask` lists the questions. Nothing is worked out that no window asks.
 Name the scales of the pictures in `Alive::scales`. They keep still while a hand is on a grip and glide afterwards.
 `History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a keyboard and a strip of all keys.
 Use the shared signal colors for bypass.

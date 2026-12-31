@@ -7,11 +7,15 @@ use crate::widgets::Scales;
 use gpui::{
     App, Context, Div, Entity, Hsla, Window, canvas, div, point, prelude::*, px, rgb, size,
 };
-use moss_effects::Meters;
+use moss_effects::{Loudness, Meters};
+use moss_project_model::{Bars, MidiChain, MidiLights};
+use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Song {
@@ -23,20 +27,97 @@ pub struct Song {
     pub is_playing: bool,
 }
 
+/// What every window gets, whatever it draws. All else it asks for.
+#[derive(Clone, Copy)]
 pub struct News<'a> {
     pub heard: &'a BTreeMap<u16, f64>,
     pub meters: Meters,
     pub song: Song,
+    /// The time of this picture, for what falls or fades. A window behind another gets news less
+    /// often, so count neither them nor pictures.
+    pub now: Instant,
     pub ask: &'a dyn Ask,
 }
 
+#[cfg(any(test, feature = "capture"))]
+impl<'a> News<'a> {
+    /// The song stands, nothing sounds, and every question is answered with nothing.
+    pub fn quiet(heard: &'a BTreeMap<u16, f64>) -> Self {
+        Self {
+            heard,
+            meters: Meters::default(),
+            song: Song::default(),
+            now: Instant::now(),
+            ask: &(),
+        }
+    }
+}
+
 /// What a window can ask the session about its own device. Nothing of it is worked out before a
-/// window asks. A new question is a method here and one in `presenters/effects.rs`.
+/// window asks, so ask only for what is on the screen. A new question is a method here and one in
+/// `presenters/effects.rs`. The answers here are those for a device that has no such thing.
 pub trait Ask {
     /// Puts the newest samples that the device gives out into `into`, the oldest of them first,
-    /// and says how many there were.
+    /// and says how many there were. The first time there can be none, because nobody keeps them
+    /// until somebody asks. Of a Delay these are the echoes alone, of a Reverb the space before
+    /// Wet.
     fn output(&self, _into: &mut [f32]) -> usize {
         0
+    }
+    /// The same for what comes into an EQ.
+    fn input(&self, _into: &mut [f32]) -> usize {
+        0
+    }
+    /// The same for both sides of a Gain and of the echoes of a Delay.
+    fn pair(&self, _left: &mut [f32], _right: &mut [f32]) -> usize {
+        0
+    }
+    /// What any effect but an EQ and a Reverb has done since the last time, the oldest first, and
+    /// where in the song that was, in quarters. `seen` belongs to the window: it begins at 0, and
+    /// the next call wants what this one leaves there. Only the newest 1023 are kept, which is
+    /// five seconds.
+    fn slices(&self, _seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        Vec::new()
+    }
+    /// What each band of an EQ hears and how far that moves its gain now, in dB.
+    fn bands(&self) -> Option<[(f32, f32); 8]> {
+        None
+    }
+    /// How loud the sound of a Limiter is and was. [`PanelEvent::RestartLoudness`] begins anew.
+    ///
+    /// [`PanelEvent::RestartLoudness`]: crate::effect_panel::PanelEvent::RestartLoudness
+    fn loudness(&self) -> Option<Loudness> {
+        None
+    }
+    /// By how many frames the output of a slice comes later than its input.
+    fn latency(&self) -> u32 {
+        0
+    }
+    /// Those of the song.
+    fn bars(&self) -> &Bars {
+        static IN_FOUR: LazyLock<Bars> = LazyLock::new(Bars::default);
+        &IN_FOUR
+    }
+    fn drums(&self) -> Option<drums::View> {
+        None
+    }
+    fn sampler(&self) -> Option<sampler::View> {
+        None
+    }
+    /// A MIDI effect alone, with all that it is heard with: the knob and the steps in a hand, the
+    /// curves, the bars, the tempo and the key of the song. It says what becomes of notes and
+    /// where the steps and the tones are. While it is equal to the last one, so is every picture
+    /// that is made of it.
+    fn chain(&self) -> Option<MidiChain> {
+        None
+    }
+    /// What the MIDI effects of this track do just now.
+    fn lights(&self) -> Option<&MidiLights> {
+        None
+    }
+    /// Which of those lights are its own. `None` while it is off.
+    fn place(&self) -> Option<usize> {
+        None
     }
 }
 
@@ -136,7 +217,8 @@ impl Panel {
 /// What moves in a window, and what the window keeps for itself and not in the song: the lane that
 /// is open, a zoom, a stroke in the hand. It stays while the window is closed.
 pub(in crate::effect_panel) trait Alive: Any {
-    fn hear(&mut self, _: &News) -> Wants {
+    /// Before each picture, with the page, the tile and the band, pad or zone that are open.
+    fn hear(&mut self, _: &News, _: Open) -> Wants {
         Wants::default()
     }
     /// How much its pictures should show, by name, such as decibels or milliseconds, never 0.
@@ -248,7 +330,7 @@ impl Live {
         for (&id, &value) in news.heard {
             moved |= self.heard.insert(id, value) != Some(value);
         }
-        let wants = self.alive.hear(news);
+        let wants = self.alive.hear(news, self.open);
         if wants.pictures || moved {
             cx.notify();
         }
@@ -392,15 +474,6 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use moss_effects::Effect;
 
-    fn news(heard: &BTreeMap<u16, f64>) -> News<'_> {
-        News {
-            heard,
-            meters: Meters::default(),
-            song: Song::default(),
-            ask: &(),
-        }
-    }
-
     /// With this size and decay.
     fn reverb(cx: &mut TestAppContext, [size, decay]: [f64; 2]) -> Entity<Live> {
         let data = preview::data(Face::Fx(Effect::Reverb), 7, Sound::default());
@@ -412,8 +485,8 @@ mod tests {
     fn a_picture_reads_the_latest_heard_value_and_keeps_omitted_values(cx: &mut TestAppContext) {
         let live = reverb(cx, [100., 2.4]);
         live.update(cx, |live, cx| {
-            live.hear(&news(&BTreeMap::from([(2, 3.5)])), cx);
-            live.hear(&news(&BTreeMap::from([(1, 80.)])), cx);
+            live.hear(&News::quiet(&BTreeMap::from([(2, 3.5)])), cx);
+            live.hear(&News::quiet(&BTreeMap::from([(1, 80.)])), cx);
             let shown = live.shown();
             assert_eq!(shown.values[&2], 2.4);
             assert_eq!(shown.heard[&2], 3.5);
@@ -455,7 +528,7 @@ mod tests {
         let delay = &Effect::Reverb.parameters()[3];
         for value in [60., 120.] {
             let heard = BTreeMap::from([(3, value), (5, 500.)]);
-            panels.update(cx, |p, cx| p.hear(7, &news(&heard), cx));
+            panels.update(cx, |p, cx| p.hear(7, &News::quiet(&heard), cx));
             let (now, dots) = drawn(cx);
             let [(3, b, unit)] = dots[..] else {
                 panic!("one ring should have a dot: {dots:?}")
@@ -472,7 +545,7 @@ mod tests {
         assert_eq!(drawn(cx), (made, Vec::new()));
         // While the browser covers the rings there is nothing around them.
         panels.update(cx, |p, cx| {
-            p.hear(7, &news(&BTreeMap::from([(3, 60.)])), cx)
+            p.hear(7, &News::quiet(&BTreeMap::from([(3, 60.)])), cx)
         });
         assert_eq!(drawn(cx).1.len(), 1);
         cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
@@ -484,10 +557,10 @@ mod tests {
         let live = reverb(cx, [100., 2.4]);
         live.update(cx, |live, cx| {
             let mut heard = BTreeMap::from([(2, 3.5), (3160, 5.)]);
-            live.hear(&news(&heard), cx);
+            live.hear(&News::quiet(&heard), cx);
             assert_eq!(live.shown().heard[&3160], 5.);
             heard.remove(&3160);
-            let (is_noted, _) = live.hear(&news(&heard), cx);
+            let (is_noted, _) = live.hear(&News::quiet(&heard), cx);
             assert!(is_noted, "the window draws it again");
             assert_eq!(*live.shown().heard, BTreeMap::from([(1, 100.), (2, 3.5)]));
         });
@@ -499,7 +572,7 @@ mod tests {
         let set = |size, decay| BTreeMap::from([(1, size), (2, decay)]);
         let live = reverb(cx, [100., 2.4]);
         live.update(cx, |live, cx| {
-            live.hear(&news(&BTreeMap::from([(2, 3.5)])), cx);
+            live.hear(&News::quiet(&BTreeMap::from([(2, 3.5)])), cx);
             live.follow(&set(80., 5.), &data, false, Open::default(), false, cx);
             assert_eq!(*live.shown().heard, set(80., 3.5));
         });

@@ -8,6 +8,8 @@ use live::{Alive, Shown};
 pub(super) mod live;
 
 #[cfg(test)]
+mod ask_tests;
+#[cfg(test)]
 mod browser_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;

@@ -18,7 +18,7 @@ struct Voices {
 }
 
 impl Alive for Voices {
-    fn hear(&mut self, _: &News) -> Wants {
+    fn hear(&mut self, _: &News, _: Open) -> Wants {
         let Some(done) = &mut self.done else {
             return Wants::default();
         };
@@ -114,13 +114,8 @@ fn show(cx: &mut VisualTestContext, panels: &Entity<Panels>, page: u8) {
 }
 
 fn hear(cx: &mut VisualTestContext, panels: &Entity<Panels>) {
-    let news = News {
-        heard: &BTreeMap::new(),
-        meters: Meters::default(),
-        song: Song::default(),
-        ask: &(),
-    };
-    panels.update(cx, |panels, cx| panels.hear(7, &news, cx));
+    let heard = BTreeMap::new();
+    panels.update(cx, |p, cx| p.hear(7, &News::quiet(&heard), cx));
     paint(cx);
 }
 

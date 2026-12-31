@@ -43,7 +43,8 @@ pub(in crate::effect_panel) const DRUMS: Family = Family {
     ..example::REVERB
 };
 
-struct Still;
+/// Asks nothing and draws nothing.
+pub(super) struct Still;
 
 impl Alive for Still {
     fn pictures(&self, _: &Shown, _: Layout) -> Vec<Picture> {
@@ -58,7 +59,7 @@ struct Gain {
 }
 
 impl Alive for Gain {
-    fn hear(&mut self, news: &News) -> Wants {
+    fn hear(&mut self, news: &News, _: Open) -> Wants {
         let now = Self {
             input: news.meters.input,
             output: news.meters.output,

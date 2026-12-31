@@ -242,13 +242,7 @@ mod tests {
         let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
         for (fixed, is_quiet) in [(64., true), (0., false)] {
             let heard = BTreeMap::from([(FIXED, fixed)]);
-            let news = News {
-                heard: &heard,
-                meters: Meters::default(),
-                ask: &(),
-                song: Song::default(),
-            };
-            panels.update(cx, |panels, cx| panels.hear(7, &news, cx));
+            panels.update(cx, |p, cx| p.hear(7, &News::quiet(&heard), cx));
             let quiet = cx.read(|cx| {
                 let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
                 let params = panel.parameters.read(cx);

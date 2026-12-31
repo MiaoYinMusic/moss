@@ -279,13 +279,11 @@ fn a_level_change_reuses_the_decay_picture_and_a_knob_change_rebuilds_it(cx: &mu
 fn news(level: f32) -> News<'static> {
     static HEARD: BTreeMap<u16, f64> = BTreeMap::new();
     News {
-        heard: &HEARD,
         meters: Meters {
             output: [level; 2],
             ..Meters::default()
         },
-        ask: &(),
-        song: Song::default(),
+        ..News::quiet(&HEARD)
     }
 }
 

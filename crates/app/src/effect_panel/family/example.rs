@@ -138,7 +138,7 @@ struct Reverb {
 }
 
 impl Alive for Reverb {
-    fn hear(&mut self, news: &News) -> Wants {
+    fn hear(&mut self, news: &News, _: Open) -> Wants {
         let old = std::mem::replace(&mut self.level, news.meters.output);
         Wants::pictures(old != self.level)
     }

@@ -141,7 +141,7 @@ struct Dynamics {
 }
 
 impl Alive for Dynamics {
-    fn hear(&mut self, news: &News) -> Wants {
+    fn hear(&mut self, news: &News, _: Open) -> Wants {
         let meters = news.meters;
         let old = std::mem::replace(&mut self.reduction, meters.reduction);
         let changed = if news.song.is_playing {
@@ -254,19 +254,20 @@ mod tests {
     fn levels_are_joined_by_a_straight_line_in_decibels() {
         let mut dynamics = Dynamics::default();
         for (beat, level) in [(0.005, 0.1), (0.045, 1.)] {
-            dynamics.hear(&News {
-                heard: &BTreeMap::new(),
+            let heard = BTreeMap::new();
+            let news = News {
                 meters: Meters {
                     input: [level; 2],
                     ..Meters::default()
                 },
-                ask: &(),
                 song: Song {
                     beat,
                     is_playing: true,
                     ..Song::default()
                 },
-            });
+                ..News::quiet(&heard)
+            };
+            dynamics.hear(&news, Open::default());
         }
         let levels = Rc::new(RefCell::new(Vec::new()));
         let seen = levels.clone();
@@ -315,19 +316,18 @@ mod tests {
                 p.hear(
                     7,
                     &News {
-                        heard: &BTreeMap::new(),
                         meters: Meters {
                             input: [0.7; 2],
                             output: [0.4; 2],
                             reduction: 4.9,
                             ..Meters::default()
                         },
-                        ask: &(),
                         song: Song {
                             beat,
                             is_playing,
                             ..Song::default()
                         },
+                        ..News::quiet(&BTreeMap::new())
                     },
                     cx,
                 );

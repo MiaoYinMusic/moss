@@ -1,14 +1,20 @@
 //! Brings the panels of Moss's own effects and the session together.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use gpui::{App, AppContext, Entity};
-use moss_project_model::{Automated, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER};
+use moss_effects::Loudness;
+use moss_project_model::{
+    Automated, Bars, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
+};
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
 };
-use moss_project_session::{Changed, Effect, Instrument, Session, SessionError};
+use moss_project_session::{
+    Changed, Effect, EffectSlice, Instrument, Session, SessionError, drums, sampler,
+};
 
 use crate::effect_panel::{
     Ask, Face, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView, shows_settings,
@@ -16,6 +22,8 @@ use crate::effect_panel::{
 
 /// How much of the sound a spectrum is made of.
 const FRAMES: usize = 4096;
+/// As many as an effect keeps.
+const SLICES: usize = 1023;
 
 /// What the window of this slot can ask.
 struct Asked<'a> {
@@ -26,6 +34,68 @@ struct Asked<'a> {
 impl Ask for Asked<'_> {
     fn output(&self, into: &mut [f32]) -> usize {
         self.session.effect_output(self.slot, into)
+    }
+
+    fn input(&self, into: &mut [f32]) -> usize {
+        self.session.effect_input(self.slot, into)
+    }
+
+    fn pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
+        self.session.effect_output_pair(self.slot, left, right)
+    }
+
+    fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        let mut slices = vec![EffectSlice::default(); SLICES];
+        let mut ask = |seen| self.session.effect_history(self.slot, seen, &mut slices);
+        let mut count = ask(*seen);
+        // The device was made anew, and counts from 0 again.
+        if count < *seen {
+            *seen = 0;
+            count = ask(0);
+        }
+        slices.truncate((count - *seen) as usize);
+        *seen = count;
+        let tempo = self.session.project().tempo();
+        let quarters = |at: i64| tempo.tick_at(at as f64) / TICKS_PER_QUARTER as f64;
+        let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);
+        slices.into_iter().map(placed).collect()
+    }
+
+    fn bands(&self) -> Option<[(f32, f32); 8]> {
+        self.session.eq_bands(self.slot)
+    }
+
+    fn loudness(&self) -> Option<Loudness> {
+        self.session.effect_loudness(self.slot)
+    }
+
+    fn latency(&self) -> u32 {
+        self.session.slot_state(self.slot).latency
+    }
+
+    fn bars(&self) -> &Bars {
+        self.session.project().bars()
+    }
+
+    fn drums(&self) -> Option<drums::View> {
+        self.session.drums_shown(self.slot)
+    }
+
+    fn sampler(&self) -> Option<sampler::View> {
+        self.session.sampler_shown(self.slot)
+    }
+
+    fn chain(&self) -> Option<MidiChain> {
+        self.session.midi_chain_of(self.slot)
+    }
+
+    fn lights(&self) -> Option<&MidiLights> {
+        let slot = self.session.project().slot(self.slot)?;
+        self.session.midi_lights(slot.track)
+    }
+
+    fn place(&self) -> Option<usize> {
+        self.session.project().midi_place(self.slot)
     }
 }
 
@@ -88,6 +158,7 @@ impl Effects {
 
     /// Several times a second: what moves by itself.
     pub fn frame(&mut self, session: &Session, cx: &mut App) {
+        let now = Instant::now();
         let playhead = session.playhead();
         let song = Song {
             beat: playhead / TICKS_PER_QUARTER as f64,
@@ -123,6 +194,7 @@ impl Effects {
                 heard: &heard,
                 meters: session.effect_meters(slot).unwrap_or_default(),
                 song,
+                now,
                 ask: &Asked { session, slot },
             };
             self.panels
@@ -170,6 +242,7 @@ impl Effects {
             | PanelEvent::DropFile(..)
             | PanelEvent::LetGo { .. }
             | PanelEvent::Bypass { .. }
+            | PanelEvent::RestartLoudness { .. }
             | PanelEvent::SideChain { .. }
             | PanelEvent::OpenMenu { .. }
             | PanelEvent::Close { .. } => {}
@@ -294,6 +367,10 @@ impl Effects {
                 }
                 PanelEvent::LetGo { slot, knobs } => {
                     session.drop_hold(SlotId::from_raw(*slot), knobs);
+                    Ok(())
+                }
+                PanelEvent::RestartLoudness { slot } => {
+                    session.restart_effect_loudness(SlotId::from_raw(*slot));
                     Ok(())
                 }
                 PanelEvent::Bypass { slot, bypassed } => {

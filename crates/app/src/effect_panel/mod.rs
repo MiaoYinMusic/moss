@@ -208,6 +208,10 @@ pub enum PanelEvent {
         n: usize,
         name: String,
     },
+    /// The loudness of a Limiter counts from here on.
+    RestartLoudness {
+        slot: u128,
+    },
     Close {
         slot: u128,
     },
