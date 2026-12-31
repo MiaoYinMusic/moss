@@ -10,7 +10,8 @@ use gpui::{
 
 const LINE: f32 = 16.;
 const INSET: f32 = 4.;
-const GROUND: u32 = 0x131716;
+/// Behind each word on a picture.
+pub(in crate::effect_panel) const GROUND: u32 = 0x131716;
 const LEADER: u32 = 0xb4c0bb80; // From a grip to its name.
 
 /// Where a name stands if there is room.
@@ -24,6 +25,8 @@ pub(in crate::effect_panel) enum Side {
     Below,
     /// With the middle of its left end here.
     At(Pos),
+    /// With the middle of its right end here.
+    EndsAt(Pos),
 }
 
 /// What stands beside a grip. `look::name` makes it from the numbers that the grip turns.
@@ -170,8 +173,13 @@ fn place(grip: &Grip, taken: &[Rect], within: Rect) -> Option<Rect> {
     for (n, wanted) in (first.iter().copied().chain(farther(grip))).enumerate() {
         let place = moved_into(wanted, bounds);
         let way = place.origin - wanted.origin;
+        // A place that was given and not only a side is moved for nothing.
+        let is_given = n == 0 && matches!(grip.side, Side::At(_) | Side::EndsAt(_));
         // The next place in line is as good as this one a point away.
-        let cost = n as f32 + f32::from(way.x.abs() + way.y.abs());
+        let cost = match is_given {
+            true => 0.,
+            false => n as f32 + f32::from(way.x.abs() + way.y.abs()),
+        };
         if is_free(&place) && best.is_none_or(|(least, _)| cost < least) {
             best = Some((cost, place));
         }
@@ -214,6 +222,7 @@ fn beside(grip: &Grip) -> Vec<Rect> {
         Side::Above => sides[..3].rotate_right(1),
         Side::Below => sides.rotate_right(1),
         Side::At(at) => sides.insert(0, point(at.x, at.y - name.height * 0.5)),
+        Side::EndsAt(at) => sides.insert(0, point(at.x - name.width, at.y - name.height * 0.5)),
     }
     let place = |origin| Rect::new(origin, name);
     sides.into_iter().map(place).collect()
@@ -294,11 +303,26 @@ mod tests {
             let next = [Some(sides[0])];
             assert_eq!(places(&[grip], &sides[first..=first], within), next);
         }
-        let own = Grip {
-            side: Side::At(point(px(3.), px(20.))),
-            ..grip
+        for (side, left) in [
+            (Side::At(point(px(3.), px(20.))), 3.),
+            (Side::EndsAt(point(px(43.), px(20.))), 23.),
+        ] {
+            let own = Grip { side, ..grip };
+            let place = rect(left, 15., 20., 10.);
+            assert_eq!(places(&[own], &[], within), [Some(place)]);
+        }
+    }
+
+    #[test]
+    fn a_given_place_is_moved_into_the_bounds_and_not_given_up() {
+        let given = Grip {
+            side: Side::At(point(px(80.), px(120.))),
+            bounds: Some(rect(0., 0., 100., 200.)),
+            ..grip(60., 60., 40., 16.)
         };
-        assert_eq!(places(&[own], &[], within), [Some(rect(3., 15., 20., 10.))]);
+        let within = rect(0., 0., 400., 200.);
+        let place = rect(60., 112., 40., 16.);
+        assert_eq!(places(&[given], &[], within), [Some(place)]);
     }
 
     #[test]
