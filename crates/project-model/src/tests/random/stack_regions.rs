@@ -88,10 +88,13 @@ fn people_end_up_with_the_same_song_after_editing_regions_in_a_stack() {
     }
 }
 
-/// The same song with a copy on each instrument inside instead of the regions on main tracks, and
-/// which copy stands for which region. Plug-in curves rest above, so the copies have none.
+/// Which copy stands for a region from above on a track.
+type Copies = BTreeMap<(ClipId, TrackId), ClipId>;
+
+/// The same song with a copy on each instrument inside instead of the regions on main tracks.
+/// Plug-in curves rest above, so the copies have none.
 /// `None` if a region below plays the same curves.
-fn with_copies(e: &Editor) -> Option<(Project, BTreeMap<(ClipId, TrackId), ClipId>)> {
+fn with_copies(e: &Editor) -> Option<(Project, Copies)> {
     let (document, p) = (e.document(), e.project());
     let id = ChangeId {
         time: 1 << 60,
@@ -115,7 +118,7 @@ fn with_copies(e: &Editor) -> Option<(Project, BTreeMap<(ClipId, TrackId), ClipI
         let stacks = std::iter::successors(track.stack, |id| p.track(*id)?.stack);
         track.kind == TrackKind::Instrument && stacks.take(100).any(|id| id == main)
     };
-    let mut copies = BTreeMap::new();
+    let mut copies = Copies::new();
     for clip in p.clips() {
         let until = Value::Loop(Loop::Until(clip.repeats_until));
         if !is_main(clip) {
