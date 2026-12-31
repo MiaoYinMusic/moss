@@ -44,7 +44,7 @@ impl Act for SavePreset {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = s.slot(&self.slot)?.id;
         let device = device_at(s.project(), slot)?;
-        let category = category_of(device, self.category.as_deref())?;
+        let category = category_of(device.categories(), self.category.as_deref())?;
         *s.work = Some(Work::Preset(PresetWork::Save {
             slot,
             name: self.name,
@@ -147,9 +147,8 @@ impl PresetWork {
     }
 }
 
-fn category_of(device: FactoryDevice, category: Option<&str>) -> Result<&'static str, Problem> {
+fn category_of<'a>(known: &[&'a str], category: Option<&str>) -> Result<&'a str, Problem> {
     let name = category.unwrap_or_default().trim();
-    let known = device.categories();
     if known.is_empty() {
         if name.is_empty() {
             return Ok("");
@@ -203,11 +202,17 @@ pub(crate) fn rows(
     category: Option<&str>,
     words: &str,
 ) -> Result<Vec<Value>, Problem> {
-    let of = category
-        .map(|it| category_of(device, Some(it)))
-        .transpose()?;
     let mut all = s.instrument_presets().all(device);
-    all.retain(|it| of.is_none_or(|of| of == it.category()) && it.is_found(words, ""));
+    // The categories of the device, or the groups of its factory presets.
+    let mut known = Vec::new();
+    for name in all.iter().map(InstrumentPreset::category) {
+        if !name.is_empty() && !known.contains(&name) {
+            known.push(name);
+        }
+    }
+    let of = category.map(|it| category_of(&known, Some(it)));
+    let of = of.transpose()?.map(str::to_owned);
+    all.retain(|it| of.as_deref().is_none_or(|of| of == it.category()) && it.is_found(words, ""));
     let row = |it: &InstrumentPreset| {
         let mut row = json!({"name":it.name});
         if !it.category().is_empty() {

@@ -598,6 +598,15 @@ fn an_agent_renames_stars_and_deletes() {
     assert!(refused.contains("no categories"), "{refused}");
     let refused = wrong(&mut d, &mut s, json!({"kind":"project","search":"Bass"}));
     assert!(refused.contains("only for kind presets"), "{refused}");
+    // Effects have groups. What a row says finds it again.
+    let what = json!({"kind":"presets","slot":"EQ"});
+    let all = read(&mut d, &mut s, what)["items"].clone();
+    let group = &all[0]["category"];
+    let what = json!({"kind":"presets","slot":"EQ","category":group});
+    let some = read(&mut d, &mut s, what)["items"].clone();
+    let [all, some] = [&all, &some].map(|it| it.as_array().unwrap());
+    assert!(!some.is_empty() && some.len() < all.len());
+    assert!(some.iter().all(|it| it["category"] == *group));
     // The older instruments have few, and these can be searched, too.
     let what = json!({"kind":"presets","slot":"Synth","search":"bell"});
     assert_eq!(
