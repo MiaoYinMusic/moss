@@ -226,6 +226,32 @@ fn the_menus_of_the_window_keep_the_keys_from_the_song(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn escape_closes_the_menu_before_putting_back_the_pointer(cx: &mut TestAppContext) {
+    use crate::timeline::Tool;
+
+    let mut r = Rig::new(cx);
+    r.timeline.update(r.cx, |timeline, cx| {
+        timeline.tool = Tool::Pencil;
+        cx.notify();
+    });
+    r.click_and_draw("menu-snap");
+    assert!(r.is_shown("menu-snap-list"));
+    r.press("escape", true);
+    r.frames();
+    assert!(r.is_shown("menu-snap-list"));
+    super::question::release(&mut r, "escape");
+    r.press("escape", false);
+    r.frames();
+    assert!(!r.is_shown("menu-snap-list"));
+    r.press("escape", true);
+    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::Pencil);
+
+    super::question::release(&mut r, "escape");
+    r.press("escape", false);
+    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::default());
+}
+
+#[gpui::test]
 fn a_held_escape_leaves_export_open_with_the_typed_name(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.cx.dispatch_action(ExportAllTracks);
