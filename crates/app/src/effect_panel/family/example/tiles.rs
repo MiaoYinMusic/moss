@@ -243,8 +243,8 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             .when(n == now, |face| face.text_color(rgb(0xc3f69c)))
             .child(name);
         let face = named(face, name_of_pad(n), name);
-        let face = pad(face, key, move |panel, cx| choose(panel, n, cx), cx);
         let face = panel.with_menu(face, name_of_pad(n), move |_, _| commands(n), cx);
+        let face = pad(face, key, move |panel, cx| choose(panel, n, cx), cx);
         parts::placed(grid(layout, n)).child(face)
     });
     // One stop for all of them.
