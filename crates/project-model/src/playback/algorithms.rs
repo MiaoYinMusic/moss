@@ -1,15 +1,21 @@
-//! With which algorithm Moss plays one of its effects and instruments now. It is a part of each
-//! recipe.
+//! With which algorithm Moss plays one of its effects and instruments now. It is a part of what a
+//! print and a frozen track are known by.
 
 use crate::{Automated, Device, Project, Slot};
 
-/// What the hash of a device says about its algorithm.
+/// For what a device is hashed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Algorithms {
-    Numbered,
-    /// As all versions up to 0.2.13 have hashed it. What they have made is another sound, but
-    /// it is still the nearest to somebody's plug-in behind such a device.
-    LeftOut,
+pub(super) enum Hashed {
+    /// For what is heard now. So it has the number of the algorithm.
+    Now,
+    /// For the recipe that is stored with a print. All versions up to 0.2.13 find it by that, too,
+    /// and they know no numbers. But they would take one print for several that sound different
+    /// only by what they do not know: a place in the song, or recordings that take turns. Such a
+    /// thing is in it, so that they do not find the print.
+    Stored,
+    /// As those versions have hashed it. What they have made can be another sound, but it is
+    /// still the nearest to somebody's plug-in behind such a device.
+    Old,
 }
 
 /// The types of the bands of a new EQ: low cut, low shelf, bells, high shelf and high cut.

@@ -56,7 +56,7 @@ On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because t
 
 The **Presets** button in the panel header of an instrument or effect of Moss names the preset that is there, also after Undo or when somebody else has loaded another one. It adds “(Edited)” if some knobs are elsewhere, and says Presets if no preset is close or two are equally close.
 
-**Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.14 and older, EQ and Gain only if they do something that it cannot do. The files that Moss renders for others then do not fit both versions. Whoever still has the older one hears the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
+**Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.14 and older, EQ and Gain only if they do something that it cannot do. Whoever still has the older one hears the file that Moss renders for others with the new sound, but the instruments and effects that run on that computer with the old one. Behind a Sampler whose LFOs or random values move something, or with settings of its samples that the older version does not know, and behind an EQ with a side chain that it does not listen to, that version finds no file and plays the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
 
 ### Compressor, Limiter, Gate and Gain
 
@@ -222,10 +222,10 @@ Moving or copying by whole bars, looping a region or splitting it in place can r
 
 **While a new render is pending**, after an edit or while the owner is offline, Moss tries these in order.
 
-1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name. Behind an instrument of Moss, it takes only a file with the notes and knobs of now, as one from Moss 0.2.13 can be.
+1. An older file of this region, if the only change lies behind the end of a region, for example in a curve, or if a device of Moss sounds different since then. Otherwise the matching passage from an older file of the same recording with the same effects, adjusted for the current gain. Moss shows Older sound before the region name.
 2. Audio without the missing effects. Later effects still run. Moss shows Without effects before the region name. Hover over the region to identify the missing plug-in. The region keeps playing.
 
-Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when it matches exactly, your plug-in windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.
+Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when your plug-ins are in it as they are now (changes that lie only behind the end of a region do not count), their windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.
 
 A rendered file enters partway down the strip. It skips effects already in the file and passes through later effects as usual. Playback compensates for the earlier latency.
 
