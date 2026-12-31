@@ -164,6 +164,36 @@ impl Render for AudioEditor {
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
+            .when(!crate::file_dialogs::is_asking(window, cx), |view| {
+                self.with_actions(view, cx)
+            })
+            .child(self.toolbar(window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .debug_selector(|| "audio-editor".into())
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::press))
+                    .relative()
+                    .child(drawing)
+                    .children(nothing.map(|text| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(theme::text_dim())
+                            .child(text)
+                    })),
+            )
+    }
+}
+
+impl AudioEditor {
+    fn with_actions(&self, view: Div, cx: &Context<Self>) -> Div {
+        view
             // Over a region, these are about the marker and the view in here.
             .when(self.pitch_mode(), |view| {
                 view.on_action(Self::on::<DeleteSelection>(cx, |e, cx| {
@@ -268,31 +298,8 @@ impl Render for AudioEditor {
             .on_action(Self::on::<ZoomVerticalOut>(cx, |e, cx| {
                 e.zoom_waves_by(1.0 / ZOOM_STEP as f32, cx);
             }))
-            .child(self.toolbar(window, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .debug_selector(|| "audio-editor".into())
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-                    .on_mouse_down(MouseButton::Right, cx.listener(Self::press))
-                    .relative()
-                    .child(drawing)
-                    .children(nothing.map(|text| {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(theme::text_dim())
-                            .child(text)
-                    })),
-            )
     }
-}
 
-impl AudioEditor {
     fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = self.content.as_ref();
         let region = self.selected_regions().next();
@@ -812,7 +819,7 @@ impl AudioEditor {
         let position = |tick| Position::of(tick, &c.bars, self.grid.division_length());
         let text = match &gesture.drag {
             Drag::Seek(tick) | Drag::RulerZoom { at: tick, .. } => position(*tick).to_string(),
-            Drag::Marker(held) if gesture.moved => {
+            Drag::Marker(held, _) if gesture.moved => {
                 let Some(region) = self.region(held.clip) else {
                     return;
                 };
@@ -821,7 +828,7 @@ impl AudioEditor {
                 let ms = samples * 1000.0 / SAMPLE_RATE;
                 format!("{}    {ms:+.1} ms", position(tick.round() as Ticks))
             }
-            Drag::Marker(_) => return,
+            Drag::Marker(..) => return,
             Drag::Zoom => {
                 let area = widgets::area_between(gesture.pressed, gesture.now);
                 let area = area.intersect(&self.areas.lane);

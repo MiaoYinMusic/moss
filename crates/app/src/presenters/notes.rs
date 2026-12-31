@@ -234,12 +234,18 @@ impl Notes {
                     verb,
                     kind,
                     ref edit,
+                    ref cut,
                 } = *event
                 {
                     let selection = session
                         .edit(|editor| controllers::edit(editor, &clip, verb, kind, edit))?;
                     self.refresh(session, session.project().clip(clip.id), roll, cx);
-                    roll.update(cx, |r, cx| r.select_controls(&selection, cx));
+                    roll.update(cx, |r, cx| {
+                        if let Some(copied) = cut {
+                            r.set_control_clipboard(copied.clone(), cx);
+                        }
+                        r.select_controls(&selection, cx);
+                    });
                     return Ok(());
                 }
                 let head = in_first_pass(&clip, session.playhead()).round() as Ticks;

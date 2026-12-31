@@ -175,6 +175,8 @@ pub enum Held {
     People,
     /// The time of the server.
     Pong,
+    /// The numbered changes of the song.
+    History,
 }
 
 impl Relay {
@@ -413,6 +415,7 @@ impl Replies<'_> {
             Reply::Room(_) => Held::Room,
             Reply::People(_) => Held::People,
             Reply::Pong { .. } => Held::Pong,
+            Reply::Change(..) => Held::History,
             _ => return false,
         };
         *self.wish.held.lock().unwrap() == Some(kind)

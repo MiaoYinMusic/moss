@@ -403,7 +403,16 @@ fn midi_fx_one_performance_for_overlapping_loop_passes() {
     let changed = recipe(&e);
     assert_ne!(original, changed);
     e.turn_knobs(slot, &[(3001, Some(4.))]).unwrap();
-    assert_ne!(changed, recipe(&e));
+    let tuned = recipe(&e);
+    assert_ne!(changed, tuned);
+    e.undo(crate::UndoScope::Everything).unwrap();
+    assert_eq!(recipe(&e), changed);
+    e.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(jobs(&e), first);
+    e.redo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(recipe(&e), changed);
+    e.redo(crate::UndoScope::Everything).unwrap();
+    assert_eq!(recipe(&e), tuned);
 }
 
 #[test]

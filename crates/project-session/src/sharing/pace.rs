@@ -57,9 +57,11 @@ pub(super) struct Retry {
 
 impl Retry {
     pub fn after(previous: Option<&Self>) -> Self {
-        let delay = previous.map_or(Duration::from_secs(2), |retry| {
-            (retry.delay * 2).min(Duration::from_secs(60))
-        });
+        Self::after_with_limits(previous, Duration::from_secs(2), Duration::from_secs(60))
+    }
+
+    pub fn after_with_limits(previous: Option<&Self>, first: Duration, longest: Duration) -> Self {
+        let delay = previous.map_or(first, |retry| (retry.delay * 2).min(longest));
         Self {
             at: Instant::now() + delay,
             delay,

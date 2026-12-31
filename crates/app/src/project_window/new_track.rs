@@ -414,6 +414,10 @@ impl NewTrack {
         self.open_list().is_some()
     }
 
+    pub(super) fn shows_browser(&self) -> bool {
+        matches!(self.open, Some(Open::Browser(_)))
+    }
+
     fn open_list(&self) -> Option<List> {
         match self.open {
             Some(Open::List(list)) => Some(list),

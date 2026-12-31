@@ -424,6 +424,10 @@ impl AudioPanel {
         self.reveal(open);
     }
 
+    pub(in crate::project_window) fn shows_menu(&self) -> bool {
+        self.menu.is_some()
+    }
+
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.notify();

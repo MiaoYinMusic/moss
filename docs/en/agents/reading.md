@@ -69,6 +69,8 @@ Moss spends about 50 ms per page testing undos. It omits the field for steps it 
 
 Other people’s steps include a name, as in `"B 12"`. Moss numbers duplicate names. Copy the whole value to look up the step. Results list short IDs and `fields` by category. Regions include counts of notes added, changed and deleted. Curves include the first and last positions written. Curves use `target` and tempo points, time signatures and key signatures use `at` in place of IDs.
 
+Effect rows give the `device` and name the knobs whose fixed values changed, with their groups. Moss compares the end of the step with the same history without that step. A knob this version cannot read or name keeps its number. `preset` gives the name the step saved, when available. With `preset_inferred: true`, the name is a unique factory settings match. On a bus this can match the wet-only settings.
+
 Each category returns up to 100 entries. All share one `skip`. Add `region`, as in `{"kind":"history","step":12,"region":"r1"}`, to compare just the MIDI notes in that region before and after the step.
 
 `before` and `after` list the visible notes at the time in `read region` order, with start, length, pitch and velocity. Each list has up to 100 rows per page and shares the same `skip`. You can still inspect them after later edits or undo.

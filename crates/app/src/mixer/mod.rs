@@ -107,6 +107,12 @@ impl Mixer {
         }
     }
 
+    pub(crate) fn shows_menu(&self, cx: &App) -> bool {
+        self.strips
+            .values()
+            .any(|strip| strip.read(cx).shows_menu(cx))
+    }
+
     /// Use this before taking the mixer out of the window.
     pub fn close_popups(&self, cx: &mut App) {
         for strip in self.strips.values() {

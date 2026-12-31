@@ -133,6 +133,8 @@ pub struct ProjectWindow {
 
     /// Levels and load with a slow fall, so short peaks stay readable.
     pub meters: Meters,
+    late_blocks: u64,
+    late_track: Option<String>,
     last_dropout: Option<Instant>,
     /// The sound was interrupted a short while ago.
     pub has_dropouts: bool,
@@ -403,6 +405,8 @@ impl ProjectWindow {
             share_dialog: None,
             bounce_dialog: None,
             meters: Meters::default(),
+            late_blocks: 0,
+            late_track: None,
             last_dropout: None,
             has_dropouts: false,
             output_problem: output_problem(w.session()),
@@ -463,8 +467,9 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        let shows_card = self.shows_card(cx);
         self.alternatives
-            .update(cx, |pictures, cx| pictures.tick(&changed, cx));
+            .update(cx, |pictures, cx| pictures.tick(&changed, shows_card, cx));
         if self.check_together_popup(cx) {
             cx.notify();
         }
@@ -622,14 +627,30 @@ impl ProjectWindow {
             load: fall(old.load, new.load),
             underruns: new.underruns,
         };
-        if new.underruns > old.underruns {
-            self.last_dropout = Some(Instant::now());
+        let session = self.document.read(cx).session();
+        let (late, track) = session.plugin_dropouts();
+        let name = match track {
+            Some(TrackId::OUTPUT) => Some(t!("Stereo Out")),
+            Some(id) => session.project().track(id).map(|track| track.name.as_str()),
+            None => None,
+        };
+        let track_changed = self.late_track.as_deref() != name;
+        if track_changed {
+            self.late_track = name.map(str::to_owned);
         }
-        let last = self.last_dropout;
-        let has_dropouts = last.is_some_and(|at| at.elapsed() < DROPOUTS_SHOWN);
+        let old_late = std::mem::replace(&mut self.late_blocks, late);
+        let now = cx.background_executor().now();
+        if new.underruns > old.underruns || late > old_late {
+            self.last_dropout = Some(now);
+        }
+        let has_dropouts = self
+            .last_dropout
+            .is_some_and(|at| now - at < DROPOUTS_SHOWN);
         let had_dropouts = std::mem::replace(&mut self.has_dropouts, has_dropouts);
         if (self.meters.levels, self.meters.underruns, has_dropouts)
             != (old.levels, old.underruns, had_dropouts)
+            || late != old_late
+            || track_changed
         {
             cx.notify();
         }
@@ -1140,7 +1161,6 @@ impl ProjectWindow {
         self.document.update(cx, |w, cx| {
             w.change(cx, Session::save);
         });
-        self.people.saved();
     }
 
     pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1583,10 +1603,7 @@ impl ProjectWindow {
         if widgets::is_window_system_key(&event.keystroke) {
             return;
         }
-        if event.keystroke.key == "escape"
-            // It goes back by one step, or a dialog has closed with it. The repeats are for nobody.
-            && (widgets::is_held(event, cx) || self.cancel_file_drag(window, cx))
-        {
+        if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
             return cx.stop_propagation();
         }
         if self.typing_key(event, cx) {
@@ -1642,6 +1659,26 @@ impl ProjectWindow {
                 .is_some_and(|form| form.read(cx).has_menu())
     }
 
+    pub(crate) fn shows_menu(&self, cx: &App) -> bool {
+        if self.document.read(cx).is_closed() {
+            return false;
+        }
+        self.has_menu(cx)
+            || self.layout.inspector && self.mixing.inspector.read(cx).shows_popup(cx)
+            || self.layout.side == Some(Side::Audio) && self.audio_panel.read(cx).shows_menu()
+            || self
+                .timeline
+                .read(cx)
+                .new_track_form()
+                .is_some_and(|form| form.read(cx).shows_browser())
+            || match self.layout.lower {
+                Some(Lower::Mixer) => self.mixing.mixer.read(cx).shows_menu(cx),
+                Some(Lower::Editor) if self.edits_audio(cx) => self.audio.read(cx).has_menu(cx),
+                Some(Lower::Editor) => self.roll.read(cx).has_menu(cx),
+                None => false,
+            }
+    }
+
     /// Somebody else has added the first track while the cards were in use in the lanes.
     /// They go on in the dialog, but never take the keys from something else.
     fn show_waiting_cards(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1688,12 +1725,20 @@ impl ProjectWindow {
 
     /// A question or menu gets the keys before whatever has the focus. The
     /// focus decides what the commands in a menu are about.
+    /// Musical Typing gets its playing keys before the Piano Roll's shortcuts.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if widgets::is_window_system_key(&event.keystroke) {
             return;
         }
+        if file_dialogs::is_asking(window, cx) {
+            return cx.stop_propagation();
+        }
         #[cfg(not(target_os = "macos"))]
         if crate::app_menu::has_taken_key(cx) {
+            return cx.stop_propagation();
+        }
+        // Escape goes back by one step, even when the press has changed what has the keys.
+        if event.keystroke.key == "escape" && widgets::is_held(event, cx) {
             return cx.stop_propagation();
         }
         if matches!(
@@ -1720,7 +1765,10 @@ impl ProjectWindow {
             || (self.timeline.read(cx).new_track_form().cloned())
                 .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
             || event.keystroke.key == "escape" && self.close_together_help(cx)
-            || self.panel_key(event, window, cx);
+            || self.panel_key(event, window, cx)
+            || self.roll.focus_handle(cx).is_focused(window)
+                && ((self.roll).update(cx, |roll, cx| roll.menu_key(event, window, cx))
+                    || self.typing_key(event, cx));
         if is_taken {
             cx.stop_propagation();
         }

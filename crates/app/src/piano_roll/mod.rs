@@ -215,6 +215,7 @@ pub enum RollEvent {
         verb: &'static str,
         kind: ControlKind,
         edit: ControlEdit,
+        cut: Option<Arc<[moss_project_model::NewControl]>>,
     },
     GoTo(Ticks),
     PreviewOn {

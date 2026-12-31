@@ -10,7 +10,8 @@ use gpui::{
     ClickEvent, Div, FontWeight, MouseButton, Pixels, Point, Size, Stateful, deferred, div, point,
     prelude::*, px,
 };
-pub use menus::{MenuLine, Menus};
+pub(crate) use menus::menu_strip_is_open;
+pub use menus::{MenuLine, Menus, hide_tip_while_menu_is_open, tip};
 pub use moss_ui_kit::*;
 #[cfg(any(test, feature = "drive"))]
 pub use motion::Still;

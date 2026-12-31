@@ -126,8 +126,7 @@ pub(super) struct PitchDrag {
     pub handle: Option<Handle>,
     pub notes: Vec<PitchNote>,
     primary: PitchNote,
-    /// See [`Grid::goes_aside`](crate::timeline::grid::Grid::goes_aside).
-    was_aside: bool,
+    pub(super) time: DragTime,
     pub action: Option<PitchAction>,
     pub label: String,
 }
@@ -328,7 +327,7 @@ impl AudioEditor {
             handle: hit.map(|(_, h)| h),
             primary: hit.map_or(PitchNote::new(0, 1, 0), |(n, _)| n),
             notes: self.chosen_notes(false),
-            was_aside: false,
+            time: DragTime::new(self, p, m),
             action: None,
             label: String::new(),
         });
@@ -343,13 +342,11 @@ impl AudioEditor {
             .collect()
     }
 
-    pub(super) fn pitch_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    pub(super) fn pitch_move(&mut self, p: Pt, m: Modifiers) {
         let Some(mut drag) = self.pitch.drag.take() else {
             return;
         };
         let Some(r) = self.pitch_region() else { return };
-        let p = event.position;
-        let m = event.modifiers;
         drag.now = p;
         if let Some(handle) = drag.handle {
             let n = drag.primary;
@@ -360,7 +357,7 @@ impl AudioEditor {
             } else {
                 handle
             };
-            let is_aside = self.grid.goes_aside(dx, m, &mut drag.was_aside);
+            let (way, is_aside) = drag.time.move_to(self, p, dx, m);
             let moves = matches!(h, Handle::Left | Handle::Right)
                 || (h == Handle::Body && dx.abs() > dy.abs());
             if dx.abs().max(dy.abs()) < 2. || moves && !is_aside {
@@ -382,7 +379,7 @@ impl AudioEditor {
                 };
                 let edge = if end { n.to } else { n.from };
                 let at = r.tick_of(&r.flex, edge as i64);
-                let wanted = at + self.tick(p.x) - self.tick(drag.start.x);
+                let wanted = at + way;
                 let tick = self.content.as_ref().map_or(wanted, |c| {
                     self.grid
                         .snap(wanted, &c.bars, self.viewport.ticks_per_px(), m)
@@ -435,7 +432,6 @@ impl AudioEditor {
             self.pitch.selected = drag.notes.iter().map(|n| n.from).chain(selected).collect();
         }
         self.pitch.drag = Some(drag);
-        cx.notify();
     }
 
     pub(super) fn pitch_release(&mut self, cx: &mut Context<Self>) {

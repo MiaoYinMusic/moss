@@ -227,6 +227,9 @@ enum Step {
     },
 }
 
+/// The pause before the disks are asked again that have not answered.
+pub const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
 pub struct StartWindow {
     profile: Option<Rc<Profile>>,
     groups: Vec<Group>,
@@ -252,6 +255,8 @@ pub struct StartWindow {
     looking: Option<gpui::Task<()>>,
     /// Reads the list of songs again.
     listing: Option<gpui::Task<()>>,
+    /// Waits to ask for songs again whose disk has not answered.
+    again: Option<gpui::Task<()>>,
     /// Of the song on the stage.
     waves: Option<Waves>,
     scroll: ScrollHandle,
@@ -300,7 +305,6 @@ impl StartWindow {
                 return;
             }
             this.refresh_sessions(cx);
-            this.look_for_changes(cx);
             crate::application::look_for_templates(cx);
             this.look_for_songs(cx);
         })
@@ -331,6 +335,7 @@ impl StartWindow {
             reading: None,
             looking: None,
             listing: None,
+            again: None,
             waves: None,
             scroll: ScrollHandle::new(),
             template_scroll: ScrollHandle::new(),
@@ -345,6 +350,7 @@ impl StartWindow {
             note: None,
         };
         this.read_pictures(cx);
+        this.look_again_if_waiting(cx);
         this
     }
 
@@ -467,6 +473,7 @@ impl StartWindow {
             self.suggest_again(window, cx);
         }
         self.read_pictures(cx);
+        self.look_again_if_waiting(cx);
         self.give_keys(self.is_in_list(window), window, cx);
     }
 
@@ -489,6 +496,7 @@ impl StartWindow {
     /// Somebody may have renamed or removed a song, or no longer shares it.
     pub fn look_for_songs(&mut self, cx: &mut Context<Self>) {
         let Some(data) = crate::application::start_data(cx) else {
+            self.look_for_changes(cx);
             return;
         };
         self.listing = Some(cx.spawn(async move |this, cx| {
@@ -505,16 +513,25 @@ impl StartWindow {
         self.keep_stage(place);
         self.let_go();
         self.read_pictures(cx);
+        self.look_for_changes(cx);
         self.read_waves(cx);
+        self.look_again_if_waiting(cx);
         cx.notify();
     }
 
-    /// Of songs that have left the lists. Another one can come to the same place.
+    /// A sleeping disk needs some seconds, and then its songs are there.
+    fn look_again_if_waiting(&mut self, cx: &mut Context<Self>) {
+        self.again = crate::application::waits_for_recents(cx).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOOK_AGAIN).await;
+                let _ = this.update(cx, |this, cx| this.look_for_songs(cx));
+            })
+        });
+    }
+
+    /// Of songs that have left the lists or no longer answer.
     fn let_go(&mut self) {
-        let recents = self.data.recents.iter().map(|it| &it.path);
-        let copies = self.data.copies.iter().map(|it| &it.0);
-        let templates = self.data.templates.iter().map(|it| &it.path);
-        let listed: HashSet<_> = recents.chain(copies).chain(templates).collect();
+        let listed: HashSet<_> = Self::picture_paths(&self.data).collect();
         self.pictures.retain(|path, _| listed.contains(path));
         self.stamps.retain(|path, _| listed.contains(path));
         // A song that is left only as a copy from a server has no menu.
@@ -523,6 +540,17 @@ impl StartWindow {
             self.menu = None;
             self.menu_keys.reset();
         }
+    }
+
+    fn picture_paths(data: &StartData) -> impl Iterator<Item = &PathBuf> {
+        let recents = data
+            .recents
+            .iter()
+            .filter(|it| !it.missing)
+            .map(|it| &it.path);
+        let copies = data.copies.iter().map(|it| &it.0);
+        let templates = data.templates.iter().map(|it| &it.path);
+        recents.chain(copies).chain(templates)
     }
 
     /// The next one has moved up to the `place` of a song that is gone.
@@ -572,6 +600,9 @@ impl StartWindow {
                 });
                 let (stamp, picture) = picture.await;
                 let _ = this.update(cx, |this, cx| {
+                    if !Self::picture_paths(&this.data).any(|it| it == &path) {
+                        return;
+                    }
                     if this.waves.as_ref().is_some_and(|it| it.song == path) {
                         // Those of what it was before.
                         this.waves = None;
@@ -624,7 +655,8 @@ impl StartWindow {
     /// The one whose arrangement is shown, if it is on this Mac.
     fn song_on_stage(&self) -> Option<&Path> {
         if matches!(self.page, Page::New) {
-            return self.stage.as_deref();
+            let recent = &self.data.recents[self.place_on_stage()?];
+            return (!recent.missing).then_some(recent.path.as_path());
         }
         let (group, song) = self.session_on_stage()?;
         Some(self.local_copy(&group.key(song))?.0)
@@ -1015,6 +1047,10 @@ impl StartWindow {
     /// Whether the error is read on the stage.
     fn is_about_song(&self) -> bool {
         !self.is_about_new && matches!(self.page, Page::New)
+    }
+
+    pub(crate) fn shows_menu(&self) -> bool {
+        self.menu.is_some()
     }
 
     fn open_menu(&self, cx: &Context<Self>) -> Option<Div> {
@@ -2000,6 +2036,7 @@ pub(crate) mod preview {
                             unsent: if name == "offline" { 4 } else { 0 },
                             uploads: Some(0),
                             upload_errors: vec![],
+                            downloads_to_retry: false,
                             invite,
                             people,
                             is_host,
@@ -2085,6 +2122,20 @@ mod tests {
         assert_eq!(data.suggested_name, "Untitled 3");
         assert!(!folder.join("Untitled 3.moss").exists());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_missing_song_on_the_stage_is_not_read_for_its_picture(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            StartWindow::new(with_songs(&["Chorus"]), false, window, cx)
+        });
+        cx.read(|cx| {
+            let start = view.read(cx);
+            assert!(start.stage.is_some());
+            assert!(start.unread().is_none());
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).pictures.is_empty()));
     }
 
     #[gpui::test]
@@ -2377,6 +2428,7 @@ mod tests {
             cx.run_until_parked();
             view.read_with(cx, |this, _| {
                 assert_eq!(this.stage.as_ref(), Some(&last));
+                assert!(!this.pictures.contains_key(&gone));
                 assert!(this.pictures[&last].is_ok());
                 assert_eq!(this.unread(), None);
             });
@@ -2465,6 +2517,33 @@ mod tests {
         cx.simulate_keystrokes("down escape");
         assert!(cx.debug_bounds("project-show").is_none());
         assert_eq!(cx.update(|window, cx| window.focused(cx)), focus);
+    }
+
+    #[gpui::test]
+    fn the_project_menu_hides_the_folder_tooltip(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
+        let go_to = |cx: &mut VisualTestContext, name: &'static str| {
+            let place = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_mouse_move(place, None, Default::default());
+        };
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        // It is on its way when the menu opens. A press takes away one that is there already.
+        go_to(cx, "recent-folder-2");
+        press(cx, "recent-folder-2", MouseButton::Right, 1);
+        rest(cx);
+        assert!(cx.debug_bounds("project-forget").is_some());
+        assert!(cx.debug_bounds("Music").is_none());
+
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("project-forget").is_none());
+        go_to(cx, "recent-name-2");
+        go_to(cx, "recent-folder-2");
+        rest(cx);
+        assert!(cx.debug_bounds("Music").is_some());
     }
 
     #[gpui::test]
@@ -3269,11 +3348,11 @@ mod session_tests {
                 .into(),
             )
             .unwrap();
-        let store = ProjectStore {
-            profile: rig.profile.folder().to_owned(),
-            projects: rig.folder().to_owned(),
-            trash: None,
-        };
+        let store = ProjectStore::new(
+            rig.profile.folder().to_owned(),
+            rig.folder().to_owned(),
+            None,
+        );
         std::fs::create_dir(rig.song()).unwrap();
         let data = store.start_data(None).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {

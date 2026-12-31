@@ -1,7 +1,7 @@
 //! The row at the top of the window: the name of the song, and the alternatives as tabs.
 
 use moss_media_files::{Format, write_wav};
-use moss_project_model::{Alternative, ChangeId};
+use moss_project_model::{Alternative, Bpm, ChangeId, Editor, FileHash, NewRecording, UndoScope};
 use moss_project_session::Offer;
 
 use super::*;
@@ -178,30 +178,62 @@ fn a_long_name_of_the_song_leaves_room_for_the_tabs(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("song-name").unwrap().left() >= px(150.0));
 }
 
-/// Once alternatives are shared, somebody else can do this.
 #[gpui::test]
-fn the_open_one_keeps_its_tab_if_it_is_deleted(cx: &mut TestAppContext) {
+fn the_open_tab_and_its_card_show_when_the_alternative_is_deleted(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow"], cx);
     let slow = r.alternatives()[1].id;
-    r.open_alternative(ChangeId::MAIN);
-    let deleted = r.document.update(r.cx, |w, cx| {
-        w.change(cx, |session| session.delete_alternative(slow));
-        let deleted = w.session().editor().unsent().last().unwrap().clone();
-        w.change(cx, |session| session.restore_alternative(slow));
-        deleted
+    let mut ben = r.join_ben();
+    let tab = r.tab(1);
+    assert!(r.rests_at(tab.center(), REST));
+    assert!(!r.is_shown("alternative-tab-strike"));
+    assert!(!r.is_shown("alternative-card-deleted"));
+
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
     });
-    r.open_alternative(slow);
-    // The later one of two counts, and Moss orders them by milliseconds.
-    std::thread::sleep(Duration::from_millis(2));
-    let deleted = alternatives::from_ben(deleted);
-    (r.document).update(r.cx, |w, cx| {
-        w.edit(cx, |e| e.receive([(100_000, deleted)]))
-    });
-    r.tick();
-    r.frames();
-    assert!(r.alternatives()[1].is_gone);
     assert_eq!((r.tabs(), r.open_name()), (vec![0, 1], "Slow".into()));
     assert!(r.has_arrow(1));
+    let strike = r.cx.debug_bounds("alternative-tab-strike").unwrap();
+    assert!(tab.contains(&strike.center()));
+    assert!(strike.right() <= r.cx.debug_bounds("alternative-menu").unwrap().left());
+    assert!(r.is_shown("alternative-card-deleted"));
+
+    ben.restore_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is restored", |anna, _| {
+        !anna.alternatives()[1].is_gone
+    });
+    assert!(r.is_shown("alternative-card"));
+    assert!(!r.is_shown("alternative-tab-strike"));
+    assert!(!r.is_shown("alternative-card-deleted"));
+}
+
+#[gpui::test]
+fn deleting_the_open_tab_ends_its_rename_and_gives_back_the_keys(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    assert!(r.is_shown("alternative-tab-name"));
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Slower");
+
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
+    });
+    assert!(!r.is_shown("alternative-tab-name"));
+    assert!(r.is_shown("alternative-tab-strike"));
+    assert_eq!(r.open_name(), "Slow");
+    r.press("space", false);
+    assert!(r.is_playing());
+
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    assert!(r.is_shown("Edit Alternatives…"));
+    assert!(!r.is_shown("alternative-tab-name"));
 }
 
 /// Once alternatives are shared, somebody else can delete it meanwhile.
@@ -1008,6 +1040,162 @@ fn the_card_shows_the_time_of_a_newer_picture(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_card_keeps_up_with_work_elsewhere_until_the_pointer_leaves(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    r.open_alternative(ChangeId::MAIN);
+    let mut ben = r.join_ben();
+    ben.open_alternative(slow).unwrap();
+    let tab = r.tab(1).center();
+    assert!(r.rests_at(tab, REST));
+
+    let tempo = Bpm::new(84.0).unwrap();
+    ben.edit(|e| e.set_bpm(tempo)).unwrap();
+    let first = ben.editor().last_change(slow);
+    r.follow_ben(&mut ben, "the tempo is there", |anna, _| {
+        anna.editor().last_change(slow) == first
+    });
+    assert_eq!(r.known(slow).unwrap().picture.tempo, (tempo, tempo));
+    assert!(r.is_shown("alternative-difference"));
+
+    let track = ben.project().tracks_in_order()[0].id;
+    ben.edit(|e| {
+        e.set_clock_correction(120_000);
+        let take = NewRecording {
+            file: FileHash([9; 32]),
+            frames: 48_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        e.add_recording(track, take, 0, 0, "Voice")
+    })
+    .unwrap();
+    let second = ben.editor().last_change(slow);
+    r.follow_ben(&mut ben, "the recording is there", |anna, _| {
+        anna.editor().last_change(slow) == second
+    });
+    assert!(r.is_shown("alternative-card"));
+    let known = r.known(slow).unwrap();
+    assert_eq!(known.picture.lanes[0].regions.len(), 1);
+    assert_ne!(date(first), date(second));
+    assert!(r.is_shown(format!("alternative-card-date-{}", date(second)).leak()));
+
+    for regions in [0, 1] {
+        if regions == 0 {
+            ben.undo(UndoScope::Edits).unwrap();
+        } else {
+            ben.redo(UndoScope::Edits).unwrap();
+        }
+        let last = ben.editor().last_change(slow);
+        r.follow_ben(&mut ben, "the recording edit is there", |anna, _| {
+            anna.editor().last_change(slow) == last
+        });
+        assert_eq!(
+            r.known(slow).unwrap().picture.lanes[0].regions.len(),
+            regions
+        );
+    }
+    let known = r.known(slow).unwrap();
+    r.leaves_the_window();
+    assert!(!r.lets_pass(Duration::ZERO));
+    assert!(!r.rests_at(tab, Duration::ZERO));
+    let next_tempo = Bpm::new(96.0).unwrap();
+    ben.edit(|e| e.set_bpm(next_tempo)).unwrap();
+    let third = ben.editor().last_change(slow);
+    r.follow_ben(&mut ben, "the next tempo is there", |anna, _| {
+        anna.editor().last_change(slow) == third
+    });
+    assert!(!r.is_shown("alternative-card"));
+    assert!(Rc::ptr_eq(&known, &r.known(slow).unwrap()));
+
+    assert!(r.lets_pass(REST));
+    r.tick();
+    assert_eq!(
+        r.known(slow).unwrap().picture.tempo,
+        (next_tempo, next_tempo)
+    );
+}
+
+#[gpui::test]
+fn the_card_retries_after_the_log_could_not_be_read(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let tab = r.tab(1).center();
+    assert!(r.rests_at(tab, REST));
+    let before = r.known(slow).unwrap();
+    let tempo = Bpm::new(84.0).unwrap();
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_bpm(tempo)).unwrap();
+    });
+    let log = r.parts.song().join("changes.log");
+    let aside = log.with_extension("aside");
+    std::fs::rename(&log, &aside).unwrap();
+    r.tick();
+    std::fs::rename(&aside, &log).unwrap();
+    assert!(Rc::ptr_eq(&before, &r.known(slow).unwrap()));
+
+    assert!(r.lets_pass(Duration::from_secs(1)));
+    r.tick();
+    assert_eq!(r.known(slow).unwrap().picture.tempo, (tempo, tempo));
+}
+
+#[gpui::test]
+fn the_card_shows_the_new_time_when_the_picture_can_no_longer_be_read(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let mut newer = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_bpm(Bpm::new(84.0).unwrap())).unwrap();
+        alternatives::from_a_newer_moss(w.session().editor().unsent().last().unwrap())
+    });
+    let mut later = Editor::in_memory(r.parts.profile.me().clone());
+    later.set_clock_correction(120_000);
+    later.set_bpm(Bpm::new(96.0).unwrap()).unwrap();
+    newer.id = later.take_outgoing().last().unwrap().id;
+    let after = date(newer.id);
+    r.open_alternative(ChangeId::MAIN);
+    r.tick();
+    let tab = r.tab(1).center();
+    assert!(r.rests_at(tab, REST));
+    assert!(r.is_shown("alternative-difference"));
+    assert!(!r.is_shown(format!("alternative-card-date-{after}").leak()));
+
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.receive([(100_000, newer)])).unwrap();
+        w.edit(cx, |e| e.set_bpm(Bpm::new(108.0).unwrap())).unwrap();
+    });
+    r.tick();
+    r.frames();
+    assert!(r.is_shown("alternative-card"));
+    assert!(r.known(slow).is_none());
+    assert!(!r.is_shown("alternative-difference"));
+    assert!(r.is_shown(format!("alternative-card-date-{after}").leak()));
+}
+
+#[gpui::test]
+fn a_tab_that_no_longer_fits_stops_asking_for_pictures(cx: &mut TestAppContext) {
+    let names: Vec<_> = (1..=12).map(|n| format!("Longer Take {n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut r = alternatives::song(&names, cx);
+    let open = r.alternatives()[12].id;
+    r.cx.simulate_resize(size(px(2000.0), WINDOW.height));
+    r.frames();
+    let tab = r.tab(11).center();
+    assert!(r.rests_at(tab, REST));
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    assert!(!r.tabs().contains(&11));
+    assert!(!r.is_shown("alternative-card"));
+
+    let known = r.known(open).unwrap();
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_bpm(Bpm::new(84.0).unwrap())).unwrap();
+    });
+    r.tick();
+    assert!(Rc::ptr_eq(&known, &r.known(open).unwrap()));
+}
+
+#[gpui::test]
 fn a_press_takes_the_card_away_until_the_pointer_has_left_the_tab(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow"], cx);
     let tab = r.tab(0).center();
@@ -1041,6 +1229,30 @@ fn a_press_takes_the_card_away_until_the_pointer_has_left_the_tab(cx: &mut TestA
     r.frames();
     assert!(!r.is_shown("alternative-card"));
     assert!(!r.rests_at(tab + step, REST));
+}
+
+#[gpui::test]
+fn an_open_menu_hides_the_card_of_an_alternative(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let tab = r.tab(0).center();
+    assert!(r.rests_at(tab, REST));
+
+    let shell = r.shell.clone();
+    shell.update_in(r.cx, |shell, window, cx| {
+        let menu = crate::menus::OpenMenu {
+            popup: Popup::Alternative(ChangeId::MAIN),
+            at: tab,
+        };
+        shell.open_menu(&menu, window, cx);
+    });
+    r.frames();
+    assert!(r.is_shown("menu-alternative-list"));
+    assert!(!r.is_shown("alternative-card"));
+
+    r.type_keys("escape");
+    let aside = r.beside_the_name();
+    r.rests_at(aside, Duration::ZERO);
+    assert!(r.rests_at(tab, REST));
 }
 
 #[gpui::test]

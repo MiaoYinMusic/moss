@@ -223,8 +223,6 @@ struct Held {
     is_new: bool,
     /// When it was heard before.
     tick: f64,
-    /// See [`Grid::goes_aside`].
-    was_aside: bool,
     /// Where it can go between its neighbours.
     room: Option<(i64, i64)>,
     /// All markers of the recording, as they are now.
@@ -240,13 +238,53 @@ impl Held {
 
 enum Drag {
     Seek(Ticks),
-    Marker(Held),
+    Marker(Held, DragTime),
     Zoom,
     /// In the ruler. The release goes to `at`, and `view` is the one from before.
     RulerZoom {
         at: Ticks,
         view: Viewport,
     },
+}
+
+struct DragTime {
+    pressed_tick: f64,
+    pointer_tick: f64,
+    scale: f64,
+    modifiers: Modifiers,
+    was_aside: bool,
+}
+
+impl DragTime {
+    fn new(editor: &AudioEditor, at: Pt, modifiers: Modifiers) -> Self {
+        let tick = editor.tick(at.x);
+        Self {
+            pressed_tick: tick,
+            pointer_tick: tick,
+            scale: editor.viewport.ticks_per_px(),
+            modifiers,
+            was_aside: false,
+        }
+    }
+
+    fn view_changed(&self, editor: &AudioEditor, at: Pt) -> bool {
+        self.pointer_tick != editor.tick(at.x) || self.scale != editor.viewport.ticks_per_px()
+    }
+
+    fn move_to(
+        &mut self,
+        editor: &AudioEditor,
+        at: Pt,
+        dx: f32,
+        modifiers: Modifiers,
+    ) -> (f64, bool) {
+        self.pointer_tick = editor.tick(at.x);
+        self.scale = editor.viewport.ticks_per_px();
+        self.modifiers = modifiers;
+        let way = self.pointer_tick - self.pressed_tick;
+        let is_aside = editor.grid.goes_aside(dx, modifiers, &mut self.was_aside);
+        (way, is_aside)
+    }
 }
 
 struct Gesture {
@@ -377,7 +415,7 @@ impl AudioEditor {
             (self.gesture).take_if(|g| matches!(g.drag, Drag::Zoom | Drag::RulerZoom { .. }));
         }
         // What is being dragged may be gone, or somebody else may have moved it.
-        if let Some(Drag::Marker(held)) = self.gesture.as_ref().map(|g| &g.drag) {
+        if let Some(Drag::Marker(held, _)) = self.gesture.as_ref().map(|g| &g.drag) {
             let again = self.region(held.clip).and_then(|region| {
                 let markers = (region.flex.points().iter())
                     .filter(|p| held.points.iter().any(|h| h.frame == p.frame));
@@ -389,7 +427,7 @@ impl AudioEditor {
             match again {
                 Some((map, tick)) => {
                     if let Some(Gesture {
-                        drag: Drag::Marker(held),
+                        drag: Drag::Marker(held, _),
                         ..
                     }) = &mut self.gesture
                     {
@@ -408,7 +446,7 @@ impl AudioEditor {
 
     /// Whether ⌫ means this marker, and not the selected regions.
     fn can_delete(&self, (clip, frame): (ClipId, i64)) -> bool {
-        if let Some(Drag::Marker(held)) = self.gesture.as_ref().map(|g| &g.drag)
+        if let Some(Drag::Marker(held, _)) = self.gesture.as_ref().map(|g| &g.drag)
             && (held.clip, held.frame) == (clip, frame)
         {
             // It may not be in the project yet.
@@ -471,7 +509,7 @@ impl AudioEditor {
     /// The markers as they are heard, with those that are being dragged.
     fn map(&self, region: &AudioRegion) -> FlexMap {
         match self.gesture.as_ref().map(|g| &g.drag) {
-            Some(Drag::Marker(held)) if held.clip == region.clip.id => held.map.clone(),
+            Some(Drag::Marker(held, _)) if held.clip == region.clip.id => held.map.clone(),
             _ if self.flex_is_on() => region.flex.clone(),
             _ => FlexMap::default(),
         }
@@ -505,6 +543,7 @@ impl AudioEditor {
             self.fit();
         }
         self.viewport.clamp(extent);
+        self.follow_pointer();
     }
 
     /// Shows what is selected, or everything.
@@ -619,7 +658,6 @@ impl AudioEditor {
             frame,
             is_new: there.is_none(),
             tick: region.tick_of(map, frame),
-            was_aside: false,
             room: flex_room(frame, before, after),
             map: map.with(region.edges, &points)?,
             points,
@@ -763,7 +801,7 @@ impl AudioEditor {
                 let extend = false;
                 return cx.emit(AudioEvent::Select { clip, extend });
             }
-            held.map(Drag::Marker)
+            held.map(|held| Drag::Marker(held, DragTime::new(self, p, m)))
         } else {
             self.marker = None;
             None
@@ -793,7 +831,8 @@ impl AudioEditor {
     fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.pitch.drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
-                self.pitch_move(event, cx)
+                self.pitch_move(event.position, event.modifiers);
+                cx.notify();
             } else {
                 self.release(cx)
             }
@@ -817,40 +856,64 @@ impl AudioEditor {
         gesture.moved |= (p - gesture.pressed).magnitude() > 3.0;
         match &mut gesture.drag {
             Drag::Seek(tick) => *tick = self.seek(p, m).unwrap_or(*tick),
-            Drag::Marker(held) if gesture.moved => self.drag_marker(held, gesture.pressed, p, m),
+            Drag::Marker(held, time) if gesture.moved => {
+                self.drag_marker(held, time, gesture.pressed, p, m);
+            }
             Drag::RulerZoom { view, .. } => {
                 let x = (gesture.pressed.x - self.areas.lane.left()).into();
                 let way = (p.y - gesture.pressed.y).into();
                 self.viewport = view.zoomed_by_drag(x, way, self.extent());
             }
-            Drag::Marker(_) | Drag::Zoom => {}
+            Drag::Marker(..) | Drag::Zoom => {}
         }
         self.gesture = Some(gesture);
         cx.notify();
     }
 
-    fn drag_marker(&self, held: &mut Held, from: Pt, to: Pt, modifiers: Modifiers) {
+    fn drag_marker(&self, held: &mut Held, time: &mut DragTime, from: Pt, to: Pt, m: Modifiers) {
+        let (delta, is_aside) = time.move_to(self, to, (to.x - from.x).into(), m);
         let (Some(c), Some(region), Some((low, high))) =
             (&self.content, self.region(held.clip), held.room)
         else {
             return;
         };
-        let way = (to.x - from.x).into();
-        let heard_at = if (self.grid).goes_aside(way, modifiers, &mut held.was_aside) {
-            let wanted = held.tick + self.tick(to.x) - self.tick(from.x);
-            let scale = self.viewport.ticks_per_px();
-            let tick = self.grid.snap(wanted, &c.bars, scale, modifiers);
+        let heard_at = if is_aside {
+            let wanted = held.tick + delta;
+            let tick = self.grid.snap(wanted, &c.bars, time.scale, m);
             let heard_at = region.heard_at(tick as f64).round() as i64;
             heard_at.clamp(low, high)
         } else {
             region.flex.heard_at(held.frame as f64).round() as i64
         };
+        if heard_at == held.heard_at() {
+            return;
+        }
         let mut points = held.points.clone();
         for point in points.iter_mut().filter(|p| p.frame == held.frame) {
             point.heard_at = heard_at;
         }
         if let Some(map) = region.flex.with(region.edges, &points) {
             (held.points, held.map) = (points, map);
+        }
+    }
+
+    /// Refresh the preview when the time under a still pointer changes.
+    fn follow_pointer(&mut self) {
+        if let Some(mut g) = self.gesture.take() {
+            if let Drag::Marker(held, time) = &mut g.drag
+                && g.moved
+                && time.view_changed(self, g.now)
+            {
+                let modifiers = time.modifiers;
+                self.drag_marker(held, time, g.pressed, g.now, modifiers);
+            }
+            self.gesture = Some(g);
+        }
+        if let Some(drag) = &self.pitch.drag
+            && matches!(drag.action, Some(PitchAction::Move(..)))
+            && drag.time.view_changed(self, drag.now)
+        {
+            self.pitch_move(drag.now, drag.time.modifiers);
         }
     }
 
@@ -865,6 +928,7 @@ impl AudioEditor {
     }
 
     fn release(&mut self, cx: &mut Context<Self>) {
+        self.follow_pointer();
         if self.pitch.drag.is_some() {
             return self.pitch_release(cx);
         }
@@ -875,7 +939,7 @@ impl AudioEditor {
         match gesture.drag {
             Drag::Zoom => self.zoom_to(widgets::area_between(gesture.pressed, gesture.now)),
             Drag::Seek(at) | Drag::RulerZoom { at, .. } => cx.emit(AudioEvent::GoTo(at)),
-            Drag::Marker(held) => {
+            Drag::Marker(held, _) => {
                 let region = self.region(held.clip);
                 let before = region.map(|r| r.flex.heard_at(held.frame as f64).round() as i64);
                 let is_moved = before != Some(held.heard_at());

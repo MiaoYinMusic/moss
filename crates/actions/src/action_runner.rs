@@ -373,21 +373,39 @@ impl ActionRunner {
             let agent = h.author.agent.as_ref();
             h.is_undone && h.author.person == person && agent.is_some_and(|a| a.task == task)
         };
-        if session.history().iter().any(is_undone) {
+        let history = session.history();
+        if history.iter().any(is_undone) {
             return Err(Problem::new(format!(
                 "Step {task} was undone. Use a new id to do it again."
             )));
         }
         let mut answer = saved.value.clone();
+        let mut repeated =
+            "This id was carried out before and not again. Use a new id to do it again.";
         if let Some(job) = answer["job"].as_u64() {
-            let state = self.job(session, job)?;
-            if state["finished"] == true {
-                answer = state;
-                answer["names_are_data"] = json!(true);
+            match self.job(session, job) {
+                Ok(state) if state["finished"] == true => {
+                    answer = state;
+                    answer["names_are_data"] = json!(true);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    answer.as_object_mut().unwrap().remove("job");
+                    if let Some(report) = answer["done"][0].as_object_mut() {
+                        report.remove("queued");
+                    }
+                    let step = StepNumber::Here(task);
+                    if history.iter().any(|h| is_step(session, h, &step)) {
+                        answer["step"] = json!(task);
+                        repeated = "This request was already carried out. Its job result is no longer kept.";
+                    } else {
+                        repeated = "This id was used before. Its job result is no longer kept. \
+                                    Use read with kind \"history\" to check for project edits.";
+                    }
+                }
             }
         }
-        answer["repeated"] =
-            json!("This id was carried out before and not again. Use a new id to do it again.");
+        answer["repeated"] = json!(repeated);
         Ok(Some(answer))
     }
 
@@ -498,7 +516,6 @@ impl ActionRunner {
         let mut last = Last::default();
         let mut request_pitch = None;
         let mut request_overview = None;
-        let mut numbers = Numbering::default();
         // Check the draft, including indirect changes such as quantizing.
         let protected = session
             .check_note_edit()
@@ -507,10 +524,11 @@ impl ActionRunner {
         let presets = session.instrument_presets();
         let result = session.edit_with_analysis(|editor, hits, pitches, frames| {
             editor.set_agent(Some(by.agent.clone()));
-            if request.actions.len() > 1 {
-                numbers.before = Some(editor.project().clone());
-            }
             let done = editor.group_within(moss_project_session::MAX_CHANGE, &request.label, |editor| {
+                let mut numbers = Numbering::default();
+                if request.actions.len() > 1 {
+                    numbers.before = Some(editor.keep_project());
+                }
                 for (number, action) in request.actions.iter().enumerate() {
                     // Earlier actions can add, delete or rename a namesake.
                     if number > 0 {
@@ -572,7 +590,7 @@ impl ActionRunner {
                     problem = Some(Problem::new(format!("{id} — {why}")));
                     return Err(EditError::Impossible(why));
                 }
-                Ok(())
+                Ok(numbers.told)
             });
             editor.set_agent(None);
             done
@@ -607,7 +625,7 @@ impl ActionRunner {
                 Err(problem)
             }
             (None, Err(error)) => Err(error.into()),
-            (None, Ok(())) => {
+            (None, Ok(told)) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
                     let parameter = if let crate::jobs::Work::Parameters(slot, _) = work {
@@ -655,7 +673,7 @@ impl ActionRunner {
                     &mut answer["done"],
                 );
                 *self.names() = names;
-                self.numbers.learn(numbers.told);
+                self.numbers.learn(told);
                 if request.id.is_some() {
                     let saved = Rc::new(Answer {
                         person: session.editor().me(),
@@ -832,6 +850,10 @@ impl ActionRunner {
         let mut needed = BTreeSet::new();
         loop {
             let Some(h) = blocking.and_then(|id| history.iter().find(|h| h.id == id)) else {
+                // Action advice from a trial assumes the later steps have already gone.
+                if blocking.is_none() && !needed.is_empty() && matches!(part, Part::Actions(_)) {
+                    break;
+                }
                 return reason;
             };
             let Some(agent) = &h.author.agent else {

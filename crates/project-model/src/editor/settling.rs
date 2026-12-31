@@ -165,7 +165,7 @@ impl Editor {
         // Whatever was written meanwhile can have used the same ids, or decide something else.
         let is_current =
             self.saved()?.log_state() == settled.read && self.objects == settled.objects;
-        if !is_current || !self.can_edit_by_itself() {
+        if !is_current || !self.can_settle_elsewhere() {
             return Ok(None);
         }
         if self.alternatives.open == settled.id {

@@ -3,16 +3,23 @@
 #[path = "../../project-session/tests/support.rs"]
 mod support;
 
+use std::collections::BTreeMap;
+
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
+use moss_project_model::{Agent, BuiltIn, Device};
 use moss_project_session::{Instrument, PADS};
 use serde_json::{Value, json};
 use support::Rig;
 
 fn act(d: &mut ActionRunner, s: &mut Rig, action: Value) -> Result<Value, Problem> {
+    Ok(send(d, s, action)?["done"][0].take())
+}
+
+fn send(d: &mut ActionRunner, s: &mut Rig, action: Value) -> Result<Value, Problem> {
     let request: Request =
         serde_json::from_value(json!({"label":"Test","actions":[action]})).unwrap();
     match d.perform(s, &Pointing::default(), &request)? {
-        Outcome::Done(mut answer) => Ok(answer["done"][0].take()),
+        Outcome::Done(answer) => Ok(answer),
         Outcome::NotYet(_) => panic!("Drums need no time to start"),
     }
 }
@@ -185,4 +192,125 @@ fn a_loaded_kit_is_told_by_what_differs_from_new_drums() {
     let turned = read(&mut d, &mut s, turned).unwrap()["items"][0].take();
     assert_eq!(turned["preset"], "Sub Trap");
     assert_eq!(turned["knobs"], json!({"Vary":"35 %"}));
+}
+
+#[test]
+fn kit_history_names_only_knobs_that_changed_from_the_previous_kit() {
+    let (mut d, mut s, slot) = start();
+    let drums = Instrument::Drums;
+    let kits = drums.presets();
+    let sub = kits.iter().position(|name| *name == "Sub Trap").unwrap();
+    let studio = kits.iter().position(|name| *name == "Studio").unwrap();
+    let kit = |index| {
+        drums
+            .preset(index)
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (studio, sub) = (kit(studio), kit(sub));
+    let set_sound = json!({"do":"set_effect","slot":slot,
+        "knobs":{"Kick Sound":"Deep Kick","Kick Tune":"0 st"}});
+    act(&mut d, &mut s, set_sound).unwrap();
+
+    let load = |kit| json!({"do":"set_effect","slot":slot,"preset":kit});
+    let loaded = send(&mut d, &mut s, load("Sub Trap")).unwrap()["step"].clone();
+    let reset = send(&mut d, &mut s, load("Studio")).unwrap()["step"].clone();
+    for (step, preset) in [(&loaded, "Sub Trap"), (&reset, "Studio")] {
+        let answer = read(&mut d, &mut s, json!({"kind":"history","step":step})).unwrap();
+        let row = &answer["effects"][0];
+        assert_eq!(row["id"], slot);
+        assert_eq!(row["preset"], preset);
+        assert_eq!(row["preset_inferred"], true);
+        let mut expected = Vec::new();
+        for knob in drums.parameters() {
+            if studio[&knob.id] != sub[&knob.id] {
+                let name = format!("{} {}", knob.group, knob.name).trim().to_owned();
+                if name != "Kick Sound" || preset == "Studio" {
+                    expected.push(name);
+                }
+            }
+        }
+        let mut actual = texts(&row["fields"]);
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+
+    let reset = reset.as_u64().unwrap();
+    let history = json!({"kind":"history","step":reset});
+    let before = read(&mut d, &mut s, history.clone()).unwrap();
+    let undo = d.undo(&mut s, reset).unwrap()["step"].as_u64().unwrap();
+    assert_eq!(
+        read(&mut d, &mut s, history.clone()).unwrap()["effects"],
+        before["effects"]
+    );
+    d.undo(&mut s, undo).unwrap();
+    assert_eq!(
+        read(&mut d, &mut s, history).unwrap()["effects"],
+        before["effects"]
+    );
+}
+
+#[test]
+fn pad_history_names_only_the_knobs_the_pad_changed() {
+    let (mut d, mut s, slot) = start();
+    let swap = json!({"do":"set_pad","slot":slot,"pad":"Snare","kit":"Brush Room"});
+    let step = send(&mut d, &mut s, swap).unwrap()["step"].clone();
+    let answer = read(&mut d, &mut s, json!({"kind":"history","step":step})).unwrap();
+    let row = &answer["effects"][0];
+    let fields = texts(&row["fields"]);
+    assert!(fields.contains(&"Snare Sound"));
+    assert!(fields.len() < 20 && fields.iter().all(|name| name.starts_with("Snare ")));
+    assert!(row["preset"].is_null());
+}
+
+#[test]
+fn history_names_a_knob_even_after_removing_its_drums() {
+    let (mut d, mut s, slot) = start();
+    let turn = json!({"do":"set_effect","slot":slot,"knobs":{"Kick Sweep":"12 st"}});
+    let step = send(&mut d, &mut s, turn).unwrap()["step"].clone();
+    act(&mut d, &mut s, json!({"do":"remove_effect","slot":slot})).unwrap();
+
+    let answer = read(&mut d, &mut s, json!({"kind":"history","step":step})).unwrap();
+    assert_eq!(answer["effects"][0]["fields"], json!(["Kick Sweep"]));
+    assert_eq!(answer["effects"][0]["device"], "Drums");
+}
+
+#[test]
+fn history_identifies_an_unfamiliar_knob_by_device_and_number() {
+    let (mut d, mut s, _) = start();
+    let drums = s
+        .project()
+        .tracks_in_order()
+        .iter()
+        .find_map(|track| s.project().instrument(track.id))
+        .unwrap();
+    let (track, drums) = (drums.track, drums.id);
+    let future = s
+        .edit(|e| {
+            let device = Device::BuiltIn(BuiltIn {
+                effect: u16::MAX,
+                name: "Future Echo".into(),
+            });
+            e.add_slot(track, device, None, None)
+        })
+        .unwrap();
+    for (task, slot, device) in [(200, drums, "Drums"), (201, future, "Future Echo")] {
+        s.edit(|e| {
+            e.set_agent(Some(Agent {
+                name: "Band".into(),
+                task,
+            }));
+            e.turn_knobs(slot, &[(2999, Some(1.))])?;
+            e.set_agent(None);
+            Ok(())
+        })
+        .unwrap();
+
+        let answer = read(&mut d, &mut s, json!({"kind":"history","step":task})).unwrap();
+        let row = &answer["effects"][0];
+        assert_eq!(row["device"], device);
+        assert_eq!(row["fields"], json!(["Unknown knob 2999"]));
+    }
 }

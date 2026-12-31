@@ -1066,14 +1066,15 @@ impl Outbox {
         // A burst of cursor or transport updates must not evict a healthy
         // peer. Replace stale snapshots under pressure, never an ack.
         if queue.len() >= QUEUE / 2 {
-            queue.retain(|old| {
-                !matches!(
-                    (&**old, &*message),
-                    (Reply::People(_), Reply::People(_))
-                        | (Reply::Room(_), Reply::Room(_))
-                        | (Reply::Alive, Reply::Alive)
-                        | (Reply::Pong { .. }, Reply::Pong { .. })
-                )
+            queue.retain(|old| match (&**old, &*message) {
+                (Reply::People(_), Reply::People(_))
+                | (Reply::Room(_), Reply::Room(_))
+                | (Reply::Alive, Reply::Alive) => false,
+                (Reply::Pong { t0: old, .. }, Reply::Pong { t0: new, .. }) => {
+                    (old.saturating_abs() == wire::RESTORE_ROOM_PING)
+                        != (new.saturating_abs() == wire::RESTORE_ROOM_PING)
+                }
+                _ => true,
             });
         }
         // Counting the bounded queue here also accounts for replaced snapshots.
@@ -1495,10 +1496,12 @@ fn read_loop(
         };
         match request {
             Request::Ping { t0 } => {
+                let restores = t0 == wire::RESTORE_ROOM_PING
+                    && project.live.lock().expect("room").room.is_none();
                 enqueue(
                     tx,
                     Reply::Pong {
-                        t0: t0.saturating_abs(),
+                        t0: if restores { -t0 } else { t0.saturating_abs() },
                         time: wire::server_time(),
                     },
                 )?;
@@ -1586,8 +1589,15 @@ fn read_loop(
             }
             Request::Room(mut room) if room.valid() => {
                 let mut live = project.live.lock().expect("room");
-                room.number = live.room.map_or(1, |last| last.number + 1);
-                room.controller = hello.person.id;
+                if room.number & wire::RESTORE_ROOM != 0 {
+                    room.number &= !wire::RESTORE_ROOM;
+                    if live.room.is_some() || !room.playing || room.number == 0 {
+                        continue;
+                    }
+                } else {
+                    room.controller = hello.person.id;
+                    room.number = live.room.map_or(1, |last| last.number + 1);
+                }
                 live.room = Some(room);
                 live.broadcast(Reply::Room(room));
             }
@@ -1735,6 +1745,31 @@ mod tests {
         assert!(matches!(*pop(), Reply::Pong { .. }));
         assert!(matches!(*pop(), Reply::Chunk { offset: 0, .. }));
         assert!(matches!(*pop(), Reply::Chunk { offset: 1, .. }));
+    }
+
+    #[test]
+    fn a_clock_reply_and_a_room_probe_reply_survive_a_busy_queue() {
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let tx = Outbox {
+            messages: Messages::default(),
+            wake,
+        };
+        for number in 1..=QUEUE / 2 {
+            enqueue(&tx, Reply::Ack([0; 16], number as u64)).unwrap();
+        }
+        let probe = -wire::RESTORE_ROOM_PING;
+        for t0 in [1, probe, 2] {
+            enqueue(&tx, Reply::Pong { t0, time: 3 }).unwrap();
+        }
+        let messages = tx.messages.lock().unwrap();
+        let replies: Vec<_> = messages
+            .iter()
+            .filter_map(|reply| match **reply {
+                Reply::Pong { t0, .. } => Some(t0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, [probe, 2]);
     }
 
     #[test]

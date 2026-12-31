@@ -1317,6 +1317,9 @@ impl Render for SettingsWindow {
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if key.key == "escape" && widgets::is_held(event, cx) {
+                    return cx.stop_propagation();
+                }
                 if key.key == "escape" && this.tab == Tab::Plugins {
                     if this.plugins.read(cx).has_menu() {
                         return;
@@ -2581,6 +2584,32 @@ mod tests {
         };
         rig.click("Plug-ins");
         (rig, profile, chorus)
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_plugin_list_then_settings_one_press_at_a_time(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        let library = crate::settings::plugins_tab::preview::fixture(&rig.folder, true).unwrap();
+        rig.cx
+            .update(|_, cx| crate::settings::plugins_tab::share(library, cx));
+        rig.click("Plug-ins");
+        let escape = |cx: &mut VisualTestContext, is_held| {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: crate::commands::pressed_keystroke("escape"),
+                is_held,
+                prefer_character_input: false,
+            });
+        };
+        rig.click("shown-plugins");
+        assert!(rig.shows("shown-plugins-0"));
+        escape(rig.cx, true);
+        assert!(rig.shows("shown-plugins-0"));
+        escape(rig.cx, false);
+        assert!(!rig.shows("shown-plugins-0"));
+        escape(rig.cx, true);
+        assert_eq!(rig.cx.windows().len(), 1);
+        escape(rig.cx, false);
+        assert!(rig.cx.windows().is_empty());
     }
 
     #[gpui::test]

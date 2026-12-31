@@ -50,6 +50,30 @@ fn release(r: &mut Rig, at: Point<Pixels>) {
 }
 
 #[gpui::test]
+fn closing_the_song_keeps_the_region_gains_in_a_hand(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let path = r.parts.song();
+    r.document
+        .update(r.cx, |w, _| w.session_mut().save_as(&path).unwrap());
+    r.click_widget("tool-gain");
+    select(&mut r, &[DRUMS, BASS]);
+    let at = r.at(BAR / 4, 1);
+    let steps = history(&r);
+    r.drag_moves(at, up(at), Modifiers::default());
+    assert_eq!(heard(&r, DRUMS), 6.);
+    assert_eq!(heard(&r, BASS), 6.);
+    assert_eq!(history(&r), steps);
+    let mut reopened = r.close_and_reopen();
+    assert_eq!(reopened.editor().history().len(), steps + 1);
+    for id in [DRUMS, BASS] {
+        assert_eq!(reopened.project().clip(id).unwrap().gain_db, 6.);
+    }
+    reopened.undo(UndoScope::Edits).unwrap();
+    assert_eq!(reopened.project().clip(DRUMS).unwrap().gain_db, 0.);
+    assert_eq!(reopened.project().clip(BASS).unwrap().gain_db, 0.);
+}
+
+#[gpui::test]
 fn three_regions_share_one_named_step_and_leave_pinned_notes_alone(cx: &mut TestAppContext) {
     use moss_project_model::{FileHash, NewVersion, RenderFingerprint};
     let mut r = Rig::new(cx);

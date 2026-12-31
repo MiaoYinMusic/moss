@@ -2,8 +2,8 @@
 //! Available or a new connection. A reconnect repeats the upload offer.
 //!
 //! One file is on its way at a time, because replies come in the order of the
-//! requests. If another waits to go the other way, the one in front makes way after its
-//! [`TURN`], once all replies are in. Both keep their place, so it goes on with the next chunk.
+//! requests. Once replies are in, a smaller file can pass, or a file going the
+//! other way can take its turn. A paused download keeps its disk worker.
 
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -33,22 +33,23 @@ pub struct Transfers {
     #[cfg(test)]
     before_sync: Option<Box<dyn FnOnce() + Send>>,
     stop: Arc<AtomicBool>,
-    queue: VecDeque<Job>,
+    queue: VecDeque<Queued>,
     missing: Vec<Job>,
     in_flight: u64,
-    in_room: bool,
-    in_call: bool,
+    realtime: bool,
+    // The stride of pending chunks, even if their pace has been reset.
     short: bool,
     relay: Option<Relay>,
+    /// The other direction has no requests in flight.
+    other_relay: Option<Relay>,
     // A local disk failure can leave replies queued for the previous job.
     draining: bool,
-    upload_offset: Option<u64>,
-    offered: Option<u64>,
-    resumed: bool,
-    retried: bool,
+    /// The one upload whose offset the server knows on this connection.
+    offered_upload: Option<Hash>,
+    /// Where to put a download back if its first reply shows it is too large to pass.
+    probe: Option<usize>,
     /// When the file in front has to make way for one that goes the other way.
     turn_ends: Option<Instant>,
-    download: Option<Download>,
 }
 
 // Entering the room cannot recall bytes already in the relay. Send the first
@@ -56,6 +57,7 @@ pub struct Transfers {
 // Grow gradually so the first burst cannot bury a Play command. Every chunk is
 // timed: one that was held up somewhere must not slow down the whole file.
 struct Relay {
+    upload: bool,
     rtt_us: u64,
     sent: VecDeque<Sent>,
     /// File bytes that were answered.
@@ -63,6 +65,7 @@ struct Relay {
     /// What the line needed for a short chunk, for the latest chunks.
     recent: VecDeque<u64>,
     window: u64,
+    short: bool,
 }
 
 struct Sent {
@@ -81,13 +84,15 @@ impl Relay {
     /// Keeps the line busy while some answers are late.
     const MARGIN_US: u64 = 50_000;
 
-    fn new(rtt_us: u64) -> Self {
+    fn new(rtt_us: u64, upload: bool) -> Self {
         Self {
+            upload,
             rtt_us,
             sent: VecDeque::new(),
             answered: 0,
             recent: VecDeque::new(),
             window: 1,
+            short: true,
         }
     }
 
@@ -135,6 +140,37 @@ pub struct Job {
     pub hash: Hash,
     pub path: PathBuf,
     pub upload: bool,
+}
+
+struct Queued {
+    job: Job,
+    candidate: Candidate,
+    upload: Option<Upload>,
+    download: Option<Download>,
+}
+
+enum Candidate {
+    InOrder,
+    Probe,
+    Upload { size: Option<u64>, deferred: bool },
+}
+
+struct Upload {
+    total: u64,
+    offset: Option<u64>,
+    resumed: bool,
+    retried: bool,
+}
+
+impl Queued {
+    fn position(&self) -> Option<(u64, u64)> {
+        if let Some(upload) = &self.upload {
+            Some((upload.offset?, upload.total))
+        } else {
+            let download = self.download.as_ref()?;
+            (download.written > 0).then_some((download.written, download.total))
+        }
+    }
 }
 
 // Replies waiting for the disk share the network window. Keep them across
@@ -232,54 +268,69 @@ impl Job {
     fn error(&self, e: io::Error) -> Event {
         Event::FileError {
             hash: self.hash,
+            uploading: self.upload,
             reason: format!("Check {} and try again. {e}", self.path.display()),
         }
     }
+}
 
+impl Queued {
     fn request(&self, active: &Transfers) -> Result<Request, Event> {
-        let hash = self.hash;
-        if !self.upload {
-            let offset = active
-                .download
-                .as_ref()
-                .map_or(0, |p| active.next(p.written));
+        let hash = self.job.hash;
+        if !self.job.upload {
+            let offset = self.download.as_ref().map_or(0, |p| active.next(p.written));
             return Ok(if active.short {
                 Request::GetShort { hash, offset }
             } else {
                 Request::Get { hash, offset }
             });
         }
-        let error = |e| self.error(e);
-        let mut file = open_upload(&self.path).map_err(error)?;
+        let error = |e| self.job.error(e);
+        let mut file = open_upload(&self.job.path).map_err(error)?;
         let metadata = file.metadata().map_err(error)?;
         if !metadata.is_file() {
             return Err(error(invalid("Choose a regular file to upload.")));
         }
         if links(&file).map_err(error)? > 1 {
-            let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+            let name = self
+                .job
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
             return Err(Event::FileError {
                 hash,
+                uploading: true,
                 reason: format!("{name} is linked to another file and was not shared."),
             });
         }
         let total = metadata.len();
         files::chunk_len(0, total).map_err(error)?;
-        match active.upload_offset {
-            None => Ok(Request::Offer { hash, total }),
-            Some(_) if active.offered != Some(total) => Err(error(invalid(
+        let expected = self
+            .upload
+            .as_ref()
+            .map(|upload| upload.total)
+            .or(match self.candidate {
+                Candidate::Upload { size, .. } => size,
+                _ => None,
+            });
+        if expected.is_some_and(|size| size != total) {
+            return Err(error(invalid(
                 "The file changed during upload. Retry with a finished file.",
-            ))),
-            Some(offset) => {
-                let offset = active.next(offset);
-                Ok(Request::Put {
-                    hash,
-                    total,
-                    offset,
-                    bytes: files::read_chunk(&mut file, offset, total, active.chunk_size())
-                        .map_err(error)?,
-                })
-            }
+            )));
         }
+        let offset = self.upload.as_ref().and_then(|upload| upload.offset);
+        let Some(offset) = offset.filter(|_| active.offered_upload == Some(hash)) else {
+            return Ok(Request::Offer { hash, total });
+        };
+        let offset = active.next(offset);
+        Ok(Request::Put {
+            hash,
+            total,
+            offset,
+            bytes: files::read_chunk(&mut file, offset, total, active.chunk_size())
+                .map_err(error)?,
+        })
     }
 }
 
@@ -292,24 +343,57 @@ impl Transfers {
     }
 
     pub fn push(&mut self, job: Job) {
-        if !self.queue.contains(&job) && !self.missing.contains(&job) {
-            self.queue.push_back(job);
+        if self.queue.iter().any(|queued| queued.job == job) || self.missing.contains(&job) {
+            return;
         }
+        let has_request = self.in_flight > 0
+            && !self.draining
+            && self
+                .queue
+                .front()
+                .is_some_and(|queued| queued.job.upload == job.upload);
+        let can_pass = has_request
+            || self.queue.iter().any(|queued| {
+                queued.job.upload == job.upload
+                    && (queued.upload.is_some() || queued.download.is_some())
+            });
+        let candidate = match (can_pass, job.upload) {
+            (true, true) => Candidate::Upload {
+                size: job.path.symlink_metadata().ok().map(|m| m.len()),
+                deferred: false,
+            },
+            (true, false) => Candidate::Probe,
+            (false, _) => Candidate::InOrder,
+        };
+        self.queue.push_back(Queued {
+            job,
+            candidate,
+            upload: None,
+            download: None,
+        });
     }
 
     pub fn reconnect(&mut self) {
         self.in_flight = 0;
         self.relay = None;
+        self.other_relay = None;
         self.draining = false;
-        self.upload_offset = None;
-        self.queue.extend(self.missing.drain(..));
-        if let Some(download) = &mut self.download {
-            download.retry_missing = true;
+        self.offered_upload = None;
+        for queued in &mut self.queue {
+            if let Some(upload) = &mut queued.upload {
+                upload.offset = None;
+            }
+            if let Some(download) = &mut queued.download {
+                download.retry_missing = true;
+            }
+        }
+        for job in std::mem::take(&mut self.missing) {
+            self.push(job);
         }
     }
 
     pub fn enable_short_chunks(&mut self, rtt_us: u64) {
-        self.relay = Some(Relay::new(rtt_us));
+        self.relay = Some(Relay::new(rtt_us, false));
     }
 
     /// The first heartbeat can have been held up too.
@@ -319,36 +403,37 @@ impl Transfers {
         }
     }
 
-    pub fn set_room(&mut self, in_room: bool) {
-        self.in_room = in_room;
-    }
-
-    /// Somebody is talking. What waits in a router makes every voice late.
-    pub fn set_call(&mut self, in_call: bool) {
-        self.in_call = in_call;
+    /// Leave room on the line for shared playback and speech.
+    pub fn set_realtime(&mut self, realtime: bool) {
+        if realtime && !self.realtime {
+            self.reset_relay();
+            self.other_relay = None;
+        }
+        self.realtime = realtime;
     }
 
     fn window(&mut self) -> u64 {
-        let gives_way = self.in_room || self.in_call;
         // Switch back to full chunks only if one takes less than about
         // 64 ms. Drain the previous stride before changing offsets, and do
         // not change it again for a small difference.
-        let limit = if self.short { 8_000 } else { 12_000 };
-        let recent = match gives_way {
+        let recent = match self.realtime {
             true => Relay::RECENT_IN_ROOM,
             false => Relay::RECENT,
         };
-        let short = self
-            .relay
-            .as_ref()
-            .is_some_and(|relay| relay.short_chunk_us(recent).is_none_or(|us| us >= limit));
+        let short = self.relay.as_ref().is_some_and(|relay| {
+            let limit = if relay.short { 8_000 } else { 12_000 };
+            relay.short_chunk_us(recent).is_none_or(|us| us >= limit)
+        });
         if self.short != short {
             if self.outstanding() > 0 {
                 return 1;
             }
             self.short = short;
         }
-        if gives_way {
+        if let Some(relay) = &mut self.relay {
+            relay.short = short;
+        }
+        if self.realtime {
             1
         } else {
             self.relay.as_ref().map_or(WINDOW, |relay| relay.window)
@@ -364,7 +449,12 @@ impl Transfers {
     }
 
     pub fn outstanding(&self) -> u64 {
-        self.in_flight + self.download.as_ref().map_or(0, |d| d.pending)
+        self.in_flight
+            + self
+                .queue
+                .front()
+                .and_then(|queued| queued.download.as_ref())
+                .map_or(0, |download| download.pending)
     }
 
     fn next(&self, confirmed: u64) -> u64 {
@@ -373,47 +463,120 @@ impl Transfers {
 
     /// The file that the one in front has to make way for now.
     fn next_turn(&mut self) -> Option<usize> {
-        let upload = self.queue.front()?.upload;
-        let now = Instant::now();
-        if now < *self.turn_ends.get_or_insert(now + TURN) {
+        if self.probe.is_some() {
             return None;
         }
-        self.queue.iter().position(|job| job.upload != upload)
+        let current = self.queue.front()?;
+        let upload = current.job.upload;
+        let now = Instant::now();
+        if now >= *self.turn_ends.get_or_insert(now + TURN)
+            && let Some(index) = self
+                .queue
+                .iter()
+                .position(|queued| queued.job.upload != upload)
+        {
+            return Some(index);
+        }
+        let (done, total) = current.position()?;
+        let remaining = total - done;
+        let mut waiting = self.queue.iter().enumerate().skip(1);
+        if upload {
+            waiting
+                .filter_map(|(index, queued)| match queued.candidate {
+                    Candidate::Upload {
+                        size: Some(size), ..
+                    } if size < remaining => Some((size, index)),
+                    _ => None,
+                })
+                .min()
+                .map(|(_, index)| index)
+        } else if remaining > 0 && !waiting.clone().any(|(_, queued)| queued.download.is_some()) {
+            waiting.find_map(|(index, queued)| {
+                matches!(queued.candidate, Candidate::Probe).then_some(index)
+            })
+        } else {
+            None
+        }
     }
 
     pub fn request(&mut self) -> Option<Result<Request, Event>> {
+        if self.draining {
+            return None;
+        }
+        let upload_position = self
+            .queue
+            .front()
+            .filter(|queued| queued.job.upload)
+            .and_then(Queued::position);
+        if let Some((done, total)) = upload_position
+            && let Some(hash) = self.queue.iter_mut().skip(1).find_map(|queued| {
+                let Candidate::Upload { size, deferred } = &mut queued.candidate else {
+                    return None;
+                };
+                if *deferred || size.is_some_and(|size| size < total - done) {
+                    return None;
+                }
+                *deferred = true;
+                Some(queued.job.hash)
+            })
+        {
+            // The upload may have advanced since the session offered a second file.
+            return Some(Err(Event::UploadDeferred { hash }));
+        }
         // Before `window`, which can choose another stride for the file in front.
         if let Some(index) = self.next_turn() {
             if self.outstanding() > 0 {
                 return None;
             }
             let next = self.queue.remove(index)?;
+            if next.job.upload != self.queue.front()?.job.upload {
+                self.turn_ends = None;
+            } else if !next.job.upload {
+                self.probe = Some(index);
+            }
             self.queue.push_front(next);
-            self.turn_ends = None;
-            self.measure_again();
+        }
+        let upload = self.queue.front()?.job.upload;
+        if let Some(relay) = &mut self.relay
+            && relay.upload != upload
+        {
+            let mut next = self
+                .other_relay
+                .take()
+                .unwrap_or_else(|| Relay::new(relay.rtt_us, upload));
+            next.rtt_us = relay.rtt_us;
+            self.other_relay = Some(std::mem::replace(relay, next));
         }
         let window = self.window();
-        if self.draining || self.outstanding() >= window {
+        let outstanding = self.outstanding();
+        if outstanding >= window {
             return None;
         }
+        let queued = self.queue.front()?;
         // Wait for the offer or first download to tell us the length. An
         // empty file (or a fully written part) still needs one request.
-        if self.outstanding() > 0 {
-            let (offset, total) = if self.queue.front()?.upload {
-                (self.upload_offset?, self.offered?)
-            } else {
-                let part = self.download.as_ref()?;
-                (part.written, part.total)
-            };
+        if outstanding > 0 {
+            if queued.job.upload && self.offered_upload != Some(queued.job.hash) {
+                return None;
+            }
+            let (offset, total) = queued.position()?;
             if self.next(offset) >= total {
                 return None;
             }
         }
-        let job = self.queue.front()?;
-        match job.request(self) {
+        match queued.request(self) {
             Ok(request) => {
+                let queued = self.queue.front_mut()?;
+                // A file that starts in order has used its chance to pass.
+                queued.candidate = Candidate::InOrder;
                 if let Request::Offer { total, .. } = &request {
-                    self.offered = Some(*total);
+                    self.offered_upload = None;
+                    queued.upload.get_or_insert(Upload {
+                        total: *total,
+                        offset: None,
+                        resumed: false,
+                        retried: false,
+                    });
                 }
                 if let Some(relay) = &mut self.relay {
                     let bytes = match &request {
@@ -426,47 +589,33 @@ impl Transfers {
                 Some(Ok(request))
             }
             Err(event) => {
-                let job = self.queue.pop_front()?;
-                self.reset(job.upload);
+                let queued = self.queue.pop_front()?;
+                self.advance(queued, &event);
                 Some(Err(event))
             }
         }
     }
 
-    /// The next file can go the other way, where the line has another speed.
-    fn measure_again(&mut self) {
+    fn reset_relay(&mut self) {
         if let Some(relay) = &mut self.relay {
-            *relay = Relay::new(relay.rtt_us);
-        }
-    }
-
-    /// The file in front has ended. Behind it, one that goes the other way can wait to go on.
-    fn reset(&mut self, upload: bool) {
-        self.measure_again();
-        self.draining = self.in_flight > 0;
-        self.turn_ends = None;
-        if upload {
-            self.upload_offset = None;
-            self.offered = None;
-            self.resumed = false;
-            self.retried = false;
-        } else {
-            self.download = None;
+            *relay = Relay::new(relay.rtt_us, relay.upload);
         }
     }
 
     pub fn receive(&mut self, reply: Reply) -> io::Result<Option<Event>> {
         if let Reply::Available(hash) = reply {
             // A Missing reply can still be queued behind a disk write.
-            if let Some(download) = &mut self.download
-                && self.queue.front().is_some_and(|job| job.hash == hash)
+            if let Some(queued) = self.queue.front_mut()
+                && queued.job.hash == hash
+                && let Some(download) = &mut queued.download
             {
                 download.retry_missing = true;
             }
             let mut i = 0;
             while i < self.missing.len() {
                 if self.missing[i].hash == hash {
-                    self.queue.push_back(self.missing.swap_remove(i));
+                    let job = self.missing.swap_remove(i);
+                    self.push(job);
                 } else {
                     i += 1;
                 }
@@ -488,65 +637,96 @@ impl Transfers {
             self.draining = self.in_flight > 0;
             return Ok(None);
         }
-        let job = self
+        let mut queued = self
             .queue
             .pop_front()
             .ok_or_else(|| invalid("Missing file request."))?;
+        let hash = queued.job.hash;
+        if let Some(index) = self.probe.take()
+            && let Reply::Chunk {
+                hash: h,
+                offset: 0,
+                total,
+                bytes,
+            } = &reply
+            && *h == hash
+            && files::chunk_len(0, *total)
+                .is_ok_and(|len| bytes.len() == len.min(self.chunk_size()))
+            && let Some((done, length)) = self.queue.front().and_then(Queued::position)
+            && *total >= length - done
+        {
+            self.queue.insert(index, queued);
+            return Ok(Some(Event::DownloadDeferred { hash }));
+        }
         // Another uploader may have left the wrong prefix. The server
         // discarded it after checking the hash. Retry once from scratch.
-        if matches!(reply, Reply::BadHash(h) if job.upload && job.hash == h)
-            && self.resumed
-            && !self.retried
+        if matches!(reply, Reply::BadHash(h) if h == hash)
+            && let Some(upload) = &mut queued.upload
+            && upload.resumed
+            && !upload.retried
         {
             self.draining = self.in_flight > 0;
-            self.retried = true;
-            self.upload_offset = None;
-            self.queue.push_front(job);
+            upload.retried = true;
+            upload.offset = None;
+            self.offered_upload = None;
+            self.queue.push_front(queued);
             return Ok(None);
         }
-        if !job.upload && (self.download.is_some() || matches!(reply, Reply::Chunk { .. })) {
-            if self.download.is_none()
-                && let Err(e) = self.start_download(&job)
-            {
-                self.reset(false);
-                return Ok(Some(job.error(e)));
+        if !queued.job.upload && queued.download.is_none() && matches!(reply, Reply::Chunk { .. }) {
+            match self.start_download(&queued.job) {
+                Ok(download) => queued.download = Some(download),
+                Err(e) => {
+                    let event = queued.job.error(e);
+                    self.advance(queued, &event);
+                    return Ok(Some(event));
+                }
             }
+        }
+        if let Some(download) = &mut queued.download {
             let size = self.chunk_size();
-            let download = self
-                .download
-                .as_mut()
-                .ok_or_else(|| invalid("Missing download."))?;
             // A disconnected worker has already queued the disk error.
             if let Err(mpsc::TrySendError::Full(_)) = download.chunks.try_send((reply, size)) {
                 return Err(invalid("Too many outstanding download chunks."));
             }
             download.pending += 1;
-            self.queue.push_front(job);
+            self.queue.push_front(queued);
             return Ok(None);
         }
-        let event = self.handle(&job, reply).unwrap_or_else(|e| job.error(e));
-        self.advance(job, &event);
+        let event = self
+            .handle(&mut queued, reply)
+            .unwrap_or_else(|e| queued.job.error(e));
+        self.advance(queued, &event);
         Ok(Some(event))
     }
 
-    fn advance(&mut self, job: Job, event: &Event) {
-        let upload = job.upload;
+    fn advance(&mut self, queued: Queued, event: &Event) {
         if matches!(event, Event::FileProgress { .. }) {
-            self.queue.push_front(job);
-        } else {
-            if matches!(event, Event::FileMissing { .. }) {
-                if self.download.as_ref().is_some_and(|d| d.retry_missing) {
-                    self.queue.push_back(job);
-                } else {
-                    self.missing.push(job);
-                }
+            self.queue.push_front(queued);
+            return;
+        }
+        if queued.job.upload && self.offered_upload == Some(queued.job.hash) {
+            self.offered_upload = None;
+        }
+        self.reset_relay();
+        self.draining = self.in_flight > 0;
+        // A string of small files must not keep renewing a paused file's turn.
+        if !self.queue.front().is_some_and(|next| {
+            next.job.upload == queued.job.upload
+                && (next.upload.is_some() || next.download.is_some())
+        }) {
+            self.turn_ends = None;
+        }
+        if matches!(event, Event::FileMissing { .. }) {
+            if queued.download.is_some_and(|d| d.retry_missing) {
+                self.push(queued.job);
+            } else {
+                self.missing.push(queued.job);
             }
-            self.reset(upload);
         }
     }
 
     pub fn finished(&mut self) -> Option<Event> {
-        let download = self.download.as_mut()?;
+        let download = self.queue.front_mut()?.download.as_mut()?;
         let result = match download.events.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -559,28 +739,41 @@ impl Transfers {
             download.total = *total;
             download.pending -= 1;
         }
-        let job = self.queue.pop_front()?;
-        let event = result.unwrap_or_else(|e| job.error(e));
-        self.advance(job, &event);
+        let queued = self.queue.pop_front()?;
+        let event = result.unwrap_or_else(|e| queued.job.error(e));
+        self.advance(queued, &event);
         Some(event)
     }
 
-    fn handle(&mut self, job: &Job, reply: Reply) -> io::Result<Event> {
-        let hash = job.hash;
+    fn handle(&mut self, queued: &mut Queued, reply: Reply) -> io::Result<Event> {
+        let hash = queued.job.hash;
+        if !queued.job.upload {
+            return download_error(hash, reply);
+        }
         match reply {
-            Reply::Resume(h, offset) if job.upload && h == hash => {
-                let total = self
-                    .offered
+            Reply::Resume(h, offset) if h == hash => {
+                let upload = queued
+                    .upload
+                    .as_mut()
                     .ok_or_else(|| invalid("Missing upload offer."))?;
+                let total = upload.total;
                 files::chunk_len(offset, total)?;
-                if let Some(previous) = self.upload_offset {
-                    if offset != previous + self.chunk_size() as u64 || offset >= total {
+                if self.offered_upload == Some(hash) {
+                    if upload
+                        .offset
+                        .map(|previous| previous + self.chunk_size() as u64)
+                        != Some(offset)
+                        || offset >= total
+                    {
                         return Err(invalid("Upload stalled. Check the server copy and retry."));
                     }
                 } else {
-                    self.resumed = offset > 0;
+                    // Reoffering bytes this job already sent does not make their prefix suspect.
+                    upload.resumed =
+                        offset > 0 && (upload.resumed || upload.offset != Some(offset));
+                    self.offered_upload = Some(hash);
                 }
-                self.upload_offset = Some(offset);
+                upload.offset = Some(offset);
                 Ok(Event::FileProgress {
                     hash,
                     done: offset,
@@ -588,24 +781,25 @@ impl Transfers {
                     uploading: true,
                 })
             }
-            Reply::ProjectFull(h) if job.upload && h == hash => Ok(Event::FileError {
+            Reply::ProjectFull(h) if h == hash => Ok(Event::FileError {
                 hash,
+                uploading: true,
                 reason: crate::storage_limits::PROJECT_FULL.into(),
             }),
-            Reply::UploadFull(h) if job.upload && h == hash => Ok(Event::FileError {
+            Reply::UploadFull(h) if h == hash => Ok(Event::FileError {
                 hash,
+                uploading: true,
                 reason: crate::storage_limits::FULL.into(),
             }),
-            Reply::Uploaded(h) if job.upload && h == hash => Ok(Event::Uploaded { hash }),
-            Reply::BadHash(h) if job.upload && h == hash => Err(invalid(
+            Reply::Uploaded(h) if h == hash => Ok(Event::Uploaded { hash }),
+            Reply::BadHash(h) if h == hash => Err(invalid(
                 "Upload checksum failed. Check the source and upload again.",
             )),
-            _ if !job.upload => download_error(hash, reply),
             _ => Err(invalid("Unexpected file reply. Retry the transfer.")),
         }
     }
 
-    fn start_download(&mut self, job: &Job) -> io::Result<()> {
+    fn start_download(&mut self, job: &Job) -> io::Result<Download> {
         let (chunks, replies) = mpsc::sync_channel(WINDOW as usize);
         let (tx, events) = mpsc::sync_channel(WINDOW as usize);
         let worker = thread::current();
@@ -638,15 +832,14 @@ impl Transfers {
                 let _ = tx.send(result);
                 worker.unpark();
             })?;
-        self.download = Some(Download {
+        Ok(Download {
             chunks,
             events,
             pending: 0,
             retry_missing: false,
             written: 0,
             total: 0,
-        });
-        Ok(())
+        })
     }
 }
 
@@ -739,8 +932,9 @@ mod tests {
     fn a_fast_link_keeps_full_chunks_during_playback() {
         let mut t = Transfers::default();
         t.enable_short_chunks(100_000);
+        t.set_realtime(true);
         t.relay.as_mut().unwrap().recent.push_back(7_999);
-        t.set_room(true);
+        t.set_realtime(true);
         assert_eq!(t.window(), 1);
         assert_eq!(t.chunk_size(), CHUNK_SIZE);
     }
@@ -849,7 +1043,7 @@ mod tests {
         for upload in [true, false] {
             let mut t = Transfers::default();
             t.enable_short_chunks(100_000);
-            t.set_room(true);
+            t.set_realtime(true);
             let mut now = Instant::now();
             for us in [4_000, 4_000, 160_000, 160_000, 160_000] {
                 assert_eq!(t.window(), 1);
@@ -872,7 +1066,7 @@ mod tests {
         fs::write(&path, vec![7; 4 * CHUNK_SIZE]).unwrap();
         let mut t = Transfers::default();
         t.enable_short_chunks(300_000);
-        t.set_room(true);
+        t.set_realtime(true);
         t.push(Job {
             hash,
             path,
@@ -893,7 +1087,7 @@ mod tests {
             } else {
                 // Even a faster estimate must wait for the pending reply.
                 t.relay.as_mut().unwrap().recent.push_back(1_000);
-                t.set_room(false);
+                t.set_realtime(false);
                 assert!(t.request().is_none());
             }
             t.receive(Reply::Resume(hash, (n + 1) * size)).unwrap();
@@ -979,7 +1173,7 @@ mod tests {
             }
             fs::hard_link(&original, &path).unwrap();
             assert!(
-                matches!(t.request(), Some(Err(Event::FileError { hash: h, reason }))
+                matches!(t.request(), Some(Err(Event::FileError { hash: h, reason, uploading: true }))
                 if h == hash && reason == "take.wav is linked to another file and was not shared.")
             );
             assert!(t.request().is_none());
@@ -1081,6 +1275,190 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             thread::park_timeout(Duration::from_millis(10));
         }
+    }
+
+    fn queue_upload(t: &mut Transfers, folder: &Path, hash: Hash, size: usize) {
+        let path = folder.join(hex(&hash));
+        fs::write(&path, vec![7; size]).unwrap();
+        t.push(Job {
+            hash,
+            path,
+            upload: true,
+        });
+    }
+
+    #[test]
+    fn a_smaller_upload_passes_after_pending_chunks_and_the_take_resumes() {
+        let temp = crate::tests::Temp::new();
+        let (take, small, equal) = ([1; 32], [2; 32], [3; 32]);
+        let chunk = CHUNK_SIZE as u64;
+        let mut t = Transfers::default();
+        let offer = |t: &mut Transfers, file, offset| {
+            assert!(matches!(t.request(), Some(Ok(Request::Offer { hash, .. })) if hash == file));
+            t.receive(Reply::Resume(file, offset)).unwrap();
+        };
+        let put = |t: &mut Transfers, file, at| {
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Put { hash, offset, .. }))
+                if hash == file && offset == at)
+            );
+        };
+        queue_upload(&mut t, &temp.0, take, 4 * CHUNK_SIZE);
+        offer(&mut t, take, 0);
+        put(&mut t, take, 0);
+        queue_upload(&mut t, &temp.0, equal, 3 * CHUNK_SIZE);
+        assert!(t.request().is_none());
+        t.receive(Reply::Resume(take, chunk)).unwrap();
+        assert!(matches!(t.request(), Some(Err(Event::UploadDeferred { hash })) if hash == equal));
+        put(&mut t, take, chunk);
+        queue_upload(&mut t, &temp.0, small, 10);
+        assert!(t.request().is_none());
+        t.receive(Reply::Resume(take, 2 * chunk)).unwrap();
+
+        offer(&mut t, small, 0);
+        put(&mut t, small, 0);
+        let other_way = [4; 32];
+        t.push(Job {
+            hash: other_way,
+            path: temp.0.clone(),
+            upload: false,
+        });
+        t.turn_ends = Some(Instant::now());
+        assert_eq!(
+            t.receive(Reply::Uploaded(small)).unwrap(),
+            Some(Event::Uploaded { hash: small })
+        );
+        assert!(
+            matches!(t.request(), Some(Ok(Request::Get { hash, offset: 0 })) if hash == other_way)
+        );
+        t.receive(Reply::Missing(other_way)).unwrap();
+        offer(&mut t, take, 2 * chunk);
+        put(&mut t, take, 2 * chunk);
+        t.receive(Reply::Resume(take, 3 * chunk)).unwrap();
+        put(&mut t, take, 3 * chunk);
+        assert_eq!(
+            t.receive(Reply::Uploaded(take)).unwrap(),
+            Some(Event::Uploaded { hash: take })
+        );
+        offer(&mut t, equal, 0);
+    }
+
+    #[test]
+    fn an_upload_that_grew_while_queued_cannot_pass_the_recording() {
+        let temp = crate::tests::Temp::new();
+        let (take, changed) = ([1; 32], [2; 32]);
+        let mut t = Transfers::default();
+        queue_upload(&mut t, &temp.0, take, 2 * CHUNK_SIZE);
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
+        t.receive(Reply::Resume(take, 0)).unwrap();
+        queue_upload(&mut t, &temp.0, changed, 1);
+        fs::write(temp.0.join(hex(&changed)), vec![7; 3 * CHUNK_SIZE]).unwrap();
+        assert!(matches!(
+            t.request(),
+            Some(Err(Event::FileError { hash, uploading: true, reason }))
+                if hash == changed && reason.contains("The file changed during upload.")
+        ));
+        assert!(
+            matches!(t.request(), Some(Ok(Request::Put { hash, offset: 0, .. })) if hash == take)
+        );
+    }
+
+    #[test]
+    fn a_deferred_upload_can_pass_when_the_server_lost_the_recordings_prefix() {
+        let temp = crate::tests::Temp::new();
+        let (take, waiting) = ([1; 32], [2; 32]);
+        let mut t = Transfers::default();
+        queue_upload(&mut t, &temp.0, take, 2 * CHUNK_SIZE);
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { hash, .. })) if hash == take));
+        t.receive(Reply::Resume(take, CHUNK_SIZE as u64)).unwrap();
+        queue_upload(&mut t, &temp.0, waiting, CHUNK_SIZE);
+        assert!(
+            matches!(t.request(), Some(Err(Event::UploadDeferred { hash })) if hash == waiting)
+        );
+        t.reconnect();
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { hash, .. })) if hash == take));
+        t.receive(Reply::Resume(take, 0)).unwrap();
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { hash, .. })) if hash == waiting));
+    }
+
+    #[test]
+    fn a_smaller_download_passes_and_both_parts_survive_reconnect() {
+        let temp = crate::tests::Temp::new();
+        let take = vec![7; CHUNK_SIZE * 5];
+        let small = vec![8; CHUNK_SIZE + 10];
+        let equal = vec![9; CHUNK_SIZE * 3];
+        let mut t = Transfers::default();
+        let download = |t: &mut Transfers, data: &[u8]| {
+            let hash = Hash::from(Sha256::digest(data));
+            t.push(Job {
+                hash,
+                path: temp.0.clone(),
+                upload: false,
+            });
+        };
+        let get = |t: &mut Transfers, data: &[u8], at: usize| {
+            let file = Hash::from(Sha256::digest(data));
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Get { hash, offset }))
+                if hash == file && offset == at as u64)
+            );
+        };
+        let reply = |t: &mut Transfers, data: &[u8], at: usize| {
+            let end = (at + CHUNK_SIZE).min(data.len());
+            t.receive(Reply::Chunk {
+                hash: Sha256::digest(data).into(),
+                total: data.len() as u64,
+                offset: at as u64,
+                bytes: data[at..end].to_vec(),
+            })
+            .unwrap()
+        };
+        let chunk = |t: &mut Transfers, data: &[u8], at| {
+            assert!(reply(t, data, at).is_none());
+            crate::tests::disk_event(t)
+        };
+        download(&mut t, &take);
+        get(&mut t, &take, 0);
+        chunk(&mut t, &take, 0);
+        get(&mut t, &take, CHUNK_SIZE);
+        download(&mut t, &equal);
+        assert!(t.request().is_none());
+        assert!(reply(&mut t, &take, CHUNK_SIZE).is_none());
+        assert!(t.request().is_none());
+        crate::tests::disk_event(&mut t);
+        get(&mut t, &equal, 0);
+        assert_eq!(
+            reply(&mut t, &equal, 0),
+            Some(Event::DownloadDeferred {
+                hash: Sha256::digest(&equal).into(),
+            })
+        );
+        download(&mut t, &small);
+        get(&mut t, &small, 0);
+        chunk(&mut t, &small, 0);
+        get(&mut t, &small, CHUNK_SIZE);
+        t.reconnect();
+        get(&mut t, &small, CHUNK_SIZE);
+        let assert_ready = |event, expected: &[u8]| {
+            let Event::FileReady { path, .. } = event else {
+                panic!("{event:?}");
+            };
+            assert_eq!(fs::read(path).unwrap().as_slice(), expected);
+        };
+        assert_ready(chunk(&mut t, &small, CHUNK_SIZE), &small);
+        for (data, offsets) in [(&take, 2..5), (&equal, 0..3)] {
+            for n in offsets {
+                let at = n * CHUNK_SIZE;
+                get(&mut t, data, at);
+                let event = chunk(&mut t, data, at);
+                if at + CHUNK_SIZE == data.len() {
+                    assert_ready(event, data);
+                } else {
+                    assert!(matches!(event, Event::FileProgress { .. }));
+                }
+            }
+        }
+        assert!(t.request().is_none());
     }
 
     #[test]
@@ -1267,6 +1645,238 @@ mod tests {
         t.turn_ends = Some(Instant::now());
         assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
         assert_eq!((t.window(), t.chunk_size()), (1, files::SHORT_CHUNK));
+    }
+
+    fn files_taking_turns(folder: &Path, download_us: u64) -> Transfers {
+        let mut t = Transfers::default();
+        t.enable_short_chunks(150_000);
+        t.push(Job {
+            hash: [1; 32],
+            path: folder.join("in"),
+            upload: false,
+        });
+        queue_upload(&mut t, folder, [2; 32], 4 * CHUNK_SIZE);
+        assert!(matches!(
+            t.request(),
+            Some(Ok(Request::GetShort { offset: 0, .. }))
+        ));
+        answer_download(&mut t, 0, files::SHORT_CHUNK);
+        assert!(matches!(
+            crate::tests::disk_event(&mut t),
+            Event::FileProgress { .. }
+        ));
+        let relay = t.relay.as_mut().unwrap();
+        relay.recent.clear();
+        relay.recent.push_back(download_us);
+        relay.window = 4;
+
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
+        t.receive(Reply::Resume([2; 32], 0)).unwrap();
+        let relay = t.relay.as_mut().unwrap();
+        relay.recent.push_back(1_000);
+        relay.window = WINDOW;
+        t.turn_ends = Some(Instant::now() + crate::tests::LIMIT);
+        t
+    }
+
+    fn answer_download(t: &mut Transfers, offset: u64, bytes: usize) {
+        assert!(
+            t.receive(Reply::Chunk {
+                hash: [1; 32],
+                total: 8 * CHUNK_SIZE as u64,
+                offset,
+                bytes: vec![7; bytes],
+            })
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    fn miss_download(t: &mut Transfers) {
+        assert!(t.receive(Reply::Missing([1; 32])).unwrap().is_none());
+        assert!(matches!(
+            crate::tests::disk_event(t),
+            Event::FileMissing { .. }
+        ));
+    }
+
+    #[test]
+    fn two_files_resume_at_their_own_pace() {
+        let temp = crate::tests::Temp::new();
+        let mut t = files_taking_turns(&temp.0, 40_000);
+        t.set_round_trip(120_000);
+        t.turn_ends = Some(Instant::now());
+        let short = files::SHORT_CHUNK as u64;
+        for n in 1..=4 {
+            assert!(matches!(
+                t.request(), Some(Ok(Request::GetShort { offset, .. })) if offset == n * short
+            ));
+            t.turn_ends = Some(Instant::now() + crate::tests::LIMIT);
+        }
+        assert!(t.request().is_none());
+        assert_eq!(t.relay.as_ref().unwrap().rtt_us, 120_000);
+
+        t.turn_ends = Some(Instant::now());
+        for n in 1..=4 {
+            assert!(t.request().is_none());
+            answer_download(&mut t, n * short, files::SHORT_CHUNK);
+        }
+        assert!(t.request().is_none());
+        for _ in 0..4 {
+            assert!(matches!(
+                crate::tests::disk_event(&mut t),
+                Event::FileProgress { .. }
+            ));
+        }
+        for n in 0..2 {
+            assert!(matches!(
+                t.request(), Some(Ok(Request::Put { offset, bytes, .. }))
+                if offset == n * CHUNK_SIZE as u64 && bytes.len() == CHUNK_SIZE
+            ));
+            t.turn_ends = Some(Instant::now() + crate::tests::LIMIT);
+        }
+        for n in 1..=2 {
+            t.receive(Reply::Resume([2; 32], n * CHUNK_SIZE as u64))
+                .unwrap();
+        }
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(
+            t.request(),
+            Some(Ok(Request::Get { .. } | Request::GetShort { .. }))
+        ));
+        miss_download(&mut t);
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Put { offset, bytes, .. }))
+            if offset == 2 * CHUNK_SIZE as u64 && bytes.len() == CHUNK_SIZE
+        ));
+    }
+
+    #[test]
+    fn a_short_download_stays_short_after_a_full_upload_turn() {
+        let temp = crate::tests::Temp::new();
+        let mut t = files_taking_turns(&temp.0, 10_000);
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Put { bytes, .. })) if bytes.len() == CHUNK_SIZE
+        ));
+        t.receive(Reply::Resume([2; 32], CHUNK_SIZE as u64))
+            .unwrap();
+
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(
+            t.request(), Some(Ok(Request::GetShort { offset, .. }))
+            if offset == files::SHORT_CHUNK as u64
+        ));
+        miss_download(&mut t);
+    }
+
+    #[test]
+    fn a_full_download_stays_full_after_a_short_upload_turn() {
+        let temp = crate::tests::Temp::new();
+        let mut t = files_taking_turns(&temp.0, 1_000);
+        t.relay.as_mut().unwrap().recent[0] = 40_000;
+        t.turn_ends = Some(Instant::now());
+        let offset = files::SHORT_CHUNK as u64;
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Get { offset: at, .. })) if at == offset
+        ));
+        answer_download(&mut t, offset, CHUNK_SIZE);
+        assert!(matches!(
+            crate::tests::disk_event(&mut t),
+            Event::FileProgress { .. }
+        ));
+        let relay = t.relay.as_mut().unwrap();
+        relay.recent.clear();
+        relay.recent.push_back(10_000);
+
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Put { bytes, .. })) if bytes.len() == files::SHORT_CHUNK
+        ));
+        t.receive(Reply::Resume([2; 32], offset)).unwrap();
+
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Get { offset: at, .. })) if at == offset + CHUNK_SIZE as u64
+        ));
+        miss_download(&mut t);
+    }
+
+    #[test]
+    fn realtime_transfers_start_with_short_chunks_in_both_directions() {
+        let temp = crate::tests::Temp::new();
+        let mut t = files_taking_turns(&temp.0, 1_000);
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Put { bytes, .. })) if bytes.len() == CHUNK_SIZE
+        ));
+        t.set_realtime(true);
+        assert!(t.relay.as_ref().unwrap().sent.is_empty());
+        assert!(t.request().is_none());
+        t.receive(Reply::Resume([2; 32], CHUNK_SIZE as u64))
+            .unwrap();
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Put { offset, bytes, .. }))
+            if offset == CHUNK_SIZE as u64 && bytes.len() == files::SHORT_CHUNK
+        ));
+        assert!(t.request().is_none());
+        let offset = (CHUNK_SIZE + files::SHORT_CHUNK) as u64;
+        t.receive(Reply::Resume([2; 32], offset)).unwrap();
+
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(
+            t.request(), Some(Ok(Request::GetShort { offset, .. }))
+            if offset == files::SHORT_CHUNK as u64
+        ));
+        assert_eq!(t.window(), 1);
+        miss_download(&mut t);
+    }
+
+    #[test]
+    fn a_new_connection_measures_both_directions_again() {
+        let temp = crate::tests::Temp::new();
+        let mut t = files_taking_turns(&temp.0, 1_000);
+        t.reconnect();
+        t.enable_short_chunks(100_000);
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
+        t.receive(Reply::Resume([2; 32], 0)).unwrap();
+        assert_eq!((t.window(), t.chunk_size()), (1, files::SHORT_CHUNK));
+
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(
+            t.request(), Some(Ok(Request::GetShort { offset, .. }))
+            if offset == files::SHORT_CHUNK as u64
+        ));
+        assert_eq!(t.window(), 1);
+        miss_download(&mut t);
+    }
+
+    #[test]
+    fn slow_replies_replace_the_pace_from_a_previous_turn() {
+        let temp = crate::tests::Temp::new();
+        let mut t = files_taking_turns(&temp.0, 1_000);
+        t.turn_ends = Some(Instant::now());
+        let offset = files::SHORT_CHUNK as u64;
+        assert!(matches!(
+            t.request(), Some(Ok(Request::Get { offset: at, .. })) if at == offset
+        ));
+        answer_download(&mut t, offset, CHUNK_SIZE);
+        assert!(matches!(
+            crate::tests::disk_event(&mut t),
+            Event::FileProgress { .. }
+        ));
+
+        let relay = t.relay.as_mut().unwrap();
+        let mut now = Instant::now();
+        for _ in 0..Relay::RECENT {
+            relay.sent(now, 0);
+            now += Duration::from_secs(1);
+            relay.answered(now, CHUNK_SIZE);
+        }
+        assert!(t.window() < 4);
+        assert_eq!(t.chunk_size(), files::SHORT_CHUNK);
+        t.turn_ends = Some(Instant::now() + crate::tests::LIMIT);
+        assert!(matches!(t.request(), Some(Ok(Request::GetShort { .. }))));
+        miss_download(&mut t);
     }
 
     #[test]

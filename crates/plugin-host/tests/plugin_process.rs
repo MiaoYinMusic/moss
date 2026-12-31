@@ -11,6 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 
@@ -1065,6 +1066,8 @@ fn hold_block(plugins: &Plugins, rig: &mut Rig) -> (PathBuf, Instant) {
 
 fn a_late_plugin_catches_up(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
+    let first_track = Arc::new(AtomicU64::new(0));
+    rig.processor.count_late_blocks_in(first_track.clone());
     assert_eq!(rig.hear(&[note(60, true)]).0, 0.125);
     rig.play_within(Duration::ZERO, &[note(64, true)]);
     rig.play_within(
@@ -1079,10 +1082,15 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
     rig.play_until(deadline, &[]);
     assert_eq!(rig.process.timing().late, late + 1);
     assert_eq!(rig.process.timing().silent, before.silent + 2);
+    assert_eq!(first_track.load(Relaxed), late + 1);
     // It misses this, and is told later.
+    let second_track = Arc::new(AtomicU64::new(0));
+    rig.processor.count_late_blocks_in(second_track.clone());
     let missed = [note(60, false), note(64, true), note(67, true)];
     assert_eq!(rig.play_until(Instant::now() + LONG, &missed), (0.0, 0.0));
     assert_eq!(rig.process.timing().late, late + 2);
+    assert_eq!(first_track.load(Relaxed), late + 1);
+    assert_eq!(second_track.load(Relaxed), 1);
     rig.play_until(
         Instant::now() + LONG,
         &[point(3, 1001, 0.125), point(5, 1002, 0.25)],

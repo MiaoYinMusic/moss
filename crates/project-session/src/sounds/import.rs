@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -464,17 +464,27 @@ fn open_visible(path: &Path) -> Result<File, SessionError> {
     if !visible(path) {
         return Err(refused());
     }
-    let resolved = path.canonicalize().map_err(|_| refused())?;
-    if !visible(&resolved) || !resolved.is_file() {
+    let open_error = |error: io::Error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            SessionError::say(format!(
+                "File not found at {}. Give the full path of an existing file.",
+                path.display()
+            ))
+        } else {
+            SessionError::Io("Check the file and try importing again", error)
+        }
+    };
+    let resolved = path.canonicalize().map_err(open_error)?;
+    if !visible(&resolved) || !resolved.metadata().map_err(open_error)?.is_file() {
         return Err(refused());
     }
-    let file = File::open(&resolved).map_err(|_| refused())?;
-    let meta = file.metadata().map_err(|_| refused())?;
-    let check = resolved.canonicalize().map_err(|_| refused())?;
-    let found = project_file::id_at(&check).map_err(|_| refused())?;
+    let file = File::open(&resolved).map_err(open_error)?;
+    let meta = file.metadata().map_err(open_error)?;
+    let check = resolved.canonicalize().map_err(open_error)?;
+    let found = project_file::id_at(&check).map_err(open_error)?;
     if check != resolved
         || !meta.is_file()
-        || found != project_file::id_of(&file).map_err(|_| refused())?
+        || found != project_file::id_of(&file).map_err(open_error)?
     {
         return Err(refused());
     }

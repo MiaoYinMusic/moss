@@ -628,7 +628,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     });
     match timeline.gesture {
         Some(Gesture::Band(band)) => {
-            if let Some(area) = timeline.band_bounds(band) {
+            if let Some(area) = timeline.band_bounds(band, &tracks) {
                 painter.rect(area.intersect(&lanes), theme::text().opacity(0.16));
             }
         }

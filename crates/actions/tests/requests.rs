@@ -1765,7 +1765,15 @@ fn hidden_import_targets_folders_and_cancelled_imports_make_no_edit() {
             assert!(d.cancel(&mut s, id));
         }
         let job = finish(&mut d, &mut s, id);
-        assert!(job["error"].is_string(), "{job}");
+        if file == path {
+            assert_eq!(job["error"], "Cancelled", "{job}");
+        } else {
+            assert_eq!(
+                job["error"],
+                "Check file 1. Give the absolute path of a regular file outside hidden folders.",
+                "{job}"
+            );
+        }
         assert_eq!(s.editor().document(), &before);
     }
 }
