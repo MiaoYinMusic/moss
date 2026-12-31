@@ -61,6 +61,10 @@ struct InputTest {
 
 impl InputTest {
     fn poll(&mut self, buffers: u64, is_heard: bool) {
+        // The device was lost, or opened again.
+        if buffers < self.buffers {
+            *self = Self::default();
+        }
         self.without_buffer = match buffers == self.buffers {
             true => self.without_buffer + 1,
             false => 0,
@@ -78,16 +82,17 @@ impl InputTest {
     fn problem(&self) -> Option<&'static str> {
         if self.without_buffer >= QUIET {
             return Some(t!(
-                "The device sends nothing, not even silence. Connect it again, or choose another \
-                 input device."
+                "Nothing arrives from the device, not even silence. Connect it again, or choose \
+                 another input device."
             ));
         }
         // Who has been heard may pause.
         (self.silent >= QUIET && !self.was_heard).then(|| {
             t!(
-                "The device sends only silence. Check the socket, and the gain and phantom power, \
-                 also in the mixer app of the interface. Moss must be allowed in System Settings → \
-                 Privacy & Security → Microphone."
+                "The device sends no sound, or too little to see. Check the socket and the gain, \
+                 and the phantom power (48 V) if the microphone needs it, also in the mixer app of \
+                 the interface. Moss must be allowed in System Settings → Privacy & Security → \
+                 Microphone."
             )
         })
     }
@@ -561,12 +566,14 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Forgets what was found, also with another device.
+    /// Forgets what was found, also with another device. An armed track can have had buffers
+    /// from this one before.
     fn begin_test(&mut self, cx: &App) {
         self.levels.clear();
-        self.input_test = InputTest::default();
-        // What an armed track has heard before is no answer to this test.
-        let _ = self.devices.input_levels(cx);
+        self.input_test = InputTest {
+            buffers: self.devices.tested_buffers(cx).unwrap_or_default(),
+            ..Default::default()
+        };
     }
 
     fn test(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -2978,9 +2985,10 @@ mod tests {
         assert!(!rig.shows("input-quiet"));
         rig.tick();
         assert!(rig.shows("input-quiet"));
-        let silence = "The device sends only silence. Check the socket, and the gain and phantom \
-                       power, also in the mixer app of the interface. Moss must be allowed in System \
-                       Settings → Privacy & Security → Microphone.";
+        let silence = "The device sends no sound, or too little to see. Check the socket and the \
+                       gain, and the phantom power (48 V) if the microphone needs it, also in the \
+                       mixer app of the interface. Moss must be allowed in System Settings → \
+                       Privacy & Security → Microphone.";
         assert_eq!(rig.labelled(silence), 1);
         rig.devices.levels.replace(Some(vec![0.0, 0.64]));
         rig.tick();
@@ -3005,8 +3013,8 @@ mod tests {
         }
         assert!(!rig.shows("input-quiet"));
         rig.tick();
-        let nothing = "The device sends nothing, not even silence. Connect it again, or choose \
-                       another input device.";
+        let nothing = "Nothing arrives from the device, not even silence. Connect it again, or \
+                       choose another input device.";
         assert_eq!(rig.labelled(nothing), 1);
         rig.devices.stalled.set(false);
         rig.tick();
@@ -3063,6 +3071,21 @@ mod tests {
             assert!(!rig.shows("input-quiet"));
         }
         assert_eq!(*rig.devices.tests.borrow(), [true]);
+    }
+
+    #[gpui::test]
+    fn a_device_that_is_lost_is_not_called_silent(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        rig.devices.buffers.set(0);
+        rig.devices.stalled.set(true);
+        rig.tick();
+        assert!(!rig.shows("input-quiet"));
     }
 
     #[gpui::test]

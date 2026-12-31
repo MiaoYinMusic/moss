@@ -15,7 +15,7 @@ pub(crate) mod test_host;
 use std::fmt;
 
 use cpal::traits::{DeviceTrait, HostTrait};
-use cpal::{Device, SupportedBufferSize, SupportedStreamConfigRange};
+use cpal::{Device, SupportedBufferSize};
 
 use crate::devices::latency::Direction;
 
@@ -91,23 +91,6 @@ pub fn input_devices() -> Vec<DeviceInfo> {
     list(Direction::Input)
 }
 
-/// How many channels a device has in all its streams, and its formats.
-fn supported_channels(
-    device: &Device,
-    direction: Direction,
-) -> Result<(u16, Vec<SupportedStreamConfigRange>), cpal::Error> {
-    let configs: Vec<_> = match direction {
-        Direction::Input => device.supported_input_configs()?.collect(),
-        Direction::Output => device.supported_output_configs()?.collect(),
-    };
-    let channels = configs
-        .iter()
-        .map(SupportedStreamConfigRange::channels)
-        .max()
-        .unwrap_or(0);
-    Ok((channels, configs))
-}
-
 fn list(direction: Direction) -> Vec<DeviceInfo> {
     let default = find(None, direction).ok().and_then(|device| id_of(&device));
     let Ok(devices) = host().and_then(|host| Ok(host.devices()?)) else {
@@ -117,14 +100,15 @@ fn list(direction: Direction) -> Vec<DeviceInfo> {
     let devices = devices.filter(|device| direction == Direction::Input || can_play(device));
     devices
         .filter_map(|device| {
-            let (channels, configs) = supported_channels(&device, direction).ok()?;
-            if channels == 0 {
-                return None;
-            }
+            let configs: Vec<_> = match direction {
+                Direction::Input => device.supported_input_configs().ok()?.collect(),
+                Direction::Output => device.supported_output_configs().ok()?.collect(),
+            };
             let current = match direction {
                 Direction::Input => device.default_input_config(),
                 Direction::Output => device.default_output_config(),
             };
+            let channels = configs.iter().map(|config| config.channels()).max()?;
             let mut sample_rates: Vec<_> = (configs.iter())
                 .flat_map(|config| [config.min_sample_rate(), config.max_sample_rate()])
                 .map(f64::from)
@@ -132,7 +116,7 @@ fn list(direction: Direction) -> Vec<DeviceInfo> {
             sample_rates.sort_by(f64::total_cmp);
             sample_rates.dedup();
             let id = id_of(&device)?;
-            Some(DeviceInfo {
+            (channels > 0).then_some(DeviceInfo {
                 is_default: Some(&id) == default.as_ref(),
                 id,
                 name: name_of(&device)?,
