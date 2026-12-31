@@ -5264,6 +5264,9 @@ msgstr "还没有找到瞬变"
 msgid "No input device is connected. Choose one in the settings."
 msgstr "没有连接输入设备。请在设置中选取一个。"
 
+msgid "No instrument in “{name}” plays its regions. Delete them, or add an instrument first."
+msgstr "“{name}”中没有乐器播放主轨道上的片段。请删除这些片段，或先添加一个乐器。"
+
 msgid "No instrument. Add one to hear the notes."
 msgstr "没有乐器。要听到音符，请添加一个乐器。"
 
@@ -10639,6 +10642,9 @@ msgctxt "what"
 msgid "mono or stereo float stream at this sample rate"
 msgstr "适合此采样速率的单声道或立体声浮点流"
 
+msgid "move the region to an instrument track before choosing a version"
+msgstr "请先将片段移到乐器轨道，再选择版本"
+
 msgid "move the stack outside its own subtracks"
 msgstr "堆栈不能放进它自己的子轨道"
 
@@ -12241,6 +12247,9 @@ msgstr "这个轨道的乐器“{plugin}”"
 msgctxt "thing"
 msgid "“{plugin}”, which plays these notes,"
 msgstr "演奏这些音符的“{plugin}”"
+
+msgid "“{track}” also plays regions of “{stack}”, and this would switch its MIDI effects off for them. Drag them down first."
+msgstr "“{track}”也播放“{stack}”主轨道上的片段。应用 MIDI 效果会关闭这些片段的 MIDI 效果。请先把它们拖到子轨道。"
 
 msgid "⚠ Licence window?"
 msgstr "⚠ 授权窗口？"

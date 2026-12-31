@@ -78,11 +78,30 @@ impl Editor {
         owner.filter(|owner| *owner != self.me())
     }
 
-    /// What keeps me from changing the notes of a source. Once for each region.
+    /// Whether regions here are played by the instruments inside it. Any bus can get some.
+    pub(crate) fn is_main_track(&self, track: TrackId) -> bool {
+        let track = self.project.track(track);
+        track.is_some_and(|track| track.kind == TrackKind::Bus)
+    }
+
+    pub(crate) fn has_main_regions(&self) -> bool {
+        let mut tracks = self.project.tracks_with_clips();
+        tracks.any(|id| self.is_main_track(id))
+    }
+
+    /// What keeps me from changing the notes of a source. Once for each region. The notes on a
+    /// main track are everybody's, whoever plays an alias of them elsewhere.
     fn notes_locks(&self, source: SourceId) -> impl Iterator<Item = &Slot> {
-        let clips = self.project.clips().filter(move |c| c.source == source);
-        let instruments = clips.filter_map(|c| self.project.instrument(c.sound_from));
-        instruments.filter(|slot| self.is_foreign(slot))
+        let mut locks = Vec::new();
+        for clip in self.project.clips().filter(|c| c.source == source) {
+            if self.is_main_track(clip.track) {
+                locks.clear();
+                break;
+            }
+            let instrument = self.project.instrument(clip.sound_from);
+            locks.extend(instrument.filter(|slot| self.is_foreign(slot)));
+        }
+        locks.into_iter()
     }
 
     fn is_foreign(&self, slot: &Slot) -> bool {
@@ -154,6 +173,20 @@ impl Editor {
 
     fn find_track(&self, id: TrackId) -> Result<&Track, EditError> {
         self.project.track(id).ok_or(EditError::NoSuchTrack(id))
+    }
+
+    /// Whether regions with notes can lie there: on an instrument track, or on the main track
+    /// of a Summing Stack. What lies there already can move also after the last subtrack has left.
+    pub fn check_notes_track(&self, track: &Track) -> Result<(), EditError> {
+        let is_main = || {
+            track.kind == TrackKind::Bus
+                && (!self.project.subtracks(track.id).is_empty()
+                    || !self.project.placed_on(track.id).is_empty())
+        };
+        match crate::change::offers_stack_regions() && is_main() {
+            true => Ok(()),
+            false => check_kind(track, TrackKind::Instrument),
+        }
     }
 
     fn find_clip(&self, id: ClipId) -> Result<Clip, EditError> {

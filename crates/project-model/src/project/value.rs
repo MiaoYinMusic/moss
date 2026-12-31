@@ -492,7 +492,7 @@ pub enum TrackKind {
 }
 
 impl TrackKind {
-    /// Whether clips can be on it.
+    /// Whether this kind of track can play its own regions.
     pub fn has_clips(self) -> bool {
         matches!(self, Self::Instrument | Self::Audio)
     }

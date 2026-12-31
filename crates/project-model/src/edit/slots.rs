@@ -200,7 +200,9 @@ impl Editor {
     /// Whether I can change these events without changing another instrument.
     fn check_region_parameters(&self, source: crate::SourceId) -> Result<(), EditError> {
         self.check_notes(source)?;
-        let clips = self.project.clips().filter(|c| c.source == source);
+        // On a main track they rest and belong to no instrument.
+        let clips = self.project.clips();
+        let clips = clips.filter(|c| c.source == source && !self.is_main_track(c.track));
         if clips.map(|c| c.sound_from).collect::<BTreeSet<_>>().len() > 1 {
             return Err(EditError::Impossible(
                 "make aliases on other instruments independent before changing these plug-ins",
