@@ -32,7 +32,6 @@ pub(super) struct Sketch(Vec<(Form, Ink, Vec<Place>)>);
 
 impl Sketch {
     /// A line that keeps its corners.
-    #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
     pub(super) fn line(self, places: Vec<Place>, width: f32, ink: Ink) -> Self {
         self.with(Form::Line(width), ink, places)
     }

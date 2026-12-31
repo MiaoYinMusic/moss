@@ -52,11 +52,12 @@ impl PartialEq for ZoneView {
     }
 }
 mod drawing;
+// Nobody opens these windows until the first of them takes the place of its old one.
+mod dynamics;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod history;
 mod keys;
 mod layout;
@@ -224,6 +225,14 @@ pub enum PanelEvent {
     RestartLoudness {
         slot: u128,
     },
+    /// A Compressor listens to the song for its Makeup Gain. See [`Listening`].
+    MatchLoudness {
+        slot: u128,
+    },
+    /// It gives that up, or its message has been read.
+    StopListening {
+        slot: u128,
+    },
     Close {
         slot: u128,
     },
@@ -237,6 +246,15 @@ pub enum PanelEvent {
         knob: u16,
         at: Point<Pixels>,
     },
+}
+
+/// How a device does that listens to the song and then sets a knob, such as for Match Loudness.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Listening {
+    /// It has heard so many seconds of so many.
+    Heard(u8, u8),
+    /// Why it has set nothing.
+    Failed(String),
 }
 
 type Pos = Point<Pixels>;
@@ -615,6 +633,18 @@ impl Panels {
         }
     }
 
+    /// What a job does that listens to the song for this slot. `None` when it has ended.
+    pub fn set_listening(&self, slot: u128, listening: Option<Listening>, cx: &mut App) {
+        if let Some(f) = self.get(slot) {
+            f.panel.update(cx, |p, cx| {
+                if p.listening != listening {
+                    p.listening = listening;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     /// What the older monitors take in and give out now.
     pub fn set_meters(&mut self, read: impl Fn(u128) -> Meters, cx: &mut App) {
         for f in &self.stack {
@@ -683,12 +713,12 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
-        Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Reverb) => (900., 476.),
         Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
+        Face::Fx(Effect::Compressor) => unreachable!("its family has the size"),
     };
     size(px(w), px(h))
 }
@@ -874,6 +904,7 @@ struct Panel {
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
+    listening: Option<Listening>,
     layers: parts::over::Layers,
 }
 
@@ -948,10 +979,8 @@ impl Panel {
         })
         .detach();
         let monitor = match data.effect {
-            Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
-                if family.is_none() =>
-            {
-                Some(cx.new(|cx| Monitor::new(data.effect, parameters.read(cx).values())))
+            Face::Fx(Effect::Gate | Effect::Gain | Effect::Limiter) if family.is_none() => {
+                Some(cx.new(|_| Monitor::new(data.effect)))
             }
             _ => None,
         };
@@ -1048,6 +1077,7 @@ impl Panel {
             reveal: reveal::Reveal::default(),
             menu: None,
             refused: None,
+            listening: None,
             layers: parts::over::Layers::new(cx),
         };
         panel.follow_family(cx);
@@ -1271,11 +1301,6 @@ impl Panel {
         if self.data.effect == Face::Fx(Effect::Eq) {
             self.curves
                 .update(self.parameters.read(cx).values(), self.rate);
-        } else if self.data.effect == Face::Fx(Effect::Compressor)
-            && let Some(m) = &self.monitor
-        {
-            self.parameters
-                .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
         self.check_gesture(cx);
         self.follow_family(cx);

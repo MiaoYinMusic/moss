@@ -2,7 +2,9 @@
 
 use super::tags::{Name, Side};
 use super::{Frame, card, heading, placed};
-use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
+use crate::effect_panel::{
+    Listening, Panel, PanelEvent, Pos, drawing::orbit, instrument::named, pull::Pull,
+};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{
@@ -659,7 +661,7 @@ pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
                 .child(drawn_name(params, id))
                 .children(automation(params, id, true)),
         )
-        .children(hand_tag(params, id))
+        .children(hand_on_corner(params, id))
         .child(value(params, id, true))
         .children(triangle(params, id));
     edited(params, id, face)
@@ -678,7 +680,7 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
         .children(params.place(id))
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .children(automation(params, id, true))
-        .children(hand_tag(params, id))
+        .children(hand_on_corner(params, id))
         .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true))
         .children(triangle(params, id));
@@ -744,8 +746,14 @@ pub(in crate::effect_panel) fn hand_tag(params: &Parameters, id: u16) -> Option<
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(0x151219))
             .bg(VIOLET)
+            .debug_selector(move || format!("hand-{id}"))
             .child(name),
     )
+}
+
+/// The same for a field or a button, which has no room for one more name: over its upper corner.
+fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
+    hand_tag(params, id).map(|tag| tag.absolute().top(px(-8.)).right(px(-3.)))
 }
 
 fn field(background: u32, inset: f32, quiet: bool) -> Div {
@@ -786,7 +794,7 @@ pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) 
         .children(params.place(id))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
 }
 
@@ -831,10 +839,12 @@ pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
         .flex()
         .gap(px(4.))
         .children(params.place(id));
-    params.each_item(frame, id, |label, is_lit| {
-        let dot = automation(params, id, true).filter(|_| is_lit);
-        button(is_lit, quiet).flex_1().child(label).children(dot)
-    })
+    params
+        .each_item(frame, id, |label, is_lit| {
+            let dot = automation(params, id, true).filter(|_| is_lit);
+            button(is_lit, quiet).flex_1().child(label).children(dot)
+        })
+        .children(hand_on_corner(params, id))
 }
 
 /// The same for a switch that lets one hear something else than the sound, such as the detector:
@@ -856,8 +866,69 @@ pub(in crate::effect_panel) fn monitor(
         .children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
+}
+
+/// A button that does something once and is no number, such as Reset. It fills the width around it.
+pub(in crate::effect_panel) fn action(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    is_quiet: bool,
+    press: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let name = name.look_up();
+    let face = named(button(false, is_quiet).child(name), key.into(), name).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
+}
+
+/// The same button while that takes its time. `says` stands in it, and a click ends it.
+pub(in crate::effect_panel) fn running(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    says: SharedString,
+    end: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let face = named(button(true, false).child(says), key.into(), name.look_up()).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
+}
+
+/// How a device does that listens to the song, or why it has set nothing. A click ends that. A
+/// reason takes the width around it and as many lines as it needs, so draw it after what may lie
+/// below.
+pub(in crate::effect_panel) fn message(
+    panel: &Panel,
+    listening: &Listening,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let key = "listening";
+    let cross = |ink: u32| icon(Icon::Close, 14., rgb(ink).into());
+    let face = match listening {
+        Listening::Heard(n, all) => {
+            let says: SharedString = t!("Listening {n} / {all} s", n, all).into();
+            let words = div().whitespace_nowrap().child(says.clone());
+            let face = button(true, false).child(words).child(cross(LIT));
+            named(face, key.into(), says).w_auto().h(px(24.))
+        }
+        Listening::Failed(why) => {
+            let says: SharedString = why.clone().into();
+            let words = div().flex_1().min_w_0().line_height(px(16.));
+            let words = words.child(says.clone());
+            let face = button(false, false).child(words).child(cross(INK));
+            named(face, key.into(), says).w_full().h_auto().py(px(4.))
+        }
+    };
+    let slot = panel.data.slot;
+    let end = move |_: &mut Panel, _, _: &mut Window, cx: &mut Context<Panel>| {
+        cx.emit(PanelEvent::StopListening { slot });
+    };
+    let face = face.gap(px(6.)).tooltip(tip(t!("Click to end")));
+    let face = face.occlude();
+    panel.pressed(face, key, cx, end)
 }
 
 /// Says in the preset row that one hears something else than the sound. All of it, not only its
@@ -975,7 +1046,7 @@ fn half(params: &Parameters, id: u16) -> Div {
 fn readout(params: &Parameters, id: u16) -> impl Iterator<Item = AnyElement> {
     let parts = [
         automation(params, id, true).map(Div::into_any_element),
-        hand_tag(params, id).map(Div::into_any_element),
+        hand_on_corner(params, id).map(Div::into_any_element),
         Some(value(params, id, true).into_any_element()),
         triangle(params, id).map(Svg::into_any_element),
     ];

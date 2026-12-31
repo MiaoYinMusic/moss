@@ -225,7 +225,7 @@ Use the Side Chain menu in the Compressor, Gate or EQ panel header. For VST3 and
 - **Solo leaves the side chain active.** When you solo the bass, the kick still triggers compression on it. You hear only the bass, with the same compression as before.
 - Choose No Output to silence the trigger track while keeping its sends and side chains active.
 - As with sends, routing cannot form a loop. Delay compensation aligns the side chain with the audio entering that slot.
-- The built-in Compressor and Gate both support side chains. Each has Filter 2 for low or high cut and Listen to hear only the filtered trigger. In an EQ, a side chain moves [the bands that have a Range](mixing.md#the-bands-of-an-eq). VST3 and CLAP effects with a side chain input also work.
+- The built-in Compressor and Gate both support side chains. Each has Filter 2 for low or high cut and Listen to hear only the filtered trigger. The Compressor draws the trigger as a white line over the sound. In an EQ, a side chain moves [the bands that have a Range](mixing.md#the-bands-of-an-eq). VST3 and CLAP effects with a side chain input also work.
 
 Moving or copying an effect carries its side chain along. Replacing it with Compressor, Gate, EQ or a third-party effect keeps the connection. Other built-in replacements disconnect it. Moss can check a third-party effect for a side chain input only after loading it. Deleting the source track disconnects it. Undo restores it.
 

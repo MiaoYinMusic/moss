@@ -42,7 +42,8 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 6] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 7] = [
+    dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
     examples::dynamics::captures::ROWS,
     examples::notes::captures::ROWS,
@@ -95,11 +96,10 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
     let Some((path, delay)) = args.capture.as_ref().filter(|_| args.mute) else {
         return Err("Use --mute --capture PATH 0 with --show.".into());
     };
-    let effect = Effect::ALL
-        .iter()
-        .copied()
-        .find(|e| show == format!("effect-{}", e.name().to_lowercase()));
     let family = families().find_map(|&(name, family)| (name == show).then_some(family));
+    let named = |effect: &Effect| show == format!("effect-{}", effect.name().to_lowercase());
+    // A new window has the name of the old one that it will replace.
+    let effect = (Effect::ALL.iter().copied()).find(|effect| family.is_none() && named(effect));
     let extent = family
         .map(|family| family.layout.extent())
         .or_else(|| effect.map(|effect| dimensions(Face::Fx(effect))))

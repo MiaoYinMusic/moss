@@ -2,8 +2,6 @@
 
 use super::*;
 use crate::widgets::editor_paint::{label, rect, vertical};
-use moss_effects::compressor_curve;
-use widgets::parameters::circle;
 
 pub(super) use crate::widgets::editor_paint::path;
 
@@ -17,7 +15,6 @@ pub(super) fn horizontal(w: &mut Window, x: Pixels, right: Pixels, y: Pixels, co
 
 pub(super) fn monitor_area(effect: Face) -> Div {
     match effect {
-        Face::Fx(Effect::Compressor) => area(12., 46., 254., 286.),
         Face::Fx(Effect::Gate) => area(12., 46., 496., 138.),
         Face::Fx(Effect::Gain) => area(12., 46., 342., 36.),
         _ => area(12., 46., 392., 138.),
@@ -36,11 +33,10 @@ struct Reading {
 pub(super) struct Monitor {
     effect: Face,
     reading: Reading,
-    values: BTreeMap<u16, f64>,
 }
 
 impl Monitor {
-    pub fn new(effect: Face, values: &BTreeMap<u16, f64>) -> Self {
+    pub fn new(effect: Face) -> Self {
         Self {
             effect,
             reading: Reading {
@@ -48,35 +44,18 @@ impl Monitor {
                 output: -90.,
                 reduction: 0.,
             },
-            values: values.clone(),
         }
     }
     pub fn update(&mut self, m: Meters, cx: &mut Context<Self>) {
         let db = |[l, r]: [f32; 2]| (20. * l.max(r).max(0.).log10()).clamp(-90., 24.);
         let mut next = self.reading;
         if self.effect != Face::Fx(Effect::Gain) {
-            // The curve of a Compressor sees what its detector has found.
-            next.input = db(if self.effect == Face::Fx(Effect::Compressor) {
-                [m.level; 2]
-            } else {
-                m.input
-            });
+            next.input = db(m.input);
             next.reduction = m.reduction.max(0.);
         }
-        if self.effect != Face::Fx(Effect::Compressor) {
-            next.output = db(m.output);
-        }
+        next.output = db(m.output);
         if next != self.reading {
             self.reading = next;
-            cx.notify();
-        }
-    }
-    pub fn follow(&mut self, values: &BTreeMap<u16, f64>, cx: &mut Context<Self>) {
-        if [0, 1, 2, 6, 7, 8, 20, 24]
-            .iter()
-            .any(|k| self.values[k] != values[k])
-        {
-            self.values.clone_from(values);
             cx.notify();
         }
     }
@@ -85,16 +64,11 @@ impl Monitor {
 impl Render for Monitor {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let r = self.reading;
-        let values = self.values.clone();
         let effect = self.effect;
         canvas(
             |_, _, _| (),
             move |b, _, w, cx| {
                 let rows = match effect {
-                    Face::Fx(Effect::Compressor) => {
-                        compressor(b, &values, r.input, w, cx);
-                        vec![(t!("Reduction"), r.reduction, true)]
-                    }
                     Face::Fx(Effect::Gate | Effect::Limiter) => vec![
                         (t!("Input"), r.input, false),
                         (t!("Reduction"), r.reduction, true),
@@ -163,68 +137,4 @@ impl Render for Monitor {
         )
         .size_full()
     }
-}
-
-fn compressor(b: Rect, v: &BTreeMap<u16, f64>, input: f32, w: &mut Window, cx: &mut App) {
-    let origin = b.origin + point(px(17.), px(18.));
-    let at = |x: f64, y: f64| {
-        origin
-            + point(
-                px(3.1 * (60. + x) as f32),
-                px(-3.1 * y.clamp(-60., 0.) as f32),
-            )
-    };
-    for i in 0..=5 {
-        let db = f64::from(-12 * i);
-        let p = at(db, db);
-        vertical(w, p.x, origin.y, origin.y + px(186.), theme::grid_bar());
-        horizontal(w, origin.x, origin.x + px(186.), p.y, theme::grid_bar());
-        label(
-            w,
-            cx,
-            format!("{db}"),
-            p.x - px(6.),
-            origin.y + px(199.),
-            theme::text_dim(),
-        );
-    }
-    path(w, [at(-60., -60.), at(0., 0.)], 1., theme::lit());
-    let curve = |x| at(x, compressor_curve(&|id| v[&id], x));
-    path(
-        w,
-        (0..=180).map(|i| curve(i as f64 / 3. - 60.)),
-        2.,
-        theme::accent(),
-    );
-    let level = f64::from(input.clamp(-60., 0.));
-    let dot = curve(level);
-    if input > -90. {
-        circle(w, dot, 4., theme::playhead());
-    }
-    let x = b.right() - px(30.);
-    let meter = |db| {
-        Rect::from_corners(
-            point(x, at(0., db).y),
-            point(x + px(12.), origin.y + px(186.)),
-        )
-    };
-    rect(w, meter(0.), theme::control());
-    rect(w, meter(level), theme::mute());
-    horizontal(w, x - px(4.), x + px(16.), at(0., v[&0]).y, theme::cycle());
-    label(
-        w,
-        cx,
-        t!("In" as meter).into(),
-        x,
-        origin.y + px(199.),
-        theme::text_dim(),
-    );
-    label(
-        w,
-        cx,
-        t!("Input (dB)").into(),
-        origin.x + px(68.),
-        origin.y + px(218.),
-        theme::text_dim(),
-    );
 }

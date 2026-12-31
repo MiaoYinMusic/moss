@@ -13,11 +13,13 @@ use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
 };
 use moss_project_session::{
-    Changed, Effect, EffectSlice, Instrument, Session, SessionError, drums, sampler,
+    Changed, Effect, EffectSlice, Instrument, MatchLoudness, Session, SessionError, drums, sampler,
 };
+use moss_ui_kit::words;
 
 use crate::effect_panel::{
-    Ask, Face, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView, shows_settings,
+    Ask, Face, Listening, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView,
+    shows_settings,
 };
 
 /// How much of the sound a spectrum is made of.
@@ -102,6 +104,8 @@ impl Ask for Asked<'_> {
 pub struct Effects {
     pub panels: Entity<Panels>,
     sound: Vec<f32>,
+    /// The jobs that listen to the song for a window. Each ends with its window.
+    listening: BTreeMap<SlotId, MatchLoudness>,
 }
 
 impl Effects {
@@ -109,6 +113,7 @@ impl Effects {
         Self {
             panels: cx.new(|_| Panels::default()),
             sound: vec![0.0; FRAMES],
+            listening: BTreeMap::new(),
         }
     }
 
@@ -205,6 +210,42 @@ impl Effects {
         });
     }
 
+    /// Starts Match Loudness for this slot.
+    pub fn match_loudness(&mut self, session: &Session, slot: SlotId, cx: &mut App) {
+        let shown = match MatchLoudness::start(session, slot, None) {
+            Ok(job) => {
+                let shown = heard(&job);
+                self.listening.insert(slot, job);
+                shown
+            }
+            Err(why) => failed(&why),
+        };
+        show(&self.panels, slot, Some(shown), cx);
+    }
+
+    /// The job of this slot gives up without a word, and what it has said goes.
+    pub fn stop_listening(&mut self, slot: SlotId, cx: &mut App) {
+        self.listening.remove(&slot);
+        show(&self.panels, slot, None, cx);
+    }
+
+    /// After each tick: how far those jobs have come, and their end.
+    pub fn poll_listening(&mut self, session: &mut Session, cx: &mut App) {
+        let panels = &self.panels;
+        self.listening.retain(|&slot, job| {
+            if !panels.read(cx).is_open(slot.raw()) {
+                return false;
+            }
+            let result = job.poll(session);
+            let shown = match &result {
+                None => Some(heard(job)),
+                Some(result) => result.as_ref().err().map(failed),
+            };
+            show(panels, slot, shown, cx);
+            result.is_none()
+        });
+    }
+
     /// What somebody does in a panel.
     pub fn event(session: &mut Session, event: &PanelEvent) -> Result<(), SessionError> {
         match event {
@@ -239,6 +280,8 @@ impl Effects {
             | PanelEvent::Undraw
             | PanelEvent::Bypass { .. }
             | PanelEvent::RestartLoudness { .. }
+            | PanelEvent::MatchLoudness { .. }
+            | PanelEvent::StopListening { .. }
             | PanelEvent::SideChain { .. }
             | PanelEvent::OpenMenu { .. }
             | PanelEvent::Close { .. } => {}
@@ -388,6 +431,20 @@ impl Effects {
             },
         }
     }
+}
+
+/// In whole seconds, so that its window is drawn once in each.
+fn heard(job: &MatchLoudness) -> Listening {
+    let all = MatchLoudness::SECONDS;
+    Listening::Heard((job.progress() * f32::from(all)) as u8, all)
+}
+
+fn failed(why: &SessionError) -> Listening {
+    Listening::Failed(words::say(&why.to_string()))
+}
+
+fn show(panels: &Entity<Panels>, slot: SlotId, listening: Option<Listening>, cx: &mut App) {
+    panels.update(cx, |p, cx| p.set_listening(slot.raw(), listening, cx));
 }
 
 pub fn song(session: &Session) -> Song {

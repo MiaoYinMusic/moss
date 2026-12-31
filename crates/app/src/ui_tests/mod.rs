@@ -8,6 +8,7 @@ pub(crate) mod automation;
 mod calls;
 #[cfg(not(target_os = "macos"))]
 mod ctrl_drags;
+mod dynamics;
 mod favorites;
 mod fields;
 mod file_drag;

@@ -54,14 +54,25 @@ fn makeup(v: &[f64]) -> f64 {
     v[at::MAKEUP] + v[at::AUTO_GAIN] * most * 0.5
 }
 
+fn numbers(values: &dyn Fn(u16) -> f64) -> [f64; at::ALL] {
+    let params = Effect::Compressor.parameters();
+    std::array::from_fn(|i| params[i].clamp(values(params[i].id)))
+}
+
 /// Steady-state transfer in dB for a constant detector level, including makeup and mix.
 pub fn compressor_curve(values: &dyn Fn(u16) -> f64, input: f64) -> f64 {
-    let params = Effect::Compressor.parameters();
-    let v: [f64; at::ALL] = std::array::from_fn(|i| params[i].clamp(values(params[i].id)));
+    let v = numbers(values);
     let slope = 1. - 1. / v[at::RATIO];
     let reduction = reduction(input, v[at::THRESHOLD], slope, Character::of(&v).knee(&v));
     let gain = makeup(&v) - reduction.min(v[at::RANGE]);
     input + 20. * (1. + v[at::MIX] * 0.01 * (db(gain) - 1.)).log10()
+}
+
+/// Over how many dB that curve bends, with the threshold in the middle. An Opto has a knee of its
+/// own if Knee is smaller.
+pub fn compressor_knee(values: &dyn Fn(u16) -> f64) -> f64 {
+    let v = numbers(values);
+    Character::of(&v).knee(&v)
 }
 
 #[derive(Clone, Copy, PartialEq)]

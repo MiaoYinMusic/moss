@@ -127,6 +127,47 @@ pub(super) fn below(points: &[Pos], ground: Pixels, color: impl Into<Background>
     filled(&[&ends[..1], points, &ends[1..]].concat(), color)
 }
 
+/// The same in two colors, that at the top of `b` and that at its ground. However high the line
+/// goes, each height of `b` keeps its color, so pictures beside each other have no seam.
+pub(super) fn shaded_below(points: &[Pos], b: Rect, [top, ground]: [Hsla; 2]) -> Option<Shape> {
+    let (first, last) = (points.first()?, points.last()?);
+    let mut path = PathBuilder::fill();
+    // GPUI spreads the colors over the bounds of the path. This line has no surface.
+    path.move_to(b.origin);
+    path.line_to(b.bottom_left());
+    path.close();
+    path.move_to(point(first.x, b.bottom()));
+    points.iter().for_each(|point| path.line_to(*point));
+    path.line_to(point(last.x, b.bottom()));
+    path.close();
+    let colors = gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(top, 0.),
+        gpui::linear_color_stop(ground, 1.),
+    );
+    Some((path.build().ok()?, colors))
+}
+
+/// A surface with round corners.
+pub(super) fn rounded(b: Rect, radius: f32, color: impl Into<Background>) -> Option<Shape> {
+    let radius = px(radius);
+    let radii = point(radius, radius);
+    let (across, down) = (point(radius, px(0.)), point(px(0.), radius));
+    let mut path = PathBuilder::fill();
+    path.move_to(b.origin + across);
+    for (corner, from, to) in [
+        (b.top_right(), -across, down),
+        (b.bottom_right(), -down, -across),
+        (b.bottom_left(), across, -down),
+        (b.origin, down, across),
+    ] {
+        path.line_to(corner + from);
+        path.arc_to(radii, px(0.), false, true, corner + to);
+    }
+    path.close();
+    Some((path.build().ok()?, color.into()))
+}
+
 /// The surface inside of these points.
 pub(super) fn filled(points: &[Pos], color: impl Into<Background>) -> Option<Shape> {
     let (first, rest) = points.split_first()?;
@@ -146,7 +187,6 @@ pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
 }
 
 /// A filled dot that can be kept with the rest of the picture.
-#[cfg(any(test, feature = "capture"))]
 pub(super) fn spot(at: Pos, radius: f32, color: impl Into<Background>) -> Option<Shape> {
     let mut path = PathBuilder::fill();
     circle_contour(&mut path, at, px(radius));
@@ -200,6 +240,20 @@ mod tests {
             Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
         };
         pieces.filter_map(place).collect()
+    }
+
+    #[test]
+    fn the_colors_below_a_low_line_go_as_far_as_those_below_a_high_one() {
+        let b = Rect::new(point(px(10.), px(20.)), size(px(100.), px(50.)));
+        for y in [20., 60.] {
+            let line = [10., 110.].map(|x| point(px(x), px(y)));
+            let colors = [gpui::white(), gpui::black()];
+            let shape = shaded_below(&line, b, colors).unwrap();
+            // GPUI spreads the colors over all that is in the path.
+            let ends = places(&shape).into_iter().map(|at| at.y);
+            let (top, foot) = (ends.clone().min(), ends.max());
+            assert_eq!((top, foot), (Some(b.top()), Some(b.bottom())));
+        }
     }
 
     #[test]

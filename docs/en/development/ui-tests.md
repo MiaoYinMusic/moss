@@ -282,7 +282,7 @@ Run one story with `scripts/test-all.sh story-name`. This runner keeps its stori
 | `bounce-m4a` | Bounce an M4A file on a Mac, and read the loudness in the notice | m4a.png, done.png |
 | `bounce-range` | Choose what a bounce contains: by name, by dragging both edges and the middle, with the keys and by typing. A wrong position bounces nothing. The edges glide, except with Reduce Motion | whole.png, selected.png, cycle.png, dragging.png, dragged.png, wrong.png, typed.png, keys.png, motion-0.png to motion-4.png, reduced.png, lowest.png |
 | `capture-midi` | Play without recording, then keep it with ⇧R, also round a cycle as takes. A notice says so if nobody has played | nothing.png, playing.png, menu.png, takes.png |
-| `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
+| `chain` | Import synthetic kick and bass. Connect the kick in the window of the Compressor and in the panel of the Gate. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
 | `chords` | Write chords together and check positions after moving sections | chords.png |
 | `drag-preview` | A file that is dragged in changes only the preview until it lands, also with ⌃⇧ | anna/preview.png, exited.png, dropped.png |
 | `everything` | Arrange, correct pitch, choose takes, mix and export with built-in instruments only. Compare wide and narrow windows | arp-1440.png, pitch-1120.png, comp-1120.png, mixer-1440.png, export-1120.png |

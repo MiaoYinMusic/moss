@@ -1533,6 +1533,9 @@ msgstr "点按预置旁的星标，把它添加到这里。"
 msgid "Click to end"
 msgstr "点按以结束"
 
+msgid "Click to measure from now on"
+msgstr "点按以从现在起重新测量"
+
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
 
@@ -1593,6 +1596,9 @@ msgstr "即将推出"
 
 msgid "Comp Takes"
 msgstr "合成分段"
+
+msgid "Compressor"
+msgstr "Compressor"
 
 msgctxt "search"
 msgid "Compressor"
@@ -2605,6 +2611,12 @@ msgstr "所有人"
 msgid "Everyone can now edit this track’s notes and instrument settings."
 msgstr "现在所有人都能编辑这个轨道的音符和乐器设置。"
 
+msgid "Everyone hears Delta"
+msgstr "所有人都听到差值"
+
+msgid "Everyone hears the detector"
+msgstr "所有人都听到检测信号"
+
 msgid "Everyone who has joined the server can open this project."
 msgstr "加入了服务器的人都能打开这个项目。"
 
@@ -3382,10 +3394,6 @@ msgstr "由 {who} 导入 · {date}"
 msgid "Importing {job}"
 msgstr "正在导入 {job}"
 
-msgctxt "meter"
-msgid "In"
-msgstr "输入"
-
 msgid "In Curve"
 msgstr "渐强曲线"
 
@@ -3434,9 +3442,6 @@ msgstr "不兼容"
 
 msgid "Input"
 msgstr "输入"
-
-msgid "Input (dB)"
-msgstr "输入（dB）"
 
 msgid "Input Device"
 msgstr "输入设备"
@@ -3972,6 +3977,9 @@ msgstr "自己单独听"
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
 
+msgid "Listening {n} / {all} s"
+msgstr "正在聆听 {n} / {all} s"
+
 msgctxt "preset"
 msgid "Living Hi-Hat"
 msgstr "有生命的踏钹"
@@ -4315,6 +4323,9 @@ msgstr "请让它们一致"
 
 msgid "Matrix"
 msgstr "矩阵"
+
+msgid "Max"
+msgstr "最大"
 
 msgid "Maximum"
 msgstr "最大"
@@ -5224,6 +5235,9 @@ msgstr "调内九和弦"
 msgid "No Input Device"
 msgstr "没有输入设备"
 
+msgid "No Input Yet"
+msgstr "尚无输入"
+
 msgid "No Output"
 msgstr "没有输出"
 
@@ -5768,6 +5782,9 @@ msgstr "可选"
 
 msgid "Opto"
 msgstr "光学"
+
+msgid "Opto bends over at least {db} dB"
+msgstr "光学的拐点至少为 {db} dB"
 
 msgid "Orange"
 msgstr "橙色"

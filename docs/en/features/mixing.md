@@ -62,7 +62,11 @@ The **Presets** button in the panel header of an instrument or effect of Moss na
 
 **Click Presets in the panel and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
 
-The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness**, which agents can use, listens to your own track for five seconds and sets Makeup Gain to the same end. **Auto Gain** only guesses from the knobs.
+**The panel of the Compressor shows the last eight quarters while the song plays**: in silver what comes in, in green what goes out, in gold what is taken away, and in white a side chain. When the song stops, they stay there. Beside them you see how the settings answer to one hit, as an example, and the curve with a dot at the level of now. **Max** is the greatest reduction since you have opened the panel. Click it to begin anew.
+
+**Pull Threshold, Attack, Release, Knee and Ratio right in the picture**, or turn the knobs below, which are the same settings. Escape during a pull gives the old value back.
+
+The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness** does the same for your own track. Play a part and click it. It listens for five seconds, then sets Makeup Gain and turns Auto Gain off, in one step of the history. A second click or another preset ends it before that. Agents can use it, too. **Auto Gain** only guesses from the knobs.
 
 | Character | What it is good for |
 | --- | --- |
@@ -72,7 +76,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 
 - **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
 - **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
-- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it.
+- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it. Everybody in the song hears both, so the Compressor says it in its picture. Click that to hear the sound again.
 - **Limiter**: raise Input Gain until the song is loud enough. No peak passes the Ceiling, also not between the samples, and it stays 0.1 to 0.2 dB below. With Auto Release a short peak is forgotten at once and a loud part is not. A lookahead of 6 ms is cleaner on deep bass.
 - **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
 - **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
