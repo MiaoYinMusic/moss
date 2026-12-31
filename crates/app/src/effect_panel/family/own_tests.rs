@@ -6,6 +6,7 @@ use crate::effect_panel::tests::{center, name_in_focus};
 use crate::widgets::parameters::Press;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::Picture;
+use tests::{key, page_key};
 
 /// The notes that a hand picks for the key 60 are one step of the song, when it lets go.
 #[derive(Default)]
@@ -321,7 +322,9 @@ fn another_alternative_gets_nothing_of_a_stroke_or_a_work(cx: &mut TestAppContex
     assert_eq!(downs, [true, false]);
 }
 
+/// Of the first and the last band.
 const SLOPE: u16 = 102;
+const LAST_SLOPE: u16 = 802;
 
 /// Two bands of an EQ whose numbers have no knob here: a grip for each, and one stop for both.
 static BANDS: Family = Family {
@@ -375,6 +378,7 @@ static BANDS: Family = Family {
                     .children(grips),
             )
             .child(area(100., 220., 120., 24.).child(look::choice(params, SLOPE)))
+            .child(area(240., 220., 420., 24.).child(look::tabs(params, LAST_SLOPE)))
     },
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
@@ -468,4 +472,74 @@ fn a_list_of_an_eq_opens_at_its_field_too(cx: &mut TestAppContext) {
     let list = cx.debug_bounds("options").unwrap();
     assert_eq!(list.left(), field.left());
     assert_eq!(list.top(), field.bottom() + px(4.));
+}
+
+/// In the order of a list, and as a song has them: up to 0.2.13 there were only three.
+#[gpui::test]
+fn each_slope_writes_its_own_number(cx: &mut TestAppContext) {
+    const STORED: [f64; 6] = [0.2, 0., 0.4, 1., 1.4, 2.];
+    let (panels, cx) = open_bands(cx);
+    let params = panel(cx, &panels);
+    let params = cx.read(|cx| params.read(cx).parameters.clone());
+    let place = |cx: &mut VisualTestContext, id: u16| {
+        cx.read(|cx| {
+            let params = params.read(cx);
+            let item = STORED.iter().position(|it| *it == params.value(id));
+            let item = item.unwrap_or_else(|| panic!("{} is no slope", params.value(id)));
+            assert_eq!(params.unit(id), item as f32 / 5.);
+            item
+        })
+    };
+    let press = |cx: &mut VisualTestContext, name: &'static str| {
+        assert!(page_key(cx, &panels, &key(name)), "{name}");
+        paint(cx);
+    };
+    for n in [0, 5, 1, 4, 2, 3] {
+        let button = format!("tab-{LAST_SLOPE}-{n}").leak();
+        let at = center(cx, button);
+        cx.simulate_click(at, Modifiers::none());
+        paint(cx);
+        assert_eq!(place(cx, LAST_SLOPE), n);
+    }
+    for id in [SLOPE, LAST_SLOPE] {
+        while cx.update(|w, cx| params.read(cx).focused(w)) != Some(id) {
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+            paint(cx);
+        }
+        for (end, there) in [("end", 5), ("home", 0)] {
+            press(cx, end);
+            assert_eq!(place(cx, id), there, "{end}");
+        }
+        for n in [1, 2, 3, 4, 5, 5] {
+            press(cx, "right");
+            assert_eq!(place(cx, id), n);
+        }
+        for n in [4, 3, 2, 1, 0, 0] {
+            press(cx, "down");
+            assert_eq!(place(cx, id), n);
+        }
+    }
+    let field = center(cx, "knob-102");
+    for n in [1, 2, 3, 4, 5, 5] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: field,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(9.))),
+            ..Default::default()
+        });
+        paint(cx);
+        assert_eq!(place(cx, SLOPE), n);
+    }
+    for n in [0, 2, 4, 1, 3, 5] {
+        cx.simulate_click(field, Modifiers::none());
+        paint(cx);
+        let line = center(cx, format!("option-{n}").leak());
+        cx.simulate_click(line, Modifiers::none());
+        paint(cx);
+        assert_eq!(place(cx, SLOPE), n);
+        // The list opens with the mark on it.
+        cx.simulate_click(field, Modifiers::none());
+        paint(cx);
+        press(cx, "enter");
+        assert_eq!(place(cx, SLOPE), n);
+    }
 }

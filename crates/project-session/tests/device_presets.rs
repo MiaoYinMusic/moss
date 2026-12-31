@@ -6,7 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use moss_project_model::{
-    Automated, BuiltIn, Clock, Device, Editor, Person, PersonId, SlotId, TrackKind, UndoScope,
+    Automated, BuiltIn, Clock, Device, DrawnSteps, Editor, MIDI_STEPS, Person, PersonId, SlotId,
+    StepLane, TrackKind, UndoScope,
 };
 use moss_project_session::instrument_presets::{
     InstrumentPreset, PresetsOfSlots, Sound, checked, load,
@@ -528,4 +529,41 @@ fn a_new_reverb_is_no_edit_with_the_levels_of_a_track_or_of_a_bus() {
     assert!(!preset.differs_from(&sound));
     sound.is_on_a_bus = false;
     assert!(preset.differs_from(&sound));
+}
+
+/// A file holds the drawn steps of a pattern, too.
+#[test]
+fn all_presets_of_the_arpeggiator_keep_their_lanes() {
+    const ARPEGGIATOR: FactoryDevice = FactoryDevice::Midi(MidiEffect::Arpeggiator);
+    let is_step = |id: &u16| StepLane::of(*id).is_some();
+    let presets = ARPEGGIATOR.presets();
+    assert_eq!(presets.len(), 20);
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, ARPEGGIATOR);
+    let mut drawn = 0;
+    for (n, preset) in presets.iter().enumerate() {
+        rig.load_instrument_preset(slot, preset).unwrap();
+        let loaded = sound(rig.editor(), slot);
+        let steps: Vec<_> = loaded.knobs.keys().copied().filter(is_step).collect();
+        drawn += usize::from(!steps.is_empty());
+        let name = format!("Mine {n}");
+        rig.save_instrument_preset(slot, &name, "", None, false)
+            .unwrap();
+        let mine = rig.instrument_presets().named(ARPEGGIATOR, &name).unwrap();
+
+        // One with every lane full lies there before.
+        for lane in StepLane::ALL {
+            let ends = [*lane.range().start(), *lane.range().end()];
+            let full = ends.into_iter().find(|end| *end != lane.neutral()).unwrap();
+            let values = (0..MIDI_STEPS).map(|step| (step, full)).collect();
+            rig.draw_midi_steps(DrawnSteps { slot, lane, values }, true)
+                .unwrap();
+        }
+        assert_ne!(sound(rig.editor(), slot).knobs, loaded.knobs);
+        rig.load_instrument_preset(slot, &mine).unwrap();
+        let again = sound(rig.editor(), slot);
+        assert_eq!(again.knobs, loaded.knobs, "{}", preset.name);
+        assert!(!mine.differs_from(&again), "{}", preset.name);
+    }
+    assert!(drawn > 5, "{drawn} have a lane of their own");
 }

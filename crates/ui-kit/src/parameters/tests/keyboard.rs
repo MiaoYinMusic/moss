@@ -317,6 +317,36 @@ fn semitones_step_in_pitch_even_with_shift(cx: &mut TestAppContext) {
     );
 }
 
+/// An older Moss can leave 2.4 voices in a song. One sees a whole number there.
+#[gpui::test]
+fn a_key_moves_a_whole_number_by_one(cx: &mut TestAppContext) {
+    const WHOLE: &[Parameter] = &[
+        range(5, "Voices", Count, 1., 8., 16., 2.4),
+        range(6, "Pitch", WholeSemitones, -24., 0., 24., -2.6),
+    ];
+    struct Two(Entity<Parameters>);
+    impl Render for Two {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let frame = p.row(div().size_full(), &[5, 6]);
+            p.panel(frame, size(px(200.), px(90.)))
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let p = cx.new(|cx| Parameters::new(WHOLE, None, cx));
+        cx.observe(&p, |_, _, cx| cx.notify()).detach();
+        Two(p)
+    });
+    let p = cx.read(|cx| view.read(cx).0.clone());
+    for (id, turns) in [
+        (5, [("up", 3.), ("shift-up", 4.), ("down", 3.)]),
+        (6, [("up", -2.), ("shift-down", -3.), ("pageup", 7.)]),
+    ] {
+        tab(&p, cx);
+        check_turns(&p, cx, id, &turns);
+    }
+}
+
 #[gpui::test]
 fn whole_number_keys_keep_the_same_step_with_shift(cx: &mut TestAppContext) {
     let (_, p, cx) = panel(cx, false);

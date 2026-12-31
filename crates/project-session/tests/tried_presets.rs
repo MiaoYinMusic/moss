@@ -138,6 +138,44 @@ fn a_tried_transposer_changes_the_notes_of_an_existing_plan() {
     assert_eq!(keys(&mut rig), 1 << 57);
 }
 
+#[test]
+fn every_device_gives_its_presets() {
+    for device in FactoryDevice::all() {
+        let table: Vec<&str> = match device {
+            FactoryDevice::Fx(effect) => effect.presets().iter().map(|it| it.name).collect(),
+            FactoryDevice::Midi(effect) => effect.presets().iter().map(|it| it.name).collect(),
+            WAVE => {
+                let table = moss_instruments::wave::preset::factory().iter();
+                table.map(|it| it.name.as_str()).collect()
+            }
+            FactoryDevice::Instrument(instrument) => instrument.presets(),
+        };
+        let name = device.name();
+        assert!(!table.is_empty(), "{name}");
+        let presets = device.presets();
+        assert!(presets.iter().map(|it| &it.name).eq(&table), "{name}");
+
+        let mut rig = Rig::new("Anna");
+        let slot = insert_preset_device(&mut rig, device);
+        let before = rig.project().slot(slot).unwrap().clone();
+        let steps = rig.editor().history_len();
+        for preset in presets {
+            rig.try_preset(slot, Some(preset)).unwrap();
+            assert_eq!(rig.slot_tried(), Some(slot));
+            let heard = rig.slot_heard(slot).unwrap();
+            assert_eq!(heard.preset, preset.name, "{name}");
+            for (id, value) in preset.knobs_in(rig.project(), &before) {
+                let there = heard.knobs.get(&id).copied();
+                let usual = || device.parameter(id).map_or(value, |knob| knob.default);
+                assert_eq!(there.unwrap_or_else(usual), value, "{name}: {id}");
+            }
+        }
+        rig.try_preset(slot, None).unwrap();
+        assert_eq!(rig.slot_heard(slot), Some(&before), "{name}");
+        assert_eq!(rig.editor().history_len(), steps);
+    }
+}
+
 /// The window of the Arpeggiator shows what is heard.
 #[test]
 fn the_window_gets_the_drawn_steps_of_a_tried_preset() {
