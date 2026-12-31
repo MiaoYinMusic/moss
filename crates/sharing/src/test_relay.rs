@@ -19,6 +19,15 @@ use crate::{Address, TlsOptions};
 thread_local! {
     pub(crate) static CLOCK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
     pub(crate) static OFFSET: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    /// In nanoseconds. Many short steps in microseconds would add up to a clock that is late.
+    pub(crate) static NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// From now on, the clock of this computer only goes on with this for the clients on this thread.
+/// They still have to find out how far the clock of the server is away from it.
+pub fn pass(time: Duration) {
+    let now = NOW.get().unwrap_or_else(|| 1_000 * wire::now());
+    NOW.set(Some(now + time.as_nanos() as i64));
 }
 
 /// How wrong the last client was that has worked out the time of the server on this thread, or
