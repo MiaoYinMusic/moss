@@ -149,6 +149,34 @@ fn a_region_on_a_main_track_is_refused_until_it_is_offered() {
     }
 }
 
+#[test]
+fn whatever_is_written_a_main_track_borrows_no_instrument_and_has_no_recording() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let keys = owned_instrument(&mut e, "Keys").0;
+    let main = summing_stack(&mut e, &[keys]);
+    let clip = e.chords(main, 0, BAR);
+    let audio = e.audio_track();
+    let recording = e.add_recording(audio, two_bars(1), 0, 0, "Loop").unwrap();
+    e.group("Move Regions", |e| {
+        for id in [clip, recording] {
+            let place = Placement {
+                track: main,
+                sound_from: keys,
+                source_tick: 0,
+                at: 0,
+                layer: 0,
+            };
+            e.put(id, Field::PLACEMENT, place);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().sound_from, main);
+    assert_eq!(e.project().clip(recording), None);
+    super::check(&e);
+}
+
 fn one_change(e: &mut Editor) -> Change {
     let [change] = e.take_outgoing().try_into().unwrap();
     change
