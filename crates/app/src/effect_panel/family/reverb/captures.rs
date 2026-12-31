@@ -55,6 +55,7 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-reverb-pulled", after(pull)),
     ("effect-reverb-off", preset(off)),
     ("effect-reverb-bus", preset(bus)),
+    ("effect-reverb-widest", preset(widest)),
 ];
 
 const fn preset(prepare: capture::Prepare) -> FamilyCapture {
@@ -102,6 +103,29 @@ fn show(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
 fn off(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
     data.bypassed = true;
     hall(panels, data, cx);
+}
+
+/// The widest text in each field, to see that it has room.
+fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+    data.values.extend([
+        (TYPE, 3.),
+        (DECAY, 18.8),
+        (LOW_DECAY, 180.),
+        (LOW_DECAY_HZ, 888.8),
+        (DAMPING, 0.),
+        (DAMPING_HZ, 12_880.),
+        (LOW_CUT, 888.8),
+        (HIGH_CUT, 12_880.),
+        (DIFFUSION, 100.),
+        (MODULATION, 100.),
+        (WIDTH, 100.),
+        (SHIMMER, 100.),
+        (SYNC, 1.),
+        (NOTE, 9.),
+        (DUCKING, 18.8),
+        (DUCKING_RELEASE, 888.),
+    ]);
+    show(panels, data, cx);
 }
 
 /// On a strip that only gets sends, where the song asks for no Dry.

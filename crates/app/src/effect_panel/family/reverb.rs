@@ -6,7 +6,7 @@ use crate::widgets::parameters::{Lines, ms};
 use drawing::Shape;
 use live::Picture;
 use look::{GREEN, Ring::*, Share, Slot, signal};
-use moss_effects::{Echoes, reverb_echoes};
+use moss_effects::{Echoes, Kind, Unit, reverb_echoes};
 use parts::Frame;
 use room::{Numbers, Room};
 use sketch::{Ink, Sketch};
@@ -104,6 +104,28 @@ fn seconds(time: f64) -> String {
     t!("{length} s", length)
 }
 
+/// The numbers of the cards whose field has no room for all digits beside the name.
+const SHORT: [u16; 9] = [
+    LOW_DECAY_HZ,
+    DAMPING_HZ,
+    LOW_CUT,
+    HIGH_CUT,
+    DIFFUSION,
+    MODULATION,
+    WIDTH,
+    SHIMMER,
+    DUCKING_RELEASE,
+];
+
+/// Three digits of a frequency, and no part of a per cent or a millisecond.
+fn short(value: f64, unit: Unit) -> f64 {
+    let step = match unit {
+        Unit::Hertz => 10_f64.powi(value.max(1.).log10().floor() as i32 - 2),
+        _ => 1.,
+    };
+    (value / step).round() * step
+}
+
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let numbers = Numbers::of(shown.values, shown.song);
     let mut notes = BTreeMap::<u16, Note>::new();
@@ -128,6 +150,20 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         note.tip = Some(format!("{name} {per_cent}"));
         note.typed = Some(Rc::new(read));
     }
+    for id in SHORT {
+        let p = &all[usize::from(id)];
+        let Kind::Range { unit, .. } = p.kind else {
+            continue;
+        };
+        let exact = crate::widgets::parameters::value_of(p, shown.values[&id]);
+        let says = crate::widgets::parameters::value_of(p, short(shown.values[&id], unit));
+        if says != exact {
+            let name = crate::widgets::parameters::name_of(p);
+            let note = notes.entry(id).or_default();
+            note.tip = Some(format!("{name} {exact}"));
+            note.says = Some(says);
+        }
+    }
     let damping = notes.entry(DAMPING).or_default();
     damping.whole_name = Some(t!("High Decay"));
     damping.turned = true;
@@ -145,7 +181,9 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     for id in [DUCKING, SHIMMER] {
         let note = notes.entry(id).or_default();
         let is_off = |text: &str| text.eq_ignore_ascii_case("off") || text == t!("Off");
-        note.says = (shown.values[&id] == 0.).then(|| t!("Off").into());
+        if shown.values[&id] == 0. {
+            note.says = Some(t!("Off").into());
+        }
         note.typed = Some(Rc::new(move |text| is_off(text.trim()).then_some(0.)));
     }
     notes.entry(DUCKING_RELEASE).or_default().name = Some(t!("Release"));
@@ -197,7 +235,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 
 /// Tone, Texture and Ducking.
 fn card_frames(layout: Layout) -> [Frame; 3] {
-    Layout::split(layout.cards(), Some([338., 277., 165.]))
+    Layout::split(layout.cards(), Some([333., 283., 164.]))
 }
 
 /// The small pictures on the first two of them.
@@ -232,23 +270,28 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         let card = look::open_card(frame, name).aria_label(says);
         card.child(heading.child(parts::heading(says)))
     };
-    let at = |x, y, w, field: Div| area(x, y, w, 24.).child(field);
-    let number = |id, x, y, w| at(x, y, w, look::datum(params, id));
-    let corner = |amount, hertz, y| {
-        let share = |id, width, has_name| Share {
-            id,
-            width,
-            has_name,
-        };
-        let shares = [share(amount, 110., true), share(hertz, 60., false)];
-        at(43., y, 170., look::shares(params, shares, 5.))
-    };
-    let duck = [(DUCKING, 42., false), (DUCKING_RELEASE, 105., true)];
-    let duck = duck.map(|(id, width, has_name)| Share {
+    let share = |id, width, has_name| Share {
         id,
         width,
         has_name,
-    });
+    };
+    let fields = |x, y, w, field| area(x, y, w, 24.).child(field);
+    let number = |id, x, y, w| {
+        let whole = [share(id, w, true)];
+        fields(x, y, w, look::shares(params, whole, 5.))
+    };
+    let pair = |[first, second]: [Share; 2], x, y| {
+        let w = first.width + second.width;
+        fields(x, y, w, look::shares(params, [first, second], 5.))
+    };
+    let corner = |amount, hertz, y| {
+        let both = [share(amount, 111., true), share(hertz, 54., false)];
+        pair(both, 43., y)
+    };
+    let duck = [
+        share(DUCKING, 46., false),
+        share(DUCKING_RELEASE, 100., true),
+    ];
     let [tone, texture, ducking] = card_frames(layout);
     div()
         .child(look::knob_row(
@@ -261,23 +304,18 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .child(
             card(tone, n!("Tone"), t!("Tone"), 24.)
                 .child(corner(LOW_DECAY, LOW_DECAY_HZ, 9.))
-                .child(number(LOW_CUT, 216., 9., 113.))
+                .child(number(LOW_CUT, 211., 9., 113.))
                 .child(corner(DAMPING, DAMPING_HZ, 39.))
-                .child(number(HIGH_CUT, 216., 39., 113.)),
+                .child(number(HIGH_CUT, 211., 39., 113.)),
         )
         .child(
             card(texture, n!("Texture"), t!("Texture" as space), 24.)
-                .child(number(DIFFUSION, 60., 9., 97.))
-                .child(number(MODULATION, 160., 9., 108.))
-                .child(number(WIDTH, 60., 39., 97.))
-                .child(number(SHIMMER, 160., 39., 108.)),
+                .child(number(DIFFUSION, 59., 9., 100.))
+                .child(number(MODULATION, 162., 9., 112.))
+                .child(number(WIDTH, 59., 39., 100.))
+                .child(number(SHIMMER, 162., 39., 112.)),
         )
-        .child(card(ducking, n!("Ducking"), t!("Ducking"), 20.).child(at(
-            9.,
-            39.,
-            147.,
-            look::shares(params, duck, 5.),
-        )))
+        .child(card(ducking, n!("Ducking"), t!("Ducking"), 20.).child(pair(duck, 9., 39.)))
 }
 
 /// Keeps the landscapes of the last numbers, because the controls and the pictures ask for the

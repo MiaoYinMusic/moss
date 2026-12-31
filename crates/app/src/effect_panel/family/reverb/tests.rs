@@ -143,6 +143,29 @@ fn high_decay_up_makes_the_time_longer_and_the_number_smaller(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_number_without_room_for_all_digits_says_them_in_the_tip(cx: &mut TestAppContext) {
+    let values = [
+        (LOW_CUT, 888.84),
+        (HIGH_CUT, 12_345.),
+        (DAMPING_HZ, 999.6),
+        (DIFFUSION, 85.3),
+        (SHIMMER, 0.),
+        (WIDTH, 70.),
+    ];
+    let (_, panel, cx) = open(cx, &values);
+    let texts = |id| {
+        let both = |note: &Note| (note.says.clone(), note.tip.clone());
+        note(&panel, id, cx, both).unwrap_or_default()
+    };
+    let some = |says: &str, tip: &str| (Some(says.to_owned()), Some(tip.to_owned()));
+    assert_eq!(texts(LOW_CUT), some("889 Hz", "Low Cut 888.8 Hz"));
+    assert_eq!(texts(HIGH_CUT), some("12.3 kHz", "High Cut 12.345 kHz"));
+    assert_eq!(texts(DIFFUSION), some("85 %", "Diffusion 85.3 %"));
+    assert_eq!(texts(SHIMMER), (Some("Off".to_owned()), None));
+    assert_eq!(texts(WIDTH), (None, None));
+}
+
+#[gpui::test]
 fn typed_seconds_become_the_damping_that_sounds_so(cx: &mut TestAppContext) {
     let (_, panel, cx) = open(cx, &[(SHIMMER, 30.), (MODULATION, 60.)]);
     let read = |id, text: &str| {
