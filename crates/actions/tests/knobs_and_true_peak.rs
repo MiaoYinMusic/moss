@@ -8,6 +8,7 @@ use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
 use moss_project_model::{
     Automated, Clock, Editor, Person, PersonId, SlotId, TICKS_PER_WHOLE, TrackKind,
 };
+use moss_project_session::instrument_presets::load;
 use moss_project_session::{Effect, FactoryDevice, Format, Instrument, Parameter, Session};
 use serde_json::{Value, json};
 use support::Rig;
@@ -408,7 +409,8 @@ fn a_preset_request_keeps_its_knob_override_after_a_merge() {
     let start = s.editor().history_len();
     ben.receive((1..).zip(s.editor().changes_since(0).cloned()))
         .unwrap();
-    Session::load_preset_in(&mut ben, slot, 0).unwrap();
+    let preset = &FactoryDevice::Fx(Effect::Reverb).presets()[0];
+    load(&mut ben, slot, preset).unwrap();
     assert_eq!(ben.project().slot(slot).unwrap().knobs.get(&2), Some(&1.8));
 
     // Anna's preset wins even though her override returns to the old value.
@@ -544,8 +546,8 @@ fn a_preset_that_stands_already_is_whole_for_everybody_with_a_knob() {
     let start = s.editor().history_len();
     ben.receive((1..).zip(s.editor().changes_since(0).cloned()))
         .unwrap();
-    for &(slot, ..) in &slots {
-        Session::load_preset_in(&mut ben, slot, 0).unwrap();
+    for (slot, device, _) in &slots {
+        load(&mut ben, *slot, &device.presets()[0]).unwrap();
     }
     s.edit(|e| {
         e.set_clock_correction(1000);

@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 
 use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi};
-use moss_project_session::{Effect, Instrument, built_in_parameters};
+use moss_project_session::instrument_presets::load;
+use moss_project_session::{Effect, FactoryDevice, Instrument, built_in_parameters};
 
 use super::*;
 use crate::commands::{
@@ -323,7 +324,8 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
         shows(&mut r, loaded);
 
         super::stacks::ben_edits(&mut r, |e| {
-            Session::load_preset_in(e, slot, other_index).unwrap();
+            let device = FactoryDevice::of(&e.project().slot(slot).unwrap().device).unwrap();
+            load(e, slot, &device.presets()[other_index]).unwrap();
         });
         shows(&mut r, other);
         r.document.update(r.cx, |w, cx| {

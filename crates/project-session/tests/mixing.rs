@@ -1223,7 +1223,9 @@ fn a_preset_that_nobody_wrote_down_has_no_name_if_a_new_device_is_as_close() {
     assert_eq!(preset_of(&rig, slot), Some((0, true)));
     assert_eq!(preset_by_knobs(&rig, slot), Some((0, true)));
     // Many disks take “rock” and “Rock” for the same file, so somebody can have changed the letters.
-    let name = presets(&rig.project().slot(slot).unwrap().device)[0].name.to_uppercase();
+    let name = presets(&rig.project().slot(slot).unwrap().device)[0]
+        .name
+        .to_uppercase();
     rig.edit(|e| e.set_preset_name(slot, &name)).unwrap();
     assert_eq!(preset_of(&rig, slot), Some((0, true)));
 

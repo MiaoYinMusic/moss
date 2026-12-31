@@ -7,7 +7,7 @@ use moss_project_model::{
 };
 use std::collections::BTreeMap;
 
-use crate::instrument_presets::{InstrumentPreset, device_at, load};
+use crate::instrument_presets::device_at;
 use crate::wave_synth::stored;
 use crate::{FactoryDevice, Session, SessionError, eq_bands};
 
@@ -195,16 +195,6 @@ pub(crate) fn write_as_a_whole(
     })
 }
 
-/// One of those that come with Moss, for the device in a slot.
-fn factory_preset(
-    project: &Project,
-    slot: SlotId,
-    index: usize,
-) -> Result<&'static InstrumentPreset, EditError> {
-    let preset = device_at(project, slot)?.presets().get(index);
-    preset.ok_or(EditError::OutOfRange("choose a preset in the list"))
-}
-
 impl Session {
     pub fn instrument(&self, slot: SlotId) -> Option<crate::Instrument> {
         instrument_of(&self.project().slot(slot)?.device)
@@ -233,18 +223,9 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
-        let preset = factory_preset(self.project(), slot, index)?;
+        let preset = device_at(self.project(), slot)?.presets().get(index);
+        let preset = preset.ok_or(EditError::OutOfRange("choose a preset in the list"))?;
         self.load_instrument_preset(slot, preset)
-    }
-
-    /// Also used inside a larger edit, before the new slot reaches the engine.
-    pub fn load_preset_in(
-        editor: &mut Editor,
-        slot: SlotId,
-        index: usize,
-    ) -> Result<(), SessionError> {
-        let preset = factory_preset(editor.project(), slot, index)?;
-        load(editor, slot, preset)
     }
 
     /// Initial knob settings for the routing in this snapshot.

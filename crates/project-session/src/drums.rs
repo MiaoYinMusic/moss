@@ -4,8 +4,7 @@
 pub use moss_instruments::drums::knobs_of_pad;
 use moss_project_model::{EditError, Editor, Slot, SlotId};
 
-use crate::effects::instrument_of;
-use crate::effects::write_as_a_whole;
+use crate::effects::{instrument_of, write_as_a_whole};
 use crate::{Instrument, PADS};
 
 /// Whose sound a pad gets.

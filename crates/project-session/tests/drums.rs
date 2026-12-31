@@ -13,8 +13,9 @@ use moss_project_model::{
     Automated, EditError, Editor, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, TrackKind, UndoScope,
 };
 use moss_project_session::drums::{PadSource, knobs_of_pad, set_pad};
+use moss_project_session::instrument_presets::load;
 use moss_project_session::{
-    BounceRange, Effect, Format, Instrument, PADS, Session, SharingStatus, SlotStatus,
+    BounceRange, Effect, FactoryDevice, Format, Instrument, PADS, SharingStatus, SlotStatus,
 };
 use support::{Rig, peak, until};
 
@@ -288,7 +289,8 @@ fn a_kit_loaded_in_a_group_wins_every_knob() {
         e.set_clock_correction(1000);
         e.group("Change Sound and Kit", |e| {
             e.turn_knobs(slot, &[(kick, Some(1.))])?;
-            Session::load_preset_in(e, slot, kit).unwrap();
+            let kits = FactoryDevice::Instrument(Instrument::Drums).presets();
+            load(e, slot, &kits[kit]).unwrap();
             Ok(())
         })
     })
