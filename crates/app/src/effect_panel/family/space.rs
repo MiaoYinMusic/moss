@@ -98,13 +98,20 @@ impl CutAxis {
         });
         let middles = apart(grips.map(|(_, y, _)| y));
         let names = grips.iter().zip(middles).map(|(&(id, _, at), middle)| {
+            let mut texts: Vec<_> = look::name(params, at, &[id]).texts().collect();
+            let mut top = middle - 14.;
+            // The name of a person goes away from the other cut.
+            if texts.len() > 2 && middles.iter().all(|other| middle <= *other) {
+                texts.rotate_right(1);
+                top -= 14.;
+            }
             // Below each other, with their right ends 3 points before the grip.
-            area(0., middle - 14., Self::X - 11., 28.)
+            area(0., top, Self::X - 11., 28.)
                 .debug_selector(move || format!("cut-name-{id}"))
                 .flex()
                 .flex_col()
                 .items_end()
-                .children(look::name(params, at, &[id]).texts())
+                .children(texts)
         });
         let names: Vec<_> = names.collect();
         let pulls = grips.map(|(id, _, at)| {
