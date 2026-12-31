@@ -52,6 +52,9 @@ impl PartialEq for ZoneView {
     }
 }
 mod drawing;
+// Nobody opens these windows until the first of them takes the place of its old one.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod dynamics;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
