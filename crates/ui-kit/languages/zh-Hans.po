@@ -3701,6 +3701,10 @@ msgctxt "category"
 msgid "Keys"
 msgstr "键盘"
 
+msgctxt "range"
+msgid "Keys"
+msgstr "琴键"
+
 msgid "Keys that move little from chord to chord"
 msgstr "和弦之间移动很小的键盘"
 
@@ -3769,6 +3773,9 @@ msgstr "语言 (Language)"
 msgctxt "preset"
 msgid "Lantern Rain"
 msgstr "灯雨"
+
+msgid "Last Played"
+msgstr "上次演奏"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
@@ -5138,6 +5145,9 @@ msgstr "新建段落"
 msgid "New Section at the End"
 msgstr "在末尾新建段落"
 
+msgid "New Seed"
+msgstr "新种子"
+
 msgid "New Software Instrument Track"
 msgstr "新建软件乐器轨道"
 
@@ -5897,6 +5907,9 @@ msgstr "参数 {n}"
 
 msgid "Parts"
 msgstr "份数"
+
+msgid "Pass Through"
+msgstr "原音通过"
 
 msgid "Paste"
 msgstr "粘贴"
@@ -11262,6 +11275,9 @@ msgstr "这个轨道始终显示"
 msgid "this zone was removed. Select another sample"
 msgstr "这个区域已移除。请选择其他采样"
 
+msgid "ticks"
+msgstr "音位"
+
 msgctxt "event"
 msgid "time signatures"
 msgstr "拍号"
@@ -11475,6 +11491,9 @@ msgstr "{thing} 的 {control}"
 
 msgid "{count} More"
 msgstr "另外 {count} 个"
+
+msgid "{count} ticks, follows the tempo"
+msgstr "{count} 音位，随速度变化"
 
 msgid "{current} of {all}"
 msgstr "{current} / {all}"
