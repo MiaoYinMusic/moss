@@ -319,7 +319,7 @@ impl People {
         Ok(())
     }
 
-    fn history_lines(&mut self, session: &Session) -> Vec<HistoryLine> {
+    pub(super) fn history_lines(&mut self, session: &Session) -> Vec<HistoryLine> {
         self.tasks.clear();
         let editor = session.editor();
         let history = session.history();
@@ -1198,8 +1198,8 @@ mod tests {
             edit(&mut rig, &|e| e.mute_tracks(&[track], false));
         }
         assert_eq!(shown(&mut people, &rig), []);
-        edit(&mut rig, &|e| e.set_volume(bass, -3.0));
         edit(&mut rig, &|e| e.mute_tracks(&[drums], true));
+        edit(&mut rig, &|e| e.set_volume(bass, -3.0));
         edit(&mut rig, &|e| e.set_volume(bass, -6.04));
         edit(&mut rig, &|e| e.set_pan(bass, 1.0));
         let mixed = [
@@ -1209,8 +1209,7 @@ mod tests {
         let muted = row("Mute Track", "Drums ", 1);
         let lines = shown(&mut people, &rig);
         assert_eq!(lines[..2], mixed);
-        // Three moves of the same switch.
-        assert_eq!(lines[2], row("Mute Track", "Drums ", 3));
+        assert_eq!(lines[2], muted);
         assert_eq!(lines.len(), 3);
 
         // Something else in between ends a fold.

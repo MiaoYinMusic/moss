@@ -2651,9 +2651,35 @@ fn the_history_says_from_where_and_to_where_a_fader_went() {
         of: Automated::Mute(track),
         from: 0.0,
         to: 1.0,
+        is_crossed: false,
     };
     assert_eq!(e.mixer_edits()[&last], [mute(track), mute(midi)]);
     e.rename_track(track, "Voice").unwrap();
     e.delete_tracks(&[track]).unwrap();
     assert_eq!(e.names_of_control(Automated::Mute(track)), ["Voice"]);
+}
+
+/// Anna has moved it on her laptop, which is not connected, and in the studio. The log does not say
+/// which computer knew what, but the older move does not count.
+#[test]
+fn an_older_move_from_another_computer_is_crossed() {
+    let mut band = Band::new(2);
+    band.editors[1] = Editor::with_session(person(0), 107 << 40, crate::Clock::fixed(1_000_000));
+    let track = band.editors[0].audio_track();
+    band.sync_all();
+    let [laptop, studio] = &mut band.editors[..] else {
+        unreachable!()
+    };
+    laptop.set_volume(track, -3.0).unwrap();
+    studio.set_volume(track, -9.0).unwrap();
+    band.sync(1);
+    band.sync(0);
+    let e = &band.editors[0];
+    assert_eq!(e.project().track(track).unwrap().volume_db, -9.0);
+    let edits = e.mixer_edits();
+    let moved: Vec<_> = (e.history().iter())
+        .filter_map(|step| edits.get(&step.id))
+        .map(|edits| (edits[0].to, edits[0].is_crossed))
+        .collect();
+    assert_eq!(moved, [(-9.0, false), (-3.0, true)]);
 }

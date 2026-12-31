@@ -12,6 +12,8 @@ pub struct MixerEdit {
     /// if somebody else had moved it at the same time.
     pub from: f64,
     pub to: f64,
+    /// Whether it did differ, or this move does not count because a newer one was there already.
+    pub is_crossed: bool,
 }
 
 /// All that has been written to one control, in the order of the history.
@@ -83,8 +85,16 @@ impl Editor {
                 let moves = controls.entry(of).or_default();
                 let from = moves.known_to(person, change.seen);
                 let from = from.unwrap_or_else(|| unwritten(of));
+                let newest = moves.all.last().map(|last| last.newest);
+                let stood = newest.map_or(unwritten(of), |(_, value)| value);
+                let is_older = newest.is_some_and(|(id, _)| id > change.id);
                 moves.add(person, number, (change.id, to));
-                moved.push(MixerEdit { of, from, to });
+                moved.push(MixerEdit {
+                    of,
+                    from,
+                    to,
+                    is_crossed: from != stood || is_older,
+                });
             }
             let is_edit = matches!(
                 change.kind,
