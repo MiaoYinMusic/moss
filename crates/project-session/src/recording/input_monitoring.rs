@@ -428,6 +428,27 @@ mod tests {
         assert!(!rig.recording.needs_input(&rig.core));
     }
 
+    /// By the next look, the input can have delivered as much as before it was closed.
+    #[test]
+    fn another_buffer_size_begins_another_stream_of_a_tested_input() {
+        let (mut rig, _, mut mic) = setup();
+        rig.test_input(true).unwrap();
+        mic.feed(&[0.3; 256], rig.host_time());
+        let before = rig.tested_input().unwrap();
+        // From here on as with a device.
+        rig.core.is_offline = false;
+        rig.recording.input_is_fed = false;
+        let session = &mut *rig;
+        let closed = (session.recording).close_for_new_size(&mut session.core);
+        let id = closed.unwrap();
+        assert_eq!(rig.tested_input(), Some(TestedInput::default()));
+        let mut mic = come_back(&mut rig, &id, Some((48_000., 1))).unwrap();
+        mic.feed(&[0.3; 256], rig.host_time());
+        let after = rig.tested_input().unwrap();
+        assert_eq!(after.buffers, before.buffers);
+        assert_ne!(after.stream, before.stream);
+    }
+
     #[test]
     fn a_track_keeps_its_input_while_the_device_has_fewer() {
         let (mut rig, track, _) = setup();

@@ -13,9 +13,9 @@ use moss_project_model::{ChangeId, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
 
 use super::capture_tests::send;
 use super::*;
-use crate::MidiEvent;
 use crate::support::{Rig, TICK, peak};
 use crate::test_server::TestServer;
+use crate::{Effect, FactoryDevice, MidiEvent};
 
 const BAR: Ticks = 4 * BEAT;
 /// At 120 bpm.
@@ -1354,6 +1354,49 @@ fn a_second_undo_leaves_the_step_before_a_refused_voice_alone() {
     assert_eq!(rig.interrupted_recordings().len(), 1);
     assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
     assert_eq!(name(&rig), "Voice");
+}
+
+/// It is no step, so it neither ends Redo nor comes between the two.
+#[test]
+fn a_preset_on_trial_leaves_undo_and_redo_of_a_recording_alone() {
+    let (mut rig, voice, mut mic) = singer();
+    let scope = UndoScope::Edits;
+    let name = |rig: &Rig| rig.project().track(voice).unwrap().name.clone();
+    let gain = rig.insert_effect(voice, Effect::Gain, None).unwrap();
+    let device = FactoryDevice::Fx(Effect::Gain);
+    rig.turn_knobs(gain, &[(0, Some(-24.))]).unwrap();
+    rig.save_instrument_preset(gain, "Quiet", "", None, false)
+        .unwrap();
+    let quiet = rig.instrument_presets().named(device, "Quiet").unwrap();
+    rig.turn_knobs(gain, &[(0, None)]).unwrap();
+    rig.edit(|e| e.rename_track(voice, "Lead")).unwrap();
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, 2 * BAR_TIME);
+    rig.stop();
+    let at = rig.host_time();
+    let heard = rig.let_pass(4 * TICK);
+    mic.feed(&vec![0.2; heard.len() / 2], at);
+
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+    rig.try_preset(gain, Some(&quiet)).unwrap();
+    assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
+    rig.tick();
+    assert_eq!(
+        (name(&rig), rig.project().clips().len()),
+        ("Voice".into(), 0)
+    );
+    assert_eq!(rig.slot_tried(), Some(gain));
+    assert_eq!(rig.redo(scope).unwrap(), "Rename Track");
+    assert_eq!(rig.redo(scope).unwrap(), "Record");
+    rig.tick();
+    assert_eq!(
+        (name(&rig), rig.project().clips().len()),
+        ("Lead".into(), 1)
+    );
+    assert_eq!(rig.knob(gain, 0), Some(-24.));
+    rig.keep_tried().unwrap();
+    assert_eq!(rig.undo(scope).unwrap(), "Load Preset");
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
 }
 
 #[test]
