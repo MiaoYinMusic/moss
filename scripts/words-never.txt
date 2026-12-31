@@ -318,6 +318,7 @@ crates/project-model/src/time/chord.rs
 crates/project-session/src/sounds/availability.rs " {count} files are affected, see read check."
 crates/project-session/src/sounds/export/mod.rs "Choose a track that is still in the song."
 crates/project-session/src/sounds/export/mod.rs "Choose tracks for measurement."
+crates/project-session/src/sounds/import.rs "File not found at {}. Give the full path of an existing file."
 crates/project-session/src/sounds/import.rs "Give the absolute path of a regular file outside hidden folders."
 crates/project-session/src/sounds/sampler.rs "Give absolute frame positions inside the sample range."
 

@@ -298,20 +298,44 @@ fn collected_results_are_repeatable_and_unknown_jobs_list_pending_numbers() {
     assert!(d.job(&mut s, n).is_err());
 }
 #[test]
+fn missing_import_files_fail_in_the_job() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let before = s.editor().document().clone();
+    for (action, name) in [
+        ("import_audio", "Missing.wav"),
+        ("import_midi", "Missing.mid"),
+    ] {
+        let path = s.folder().join(name);
+        let n = start(&mut d, &mut s, json!({"do":action,"path":path,"at":"1"}));
+        let r = finish(&mut d, &mut s, n);
+        let error = r["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("File not found at {}.", path.display())),
+            "{r}"
+        );
+        assert!(r["result"].is_null(), "{r}");
+        assert_eq!(&before, s.editor().document());
+    }
+}
+#[test]
 fn many_paths_are_one_edit_or_none() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let a = clicks(&s, "Z.wav");
     let b = clicks(&s, "A.wav");
     let missing = s.folder().join("missing.wav");
     let before = s.editor().document().clone();
-    let why = perform(
+    let n = start(
         &mut d,
         &mut s,
         json!({"do":"import_audio","paths":[a,missing],"at":"2"}),
-    )
-    .unwrap_err();
-    assert!(why.text.contains("file not found") && why.text.contains("missing.wav"));
+    );
+    let r = finish(&mut d, &mut s, n);
+    let error = format!("Check file 2. File not found at {}.", missing.display());
+    assert!(r["error"].as_str().unwrap().starts_with(&error), "{r}");
+    assert!(r["result"].is_null(), "{r}");
     assert_eq!(&before, s.editor().document());
+    let store = moss_media_files::Store::open(s.song().join("files")).unwrap();
+    assert!(store.list().unwrap().is_empty());
     let r = job(
         &mut d,
         &mut s,

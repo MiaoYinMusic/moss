@@ -297,7 +297,7 @@ fn import(
     Ok(json!({"queued":true}))
 }
 
-pub(crate) fn check_path(path: &std::path::Path) -> Result<(), Problem> {
+pub(crate) fn check_path(path: &Path) -> Result<(), Problem> {
     if !path.is_absolute()
         || path
             .components()
@@ -306,12 +306,6 @@ pub(crate) fn check_path(path: &std::path::Path) -> Result<(), Problem> {
         return Err(Problem::new(
             "Give the absolute path to a file outside hidden folders.",
         ));
-    }
-    if !path.exists() {
-        return Err(Problem::new(format!(
-            "file not found at {}. Give the full path of an existing file.",
-            path.display()
-        )));
     }
     Ok(())
 }
