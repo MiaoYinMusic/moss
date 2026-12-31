@@ -6,9 +6,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, Focusable, Global, KeyDownEvent, Render,
-    Stateful, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    relative, size,
+    App, Context, Div, Entity, FocusHandle, Focusable, Global, KeyDownEvent, Pixels, Render, Size,
+    Stateful, Task, TitlebarOptions, Window, WindowOptions, div, prelude::*, px, relative, size,
 };
 use moss_midi_input::{InputId, InputInfo, Message};
 use moss_project_model::InputChannels;
@@ -29,6 +28,7 @@ const REALTIME_NOTE: Text = n!(
 );
 
 use crate::commands::{Command, ToggleMusicalTyping, as_mac};
+use crate::interface_size::{self, SIZES};
 use crate::macos::{self, MicrophoneAccess};
 use crate::musical_typing;
 use crate::piano_roll::key_name;
@@ -41,11 +41,63 @@ use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{application, updates, widgets, widgets::theme};
 
 const WIDTH: f32 = 720.0;
+pub const MIN_SIZE: Size<Pixels> = size(px(WIDTH), px(Tab::General.height()));
 /// Two rows. More inputs than that are reached by scrolling.
 const INPUT_METERS: f32 = 72.0;
 
 const POLL: Duration = Duration::from_millis(50);
+/// How long a test waits before it says why the meters do not move, in polls.
+const QUIET: u32 = 3_000 / POLL.as_millis() as u32;
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+
+/// What a test of the input has found so far. Its time is counted in polls.
+#[derive(Default)]
+struct InputTest {
+    /// Since the input was opened.
+    buffers: u64,
+    /// In a row.
+    without_buffer: u32,
+    with_buffer: u32,
+    was_heard: bool,
+}
+
+impl InputTest {
+    fn poll(&mut self, buffers: u64, is_heard: bool) {
+        if buffers == self.buffers {
+            self.without_buffer += 1;
+        } else {
+            self.without_buffer = 0;
+            self.with_buffer += 1;
+        }
+        self.buffers = buffers;
+        self.was_heard |= is_heard;
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        if self.without_buffer >= QUIET {
+            return Some(t!(
+                "Nothing arrives from the device, not even silence. Connect it again, or choose \
+                 another input device."
+            ));
+        }
+        // Who has been heard may pause.
+        let is_silent = self.with_buffer >= QUIET && !self.was_heard;
+        is_silent.then(|| match cfg!(target_os = "macos") {
+            // It gives silence to a program that may not use the microphone.
+            true => t!(
+                "The device sends no sound, or too little to see. Check the socket. Check the \
+                 gain, and the phantom power (48 V) if the microphone needs it, also in the mixer \
+                 app of the interface. Moss must be allowed in System Settings → Privacy & \
+                 Security → Microphone."
+            ),
+            false => t!(
+                "The device sends no sound, or too little to see. Check the socket. Check the \
+                 gain, and the phantom power (48 V) if the microphone needs it, also in the mixer \
+                 app of the interface."
+            ),
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceInfo {
@@ -90,6 +142,9 @@ pub trait Devices {
     fn test_input(&self, on: bool, cx: &mut App) -> Result<(), String>;
     /// The highest level of each input since the last call.
     fn input_levels(&self, cx: &App) -> Vec<f32>;
+    /// How many buffers the tested input has delivered, silence too. `None` when the test is
+    /// over, as after its project was closed.
+    fn tested_buffers(&self, cx: &App) -> Option<u64>;
     fn microphone(&self) -> MicrophoneAccess;
     fn midi_inputs(&self) -> Vec<InputInfo>;
     fn set_midi_disabled(&self, ids: &[InputId]);
@@ -245,10 +300,9 @@ fn open_tab(cx: &mut App, tab: Option<Tab>) {
         return;
     }
     prefs.opening = true;
-    let bounds = size(px(WIDTH), px(Tab::General.height()));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, bounds, cx))),
-        window_min_size: Some(bounds),
+        window_bounds: Some(interface_size::centered(MIN_SIZE, cx)),
+        window_min_size: Some(MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(t!("Settings").into()),
             ..Default::default()
@@ -287,9 +341,11 @@ enum Tab {
 }
 
 impl Tab {
-    fn height(self) -> f32 {
+    const fn height(self) -> f32 {
         match self {
-            Self::General => 432.0,
+            // Without the row Interface Size.
+            Self::General if SIZES.len() == 1 => 432.0,
+            Self::General => 520.0,
             Self::Automation => 130.0,
             Self::Audio => 600.0,
             Self::Midi => 416.0,
@@ -325,6 +381,7 @@ pub(crate) struct SettingsWindow {
     access: MicrophoneAccess,
     testing: bool,
     levels: Vec<f32>,
+    input_test: InputTest,
     midi: Vec<InputInfo>,
     flashes: BTreeMap<InputId, u8>,
     _poll: Task<()>,
@@ -425,6 +482,7 @@ impl SettingsWindow {
             access: MicrophoneAccess::Unknown,
             testing: false,
             levels: Vec::new(),
+            input_test: InputTest::default(),
             midi: Vec::new(),
             flashes: BTreeMap::new(),
             _poll: poll,
@@ -470,9 +528,12 @@ impl SettingsWindow {
     }
 
     fn apply(&mut self, audio: AudioSettings, cx: &mut Context<Self>) {
-        if audio == self.current.read(cx).audio {
+        let before = &self.current.read(cx).audio;
+        if audio == *before {
             return;
         }
+        let opens_input =
+            audio.input != before.input || audio.buffer_frames != before.buffer_frames;
         match self.devices.clone().apply_audio(&audio, cx) {
             Ok(()) => {
                 self.change(cx, |s| {
@@ -482,6 +543,9 @@ impl SettingsWindow {
                     }
                     s.audio = audio;
                 });
+                if opens_input {
+                    self.begin_test();
+                }
                 self.refresh(true, cx);
             }
             Err(error) => {
@@ -496,9 +560,18 @@ impl SettingsWindow {
     /// uses can be another one by now.
     fn choose_again(&mut self, output: bool, cx: &mut Context<Self>) {
         let result = self.devices.clone().choose_again(output, cx);
+        if !output && result.is_ok() {
+            self.begin_test();
+        }
         self.message = result.err().map(|error| words::say(&error));
         self.refresh(true, cx);
         cx.notify();
+    }
+
+    /// Forgets what was found, also with another device.
+    fn begin_test(&mut self) {
+        self.levels.clear();
+        self.input_test = InputTest::default();
     }
 
     fn test(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -523,7 +596,7 @@ impl SettingsWindow {
         match self.devices.clone().test_input(on, cx) {
             Ok(()) => {
                 self.testing = on;
-                self.levels.clear();
+                self.begin_test();
                 self.message = None;
             }
             Err(error) => self.message = Some(words::say(&error)),
@@ -552,7 +625,11 @@ impl SettingsWindow {
             }
         }
         if self.tab != tab {
-            window.resize(size(window.viewport_size().width, px(tab.height())));
+            let mut wanted = size(window.viewport_size().width, px(tab.height()));
+            if let Some(largest) = interface_size::room(window, cx) {
+                wanted.height = wanted.height.min(largest.height);
+            }
+            window.resize(wanted);
             self.tab = tab;
         }
         self.refresh(true, cx);
@@ -573,6 +650,16 @@ impl SettingsWindow {
                     self.refresh_devices(cx);
                 }
                 if self.testing {
+                    let Some(buffers) = self.devices.tested_buffers(cx) else {
+                        self.testing = false;
+                        self.begin_test();
+                        return cx.notify();
+                    };
+                    // The device was lost, or opened again.
+                    if buffers < self.input_test.buffers {
+                        self.begin_test();
+                        cx.notify();
+                    }
                     let mut levels = self.devices.input_levels(cx);
                     for (index, level) in levels.iter_mut().enumerate() {
                         let before = self.levels.get(index).copied().unwrap_or_default();
@@ -581,7 +668,10 @@ impl SettingsWindow {
                             *level = 0.0;
                         }
                     }
-                    if self.levels != levels {
+                    let problem = self.input_test.problem();
+                    let is_heard = levels.iter().any(|level| *level > 0.0);
+                    self.input_test.poll(buffers, is_heard);
+                    if self.levels != levels || self.input_test.problem() != problem {
                         self.levels = levels;
                         cx.notify();
                     }
@@ -824,12 +914,45 @@ impl SettingsWindow {
             .child(section(t!("Language")))
             .child(self.language(cx))
             .child(div().h_4())
+            .children(self.interface_size(cx))
             .child(section(t!("Updates")))
             .child(row("").child(updates))
             .child(row("").child(hint(t!(
                 "This is Moss {version}. It changes to a new version when you quit.",
                 version = updates::Version::current()
             ))))
+    }
+
+    /// Nothing where there is only one size.
+    fn interface_size(&self, cx: &Context<Self>) -> Option<Div> {
+        let offered = interface_size::offered(cx);
+        let has_all = offered.len() == SIZES.len();
+        let selected = interface_size::running(cx);
+        let choices = offered.iter().map(|it| (*it, format!("{it}%"))).collect();
+        let menu = self.menu(
+            "interface-size",
+            choices,
+            &selected,
+            cx,
+            |this, size, cx| {
+                this.change(cx, |s| s.interface_size = size);
+                // The same one again counts if there was no room for it until now.
+                let chosen = this.current.read(cx).interface_size;
+                cx.defer(move |cx| interface_size::apply(chosen, cx));
+            },
+        );
+        let row = row("").child(div().w(px(272.0)).child(menu));
+        let hint = widgets::text(
+            "interface-size-hint",
+            t!("Larger sizes need a larger screen."),
+        )
+        .text_xs()
+        .text_color(theme::text_dim());
+        (SIZES.len() > 1).then(|| {
+            section(t!("Interface Size"))
+                .child(row.children((!has_all).then_some(hint)))
+                .child(div().h_4())
+        })
     }
 
     /// The names of the languages stay as they are, so that everybody finds the way back.
@@ -979,9 +1102,13 @@ impl SettingsWindow {
 
     /// One for each input, so that everybody finds the number of theirs.
     fn input_meters(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let meter = |index: u16| {
-            let level = self.levels.get(usize::from(index)).copied();
-            let level = level.unwrap_or_default();
+        // A device can open with fewer channels than it names.
+        let channels = match self.levels.len() {
+            0 => self.input_channels(cx).into(),
+            opened => opened,
+        };
+        let meter = |index: usize| {
+            let level = self.levels.get(index).copied().unwrap_or_default();
             let color = match level >= 0.99 {
                 true => theme::alarm(),
                 false => theme::accent(),
@@ -1002,6 +1129,7 @@ impl SettingsWindow {
                         .bg(color),
                 );
             div()
+                .debug_selector(|| format!("input-meter-{index}"))
                 .w(px(18.0))
                 .flex()
                 .flex_col()
@@ -1024,7 +1152,7 @@ impl SettingsWindow {
             .flex()
             .flex_wrap()
             .gap_y(px(2.0))
-            .children((0..self.input_channels(cx)).map(meter))
+            .children((0..channels).map(meter))
     }
 
     /// Of the chosen device, and 1 if it is not there now.
@@ -1150,6 +1278,16 @@ impl SettingsWindow {
                     .child(self.device_row(true, cx))
                     .child(self.device_row(false, cx))
                     .child(self.input_test(cx))
+                    .children(self.input_test.problem().map(|problem| {
+                        row("").child(
+                            widgets::text("input-quiet", problem)
+                                .id("input-quiet")
+                                .role(gpui::Role::Note)
+                                .aria_label(problem)
+                                .text_xs()
+                                .text_color(theme::text_dim()),
+                        )
+                    }))
                     .child(
                         row(t!("Default Input"))
                             .child(div().w(px(150.)).child(input))
@@ -1383,9 +1521,18 @@ mod fixtures {
         /// Whether it was the output each time.
         pub chosen_again: RefCell<Vec<bool>>,
         pub tests: RefCell<Vec<bool>>,
+        pub levels: RefCell<Option<Vec<f32>>>,
+        pub buffers: Cell<u64>,
+        /// The device delivers no more buffers.
+        pub stalled: Cell<bool>,
+        /// The project with the test is closed.
+        pub is_closed: Cell<bool>,
+        pub input_channels: Option<u32>,
         pub denied: Cell<bool>,
         /// No audio device can be opened.
         pub refuses: Cell<bool>,
+        /// The open project does not take a new setting.
+        pub settings_refused: Cell<bool>,
         pub realtime_denied: Cell<bool>,
         pub inputs: RefCell<Vec<InputInfo>>,
         pub disabled: RefCell<Vec<InputId>>,
@@ -1418,6 +1565,12 @@ mod fixtures {
         fn profile(&self) -> Option<&moss_project_session::Profile> {
             self.profile.as_ref()
         }
+        fn apply_settings(&self, _: &Settings, _: &mut App) -> Result<(), String> {
+            match self.settings_refused.get() {
+                true => Err("Reconnect the USB interface.".into()),
+                false => Ok(()),
+            }
+        }
         fn outputs(&self) -> Vec<DeviceInfo> {
             vec![
                 device("one", "MacBook Pro Speakers", true),
@@ -1426,7 +1579,9 @@ mod fixtures {
         }
 
         fn inputs(&self) -> Vec<DeviceInfo> {
-            vec![device("mic", "MacBook Pro Microphone", true)]
+            let mut mic = device("mic", "MacBook Pro Microphone", true);
+            mic.channels = self.input_channels.unwrap_or(mic.channels);
+            vec![mic]
         }
 
         fn output_latency_ms(&self, _: &App) -> Option<f64> {
@@ -1459,7 +1614,13 @@ mod fixtures {
         }
 
         fn input_levels(&self, _: &App) -> Vec<f32> {
-            vec![0.64]
+            self.levels.borrow().clone().unwrap_or_else(|| vec![0.64])
+        }
+
+        fn tested_buffers(&self, _: &App) -> Option<u64> {
+            let buffers = self.buffers.get() + u64::from(!self.stalled.get());
+            self.buffers.set(buffers);
+            (!self.is_closed.get()).then_some(buffers)
         }
 
         fn microphone(&self) -> MicrophoneAccess {
@@ -1516,10 +1677,20 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
     } else {
         None
     };
+    let silence = match tab {
+        "audio-nothing" => Some(false),
+        "audio-silence" => Some(true),
+        _ => None,
+    };
     let devices = Rc::new(fixtures::Fake {
         profile,
+        input_channels: silence.map(|_| 12),
         ..Default::default()
     });
+    if let Some(silence) = silence {
+        devices.levels.replace(Some(vec![0.0; 12]));
+        devices.stalled.set(!silence);
+    }
     devices.inputs.borrow_mut().push(fixtures::keyboard());
     devices.denied.set(tab == "denied");
     let empty = tab == "library-empty";
@@ -1571,6 +1742,12 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
                     view.save_server(server, cx);
                 }
                 view.refresh(true, cx);
+                if silence.is_some() {
+                    view.testing = true;
+                    for _ in 0..=QUIET {
+                        view.refresh(false, cx);
+                    }
+                }
                 view
             })
         })
@@ -2235,6 +2412,35 @@ mod tests {
         assert_eq!(profile.servers().len(), 1);
     }
 
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn the_same_size_of_the_interface_counts_when_there_is_room_again(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        let room = |width: f32, cx: &mut VisualTestContext| {
+            let room = size(px(width), px(1000.));
+            cx.update(|_, cx| cx.set_global(interface_size::Screen(room)));
+        };
+        room(1500., rig.cx);
+        rig.cx.update(|_, cx| {
+            change_settings(cx, |s| s.interface_size = 150).unwrap();
+            let settings = cx.global::<Preferences>().current.clone();
+            interface_size::follow(&settings, cx);
+        });
+        let running = |rig: &Rig| rig.cx.read(interface_size::running);
+        assert_eq!(running(&rig), 125);
+        // The Dock is gone, about which GPUI says nothing.
+        room(1900., rig.cx);
+        rig.click("General");
+        rig.click("interface-size");
+        rig.click("interface-size-3");
+        assert_eq!((running(&rig), rig.saved().interface_size), (150, 150));
+
+        rig.devices.settings_refused.set(true);
+        rig.click("interface-size");
+        rig.click("interface-size-1");
+        assert_eq!((running(&rig), rig.saved().interface_size), (150, 150));
+    }
+
     /// Tests speak English, on every computer.
     #[gpui::test]
     fn another_language_waits_for_the_next_start(cx: &mut TestAppContext) {
@@ -2868,6 +3074,191 @@ mod tests {
             .simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn silence_is_named_after_three_seconds_until_a_sound_has_come(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.cx.simulate_accessibility_activation();
+        rig.devices.levels.replace(Some(vec![0.0005; 2]));
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        assert!(rig.shows("input-quiet"));
+        let mut silence = "The device sends no sound, or too little to see. Check the socket. \
+                           Check the gain, and the phantom power (48 V) if the microphone needs \
+                           it, also in the mixer app of the interface."
+            .to_owned();
+        // Elsewhere there is no such place, and a forbidden input does not open at all.
+        if std::env::consts::OS == "macos" {
+            silence +=
+                " Moss must be allowed in System Settings → Privacy & Security → Microphone.";
+        }
+        assert_eq!(rig.labelled(&silence), 1);
+        rig.devices.levels.replace(Some(vec![0.0, 0.64]));
+        rig.tick();
+        assert!(!rig.shows("input-quiet"));
+        rig.devices.levels.replace(Some(vec![0.0; 2]));
+        for _ in 0..2 * QUIET {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn a_device_that_sends_nothing_is_named_each_time(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.cx.simulate_accessibility_activation();
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        let nothing = "Nothing arrives from the device, not even silence. Connect it again, or \
+                       choose another input device.";
+        assert_eq!(rig.labelled(nothing), 1);
+        rig.devices.stalled.set(false);
+        rig.tick();
+        assert!(!rig.shows("input-quiet"));
+        rig.devices.stalled.set(true);
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        assert_eq!(rig.labelled(nothing), 1);
+    }
+
+    #[gpui::test]
+    fn a_new_input_test_forgets_the_one_before(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.tick();
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        for _ in 0..QUIET {
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
+        rig.click("test-input");
+        rig.devices.stalled.set(false);
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        assert!(rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn another_device_or_buffer_size_begins_the_test_anew(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        // The same device once more opens it again.
+        let device = ("input", "input-1");
+        for (menu, choice) in [device, device, ("buffer", "buffer-0")] {
+            for _ in 0..QUIET {
+                rig.tick();
+            }
+            assert!(rig.shows("input-quiet"));
+            rig.click(menu);
+            rig.click(choice);
+            for _ in 0..QUIET / 2 {
+                rig.tick();
+            }
+            assert!(!rig.shows("input-quiet"));
+        }
+        assert_eq!(*rig.devices.tests.borrow(), [true]);
+    }
+
+    #[gpui::test]
+    fn another_output_or_default_input_leaves_the_input_test_alone(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0; 2]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET {
+            rig.tick();
+        }
+        for (menu, choice) in [
+            ("output", "output-1"),
+            ("output", "output-1"),
+            ("default-input", "default-input-1"),
+        ] {
+            rig.click(menu);
+            rig.click(choice);
+            assert!(rig.shows("input-quiet"), "{menu}");
+        }
+        assert_eq!(rig.saved().audio.output.as_deref(), Some("one"));
+        assert_eq!(*rig.devices.chosen_again.borrow(), [true]);
+        assert_eq!(rig.saved().audio.input_channel, 1);
+    }
+
+    #[gpui::test]
+    fn a_device_that_is_lost_is_not_called_silent(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        rig.devices.buffers.set(0);
+        rig.devices.stalled.set(true);
+        rig.tick();
+        assert!(!rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn a_device_that_comes_back_silent_is_named_although_it_was_heard(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.devices.buffers.set(100);
+        rig.tick();
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.buffers.set(0);
+        for _ in 0..=QUIET {
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn an_input_test_ends_with_its_project(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.tick();
+        rig.devices.is_closed.set(true);
+        rig.tick();
+        let testing = rig.cx.read(|cx| rig.view.read(cx).testing);
+        assert!(!testing);
+        assert!(!rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn there_are_as_many_meters_as_inputs_that_could_be_opened(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        assert!(rig.shows("input-meter-1"));
+        rig.click("test-input");
+        rig.tick();
+        assert!(rig.shows("input-meter-0") && !rig.shows("input-meter-1"));
     }
 
     #[gpui::test]

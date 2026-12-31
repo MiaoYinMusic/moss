@@ -6,6 +6,8 @@ pub(crate) mod alternatives;
 mod audio;
 mod automation;
 mod calls;
+#[cfg(not(target_os = "macos"))]
+mod ctrl_drags;
 mod favorites;
 mod fields;
 mod file_drag;
@@ -15,6 +17,7 @@ mod global_tracks;
 #[cfg(target_os = "linux")]
 mod held_keys;
 mod loops;
+mod lower_area;
 mod menus;
 mod midi_light;
 mod new_track;

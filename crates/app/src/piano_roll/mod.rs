@@ -30,7 +30,7 @@ use crate::menus::{OpenMenu, Popup};
 use crate::timeline::SIDEWAYS;
 use crate::timeline::grid::Grid;
 use crate::timeline::viewport::{Extent, FormerViews, Viewport};
-use crate::widgets::{self, Menus};
+use crate::widgets::{self, CtrlOfPress, Menus, without_ctrl_of_press};
 use controller_lane::{Strip, StripDrag, Way};
 
 type Pt = Point<Pixels>;
@@ -462,7 +462,7 @@ struct Gesture {
     now: Pt,
     moved: bool,
     adds: bool,
-    holds_pencil_key: bool,
+    ctrl: CtrlOfPress,
     before: Vec<u128>,
     controls_before: BTreeSet<ControlId>,
     drag: Drag,
@@ -1096,7 +1096,7 @@ impl PianoRoll {
                 })
             } else if (self.draws(m, cx) || event.click_count == 2) && self.editable() {
                 let Some(key) = self.key_at(p) else { return };
-                let start = self.snap(self.tick(p.x), pencil_modifiers(m, true)) - self.offset();
+                let start = self.snap(self.tick(p.x), without_ctrl_of_press(m)) - self.offset();
                 if !(0..MAX_TIME).contains(&start) {
                     return;
                 }
@@ -1126,12 +1126,11 @@ impl PianoRoll {
             now: p,
             moved: false,
             adds: widgets::adds_to_selection(m),
-            holds_pencil_key: cfg!(not(target_os = "macos"))
-                && m.control
-                && matches!(
-                    drag,
-                    Drag::Draw(_) | Drag::Strip(StripDrag::Course(_) | StripDrag::Hold { .. })
-                ),
+            ctrl: match drag {
+                // In the ruler it means nothing else.
+                Drag::Seek(_) => CtrlOfPress::default(),
+                _ => CtrlOfPress::new(m),
+            },
             before,
             controls_before,
             drag,
@@ -1235,8 +1234,7 @@ impl PianoRoll {
             return;
         };
         let p = event.position;
-        g.holds_pencil_key &= event.modifiers.control;
-        let m = pencil_modifiers(event.modifiers, g.holds_pencil_key);
+        let m = g.ctrl.leave_out(event.modifiers);
         let prev = g.now;
         g.now = p;
         // Same three-pixel drag threshold as the tracks area.
@@ -1558,10 +1556,6 @@ impl PianoRoll {
                     });
                 }
             }
-            (false, false, false, "p" | "e") => {
-                self.cancel(cx);
-                cx.emit(RollEvent::Close);
-            }
             _ => return false,
         }
         cx.notify();
@@ -1578,7 +1572,7 @@ impl PianoRoll {
         let key = event.keystroke.key.as_str();
         let modifiers = as_mac(event.keystroke.modifiers);
         if (widgets::is_held(event, cx)
-            && matches!(key, "q" | "p" | "e" | ";" | "；")
+            && matches!(key, "q" | ";" | "；")
             && modifiers == Modifiers::default())
             || self.command(key, modifiers, cx)
         {
@@ -1641,14 +1635,6 @@ impl PianoRoll {
         }
         cx.notify();
     }
-}
-
-/// After Ctrl starts the Pencil, it has to come up before it can refine the drag.
-fn pencil_modifiers(mut m: Modifiers, holds_pencil_key: bool) -> Modifiers {
-    if cfg!(not(target_os = "macos")) && holds_pencil_key {
-        m.control = false;
-    }
-    m
 }
 
 fn black(key: u8) -> bool {

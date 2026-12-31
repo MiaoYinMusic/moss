@@ -521,7 +521,7 @@ impl PianoRoll {
         let is_free = is_double && kind != PEDAL && self.region().contains(&under_pointer);
         let under = self.under_strip(kind, p);
         if can_edit && self.draws_in_strip(&under, m, cx) {
-            let m = pencil_modifiers(m, true);
+            let m = without_ctrl_of_press(m);
             if kind != PEDAL {
                 self.strip.selected.clear();
                 let mut course = BTreeMap::new();
@@ -570,6 +570,7 @@ impl PianoRoll {
                 },
             )),
             under if can_edit && (is_free || matches!(under, Under::Line)) => {
+                let m = without_ctrl_of_press(m);
                 let region = self.region();
                 let tick = self.snap(self.tick(p.x), m) - self.offset();
                 let tick = tick.clamp(region.start, region.end - TICKS_PER_SHOWN_TICK);

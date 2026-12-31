@@ -3465,6 +3465,9 @@ msgstr "更新乐器输出"
 msgid "Instrument bypassed."
 msgstr "乐器已旁通。"
 
+msgid "Interface Size"
+msgstr "界面大小"
+
 msgid "Interval"
 msgstr "间隔"
 
@@ -3775,6 +3778,9 @@ msgstr "语言 (Language)"
 msgctxt "preset"
 msgid "Lantern Rain"
 msgstr "灯雨"
+
+msgid "Larger sizes need a larger screen."
+msgstr "更大的界面需要更大的屏幕。"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
@@ -5425,6 +5431,9 @@ msgstr "音符 {key}（{velocity}）"
 
 msgid "Note {key} up"
 msgstr "松开音符 {key}"
+
+msgid "Nothing arrives from the device, not even silence. Connect it again, or choose another input device."
+msgstr "没有从设备收到任何数据，连静音也没有。请重新连接，或选取其他输入设备。"
 
 msgid "Nothing comes from the input. Check whether the microphone is switched on, or choose another input in the settings."
 msgstr "输入没有信号。请检查麦克风是否已打开，或在设置中选取其他输入。"
@@ -8295,6 +8304,12 @@ msgstr "当前的录音还没有传到服务器。"
 
 msgid "The desktop could not open its file chooser. {error}"
 msgstr "桌面环境无法打开文件选取器。{error}"
+
+msgid "The device sends no sound, or too little to see. Check the socket. Check the gain, and the phantom power (48 V) if the microphone needs it, also in the mixer app of the interface."
+msgstr "设备没有送来声音，或者声音太小，看不出来。请检查插口。再检查增益，麦克风需要幻象供电（48V）时，也看它是否已打开。这两项也可能在音频接口的混音 App 里。"
+
+msgid "The device sends no sound, or too little to see. Check the socket. Check the gain, and the phantom power (48 V) if the microphone needs it, also in the mixer app of the interface. Moss must be allowed in System Settings → Privacy & Security → Microphone."
+msgstr "设备没有送来声音，或者声音太小，看不出来。请检查插口。再检查增益，麦克风需要幻象供电（48V）时，也看它是否已打开。这两项也可能在音频接口的混音 App 里。还要在“系统设置 > 隐私与安全性 > 麦克风”中允许 Moss。"
 
 msgid "The disk did not confirm the last recording. Moss tries again. Check the disk."
 msgstr "磁盘没有确认上一次的录音。Moss 会再次尝试。请检查磁盘。"

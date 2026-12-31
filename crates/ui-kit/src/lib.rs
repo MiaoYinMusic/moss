@@ -4,6 +4,7 @@ pub mod editor_paint;
 pub mod envelope;
 mod held_keys;
 pub mod icons;
+pub mod interface_size;
 mod menu_keys;
 pub mod parameters;
 pub mod text_field;
@@ -968,6 +969,42 @@ pub fn wants_menu(event: &MouseDownEvent) -> bool {
 /// A click or an area can add to a selection with Shift, or with Ctrl off the Mac.
 pub fn adds_to_selection(m: gpui::Modifiers) -> bool {
     m.shift || cfg!(not(target_os = "macos")) && m.control
+}
+
+/// Ctrl that went down before the mouse button. Off the Mac it selects or draws, so it means finer
+/// steps for the drag only after it has come up and gone down again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CtrlOfPress {
+    was_down: bool,
+    is_still_down: bool,
+}
+
+impl CtrlOfPress {
+    pub fn new(press: gpui::Modifiers) -> Self {
+        let is_down = cfg!(not(target_os = "macos")) && press.control;
+        Self {
+            was_down: is_down,
+            is_still_down: is_down,
+        }
+    }
+
+    /// What the keys that are down now mean for the drag. This also has to hear of the keys that
+    /// change while the pointer stands still.
+    pub fn leave_out(&mut self, mut now: gpui::Modifiers) -> gpui::Modifiers {
+        self.is_still_down &= now.control;
+        now.control &= !self.is_still_down;
+        now
+    }
+
+    /// See [`adds_to_selection`]. `m` is what the drag was told, without this Ctrl.
+    pub fn adds_to_selection(self, m: gpui::Modifiers) -> bool {
+        self.was_down || adds_to_selection(m)
+    }
+}
+
+/// For the place of a press, whose Ctrl does not ask for finer steps. See [`CtrlOfPress`].
+pub fn without_ctrl_of_press(m: gpui::Modifiers) -> gpui::Modifiers {
+    CtrlOfPress::new(m).leave_out(m)
 }
 
 /// A Control-click can have opened a menu already on the Mac.

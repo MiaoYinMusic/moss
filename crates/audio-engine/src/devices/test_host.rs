@@ -9,21 +9,29 @@ use cpal::platform::CustomHost;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
     Data, DeviceDescription, DeviceDescriptionBuilder, DeviceDirection, DeviceId, Error, ErrorKind,
-    FrameCount, HostId, InputCallbackInfo, OutputCallbackInfo, OutputStreamTimestamp, SampleFormat,
-    StreamConfig, StreamInstant, SupportedBufferSize, SupportedStreamConfig,
-    SupportedStreamConfigRange,
+    FrameCount, HostId, InputCallbackInfo, InputStreamTimestamp, OutputCallbackInfo,
+    OutputStreamTimestamp, SampleFormat, StreamConfig, StreamInstant, SupportedBufferSize,
+    SupportedStreamConfig, SupportedStreamConfigRange,
 };
 
+type InputCallback = Box<dyn FnMut(&Data, &InputCallbackInfo) + Send>;
 type OutputCallback = Box<dyn FnMut(&mut Data, &OutputCallbackInfo) + Send>;
 
 thread_local! {
     static DEVICES: RefCell<Option<Vec<FakeDevice>>> = const { RefCell::new(None) };
+    static INPUT: RefCell<Option<(u16, InputCallback)>> = const { RefCell::new(None) };
+    static REFUSED_INPUTS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
     /// Of the output that was opened last.
     static OUTPUT: RefCell<Option<OutputCallback>> = const { RefCell::new(None) };
 }
 
 /// The id of a device that is listed, but that another program keeps for itself.
 pub(crate) const BUSY: &str = "alsa_output.busy";
+/// Has twelve channels, but only two in its default format, like an interface on a Mac with
+/// several streams.
+pub(crate) const MULTI_STREAM: &str = "alsa_input.multi-stream";
+/// The same, but it opens with those two only.
+pub(crate) const FIRST_STREAM_ONLY: &str = "alsa_input.first-stream-only";
 
 /// Lists the three stand-ins that cpal always lists, then `nodes` by id and
 /// direction, until the guard is dropped.
@@ -49,8 +57,33 @@ pub(crate) struct Installed;
 impl Drop for Installed {
     fn drop(&mut self) {
         DEVICES.with(|devices| *devices.borrow_mut() = None);
+        INPUT.with(|input| *input.borrow_mut() = None);
+        REFUSED_INPUTS.with(|refused| refused.borrow_mut().clear());
         OUTPUT.with(|output| *output.borrow_mut() = None);
     }
+}
+
+/// With how many channels an input was asked for in vain, each time.
+pub(crate) fn refused_inputs() -> Vec<u16> {
+    REFUSED_INPUTS.with(|refused| refused.borrow().clone())
+}
+
+/// Brings these frames to the input that was opened last.
+pub(crate) fn record_a_buffer<const CHANNELS: usize>(frames: &mut [[f32; CHANNELS]]) {
+    let timestamp = InputStreamTimestamp {
+        callback: StreamInstant::ZERO,
+        capture: StreamInstant::ZERO,
+    };
+    let samples = frames.as_flattened_mut();
+    INPUT.with(|input| {
+        let mut input = input.borrow_mut();
+        let (channels, callback) = input.as_mut().expect("an open input");
+        assert_eq!(CHANNELS, usize::from(*channels));
+        let (start, length) = (samples.as_mut_ptr().cast(), samples.len());
+        // SAFETY: these are as many samples of this format, and nobody else has them.
+        let data = unsafe { Data::from_parts(start, length, SampleFormat::F32) };
+        callback(&data, &InputCallbackInfo::new(timestamp));
+    });
 }
 
 /// Asks the output that was opened last for a buffer, as PipeWire does: `at` is when the cycle
@@ -127,8 +160,13 @@ const BUFFER: SupportedBufferSize = SupportedBufferSize::Range {
 };
 
 impl FakeDevice {
-    fn configs(&self, is_open: bool) -> std::vec::IntoIter<SupportedStreamConfigRange> {
-        let range = SupportedStreamConfigRange::new(2, RATE, RATE, BUFFER, SampleFormat::F32);
+    fn configs(
+        &self,
+        is_open: bool,
+        channels: u16,
+    ) -> std::vec::IntoIter<SupportedStreamConfigRange> {
+        let range =
+            SupportedStreamConfigRange::new(channels, RATE, RATE, BUFFER, SampleFormat::F32);
         let configs = if is_open { vec![range] } else { Vec::new() };
         configs.into_iter()
     }
@@ -176,11 +214,15 @@ impl DeviceTrait for FakeDevice {
     }
 
     fn supported_input_configs(&self) -> Result<Self::SupportedInputConfigs, Error> {
-        Ok(self.configs(self.records()))
+        let channels = match self.id.as_str() {
+            MULTI_STREAM | FIRST_STREAM_ONLY => 12,
+            _ => 2,
+        };
+        Ok(self.configs(self.records(), channels))
     }
 
     fn supported_output_configs(&self) -> Result<Self::SupportedOutputConfigs, Error> {
-        Ok(self.configs(self.plays()))
+        Ok(self.configs(self.plays(), 2))
     }
 
     fn default_input_config(&self) -> Result<SupportedStreamConfig, Error> {
@@ -193,9 +235,9 @@ impl DeviceTrait for FakeDevice {
 
     fn build_input_stream_raw<D, E>(
         &self,
-        _: StreamConfig,
+        config: StreamConfig,
         _: SampleFormat,
-        _: D,
+        callback: D,
         _: E,
         _: Option<std::time::Duration>,
     ) -> Result<FakeStream, Error>
@@ -203,6 +245,17 @@ impl DeviceTrait for FakeDevice {
         D: FnMut(&Data, &InputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
+        let channels = config.channels;
+        let refusal = match self.id.as_str() {
+            BUSY => Some(ErrorKind::DeviceBusy),
+            FIRST_STREAM_ONLY if channels > 2 => Some(ErrorKind::UnsupportedConfig),
+            _ => None,
+        };
+        if let Some(kind) = refusal {
+            REFUSED_INPUTS.with(|refused| refused.borrow_mut().push(channels));
+            return Err(Error::new(kind));
+        }
+        INPUT.with(|input| *input.borrow_mut() = Some((channels, Box::new(callback))));
         Ok(FakeStream)
     }
 
@@ -226,7 +279,7 @@ impl DeviceTrait for FakeDevice {
     }
 }
 
-/// Calls back only in [`play_a_buffer`].
+/// Calls back only in [`play_a_buffer`] or [`record_a_buffer`].
 struct FakeStream;
 
 impl StreamTrait for FakeStream {

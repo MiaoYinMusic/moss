@@ -14,7 +14,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme;
+use crate::{interface_size, theme};
 
 actions!(
     daw,
@@ -588,6 +588,8 @@ impl TextField {
     }
 }
 
+/// The system asks here itself, not through the window. So the two methods with a place count in
+/// the points of the system, see [`crate::interface_size`].
 impl EntityInputHandler for TextField {
     fn accepts_text_input(&self, window: &mut Window, _: &mut Context<Self>) -> bool {
         self.focus.is_focused(window)
@@ -680,7 +682,7 @@ impl EntityInputHandler for TextField {
         range: Range<usize>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         // AppKit can ask for the first rect immediately after setMarkedText,
         // before the next paint. Use the field's font even outside render.
@@ -689,15 +691,18 @@ impl EntityInputHandler for TextField {
         let right = rect.right().clamp(bounds.left(), bounds.right());
         rect.origin.x = rect.left().clamp(bounds.left(), bounds.right());
         rect.size.width = (right - rect.left()).max(px(0.));
-        Some(rect)
+        let size = interface_size::of(cx);
+        Some(rect.map(|v| size.to_system(v)))
     }
 
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<usize> {
+        let size = interface_size::of(cx);
+        let point = point.map(|v| size.to_moss(v));
         let bounds = self.layout.as_ref()?.bounds;
         bounds.localize(&point)?;
         let i = self

@@ -22,7 +22,7 @@ scripts/test-all.sh
 
 日志在 `target/test-all/名字.log`，截图和并轨文件在旁边的 `target/test-all/名字/`，再跑同一项时会清空。设了 `CARGO_TARGET_DIR` 就放在那里面。
 
-为了每次测的都一样，它不理会手动试验留下的 `MOSS_*` 环境变量，只认 `MOSS_DRIVE_TIMEOUT`（每个故事最多多少秒，默认 300）和 `MOSS_DRIVE_LANGUAGE`（见[下文](#其他语言的文字)）。故事用的是它先编译好的发布版，编译不过就不跑故事。
+为了每次测的都一样，它不理会手动试验留下的 `MOSS_*` 环境变量，只认 `MOSS_DRIVE_TIMEOUT`（每个故事最多多少秒，默认 300）、`MOSS_DRIVE_LANGUAGE`（见[下文](#其他语言的文字)）和 `MOSS_DRIVE_INTERFACE_SIZE`（见[下文](#更大的界面)）。故事用的是它先编译好的发布版，编译不过就不跑故事。
 
 中途停掉时，正在跑的那一项也会一起结束。每项检查和每次编译最多跑一小时。截图和脚本没检查的状态要自己看。
 
@@ -41,7 +41,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。时限用 `MOSS_DRIVE_TIMEOUT=600` 改。设 `MOSS_DRIVE_BUILD=0` 就不再编译，例如同时启动两个 Moss 时。`run-one-window.sh` 还可设 `MOSS_DRIVE_VISIBLE=1` 和 `MOSS_DRIVE_STRICT=0`。
 
-也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。用脚本操作的 Moss 总是英文，不管电脑和配置文件夹里选的是什么。`--language zh-Hans` 让它以中文启动，`--language settings` 让它用配置文件夹里选的语言。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。正式发布的 Moss 没有这两个选项。
+也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。用脚本操作的 Moss 总是英文，不管电脑和配置文件夹里选的是什么。`--language zh-Hans` 让它以中文启动，`--language settings` 让它用配置文件夹里选的语言。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。`--interface-size 150` 先把这个大小写进配置文件夹里的设置。正式发布的 Moss 没有这些选项。
 
 直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新项目的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。
 
@@ -69,6 +69,16 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 设为 `long` 时，看截图里有没有文字被截断。这时不查别的。
 
 怎样添加文字或语言，见[窗口的语言](../../../crates/ui-kit/languages)（英文）。
+
+## 更大的界面
+
+```sh
+MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh menus zoom gain templates
+```
+
+两个启动器都会用这个 `--interface-size` 启动 Moss，可以是 100、110、125、150、175 或 200。脚本里的坐标不用改，因为它们按 Moss 的点计算。这时隐藏的 Moss 有一块 3840 × 2160 点的屏幕，哪种大小都放得下，截图的像素也更多。`interface-size` 这个故事不要这样跑，它从 100% 开始，自己选择大小。
+
+隐藏的 Moss 用的是 GPUI 自带的测试窗口系统，没法在外面再包一层，所以由驱动程序设成同样的比例和大小。包装层本身的换算由 `interface_size/tests.rs` 里的单元测试检查。用 `MOSS_DRIVE_VISIBLE=1` 时包装层会参与，但脚本的点击不经过它。
 
 ## 示例
 
@@ -282,6 +292,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `gain` | 拖片段的增益线：两个片段一起、微调、按 Esc、超过满刻度、循环里，以及矮的和高的轨道 | hover.png、holding.png、together.png、fine.png、pointer.png、loud.png、loop.png、low.png、tall.png |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
 | `instruments` | 甲导入 MIDI，打开三件乐器，拖片段到轨道头。乙改滤音器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Sampler.png、ben/notes.png |
+| `interface-size` | 开着一首歌，在设置里把界面改成 150%。在变大的窗口里打字、点击，再改回 100% | choices.png、settings.png、larger.png |
 | `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。项目音频里新文件显示为已使用，原来的录音归入“未使用”，撤销后两者互换。最后循环这个片段，再从右键菜单把每一遍接成一个 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png、looped.png、loops-joined.png |
 | `language-setting` | 甲在设置里选中文，重新打开，再用同样的办法换回英文。选好以后那一行提示下次启动时生效，由 Moss 写出的共享项目始终不变 | anna/chosen.png、chinese.png、song-chinese.png、chosen-back.png、ben/row.png |
 | `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目完全相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |

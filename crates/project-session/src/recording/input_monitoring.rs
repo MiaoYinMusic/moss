@@ -356,6 +356,25 @@ mod tests {
         assert_eq!(listen(&mut rig, &mut mic, 0.3, 10), 0.);
     }
 
+    /// The lost input comes back with this rate and so many channels, or it is still away.
+    fn come_back(rig: &mut Rig, id: &str, back: Option<(f64, u16)>) -> Option<OfflineInput> {
+        let mut new = None;
+        let session = &mut **rig;
+        let came = session
+            .recording
+            .bring_back(&mut session.core, |core, wanted| {
+                assert_eq!(wanted, id);
+                let (rate, channels) = back?;
+                let (input, feed) = core
+                    .engine
+                    .open_offline_input(rate, channels, Duration::ZERO);
+                new = Some(feed);
+                Some(input)
+            });
+        assert_eq!(came, back.is_some());
+        new
+    }
+
     #[test]
     fn an_input_that_comes_back_is_heard_again_and_no_other_takes_its_place() {
         let (mut rig, track, mut mic) = setup();
@@ -372,27 +391,62 @@ mod tests {
         assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
         // An agent asks for what is so already.
         rig.set_monitoring(track, true).unwrap();
-        let come_back = |rig: &mut Rig, is_there: bool| {
-            let mut new = None;
-            let session = &mut **rig;
-            let came = session
-                .recording
-                .bring_back(&mut session.core, |core, wanted| {
-                    assert_eq!(wanted, id);
-                    let open = || core.engine.open_offline_input(44_100., 1, Duration::ZERO);
-                    let (input, feed) = is_there.then(open)?;
-                    new = Some(feed);
-                    Some(input)
-                });
-            assert_eq!(came, is_there);
-            new
-        };
-        assert!(come_back(&mut rig, false).is_none());
+        assert!(come_back(&mut rig, &id, None).is_none());
         assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
-        let mut mic = come_back(&mut rig, true).unwrap();
+        let mut mic = come_back(&mut rig, &id, Some((44_100., 1))).unwrap();
         assert_eq!(rig.track_state(track).input_monitoring, Input);
         assert!(listen(&mut rig, &mut mic, 0.3, 12) > 0.1);
         assert_eq!(told(&rig), 1);
+    }
+
+    /// The settings go on showing Stop Test. A device can also be lost for a moment only, each
+    /// time that its sample rate changes. At a high one, an interface can have fewer inputs.
+    #[test]
+    fn an_input_test_goes_on_each_time_that_the_input_comes_back() {
+        let (mut rig, _, mut mic) = setup();
+        assert_eq!(rig.tested_buffers(), None);
+        rig.test_input(true).unwrap();
+        let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+        for (rate, channels, level) in [(44_100., 2, 0.3), (96_000., 1, 0.6)] {
+            mic.disconnect();
+            rig.tick();
+            assert_eq!(rig.tested_buffers(), Some(0));
+            // So the next ticks look for it.
+            assert!(rig.recording.needs_input(&rig.core));
+            mic = come_back(&mut rig, &id, Some((rate, channels))).unwrap();
+            mic.feed(&[level; 256], rig.host_time());
+            rig.tick();
+            assert_eq!(rig.input_levels(), vec![level; channels.into()]);
+            assert_eq!(rig.tested_buffers(), Some(1));
+        }
+        rig.test_input(false).unwrap();
+        assert_eq!(rig.tested_buffers(), None);
+        assert!(!rig.recording.needs_input(&rig.core));
+    }
+
+    #[test]
+    fn a_track_keeps_its_input_while_the_device_has_fewer() {
+        let (mut rig, track, _) = setup();
+        let mut mic = rig.use_offline_input(4);
+        let third = InputChannels {
+            first: 2,
+            stereo: false,
+        };
+        rig.set_track_input(track, third).unwrap();
+        rig.arm_track(track, true);
+        let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+        for (channels, state) in [(2, MissingChannel), (4, Input)] {
+            mic.disconnect();
+            rig.tick();
+            mic = come_back(&mut rig, &id, Some((96_000., channels))).unwrap();
+            assert_eq!(rig.track_input(track), third);
+            assert_eq!(rig.track_state(track).input_monitoring, state);
+            let said = rig.record().err().map(|error| error.to_string());
+            let missing = "“Voice” records from input 3, and the device has only 2 inputs. Choose \
+                           another input in its channel strip.";
+            assert_eq!(said.as_deref(), (channels == 2).then_some(missing));
+        }
+        assert!(rig.transport().recording);
     }
 
     /// Nobody may be recorded from a microphone that they did not choose. This engine opens
@@ -510,6 +564,33 @@ mod tests {
             assert_eq!(result.unwrap_err().to_string(), DISCONNECTED, "{what}");
             assert!(rig.recording.lost.is_some(), "{what}");
         }
+    }
+
+    /// No track needs the lost input, so the call opens what the settings mean now. Here that
+    /// is none.
+    #[test]
+    fn an_input_test_that_waits_does_not_keep_a_call_from_another_input() {
+        let (mut rig, _, mut mic) = setup();
+        rig.test_input(true).unwrap();
+        mic.disconnect();
+        rig.tick();
+        rig.core.preferences.input = Some("Moss: the built-in one".into());
+        let session = &mut *rig;
+        let call =
+            (session.recording).set_talking(&mut session.core, Some(InputChannels::default()));
+        assert_ne!(call.unwrap_err().to_string(), DISCONNECTED);
+        assert_eq!(rig.tested_buffers(), Some(0));
+    }
+
+    /// An armed track has heard something before.
+    #[test]
+    fn an_input_test_begins_with_flat_meters() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.feed(&[0.5; 256], rig.host_time());
+        rig.tick();
+        rig.test_input(true).unwrap();
+        assert_eq!(rig.input_levels(), [0.]);
     }
 
     /// Settings goes on showing Stop Test after the input has gone.

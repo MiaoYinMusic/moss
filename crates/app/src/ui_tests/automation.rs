@@ -53,14 +53,14 @@ impl Rig<'_> {
         })
     }
 
-    fn add_points(&mut self, of: Automated, points: &[(Ticks, f64)]) {
+    pub(super) fn add_points(&mut self, of: Automated, points: &[(Ticks, f64)]) {
         self.document.update(self.cx, |w, cx| {
             w.edit(cx, |e| e.add_points(of, points)).unwrap();
         });
         self.cx.run_until_parked();
     }
 
-    fn points(&mut self, of: Automated) -> Vec<CurvePoint> {
+    pub(super) fn points(&mut self, of: Automated) -> Vec<CurvePoint> {
         self.project(|p| p.points(of).to_vec())
     }
 
@@ -68,7 +68,7 @@ impl Rig<'_> {
         self.points(of).iter().map(|p| p.tick).collect()
     }
 
-    fn selected_ticks(&mut self, of: Automated) -> Vec<Ticks> {
+    pub(super) fn selected_ticks(&mut self, of: Automated) -> Vec<Ticks> {
         let points = self.points(of);
         self.timeline(|t| {
             points
@@ -160,7 +160,7 @@ impl Rig<'_> {
         })
     }
 
-    fn pan_lane(&mut self) -> Lane {
+    pub(super) fn pan_lane(&mut self) -> Lane {
         self.press("a", false);
         self.choose(
             Popup::Parameters {
