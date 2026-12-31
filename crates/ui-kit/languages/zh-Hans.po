@@ -7946,6 +7946,9 @@ msgstr "请先停止录音"
 msgid "Stop recording first, and then change Autopunch."
 msgstr "请先停止录音，再更改“自动插入”。"
 
+msgid "Stop recording first, and then choose another buffer size."
+msgstr "请先停止录音，再选取其他缓冲区大小。"
+
 msgid "Stop recording first, and then choose another input."
 msgstr "请先停止录音，再选取其他输入。"
 

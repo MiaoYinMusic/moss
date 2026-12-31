@@ -4,7 +4,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioProcessor, NoteEvent, TestSynth, Transport, host_time_from_nanos};
+use moss_audio_engine::{
+    AudioProcessor, NoteEvent, TakeStatus, TestSynth, Transport, host_time_from_nanos,
+};
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{ChangeId, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
@@ -860,18 +862,103 @@ fn the_buffer_size_can_change_while_the_input_is_away() {
     assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
 }
 
-/// The system can use another input by now, such as headphones that came later.
+/// From here on as with a device. The engine is offline, so it can open none.
+fn as_with_a_device(rig: &mut Rig) {
+    rig.core.is_offline = false;
+    rig.recording.input_is_fed = false;
+}
+
+fn with_buffer(rig: &Rig, buffer_frames: u32) -> Preferences {
+    Preferences {
+        buffer_frames,
+        ..rig.preferences().clone()
+    }
+}
+
+/// Moss stood still for good if the callback of an open input saw a buffer of another size.
 #[test]
-fn another_buffer_size_is_no_choice_of_another_input() {
-    let (mut rig, ..) = singer();
-    let open = rig.recording.input.as_ref().unwrap().info().id.clone();
-    let mut old = rig.preferences().clone();
-    assert_eq!(old.input, None);
-    rig.core.preferences.buffer_frames = 32;
-    let to_open = |rig: &Rig, old: &_| rig.recording.input_to_open(&rig.core, old);
-    assert_eq!(to_open(&rig, &old), Some(Some(open)));
-    old.input = Some("Moss: the interface".into());
-    assert_eq!(to_open(&rig, &old), Some(None));
+fn another_buffer_size_closes_the_input_before_the_output_opens() {
+    let (mut rig, track, _microphone) = singer();
+    as_with_a_device(&mut rig);
+    let before = rig.preferences().buffer_frames;
+    let input = rig.recording.input.as_mut().unwrap();
+    let id = input.info().id.clone();
+    let take = input.start_takes(&[InputChannels::default()]).unwrap();
+    let open = take[0].handle();
+    let mut opened = Vec::new();
+    let new = with_buffer(&rig, 32);
+    let result = rig.change_preferences(new, |_, preferences| {
+        opened.push((preferences.buffer_frames, open.status()));
+        Ok(())
+    });
+    assert!(rig.recording.input.is_none());
+    assert!(rig.core.mix.armed.contains(&track));
+    if HAS_INPUTS {
+        // This engine opens no input. So the old size is back, and Moss looks for the input
+        // that was open. The system can use another one by now, and nobody has chosen that.
+        let closed = TakeStatus::Stopped;
+        assert_eq!(opened, [(32, closed), (before, closed)]);
+        assert!(result.is_err());
+        assert_eq!(rig.preferences().buffer_frames, before);
+        assert_eq!(rig.recording.lost.as_ref().unwrap().id, id);
+        assert_eq!(rig.core.changed.notices[0].text, DISCONNECTED);
+    } else {
+        assert_eq!(opened, [(32, TakeStatus::Stopped)]);
+        assert_eq!(rig.preferences().buffer_frames, 32);
+    }
+}
+
+#[test]
+fn a_refused_buffer_size_keeps_the_input() {
+    let (mut rig, track, _microphone) = singer();
+    as_with_a_device(&mut rig);
+    let before = rig.preferences().clone();
+    let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+    let new = with_buffer(&rig, 32);
+    let result = rig.change_preferences(new, |_, _| {
+        Err(moss_audio_engine::EngineError::NoOutputDevice)
+    });
+    assert!(result.unwrap_err().to_string().contains("audio output"));
+    assert_eq!(*rig.preferences(), before);
+    assert!(rig.core.mix.armed.contains(&track));
+    // It was closed, and is the only one that Moss opens again.
+    assert_eq!(rig.recording.lost.as_ref().unwrap().id, id);
+}
+
+#[test]
+fn another_output_of_the_same_buffer_size_leaves_the_input_open() {
+    let (mut rig, _, mut microphone) = singer();
+    as_with_a_device(&mut rig);
+    let other = Preferences {
+        output: Some("Moss: other speakers".into()),
+        ..rig.preferences().clone()
+    };
+    rig.change_preferences(other, |_, _| Ok(())).unwrap();
+    microphone.feed(&[0.5; 256], rig.host_time());
+    let input = rig.recording.input.as_ref().unwrap();
+    assert_eq!(input.buffers(), 1);
+    assert!(rig.recording.lost.is_none());
+}
+
+#[test]
+fn the_buffer_size_waits_for_the_end_of_a_recording() {
+    let (mut rig, _, mut microphone) = singer();
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    let change = |rig: &mut Rig| {
+        let new = with_buffer(rig, 32);
+        rig.set_preferences(new).map_err(|error| error.to_string())
+    };
+    let refused = "Stop recording first, and then choose another buffer size.";
+    assert_eq!(change(&mut rig), Err(refused.to_owned()));
+    assert!(rig.transport().recording);
+    assert_ne!(rig.preferences().buffer_frames, 32);
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is complete", |session| {
+        !session.recording.is_finishing()
+    });
+    assert_eq!(change(&mut rig), Ok(()));
 }
 
 /// "Ok" would mean that it uses what the system uses now.
