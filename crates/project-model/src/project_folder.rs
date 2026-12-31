@@ -699,12 +699,7 @@ impl ProjectFolder {
     /// The opened log keeps its inode and birth time across a rename or
     /// remount. The device number can change when the disk comes back.
     pub fn local_id(&self) -> io::Result<String> {
-        local_id(&self.log.metadata()?, self.log_file_id()?)
-    }
-
-    /// Which file the opened log is, as long as the disk stays connected.
-    pub fn log_file_id(&self) -> io::Result<project_file::FileId> {
-        project_file::id_of(&self.log)
+        local_id(&self.log.metadata()?, project_file::id_of(&self.log)?)
     }
 
     /// The same of a project that nobody has to open, to tell it from another one that takes

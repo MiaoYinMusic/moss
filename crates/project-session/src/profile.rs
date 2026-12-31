@@ -16,10 +16,9 @@ const MAX_SERVERS: usize = 16;
 /// The file of the changes, which a copy does not share, and the alternative.
 type SongPlace = (project_file::FileId, ChangeId);
 
-/// None if the disk does not say it, or if the song is on none.
+/// None if the song is on no disk.
 fn song_place(editor: &Editor) -> Option<SongPlace> {
-    let log = editor.folder()?.log_file_id().ok()?;
-    Some((log, editor.alternative()))
+    Some((editor.folder()?.log_file_id(), editor.alternative()))
 }
 
 /// A checked address and a syntactically valid key, if supplied.
