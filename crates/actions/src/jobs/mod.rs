@@ -716,8 +716,9 @@ pub(crate) struct Jobs {
     trash: Option<Trash>,
     finished: std::collections::VecDeque<(u64, Value)>,
     pending: BTreeMap<u64, Pending>,
-    /// Who has saved which templates, for the window.
-    templates: Vec<(String, String)>,
+    /// Who has saved which templates, and with which [`lost_settings`](SavingTemplate), for the
+    /// window.
+    templates: Vec<(String, String, String)>,
 }
 enum Pending {
     Template(SavingTemplate),
@@ -1283,8 +1284,9 @@ impl crate::SharedRunnerState {
         }
     }
 
-    /// The agents and the templates that they have saved since the last call.
-    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+    /// The agents and the templates that they have saved since the last call, each with the
+    /// plug-ins that did not give their last settings.
+    pub fn take_saved_templates(&self) -> Vec<(String, String, String)> {
         std::mem::take(&mut self.jobs.borrow_mut().templates)
     }
 
@@ -1396,7 +1398,8 @@ impl Jobs {
                 };
                 let saved = result.map(|template| {
                     let agent = self.owners[&number].1.clone();
-                    self.templates.push((agent, template.name.clone()));
+                    let lost = saving.lost_settings.clone();
+                    self.templates.push((agent, template.name.clone(), lost));
                     json!({"template":template.name})
                 });
                 Ok(done(saved.map_err(|e| e.to_string())))

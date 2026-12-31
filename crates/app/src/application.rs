@@ -697,7 +697,7 @@ fn tell(problem: String, cx: &mut App) {
 fn note(text: String, cx: &mut App) {
     let program = cx.global::<Application>();
     if let Some((_, view)) = program.start.clone() {
-        view.update(cx, |view, cx| view.set_note(text, cx));
+        view.update(cx, |view, cx| view.set_note(words::say(&text), cx));
     } else if let Some((_, workspace)) = program.project.clone() {
         workspace.update(cx, |w, cx| {
             w.notices.tell(text);
@@ -908,7 +908,7 @@ pub fn save_template(
     cx: &mut App,
 ) {
     copy.choose();
-    let name = copy.name().to_owned();
+    let (name, lost_settings) = (copy.name().to_owned(), copy.lost_settings.clone());
     cx.global_mut::<Application>().saving.push(name.clone());
     cx.spawn(async move |cx| {
         let is_complete = loop {
@@ -958,19 +958,33 @@ pub fn save_template(
         }
         cx.update(|cx| {
             let is_closed = document.read(cx).is_closed();
-            let told = t!("Saved the template “{name}”.", name);
             match saved {
-                Ok(_) if is_closed => note(told, cx),
-                Ok(_) => document.update(cx, |w, cx| {
-                    w.notices.tell(told);
-                    cx.notify();
-                }),
+                Ok(_) => {
+                    let told = n!("Saved the template “{name}”.", name = name);
+                    let told = with_lost_settings(told, &lost_settings);
+                    if is_closed {
+                        note(told, cx);
+                    } else {
+                        document.update(cx, |w, cx| {
+                            w.notices.tell(told);
+                            cx.notify();
+                        });
+                    }
+                }
                 Err(problem) if is_closed => tell(problem, cx),
                 Err(problem) => document.update(cx, |w, cx| w.complain(problem, cx)),
             }
         });
     })
     .detach();
+}
+
+/// The template is saved, but it has older settings of these plug-ins.
+pub fn with_lost_settings(told: String, lost: &str) -> String {
+    match lost {
+        "" => told,
+        _ => format!("{told} {lost}"),
+    }
 }
 
 // ---- the project ---------------------------------------------------------------
@@ -2223,6 +2237,26 @@ mod tests {
         }
     }
 
+    fn add_ready_gain(open: &Entity<Workspace>, cx: &mut TestAppContext) {
+        let slot = open.update(cx, |w, _| {
+            let s = w.session_mut();
+            let track = s
+                .edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None))
+                .unwrap();
+            s.insert_plugin(track, crate::presenters::support::effect(), None)
+                .unwrap()
+        });
+        crate::presenters::support::until([], "the plug-in is ready", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                let is_saved = w.project().slot(slot).is_some_and(|it| it.state.is_some());
+                is_saved
+                    && w.session().slot_state(slot).status
+                        == moss_project_session::SlotStatus::Ready
+            })
+        });
+    }
+
     /// The window of the song is gone by then. The song is whole, so nothing else has to wait.
     #[gpui::test]
     fn a_plugin_that_lost_settings_is_named_and_stops_nothing(cx: &mut TestAppContext) {
@@ -2235,22 +2269,7 @@ mod tests {
         for way in ["open", "open a damaged one", "close", "quit"] {
             new_project(&rig, way, cx);
             let open = cx.update(|cx| project(cx).unwrap().clone());
-            let slot = open.update(cx, |w, _| {
-                let s = w.session_mut();
-                let track =
-                    s.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None));
-                let effect = crate::presenters::support::effect();
-                s.insert_plugin(track.unwrap(), effect, None).unwrap()
-            });
-            crate::presenters::support::until([], "the plug-in is ready", |_| {
-                open.update(cx, |w, cx| {
-                    w.tick(cx);
-                    let is_saved = w.project().slot(slot).is_some_and(|it| it.state.is_some());
-                    is_saved
-                        && w.session().slot_state(slot).status
-                            == moss_project_session::SlotStatus::Ready
-                })
-            });
+            add_ready_gain(&open, cx);
             let plugin = rig.plugin();
             plugin.keeps_settings.set(true);
             plugin.turn_knob(99);
@@ -3159,6 +3178,67 @@ mod tests {
         assert!(window.debug_bounds("template").is_none());
     }
 
+    fn gain_settings(project: &moss_project_model::Project) -> moss_project_model::FileHash {
+        let voice = project
+            .tracks_in_order()
+            .into_iter()
+            .find(|track| track.name == "Voice")
+            .unwrap();
+        project.slots(voice.id)[0].state.unwrap()
+    }
+
+    #[gpui::test]
+    fn a_template_names_a_plugin_that_does_not_give_its_settings(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        add_ready_gain(&open, cx);
+        let before = cx.update(|cx| gain_settings(open.read(cx).project()));
+        let plugin = rig.plugin();
+        plugin.keeps_settings.set(true);
+        plugin.turn_knob(99);
+
+        save_as_template("Rock", &[], cx);
+        cx.run_until_parked();
+        plugin.keeps_settings.set(false);
+
+        let next = template(&rig, "Rock")
+            .begin(&rig.folder().join("Next.moss"), rig.profile.me().clone())
+            .unwrap();
+        assert_eq!(gain_settings(next.project()), before);
+        assert_eq!(
+            newest_notice(cx),
+            "Saved the template “Rock”. Moss did not get the last settings of “Fake Gain” on \
+             “Voice”."
+        );
+    }
+
+    #[gpui::test]
+    fn a_template_gives_the_usual_notice_when_the_plugin_answers(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        add_ready_gain(&open, cx);
+        let before = cx.update(|cx| gain_settings(open.read(cx).project()));
+        rig.plugin().turn_knob(99);
+
+        save_as_template("Rock", &[], cx);
+        cx.run_until_parked();
+
+        let next = template(&rig, "Rock")
+            .begin(&rig.folder().join("Next.moss"), rig.profile.me().clone())
+            .unwrap();
+        let saved = gain_settings(next.project());
+        assert_ne!(saved, before);
+        assert_eq!(
+            saved,
+            cx.update(|cx| gain_settings(open.read(cx).project()))
+        );
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+    }
+
     fn wait_for_files(cx: &mut TestAppContext) {
         cx.executor().advance_clock(FILES_EVERY);
         cx.run_until_parked();
@@ -3619,6 +3699,41 @@ mod tests {
     fn start_note(cx: &mut TestAppContext) -> Option<String> {
         let window = start_window(cx).expect("the start window");
         cx.update(|cx| window.read(cx).unwrap().note().map(str::to_owned))
+    }
+
+    #[gpui::test]
+    fn the_template_warning_reaches_the_start_window_after_close(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        add_ready_gain(&document, cx);
+        let plugin = rig.plugin();
+        plugin.keeps_settings.set(true);
+        plugin.turn_knob(99);
+
+        document.update(cx, |w, cx| {
+            let rock = template(&rig, "Rock");
+            let copy = w
+                .with_session(cx, |session| session.copy_for(&rock))
+                .unwrap();
+            save_template(copy, false, false, document.clone(), cx);
+        });
+        // Asked again when the project closes, it answers. The template is older than that.
+        plugin.keeps_settings.set(false);
+        cx.update(close_project);
+        cx.run_until_parked();
+        wait_for_files(cx);
+
+        assert!(template(&rig, "Rock").exists());
+        assert!(start_error(cx).is_empty());
+        assert_eq!(
+            start_note(cx).as_deref(),
+            Some(
+                "Saved the template “Rock”. Moss did not get the last settings of “Fake Gain” on \
+                 “Voice”."
+            )
+        );
     }
 
     #[gpui::test]

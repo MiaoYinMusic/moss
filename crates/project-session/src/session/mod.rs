@@ -86,6 +86,10 @@ pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is n
 pub(crate) const STILL_WRITING: &str =
     "The last recording is still being written. Try again in a moment.";
 
+pub(crate) fn settings_lost(plugin: &str, track: &str) -> String {
+    format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
+}
+
 /// How many edits of one agent that others have crossed the window tells one by one.
 const SHOWN_CROSSINGS: usize = 3;
 
@@ -662,9 +666,11 @@ impl Session {
         }
         let is_whole = told.is_empty();
         if !unsaved.is_empty() {
-            told.extend(unsaved.iter().map(|(plugin, track)| {
-                format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
-            }));
+            told.extend(
+                unsaved
+                    .iter()
+                    .map(|(plugin, track)| settings_lost(plugin, track)),
+            );
             // Another song can be open by the time that somebody reads it.
             let name = self.project().name();
             told.push(format!("Open “{name}” again and check the sound."));

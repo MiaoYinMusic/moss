@@ -24,7 +24,7 @@ use moss_project_model::{
 use moss_project_model::file_name;
 use moss_project_model::project_file::{FileId, id_at, rename_folder};
 
-use crate::session::check_media_folder;
+use crate::session::{check_media_folder, settings_lost};
 use crate::sounds::Task;
 use crate::state::media_hash;
 use crate::{Session, SessionError, SharingStatus};
@@ -252,6 +252,8 @@ impl Drop for Turn {
 pub struct TemplateCopy {
     template: Template,
     snapshot: Snapshot,
+    /// Names the plug-ins that did not give their last settings. It has older ones of them.
+    pub lost_settings: String,
     /// The folder of the project that has its files.
     files: PathBuf,
     /// The same folder.
@@ -315,17 +317,24 @@ impl TemplateCopy {
 }
 
 /// A template that is being written while the project goes on.
-pub struct SavingTemplate(Task<Template>);
+pub struct SavingTemplate {
+    task: Task<Template>,
+    /// See [`TemplateCopy::lost_settings`].
+    pub lost_settings: String,
+}
 
 impl SavingTemplate {
     pub fn start(mut copy: TemplateCopy, replace: bool) -> Self {
         copy.choose();
-        Self(Task::start(move |_| copy.write(replace)))
+        Self {
+            lost_settings: copy.lost_settings.clone(),
+            task: Task::start(move |_| copy.write(replace)),
+        }
     }
 
     /// The result, once it is there. Do not ask again afterwards.
     pub fn poll(&self) -> Option<Result<Template, SessionError>> {
-        self.0.poll()
+        self.task.poll()
     }
 }
 
@@ -350,6 +359,10 @@ impl Session {
             return Err(SessionError::say(crate::session::STILL_WRITING));
         }
         self.finish_settings(false);
+        let lost = self.sounds.unsaved_plugins();
+        let lost: Vec<_> = lost
+            .map(|(plugin, track)| settings_lost(plugin, track))
+            .collect();
         let snapshot = self.core.editor.snapshot()?;
         let files = self.files();
         check_media_folder(&files)?;
@@ -362,6 +375,7 @@ impl Session {
         Ok(TemplateCopy {
             template: template.clone(),
             snapshot,
+            lost_settings: lost.join(" "),
             files,
             store: self.core.store.clone(),
             awaited,
