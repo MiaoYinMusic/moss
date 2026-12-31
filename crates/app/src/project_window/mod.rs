@@ -467,8 +467,9 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        let shows_card = self.shows_card(cx);
         self.alternatives
-            .update(cx, |pictures, cx| pictures.tick(&changed, cx));
+            .update(cx, |pictures, cx| pictures.tick(&changed, shows_card, cx));
         if self.check_together_popup(cx) {
             cx.notify();
         }

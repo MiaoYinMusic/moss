@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AppContext as _, Bounds, Context, Entity, EventEmitter, Hsla, Pixels, Task, Window, fill,
@@ -22,9 +23,13 @@ pub struct Known {
     pub picture: Picture,
     /// Of the first lanes of the picture.
     pub waves: Vec<Wave>,
-    version: Version,
     /// Files that were not in memory. Their regions have no wave.
     missing: Vec<FileHash>,
+}
+
+struct ReadSong {
+    version: Version,
+    picture: Option<Rc<Known>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +40,7 @@ struct Version {
 }
 
 impl Known {
-    fn of(project: &Project, version: Version, peaks: &AllPeaks) -> Self {
+    fn of(project: &Project, peaks: &AllPeaks) -> Self {
         let picture = Picture::of(project, None);
         let mut missing = Vec::new();
         let mut find = |file| {
@@ -50,13 +55,8 @@ impl Known {
         Self {
             waves: waves.collect(),
             picture,
-            version,
             missing,
         }
-    }
-
-    pub(super) fn last_change(&self) -> ChangeId {
-        self.version.last
     }
 
     /// Each lane in the row of its track, and `lines` behind them from top to bottom.
@@ -118,12 +118,12 @@ type AllPeaks = HashMap<FileHash, Arc<Peaks>>;
 
 pub struct AlternativePictures {
     document: Entity<Workspace>,
-    known: HashMap<ChangeId, Rc<Known>>,
+    songs: HashMap<ChangeId, ReadSong>,
     /// Which one was open when the project was read last.
     open: Option<ChangeId>,
     /// Whether the song or its files have changed since then.
     is_old: bool,
-    /// Somebody looks at them.
+    /// A request for the next read from Edit Alternatives.
     is_wanted: bool,
     /// It ends where this is dropped.
     reading: Option<Task<Option<()>>>,
@@ -138,7 +138,7 @@ impl AlternativePictures {
     pub fn new(document: Entity<Workspace>) -> Self {
         Self {
             document,
-            known: HashMap::new(),
+            songs: HashMap::new(),
             open: None,
             is_old: true,
             is_wanted: false,
@@ -148,7 +148,11 @@ impl AlternativePictures {
 
     /// Nothing if it is not read yet, or if this Moss cannot read it.
     pub fn get(&self, id: ChangeId) -> Option<&Rc<Known>> {
-        self.known.get(&id)
+        self.songs.get(&id)?.picture.as_ref()
+    }
+
+    pub(super) fn last_change(&self, id: ChangeId) -> Option<ChangeId> {
+        self.songs.get(&id).map(|it| it.version.last)
     }
 
     /// The one that is open changes all the time, and is only read again for somebody who looks.
@@ -156,15 +160,16 @@ impl AlternativePictures {
         self.is_wanted = true;
     }
 
-    /// Reads all once after the project is opened, and then the one that was left.
-    pub fn tick(&mut self, changed: &Changed, cx: &mut Context<Self>) {
+    /// Refreshes stale pictures for a viewer, or when the songs or files we can show change.
+    pub fn tick(&mut self, changed: &Changed, shows_card: bool, cx: &mut Context<Self>) {
         self.is_old |=
             !changed.project.is_empty() || changed.alternatives || !changed.files.is_empty();
         if changed.alternatives {
             cx.emit(WorkElsewhere);
         }
         let is_reading = self.reading.as_ref().is_some_and(|it| !it.is_ready());
-        if self.is_old && !is_reading && (self.is_wanted || self.is_due(cx)) {
+        let is_seen = shows_card || self.is_wanted;
+        if self.is_old && !is_reading && (is_seen || self.is_due(cx)) {
             self.read(cx);
         }
     }
@@ -174,7 +179,8 @@ impl AlternativePictures {
         let session = w.session();
         let was_left =
             self.open != Some(session.editor().alternative()) && session.alternatives().len() > 1;
-        let mut missing = self.known.values().flat_map(|it| &it.missing);
+        let missing = self.songs.values().filter_map(|it| it.picture.as_ref());
+        let mut missing = missing.flat_map(|it| &it.missing);
         let mut has_come = || missing.any(|file| w.peaks(*file).is_some());
         // Each file that comes could be in all of them.
         let is_loading = || {
@@ -194,22 +200,29 @@ impl AlternativePictures {
         self.open = Some(editor.alternative());
         self.is_old = false;
         self.is_wanted = false;
-        let known = self.known.iter().filter_map(|(id, it)| {
-            let has_come = it.missing.iter().any(|file| peaks.contains_key(file));
+        let known = self.songs.iter().filter_map(|(id, it)| {
+            let has_come = it
+                .picture
+                .as_ref()
+                .is_some_and(|picture| picture.missing.iter().any(|file| peaks.contains_key(file)));
             (!has_come).then_some((*id, it.version))
         });
         let known: HashMap<_, _> = known.collect();
         self.reading = Some(cx.spawn(async move |this, cx| {
             let reader = cx.background_spawn(async move { Reader::open(&path, &known, peaks) });
-            let mut reader = reader.await?;
+            let Some(mut reader) = reader.await else {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                this.update(cx, |this, _| this.is_old = true).ok()?;
+                return None;
+            };
             loop {
                 // At the end it is dropped there, too. A large song needs time for that.
                 let next = cx.background_spawn(async move { Some((reader.next()?, reader)) });
-                let ((id, known), it) = next.await?;
+                let ((id, version, picture), it) = next.await?;
                 reader = it;
                 let show = |this: &mut Self, cx: &mut Context<Self>| {
-                    this.known.remove(&id);
-                    this.known.extend(known.map(|it| (id, Rc::new(it))));
+                    let picture = picture.map(Rc::new);
+                    this.songs.insert(id, ReadSong { version, picture });
                     cx.notify();
                 };
                 this.update(cx, show).ok()?;
@@ -239,11 +252,11 @@ impl Reader {
         Some(Self { songs, rest, peaks })
     }
 
-    /// Without a picture if this Moss cannot read the song.
-    fn next(&mut self) -> Option<(ChangeId, Option<Known>)> {
+    /// The version is available even if this Moss cannot read the song.
+    fn next(&mut self) -> Option<(ChangeId, Version, Option<Known>)> {
         let (id, version) = self.rest.pop()?;
         let song = self.songs.song(id);
-        Some((id, song.map(|it| Known::of(&it, version, &self.peaks))))
+        Some((id, version, song.map(|it| Known::of(&it, &self.peaks))))
     }
 }
 

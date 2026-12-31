@@ -8,7 +8,8 @@ import os
 # Also with MOSS_DRIVE_LANGUAGE=zh-Hans, for the pictures.
 NEW, DELETE = "File > Project Alternatives > New Alternative…", "Delete"
 EDIT = "File > Project Alternatives > Edit Alternatives…"
-if os.getenv("MOSS_DRIVE_LANGUAGE") == "zh-Hans":
+CHINESE = os.getenv("MOSS_DRIVE_LANGUAGE") == "zh-Hans"
+if CHINESE:
     NEW, DELETE = "文件 > 项目备选 > 新建备选…", "删除"
     EDIT = "文件 > 项目备选 > 编辑备选…"
 # The names that they have in this story.
@@ -35,6 +36,11 @@ def listens(player, on):
     player.until(f"listening together {str(on).lower()} ")
 
 
+def is_slower(player, bpm):
+    text = f"慢 {bpm} BPM" if CHINESE else f"{bpm} BPM slower"
+    player.do(f'wait-for #alternative-difference "{text}" 30')
+
+
 def playhead(player):
     player.do("clock clock.txt")
     return float((player.folder / "clock.txt").read_text(encoding="utf8").split()[3])
@@ -58,8 +64,13 @@ opens(anna, "#alternative-tab-1", "Slow")
 sees(ben, ANNA, ' in "Slow"')
 anna.do("wait-for #go-there-1", "wait-idle", "shot away.png")
 ben.do("wait-for #go-there-1", "wait-idle", "shot away.png",
-       "move #alternative-tab-1", "wait-for #alternative-card", "wait-idle", "shot card.png",
-       "move 700,560", "wait-gone #alternative-card", "key space")
+       "move #alternative-tab-1", "wait-for #alternative-card 30")
+is_slower(ben, 36)
+for tempo in (90, 84):
+    anna.do("double 621,53", "key cmd-a", f"type {tempo}", "key enter",
+            f'wait-state "tempo {tempo} " 30')
+    is_slower(ben, 120 - tempo)
+ben.do("wait-idle", "shot card.png", "move 700,560", "wait-gone #alternative-card", "key space")
 ben.until("\ntransport playing true ")
 before = playhead(ben)
 opens(ben, "#go-there-1", "Slow")

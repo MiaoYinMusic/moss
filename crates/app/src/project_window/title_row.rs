@@ -121,6 +121,9 @@ impl ProjectWindow {
             .take_if(|(id, _)| !all.iter().any(|it| it.id == *id && !it.is_gone));
         all.retain(|it| !it.is_gone || it.id == open);
         let has_tabs = all.len() > 1;
+        if !has_tabs {
+            self.title_row.card = None;
+        }
         let room = f32::from(window.viewport_size().width) - 2.0 * SIDE;
         let longest = if has_tabs { room / 3.0 } else { room };
         let name = widgets::text("song-name", song.clone())
@@ -198,6 +201,9 @@ impl ProjectWindow {
         let more = |count: usize| t!("{count} More", count);
         let more_width = width_of(&more(all.len()), FontWeight::NORMAL, window);
         let (shown, longest) = fit(&widths, room, more_width + MORE);
+        self.title_row.card.take_if(|(id, _)| {
+            renamed == Some(*id) || !shown.iter().any(|&place| all[place].id == *id)
+        });
         let rest = all.iter().enumerate();
         let rest = rest.filter(|(place, _)| !shown.contains(place));
         self.title_row.rest = rest.map(|(_, it)| it.clone()).collect();

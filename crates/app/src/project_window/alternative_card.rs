@@ -31,7 +31,7 @@ const DISTANCE: f32 = 6.0;
 pub enum Card {
     /// It comes if the pointer stays there.
     Waiting { _rest: Task<()> },
-    /// With the last change when it came.
+    /// With the last change to show before the first read.
     Shown(ChangeId),
     /// A button was pressed. The next one comes when the pointer has left the tab.
     Gone,
@@ -150,8 +150,11 @@ impl ProjectWindow {
     fn show_card(&mut self, id: ChangeId, cx: &mut Context<Self>) {
         let last = (self.document.read(cx).session().editor()).last_change(id);
         self.title_row.card = Some((id, Card::Shown(last)));
-        self.alternatives.update(cx, |it, _| it.want());
         cx.notify();
+    }
+
+    pub(super) fn shows_card(&self, cx: &Context<Self>) -> bool {
+        matches!(self.title_row.card, Some((_, Card::Shown(_)))) && !self.has_dialog(cx)
     }
 
     pub(super) fn render_card(
@@ -175,8 +178,8 @@ impl ProjectWindow {
         let difference = known
             .zip(main)
             .and_then(|(it, main)| difference(&it.picture, &main.picture));
-        // So the time belongs to the picture. A new one comes in a moment.
-        let when = date(known.map_or(*last, |it| it.last_change()));
+        // The date comes from the same read as the picture.
+        let when = date(pictures.last_change(it.id).unwrap_or(*last));
         let time = small(when.clone())
             .debug_selector(move || format!("alternative-card-date-{when}"))
             .flex_none()
