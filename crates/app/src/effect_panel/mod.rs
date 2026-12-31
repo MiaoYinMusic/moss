@@ -198,6 +198,8 @@ pub enum PanelEvent {
         category: &'static str,
         replace: bool,
     },
+    /// Why the files of the presets have not changed, while no browser is open that says it.
+    Complain(String),
     /// The preset of the slot has another name now.
     NamePreset {
         slot: u128,
@@ -957,16 +959,19 @@ impl Panel {
             .then(|| cx.new(|_| SpectrumView::default()));
         let is_whole = matches!(data.effect, Face::Midi(_));
         let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
-        let list: Option<(library::Draw, _)> = match family {
+        let (draw, picture): (library::Draw, _) = match family {
             _ if data.effect == Face::Instrument(Instrument::WaveSynth) => {
-                Some((wave::preset_sketch, wave::PLACES))
+                (wave::preset_sketch, wave::PLACES.sizes.sketch)
             }
             // The browser is at the same side on all pages of a window.
-            Some(family) => Some((family.sketch, (family.sizes)(open)[0].preset_places())),
-            None => None,
+            Some(family) => {
+                let places = (family.sizes)(open)[0].preset_places();
+                (family.sketch, places.sizes.sketch)
+            }
+            // Only for the name on the button, which has no pictures.
+            None => (|_, _| sketch::Sketch::default(), (0., 0.)),
         };
-        let catalog = list
-            .and_then(|(draw, places)| library::watch(data.effect, draw, places.sizes.sketch, cx));
+        let catalog = library::watch(data.effect, draw, picture, cx);
         let family = family.map(|family| {
             let live =
                 cx.new(|cx| Live::new(family, parameters.read(cx).values(), &data, open, alive));

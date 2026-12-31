@@ -687,6 +687,12 @@ fn an_agent_saves_finds_loads_and_deletes_a_reverb_preset() {
     let slot = &strip["plug_ins"][0]["id"];
     let name = "Quiet Space";
     let save = json!({"do":"save_preset","slot":slot,"name":name,"good_for":"Close voices"});
+    // Ours have one, as their rows say.
+    let mut with = save.clone();
+    with["category"] = json!("Vocals");
+    let refused = act(&mut d, &mut s, with).unwrap_err().text;
+    let says = "Presets that you save for Reverb have no category. Leave it out.";
+    assert!(refused.ends_with(says), "{refused}");
     assert_eq!(act(&mut d, &mut s, save).unwrap()["preset"], name);
     let search = json!({"kind":"presets","slot":"Reverb","search":"close voices"});
     let rows = read(&mut d, &mut s, search.clone());

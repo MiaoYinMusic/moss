@@ -495,6 +495,26 @@ fn saving_and_starring_in_one_window_refreshes_the_other_and_steps_wrap(cx: &mut
     rig.borrow_mut().close();
 }
 
+/// The star beside the name is there without the browser, which has a place for the reason.
+#[gpui::test]
+fn the_window_of_the_song_hears_why_a_star_could_not_be_written(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    // No file can be made where a folder is.
+    let folder = rig.borrow().profile.folder().join("Presets");
+    std::fs::create_dir(folder.join("favorites.new")).unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (view, cx) = open(cx, initial, &example::REVERB, Layout::EFFECT, None);
+    let mut events = cx.events(&view);
+    click(cx, "star-Close Booth");
+    let told = events.try_recv();
+    let Ok(PanelEvent::Complain(why)) = &told else {
+        panic!("{told:?}");
+    };
+    assert!(why.starts_with("Moss couldn’t save the favorites"), "{why}");
+    rig.borrow_mut().close();
+}
+
 /// The arrows work at once, before the files are read again.
 #[gpui::test]
 fn a_window_that_is_opened_again_has_its_presets(cx: &mut TestAppContext) {
@@ -945,7 +965,7 @@ fn the_names_of_our_presets_are_in_the_language_of_the_window(cx: &mut TestAppCo
     let (view, cx) = open(cx, initial, &preview::DRUMS, Layout::LOW, None);
     cx.read(|cx| {
         let panel = view.read(cx).get(slot.raw()).unwrap().panel.read(cx);
-        assert_eq!(panel.preset_chosen(), ("明亮俱乐部".into(), false));
+        assert_eq!(panel.preset_chosen(cx), ("明亮俱乐部".into(), false));
     });
     let said = say(cx);
     assert!(said.contains("明亮俱乐部") && !said.contains("Bright Club"));

@@ -805,6 +805,44 @@ fn an_own_preset_that_cannot_be_written_says_why_in_the_browser(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_star_that_cannot_be_written_says_why_also_without_the_browser(cx: &mut TestAppContext) {
+    let test = "wave_presets::a_star_that_cannot_be_written_says_why_also_without_the_browser";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, _) = opened(cx);
+    click(&mut r, "preset-name");
+    save_as(&mut r, "Copper");
+    press(&mut r, "escape");
+    assert!(!r.is_shown("search-presets"));
+    // No file can be made where a folder is.
+    let folder = r.parts.profile.folder().join("Presets");
+    let obstruction = folder.join("favorites.new");
+    std::fs::create_dir(&obstruction).unwrap();
+    let reason = std::fs::File::create(obstruction).unwrap_err();
+    let problem = format!("Moss couldn’t save the favorites: {reason}");
+    let banner = |r: &Rig| {
+        r.cx.read(|cx| {
+            let banner = r.document.read(cx).notices.banner();
+            banner.map(|it| it.text.to_string())
+        })
+    };
+    click(&mut r, "star-Copper");
+    let told = banner(&r).unwrap();
+    assert!(told.starts_with(&problem), "{told}");
+    assert!(!files(&r).named(WAVE, "Copper").unwrap().is_starred);
+
+    // The browser has a place for it.
+    r.document.update(r.cx, |w, _| w.notices.dismiss());
+    click(&mut r, "preset-name");
+    assert!(!r.is_shown("preset-problem"));
+    click(&mut r, "star-Copper");
+    assert!(r.is_shown("preset-problem"));
+    assert!(said(&mut r).contains(problem.as_str()));
+    assert_eq!(banner(&r), None);
+}
+
+#[gpui::test]
 fn bounce_and_export_dialogs_keep_the_trial_before_rendering(cx: &mut TestAppContext) {
     if !has_wave_synth(
         "wave_presets::bounce_and_export_dialogs_keep_the_trial_before_rendering",

@@ -686,6 +686,72 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
     }
 }
 
+/// An agent can save one for any device, also under the name of one of ours, which it hides then.
+#[gpui::test]
+fn the_window_of_every_device_knows_when_an_own_preset_has_been_changed(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    let track = r.project(|p| p.tracks_in_order()[1].id);
+    let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
+    let instruments = instruments.map(Face::Instrument);
+    let midi = MidiEffect::ALL.map(Face::Midi);
+    let effects = Effect::ALL.iter().copied().map(Face::Fx);
+    let turn = |r: &mut Rig, slot, knobs: &[_]| {
+        r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.turn_knobs(slot, knobs).unwrap());
+        });
+        r.tick();
+        r.frames();
+    };
+    for face in instruments.into_iter().chain(midi).chain(effects) {
+        let Some(ours) = face.presets().first() else {
+            continue;
+        };
+        // With two of them at an end, no preset of ours is the same.
+        let ends = |end| {
+            let knobs = ours.knobs().into_iter().take(2);
+            let at = |(id, _)| (id, Some(face.parameter(id).unwrap().from_unit(end)));
+            knobs.map(at).collect::<Vec<_>>()
+        };
+        for name in ["My Own", ours.name.as_str()] {
+            let slot = r.document.update(r.cx, |w, cx| {
+                w.with_session(cx, |s| match face {
+                    Face::Instrument(kind) => s.insert_instrument(track, kind).unwrap(),
+                    Face::Midi(effect) => s.insert_midi_effect(track, effect, None).unwrap(),
+                    Face::Fx(effect) => s.insert_effect(track, effect, None).unwrap(),
+                })
+            });
+            turn(&mut r, slot, &ends(1.));
+            r.document.update(r.cx, |w, cx| {
+                w.with_session(cx, |s| {
+                    let saved = s.save_instrument_preset(slot, name, "", None, true);
+                    saved.unwrap()
+                });
+            });
+            r.shell.update(r.cx, |s, cx| s.open_plugin(slot, cx));
+            r.tick();
+            r.frames();
+            let edited = format!("{name} (Edited)");
+            let shows = |r: &mut Rig, label: &str| {
+                let said = super::wave_synth::said(r);
+                let tree: serde_json::Value = serde_json::from_str(&said).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap().values();
+                let labels = nodes.filter_map(|node| node["aria"]["label"].as_str());
+                let is_name = |label: &&str| *label == name || *label == edited;
+                let labels: Vec<_> = labels.filter(is_name).collect();
+                assert_eq!(labels, [label], "{}", face.name());
+            };
+            shows(&mut r, name);
+            turn(&mut r, slot, &ends(0.)[..1]);
+            shows(&mut r, &edited);
+            r.document.update(r.cx, |w, cx| {
+                w.with_session(cx, |s| s.remove_plugin(slot).unwrap());
+            });
+            r.tick();
+            r.frames();
+        }
+    }
+}
+
 #[gpui::test]
 fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let mut r = file_drag::project(cx);

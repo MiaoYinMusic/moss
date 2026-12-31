@@ -893,6 +893,9 @@ impl ProjectWindow {
                 });
                 crate::effect_panel::refresh_presets(cx);
             }
+            PanelEvent::Complain(ref why) => {
+                self.document.update(cx, |w, cx| w.complain(why, cx));
+            }
             // A held value is local. If it keeps a trial, the next tick reports that edit.
             PanelEvent::Turn {
                 finished: false, ..

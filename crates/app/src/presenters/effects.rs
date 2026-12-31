@@ -227,6 +227,7 @@ impl Effects {
             | PanelEvent::Remove(..)
             | PanelEvent::Map(..) => session.keep_tried()?,
             PanelEvent::TryPreset { .. }
+            | PanelEvent::Complain(..)
             | PanelEvent::KeepTried { .. }
             | PanelEvent::Play(..)
             | PanelEvent::Release(..)
