@@ -37,6 +37,7 @@ pub(in crate::effect_panel) const HELD: u32 = 0xc7ff90; // A grip in the hand.
 pub(in crate::effect_panel) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
 const OUTLINE: u32 = 0x0c100f; // Around a grip.
 pub(in crate::effect_panel) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
+const WHOLE_RANGE: f32 = 160.; // How far a hand pulls from one end to the other, as at a knob.
 const DISC: u32 = 0x17191a; // The shadow under the knob.
 const MARK: u32 = 0x666b6c; // A short tick around a large knob.
 pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc and long ticks.
@@ -206,8 +207,32 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         side: Side::Right,
         has_grip: true,
         ink: INK,
+        handle: None,
         bounds: None,
     }
+}
+
+/// The name of something that has no grip, such as a layer of a sound that ends at `at`. A hand
+/// pulls the name itself up and down.
+pub(in crate::effect_panel) fn name_to_pull(
+    params: &Parameters,
+    at: Pos,
+    id: u16,
+    key: String,
+) -> Name {
+    let pull = Pull::new(key, None, Some((id, WHOLE_RANGE)));
+    let tip = grip_tip(params, &pull);
+    let face = div()
+        .size_full()
+        .rounded(px(3.))
+        .cursor(Way::Up.cursor())
+        .hover(|s| s.bg(rgba(0xffffff18)));
+    let handle = params.handle(face, pull.says(tip)).occlude();
+    Name {
+        handle: Some(handle),
+        ..name(params, at, &[id])
+    }
+    .without_grip()
 }
 
 /// What a grip says under the pointer.
