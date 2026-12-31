@@ -81,6 +81,8 @@ pub(super) struct Layout {
     pub(super) rows: [f32; 3],
     pub(super) browser: BrowserAt,
     preset_width: f32,
+    /// From the top of the stage to the preset.
+    preset_inset: f32,
 }
 
 impl Layout {
@@ -92,8 +94,10 @@ impl Layout {
     pub(super) const NARROW_PLAIN: Self = Self::new(560., [292., 124., 0.], BrowserAt::Below);
     pub(super) const LARGE: Self =
         Self::new(900., [388., 124., 88.], BrowserAt::Right).with_preset_width(306.);
-    pub(super) const LOW: Self =
-        Self::new(900., [248., 100., 60.], BrowserAt::Right).with_preset_width(306.);
+    pub(super) const LOW: Self = Self {
+        preset_inset: 6.,
+        ..Self::new(900., [248., 100., 60.], BrowserAt::Right).with_preset_width(306.)
+    };
 
     pub(super) const fn new(width: f32, rows: [f32; 3], browser: BrowserAt) -> Self {
         let mut height = TITLE + 10. + SIDE;
@@ -115,6 +119,10 @@ impl Layout {
             rows,
             browser,
             preset_width: 278.,
+            preset_inset: match browser {
+                BrowserAt::Below => 7.,
+                BrowserAt::Right => 10.,
+            },
         }
     }
 
@@ -166,16 +174,8 @@ impl Layout {
     /// The preset name, star and steps go at the left of this row.
     pub(super) fn preset_row(self) -> Frame {
         let (x, y, w, _) = self.stage();
-        let inset = match self.browser {
-            BrowserAt::Below => 7.,
-            BrowserAt::Right => 10.,
-        };
-        (
-            x + SIDE,
-            y + inset,
-            (w - 2. * SIDE).min(self.preset_width),
-            30.,
-        )
+        let width = (w - 2. * SIDE).min(self.preset_width);
+        (x + SIDE, y + self.preset_inset, width, 30.)
     }
 
     /// The right end of the stage row, beside the preset controls.
