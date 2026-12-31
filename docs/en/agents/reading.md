@@ -77,7 +77,7 @@ Each category returns up to 100 entries. All share one `skip`. Add `region`, as 
 
 ## Transients and tempo
 
-In `read flex`, `items` lists flex markers and source frame numbers. After analysis, `hits` lists transients in the first pass, numbered from 1. As in quantization, a marker and transients within 20 ms on either side count as one. Both lists share `skip` and return up to 100 entries each per page. Check `more` and `more_hits` separately.
+In `read flex`, `items` lists flex markers and source frame numbers. After analysis, `hits` lists transients in the first pass, numbered from 1. As in quantization, a marker and transients within 20 ms on either side count as one. Each list returns up to 100 entries per page. `more` counts remaining markers and `more_hits` counts remaining hits. When either count is positive, pass the returned `skip` to continue both lists.
 
 In `look` and `read project`, `bpm` gives the opening tempo. With multiple tempo points, `bpm_at_playhead` gives the current tempo at the playhead. Time signatures use `[bar, time signature]`. If a change shortens the preceding bar, Moss includes its actual length, as in `["3","3/4",{"previous_bar_length":"2 beats"}]`.
 
@@ -93,7 +93,7 @@ One region can span pages. For multiple regions, `defaults` lists omitted fields
 
 For large projects, `look` sets `compact:true`. Regions keep only their IDs, positions, lengths and links to shared notes. Plug-ins and sends may appear only as counts. Use `read strip` and `read region` for details.
 
-Long lists normally have 100 entries per page. History has its own limit. For a single region, notes, controllers and transients each allow 500 entries per page. `skip` starts at 0. Parallel lists share one `skip`. The largest remaining count determines `more`.
+Long lists normally have 100 entries per page. History has its own limit. `skip` starts at 0. Parallel lists share one `skip`. In `read region` for a single region, notes, controllers and transients each allow 500 entries per page. The largest of their remaining counts determines `more`.
 
 Continue an overview with `read project`. Continue a track’s region list with `read strip` for that track. A region’s `notes` counts only notes starting within the trimmed range. Number those notes from 1 in read order. Count controllers separately.
 
