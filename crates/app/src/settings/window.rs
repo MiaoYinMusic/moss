@@ -66,10 +66,11 @@ impl InputTest {
         if input.buffers == self.input.buffers {
             self.without_buffer += 1;
         } else {
-            // A long buffer takes several polls. While nothing arrives, they do not count.
+            // A long buffer takes several polls. Before the first one, and while nothing arrives,
+            // they do not count.
             self.with_buffer += match self.without_buffer {
-                QUIET.. => 1,
-                polls => polls + 1,
+                polls if self.with_buffer > 0 && polls < QUIET => polls + 1,
+                _ => 1,
             };
             self.without_buffer = 0;
         }
@@ -3134,9 +3135,29 @@ mod tests {
         rig.devices.levels.replace(Some(vec![0.0]));
         rig.click("Audio");
         rig.click("test-input");
+        rig.tick();
         for poll in 1..=QUIET {
             assert!(!rig.shows("input-quiet"), "{poll}");
             rig.devices.stalled.set(poll % 2 == 1);
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
+    }
+
+    /// Bluetooth headphones can take seconds until their first buffer.
+    #[gpui::test]
+    fn the_time_until_a_device_begins_is_no_silence(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        rig.devices.stalled.set(false);
+        for poll in 1..=QUIET {
+            assert!(!rig.shows("input-quiet"), "{poll}");
             rig.tick();
         }
         assert!(rig.shows("input-quiet"));
