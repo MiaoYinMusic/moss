@@ -20,7 +20,7 @@ An interface can spread its channels over several Core Audio streams, and the nu
 | `fewer-pairs` | 2 2 2 2 2 2 | 2 2 2 2 | 2 2 2 |
 | `fewer-channels` | 12 | 8 | 6 |
 
-`stereo` stores 32-bit floating point, the others 24-bit whole numbers. Each has a stereo output that throws its sound away. Input channel 1 plays 400 Hz, and each next one 50 Hz more, with a peak of 0.25. The tones depend only on the time of the device, so a gap shows as a jump in the wave.
+`stereo` stores 32-bit floating point, the others 24-bit whole numbers. Each has a stereo output that throws its sound away. Input channel 1 plays 401 Hz, and each next one 50 Hz more, with a peak of 0.25. The tones depend only on the time of the device, so a gap shows as a jump in the wave. Together they repeat only after a whole second.
 
 To add a shape, add a row to `shapes.h`. The driver, the command and the check all read it.
 
@@ -67,11 +67,9 @@ python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, and changes the sample rate and the buffer size. It looks for the right tone in the bounce of each recording. It does not count single gaps there, `check.py` does that. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
+`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, and changes the sample rate and the buffer size, also while the input is open. It looks for the right tone in the bounce of each recording. It does not count single gaps there, `check.py` does that. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
 
 In a virtual Mac, the timers of Moss sometimes stand still for seconds or minutes while it records. The playhead goes on, but the recorded region stops growing and the script gets no answer. The cause is not known. After three minutes the step fails with “expected a reply”, and `sample.txt` shows what Moss was doing. Run that step again. If it fails there twice, Moss hangs.
-
-`--only buffer-size-while-open` is not part of the whole run, because Moss can still stop answering there.
 
 A driven Moss opens no other input than this interface. `app.py` sets `MOSS_DRIVE_VIRTUAL_INTERFACE=1`, see [UI tests](ui-tests.md#run-one-story).
 

@@ -88,6 +88,7 @@ const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-
 const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
 const STOP_FIRST: &str = "Stop recording first, and then choose another input.";
+const STOP_BEFORE_SIZE: &str = "Stop recording first, and then choose another buffer size.";
 const DISCONNECTED: &str = "The input was disconnected. Reconnect it or choose another input in \
                             the settings.";
 /// Elsewhere, Moss cannot read yet what it would record.
@@ -1081,6 +1082,8 @@ impl Recording {
                  then press R."
             });
         } else if lost > 0.0 {
+            // A short one would round to nothing.
+            let lost = lost.max(0.01);
             core.notice(format!(
                 "{lost:.2} seconds of the recording are silent, because the {computer} was too busy. \
                  Close other apps or choose a larger buffer.",
@@ -1263,23 +1266,57 @@ impl Recording {
         if changes_input || (uses_default && core.preferences.default_input != new.default_input) {
             return Err(SessionError::say(STOP_FIRST));
         }
+        if core.preferences.buffer_frames != new.buffer_frames && self.is_recording_audio() {
+            return Err(SessionError::say(STOP_BEFORE_SIZE));
+        }
         Ok(())
     }
 
-    /// The input device, its channel or the delay are different.
+    /// Closes the input, before anything opens with another buffer size, and returns its ID.
+    ///
+    /// On a Mac, an open input would get a buffer of the new size, and then its callback in
+    /// coreaudio-rs asks Core Audio for the format. That waits for whoever changes the size, who
+    /// waits for the callback, so Moss would stand still for good.
+    ///
+    /// Until it is open again, it counts as lost: no other one takes its place.
+    pub fn close_for_new_size(&mut self, core: &mut Core) -> Option<String> {
+        if core.is_offline || self.input_is_fed {
+            return None;
+        }
+        // It may have failed since the last tick.
+        if self.check_connection(core) {
+            self.route(core);
+        }
+        let input = self.input.take()?;
+        let id = input.info().id.clone();
+        self.lost = Some(Lost {
+            id: id.clone(),
+            looked: Instant::now(),
+        });
+        Some(id)
+    }
+
+    /// The new buffer size has failed, and the old one is back.
+    pub fn reopen_closed(&mut self, core: &mut Core) {
+        self.remind_of_lost(core);
+        self.route(core);
+    }
+
+    /// The input device, its channel, the buffer size or the delay are different. `closed` is
+    /// the input that was closed for that.
     pub fn preferences_changed(
         &mut self,
         core: &mut Core,
         old: &Preferences,
+        closed: Option<&str>,
     ) -> Result<(), SessionError> {
-        if let Some(id) = self.input_to_open(core, old) {
+        if let Some(id) = input_to_open(&core.preferences, old, closed) {
+            let id = id.map(str::to_owned);
             self.change_input(core, id.as_deref())?;
+            self.lost = None;
         }
         if let Some(input) = &mut self.input {
             correct(input, &core.preferences);
-        }
-        if old.input != core.preferences.input {
-            self.lost = None;
         }
         if old.default_input != core.preferences.default_input {
             self.levels
@@ -1298,20 +1335,6 @@ impl Recording {
         }
         self.route(core);
         Ok(())
-    }
-
-    /// The one for the new preferences: its ID, or `None` for what the system uses. No answer if
-    /// all can stay as it is.
-    fn input_to_open(&self, core: &Core, old: &Preferences) -> Option<Option<String>> {
-        let new = &core.preferences;
-        if old.input != new.input {
-            return Some(new.input.clone());
-        }
-        // One that is away gets the new size when it comes back. The system can use another one by
-        // now than the one that is open, and nobody has chosen that.
-        let open = self.input.as_ref().filter(|input| input.is_connected())?;
-        let is_new_size = old.buffer_frames != new.buffer_frames && !self.is_recording_audio();
-        is_new_size.then(|| Some(open.info().id.clone()))
     }
 
     /// Takes this one instead of the one that is open, unless nobody needs any.
@@ -1466,7 +1489,8 @@ impl Recording {
         Ok(())
     }
 
-    /// Before somebody arms or monitors a track. The first notice may be long gone.
+    /// Before somebody arms or monitors a track, because the first notice may be long gone, and
+    /// after another buffer size has failed.
     fn remind_of_lost(&mut self, core: &mut Core) {
         if self.lost.is_some() && !self.is_recording_audio() && !self.bring_back(core, find_input) {
             core.notice(DISCONNECTED);
@@ -1877,6 +1901,20 @@ struct Lost {
 }
 
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// The input for the `new` preferences: its ID, or `None` for what the system uses. No answer if
+/// the open one stays. `closed` is the one that was closed for another buffer size.
+fn input_to_open<'a>(
+    new: &'a Preferences,
+    old: &Preferences,
+    closed: Option<&'a str>,
+) -> Option<Option<&'a str>> {
+    match old.input == new.input {
+        // The system can use another one by now, and nobody has chosen that.
+        true => closed.map(Some),
+        false => Some(new.input.as_deref()),
+    }
+}
 
 /// Only this one. Tests never open a device.
 fn find_input(core: &Core, id: &str) -> Option<AudioInput> {
