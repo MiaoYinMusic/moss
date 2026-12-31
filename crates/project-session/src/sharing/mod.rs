@@ -1676,6 +1676,12 @@ fn is_from_here(core: &Core, invite: &Invite) -> bool {
 /// [`STILL_CROSSED`] in a closed alternative.
 fn still_crossed_in(core: &Core, id: ChangeId, person: PersonId) -> String {
     let who = core.editor.name_of(person);
+    if id == ChangeId::MAIN {
+        return format!(
+            "{who} is recording, and has made an edit in Main that does not fit together \
+             with another one. Wait until they stop, and try again."
+        );
+    }
     let alternative = core.alternative_name(id);
     format!(
         "{who} is recording, and has made an edit in “{alternative}” that does not fit together \

@@ -11840,6 +11840,9 @@ msgstr "{who} 接手了“{track}”上的{items}。"
 msgid "{who} is recording on “{track}”. Wait until the recording is finished."
 msgstr "{who} 正在“{track}”上录音。请等录音结束。"
 
+msgid "{who} is recording, and has made an edit in Main that does not fit together with another one. Wait until they stop, and try again."
+msgstr "{who} 正在录音，对方在主版本中的一项编辑和另一项编辑有冲突。请等对方录完再试。"
+
 msgid "{who} is recording, and has made an edit in “{alternative}” that does not fit together with another one. Wait until they stop, and try again."
 msgstr "{who} 正在录音，对方在“{alternative}”中的一项编辑和另一项编辑有冲突。请等对方录完再试。"
 
