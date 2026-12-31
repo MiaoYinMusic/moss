@@ -1868,12 +1868,7 @@ fn an_edit_that_waits_for_the_disk_is_not_sent() {
 fn a_new_tempo_waits_for_the_disk_without_a_jump() {
     let mut player = Player::new(What::Notes, How::Straight);
     let (_server, mut carla) = share(&mut player);
-    player.rig.follow(true);
-    carla.follow(true);
-    let both = [&mut player.rig, &mut carla];
-    crate::support::until(both, "both are there", |rigs| {
-        rigs.iter().all(|rig| rig.follow_state().is_following)
-    });
+    follow_each_other(&mut player.rig, &mut carla);
     player.rig.play_from(0);
     let both = [&mut player.rig, &mut carla];
     crate::support::until(both, "both play", |rigs| {
@@ -1899,6 +1894,8 @@ fn a_new_tempo_waits_for_the_disk_without_a_jump() {
 }
 
 fn follow_each_other(ben: &mut Rig, carla: &mut Rig) {
+    // If a tick takes long, the clock of the server waits as the sound cards do.
+    crate::support::GOES_ON.set(moss_sharing::test_relay::pass);
     ben.follow(true);
     carla.follow(true);
     crate::support::until([ben, carla], "both are there", |rigs| {
