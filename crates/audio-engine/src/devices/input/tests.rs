@@ -422,6 +422,105 @@ fn lost_buffers_become_silence_of_the_same_length() {
     assert_eq!(take.handle().frames(), 700);
 }
 
+/// Buffers of 128 frames take 2.7 ms at 48 kHz.
+const SMALL: u64 = 128;
+
+/// When this frame comes out of the hardware, if the clock is off by `shift` nanoseconds.
+fn time_of(frame: u64, shift: i64) -> u64 {
+    let nanos = 1_000_000_000 + (frame as f64 / RATE * 1e9) as u64;
+    host_time_from_nanos(nanos.saturating_add_signed(shift))
+}
+
+/// macOS leaves out less than 5 ms when a small buffer is late, and says so before the next one.
+/// Without silence in its place, all that follows was a little early, each time a little more.
+#[test]
+fn short_lost_buffers_become_silence_of_the_same_length() {
+    let (mut input, mut feed) =
+        Engine::offline(Plan::default(), RATE).open_offline_input(RATE, 1, Duration::ZERO);
+    let mut take = input.start_take(MONO);
+    let mut has_lost = false;
+    for number in 0..100 {
+        if number % 10 == 5 {
+            has_lost = true;
+            continue;
+        }
+        if std::mem::take(&mut has_lost) {
+            feed.overload();
+        }
+        let mut buffer = [0.25; SMALL as usize];
+        if number == 99 {
+            buffer[0] = 1.0;
+        }
+        feed.feed(&buffer, time_of(number * SMALL, 0));
+    }
+    let samples = read_all(&mut take);
+    assert_eq!(samples.len() as u64, 100 * SMALL);
+    let click = samples.iter().position(|sample| *sample == 1.0);
+    assert_eq!(click, Some(99 * SMALL as usize));
+    let lost = 5 * SMALL as usize..6 * SMALL as usize;
+    assert!(samples[lost].iter().all(|sample| *sample == 0.0));
+    assert_eq!(take.handle().lost_frames(), 10 * SMALL);
+}
+
+/// Silence in a good recording would be worse than a short hole that nobody has filled.
+#[test]
+fn a_shaky_clock_loses_nothing() {
+    // How far the clock is off, and whether macOS says now and then that a buffer was late.
+    for (jitter, has_overloads) in [(2_400_000, false), (600_000, true)] {
+        let (mut input, mut feed) =
+            Engine::offline(Plan::default(), RATE).open_offline_input(RATE, 1, Duration::ZERO);
+        let mut take = input.start_take(MONO);
+        let mut fed = Vec::new();
+        for number in 0..3_000 {
+            if has_overloads && number % 7 == 0 {
+                feed.overload();
+            }
+            let shift = match number * 7_919 % 3 {
+                0 => jitter,
+                1 => 0,
+                _ => -jitter,
+            };
+            let buffer = [(number + 1) as f32; SMALL as usize];
+            // And the clock of the device is slower than that of the computer.
+            let drift = (number * SMALL) as f64 / RATE * 200e-6;
+            feed.feed(
+                &buffer,
+                time_of(number * SMALL, shift + (drift * 1e9) as i64),
+            );
+            fed.extend(buffer);
+        }
+        assert!(read_all(&mut take) == fed, "{jitter} ns");
+        assert_eq!(take.handle().lost_frames(), 0, "{jitter} ns");
+    }
+}
+
+/// One report is about one hole. The buffers after it are as shaky as ever.
+#[test]
+fn an_overload_counts_for_the_next_buffer_only() {
+    let (mut input, mut feed) =
+        Engine::offline(Plan::default(), RATE).open_offline_input(RATE, 1, Duration::ZERO);
+    let mut take = input.start_take(MONO);
+    feed.overload();
+    for number in 0..100 {
+        // Late by more than half a buffer, but not one after another.
+        let shift = if number % 2 == 1 { 2_400_000 } else { 0 };
+        feed.feed(&[0.5; SMALL as usize], time_of(number * SMALL, shift));
+    }
+    assert_eq!(read_all(&mut take).len() as u64, 100 * SMALL);
+    assert_eq!(take.handle().lost_frames(), 0);
+}
+
+/// Only macOS says it before the buffer that comes late.
+#[test]
+fn an_overload_of_the_device_reaches_the_next_buffer() {
+    let (input, _feed) = bare_input(1);
+    let (monitor, shared) = (&input.monitor, &input.shared);
+    let denied = AtomicBool::new(false);
+    stream_error(ErrorKind::Xrun, monitor, shared, &denied);
+    assert_eq!(shared.overloaded.load(Relaxed), cfg!(target_os = "macos"));
+    assert!(input.is_connected());
+}
+
 #[test]
 fn a_reader_that_is_too_slow_loses_sound_but_not_its_place() {
     let (mut input, mut feed) = bare_input(2);
