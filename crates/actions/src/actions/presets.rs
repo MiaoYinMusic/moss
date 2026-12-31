@@ -9,9 +9,23 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::Act;
 use super::effects::{OLD_PRESETS, nearest};
+use super::{Act, Action, action};
 use crate::{Problem, action_context::ActionContext, jobs::Work};
+
+const GROUP: &str = "Presets";
+pub(super) const ACTIONS: &[Action] = &[
+    action::<SavePreset>(
+        "save_preset",
+        GROUP,
+        r#"{"slot":"s1","name":"Close Voice","good_for":"Quiet verses"}"#,
+    ),
+    action::<EditPreset>(
+        "edit_preset",
+        GROUP,
+        r#"{"device":"Compressor","preset":"Close Voice","starred":true}"#,
+    ),
+];
 
 /// What needs the session. The files are no part of the song, so undo leaves them alone.
 pub(crate) enum PresetWork {
@@ -29,7 +43,7 @@ pub(crate) enum PresetWork {
 /// Undo does not take it back.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SavePreset {
+struct SavePreset {
     slot: String,
     name: String,
     /// A category from read presets. Required when the device has categories.
@@ -63,8 +77,8 @@ impl Act for SavePreset {
 pub(crate) struct EditPreset {
     /// Name from read presets.
     preset: String,
-    /// Built-in device name. Wave Synth if left out.
-    device: Option<String>,
+    /// Built-in device name.
+    device: String,
     /// The new name. Songs keep the old one.
     name: Option<String>,
     starred: Option<bool>,
@@ -121,7 +135,7 @@ impl PresetWork {
                 report["preset"] = json!(name);
             }
             Self::Edit(edit) => {
-                let device = edit.device.as_deref().unwrap_or("Wave Synth").trim();
+                let device = edit.device.trim();
                 let device = FactoryDevice::named(device).ok_or_else(|| {
                     let names = FactoryDevice::all().map(|it| it.name().to_owned());
                     Problem::new(format!(

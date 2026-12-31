@@ -1518,7 +1518,7 @@ fn wave_synth_requests(seed: u64, counts: &mut Counts) {
 
     let save = json!({"do":"save_preset","slot":slot,"name":"Mine","category":"Pad"});
     counts.send(&mut desk, &mut rig, save);
-    let star = json!({"do":"edit_preset","preset":"Mine","starred":true});
+    let star = json!({"do":"edit_preset","device":"Wave Synth","preset":"Mine","starred":true});
     counts.send(&mut desk, &mut rig, star);
     let mine = rig
         .instrument_presets()

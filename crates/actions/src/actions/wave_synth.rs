@@ -14,7 +14,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::effects::{nearest, title};
-use super::presets::{EditPreset, SavePreset};
 use super::{Act, Action, action, nullable};
 use crate::{Problem, action_context::ActionContext, short_ids::Thing};
 
@@ -34,16 +33,6 @@ pub(super) const ACTIONS: &[Action] = &[
         "move_effect_inside",
         GROUP,
         r#"{"slot":"s1","effect":"Reverb","position":1}"#,
-    ),
-    action::<SavePreset>(
-        "save_preset",
-        GROUP,
-        r#"{"slot":"s1","name":"Slow Wobble","category":"Bass"}"#,
-    ),
-    action::<EditPreset>(
-        "edit_preset",
-        GROUP,
-        r#"{"preset":"Slow Wobble","starred":true}"#,
     ),
 ];
 

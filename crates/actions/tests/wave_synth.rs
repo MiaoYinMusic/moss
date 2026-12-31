@@ -84,16 +84,7 @@ fn agents_are_told_of_it() {
             .contains(&json!("category"))
     );
     let edit = schema("edit_preset");
-    assert_eq!(
-        edit["properties"]["device"]["description"],
-        "Built-in device name. Wave Synth if left out."
-    );
-    assert!(
-        !edit["required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("device"))
-    );
+    assert_eq!(edit["required"], json!(["preset", "device"]));
     let built_in = read(&mut d, &mut s, json!({"kind":"plugins"}))["built_in"].take();
     let four = json!(["Synth", "Wave Synth", "Drums", "Sampler"]);
     assert_eq!(built_in["instruments"], four);
@@ -530,7 +521,7 @@ fn an_agent_renames_stars_and_deletes() {
     let save = json!({"do":"save_preset","slot":slot,"name":"Qualm","category":"Keys"});
     act(&mut d, &mut s, save).unwrap();
     let edit = |with: Value| {
-        let mut action = json!({"do":"edit_preset","preset":"Qualm"});
+        let mut action = json!({"do":"edit_preset","device":"Wave Synth","preset":"Qualm"});
         let fields = action.as_object_mut().unwrap();
         fields.extend(with.as_object().unwrap().clone());
         action
@@ -667,7 +658,7 @@ fn a_new_name_and_a_star_come_together_or_not_at_all() {
     let slot = act(&mut d, &mut s, add()).unwrap()["slot"].clone();
     let save = json!({"do":"save_preset","slot":slot,"name":"Qualm","category":"Keys"});
     act(&mut d, &mut s, save).unwrap();
-    let edit = |preset: &str, name: &str, starred: bool| json!({"do":"edit_preset","preset":preset,"name":name,"starred":starred});
+    let edit = |preset: &str, name: &str, starred: bool| json!({"do":"edit_preset","device":"Wave Synth","preset":preset,"name":name,"starred":starred});
     let row = |d: &mut ActionRunner, s: &mut Rig| {
         let [row] = <[Value; 1]>::try_from(presets(d, s, json!({"search":"qualm"}))).unwrap();
         (row["name"].clone(), row["starred"] == true)

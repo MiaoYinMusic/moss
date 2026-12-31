@@ -213,7 +213,7 @@ Wave Synth 有 40 个波表，能推动自己的旋钮。“Synth”始终是原
 | 操作 | 作用 |
 | --- | --- |
 | `save_preset` | 将 `slot` 的声音以 `name` 存为该设备的预置。名称已经存在时会失败，除非写 `replace:true`。设备有预置类别时给出 `category`。可以用 `good_for` 简单说明用途 |
-| `edit_preset` | 给出 `preset` 和设备名称 `device`，省略设备时用 Wave Synth。可以换 `name`、改 `starred`，或用 `delete:true` 把文件移到废纸篓 |
+| `edit_preset` | 给出 `preset` 和设备名称 `device`，例如 Reverb。可以换 `name`、改 `starred`，或用 `delete:true` 把文件移到废纸篓 |
 
 `save_preset` 和 `edit_preset` 要单独发送。预置文件存在本机配置里，撤销不会改动这些文件。用 `replace:true` 取代文件或移到废纸篓前，先问用户。自带预置可以加星标，也可以换个名称存成自己的预置。
 
