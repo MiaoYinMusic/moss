@@ -89,13 +89,15 @@ pub(super) fn curve(points: &[Pos], width: f32, color: impl Into<Background>) ->
     Some((line.build().ok()?, color.into()))
 }
 
-/// A cycle of a sound, small in a list.
-pub(super) fn sketch(cycle: &[f32], color: Hsla) -> gpui::Canvas<()> {
+/// Where the values of a cycle, from -1 to 1, stand in a small picture. Both sides of it are 1.
+pub(super) fn cycle_places(cycle: &[f32]) -> impl Iterator<Item = (f32, f32)> {
     let last = cycle.len().saturating_sub(1).max(1) as f32;
-    let cycle = cycle.iter().enumerate();
-    let places: Vec<_> = cycle
-        .map(|(n, y)| (n as f32 / last, 0.5 - 0.42 * y))
-        .collect();
+    (cycle.iter().enumerate()).map(move |(n, y)| (n as f32 / last, 0.5 - 0.42 * y))
+}
+
+/// A cycle of a sound, small in a card or a menu.
+pub(super) fn sketch(cycle: &[f32], color: Hsla) -> gpui::Canvas<()> {
+    let places: Vec<_> = cycle_places(cycle).collect();
     canvas(
         |_, _, _| (),
         move |b: Rect, (), w, _| {
@@ -121,10 +123,16 @@ pub(super) fn straight(points: &[Pos], width: f32, color: impl Into<Background>)
 /// The surface between a line and the ground.
 pub(super) fn below(points: &[Pos], ground: Pixels, color: impl Into<Background>) -> Option<Shape> {
     let (first, last) = (points.first()?, points.last()?);
+    let ends = [first, last].map(|end| point(end.x, ground));
+    filled(&[&ends[..1], points, &ends[1..]].concat(), color)
+}
+
+/// The surface inside of these points.
+pub(super) fn filled(points: &[Pos], color: impl Into<Background>) -> Option<Shape> {
+    let (first, rest) = points.split_first()?;
     let mut line = PathBuilder::fill();
-    line.move_to(point(first.x, ground));
-    points.iter().for_each(|point| line.line_to(*point));
-    line.line_to(point(last.x, ground));
+    line.move_to(*first);
+    rest.iter().for_each(|point| line.line_to(*point));
     line.close();
     Some((line.build().ok()?, color.into()))
 }

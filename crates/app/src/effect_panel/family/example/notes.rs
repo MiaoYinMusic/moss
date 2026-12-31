@@ -3,11 +3,11 @@
 
 use super::super::*;
 use crate::piano_roll::key_name;
-use drawing::sketch;
 use live::Picture;
 use parts::Frame;
 use parts::look::{GREEN, Ring::*, datum, detail_card, knob_row, open_card, signal};
 use parts::notes::{Keys, Marks, Touch, range_grips};
+use sketch::Sketch;
 use std::rc::Rc;
 
 const SCALE: u16 = 3030;
@@ -31,7 +31,7 @@ pub(in crate::effect_panel) const NOTES: Family = Family {
     cards,
     notes,
     live: || Box::new(Notes),
-    sketch: |_| Vec::new(),
+    sketch: |_, _| Sketch::default(),
 };
 
 pub(in crate::effect_panel) fn set_limits(data: &mut PanelData) {
@@ -102,7 +102,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let on = !panel.data.bypassed;
     let [range, track] = card_frames(layout);
     let slope = (params.value(KEY_TRACK) / 127.) as f32;
-    let line = sketch(&[-slope, slope], signal(on, GREEN));
+    let line = drawing::sketch(&[-slope, slope], signal(on, GREEN));
     let fields = LIMITS.map(|id| div().flex_1().min_w_0().child(datum(params, id)));
     div()
         .child(knob_row(

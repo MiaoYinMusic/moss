@@ -6,8 +6,10 @@ use crate::presenters::{effects::Effects, support::Rig};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{SlotId, TrackKind, UndoScope};
 use moss_project_session::instrument_presets::InstrumentPresets;
+use sketch::Sketch;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const REVERB: Face = Face::Fx(Effect::Reverb);
 const DRUMS: Face = Face::Instrument(Instrument::Drums);
@@ -222,7 +224,7 @@ fn turning_a_midi_knob_keeps_the_trial_before_the_turn_is_finished(cx: &mut Test
         title: |_, _, _| vec![],
         stage: |_, _, _| div(),
         cards: |_, _, _| div(),
-        sketch: |_| Vec::new(),
+        sketch: |_, _| Sketch::default(),
         ..preview::DRUMS
     };
     let mut rig = Rig::untitled("Anna");
@@ -531,6 +533,102 @@ fn a_window_that_is_opened_again_has_its_presets(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_small_picture_fits_its_list(cx: &mut TestAppContext) {
+    let rig = Rig::without_project("Mei");
+    cx.update(|cx| library::install(&rig.profile, cx));
+    let compressor = Face::Fx(Effect::Compressor);
+    let windows = [
+        (
+            compressor,
+            &example::dynamics::DYNAMICS,
+            Layout::EFFECT,
+            82.,
+        ),
+        (REVERB, &example::REVERB, Layout::EFFECT, 82.),
+        (
+            Face::Fx(Effect::Gain),
+            &preview::NARROW,
+            Layout::NARROW,
+            82.,
+        ),
+        (DRUMS, &preview::DRUMS, Layout::LARGE, 40.),
+        (DRUMS, &preview::DRUMS, Layout::LOW, 40.),
+    ];
+    for (device, family, layout, width) in windows {
+        let sound = Sound {
+            device: Some(device),
+            ..Sound::default()
+        };
+        let data = preview::data(device, 7, sound);
+        let (view, cx) = open(cx, data, family, layout, None);
+        click(cx, "preset-name");
+        let row = cx.debug_bounds("preset-0").unwrap();
+        let picture = cx.debug_bounds("preset-sketch-0").unwrap();
+        assert_eq!(picture.size, size(px(width), px(21.)), "{device:?}");
+        assert_eq!(row.right() - picture.right(), px(4.), "{device:?}");
+        assert!(picture.top() >= row.top() && picture.bottom() <= row.bottom());
+        cx.read(|cx| {
+            let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+            for listed in panel.preset_list(cx).iter() {
+                let places: Vec<_> = listed.sketch.places().collect();
+                let name = &listed.preset.name;
+                assert!(!places.is_empty(), "{name}");
+                for (x, y) in places {
+                    let is_inside = (0. ..=width).contains(&x) && (0. ..=21.).contains(&y);
+                    assert!(is_inside, "{x}, {y} of {name}");
+                }
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn the_pictures_of_a_list_are_made_once(cx: &mut TestAppContext) {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    const COUNTED: Family = Family {
+        sketch: |_, _| {
+            MADE.fetch_add(1, Relaxed);
+            Sketch::default()
+        },
+        ..example::REVERB
+    };
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (view, cx) = open(cx, initial, &COUNTED, Layout::EFFECT, None);
+    let count = cx.read(|cx| {
+        let panel = view.read(cx).get(slot.raw()).unwrap().panel.read(cx);
+        panel.preset_list(cx).len()
+    });
+    assert_eq!(MADE.load(Relaxed), count);
+
+    click(cx, "preset-name");
+    let list = center(cx, line(&rig, "Close Booth"));
+    for (down, is_at_first) in [(4000., true), (-4000., false)] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(down))),
+            ..Default::default()
+        });
+        paint(cx);
+        assert_eq!(cx.debug_bounds("preset-0").is_some(), is_at_first);
+        assert_eq!(MADE.load(Relaxed), count);
+    }
+
+    // The files are read again, and one of them has another sound now.
+    let mut changed = rig.borrow_mut();
+    changed.turn_knobs(slot, &[(2, Some(1.7))]).unwrap();
+    changed
+        .save_instrument_preset(slot, "Halo Verse", "", None, true)
+        .unwrap();
+    drop(changed);
+    click(cx, "preset-name");
+    click(cx, "preset-name");
+    assert_eq!(MADE.load(Relaxed), count + 1);
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
 fn the_right_browser_changes_shelves_and_leaves_the_knobs_below_it(cx: &mut TestAppContext) {
     let rig = Rig::without_project("Mei");
     cx.update(|cx| library::install(&rig.profile, cx));
@@ -585,7 +683,7 @@ fn family_shelves_only_list_groups_in_use_and_follow_the_group_order() {
             .find(|it| it.category() == category)
             .unwrap()
             .clone(),
-        sketch: vec![],
+        sketch: Sketch::default(),
     });
     assert_eq!(
         presets::shelves(DRUMS, &listed),
@@ -596,7 +694,7 @@ fn family_shelves_only_list_groups_in_use_and_follow_the_group_order() {
         .into_iter()
         .map(|preset| library::Listed {
             preset,
-            sketch: vec![],
+            sketch: Sketch::default(),
         })
         .collect();
     assert_eq!(presets::shelves(DRUMS, &ungrouped), [All, Favorites, Own]);
@@ -637,7 +735,7 @@ fn the_browser_returns_to_all_when_its_open_group_disappears(cx: &mut TestAppCon
     list.update(cx, |list, cx| {
         *list = Arc::new(vec![library::Listed {
             preset: bass,
-            sketch: vec![],
+            sketch: Sketch::default(),
         }]);
         cx.notify();
     });
@@ -692,7 +790,7 @@ fn the_sampler_note_sits_below_its_shelves_with_an_eight_point_bottom_inset(
         title: |_, _, _| vec![],
         stage: |_, _, _| div(),
         cards: |_, _, _| div(),
-        sketch: |_| vec![],
+        sketch: |_, _| Sketch::default(),
         ..preview::DRUMS
     };
     let face = Face::Instrument(Instrument::Sampler);

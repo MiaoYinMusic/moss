@@ -8,6 +8,7 @@ use parts::Frame;
 use parts::look::{GREEN, Ring::*, SILVER, Slot, Way, double, grip_at, knob_row, lit_card};
 use parts::tags::names;
 use pull::Pull;
+use sketch::{Ink, Sketch};
 
 const THRESHOLD: u16 = 0;
 const AUTO_RELEASE: u16 = 5;
@@ -23,16 +24,32 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
     cards,
     notes: |_| BTreeMap::new(),
     live: || Box::new(Dynamics::default()),
-    sketch: |values| {
-        (0..32)
-            .map(|n| {
-                let input = f64::from(n) / 31. * 60. - 60.;
-                let output = moss_effects::compressor_curve(&|id| values[&id], input);
-                (1. + output / 30.).clamp(-1., 1.) as f32
-            })
-            .collect()
-    },
+    sketch,
 };
+
+/// Its curve, and beside it what it takes away from a hit.
+fn sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
+    let value = |id| values[&id];
+    let (third, high) = (width * 0.33, height - 3.);
+    let unit = |n: u8| f64::from(n) / 26.;
+    let curve = (0..=26).map(|n| {
+        let output = moss_effects::compressor_curve(&value, 48. * unit(n) - 48.);
+        let up = (1. + output / 48.).clamp(0., 1.) as f32;
+        (1. + third * unit(n) as f32, height - 2. - high * up)
+    });
+    let times: Vec<_> = (0..=26).map(|n| 0.56 * unit(n)).collect();
+    let hit = |t: f64| if t < 0.15 { -6. } else { -48. };
+    let after = moss_effects::answer(Effect::Compressor, &value, 12_000., &times, &hit, None);
+    let reduction = (0..=26).zip(after).map(|(n, slice)| {
+        let down = (slice.reduction / 14.).clamp(0., 1.);
+        let (left, wide) = (third + 6., width - third - 8.);
+        (left + wide * unit(n) as f32, 2. + (height - 5.) * down)
+    });
+    Sketch::default()
+        .line(vec![(1., height - 2.), (1. + third, 1.)], 1., Ink::Behind)
+        .line(curve.collect(), 1.5, Ink::Front)
+        .line(reduction.collect(), 1.4, Ink::Front)
+}
 
 fn plot(layout: Layout) -> Frame {
     let (x, y, w, h) = layout.stage();

@@ -1,11 +1,12 @@
 //! Family frames for hidden tests and screenshots.
 
 use super::*;
-use drawing::{sketch, spot, straight};
+use drawing::{spot, straight};
 use live::{Picture, Wants};
 use parts::look::{GREEN, Ring::*, Slot, Way, choice, detail_card, grip_at, knob_row, signal};
 use parts::tags::names;
 use pull::Pull;
+use sketch::Sketch;
 
 pub(in crate::effect_panel) mod dynamics;
 pub(in crate::effect_panel) mod notes;
@@ -22,15 +23,17 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
     cards,
     notes,
     live: || Box::new(Reverb::default()),
-    sketch: |v| {
-        (0..32)
-            .map(|i| {
-                let t = i as f32 / 32.;
-                (t * 74.).sin() * (1. - t).powf(2. / v[&DECAY] as f32)
-            })
-            .collect()
-    },
+    sketch: |values, size| Sketch::wave(&tail(values), size),
 };
+
+fn tail(values: &BTreeMap<u16, f64>) -> Vec<f32> {
+    (0..32)
+        .map(|i| {
+            let t = i as f32 / 32.;
+            (t * 74.).sin() * (1. - t).powf(2. / values[&DECAY] as f32)
+        })
+        .collect()
+}
 
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) const OTHERS: Family = Family {
@@ -122,8 +125,8 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     ];
     let [tone, texture] = Layout::split(layout.cards(), None);
     let color = signal(on, GREEN);
-    let tail = sketch(&(REVERB.sketch)(params.values()), color);
-    let taps = sketch(&[0., 1., -0.8, 0.7, -0.5, 0.4, -0.3, 0.2, 0.], color);
+    let tail = drawing::sketch(&tail(params.values()), color);
+    let taps = drawing::sketch(&[0., 1., -0.8, 0.7, -0.5, 0.4, -0.3, 0.2, 0.], color);
 
     div()
         .child(knob_row(layout.knobs(), n!("Reverb"), params, on, dials))

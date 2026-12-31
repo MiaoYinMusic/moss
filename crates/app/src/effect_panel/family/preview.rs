@@ -4,6 +4,7 @@ use super::*;
 use crate::widgets::parameters::value_of;
 use live::{Picture, Wants};
 use parts::look::{Ring, Slot, knob_row};
+use sketch::{Ink, Sketch};
 
 pub(in crate::effect_panel) const NARROW: Family = Family {
     sizes: |_| const { &[Layout::NARROW.with_preset_width(228.)] },
@@ -19,7 +20,7 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
         ))
     },
     live: || Box::new(Gain::default()),
-    sketch: gain_sketch,
+    sketch: |values, size| Sketch::wave(&gain_sketch(values), size),
     ..example::REVERB
 };
 
@@ -193,8 +194,23 @@ fn drums_cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         )
 }
 
-fn drum_sketch(values: &BTreeMap<u16, f64>) -> Vec<f32> {
-    (0..4).flat_map(|i| pad_sketch(values, i)).collect()
+/// How four drums die away.
+fn drum_sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
+    let pad = width / 4.;
+    (0..4).fold(Sketch::default(), |sketch, n| {
+        let decay = (values[&(2101 + 5 * n)] / 100.) as f32;
+        let level = |t: f32| 0.45 * height * (1. - t).powf(2. / decay);
+        let side = |i: u8, sign: f32| {
+            let t = f32::from(i) / 9.;
+            (
+                pad * (f32::from(n) + 0.9 * t),
+                0.5 * height + sign * level(t),
+            )
+        };
+        let above = (0..10).map(|i| side(i, -1.));
+        let below = (0..10).rev().map(|i| side(i, 1.));
+        sketch.surface(above.chain(below).collect(), Ink::Front)
+    })
 }
 
 fn pad_sketch(values: &BTreeMap<u16, f64>, pad: u16) -> Vec<f32> {

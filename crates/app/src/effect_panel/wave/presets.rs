@@ -1,6 +1,7 @@
 //! The Wave Synth's preset frames, sound card and wavetable preparation.
 
 use super::super::presets::{Coming, FormPlaces, Places, Shelves, Sizes, category_name};
+use super::super::sketch::Sketch;
 use super::*;
 use moss_project_session::wave_synth::{is_prepared, prepare, table_sketch};
 
@@ -25,14 +26,18 @@ pub(in crate::effect_panel) const PLACES: Places = Places {
 pub(super) const NAME: Frame = (26., 56., 480., 32.);
 const MACRO: f32 = 90.;
 
-pub(in crate::effect_panel) fn preset_sketch(values: &BTreeMap<u16, f64>) -> Vec<f32> {
+pub(in crate::effect_panel) fn preset_sketch(
+    values: &BTreeMap<u16, f64>,
+    size: (f32, f32),
+) -> Sketch {
     let [a, b] = [0, 1].map(oscillator_id);
     let id = if values[&a] == 0. && values[&b] != 0. {
         b
     } else {
         a
     };
-    table_sketch(values[&(id + 1)] as usize, values[&(id + 2)], 64)
+    let cycle = table_sketch(values[&(id + 1)] as usize, values[&(id + 2)], 64);
+    Sketch::wave(&cycle, size)
 }
 
 impl Panel {

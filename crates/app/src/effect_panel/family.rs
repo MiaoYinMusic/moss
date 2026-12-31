@@ -46,8 +46,8 @@ pub(super) struct Family {
     pub(super) notes: fn(&Shown) -> BTreeMap<u16, Note>,
     /// Makes the part that draws what is heard in this window.
     pub(super) live: fn() -> Box<dyn Alive>,
-    /// A small picture of a sound in the list of presets, from -1 to 1.
-    pub(super) sketch: fn(&BTreeMap<u16, f64>) -> Vec<f32>,
+    /// A small picture of a sound in the list of presets, for the size that it has there.
+    pub(super) sketch: library::Draw,
 }
 
 impl Family {
@@ -219,7 +219,10 @@ impl Layout {
             row: 28.,
             background: Some(background),
             buttons: Some(buttons),
-            sizes: Sizes::FAMILY,
+            sizes: match self.browser {
+                BrowserAt::Below => Sizes::BELOW,
+                BrowserAt::Right => Sizes::RIGHT,
+            },
         }
     }
 }

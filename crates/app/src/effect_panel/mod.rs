@@ -66,6 +66,7 @@ mod parts;
 mod presets;
 mod pull;
 mod reveal;
+mod sketch;
 mod spectrum;
 mod wave;
 
@@ -928,13 +929,16 @@ impl Panel {
         };
         let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
             .then(|| cx.new(|_| SpectrumView::default()));
-        let sketch: Option<library::Sketch> =
-            if data.effect == Face::Instrument(Instrument::WaveSynth) {
-                Some(wave::preset_sketch)
-            } else {
-                family.map(|family| family.sketch)
-            };
-        let catalog = sketch.and_then(|sketch| library::watch(data.effect, sketch, cx));
+        let list: Option<(library::Draw, _)> = match family {
+            _ if data.effect == Face::Instrument(Instrument::WaveSynth) => {
+                Some((wave::preset_sketch, wave::PLACES))
+            }
+            // The browser is at the same side on all pages of a window.
+            Some(family) => Some((family.sketch, (family.sizes)(open)[0].preset_places())),
+            None => None,
+        };
+        let catalog = list
+            .and_then(|(draw, places)| library::watch(data.effect, draw, places.sizes.sketch, cx));
         let family = family.map(|family| {
             let live =
                 cx.new(|cx| Live::new(family, parameters.read(cx).values(), &data, open, alive));
