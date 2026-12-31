@@ -110,6 +110,26 @@ fn a_window_sees_which_pads_are_hit() {
     assert_eq!(rig.drums_shown(gain), None);
 }
 
+/// A hand on a pad in a window. The old panel of the Drums does not say how hard.
+#[test]
+fn a_pad_sounds_as_loud_as_it_is_struck() {
+    let mut rig = Rig::new("Anna");
+    let slot = drums(&mut rig, [KICK; 4]);
+    rig.until("the drums play", |rig| {
+        rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    // From the first question on, the device says what it does.
+    rig.drums_shown(slot);
+    for (velocity, heard) in [(Some(1), 1), (Some(64), 64), (Some(127), 127), (None, 110)] {
+        rig.play_pad(slot, SNARE, velocity).unwrap();
+        rig.play_for(Duration::from_millis(100));
+        assert_eq!(rig.drums_shown(slot).unwrap().velocities[1], heard);
+        rig.release_pad(slot, SNARE);
+        rig.play_for(Duration::from_millis(100));
+        assert!(rig.held_keys().next().is_none());
+    }
+}
+
 /// Where every knob stands, also those that the song does not name.
 fn stands(rig: &Rig, slot: SlotId) -> Vec<(u16, f64)> {
     let knobs = Instrument::Drums.parameters().iter();

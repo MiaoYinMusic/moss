@@ -236,6 +236,7 @@ impl Effects {
             PanelEvent::TryPreset { .. }
             | PanelEvent::KeepTried { .. }
             | PanelEvent::Play(..)
+            | PanelEvent::Release(..)
             | PanelEvent::Preview(..)
             | PanelEvent::StopSample(..)
             | PanelEvent::DropSamples(..)
@@ -252,8 +253,12 @@ impl Effects {
                 session.set_midi_chord(SlotId::from_raw(slot), key, notes)
             }
             PanelEvent::Preset(slot, i) => session.load_preset(SlotId::from_raw(slot), i),
-            PanelEvent::Play(slot, key, down) => {
-                session.play_pad(SlotId::from_raw(slot), key, down)
+            PanelEvent::Play(slot, key, velocity) => {
+                session.play_pad(SlotId::from_raw(slot), key, velocity)
+            }
+            PanelEvent::Release(slot, key) => {
+                session.release_pad(SlotId::from_raw(slot), key);
+                Ok(())
             }
             PanelEvent::Preview(id, down) => {
                 session.preview_zone(id, down);

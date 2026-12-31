@@ -255,7 +255,7 @@ impl Panel {
                                 cx.emit(PanelEvent::edit(p.data.slot, edit));
                             }
                             p.selection.pad = i;
-                            p.play(key, true, cx);
+                            p.strike(key, None, cx);
                         }),
                     );
                     body = body.child(
@@ -657,7 +657,7 @@ impl Panel {
                         cx.emit(PanelEvent::Preview(id, false));
                     }
                     if let Some(key) = p.sounding {
-                        p.play(key, false, cx);
+                        p.release(key, cx);
                     }
                     if let Some(t) = p.selection.trim.take()
                         && t.preview != t.initial

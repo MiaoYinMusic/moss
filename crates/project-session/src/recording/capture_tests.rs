@@ -357,12 +357,12 @@ fn a_keyboard_still_counts_while_the_mouse_holds_a_pad() {
     rig.select_track(Some(track));
     rig.play();
     wait(&mut rig, 160);
-    rig.play_pad(slot, 48, true).unwrap();
+    rig.play_pad(slot, 48, None).unwrap();
     let key = 60;
     let down = Message::NoteOn { key, velocity: 90 };
     send(&rig, 1, rig.host_time(), down);
     wait(&mut rig, 160);
-    rig.play_pad(slot, 48, false).unwrap();
+    rig.release_pad(slot, 48);
     rig.capture_midi().unwrap();
     assert_eq!(heard(&rig, track), [60]);
     assert!(heard(&rig, pad).is_empty());
@@ -377,11 +377,11 @@ fn a_typed_key_can_go_up_while_the_mouse_holds_a_pad() {
     wait(&mut rig, 160);
     on(&mut rig, 60);
     wait(&mut rig, 160);
-    rig.play_pad(slot, 48, true).unwrap();
+    rig.play_pad(slot, 48, None).unwrap();
     off(&mut rig, 60);
     let at = rig.playhead().round() as Ticks;
     wait(&mut rig, 320);
-    rig.play_pad(slot, 48, false).unwrap();
+    rig.release_pad(slot, 48);
     rig.capture_midi().unwrap();
     let notes = rig.project().performance(track).notes;
     assert_eq!((notes.len(), notes[0].end), (1, at));

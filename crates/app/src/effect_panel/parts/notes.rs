@@ -3,11 +3,11 @@
 use super::{Frame, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour};
 use crate::effect_panel::pull::Pull;
-use crate::effect_panel::{Pos, Rect};
+use crate::effect_panel::{Panel, Pos, Rect};
 use crate::widgets::{self, parameters::Parameters};
 use gpui::{
-    App, Div, Hsla, MouseButton, PathBuilder, Pixels, Window, canvas, div, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, size,
+    App, Context, Div, Hsla, MouseButton, PathBuilder, Pixels, Window, canvas, div,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
 
 use std::cell::Cell;
@@ -144,12 +144,28 @@ pub(in crate::effect_panel) struct Touch {
     pub id: &'static str,
     pub keys: Keys,
     pub cursor: Option<u8>,
-    /// Gets the key that is pressed and how far down it was hit, from 0 to 1. Gets it again with
-    /// `None` when the hand lets go, wherever that is.
+    /// Gets the key that is pressed and its velocity, which is higher near the foot of the key.
+    /// Gets it again with `None` when the hand lets go, wherever that is.
     pub play: Rc<Play>,
 }
 
-type Play = dyn Fn(u8, Option<f32>, &mut App);
+type Play = dyn Fn(u8, Option<u8>, &mut App);
+
+/// The device of this window plays what is touched.
+pub(in crate::effect_panel) fn sounding(cx: &Context<Panel>) -> Rc<Play> {
+    let view = cx.weak_entity();
+    Rc::new(move |key, velocity, cx| {
+        let play = |p: &mut Panel, cx: &mut Context<Panel>| match velocity {
+            Some(_) => p.strike(key, velocity, cx),
+            None => p.release(key, cx),
+        };
+        view.update(cx, play).ok();
+    })
+}
+
+fn velocity(strength: f32) -> u8 {
+    (strength * 127.).round().clamp(1., 127.) as u8
+}
 
 #[derive(Default)]
 struct Finger {
@@ -215,7 +231,7 @@ impl RenderOnce for Touch {
                         finger.down = Some(key);
                         cx.notify();
                     });
-                    play(key, Some(depth), cx);
+                    play(key, Some(velocity(depth)), cx);
                 }
             })
             .child(canvas(|_, _, _| (), paint).size_full())

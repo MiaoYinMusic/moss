@@ -175,7 +175,8 @@ fn a_key_ends_once_whatever_takes_its_picture_from_the_hand(cx: &mut TestAppCont
         let mut downs = || {
             let all = std::iter::from_fn(|| events.try_recv().ok());
             let keys = all.filter_map(|event| match event {
-                PanelEvent::Play(7, _, is_down) => Some(is_down),
+                PanelEvent::Play(7, ..) => Some(true),
+                PanelEvent::Release(7, _) => Some(false),
                 _ => None,
             });
             keys.collect::<Vec<_>>()
@@ -556,10 +557,11 @@ fn another_alternative_gets_nothing_of_a_key(cx: &mut TestAppContext) {
     paint(cx);
     let mut downs = Vec::new();
     while let Ok(event) = events.try_recv() {
-        let PanelEvent::Play(7, _, is_down) = event else {
-            panic!("{event:?} is for the other alternative");
-        };
-        downs.push(is_down);
+        downs.push(match event {
+            PanelEvent::Play(7, ..) => true,
+            PanelEvent::Release(7, _) => false,
+            _ => panic!("{event:?} is for the other alternative"),
+        });
     }
     assert_eq!(downs, [true, false]);
 }
