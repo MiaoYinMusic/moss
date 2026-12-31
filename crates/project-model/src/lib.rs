@@ -44,7 +44,10 @@ pub use project::sampler_zones::{
 };
 
 pub use alternatives::{AllSongs, Alternative};
-pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
+pub use change::{
+    Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT, newest_format,
+    offer_stack_regions,
+};
 pub use change_table::Document;
 pub use conflicts::{EditConflict, Outcome};
 pub use edit::{

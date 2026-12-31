@@ -75,7 +75,7 @@ impl Editor {
     ) -> Result<ClipId, EditError> {
         check_range(start, length)?;
         let found = self.find_track(track)?;
-        check_kind(found, TrackKind::Instrument)?;
+        self.check_notes_track(found)?;
         if let Some(slot) = self.project.instrument(sound_from)
             && self.is_foreign(slot)
         {
@@ -309,7 +309,7 @@ impl Editor {
         end: Ticks,
     ) -> Result<Clip, EditError> {
         let mut clip = self.find_clip(clip)?;
-        check_kind(self.find_track(clip.track)?, TrackKind::Instrument)?;
+        self.check_notes_track(self.find_track(clip.track)?)?;
         self.check_notes(clip.source)?;
         if clip.looped == Loop::Off && end > clip.end() {
             check_range(clip.start, end - clip.start)?;
@@ -685,7 +685,10 @@ impl Editor {
         (layer, layer_offset): (i64, Ticks),
     ) -> Result<(), EditError> {
         let destination = self.find_track(target.track)?;
-        check_kind(destination, clip.kind)?;
+        match clip.kind {
+            TrackKind::Instrument => self.check_notes_track(destination)?,
+            kind => check_kind(destination, kind)?,
+        }
         let reversed = clip.reverse
             && clip.chosen.is_none()
             && crate::FlexMode::allows_reverse(destination.flex);

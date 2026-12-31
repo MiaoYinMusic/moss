@@ -52,7 +52,7 @@ struct Status {
     called_at: i64,
     /// An audio track beside the one of the instrument.
     also_recording: Option<TrackId>,
-    /// The newest changes that it reads. See [`moss_project_model::NEWEST_FORMAT`].
+    /// The newest changes that it reads. See [`moss_project_model::newest_format`].
     formats: u8,
     /// Where I am, if that is not Main. Then everything above except `formats` is empty: an
     /// older Moss takes it for something that happens in Main.
@@ -127,7 +127,8 @@ impl People {
                 continue;
             }
             let read = Status::read(&person.status);
-            let older = read.is_some_and(|(it, _)| it.formats < moss_project_model::NEWEST_FORMAT);
+            let older =
+                read.is_some_and(|(it, _)| it.formats < moss_project_model::newest_format());
             let (status, knows_only_main) = read.unwrap_or_default();
             older_joined |= older && !self.others.get(&id).is_some_and(|other| other.older);
             others.insert(
@@ -272,7 +273,7 @@ impl People {
             is_playing: core.transport.playing,
             playhead: core.shared_playhead(),
         };
-        let formats = moss_project_model::NEWEST_FORMAT;
+        let formats = moss_project_model::newest_format();
         if place.alternative != ChangeId::MAIN {
             return Status {
                 formats,

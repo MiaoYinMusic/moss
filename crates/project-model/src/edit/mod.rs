@@ -156,6 +156,20 @@ impl Editor {
         self.project.track(id).ok_or(EditError::NoSuchTrack(id))
     }
 
+    /// Whether regions with notes can lie there: on an instrument track, or on the main track
+    /// of a Summing Stack. What lies there already can move also after the last subtrack has left.
+    pub fn check_notes_track(&self, track: &Track) -> Result<(), EditError> {
+        let is_main = || {
+            track.kind == TrackKind::Bus
+                && (!self.project.subtracks(track.id).is_empty()
+                    || !self.project.placed_on(track.id).is_empty())
+        };
+        match crate::change::offers_stack_regions() && is_main() {
+            true => Ok(()),
+            false => check_kind(track, TrackKind::Instrument),
+        }
+    }
+
     fn find_clip(&self, id: ClipId) -> Result<Clip, EditError> {
         let clip = self.project.clip(id);
         clip.cloned().ok_or(EditError::NoSuchClip(id))
