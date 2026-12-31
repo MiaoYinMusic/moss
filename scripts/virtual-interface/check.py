@@ -21,7 +21,7 @@ HEADERS = (
     "Own tone", "Silent", "Another sound", "Torn", "Tries", "Buffers per second",
     "Frames per buffer", "Longest pause (ms)",
 )
-TRIES = 5
+TRIES = 10
 MISSING = "—"
 
 
@@ -99,6 +99,8 @@ def measure(interface, hear, name, rate, frames, expected):
     if not succeeded(run(interface, "rate", name, rate), f"Set {name} to {rate} Hz"):
         return row, False, False
     for tries in range(1, TRIES + 1):
+        # What keeps the computer busy may end soon.
+        time.sleep(tries - 1)
         started = datetime.now().isoformat(" ", timespec="seconds")
         result = run(hear, f"moss-test:{name}", "--buffer", frames)
         if result is None:

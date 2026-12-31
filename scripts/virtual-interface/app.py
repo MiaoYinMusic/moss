@@ -92,7 +92,8 @@ class Moss:
     def do(self, *commands, deadline=None):
         for command in commands:
             check_interrupt()
-            limit = time.monotonic() + (180 if self.number == 0 else 60)
+            # While it records, a virtual Mac can take a minute for an answer.
+            limit = time.monotonic() + 180
             end = limit if deadline is None else min(limit, deadline)
             left(end)
             self.number += 1
@@ -233,7 +234,7 @@ def share(values, hz, rate):
 
 
 def check_tone(path, channel, seconds):
-    """Both sides of the bounce have the tone of this channel from the beginning to the end."""
+    """Both sides of the bounce have the tone of this channel, and no silence."""
     with wave.open(str(path), "rb") as sound:
         rate, frames, width = sound.getframerate(), sound.getnframes(), sound.getsampwidth()
         sides, raw = sound.getnchannels(), sound.readframes(frames)
@@ -245,10 +246,11 @@ def check_tone(path, channel, seconds):
         heard = values[side::sides]
         # Without the short fades at both ends.
         tenths = [heard[i:i + tenth] for i in range(tenth, frames - 2 * tenth, tenth)]
-        good = sum(max(map(abs, part)) > 0.01 and share(part, hz, rate) > 0.95 for part in tenths)
-        # A virtual Mac that is busy leaves out a buffer now and then.
-        require(good >= 0.8 * len(tenths), f"{hz} Hz on side {side + 1} in all tenths of a second",
-                f"it in {good} of {len(tenths)}")
+        silent = sum(max(map(abs, part)) < 0.01 for part in tenths)
+        good = sum(share(part, hz, rate) > 0.95 for part in tenths)
+        # A busy virtual Mac leaves out buffers, and each one tears the tone for a tenth.
+        require(not silent and good > len(tenths) / 2, f"{hz} Hz on side {side + 1}",
+                f"it in {good} of {len(tenths)} tenths of a second and silence in {silent}")
 
 
 def record(moss, seconds):

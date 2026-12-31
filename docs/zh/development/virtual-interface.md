@@ -52,7 +52,7 @@ python3 -I scripts/virtual-interface/check.py --tools target/virtual-interface \
 
 `check.py` 依次插上每种排列，用 Moss 的方式打开，44.1、48、96 和 192 kHz 时缓冲区是 256 帧，48 kHz 时还试 32、64 和 1024 帧。所有通道都显示出来、都打开了，两秒里放的都是自己的音，中间没有断，才算通过。驱动没有加载时，它以状态 3 结束。
 
-电脑忙的时候可能漏掉一个缓冲区，音就断一下。macOS 会把这件事写进日志。检查会读日志，重做这样的一轮，总共最多五次，次数写在表格的 Tries 一列。macOS 没有解释的断点，立刻算检查失败。
+电脑忙的时候可能漏掉一个缓冲区，音就断一下。macOS 会把这件事写进日志。检查会读日志，重做这样的一轮，总共最多十次，每次多等一会儿，次数写在表格的 Tries 一列。macOS 没有解释的断点，立刻算检查失败。
 
 ## 检查 Moss 的界面
 
@@ -62,7 +62,7 @@ python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡，改采样率和缓冲区大小。每段录音并轨之后，它会检查里面是不是该有的那个音。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
+`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡，改采样率和缓冲区大小。每段录音并轨之后，它会检查里面是不是该有的那个音。这里不数单个的断点，那是 `check.py` 的事。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
 
 `--only buffer-size-while-open` 不在整轮里，因为 Moss 在那里仍可能停止响应。
 

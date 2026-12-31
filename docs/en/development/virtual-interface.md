@@ -52,7 +52,7 @@ python3 -I scripts/virtual-interface/check.py --tools target/virtual-interface \
 
 `check.py` plugs in every shape and opens it as Moss does, at 44.1, 48, 96 and 192 kHz with 256 frames, and at 48 kHz also with 32, 64 and 1024. It passes only if every channel is shown, opened and carries its own tone without a gap for two seconds. It ends with status 3 if the driver is not loaded.
 
-A busy computer can leave out a buffer, and then the tone has a gap. macOS writes that into its log. The check reads it and repeats such a run, up to five times in all. The column “Tries” shows it. A gap that macOS does not explain fails at once.
+A busy computer can leave out a buffer, and then the tone has a gap. macOS writes that into its log. The check reads it and repeats such a run, up to ten times in all, with a longer pause each time. The column “Tries” shows it. A gap that macOS does not explain fails at once.
 
 ## The whole app
 
@@ -62,7 +62,7 @@ python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, and changes the sample rate and the buffer size. It looks for the right tone in the bounce of each recording. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
+`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, and changes the sample rate and the buffer size. It looks for the right tone in the bounce of each recording. It does not count single gaps there, `check.py` does that. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
 
 `--only buffer-size-while-open` is not part of the whole run, because Moss can still stop answering there.
 
