@@ -43,6 +43,13 @@ impl Parameters {
         )
     }
 
+    /// The same over the upper right corner of what it is put into, so far above it. The name has
+    /// its room even if that is a point of a picture.
+    pub fn hand_over_corner(&self, id: u16, above: f32) -> Option<Div> {
+        let room = div().absolute().top(px(-above)).right(px(-3.)).w(px(60.));
+        Some(room.flex().justify_end().child(self.hand_tag(id)?))
+    }
+
     /// The numbers that `draw` has a control for. Nothing of it is seen.
     pub fn drawn_by(&self, draw: impl FnOnce()) -> BTreeSet<u16> {
         // Where a field can be is said by what one sees.
@@ -73,9 +80,10 @@ impl Parameters {
         is_grip: bool,
     ) -> Stateful<Div> {
         let held = ids.iter().find(|&&id| self.hand(id).is_some());
+        let above = if is_grip { 13. } else { 8. };
         let Some(tag) = held
             .filter(|_| self.is_framed)
-            .and_then(|&id| self.hand_tag(id))
+            .and_then(|&id| self.hand_over_corner(id, above))
         else {
             return control;
         };
@@ -85,9 +93,6 @@ impl Parameters {
             .border(px(1.5))
             .border_color(theme::other_hand())
             .rounded(px(if is_grip { 8. } else { 5. }));
-        let top = px(if is_grip { -13. } else { -8. });
-        control
-            .child(frame)
-            .child(tag.absolute().top(top).right(px(-3.)))
+        control.child(frame).child(tag)
     }
 }

@@ -743,7 +743,7 @@ pub(in crate::effect_panel) fn hand_dot() -> Div {
 
 /// The same for a button, which is only as wide as its name: over its upper corner.
 fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
-    hand_tag(params, id).map(|tag| tag.absolute().top(px(-8.)).right(px(-3.)))
+    params.hand_over_corner(id, 8.)
 }
 
 fn field(background: u32, inset: f32, quiet: bool) -> Div {

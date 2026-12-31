@@ -397,8 +397,8 @@ fn oscillator_id(osc: usize) -> u16 {
     4100 + 30 * osc as u16
 }
 
-/// Where one sees this number, or the amount of a pair. Level is in the title of all pages, and the
-/// macros, which count as the first page, are on most of them.
+/// Where one sees this number, or the amount of a pair. The macros count as the first page, and are
+/// on most of them.
 fn page_of(id: u16) -> Page {
     match id {
         ..4100 => match id {
@@ -602,7 +602,9 @@ impl Panel {
     fn has_hand_behind(&self, open: Open) -> bool {
         let now = self.wave;
         let is_far = matches!(now.page, Page::Matrix | Page::Presets);
-        self.hands_of_others().any(|id| match page_of(id) {
+        // Level is in the title of all pages.
+        let mut ids = self.hands_of_others().filter(|id| *id != 4000);
+        ids.any(|id| match page_of(id) {
             // The first page has a door to each part.
             Page::Sound => open.page == Page::Sound && is_far,
             page @ (Page::Effects | Page::Matrix) => open.page == page && now.page != page,

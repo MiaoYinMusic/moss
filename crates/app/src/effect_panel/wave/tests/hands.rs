@@ -50,7 +50,7 @@ fn each_knob_says_whose_hand_it_is_in(cx: &mut TestAppContext) {
     }
 }
 
-/// From each page, a number that is not on it is behind a dot or two.
+/// From each page, a number that is not on it is behind a dot or two, and one that is on it has none.
 #[gpui::test]
 fn a_closed_page_says_that_somebody_is_in_it(cx: &mut TestAppContext) {
     let (panels, cx) = setup_with(with_points_and_a_pair(), cx);
@@ -68,10 +68,16 @@ fn a_closed_page_says_that_somebody_is_in_it(cx: &mut TestAppContext) {
         open(cx, page);
         for &id in &ids {
             hold(&panels, &[id], cx);
-            let is_here = find(cx, format!("hand-{id}")).is_some();
+            let tag = find(cx, format!("hand-{id}"));
+            // All four letters, even at a point that is smaller than them.
             assert!(
-                is_here || has_dot(cx),
-                "{page}: nobody sees that somebody is at {id}"
+                tag.is_none_or(|tag| tag.size.width > px(30.)),
+                "{page}: {id} {tag:?}"
+            );
+            let (is_here, has_dot) = (tag.is_some(), has_dot(cx));
+            assert!(
+                is_here != has_dot,
+                "{page}: {id} here {is_here}, dot {has_dot}"
             );
         }
     }
