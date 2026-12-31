@@ -219,7 +219,7 @@ impl Player {
             How::Cycle => rig.set_cycle(Some((0, BAR)), true),
             How::Punch => rig.set_punch(Some((BEAT, 7 * BEAT)), true).unwrap(),
         }
-        rig.tick();
+        wait_for_first_settings(&mut rig);
         rig.save().unwrap();
         Self {
             before: music(rig.project()),
@@ -311,6 +311,17 @@ impl Player {
         let told = told(&self.rig);
         assert_ne!(music(self.rig.project()), self.before, "{told:?}");
     }
+}
+
+/// Moss writes into the song how a plug-in sounds at first, as soon as a thread has put that on the
+/// disk. Later, it would be an edit that the test does not know of.
+fn wait_for_first_settings(rig: &mut Rig) {
+    wait_for_message([rig], "the song has the first settings", |[rig]| {
+        let project = rig.project();
+        let tracks = project.tracks_in_order().into_iter();
+        let mut slots = tracks.flat_map(|track| project.slots(track.id));
+        slots.all(|slot| slot.state.is_some())
+    });
 }
 
 /// All that was played, without the numbers of the objects. A recovered region of audio lasts
@@ -1409,6 +1420,25 @@ fn edit(player: &mut Player, bar: Ticks) -> Vec<String> {
     music(player.rig.project())
 }
 
+/// It counts once, and so does each render that Moss has made meanwhile: a region gets one when
+/// nobody has changed it for a second.
+#[track_caller]
+fn one_edit_is_unsent(rig: &Rig) {
+    let unsent: Vec<_> = rig.editor().unsent().map(|it| it.label.as_str()).collect();
+    let edits = unsent.iter().filter(|label| !label.starts_with("Render "));
+    assert_eq!(edits.count(), 1, "{unsent:?}");
+    assert_eq!(rig.sharing().unsent, unsent.len(), "{unsent:?}");
+}
+
+/// A render that is ready during a flush is for the next one. That comes after a pause, so the
+/// clock has to go on here.
+fn until_all_is_sent(player: &mut Player, partner: &mut Rig) {
+    let both = [&mut player.rig, partner];
+    crate::support::until(both, "both have all", |[rig, partner]| {
+        rig.sharing().unsent == 0 && rig.editor().document() == partner.editor().document()
+    });
+}
+
 #[test]
 fn the_others_get_an_edit_from_a_slow_disk_after_two_seconds() {
     let mut player = Player::new(What::Notes, How::Straight);
@@ -1475,7 +1505,7 @@ fn an_edit_that_waits_for_the_disk_outlasts_a_server_that_says_no() {
             Disk::SaysYesAfterwards => {}
         }
         player.rig.tick();
-        assert_eq!(player.rig.sharing().unsent, 1, "{disk:?}");
+        one_edit_is_unsent(&player.rig);
 
         server.meanwhile(|project| fs::write(project.join("changes"), whole).unwrap());
         for rig in [&mut player.rig, &mut partner] {
@@ -1491,9 +1521,7 @@ fn an_edit_that_waits_for_the_disk_outlasts_a_server_that_says_no() {
             player.answer(true);
         }
         send_to(&mut player, &mut partner, &song);
-        player.until("the server has it", |s| s.sharing().unsent == 0);
-        let [here, there] = [&player.rig, &partner].map(|rig| rig.editor().document());
-        assert_eq!(here, there, "{disk:?}");
+        until_all_is_sent(&mut player, &mut partner);
     }
 }
 
@@ -1751,7 +1779,7 @@ fn what_is_settled_in_a_closed_alternative_waits_for_the_disk() {
     let song = music(carla.project());
     stays(&mut player, &mut carla, &song);
     assert!(!is_settled_in(&carla.song(), slow));
-    assert_eq!(player.rig.sharing().unsent, 1);
+    one_edit_is_unsent(&player.rig);
     assert!(confirmed(&player.rig) < length);
     player.answer(true);
     let both = [&mut player.rig, &mut carla];
@@ -1825,15 +1853,12 @@ fn closing_says_all_that_a_full_disk_has_refused() {
 fn an_edit_that_waits_for_the_disk_is_not_sent() {
     let mut player = Player::new(What::Notes, How::Straight);
     let (_server, mut partner) = share(&mut player);
-    player.rig.tick();
-    // Moss can have written something by itself, such as the settings of a plug-in at rest.
-    let by_itself = player.rig.sharing().unsent;
     let song = edit(&mut player, 9);
     player.rig.tick();
-    assert!(player.rig.sharing().unsent > by_itself);
+    one_edit_is_unsent(&player.rig);
     player.disk.let_go();
     send_to(&mut player, &mut partner, &song);
-    player.until("the server has it", |s| s.sharing().unsent == 0);
+    until_all_is_sent(&mut player, &mut partner);
 }
 
 /// Everybody counts the beats with the tempo of the song. If the room had the new one before
@@ -2320,7 +2345,7 @@ fn a_song_that_the_disk_has_damaged_can_be_kept_with_save_as() {
 fn a_song_whose_log_was_replaced_says_so_with_the_next_edit() {
     let mut rig = Rig::new("Ben");
     let (track, _) = rig.add_instrument("Keys");
-    rig.tick();
+    wait_for_first_settings(&mut rig);
     let log = rig.song().join("changes.log");
     let older = rig.folder().join("older.log");
     fs::copy(&log, &older).unwrap();
