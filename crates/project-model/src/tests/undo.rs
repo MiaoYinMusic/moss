@@ -2639,11 +2639,12 @@ fn the_history_says_from_where_and_to_where_a_fader_went() {
         assert_eq!(volume(e)[4..], [(now, 2.0), (2.0, now)]);
     }
 
-    // Neither a region nor a new track is a move of a control.
+    // Neither a region nor a new track is a move of a control, not even a copy with a volume.
     let e = &mut band.editors[0];
     let midi = e.synth_track("Serum");
     let clip = e.chords(midi, 0, BAR);
     e.mute_clips(&[clip], true).unwrap();
+    e.duplicate_track(track, |_| true).unwrap();
     assert_eq!(volume(e).len(), 6);
     e.mute_tracks(&[track, midi], true).unwrap();
     let last = e.history().last().unwrap().id;
@@ -2683,4 +2684,41 @@ fn an_older_move_from_another_computer_is_crossed() {
         .map(|edits| (edits[0].to, edits[0].is_crossed))
         .collect();
     assert_eq!(moved, [(-9.0, false), (-3.0, true)]);
+}
+
+/// What Ben has brought back is still Anna's, and so is what his older move did not change.
+#[test]
+fn the_history_knows_whether_somebody_else_had_moved_it_last() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.editors[0].mute_tracks(&[track], true).unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    ben.mute_tracks(&[track], false).unwrap();
+    ben.undo(UndoScope::Everything).unwrap();
+    for muted in [false, true] {
+        ben.mute_tracks(&[track], muted).unwrap();
+    }
+    band.sync_all();
+    let theirs = |e: &Editor| {
+        let edits = e.mixer_edits();
+        (e.history().iter())
+            .filter(|step| !matches!(step.kind, ChangeKind::Undo(_)))
+            .filter_map(|step| Some(edits.get(&step.id)?[0].was_theirs))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(theirs(&band.editors[0]), [false, true, true, false]);
+
+    // Ben is offline, and Anna goes on.
+    band.editors[1].mute_tracks(&[track], false).unwrap();
+    for muted in [false, true, false] {
+        band.editors[0].mute_tracks(&[track], muted).unwrap();
+    }
+    band.sync(0);
+    band.sync_all();
+    band.editors[1].mute_tracks(&[track], true).unwrap();
+    assert_eq!(
+        theirs(&band.editors[1])[4..],
+        [true, false, false, true, true]
+    );
 }
