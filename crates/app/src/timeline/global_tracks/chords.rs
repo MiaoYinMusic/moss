@@ -8,7 +8,7 @@ use moss_project_model::{Chord, ChordId, ChordSpan, MAX_TIME, Project, Ticks};
 use super::{GlobalTrack, Pt, Selected};
 use crate::menus::Popup;
 use crate::project_window::control_bar_input::Subject;
-use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
+use crate::timeline::{Gesture, Timeline, Tool};
 
 #[derive(Clone, Copy, Debug)]
 enum Part {
@@ -28,6 +28,7 @@ pub struct ChordDrag {
     now: Pt,
     modifiers: Modifiers,
     deselects: bool,
+    /// `None` until a drag begins. A drag can return to zero.
     by: Option<Ticks>,
 }
 
@@ -241,11 +242,18 @@ impl Timeline {
         event: &MouseMoveEvent,
         cx: &Context<Self>,
     ) -> ChordDrag {
-        if drag.by.is_none() && !passed_threshold(drag.pressed, event.position) {
+        let way = f32::from(event.position.x - drag.pressed.x);
+        let mut was_aside = drag.by.is_some();
+        let goes_aside = self.grid.goes_aside(way, event.modifiers, &mut was_aside);
+        if !was_aside {
             return drag;
         }
         drag.now = event.position;
         drag.modifiers = event.modifiers;
+        if !goes_aside {
+            drag.by = Some(0);
+            return drag;
+        }
         let at = drag.anchor();
         let tick = at as f64 + self.tick_under(drag.now) - drag.pressed_tick;
         let by = self.snapped(tick, drag.modifiers, cx) - at;

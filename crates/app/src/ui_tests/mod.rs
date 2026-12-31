@@ -728,9 +728,11 @@ fn drawing_moving_and_resizing_a_punch_leaves_the_cycle_alone(cx: &mut TestAppCo
     assert_eq!(r.transport().active_punch(), Some((4 * BAR, 6 * BAR)));
     r.drag(middle + point(px(2.), px(0.)), a);
     assert_eq!(r.transport().active_punch(), Some((3 * BAR, 6 * BAR)));
-    let right = r.in_punch_strip(6 * BAR) - point(px(2.), px(0.));
+    // It stays under the pointer where it was taken.
+    let inside = point(px(2.), px(0.));
+    let right = r.in_punch_strip(6 * BAR) - inside;
     let end = 5 * BAR + 123 * T;
-    let to = r.in_punch_strip(end);
+    let to = r.in_punch_strip(end) - inside;
     let fine = Modifiers {
         control: true,
         shift: true,
@@ -1029,6 +1031,39 @@ fn dragging_each_cycle_edge_resizes_and_dragging_the_middle_keeps_its_length(
     let to = rig.in_cycle_strip(5 * BAR);
     rig.drag(middle, to);
     assert_eq!(rig.cycle(), (3 * BAR, 8 * BAR, true));
+}
+
+#[gpui::test]
+fn a_slip_on_the_cycle_off_the_grid_keeps_the_range(cx: &mut TestAppContext) {
+    let (start, end) = (BAR + 100 * T, 4 * BAR + 100 * T);
+    for part in ["start", "middle", "end"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        rig.document.update(rig.cx, |w, _| {
+            w.session_mut().set_cycle(Some((start, end)), false);
+        });
+        rig.tick();
+        let inside = point(px(2.), px(0.));
+        let from = match part {
+            "start" => rig.in_cycle_strip(start) + inside,
+            "middle" => rig.in_cycle_strip((start + end) / 2),
+            _ => rig.in_cycle_strip(end) - inside,
+        };
+        // It is a click, and those switch it on and off.
+        rig.drag(from, from + point(px(2.), px(3.)));
+        assert_eq!(rig.cycle(), (start, end, true), "{part}");
+
+        global_tracks::check_small_time_drags(&mut rig, from, |r| match part {
+            "end" => r.cycle().1,
+            _ => r.cycle().0,
+        });
+        let (now_start, now_end, _) = rig.cycle();
+        match part {
+            "start" => assert_eq!(now_end, end),
+            "middle" => assert_eq!(now_end - now_start, end - start),
+            _ => assert_eq!(now_start, start),
+        }
+    }
 }
 
 #[gpui::test]
