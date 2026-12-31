@@ -52,6 +52,39 @@ fn copying_a_pad_with_the_keys_leaves_the_chosen_region_alone(cx: &mut TestAppCo
     r.tick();
     assert_eq!(knob(&mut r, slot, tune[1]), Some(5.));
     assert_eq!(clips(&mut r), before);
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, tune[1]), None);
+}
+
+/// Cmd-Z leaves single knobs alone, but the choice of a sound is a step like a loaded preset.
+#[gpui::test]
+fn undo_gives_a_pad_its_first_sound_back(cx: &mut TestAppContext) {
+    let [tune, sound] = [Of::Tune, Of::Sound].map(|of| knobs_of_pad(1)[of as usize]);
+    let mut r = Rig::new(cx);
+    let slot = open_drums(&mut r);
+    r.click_and_draw("pad-38");
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.turn_knobs(slot, &[(tune, Some(5.))]).unwrap());
+    });
+    r.tick();
+    let field: &str = format!("knob-{sound}").leak();
+    let steps = |r: &mut Rig| {
+        r.document
+            .update(r.cx, |w, _| w.session().editor().history().len())
+    };
+    let before = steps(&mut r);
+    r.click_and_draw(field);
+    for key in ["down", "down", "enter"] {
+        r.press(key, false);
+        r.tick();
+    }
+    assert!(knob(&mut r, slot, sound).is_some());
+    assert_eq!(steps(&mut r), before + 1);
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, sound), None);
+    assert_eq!(knob(&mut r, slot, tune), Some(5.));
 }
 
 #[gpui::test]

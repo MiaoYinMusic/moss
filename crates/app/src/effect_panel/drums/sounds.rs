@@ -232,7 +232,12 @@ fn foot(panel: &Panel, cx: &Context<Panel>) -> Div {
 /// These numbers are heard until the card closes.
 fn try_out(panel: &mut Panel, item: usize, knobs: Numbers, cx: &mut Context<Panel>) {
     panel.tell(cx, |own: &mut Beat| own.tried = Some((item, knobs.clone())));
-    turn(panel, knobs, false, cx);
+    let slot = panel.data.slot;
+    cx.emit(PanelEvent::Turn {
+        slot,
+        knobs,
+        finished: false,
+    });
     let (_, live) = panel.family.as_ref().expect("a family window");
     let is_playing = live.read(cx).shown().song.is_playing;
     if !is_playing {
@@ -246,20 +251,12 @@ fn end(panel: &mut Panel, keep: bool, cx: &mut Context<Panel>) {
     };
     let slot = panel.data.slot;
     match keep {
-        true => turn(panel, knobs, true, cx),
+        true => cx.emit(PanelEvent::ChangePad { slot, knobs }),
         false => cx.emit(PanelEvent::LetGo {
             slot,
             knobs: knobs.into_iter().map(|(id, _)| id).collect(),
         }),
     }
-}
-
-fn turn(panel: &Panel, knobs: Numbers, finished: bool, cx: &mut Context<Panel>) {
-    cx.emit(PanelEvent::Turn {
-        slot: panel.data.slot,
-        knobs,
-        finished,
-    });
 }
 
 /// Strikes a pad without a hand on it.
@@ -284,7 +281,8 @@ fn reset(panel: &mut Panel, pad: usize, cx: &mut Context<Panel>) {
     // What somebody tries in the card is gone then.
     panel.tell(cx, |own: &mut Beat| own.tried = None);
     if let Some(knobs) = in_preset(panel, pad, cx) {
-        turn(panel, knobs, true, cx);
+        let slot = panel.data.slot;
+        cx.emit(PanelEvent::ChangePad { slot, knobs });
     }
 }
 
@@ -293,7 +291,8 @@ fn copy(panel: &mut Panel, from: usize, to: usize, cx: &mut Context<Panel>) {
     let knobs = of_pad(panel.parameters.read(cx).values(), from);
     let ids = knobs_of_pad(to).into_iter();
     let knobs = ids.zip(knobs).map(|(id, (_, value))| (id, value)).collect();
-    turn(panel, knobs, true, cx);
+    let slot = panel.data.slot;
+    cx.emit(PanelEvent::ChangePad { slot, knobs });
 }
 
 pub(super) fn copy_pad(panel: &mut Panel, pad: usize, cx: &mut Context<Panel>) {

@@ -182,6 +182,11 @@ pub enum PanelEvent {
         effect: &'static str,
         place: usize,
     },
+    /// Gives a pad of the Drums another sound, with one number or with all of them.
+    ChangePad {
+        slot: u128,
+        knobs: Vec<(u16, f64)>,
+    },
     LoadPreset {
         slot: u128,
         preset: Box<InstrumentPreset>,

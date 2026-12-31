@@ -85,8 +85,8 @@ In a song with these Drums, use the same version of Moss together. Older version
 - **Pull Decay, Hold and Sweep right in the picture**, and the names of Body, Strike, Noise and Room up or down to set their levels. Escape during a pull gives the old value back. The knobs below are the same settings.
 - Click Layers, Shape, Response or Room & Vary to open more knobs. A pale one does nothing for the sound of this pad, but keeps its value for another sound.
 - **Mix** shows Level, Pan and Room of all pads together. Drag a bar sideways.
-- **Click the name beside Sound to try another one.** Sounds has 32, and Kits has this pad of each kit with all its knobs. The arrow keys go through the list, and you hear each one, in the song or, if it stands still, alone. Return keeps it, in one step of the history. Escape brings the old one back. Reset Pad sets the pad as in the loaded kit.
-- **Right-click a pad** to copy, paste or reset it, or Option-drag it onto another one. A pasted pad keeps its key.
+- **Click the name beside Sound to try another one.** Sounds has 32, and Kits has this pad of each kit with all its knobs. The arrow keys go through the list, and you hear each one, in the song or, if it stands still, alone. Return keeps it. Escape brings the old one back. Reset Pad sets the pad as in the loaded kit.
+- **Right-click a pad** to copy, paste or reset it, or Option-drag it onto another one. A pasted pad keeps its key. ⌘Z takes a chosen, pasted or reset sound back.
 - With the keyboard, press Tab until the pads have the frame. The arrow keys choose a pad, Return strikes it, and Cmd-C and Cmd-V copy and paste it.
 
 What the knobs do:
