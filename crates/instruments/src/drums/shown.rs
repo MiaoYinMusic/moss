@@ -51,7 +51,8 @@ impl Shown {
         }
         let [left, right, room, reduction] = self.kit.read();
         Some(View {
-            hits: self.hits.each_ref().map(|hits| hits.load(Relaxed)),
+            // The velocity is that of this hit or of a later one.
+            hits: self.hits.each_ref().map(|hits| hits.load(Acquire)),
             velocities: self.velocities.each_ref().map(|it| it.load(Relaxed)),
             ages: self.ages.read(),
             levels: self.levels.read(),
@@ -67,11 +68,11 @@ impl Shown {
     }
 
     pub fn write(&self, view: &View) {
-        for (cell, hits) in self.hits.iter().zip(view.hits) {
-            cell.store(hits, Relaxed);
-        }
         for (cell, velocity) in self.velocities.iter().zip(view.velocities) {
             cell.store(velocity, Relaxed);
+        }
+        for (cell, hits) in self.hits.iter().zip(view.hits) {
+            cell.store(hits, Release);
         }
         self.ages.write(&view.ages);
         self.levels.write(&view.levels);

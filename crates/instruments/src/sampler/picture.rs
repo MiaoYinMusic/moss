@@ -9,7 +9,8 @@ const SHOWN: f64 = 96.;
 const TURN: usize = 60;
 
 /// The sine as it is in the file, and as a voice plays it at its root: 1.6 turns, each in so many
-/// columns. Drive is in decibels and `rate` in Hertz.
+/// columns. Drive is in decibels and `rate` in Hertz. A voice rounds the corners of the steps off,
+/// within a frame or two.
 pub fn worn(drive: f64, rate: f64, bits: f64, columns: usize) -> [Vec<f32>; 2] {
     let wave = |frame: f64| sine(frame / TURN as f64) as f32;
     let turn: Vec<_> = (0..TURN).flat_map(|i| [wave(i as f64); 2]).collect();
