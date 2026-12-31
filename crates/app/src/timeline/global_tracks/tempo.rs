@@ -250,7 +250,9 @@ impl Timeline {
             Kind::New { tick, bpm }
         } else {
             match under {
-                Under::Point(Some(id)) if is_double && made != Some(id) => {
+                Under::Point(Some(id))
+                    if widgets::deletes_with_double_click(event) && made != Some(id) =>
+                {
                     return self.delete_tempo(&[Some(id)].into(), cx);
                 }
                 Under::Point(id) => {

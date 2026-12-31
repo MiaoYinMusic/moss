@@ -239,6 +239,11 @@ fn ctrl_click_toggles_a_tempo_point_without_changing_other_tempo_points(cx: &mut
     );
     r.cx.simulate_click(second, Modifiers::control());
     assert_eq!(r.what_is_selected(), Selected::Tempo([Some(a)].into()));
+    // Twice in quick succession is no double-click.
+    r.cx.simulate_click(second, Modifiers::control());
+    r.second_click_with(second, Modifiers::control());
+    assert_eq!(r.project(|p| p.points(Automated::Tempo).len()), 2);
+    assert_eq!(r.what_is_selected(), Selected::Tempo([Some(a)].into()));
     r.right_click(second);
     assert!(r.shell(|s| s.open_popup).is_some());
 }

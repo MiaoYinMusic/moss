@@ -1023,6 +1023,11 @@ fn ctrl_click_toggles_a_point_without_changing_other_points(cx: &mut TestAppCont
     assert_eq!(r.shell(|s| s.open_popup), None);
     r.cx.simulate_click(b, Modifiers::control());
     assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    // Twice in quick succession selects it and takes it out again. It is no double-click.
+    r.cx.simulate_click(b, Modifiers::control());
+    r.second_click_with(b, Modifiers::control());
+    assert_eq!(r.ticks(PAN), [BEAT, 2 * BEAT]);
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
     r.right_click(b);
     assert!(r.shell(|s| s.open_popup).is_some());
 }

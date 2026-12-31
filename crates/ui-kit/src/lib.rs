@@ -974,6 +974,12 @@ pub fn is_primary_click(m: gpui::Modifiers) -> bool {
     cfg!(not(target_os = "macos")) || !m.control
 }
 
+/// Whether a press is the second of a double-click that deletes what is under it. With Ctrl off the
+/// Mac, each click only selects it or takes it out again, however fast.
+pub fn deletes_with_double_click(event: &MouseDownEvent) -> bool {
+    event.click_count == 2 && (cfg!(target_os = "macos") || !event.modifiers.control)
+}
+
 /// The wheel zooms with Ctrl on a PC and with Control and Option on the Mac.
 pub fn wheel_zooms(m: gpui::Modifiers) -> bool {
     m.control && (cfg!(not(target_os = "macos")) || m.alt)

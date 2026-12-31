@@ -840,7 +840,7 @@ impl Timeline {
                 Kind::Draw(self.document.read(cx).session().editor().begin_automation())
             }
             // A double-click on the line only makes a point.
-            Under::Point(id) if event.click_count == 2 && made != Some(id) => {
+            Under::Point(id) if widgets::deletes_with_double_click(event) && made != Some(id) => {
                 self.delete_points(of, &[id], cx);
                 return true;
             }

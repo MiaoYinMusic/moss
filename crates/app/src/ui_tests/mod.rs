@@ -276,17 +276,21 @@ impl<'a> Rig<'a> {
     }
 
     fn second_click(&mut self, position: Point<Pixels>) {
+        self.second_click_with(position, Modifiers::default());
+    }
+
+    fn second_click_with(&mut self, position: Point<Pixels>, modifiers: Modifiers) {
         self.cx.simulate_event(MouseDownEvent {
             position,
             button: MouseButton::Left,
-            modifiers: Modifiers::default(),
+            modifiers,
             click_count: 2,
             first_mouse: false,
         });
         self.cx.simulate_event(MouseUpEvent {
             position,
             button: MouseButton::Left,
-            modifiers: Modifiers::default(),
+            modifiers,
             click_count: 2,
         });
     }
