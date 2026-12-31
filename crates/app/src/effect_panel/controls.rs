@@ -316,6 +316,7 @@ impl Render for Panel {
             live.read(cx).move_scales(w, cx);
         }
         let layout = self.layout(w);
+        self.find_hands(layout, cx);
         let extent = self.extent(layout);
         let family_title = self
             .family

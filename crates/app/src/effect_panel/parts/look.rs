@@ -735,6 +735,12 @@ pub(in crate::effect_panel) fn hand_tag(params: &Parameters, id: u16) -> Option<
     params.hand_tag(id)
 }
 
+/// On the button of something that is closed: somebody else is in there.
+pub(in crate::effect_panel) fn hand_dot() -> Div {
+    let dot = div().debug_selector(|| "hand-dot".into());
+    dot.flex_none().size(px(6.)).rounded_full().bg(VIOLET)
+}
+
 /// The same for a button, which is only as wide as its name: over its upper corner.
 fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
     hand_tag(params, id).map(|tag| tag.absolute().top(px(-8.)).right(px(-3.)))

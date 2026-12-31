@@ -4,6 +4,7 @@
 use super::*;
 use family::own::{Own, Turned};
 use gpui::SharedString;
+use std::cell::RefCell;
 
 /// What the others hold: the device and the number, each with the name to show.
 pub type Hands = BTreeMap<(u128, u16), SharedString>;
@@ -19,6 +20,17 @@ pub(super) struct AtNumbers {
     is_new: bool,
     /// What the others hold of this device.
     others: BTreeMap<u16, SharedString>,
+    /// The closed pages with a hand that one does not see on the open one, by the row of buttons.
+    pages: BTreeSet<(&'static str, usize)>,
+    rows: RefCell<Vec<Row>>,
+}
+
+/// Buttons for pages. [`Open::page`](family::Open) or something else says which one is open.
+#[derive(Clone, Copy)]
+pub(super) struct Row {
+    pub key: &'static str,
+    pub chosen: usize,
+    pub count: usize,
 }
 
 fn both(ids: impl IntoIterator<Item = u16>) -> Held {
@@ -144,6 +156,70 @@ impl Panel {
         let ids = set.read(cx).values().keys().copied();
         let ids = ids.filter(|id| !in_use.contains(&Some(*id)));
         ids.filter_map(|id| Some((id, name(id)?.clone()))).collect()
+    }
+
+    pub(super) fn has_hands(&self) -> bool {
+        !self.at_numbers.others.is_empty()
+    }
+
+    /// The numbers with a hand of somebody else, among those that `draw` has a control for.
+    pub(super) fn hands_in(&self, draw: impl FnOnce(), cx: &App) -> BTreeSet<u16> {
+        let device = self.parameters.read(cx);
+        let own = self.numbers.as_ref().map(|numbers| numbers.read(cx));
+        let mut of_own = BTreeSet::new();
+        let mut drawn = device.drawn_by(|| match own {
+            Some(own) => of_own = own.drawn_by(draw),
+            None => draw(),
+        });
+        drawn.extend(of_own);
+        let is_held = |set: &Parameters, id| set.hand(id).is_some();
+        // Their ids are different.
+        drawn.retain(|&id| is_held(device, id) || own.is_some_and(|own| is_held(own, id)));
+        drawn
+    }
+
+    /// Before each picture: on which closed pages somebody else is, if one does not see it here.
+    /// Nobody has to say what is on a page, because the window knows how to draw it.
+    pub(super) fn find_hands(&mut self, layout: Option<Layout>, cx: &Context<Self>) {
+        self.at_numbers.pages.clear();
+        let family = self.family.as_ref().map(|(family, _)| *family);
+        let Some((family, layout)) = family.zip(layout) else {
+            return;
+        };
+        if self.at_numbers.others.is_empty() {
+            return;
+        }
+        let there = |panel: &Self| {
+            panel.at_numbers.rows.take();
+            let draw = || {
+                (family.title)(panel, layout, cx);
+                (family.stage)(panel, layout, cx);
+                (family.cards)(panel, layout, cx);
+            };
+            panel.hands_in(draw, cx)
+        };
+        let (open, seen) = (self.open, there(self));
+        let now = usize::from(open.page);
+        // Another row, such as one for lanes, can have more buttons than there are pages.
+        let rows = self.at_numbers.rows.take().into_iter();
+        let count = rows.filter(|row| row.chosen == now).map(|row| row.count);
+        for page in (0..count.min().unwrap_or(0)).filter(|page| *page != now) {
+            self.open.page = page as u8;
+            let is_new = !there(self).is_subset(&seen);
+            let rows = self.at_numbers.rows.take();
+            let row = rows.iter().find(|row| row.chosen == page);
+            (self.at_numbers.pages).extend(row.filter(|_| is_new).map(|row| (row.key, page)));
+        }
+        self.open = open;
+    }
+
+    /// Whether this button of a row of pages gets a dot. While somebody only asks what is on a
+    /// page, the row says which one it is.
+    pub(super) fn has_hand_on_page(&self, row: Row, page: usize, cx: &App) -> bool {
+        if self.parameters.read(cx).is_asked() {
+            self.at_numbers.rows.borrow_mut().push(row);
+        }
+        self.at_numbers.pages.contains(&(row.key, page))
     }
 }
 
