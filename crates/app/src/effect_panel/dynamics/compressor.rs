@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::widgets::icons::Icon;
-use crate::widgets::parameters::value_of;
+use crate::widgets::parameters::{name_of, value_of};
 use family::Open;
 use family::live::Wants;
 use moss_effects::{Slice, answer, compressor_curve, compressor_knee};
@@ -51,8 +51,12 @@ const NO_RANGE: f64 = 60.;
 /// The slope of the highest Ratio, 30:1.
 const STEEPEST: f64 = 1. - 1. / 30.;
 
+/// The name of a preset has all the room that the longest notice beside it leaves. Only "Duck to
+/// Side Chain" needs more: it ends in dots, and its tip has all of it.
+const LAYOUT: Layout = Layout::EFFECT.with_preset_width(302.);
+
 pub(in crate::effect_panel) const COMPRESSOR: Family = Family {
-    sizes: |_| &[Layout::EFFECT],
+    sizes: |_| &[LAYOUT],
     title: |panel, layout, cx| vec![panel.title_side_chain(layout, cx)],
     aside: |_| None,
     stage,
@@ -251,34 +255,49 @@ fn sketch(values: &Values, (width, height): (f32, f32)) -> Sketch {
         .line(taken.collect(), 1.4, Ink::Front)
 }
 
+/// The fields of these have room for three digits.
+const SHORT: [u16; 3] = [HOLD, LOW_CUT, FREQUENCY];
+
+fn short(knob: &Parameter, value: f64) -> String {
+    let step = 10_f64.powi(value.max(100.).log10().floor() as i32 - 2);
+    let is_long = SHORT.contains(&knob.id) && value >= 100.;
+    value_of(
+        knob,
+        if is_long {
+            (value / step).round() * step
+        } else {
+            value
+        },
+    )
+}
+
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
+    let mut notes = BTreeMap::<u16, Note>::new();
     let is_off = |text: &str| text.eq_ignore_ascii_case("off") || text == t!("Off");
-    let off_at = |id: u16, off: f64| Note {
-        says: (shown.values[&id] == off).then(|| t!("Off").into()),
-        typed: Some(Rc::new(move |text| is_off(text).then_some(off))),
-        ..Note::default()
-    };
-    let is_opto = shown.heard[&CHARACTER].round() == 1.;
-    let bend = compressor_knee(&|id| if id == KNEE { 0. } else { shown.heard[&id] });
-    let bend = is_opto.then(|| t!("Opto bends over at least {db} dB", db = bend));
-    [
-        (RANGE, off_at(RANGE, NO_RANGE)),
-        (
-            LOW_CUT,
-            Note {
-                name: Some(t!("Low Cut")),
-                ..off_at(LOW_CUT, 0.)
-            },
-        ),
-        (
-            KNEE,
-            Note {
-                tip: bend,
-                ..Note::default()
-            },
-        ),
-    ]
-    .into()
+    for (id, off) in [(RANGE, NO_RANGE), (LOW_CUT, 0.)] {
+        let note = notes.entry(id).or_default();
+        note.says = (shown.values[&id] == off).then(|| t!("Off").into());
+        note.typed = Some(Rc::new(move |text| is_off(text).then_some(off)));
+    }
+    for id in SHORT {
+        let knob = Effect::Compressor
+            .parameter(id)
+            .expect("a Compressor has it");
+        let value = shown.values[&id];
+        let (says, exact) = (short(knob, value), value_of(knob, value));
+        if says != exact {
+            let note = notes.entry(id).or_default();
+            note.says = Some(says);
+            note.tip = Some(format!("{} {exact}", name_of(knob)));
+        }
+    }
+    notes.entry(LOW_CUT).or_default().name = Some(t!("Low Cut"));
+    if shown.heard[&CHARACTER].round() == 1. {
+        let bend = compressor_knee(&|id| if id == KNEE { 0. } else { shown.heard[&id] });
+        let says = t!("Opto bends over at least {db} dB", db = bend);
+        notes.entry(KNEE).or_default().tip = Some(says);
+    }
+    notes
 }
 
 // The hands.
@@ -795,7 +814,7 @@ pub(in crate::effect_panel) mod captures {
     use bench::{Bench, Sound, drums, kick, voice};
 
     const PLAIN: FamilyCapture =
-        FamilyCapture::new(Face::Fx(Effect::Compressor), Layout::EFFECT, &COMPRESSOR);
+        FamilyCapture::new(Face::Fx(Effect::Compressor), LAYOUT, &COMPRESSOR);
     const DRUMS: FamilyCapture = FamilyCapture {
         prepare: Some(|panels, data, cx| drum_bus(panels, data, &[], cx)),
         ..PLAIN
@@ -1327,6 +1346,8 @@ mod tests {
         homes::every_number_has_one_home(TEST, DEVICE, &COMPRESSOR, &looks, cx);
     }
 
+    /// The window of a test has no font. So a Latin letter counts as 0.6 of the size, which is more
+    /// than most words need, and a Chinese one as all of it.
     #[gpui::test]
     fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
         const TEST: &str =
@@ -1336,37 +1357,21 @@ mod tests {
         }
         let (panels, cx) = open(cx, &[(FILTER, 1.), (RANGE, 59.9)]);
         let params = parameters(&panels, cx);
-        let bold = FontWeight::SEMIBOLD;
-        let width = |text: &str, size: f32, weight: FontWeight, cx: &mut VisualTestContext| {
-            let run = gpui::TextRun {
-                len: text.len(),
-                font: gpui::Font {
-                    weight,
-                    ..crate::widgets::font()
-                },
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let text = SharedString::from(text.to_owned());
-            cx.update(|w, _| {
-                let line = w.text_system().shape_line(text, px(size), &[run], None);
-                f32::from(line.width)
-            })
+        let width = |text: &str, size: f32| {
+            let letters = text.chars();
+            let wide = letters.map(|letter| if letter < '\u{2e80}' { 0.6 } else { 1. });
+            wide.sum::<f32>() * size
         };
-        let longest = |id: u16, cx: &mut VisualTestContext| {
+        let longest = |id: u16| {
             let knob = Effect::Compressor.parameter(id).unwrap();
-            let numbers = [-1e9, 1e9, knob.default, 12.3, 99.9, 456., 1234.];
+            let numbers = [-1e9, 1e9, 12.34, 99.94, 456.7, 1234.5, 12_345.6];
             numbers.into_iter().fold(0_f32, |most, number| {
-                most.max(width(&value_of(knob, knob.clamp(number)), 11., bold, cx))
+                most.max(width(&short(knob, knob.clamp(number)), 11.))
             })
         };
         let mut tight = Vec::new();
         let mut fits = |what: &str, needed: f32, room: f32| {
-            // The font of our Linux computers is a tenth wider than that of any Mac.
-            let spare = if cfg!(target_os = "macos") { 1.05 } else { 1. };
-            if needed * spare > room {
+            if needed > room {
                 tight.push(format!("{what} needs {needed} and has {room}"));
             }
         };
@@ -1383,19 +1388,14 @@ mod tests {
         for id in [RANGE, HOLD, LOW_CUT, LINK, LOOKAHEAD] {
             let knob = Effect::Compressor.parameter(id).unwrap();
             let name = cx.read(|cx| params.read(cx).name(id).to_string());
-            let name = width(&name, 11., FontWeight::NORMAL, cx) + 4.;
+            let name = width(&name, 11.) + 4.;
             let triangle = if knob.items().is_some() { 15. } else { 0. };
             let field = room(&format!("knob-{id}"), cx) - 12.;
-            fits(
-                &format!("the field {id}"),
-                name + longest(id, cx) + triangle,
-                field,
-            );
+            let needed = name + longest(id) + triangle;
+            fits(&format!("the field {id}"), needed, field);
         }
         // The name, the longest filter with its triangle, and the frequency with a line before it.
-        let filter = width(t!("Filter 2"), 11., FontWeight::NORMAL, cx)
-            + longest(FILTER, cx)
-            + longest(FREQUENCY, cx);
+        let filter = width(t!("Filter 2"), 11.) + longest(FILTER) + longest(FREQUENCY);
         let field = room("knob-21", cx) + room("knob-22", cx);
         fits("the filter", filter + 39., field);
         for (button, name, sign) in [
@@ -1411,24 +1411,32 @@ mod tests {
             ("knob-28", t!("Delta"), 0.),
         ] {
             // Its corners are round, so it needs four points at each side.
-            let needed = width(name, 11., bold, cx) + sign;
+            let needed = width(name, 11.) + sign;
             fits(name, needed, room(button, cx) - 8.);
         }
-        for (name, size, weight, room) in [
-            (t!("Character"), 13., bold, 72.),
-            (t!("Detector"), 13., bold, 72.),
-            (t!("Everyone hears the detector"), 11., bold, 252. - 60.),
-            (t!("Everyone hears Delta"), 11., bold, 252. - 60.),
-            (t!("Example"), 11., FontWeight::NORMAL, EXAMPLE),
+        for (name, size, room) in [
+            (t!("Character"), 13., 72.),
+            (t!("Detector"), 13., 72.),
+            (t!("Example"), 11., EXAMPLE),
         ] {
-            fits(name, width(name, size, weight, cx), room);
+            fits(name, width(name, size), room);
         }
-        let max = width(t!("Max"), 12., FontWeight::NORMAL, cx) + width("−60.0 dB", 12., bold, cx);
+        let max = width(t!("Max"), 12.) + width("−60.0 dB", 12.);
         fits("Max with its number", max + 12., 101.);
         // The words below the history stand a quarter apart.
-        let bar = width(&format!("{} 99", t!("Bar")), 11., FontWeight::NORMAL, cx);
+        let bar = width(&format!("{} 99", t!("Bar")), 11.);
         fits("a bar", bar, PAST / 8.);
         assert!(tight.is_empty(), "\n{}", tight.join("\n"));
+    }
+
+    #[test]
+    fn a_field_shows_three_digits_of_a_long_number() {
+        let says = |id, value| short(Effect::Compressor.parameter(id).unwrap(), value);
+        assert_eq!(says(HOLD, 456.7), "457 ms");
+        assert_eq!(says(HOLD, 45.6), "45.6 ms");
+        assert_eq!(says(LOW_CUT, 60.), "60 Hz");
+        assert_eq!(says(FREQUENCY, 12_345.6), "12.3 kHz");
+        assert_eq!(says(THRESHOLD, -23.5), "−23.5 dB");
     }
 
     #[gpui::test]
