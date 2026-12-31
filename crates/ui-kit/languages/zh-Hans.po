@@ -3373,10 +3373,6 @@ msgstr "由 {who} 导入 · {date}"
 msgid "Importing {job}"
 msgstr "正在导入 {job}"
 
-msgctxt "meter"
-msgid "In"
-msgstr "输入"
-
 msgid "In Curve"
 msgstr "渐强曲线"
 
@@ -3425,9 +3421,6 @@ msgstr "不兼容"
 
 msgid "Input"
 msgstr "输入"
-
-msgid "Input (dB)"
-msgstr "输入（dB）"
 
 msgid "Input Device"
 msgstr "输入设备"

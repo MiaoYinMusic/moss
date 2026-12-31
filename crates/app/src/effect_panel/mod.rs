@@ -53,13 +53,11 @@ impl PartialEq for ZoneView {
 }
 mod drawing;
 // Nobody opens these windows until the first of them takes the place of its old one.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod dynamics;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod history;
 mod keys;
 mod layout;
@@ -704,12 +702,12 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
-        Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Reverb) => (900., 476.),
         Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
+        Face::Fx(Effect::Compressor) => unreachable!("its family has the size"),
     };
     size(px(w), px(h))
 }
@@ -970,10 +968,8 @@ impl Panel {
         })
         .detach();
         let monitor = match data.effect {
-            Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
-                if family.is_none() =>
-            {
-                Some(cx.new(|cx| Monitor::new(data.effect, parameters.read(cx).values())))
+            Face::Fx(Effect::Gate | Effect::Gain | Effect::Limiter) if family.is_none() => {
+                Some(cx.new(|_| Monitor::new(data.effect)))
             }
             _ => None,
         };
@@ -1288,11 +1284,6 @@ impl Panel {
         if self.data.effect == Face::Fx(Effect::Eq) {
             self.curves
                 .update(self.parameters.read(cx).values(), self.rate);
-        } else if self.data.effect == Face::Fx(Effect::Compressor)
-            && let Some(m) = &self.monitor
-        {
-            self.parameters
-                .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
         self.check_gesture(cx);
         self.follow_family(cx);

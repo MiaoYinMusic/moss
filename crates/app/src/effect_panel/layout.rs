@@ -19,12 +19,6 @@ impl Panel {
             Face::Fx(Effect::Limiter) => body
                 .child(params.row(area(12., 188., 392., 84.), &[0, 1, 2]))
                 .child(params.row(area(12., 276., 392., 48.), &[3, 28, 26])),
-            Face::Fx(Effect::Compressor) => body
-                .child(params.row(area(276., 46., 452., 90.), &[0, 1, 2, 6, 8]))
-                .child(params.row(area(276., 141., 452., 90.), &[3, 25, 4, 24, 11]))
-                .child(params.row(area(276., 238., 452., 35.), &[5, 7, 28]))
-                .child(params.row(area(276., 280., 452., 52.), &[10, 20, 26]))
-                .child(params.row(area(12., 342., 716., 86.), &[12, 21, 22, 23])),
             Face::Fx(Effect::Gate) => body
                 .child(params.row(area(12., 190., 496., 78.), &[0, 1, 5]))
                 .child(params.row(area(12., 272., 496., 78.), &[2, 3, 4, 24, 26]))
@@ -51,7 +45,8 @@ impl Panel {
                 .child(params.card(area(334., 231., 314., 111.), t!("Movement"), &[8, 14, 15]))
                 .child(params.card(area(656., 231., 232., 111.), t!("Ducking"), &[23, 24]))
                 .child(params.card(area(12., 350., 876., 111.), t!("Mix"), &[21, 3, 20, 10, 11])),
-            Face::Fx(Effect::Eq) => body,
+            // The Compressor has its window in `dynamics`.
+            Face::Fx(Effect::Eq | Effect::Compressor) => body,
         }
     }
 

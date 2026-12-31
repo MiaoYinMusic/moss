@@ -330,7 +330,7 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
         v.open(
             PanelData {
                 slot: 8,
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         )
@@ -356,7 +356,7 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
         v.open(
             PanelData {
                 slot: 8,
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         );
@@ -375,6 +375,7 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
     });
 }
 
+/// Of a `Monitor`. The last window that has one takes this test with it.
 #[gpui::test]
 fn only_changed_readings_notify(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Gain);
@@ -443,7 +444,7 @@ fn click_through_and_project_space_except_during_entry(cx: &mut TestAppContext) 
         focus.focus(w, cx);
         let layer = cx.new(|cx| {
             let mut v = Panels::default();
-            v.open(data(Effect::Gain), cx);
+            v.open(data(Effect::Compressor), cx);
             v
         });
         Project {
@@ -499,7 +500,9 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
         }
         seen
     };
-    for &effect in Effect::ALL {
+    // A new window has a test of this for each of its looks: `homes`.
+    let is_old = |effect: &&Effect| !shows_settings(Face::Fx(**effect));
+    for &effect in Effect::ALL.iter().filter(is_old) {
         let (view, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
         cx.simulate_resize(MIN_WINDOW);
         let mut ids = BTreeSet::new();
@@ -590,7 +593,7 @@ fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
 /// A friend has removed it, or has frozen the track.
 #[gpui::test]
 fn a_device_that_goes_during_a_drag_gets_no_last_value(cx: &mut TestAppContext) {
-    let (view, cx) = setup(cx, Effect::Gain);
+    let (view, cx) = setup(cx, Effect::Compressor);
     let mut events = cx.events(&view);
     let at = center(cx, "knob-0");
     let none = Modifiers::none();
@@ -688,7 +691,7 @@ fn sampler_panel(cx: &mut TestAppContext, start: u64) -> (Entity<Panels>, &mut V
                     peaks: None,
                     state: moss_project_session::FileState::Ready,
                 }],
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         );
@@ -2203,7 +2206,7 @@ fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppCont
             layer.open(
                 PanelData {
                     effect: Face::Instrument(Instrument::Drums),
-                    ..data(Effect::Gain)
+                    ..data(Effect::Compressor)
                 },
                 cx,
             );
@@ -2238,7 +2241,7 @@ fn a_quick_tap_lets_go_of_its_pad(cx: &mut TestAppContext) {
         layer.open(
             PanelData {
                 effect: Face::Instrument(Instrument::Drums),
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         );
@@ -2261,7 +2264,7 @@ fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
         layer.open(
             PanelData {
                 effect: Face::Instrument(Instrument::Drums),
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         );

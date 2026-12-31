@@ -13,7 +13,7 @@ use crate::commands::{
     SaveAsTemplate, SetOverlappingAudio, SetOverlappingMidi, Share, ToggleCallMicrophone,
     ToggleCatch, ToggleCycle, ToggleMixer, ZoomVerticalOut,
 };
-use crate::effect_panel::Face;
+use crate::effect_panel::{Face, shows_settings};
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
 
@@ -270,10 +270,10 @@ fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppCont
 fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut TestAppContext) {
     let mut r = file_drag::project(cx);
     let track = r.project(|p| p.tracks_in_order()[1].id);
-    for (drums, row, before, loaded, other_index, other, turn) in [
+    for (drums, buttons, before, loaded, other_index, other, turn) in [
         (
             true,
-            "preset-1",
+            ["instrument-presets", "preset-1"].as_slice(),
             "Studio",
             "Dry Pocket",
             2,
@@ -282,8 +282,9 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
         ),
         (
             false,
-            "preset-0",
-            "Presets",
+            // Its new window has the list and the arrows.
+            &["preset-next"],
+            "Default",
             "Vocal Level",
             1,
             "Vocal Peaks",
@@ -315,8 +316,9 @@ fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut T
             assert_eq!(labels.filter(is_name).collect::<Vec<_>>(), [label]);
         };
 
-        r.click_and_draw("instrument-presets");
-        r.click_and_draw(row);
+        for button in buttons {
+            r.click_and_draw(button);
+        }
         shows(&mut r, loaded);
         r.press("cmd-z", false);
         shows(&mut r, before);
@@ -344,7 +346,9 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
     let instruments = instruments.map(Face::Instrument);
     let midi = MidiEffect::ALL.map(Face::Midi);
+    // In a new window they are in its browser, and that has tests of its own.
     let effects = Effect::ALL.iter().copied().map(Face::Fx);
+    let effects = effects.filter(|&face| !shows_settings(face));
     for face in instruments.into_iter().chain(midi).chain(effects) {
         let slot = r.document.update(r.cx, |w, cx| {
             w.with_session(cx, |s| match face {

@@ -26,7 +26,6 @@ impl Panel {
         div().child(widgets::findable(menu, "side-chain", t!("Side Chain")))
     }
 
-    #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
     pub(super) fn title_side_chain(&self, layout: Layout, cx: &Context<Self>) -> (Frame, Div) {
         let label = t!("Side Chain");
         let source = self.data.side_chain.as_deref().unwrap_or(t!("None"));
@@ -278,11 +277,7 @@ impl Panel {
             .when(!family, |header| header.children(self.preset_button(cx)))
             .children(self.wave_header(cx).into_iter().flatten())
             .when(
-                !family
-                    && matches!(
-                        self.data.effect,
-                        Face::Fx(Effect::Compressor | Effect::Gate | Effect::Eq)
-                    ),
+                !family && matches!(self.data.effect, Face::Fx(Effect::Gate | Effect::Eq)),
                 |header| header.child(self.side_chain(cx)),
             )
             // Before Close, because Tab goes from left to right.
