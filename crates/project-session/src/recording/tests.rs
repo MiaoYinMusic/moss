@@ -1380,36 +1380,76 @@ fn a_pass_counts_before_its_first_sound_is_in_the_file() {
     assert_eq!(preview.passes, [(0, BAR), (0, BEAT)]);
 }
 
-/// The finished recording makes none of it, see `a_dropout_in_a_pass_makes_no_takes`.
 #[test]
-fn a_dropout_in_a_pass_is_not_shown_as_a_take() {
+fn the_red_region_shows_the_take_number_for_the_whole_pass() {
     let (mut rig, track, mut microphone) = singer();
+    rig.edit(|editor| {
+        editor.add_recording(
+            track,
+            moss_project_model::NewRecording {
+                file: FileHash([1; 32]),
+                frames: 2 * BAR_FRAMES as u64,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            },
+            0,
+            0,
+            "Old",
+        )
+    })
+    .unwrap();
     rig.core.preferences.count_in_bars = 0;
     rig.record().unwrap();
     sing(&mut rig, &mut microphone, BAR_TIME);
-    rig.until("half of it is in the file", |rig| {
+    crate::support::wait_for_message([&mut rig], "half of it is in the file", |[rig]| {
         let peaks = rig.recording()[0].peaks.as_ref();
         peaks.is_some_and(|peaks| peaks.frames() > BAR_FRAMES / 2)
     });
-    let heard = rig.core.engine.heard_at(rig.host_time());
     let take = &mut rig.recording.running.audio[0];
-    let first = *take.facts.segments.last().unwrap();
-    // From here on, everything is heard 30 ms later.
-    let frame = first.frame + BAR_FRAMES as u64 / 4;
-    take.facts.segments.push(moss_audio_engine::Segment {
-        frame,
-        tick: first.tick_at(frame) - 1_440.0 * first.ticks_per_frame,
-        ..first
-    });
-    let preview = preview_of_audio(take, heard);
-    let [before, after] = preview.passes[..] else {
-        panic!("{:?}", preview.passes);
+    let first = moss_audio_engine::Segment {
+        frame: 0,
+        tick: 0.0,
+        ticks_per_frame: BAR as f64 / BAR_FRAMES as f64,
+        pass: take.facts.first_pass,
     };
-    assert!(
-        before.0 < before.1 && before.1 == after.0,
-        "{before:?}, {after:?}"
+    // The playback clock jumps ahead half a second.
+    let frame = BAR_FRAMES as u64 / 4;
+    take.facts.segments = vec![
+        first,
+        moss_audio_engine::Segment {
+            frame,
+            tick: first.tick_at(frame + 24_000),
+            ..first
+        },
+    ];
+    let preview = preview_of_audio(
+        take,
+        Some(Heard {
+            tick: BAR as f64,
+            pass: first.pass,
+            playing: true,
+            ..Heard::default()
+        }),
+    );
+    take.facts.cycle = Some((0, BAR));
+    let cycled = preview_of_audio(
+        take,
+        Some(Heard {
+            tick: BEAT as f64,
+            pass: first.pass + 1,
+            playing: true,
+            ..Heard::default()
+        }),
     );
     let mode = OverlappingAudio::TakeFolder;
-    let numbers = (rig.core.editor).take_numbers(track, &preview.passes, mode, None);
-    assert_eq!(numbers, [None, None]);
+    let numbers = |preview: &RecordingPreview| {
+        rig.core
+            .editor
+            .take_numbers(track, &preview.passes, mode, preview.complete_until)
+    };
+    assert_eq!(preview.passes, [(0, BAR)]);
+    assert_eq!(numbers(&preview), [Some(2)]);
+    assert_eq!(cycled.passes, [(0, BAR), (0, BEAT)]);
+    assert_eq!(numbers(&cycled), [Some(2), Some(3)]);
 }

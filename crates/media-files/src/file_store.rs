@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -137,9 +137,34 @@ impl Store {
         Ok(hash)
     }
 
-    pub fn put_file(&self, path: impl AsRef<Path>) -> Result<Hash, MediaError> {
-        use std::io::Seek;
+    /// Publish a completed file, checking its digest when restoring a known file.
+    pub fn put_with(
+        &self,
+        extension: &str,
+        expected: Option<Hash>,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<Hash, MediaError> {
+        if !valid_extension(extension) {
+            return Err(MediaError::Invalid(
+                "Use a file extension of 1–32 letters or digits without a dot.",
+            ));
+        }
+        let mut options = File::options();
+        options.read(true);
+        let mut temp = Pending::with_options(&self.folder, options)?;
+        write(&mut temp.file)?;
+        temp.file.rewind()?;
+        let hash = copy_hash(&mut temp.file, io::sink())?;
+        if expected.is_some_and(|expected| expected != hash) {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        if !self.verify(&hash)? {
+            self.publish(temp, hash, extension)?;
+        }
+        Ok(hash)
+    }
 
+    pub fn put_file(&self, path: impl AsRef<Path>) -> Result<Hash, MediaError> {
         let path = path.as_ref();
         let mut source = File::open(path)?;
         let meta = source.metadata()?;

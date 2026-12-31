@@ -10,8 +10,11 @@ use moss_project_model::{
 
 use super::Punch;
 
-/// Jumps that are shorter than this many seconds do not make a new region.
+/// Jumps shorter than this many seconds stay in one stretch.
 const INAUDIBLE: f64 = 0.001;
+
+/// The padding after a cycle jump has a positive slope so older readers keep going.
+pub(super) const CYCLE_TAIL_RATE: f64 = 1e-9;
 
 /// Everything about a take that its samples do not say. It is written next to the
 /// file before the first sample, and again with every segment, so that a crash
@@ -38,7 +41,7 @@ pub(super) struct Facts {
     pub until: Option<(f64, u32)>,
 }
 
-/// A part of the file that becomes a region.
+/// A continuous part of the file, with its position in the song.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Stretch {
     /// On the timeline.
@@ -47,8 +50,32 @@ pub(super) struct Stretch {
     /// The frame of the file that is heard at `start`, with a fraction. Below zero
     /// if the file begins a little later.
     pub frame: f64,
+    /// The actual recorded samples, before rounding the edges to ticks.
+    pub first_frame: u64,
+    pub end_frame: u64,
     /// Counted from 0.
     pub pass: u32,
+}
+
+impl Stretch {
+    pub fn has_music(&self) -> bool {
+        self.end.saturating_sub(self.start) >= TICKS_PER_SHOWN_TICK
+    }
+
+    pub fn frame_offset(&self) -> f64 {
+        self.first_frame as f64 - self.frame
+    }
+}
+
+pub(super) fn passes(stretches: &[Stretch]) -> impl Iterator<Item = Stretch> + '_ {
+    stretches.chunk_by(|a, b| a.pass == b.pass).map(|parts| {
+        let (first, last) = (parts[0], parts[parts.len() - 1]);
+        Stretch {
+            end: last.end,
+            end_frame: last.end_frame,
+            ..first
+        }
+    })
 }
 
 impl Facts {
@@ -66,14 +93,27 @@ impl Facts {
             if segment.ticks_per_frame <= 0.0 || is_over {
                 break;
             }
+            if segment.ticks_per_frame == CYCLE_TAIL_RATE {
+                continue;
+            }
             let next = self.segments.get(i + 1);
             let end_frame = next.map_or(frames, |next| next.frame).min(frames);
-            let end = segment.tick_at(end_frame);
-            let end = match self.until {
-                Some((tick, pass)) if pass == segment.pass => end.min(tick),
-                _ => end,
+            if end_frame <= segment.frame {
+                continue;
+            }
+            let frame_at = |tick| {
+                segment
+                    .frame_at(tick)
+                    .map_or(segment.frame, |frame| frame.round() as u64)
+                    .clamp(segment.frame, end_frame)
             };
-            let end = self.snapped(end, segment);
+            let edge = segment.tick_at(end_frame);
+            let edge = match self.until {
+                Some((tick, pass)) if pass == segment.pass => edge.min(tick),
+                _ => edge,
+            };
+            let audio_end = self.punch.map_or(edge, |p| edge.min(p.right as f64));
+            let end = self.snapped(edge, segment);
             let end = self.punch.map_or(end, |p| end.min(p.right));
 
             let pass = segment.pass.saturating_sub(self.first_pass);
@@ -84,6 +124,7 @@ impl Facts {
                 let seconds = shift.abs() / segment.ticks_per_frame / self.rate;
                 if seconds < INAUDIBLE {
                     last.end = end;
+                    last.end_frame = frame_at(audio_end);
                     if segment.ticks_per_frame != guide.ticks_per_frame {
                         guide = *segment;
                     }
@@ -95,37 +136,45 @@ impl Facts {
                 true => (self.from as f64).max(segment.tick),
                 false => segment.tick,
             };
-            let start = self.snapped(start, segment);
-            let start = match self.punch {
-                Some(_) if pass == 0 => start.max(self.from),
-                Some(punch) => start.max(punch.left),
-                None => start,
+            let left = match self.punch {
+                Some(_) if pass == 0 => self.from,
+                Some(punch) => punch.left,
+                None => Ticks::MIN,
             };
-            if start < end
+            let first_frame = frame_at(start.max(left as f64));
+            let end_frame = frame_at(audio_end);
+            let start = self.snapped(start, segment).max(left);
+            if start <= end
+                && first_frame < end_frame
                 && let Some(frame) = segment.frame_at(start as f64)
             {
                 found.push(Stretch {
                     start,
                     end,
                     frame,
+                    first_frame,
+                    end_frame,
                     pass,
                 });
             }
         }
-        // A tempo change can divide even the shortest region.
-        let is_long = |s: &Stretch| s.end - s.start >= TICKS_PER_SHOWN_TICK;
-        found.retain(is_long);
         // After a dropout, the same pass goes on, perhaps a little earlier. Of a stretch between
         // two of them, nothing can be left.
         for i in (1..found.len()).rev() {
             let next = found[i];
             let last = &mut found[i - 1];
             if last.pass == next.pass {
-                last.start = last.start.min(next.start);
-                last.end = last.end.min(next.start);
+                let cut = next.start.min(next.end);
+                let distance = self.recorded_frames_between(last.start, next.start);
+                if cut < last.start || distance + next.frame_offset() <= last.frame_offset() {
+                    last.end_frame = last.first_frame;
+                }
+                last.end = last.end.min(cut);
             }
         }
-        found.retain(is_long);
+        found.retain(|stretch| {
+            stretch.start <= stretch.end && stretch.first_frame < stretch.end_frame
+        });
         found
     }
 
@@ -242,6 +291,10 @@ impl Facts {
     /// The length of the file, counted as the model does.
     pub fn model_frames(&self, frames: u64) -> u64 {
         (frames as f64 * SAMPLE_RATE / self.rate).round() as u64
+    }
+
+    pub fn recorded_frames_between(&self, start: Ticks, end: Ticks) -> f64 {
+        self.tempo.frames_between(start, end) * self.rate / SAMPLE_RATE
     }
 
     // ---- on disk ----------------------------------------------------------
@@ -477,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dropout_in_the_music_begins_another_region() {
+    fn a_dropout_in_the_music_begins_another_stretch() {
         let bar = BAR as f64;
         // After a bar, 4 800 frames are lost. Later, half a millisecond is.
         let shifted = segment(BAR_FRAMES + 4_800, 3.0 * bar, 0);
@@ -572,7 +625,7 @@ mod tests {
             },
         ]);
         facts.punch = Some(Punch { left, right });
-        assert!(facts.stretches(20).is_empty());
+        assert!(!passes(&facts.stretches(20)).any(|pass| pass.has_music()));
         assert_eq!(places(&facts, 32), [(left, right, 0, 0)]);
     }
 
@@ -581,7 +634,7 @@ mod tests {
         let left = 2 * BAR;
         let right = left + BAR / 4;
         let tail = Segment {
-            ticks_per_frame: 1e-9,
+            ticks_per_frame: CYCLE_TAIL_RATE,
             ..segment(24_000, BAR as f64, 1)
         };
         let mut plain = facts(&[segment(0, left as f64, 0), segment(24_000, left as f64, 1)]);
@@ -594,6 +647,8 @@ mod tests {
             assert_eq!(Facts::parse(&padded.encode()), Some(padded.clone()));
             let mut expected = plain.stretches(48_000);
             expected[1].frame += 960.;
+            expected[1].first_frame += 960;
+            expected[1].end_frame += 960;
             assert_eq!(padded.stretches(48_960), expected);
             assert_eq!(padded.stretches(24_500), expected[..1]);
         }

@@ -20,7 +20,7 @@ use moss_project_model::{ChangeId, EditError, FileHash, Flush, ProjectFolder, pr
 use super::audio_take;
 use crate::SessionError;
 use crate::sounds::Task;
-use crate::state::{Core, file_hash, media_hash};
+use crate::state::{Core, media_hash};
 
 /// How often a running recording is written down and the disk asked for it.
 const PAUSE_NANOS: u64 = 1_000_000_000;
@@ -389,9 +389,7 @@ fn flush_all(
     for (copy, file) in audio {
         // A power cut can take back the name of a file whose contents are on the disk.
         if !store.contains(&media_hash(*file)) {
-            if file_hash(store.put_file(copy)?) != *file {
-                return Err(io::Error::from(io::ErrorKind::InvalidData).into());
-            }
+            audio_take::restore_file(copy, store, *file)?;
             found.push(*file);
         }
     }

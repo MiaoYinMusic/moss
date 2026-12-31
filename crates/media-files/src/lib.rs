@@ -25,7 +25,7 @@ pub const WRITES_M4A: bool = cfg!(target_os = "macos");
 pub const M4A_NOT_WRITTEN: &str = "Cannot write the M4A file. Check the free space, or choose WAV.";
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,11 +98,16 @@ struct Pending {
 
 impl Pending {
     fn new(dir: &Path) -> io::Result<Self> {
+        Self::with_options(dir, File::options())
+    }
+
+    fn with_options(dir: &Path, mut options: OpenOptions) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        options.write(true).create_new(true);
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = dir.join(format!(".moss-{}-{id}.tmp", std::process::id()));
-            match File::create_new(&path) {
+            match options.open(&path) {
                 Ok(file) => return Ok(Self { path, file }),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),

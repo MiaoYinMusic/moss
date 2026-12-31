@@ -1961,8 +1961,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         passes: Vec::new(),
         complete_until: None,
     };
-    let frames =
-        |a, b| (facts.tempo.frames_between(a, b) * facts.rate / SAMPLE_RATE).round() as u64;
+    let frames = |a, b| facts.recorded_frames_between(a, b).round() as u64;
     stretches.retain(|stretch| stretch.pass <= pass);
     // The file is a moment behind what is heard, also when the cycle jumps.
     let last = stretches.last_mut().map(|last| {
@@ -1980,7 +1979,9 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         frames: frames(stretch.start, stretch.end),
     });
     preview.complete_until = facts.complete_until(stretches.iter().map(|it| (it, it.end)));
-    preview.passes = stretches.iter().map(|it| (it.start, it.end)).collect();
+    preview.passes = take_placement::passes(&stretches)
+        .map(|it| (it.start, it.end))
+        .collect();
     if let Some(last) = last.filter(|last| last.pass == pass) {
         preview.start = last.start;
         preview.end = last.end;
