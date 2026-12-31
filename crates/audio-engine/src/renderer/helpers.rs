@@ -199,6 +199,7 @@ impl<'a, T> Items<'a, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::realtime::violations_on_this_thread;
 
     #[test]
     fn share_calls_each_piece_once() {
@@ -267,8 +268,39 @@ mod tests {
                     done.fetch_add(1, Relaxed);
                 });
             }
+            let shared = helpers.shared.clone();
             drop(helpers);
             assert_eq!(done.into_inner() as usize, n % 5 * 10);
+            // Each thread has one, until it ends.
+            assert_eq!(Arc::strong_count(&shared), 1, "a thread is left");
         }
+    }
+
+    /// Else nobody would notice a device that allocates there, and tiny numbers could end in
+    /// other digits than on the thread that renders.
+    #[test]
+    fn a_helper_works_under_the_guard_of_the_audio_thread() {
+        let mut helpers = Helpers::new(1);
+        let (here, seen) = (thread::current().id(), AtomicU32::new(0));
+        for _ in 0..10_000 {
+            helpers.share(2, &|_| {
+                if thread::current().id() == here {
+                    // The other piece is for the helper.
+                    return thread::sleep(Duration::from_micros(100));
+                }
+                let before = violations_on_this_thread();
+                drop(std::hint::black_box(Box::new(1)));
+                assert_eq!(
+                    violations_on_this_thread(),
+                    before + 2,
+                    "nobody counts them"
+                );
+                seen.fetch_add(1, Relaxed);
+            });
+            if seen.load(Relaxed) > 0 {
+                return;
+            }
+        }
+        panic!("the helper has never helped");
     }
 }
