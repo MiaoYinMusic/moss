@@ -373,3 +373,37 @@ fn the_mixer_reopens_without_the_editor_it_replaced(cx: &mut TestAppContext) {
     r.press("x", false);
     shows(&mut r, Tracks);
 }
+
+#[gpui::test]
+fn the_mixer_returns_scrolled_to_the_same_strips(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            for _ in 0..24 {
+                e.add_track(TrackKind::Audio, "", None)?;
+            }
+            Ok(())
+        })
+        .unwrap()
+    });
+    r.tick();
+    r.press("i", false);
+    r.press("x", false);
+    shows(&mut r, Mixer);
+    let mixer = r.center("mixer");
+    let first = r.center("strip-name").x;
+    r.scroll(mixer, point(px(-700.), px(0.)), Modifiers::default());
+    r.frames();
+    let scrolled = r.center("strip-name").x;
+    assert_eq!(scrolled, first - px(700.));
+    for key in ["p", "x"] {
+        for view in match key {
+            "p" => [Roll, Mixer],
+            _ => [Tracks, Mixer],
+        } {
+            r.press(key, false);
+            shows(&mut r, view);
+        }
+        assert_eq!(r.center("strip-name").x, scrolled, "{key}");
+    }
+}
