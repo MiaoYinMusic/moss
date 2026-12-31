@@ -819,7 +819,7 @@ impl AudioEditor {
         let position = |tick| Position::of(tick, &c.bars, self.grid.division_length());
         let text = match &gesture.drag {
             Drag::Seek(tick) | Drag::RulerZoom { at: tick, .. } => position(*tick).to_string(),
-            Drag::Marker(held) if gesture.moved => {
+            Drag::Marker(held, _) if gesture.moved => {
                 let Some(region) = self.region(held.clip) else {
                     return;
                 };
@@ -828,7 +828,7 @@ impl AudioEditor {
                 let ms = samples * 1000.0 / SAMPLE_RATE;
                 format!("{}    {ms:+.1} ms", position(tick.round() as Ticks))
             }
-            Drag::Marker(_) => return,
+            Drag::Marker(..) => return,
             Drag::Zoom => {
                 let area = widgets::area_between(gesture.pressed, gesture.now);
                 let area = area.intersect(&self.areas.lane);
