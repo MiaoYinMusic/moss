@@ -20,6 +20,10 @@ use crate::engine::realtime::AudioThreadGuard;
 /// block the buses follow the tracks.
 const LOOK_OUT: Duration = Duration::from_micros(50);
 
+/// So many nanoseconds of work are worth waking another thread. Small effects between two plug-ins
+/// take less, and then the renderer would wait for a helper that has only just woken up.
+const WORTH_A_THREAD: u64 = 50_000;
+
 /// Does the piece with this number.
 type Work<'a> = dyn Fn(usize) + Sync + 'a;
 
@@ -135,7 +139,15 @@ impl Helpers {
 
     /// Calls `work` exactly once with each number below `count`, here and on the helpers. When it
     /// returns all are done, however long that takes. If one has panicked, it panics then.
-    pub fn share(&mut self, count: usize, work: &Work) {
+    ///
+    /// Together they will take about `nanos`. That decides how many helpers wake up. A little is
+    /// done here alone, and then a panic ends it at once.
+    pub fn share(&mut self, count: usize, nanos: u64, work: &Work) {
+        // One of the pieces is for this thread.
+        let wanted = (count.saturating_sub(1)).min((nanos / WORTH_A_THREAD) as usize);
+        if wanted == 0 {
+            return (0..count).for_each(work);
+        }
         let shared = &*self.shared;
         let pieces = u16::try_from(count).expect("so many tracks do not exist");
         // SAFETY: only the lifetime changes. Nobody looks at the work without a piece in the
@@ -147,8 +159,7 @@ impl Helpers {
         let wave = (shared.turn.load(Relaxed) >> 32) + 1;
         // Whoever claims a piece sees everything that was written before.
         (shared.turn).store(wave << 32 | u64::from(pieces) << 16, Release);
-        // One of the pieces is for this thread.
-        for helper in self.threads.iter().take(count.saturating_sub(1)) {
+        for helper in self.threads.iter().take(wanted) {
             helper.thread().unpark();
         }
         shared.take_pieces();
@@ -201,6 +212,9 @@ mod tests {
     use super::*;
     use crate::engine::realtime::violations_on_this_thread;
 
+    /// Enough work for all helpers, in nanoseconds.
+    const MUCH: u64 = 1_000_000_000;
+
     #[test]
     fn share_calls_each_piece_once() {
         const MOST: usize = 40;
@@ -213,7 +227,7 @@ mod tests {
             for wave in 0..100_000 / 4 {
                 let count = 1 + wave % MOST;
                 is_over.store(false, Relaxed);
-                helpers.share(count, &|piece| {
+                helpers.share(count, MUCH, &|piece| {
                     // Now and then the others get enough time to come.
                     if wave % 1_000 == 999 {
                         thread::sleep(Duration::from_micros(100));
@@ -240,7 +254,7 @@ mod tests {
                 let mut helpers = Helpers::new(threads);
                 let done = AtomicU32::new(0);
                 let share = AssertUnwindSafe(|| {
-                    helpers.share(12, &|piece| {
+                    helpers.share(12, MUCH, &|piece| {
                         thread::sleep(Duration::from_micros(200));
                         assert!(piece != failing, "piece {piece} fails, as the test wants");
                         done.fetch_add(1, Relaxed);
@@ -249,12 +263,31 @@ mod tests {
                 assert!(catch_unwind(share).is_err());
                 assert_eq!(done.swap(0, Relaxed), 11);
                 // They work on.
-                helpers.share(12, &|_| {
+                helpers.share(12, MUCH, &|_| {
                     done.fetch_add(1, Relaxed);
                 });
                 assert_eq!(done.into_inner(), 12);
             }
         }
+    }
+
+    #[test]
+    fn a_little_work_wakes_nobody() {
+        let mut helpers = Helpers::new(7);
+        let here = thread::current().id();
+        let mut share = |count, nanos| {
+            let helped = AtomicU32::new(0);
+            for _ in 0..20 {
+                helpers.share(count, nanos, &|_| {
+                    thread::sleep(Duration::from_micros(20));
+                    helped.fetch_add((thread::current().id() != here).into(), Relaxed);
+                });
+            }
+            helped.into_inner() > 0
+        };
+        assert!(share(8, 7 * WORTH_A_THREAD));
+        assert!(!share(8, WORTH_A_THREAD - 1));
+        assert!(!share(1, MUCH), "nobody can help with a single piece");
     }
 
     /// Threads begin and end while pieces are on their way.
@@ -264,7 +297,7 @@ mod tests {
             let mut helpers = Helpers::new(n % 8);
             let done = AtomicU32::new(0);
             for _ in 0..n % 5 {
-                helpers.share(10, &|_| {
+                helpers.share(10, MUCH, &|_| {
                     done.fetch_add(1, Relaxed);
                 });
             }
@@ -283,7 +316,7 @@ mod tests {
         let mut helpers = Helpers::new(1);
         let (here, seen) = (thread::current().id(), AtomicU32::new(0));
         for _ in 0..10_000 {
-            helpers.share(2, &|_| {
+            helpers.share(2, MUCH, &|_| {
                 if thread::current().id() == here {
                     // The other piece is for the helper.
                     return thread::sleep(Duration::from_micros(100));

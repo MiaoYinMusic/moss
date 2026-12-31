@@ -258,3 +258,58 @@ fn helpers_do_not_allocate() {
     assert!(helped > 0);
     assert_eq!(violations, 0);
 }
+
+/// Takes its time, and counts the blocks that a helper has played.
+struct Stretch {
+    lasts: Duration,
+    renderer: ThreadId,
+    helped: Arc<AtomicU64>,
+}
+
+impl AudioProcessor for Stretch {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        if !self.lasts.is_zero() {
+            thread::sleep(self.lasts);
+        }
+        let is_helper = thread::current().id() != self.renderer;
+        self.helped.fetch_add(is_helper.into(), Relaxed);
+    }
+}
+
+/// Else a dear instrument would wake helpers for the small effects behind a plug-in. A busy
+/// computer can make a small one slow too, so a few blocks are allowed.
+#[test]
+fn a_track_knows_how_long_it_takes_up_to_each_plugin() {
+    let tracks = (0..2).map(|key| PlanTrack {
+        key,
+        ..instrument(&[])
+    });
+    let mut rig = Rig::new(plan(125.0, tracks.collect()));
+    rig.renderer = rig.renderer.with_helpers(1);
+    let [dear, cheap] = [200, 0].map(|micros| (Duration::from_micros(micros), Arc::default()));
+    for track in 0..2 {
+        let stretch = |(lasts, helped): &(Duration, Arc<AtomicU64>)| {
+            Box::new(Stretch {
+                lasts: *lasts,
+                renderer: thread::current().id(),
+                helped: helped.clone(),
+            })
+        };
+        rig.send(Message::Insert(track, 0, Some(stretch(&dear))));
+        rig.send(Message::Insert(track, 1, Some(Box::new(Elsewhere::new()))));
+        rig.send(Message::Insert(track, 2, Some(stretch(&cheap))));
+    }
+    let mut out = [0.0; 2 * 480];
+    for _ in 0..200 {
+        rig.render(&mut out, 2);
+    }
+    let [dear, cheap] = [dear, cheap].map(|(_, helped)| helped.load(Relaxed));
+    assert!(dear > 0 && cheap < 50, "{dear} dear, {cheap} cheap");
+}

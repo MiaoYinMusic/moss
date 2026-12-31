@@ -1272,29 +1272,27 @@ impl Renderer {
                 self.wave.clear();
                 self.wave
                     .extend(self.waiting.iter().copied().filter(is_next));
-                // Nobody can help with a single one.
-                if self.wave.len() > 1 {
-                    // The dearest first. If one began last, all others would wait for it.
-                    self.wave.sort_unstable_by_key(|i| Reverse(tracks[*i].cost));
-                    let tracks = Items::new(&mut self.tracks);
-                    let states = Items::new(&mut self.plan.states);
-                    let (plan, timeline) = (&self.plan.plan, &self.plan.timeline);
-                    helpers.share(self.wave.len(), &|piece| {
-                        // SAFETY: each track is in the wave once, and nobody else touches it.
-                        let track = unsafe { &mut *tracks.at(self.wave[piece]) };
-                        let place = track.place.expect("it has a state of its own");
-                        let mut automation = Automation {
-                            track: &plan.tracks[place],
-                            timeline,
-                            // SAFETY: only this track of the wave has this place.
-                            state: unsafe { &mut *states.at(place) },
-                            frames,
-                        };
-                        let began = Instant::now();
-                        track.play_own(&block, &mut automation);
-                        track.cost = began.elapsed().as_nanos() as u32;
-                    });
-                }
+                // The dearest first. If one began last, all others would wait for it.
+                self.wave
+                    .sort_unstable_by_key(|i| Reverse(tracks[*i].cost()));
+                let nanos = self.wave.iter().map(|i| u64::from(tracks[*i].cost()));
+                let nanos = nanos.sum();
+                let tracks = Items::new(&mut self.tracks);
+                let states = Items::new(&mut self.plan.states);
+                let (plan, timeline) = (&self.plan.plan, &self.plan.timeline);
+                helpers.share(self.wave.len(), nanos, &|piece| {
+                    // SAFETY: each track is in the wave once, and nobody else touches it.
+                    let track = unsafe { &mut *tracks.at(self.wave[piece]) };
+                    let place = track.place.expect("it has a state of its own");
+                    let mut automation = Automation {
+                        track: &plan.tracks[place],
+                        timeline,
+                        // SAFETY: only this track of the wave has this place.
+                        state: unsafe { &mut *states.at(place) },
+                        frames,
+                    };
+                    track.play_own_timed(&block, &mut automation);
+                });
             }
 
             let mut n = 0;

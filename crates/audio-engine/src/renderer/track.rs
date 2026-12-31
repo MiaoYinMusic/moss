@@ -357,9 +357,9 @@ pub(crate) struct Track {
     bypass_step: f32,
     /// Nothing was rendered yet, so nothing can click.
     is_unheard: bool,
-    /// How many nanoseconds our own devices took last. Only for the order in which threads take
-    /// the tracks of a file, never for the sound.
-    pub cost: u32,
+    /// How many nanoseconds our own devices took last, from this slot up to the next plug-in.
+    /// Only for the threads that share the work of a file, never for the sound.
+    costs: [u32; MAX_SLOTS],
 }
 
 impl Track {
@@ -405,7 +405,7 @@ impl Track {
             peaks: [0.0; 2],
             bypass_step: (1.0 / (BYPASS_SECONDS * sample_rate)) as f32,
             is_unheard: true,
-            cost: 0,
+            costs: [0; MAX_SLOTS],
         })
     }
 
@@ -902,6 +902,18 @@ impl Track {
             self.leave_slot(automation);
             self.begin(block, automation);
         }
+    }
+
+    /// How many nanoseconds [`play_own`](Self::play_own) probably takes now.
+    pub fn cost(&self) -> u32 {
+        self.costs[self.stage]
+    }
+
+    /// Plays our own devices, and takes the time for the next [`cost`](Self::cost).
+    pub fn play_own_timed(&mut self, block: &Block, automation: &mut Automation) {
+        let (first, began) = (self.stage, Instant::now());
+        self.play_own(block, automation);
+        self.costs[first] = began.elapsed().as_nanos() as u32;
     }
 
     /// Goes on with the block, and waits for processors until `until` at most.

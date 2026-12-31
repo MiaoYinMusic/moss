@@ -259,6 +259,8 @@ A worker measures the in-memory render in blocks without writing a temporary fil
 
 **A file uses several cores.** For a bounce, an export, a bounce in place, a measurement of the mix or a freeze, threads help the one that renders: one less than the computer has cores, at most seven, and fewer than there are strips. In each block they share all strips whose inputs are complete and where one of Moss’s own devices is next. The [helpers](../../../crates/audio-engine/src/renderer/helpers.rs) and the rendering thread take one strip after the other, beginning with the one that took longest in the block before, and play its own devices up to the next plug-in or the end of the strip. Everything that touches more than one strip, such as sums, sends and side chains, stays on the rendering thread, in the order of the tracks. So the number of threads changes no sample.
 
+Waking a thread takes time too. So one helper wakes for each 0.05 ms that these strips took in the block before. Less than that, such as an EQ between two plug-ins, the rendering thread does alone.
+
 A strip is never divided. A file with a single one, such as an exported or frozen track without a side chain, gets no faster. Renders for collaborators run in the background, so they get no helpers. Playback has none either.
 
 `Session::levels` and `normalize_regions` return job IDs. `tick` waits for `Files` to finish reading and stretching. A worker measures peak, true peak, linear RMS and integrated loudness over the original region window, excluding region gain and fades. Internal cuts use the same ramps as playback. At the outer edges, true peak uses adjacent samples from the recording.
