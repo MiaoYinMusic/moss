@@ -2,7 +2,7 @@
   <img src="docs/images/logo.png" width="112" alt="Moss 标志">
 </p>
 <h1 align="center">Moss</h1>
-<p align="center">Moss 是一款数字音频工作站（DAW），支持 Mac，对 Linux 的支持还在早期。即使只有一个人装了插件，两个人也能同时做同一首歌。</p>
+<p align="center">Moss 是一款数字音频工作站（DAW），支持 Mac，对 Windows 和 Linux 的支持还在早期。即使只有一个人装了插件，两个人也能同时做同一首歌。</p>
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014.4%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14.4 或更高版本的 Mac">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
@@ -68,6 +68,10 @@ target/release/moss
 ```
 
 `scripts/test-all.sh` 在 Linux 上也能跑。[linux-skips.txt](scripts/linux-skips.txt) 里列出的检查会跳过，因为它们要用到 Moss 在 Linux 上还没有的功能。第一次跑之前先运行 `cargo fetch --locked`。它会打开窗口，没有屏幕时先装 `xvfb`、`xauth` 和 `mesa-vulkan-drivers`，再运行 `xvfb-run -a scripts/test-all.sh`。
+
+### 在 Windows 上编译
+
+Windows 支持也在早期。Moss 能编译、打开和播放，但缺少的功能和 Linux 上一样，也还没有安装程序。怎么编译、哪些能用，见 [Windows 指南](docs/zh/guide/windows.md)。
 
 ### 第一次打开
 

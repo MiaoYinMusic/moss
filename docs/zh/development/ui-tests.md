@@ -108,13 +108,13 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - 脚本里没有动画，免得截到一半的画面：本来会滑动的亮块直接到位。`motion on` 打开动画，`motion reduced` 相当于系统设置里打开了“减弱动态效果”，`motion off` 再关掉。在隐藏的窗口里，截图不占动画的时间，所以轮流写 `shot` 和 `wait 0.016`，就能一帧一帧地看。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
-- `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
+- `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。脚本里写的总是 Mac 的键和修饰键，鼠标操作也一样。在 Windows 和 Linux 上，Moss 会换成那里对应的键。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
 - `midi 60 90` 用一台假想的 MIDI 键盘以力度 90 按下 60 号键，`midi 60 0` 松开。设置 → MIDI 里不会列出这台键盘。
 - `project 文件` 写出完整的项目模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
-- 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
+- 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Windows 和 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
 - `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在项目里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前项目：前半部分是项目名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和主输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、Wave Synth 的声音和宏的名称、片段、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、共享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事（插件列表还没列完、查找也没有暂停时有一行 `looking for plug-ins`）、最近的提示，以及窗口的大小和位置（`window`，大小和 `size` 用的一样）。
 
@@ -286,7 +286,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `language-setting` | 甲在设置里选中文，重新打开，再用同样的办法换回英文。选好以后那一行提示下次启动时生效，由 Moss 写出的共享项目始终不变 | anna/chosen.png、chinese.png、song-chinese.png、chosen-back.png、ben/row.png |
 | `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目完全相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
-| `menus` | 在 Linux 上按 F10 打开窗口里的菜单，走到“文件”和“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
+| `menus` | 在 Linux 上按 F10 打开窗口里的“文件”菜单，走到“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
 | `midi-light` | 歌曲停着时，LCD 里的圆点是暗的，MIDI 键盘按下和松开琴键时各亮一下，然后自己熄灭。鼠标停在上面会说明它的意思 | rest.png、lit.png、after.png、tip.png、narrow.png |
 | `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
 | `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |

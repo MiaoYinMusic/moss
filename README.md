@@ -2,7 +2,7 @@
   <img src="docs/images/logo.png" width="112" alt="Moss logo">
 </p>
 <h1 align="center">Moss</h1>
-<p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early support for Linux. Two people can edit the same song at once, even if only one has the plug-ins.</p>
+<p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early support for Windows and Linux. Two people can edit the same song at once, even if only one has the plug-ins.</p>
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014.4%2B-Apple%20silicon-40566b" alt="macOS 14.4 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
@@ -68,6 +68,10 @@ target/release/moss
 ```
 
 `scripts/test-all.sh` also runs on Linux. It leaves out the checks listed in [linux-skips.txt](scripts/linux-skips.txt), which need something that Moss cannot do on Linux yet. Run `cargo fetch --locked` once before it. It opens windows, so without a screen install `xvfb`, `xauth` and `mesa-vulkan-drivers` and run `xvfb-run -a scripts/test-all.sh`.
+
+### Build on Windows
+
+Windows support is early, too. Moss builds, opens and plays, but the same features are missing as on Linux, and there is no installer yet. The [Windows guide](docs/en/guide/windows.md) says how to build Moss and what works.
 
 ### First launch
 
