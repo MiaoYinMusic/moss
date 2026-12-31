@@ -73,31 +73,34 @@ fn limit(room: &Room, numbers: &Numbers, id: u16, hertz: f64, speed: f64) -> f64
 
 /// The numbers for a grip on the rim that a hand has pulled to a place in the stage: the one that
 /// says how long, and with it the frequency, if the grip goes up and down, too.
-fn end_of_tail(
+pub(super) fn end_of_tail(
     room: Rc<Room>,
     speed: f64,
     id: u16,
     end: End,
     moves: Option<u16>,
 ) -> impl Fn(Pos) -> Vec<(u16, f64)> {
+    let at_press = OnceCell::new();
     move |at: Pos| {
         let mut numbers = room.numbers.clone();
         let mut hertz = space::hertz(end.depth);
+        // Where the picture is full, once for each pull.
+        let mut edge = *at_press.get_or_init(|| limit(&room, &numbers, id, hertz, speed));
+        let x = f64::from(f32::from(at.x));
         if let Some(frequency) = moves {
             let p = &Effect::Reverb.parameters()[usize::from(frequency)];
             hertz = p.clamp(CutAxis::hz(f64::from(f32::from(at.y))));
             numbers.values.insert(frequency, hertz);
+            if x > edge {
+                // There can be more room at this frequency.
+                edge = edge.max(limit(&room, &numbers, id, hertz, speed));
+            }
         }
         let start = room.x(space::depth(hertz), 0., speed);
-        let rings_to = |x: f64| solve(&numbers, id, hertz, ((x - start) / speed).max(0.));
-        let x = f64::from(f32::from(at.x));
-        let mut value = rings_to(x);
-        if !fits(&room, &numbers, id, value, speed) {
-            let edge = limit(&room, &numbers, id, hertz, speed);
-            value = rings_to(beyond(x, edge, start));
-        }
+        let seconds = (beyond(x, edge, start) - start) / speed;
+        let long = (id, solve(&numbers, id, hertz, seconds.max(0.)));
         let moved = moves.map(|frequency| (frequency, hertz));
-        [(id, value)].into_iter().chain(moved).collect()
+        [long].into_iter().chain(moved).collect()
     }
 }
 

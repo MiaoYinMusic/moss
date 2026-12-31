@@ -1,7 +1,7 @@
 //! What is drawn of a Reverb: the landscape on the stage and the small pictures on two cards.
 
 use super::super::space::{FLOOR, floor, hertz, shapes};
-use super::room::{DRY_X, EDGE, End, RIDGES, Room, decibels, early_x, lift, mark};
+use super::room::{DRY_X, EDGE, End, RIDGES, Room, decibels, early_x, lift, mark, risen};
 use super::*;
 use drawing::{Shape, below, filled, straight};
 use gpui::{Background, linear_color_stop, linear_gradient};
@@ -114,16 +114,11 @@ pub(super) fn tail(b: Rect, room: &Room, &With { speed, on, .. }: &With) -> Vec<
             let x = room.x(depth, time, speed) as f32;
             (x, ground - tall * (up * left) as f32)
         };
-        let places = match room.rises(ridge) {
+        let places = match room.rises(ridge.end) {
             None => vec![at(0., 1.), at(seconds, 1.)],
             Some(rise) => (0..=20)
                 .map(|n| f64::from(n) / 20.)
-                .map(|way| {
-                    at(
-                        rise * way,
-                        (way * std::f64::consts::FRAC_PI_2).sin().powi(2),
-                    )
-                })
+                .map(|way| at(rise * way, (1. + risen(way) / 60.).max(0.)))
                 .chain([at(seconds, 1.)])
                 .collect(),
         };
@@ -216,10 +211,10 @@ pub(super) fn tone(b: Rect, room: &Room, &With { on, .. }: &With) -> Vec<Shape> 
     ])
 }
 
-/// How much of a sound comes back in each of the first 20 pieces of 10 ms behind the Pre-Delay, as
-/// the gain of one reflection that would bring as much: what is too dense for single lines, and the
-/// tail.
-pub(super) fn dense(room: &Room) -> [f64; 20] {
+/// What comes back in the first 200 ms behind the Pre-Delay: what is too dense for single lines, in
+/// pieces of 10 ms, each as the gain of one reflection that brings as much, and the time and gain of
+/// each single reflection in both ears.
+pub(super) fn first_200_ms(room: &Room) -> ([f64; 20], [Vec<(f64, f64)>; 2]) {
     let Echoes {
         first,
         early_db,
@@ -228,25 +223,32 @@ pub(super) fn dense(room: &Room) -> [f64; 20] {
         pre_ms,
         ..
     } = &room.echoes;
+    let near = 10_f64.powf(early_db / 20.);
+    let single = first.map(|ear| {
+        let ear = ear
+            .into_iter()
+            .map(|(ms, gain)| (ms - pre_ms, near * gain.abs()));
+        ear.filter(|(ms, gain)| *gain > 0. && *ms < 200.)
+            .collect::<Vec<_>>()
+    });
     let wash = reverb_wash(&room.numbers.value());
-    let energy = |db: &f64| 10_f64.powf(db / 10.);
     // Where there are no single reflections, the whole of the first sound is in here.
-    let has_reflections = first.iter().flatten().any(|(_, gain)| *gain != 0.);
-    let whole = match has_reflections {
-        true => 1.,
-        false => wash.iter().map(|gain| gain * gain).sum::<f64>().max(1e-30),
+    let whole = match single.iter().all(Vec::is_empty) {
+        false => 1.,
+        true => wash.iter().map(|gain| gain * gain).sum::<f64>().max(1e-30),
     };
     let [_, middle, _] = room.corners;
-    let begins = tail_from_ms - pre_ms;
-    let left = |ms: f64| {
-        let seconds = (ms - begins).max(0.) / 1000.;
-        10_f64.powf(-6. * seconds / middle.seconds)
-    };
-    std::array::from_fn(|n| {
+    let since = |ms: f64| (ms + pre_ms - tail_from_ms).max(0.) / 1000.;
+    let left = |ms: f64| 10_f64.powf(-6. * since(ms) / middle.seconds);
+    let rises = room.rises(middle);
+    let dense = std::array::from_fn(|n| {
         let from = 10. * n as f64;
-        let tail = energy(late_db) * (left(from) - left(from + 10.));
-        (energy(early_db) * wash[n] * wash[n] / whole + tail).sqrt()
-    })
+        // Bloom is still on its way to its full level.
+        let below = rises.map_or(0., |rise| risen(since(from + 5.) / rise));
+        let tail = 10_f64.powf((late_db + below) / 10.) * (left(from) - left(from + 10.));
+        (near * near * wash[n] * wash[n] / whole + tail).sqrt()
+    });
+    (dense, single)
 }
 
 /// The small picture of Texture: the first 200 ms behind the Pre-Delay, the left ear up and the
@@ -255,47 +257,29 @@ pub(super) fn texture(b: Rect, room: &Room, &With { on, .. }: &With) -> Vec<Shap
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let middle = h / 2.;
     let x = |ms: f64| 1. + (w - 2.) * (ms / 200.) as f32;
-    let near = 10_f64.powf(room.echoes.early_db / 20.);
-    let dense = dense(room);
-    let single = room
-        .echoes
-        .first
-        .iter()
-        .zip([-1., 1.])
-        .flat_map(|(ear, side)| {
-            ear.iter()
-                .map(move |&(ms, gain)| (ms - room.echoes.pre_ms, near * gain.abs(), side))
-                .filter(|(ms, gain, _)| *gain > 0. && *ms < 200.)
-        });
-    let single: Vec<_> = single.collect();
-    let all = dense.iter().chain(single.iter().map(|(_, gain, _)| gain));
+    let (dense, single) = first_200_ms(room);
+    let all = single.iter().flatten().map(|(_, gain)| gain).chain(&dense);
     let peak = all.copied().fold(1e-9, f64::max);
     let tall = |gain: f64| (middle - 2.) * (gain / peak) as f32;
-    let zero = line(
-        b,
-        &[(0., middle), (w, middle)],
-        1.,
-        gpui::white().opacity(0.16),
-    );
-    let wash = dense.into_iter().enumerate().map(|(n, gain)| {
+    let zero = gpui::white().opacity(0.16);
+    let zero = line(b, &[(0., middle), (w, middle)], 1., zero);
+    let dense = dense.into_iter().enumerate().map(|(n, gain)| {
         let ms = 10. * n as f64 + 5.;
         let (x, tall) = (x(ms), tall(gain));
         let color = signal(on, between(PALE, TEAL, ms / 200.));
         line(b, &[(x, middle - tall), (x, middle + tall)], 1.35, color).filter(|_| tall > 0.1)
     });
-    let single = single.iter().map(|&(ms, gain, side)| {
-        let x = x(ms);
-        line(
-            b,
-            &[(x, middle), (x, middle + side * tall(gain))],
-            1.,
-            signal(on, PALE),
-        )
+    let pale = signal(on, PALE);
+    let single = single.iter().zip([-1., 1.]).flat_map(|(ear, side)| {
+        let ear = ear
+            .iter()
+            .map(move |&(ms, gain)| (x(ms), side * tall(gain)));
+        ear.map(move |(x, tall)| line(b, &[(x, middle), (x, middle + tall)], 1., pale))
     });
     shapes(
         [look::ground(b), zero]
             .into_iter()
-            .chain(wash)
+            .chain(dense)
             .chain(single),
     )
 }

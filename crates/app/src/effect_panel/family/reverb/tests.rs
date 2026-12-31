@@ -332,6 +332,40 @@ fn the_rim_is_the_decay_of_the_engine() {
     }
 }
 
+/// The small picture of Texture against what the device makes of one sample, in five parts of 40 ms.
+#[test]
+fn texture_shows_how_much_sound_comes_when() {
+    for (space, distance) in (0..6).flat_map(|space| [(space, 30.), (space, 90.)]) {
+        let own = [
+            (TYPE, f64::from(space)),
+            (DISTANCE, distance),
+            (DECAY, 3.),
+            (PRE_DELAY, 0.),
+            (LOW_CUT, 20.),
+            (HIGH_CUT, 20_000.),
+            (MODULATION, 0.),
+            (DRY, 0.),
+            (WET, 100.),
+        ];
+        let sound = impulse(&own, 0.3);
+        let (dense, [single, _]) = pictures::first_200_ms(&room(&own));
+        let level = |energy: f64| 10. * energy.max(1e-9).log10();
+        for part in 0..5 {
+            let heard = &sound[1920 * part..1920 * (part + 1)];
+            let heard = level(heard.iter().map(|x| x * x).sum());
+            let is_there = |(ms, _): &&(f64, f64)| (*ms / 40.) as usize == part;
+            let single = single.iter().filter(is_there).map(|(_, gain)| gain);
+            let all = dense[4 * part..4 * part + 4].iter().chain(single);
+            let drawn = level(all.map(|gain| gain * gain).sum());
+            let error = drawn - heard;
+            assert!(
+                error.abs() < 6.,
+                "space {space} at {distance} %, part {part}: {heard:.1} dB, drawn {drawn:.1} dB"
+            );
+        }
+    }
+}
+
 #[test]
 fn wet_0_lays_the_ridges_on_the_floor() {
     let quiet = room(&[(WET, 0.)]);
@@ -351,7 +385,7 @@ fn wet_0_lays_the_ridges_on_the_floor() {
 fn bloom_rises_and_the_others_are_there_at_once() {
     let rises = |space: f64, decay| {
         let room = room(&[(TYPE, space), (DECAY, decay), (SIZE, 200.)]);
-        (room.rises(&room.ridges[12]), room.has_front())
+        (room.rises(room.corners[1]), room.has_front())
     };
     assert_eq!(rises(1., 2.4), (None, true));
     let (Some(rise), false) = rises(BLOOM, 6.) else {
@@ -426,6 +460,134 @@ fn what_one_turns_is_drawn_again(cx: &mut TestAppContext) {
             assert!(is_same || old.0 != new.0, "{} and picture {n}", p.name);
         }
     }
+}
+
+/// The grips at the end of the tail: what each turns, and which corner it stands at.
+const RIM: [(u16, usize, Option<u16>); 3] = [
+    (LOW_DECAY, 0, Some(LOW_DECAY_HZ)),
+    (DECAY, 1, None),
+    (DAMPING, 2, Some(DAMPING_HZ)),
+];
+
+/// A pull at one of them: the room and the scale that one sees with the hand there.
+fn pulled(own: &Rc<Room>, (id, corner, moves): (u16, usize, Option<u16>), to: Pos) -> (Room, f64) {
+    let speed = own.speed(REST);
+    let turn = grips::end_of_tail(own.clone(), speed, id, own.corners[corner], moves);
+    let mut numbers = own.numbers.clone();
+    for (id, value) in turn(to) {
+        let p = &Effect::Reverb.parameters()[usize::from(id)];
+        numbers.values.insert(id, p.clamp(value));
+    }
+    let now = Room::new(numbers);
+    let speed = speed.min(now.speed(EDGE));
+    (now, speed)
+}
+
+fn is_at_an_end(id: u16, room: &Room) -> bool {
+    let p = &Effect::Reverb.parameters()[usize::from(id)];
+    let unit = p.to_unit(room.numbers.values[&id]);
+    !(0.0005..0.9995).contains(&unit)
+}
+
+/// With each of our presets, 40 points in each way in ten moves.
+#[test]
+fn a_grip_of_the_tail_is_below_the_hand_with_each_preset() {
+    let mut there = 0;
+    for preset in DEVICE.presets() {
+        let own = Numbers::of(&preset.to_sound().unwrap().knobs, SONG);
+        let own = Rc::new(Room::new(own));
+        for grip in RIM {
+            let (id, corner, moves) = grip;
+            let (x, y) = own.end(own.corners[corner], own.speed(REST));
+            let ways = [(4., 0.), (-4., 0.), (0., 4.), (0., -4.)];
+            let ways = &ways[..if moves.is_some() { 4 } else { 2 }];
+            for (n, (dx, dy)) in ways.iter().flat_map(|way| (1..=10).map(move |n| (n, *way))) {
+                let to = (x + dx * n as f32, y + dy * n as f32);
+                let (now, speed) = pulled(&own, grip, point(px(to.0), px(to.1)));
+                let grip = now.end(now.corners[corner], speed);
+                let off = (grip.0 - to.0).hypot(grip.1 - to.1);
+                // Allowed: a number has no more to give, or the picture is full.
+                let is_done = [Some(id), moves].into_iter().flatten();
+                let is_done = is_done.into_iter().any(|id| is_at_an_end(id, &now));
+                let is_full = now.speed(EDGE) <= speed * 1.001;
+                assert!(
+                    off < 2. || is_done || is_full,
+                    "{}: {id} is {off} points beside the hand at {to:?}",
+                    preset.name
+                );
+                there += usize::from(off < 2.);
+            }
+        }
+    }
+    // Low Decay stands 20 points from the end of its frequencies, and High Decay hardly more.
+    let all = 10 * 10 * DEVICE.presets().len();
+    assert!(
+        there > all * 3 / 4,
+        "only {there} of {all} are below the hand"
+    );
+}
+
+#[test]
+fn beyond_the_edge_the_grip_waits_and_the_time_doubles_after_90_points() {
+    let own = Rc::new(room(&[(DECAY, 1.), (LOW_DECAY, 100.), (DAMPING, 20.)]));
+    let (_, y) = own.end(own.corners[1], own.speed(REST));
+    let pull = |x: f32| {
+        let (now, speed) = pulled(&own, RIM[1], point(px(x), px(y)));
+        let (x, _) = now.end(now.corners[1], speed);
+        (now.corners[1].seconds, x)
+    };
+    let (seconds, x) = pull(EDGE as f32);
+    let (twice, still) = pull(EDGE as f32 + 90.);
+    assert!((twice / seconds - 2.).abs() < 0.05, "{seconds} and {twice}");
+    assert!((x - still).abs() < 3., "the grip went from {x} to {still}");
+}
+
+/// What the window asks the song for, and whether that is final.
+fn turns(events: impl Iterator<Item = PanelEvent>) -> Vec<(Vec<u16>, bool)> {
+    let turn = |event| match event {
+        PanelEvent::Turn {
+            knobs, finished, ..
+        } => Some((knobs.into_iter().map(|(id, _)| id).collect(), finished)),
+        _ => None,
+    };
+    events.filter_map(turn).collect()
+}
+
+#[gpui::test]
+fn a_pull_is_one_step(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx, &[]);
+    let mut events = cx.events(&panels);
+    drag(cx, "low-decay", point(px(-40.), px(-10.)));
+    paint(cx);
+    let turns = turns(std::iter::from_fn(|| events.try_recv().ok()));
+    let last: Vec<_> = turns.iter().filter(|(_, is_final)| *is_final).collect();
+    assert_eq!(last, [&(vec![LOW_DECAY, LOW_DECAY_HZ], true)], "{turns:?}");
+}
+
+#[gpui::test]
+fn escape_gives_back_both_numbers_without_a_step(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx, &[]);
+    let now =
+        |cx: &VisualTestContext| cx.read(|cx| panel.read(cx).parameters.read(cx).values().clone());
+    let before = now(cx);
+    let mut events = cx.events(&panels);
+    let at = center(cx, "high-decay");
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    let to = at + point(px(30.), px(20.));
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    let changed = now(cx);
+    assert!(
+        [DAMPING, DAMPING_HZ]
+            .iter()
+            .all(|id| changed[id] != before[id])
+    );
+    panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    assert_eq!(now(cx), before);
+    let turns = turns(std::iter::from_fn(|| events.try_recv().ok()));
+    assert!(turns.iter().all(|(_, is_final)| !is_final), "{turns:?}");
 }
 
 /// While a hand pulls, the grip and with it the picture are exactly below it.

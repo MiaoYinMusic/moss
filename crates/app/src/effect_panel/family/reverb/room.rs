@@ -172,10 +172,10 @@ impl Room {
     }
 
     /// The seconds in which Bloom rises. All others are there at once.
-    pub(super) fn rises(&self, ridge: &Ridge) -> Option<f64> {
+    pub(super) fn rises(&self, end: End) -> Option<f64> {
         let arrives = (self.echoes.arrives_ms - self.echoes.pre_ms) / 1000.;
         let is_bloom = self.numbers.values[&TYPE] == BLOOM;
-        is_bloom.then(|| arrives.min(0.45 * ridge.end.seconds))
+        is_bloom.then(|| arrives.min(0.45 * end.seconds))
     }
 
     /// Whether the tail has a front that one sees.
@@ -203,6 +203,12 @@ impl Room {
         let all = self.ridges.iter().filter_map(ridge).chain(rim);
         all.fold(DRY_X as f32, f32::max).min(EDGE as f32)
     }
+}
+
+/// How far below its full level Bloom is on the way to it, from 0 to 1, in decibels.
+pub(super) fn risen(way: f64) -> f64 {
+    let quarter = std::f64::consts::FRAC_PI_2 * way.clamp(0., 1.);
+    2. * decibels(quarter.sin())
 }
 
 /// The marks on the floor: seconds from one to the next, so that at most six fit before the edge.
