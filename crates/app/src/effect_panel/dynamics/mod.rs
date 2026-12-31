@@ -734,4 +734,13 @@ mod tests {
         assert_eq!((pass.now, pass.max, pass.level()), (None, None, None));
         assert!(!hear(&mut pass, &bench));
     }
+
+    #[test]
+    fn before_the_first_sound_the_bars_are_those_where_the_song_will_begin() {
+        let mut bench = compressor(&[]);
+        let mut pass = Pass::default();
+        bench.at = 20 * 24_000;
+        hear(&mut pass, &bench);
+        assert_eq!(pass.beats[0].word, Some((5, 1)));
+    }
 }
