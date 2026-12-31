@@ -6,14 +6,15 @@ use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::P
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{Handle, List, Parameters, around, centered, circle, name_of};
-use crate::widgets::words::Text;
+use crate::widgets::{self, words::Text};
 use gpui::{
-    AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, SharedString,
-    Stateful, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point,
-    prelude::*, px, rgb, rgba, size,
+    AnyElement, App, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla,
+    SharedString, Stateful, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
@@ -39,8 +40,8 @@ pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc an
 const GREY: u32 = 0xc2c7c8; // Signals when bypassed.
 pub(in crate::effect_panel) const GREEN: u32 = 0x8cc860; // Rings and pictures.
 pub(in crate::effect_panel) const GOLD: u32 = 0xe6b840; // Automation dots and preset stars.
-const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
-const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+pub(super) const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
+pub(super) const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
 const SEAM: u32 = 0xffffff12; // Dividers and the lip below the stage.
 const UPPER_LIGHT: u32 = 0xffffff09; // Light on the top of a card or field.
 const FRAME_SHADOW: [u32; 2] = [0x00000055, 0x00000033]; // Near and far frame shadows.
@@ -93,11 +94,16 @@ pub(in crate::effect_panel) fn stage(frame: Frame, on: bool) -> Div {
 
 /// Marks a picture drawn before there is any real sound to show.
 pub(in crate::effect_panel) fn example(frame: Frame) -> Div {
-    placed(frame)
+    placed(frame).child(word(t!("Example")))
+}
+
+/// Says whether a picture shows an example or what is played.
+pub(in crate::effect_panel) fn word(says: &'static str) -> Div {
+    div()
         .text_right()
         .text_size(px(11.))
         .text_color(rgb(DIM))
-        .child(t!("Example"))
+        .child(says)
 }
 
 pub(in crate::effect_panel) fn lit_card(frame: Frame, name: Text) -> Stateful<Div> {
@@ -675,6 +681,39 @@ pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) 
     params.knob(face, id)
 }
 
+/// Gives a seed another number, as one step. It stands beside the field of the seed.
+pub(in crate::effect_panel) fn die(panel: &Panel, id: u16, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let quiet = is_quiet(params, id);
+    let face = button(false, quiet)
+        .px_0()
+        .child(icon(Icon::Die, 17., field_color(INK, quiet)));
+    let key = format!("die-{id}");
+    let face = named(face, key.clone(), t!("New Seed")).tooltip(widgets::tip(t!("New Seed")));
+    let target = panel.parameters.downgrade();
+    let throw = move |_, _: &mut Window, cx: &mut App| {
+        let clock = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        // A Mac counts whole microseconds.
+        let clock = clock.map_or(0, |time| time.as_micros());
+        let throw = |params: &mut Parameters, cx: &mut Context<Parameters>| {
+            let seed = another(params.parameter(id), params.value(id), clock);
+            params.set(vec![(id, seed)], cx);
+        };
+        target.update(cx, throw).ok();
+    };
+    let die = params.stop_button(face, &key, cx, throw);
+    div().flex_none().size(px(24.)).child(die)
+}
+
+/// One of the whole numbers of a parameter, but not the one that it has now.
+fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
+    let Kind::Range { min, max, .. } = p.kind else {
+        return now;
+    };
+    let number = min + (clock % (max - min) as u128) as f64;
+    if number < now { number } else { number + 1. }
+}
+
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
     let quiet = is_quiet(params, id);
@@ -858,6 +897,22 @@ mod tests {
         assert_eq!(all.len(), 31);
         assert_eq!(all.iter().filter(|(_, is_long)| *is_long).count(), 7);
         assert_eq!((all[0], all[30]), ((0., true), (1., true)));
+    }
+
+    #[test]
+    fn a_die_never_throws_the_same_number_again_and_can_throw_all_others() {
+        let p = moss_effects::Parameter {
+            kind: Kind::Range {
+                min: 1.,
+                mid: 2.,
+                max: 4.,
+                unit: moss_effects::Unit::Count,
+            },
+            ..Effect::Gain.parameters()[0]
+        };
+        for (now, others) in [(1., [2., 3., 4.]), (3., [1., 2., 4.]), (4., [1., 2., 3.])] {
+            assert_eq!([9, 10, 11].map(|clock| another(&p, now, clock)), others);
+        }
     }
 
     #[test]
