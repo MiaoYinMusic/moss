@@ -160,7 +160,7 @@ fn restore(focus: Option<&FocusHandle>, w: &mut Window, cx: &mut App) {
 impl Parameters {
     /// Make a button or a picture that reads its own keys a stop for Tab.
     pub fn stop(&self, element: Stateful<Div>, key: &str, cx: &App) -> Stateful<Div> {
-        let focus = self.stop_handle(key, cx);
+        let focus = self.stop_focus(key, cx);
         self.stops
             .track(element, Stop::Named(key.into()), &focus)
             .capture_any_mouse_down(
@@ -216,7 +216,8 @@ impl Parameters {
         .child(mark.absolute().inset_0())
     }
 
-    fn stop_handle(&self, key: &str, cx: &App) -> FocusHandle {
+    /// The focus of the stop with this key, also while it is not drawn.
+    pub fn stop_focus(&self, key: &str, cx: &App) -> FocusHandle {
         self.stops
             .named
             .borrow_mut()
