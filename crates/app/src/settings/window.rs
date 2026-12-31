@@ -1016,7 +1016,7 @@ impl SettingsWindow {
         {
             details.push(format!("{ms:.1} ms"));
         }
-        let details = details.join(" · ");
+        let details = gpui::SharedString::from(details.join(" · "));
         let hint = hint(details.clone());
         #[cfg(feature = "drive")]
         let hint = match output {

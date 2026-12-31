@@ -247,7 +247,11 @@ def check_tone(path, channel, seconds):
         # Without the short fades at both ends.
         tenths = [heard[i:i + tenth] for i in range(tenth, frames - 2 * tenth, tenth)]
         silent = sum(max(map(abs, part)) < 0.01 for part in tenths)
-        good = sum(share(part, hz, rate) > 0.95 for part in tenths)
+        torn = [part for part in tenths if share(part, hz, rate) <= 0.95]
+        good = len(tenths) - len(torn)
+        for part in torn:
+            other = max(range(400, 1300, 50), key=lambda other: share(part, other, rate))
+            require(other == hz, f"{hz} Hz on side {side + 1}", f"{other} Hz in between")
         # A busy virtual Mac leaves out buffers, and each one tears the tone for a tenth.
         require(not silent and good > len(tenths) / 2, f"{hz} Hz on side {side + 1}",
                 f"it in {good} of {len(tenths)} tenths of a second and silence in {silent}")

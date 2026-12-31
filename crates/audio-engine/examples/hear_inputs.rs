@@ -145,7 +145,7 @@ mod tones {
         let tenths = (length as f64 / rate * 10.0).round() as usize;
         let verdict = match heard == channel {
             _ if is_silent => Verdict::Silent,
-            true if share >= RIGHT_SHARE => Verdict::Right,
+            true if share >= RIGHT_SHARE && tears == 0 => Verdict::Right,
             // Noise is broken everywhere.
             true if tears * 2 <= tenths => Verdict::Torn,
             _ => Verdict::Wrong,
@@ -454,6 +454,18 @@ mod tests {
         for channel in 0..18 {
             let reading = measure(Some(&noise), channel, 48_000.0, 48_000);
             assert_eq!(reading.verdict, Verdict::Wrong, "{reading:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_hole_tears_a_tone_that_is_whole_in_the_sum() {
+        for rate in RATES {
+            let mut samples = tone(rate, 7);
+            let start = rate / 2 + rate / 20;
+            samples[start..start + rate / 500].fill(0.0);
+            let reading = measure(Some(&samples), 7, rate as f64, rate);
+            assert!(reading.tone.unwrap().1 >= 0.99, "{rate}: {reading:?}");
+            assert_eq!(reading.verdict, Verdict::Torn, "{rate}: {reading:?}");
         }
     }
 
