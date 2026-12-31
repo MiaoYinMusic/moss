@@ -50,8 +50,8 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, MissingFiles, Notice, Offer, Session,
-    SessionError, ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, MissingFiles, Notice, Offer,
+    Session, SessionError, ShareTarget, SharingStatus,
 };
 use moss_ui_kit::words;
 
@@ -171,6 +171,8 @@ pub struct ProjectWindow {
     hidden_windows: Vec<SlotId>,
 
     saved: SavedWindow,
+    /// What the disk refused, and the person was told.
+    not_saved: Option<SavedWindow>,
     saved_at: Instant,
     title: String,
     pub title_row: title_row::TitleRow,
@@ -434,7 +436,8 @@ impl ProjectWindow {
             count_in_bars: w.session().preferences().count_in_bars.clamp(1, 2) as u8,
             hidden_windows: Vec::new(),
             saved,
-            saved_at: Instant::now(),
+            not_saved: None,
+            saved_at: cx.background_executor().now(),
             title: application::title(w, cx),
             title_row: Default::default(),
             alternatives,
@@ -527,7 +530,7 @@ impl ProjectWindow {
             self.save_live_settings(cx);
         }
         // The view moves with the playhead. Where it stops is what counts.
-        if self.saved_at.elapsed() >= SAVE_INTERVAL && !playing {
+        if !playing && now.duration_since(self.saved_at) >= SAVE_INTERVAL {
             self.save_window(window, cx);
         }
         if let Some(bench) = self.timeline.read(cx).bench.as_ref()
@@ -694,7 +697,6 @@ impl ProjectWindow {
     // ---- what comes back with the project ----------------------------------
 
     fn save_window(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.saved_at = Instant::now();
         let w = self.document.read(cx);
         let transport = w.session().transport();
         let Bounds { origin, size } = window.window_bounds().get_bounds();
@@ -712,17 +714,23 @@ impl ProjectWindow {
             track: w.selection().track.map(TrackId::raw),
             bounds: Some([origin.x, origin.y, size.width, size.height].map(f32::from)),
         };
-        if state == self.saved {
-            return;
+        if state != self.saved {
+            let bytes = state.write();
+            let extra = state.write_extra();
+            self.document.update(cx, |w, cx| {
+                match w.session_mut().set_window_state_with_extra(bytes, extra) {
+                    Ok(()) => self.saved = state,
+                    // It tries again every second.
+                    Err(error) => {
+                        if self.not_saved.replace(state.clone()) != Some(state) {
+                            w.complain(error, cx);
+                        }
+                    }
+                }
+            });
         }
-        let bytes = state.write();
-        let extra = state.write_extra();
-        self.saved = state;
-        self.document.update(cx, |w, cx| {
-            if let Err(error) = w.session_mut().set_window_state_with_extra(bytes, extra) {
-                w.complain(error, cx);
-            }
-        });
+        // A refused replacement on Windows can take the whole interval.
+        self.saved_at = cx.background_executor().now();
     }
 
     fn keep_live_settings(&mut self, cx: &mut Context<Self>) {
@@ -2184,7 +2192,9 @@ impl gpui::Global for MidiFileGate {}
 #[cfg(test)]
 impl MidiFileGate {
     pub(crate) fn install(cx: &mut gpui::VisualTestContext) -> Self {
-        let gate = Self(std::sync::Arc::new(std::sync::Mutex::new(FileStage::Waiting)));
+        let gate = Self(std::sync::Arc::new(std::sync::Mutex::new(
+            FileStage::Waiting,
+        )));
         cx.update(|_, cx| cx.set_global(gate.clone()));
         gate
     }

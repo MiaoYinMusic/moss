@@ -73,12 +73,20 @@ impl MidiImport {
 
 impl Session {
     /// File tick zero lands at `at`, even between bar lines. One undo per file.
-    pub fn import_midi_file(&mut self, path: &Path, at: Ticks) -> Result<Vec<ClipId>, SessionError> {
+    pub fn import_midi_file(
+        &mut self,
+        path: &Path,
+        at: Ticks,
+    ) -> Result<Vec<ClipId>, SessionError> {
         self.import_midi(path, MidiImport::read(path, at)?)
     }
 
     /// Places a prepared MIDI file in one undo step.
-    pub fn import_midi(&mut self, path: &Path, midi: MidiImport) -> Result<Vec<ClipId>, SessionError> {
+    pub fn import_midi(
+        &mut self,
+        path: &Path,
+        midi: MidiImport,
+    ) -> Result<Vec<ClipId>, SessionError> {
         self.place_midi(path, midi.at, midi.song, None, &mut Vec::new())
     }
 

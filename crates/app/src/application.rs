@@ -2133,6 +2133,102 @@ mod tests {
         assert!(rig.song().is_dir());
     }
 
+    #[gpui::test]
+    fn the_next_timed_save_remembers_the_window_after_a_failed_write(cx: &mut TestAppContext) {
+        window_returns_after_failed_save(true, cx);
+    }
+
+    #[gpui::test]
+    fn closing_remembers_the_window_after_a_failed_write(cx: &mut TestAppContext) {
+        window_returns_after_failed_save(false, cx);
+    }
+
+    fn window_returns_after_failed_save(retry_on_tick: bool, cx: &mut TestAppContext) {
+        use std::fs;
+
+        let rig = Rig::without_project("Anna");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let window = cx.update(|cx| cx.global::<Application>().project.as_ref().unwrap().0);
+        let advance = |cx: &mut TestAppContext, time: Duration| {
+            cx.executor().advance_clock(time);
+            cx.run_until_parked();
+        };
+        let layout = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let window = cx.global::<Application>().project.as_ref().unwrap().0;
+                window
+                    .update(cx, |shell, window, cx| {
+                        let Bounds { origin, size } = window.window_bounds().get_bounds();
+                        let bounds = [origin.x, origin.y, size.width, size.height].map(f32::from);
+                        let timeline = shell.timeline.read(cx);
+                        (bounds, timeline.viewport.ticks_per_px(), timeline.view())
+                    })
+                    .unwrap()
+            })
+        };
+        let path = rig.song();
+        let saved_layout = || {
+            let local = moss_project_model::ProjectFolder::glance(&path)
+                .unwrap()
+                .local
+                .unwrap();
+            SavedWindow::read(&local.window)
+                .unwrap()
+                .with_extra(&local.window_extra)
+        };
+        advance(cx, Duration::from_secs(1));
+        let (old_bounds, old_zoom, old_view) = layout(cx);
+        let baseline = saved_layout();
+        assert_eq!(baseline.bounds, Some(old_bounds));
+        assert_eq!(baseline.view, old_view);
+
+        cx.update(|cx| {
+            window.update(cx, |shell, window, cx| {
+                window.resize(size(px(1280.0), px(680.0)));
+                window.bounds_changed(cx);
+                shell
+                    .timeline
+                    .update(cx, |timeline, cx| timeline.zoom_by(2.0, cx));
+            })
+        })
+        .unwrap();
+        let (bounds, zoom, view) = layout(cx);
+        assert_ne!(bounds[2..], old_bounds[2..]);
+        assert_ne!(zoom, old_zoom);
+
+        // The finished file cannot replace a directory. Keep the last good file beside it.
+        let local = path.join("local");
+        let kept = local.with_file_name("local-before-refusal");
+        fs::rename(&local, &kept).unwrap();
+        fs::create_dir(&local).unwrap();
+        advance(cx, Duration::from_secs(1));
+        assert!(newest_notice(cx).starts_with("The window could not be remembered"));
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        open.update(cx, |w, _| w.notices.tell("Something else."));
+        advance(cx, Duration::from_secs(1));
+        assert_eq!(newest_notice(cx), "Something else.", "it is told once");
+        fs::remove_dir(&local).unwrap();
+        fs::rename(kept, &local).unwrap();
+
+        advance(cx, Duration::from_millis(500));
+        assert_eq!(saved_layout(), baseline, "the next save is not due yet");
+        if retry_on_tick {
+            advance(cx, Duration::from_secs(1));
+            let saved = saved_layout();
+            assert_eq!(saved.bounds, Some(bounds), "before closing");
+            assert_eq!(saved.view, view, "before closing");
+        }
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        perform_and_wait(StartEvent::Open { path }, cx);
+        let (reopened_bounds, reopened_zoom, _) = layout(cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!((reopened_bounds, reopened_zoom), (bounds, zoom));
+    }
+
     /// What has a check mark in Record > Overlapping Audio Recordings.
     fn checked(cx: &mut TestAppContext) -> Vec<String> {
         checked_in(commands::OVERLAPPING_AUDIO.0, cx)
