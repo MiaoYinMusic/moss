@@ -213,7 +213,7 @@ impl MidiPlayer {
             gap = gap * spacing / 100;
             copies = n as u8;
             let draw = || luck.draw(place, 0, 4354, n as u16);
-            if chance == 100 || below(draw(), 100) < chance.into() {
+            if s.lets_all || chance == 100 || below(draw(), 100) < chance.into() {
                 way.send(self, n as u64, i32::from(key) + n * shift, loud, delay);
             }
         }
@@ -340,7 +340,8 @@ impl Stage {
             }
         };
         let chance = p(random::CHANCE);
-        if chance != 100 && below(luck.draw(place, key, 4384, 0), 100) >= chance.into() {
+        let is_out = || below(luck.draw(place, key, 4384, 0), 100) >= chance.into();
+        if !self.lets_all && chance != 100 && is_out() {
             return None;
         }
         let r = luck.old(place, key);

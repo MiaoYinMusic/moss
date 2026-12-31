@@ -780,6 +780,93 @@ fn a_drawn_pattern_plays_its_steps() {
 }
 
 #[test]
+fn the_lines_are_where_the_player_strikes() {
+    let mut seven = Bars::default();
+    seven.set(0, TimeSignature::new(7, 8));
+    let mut both = Bars::default();
+    both.set(3 * BAR, TimeSignature::new(7, 8));
+    let end = 20 * BAR;
+    for bars in [Bars::default(), seven, both] {
+        for (rate, step) in STEPS.into_iter().enumerate() {
+            for (swing, restart) in [50, 62, 75]
+                .into_iter()
+                .flat_map(|s| (0..5).map(move |r| (s, r)))
+            {
+                let values = [(3001, rate as i32), (3004, swing), (4001, restart)];
+                let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+                chain.bars = bars.clone();
+                let played = chain.plays(&[note(0, end, 60, 100)], end);
+                let struck: Vec<_> = played.iter().map(|n| n.start).collect();
+                let lines = chain.lines_from(0, struck.len() + 1).unwrap();
+                let (next, before) = lines.ticks.split_last().unwrap();
+                assert_eq!(before, struck, "{values:?} {:?}", chain.bars);
+                assert!(*next >= end);
+                assert_eq!(lines.step, step);
+                // From a line, and from between two.
+                for from in [struck[9], struck[10] - 1] {
+                    let ticks = chain.lines_from(from, 2).unwrap().ticks;
+                    assert_eq!(ticks, struck[9..11], "{values:?} from {from}");
+                }
+            }
+        }
+    }
+    assert_eq!(chain(vec![stage(Chord, &[])]).lines_from(0, 9), None);
+}
+
+#[test]
+fn a_preview_of_all_keeps_the_grid_of_a_drawn_chance_lane() {
+    // Sixteen steps of a dotted 1/8 are three bars long, and only the chances are drawn. A
+    // chain without them would begin anew in each bar.
+    let mut values = vec![(3001, 3)];
+    let chances: Vec<_> = (0..MIDI_STEPS as i32).map(|step| 40 * (step % 3)).collect();
+    values.extend(lane(StepLane::Chance, &chances));
+    let heard = chain(vec![stage(Arpeggiator, &values)]);
+    let (some, all) = with_all(&heard, &held_chord(12 * BAR), 12 * BAR);
+    let starts = |notes: &[PlayNote]| notes.iter().map(|n| n.start).collect::<Vec<_>>();
+    assert_eq!(starts(&all), heard.lines_from(0, 64).unwrap().ticks);
+    assert!((16..48).contains(&some.len()), "{}", some.len());
+    let plain = arpeggiated(&[(3001, 3)], &held_chord(12 * BAR), 12 * BAR);
+    let plain = starts(&plain);
+    assert!(starts(&some).iter().any(|start| !plain.contains(start)));
+}
+
+#[test]
+fn a_preview_of_all_has_what_chance_leaves_out() {
+    let struck: Vec<_> = (0..16)
+        .map(|i| note(i * Q, (i + 1) * Q, 50 + i as u8, 100))
+        .collect();
+    let end = 32 * Q;
+    for (effect, chance, count) in [
+        (Arpeggiator, 4004, 64),
+        (NoteRepeater, 4354, 64),
+        (Randomizer, 4384, 16),
+    ] {
+        let wide = [(3050, 7), (3052, 100), (4385, 10)];
+        let mut values = vec![(chance, 50)];
+        values.extend(wide.into_iter().filter(|_| effect == Randomizer));
+        let (some, all) = with_all(&chain(vec![stage(effect, &values)]), &struck, end);
+        assert_eq!(all.len(), count, "{effect:?}");
+        assert!(
+            (count / 4..count * 3 / 4).contains(&some.len()),
+            "{effect:?}: {}",
+            some.len()
+        );
+        values[0].1 = 100;
+        assert_eq!(all, chain(vec![stage(effect, &values)]).plays(&struck, end));
+    }
+}
+
+/// What a chain plays, and what it plays if Chance leaves nothing out. Every strike of the first
+/// has to be in the second.
+fn with_all(chain: &MidiChain, notes: &[PlayNote], end: Ticks) -> (Vec<PlayNote>, Vec<PlayNote>) {
+    let [some, all] = [chain.clone(), chain.clone().letting_all()].map(|c| c.plays(notes, end));
+    let strike = |n: &PlayNote| (n.start, n.key, n.velocity);
+    let strikes: Vec<_> = all.iter().map(strike).collect();
+    assert!(some.iter().all(|note| strikes.contains(&strike(note))));
+    (some, all)
+}
+
+#[test]
 fn a_caught_step_leaves_out_the_hits_that_are_over() {
     let mut values = lane(StepLane::Hits, &[4]);
     values.push((4005, 1));

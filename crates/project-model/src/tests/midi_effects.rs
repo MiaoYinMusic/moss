@@ -268,20 +268,21 @@ fn the_preview_is_what_plays() {
     let nothing_held = |_| None;
     let (without, _) = keys_with(&mut e, &[]);
     let p = e.project();
+    let slot = |id| e.project().slot(id).unwrap();
     let mut notes = p.performance(without).notes;
     // Each one gets what the one before has made.
-    for slot in [chord, arpeggiator] {
-        let made = p.midi_preview(slot, nothing_held, None, &notes, 4 * BAR);
+    for id in [chord, arpeggiator] {
+        let made = p.midi_preview(slot(id), nothing_held, None, &notes, 4 * BAR);
         notes = made.unwrap();
     }
     assert_eq!(notes, p.performance(track).notes);
     // With a knob and a step in the hand, and the same when they are written.
     let latch = |of| (of == Automated::Knob(arpeggiator, 3000)).then_some(1.);
     let rest = steps(arpeggiator, StepLane::Kind, 0, &[1]);
-    let held = p.midi_preview(arpeggiator, latch, Some(&rest), &notes, 4 * BAR);
+    let held = p.midi_preview(slot(arpeggiator), latch, Some(&rest), &notes, 4 * BAR);
     assert_ne!(
         held,
-        p.midi_preview(arpeggiator, nothing_held, None, &notes, 4 * BAR)
+        p.midi_preview(slot(arpeggiator), nothing_held, None, &notes, 4 * BAR)
     );
     assert_eq!(
         (p.midi_place(chord), p.midi_place(arpeggiator)),
@@ -292,12 +293,46 @@ fn the_preview_is_what_plays() {
     // A window also shows an effect that is off.
     e.bypass_slot(arpeggiator, true).unwrap();
     let p = e.project();
-    let written = p.midi_preview(arpeggiator, nothing_held, None, &notes, 4 * BAR);
+    let slot = p.slot(arpeggiator).unwrap();
+    let written = p.midi_preview(slot, nothing_held, None, &notes, 4 * BAR);
     assert_eq!(held, written);
     assert_eq!(p.midi_place(arpeggiator), None);
     // An instrument has none.
-    let organ = p.slots(track)[0].id;
+    let organ = &p.slots(track)[0];
     assert_eq!(p.midi_preview(organ, nothing_held, None, &[], BAR), None);
+}
+
+/// How long a window waits for a picture. Run it with `--release`.
+#[test]
+#[ignore = "only prints times"]
+fn what_a_preview_costs() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &crate::MidiEffect::ALL);
+    let held = [60, 64, 67, 71].map(|key| PlayNote {
+        hold: Default::default(),
+        start: 0,
+        end: 2 * BAR,
+        key,
+        velocity: 100,
+    });
+    for points in [0, 200] {
+        for i in 0..points {
+            e.add_tempo_point(i * BEAT, crate::Bpm::new(100. + i as f64))
+                .unwrap();
+        }
+        let p = e.project();
+        for slot in &slots {
+            let slot = p.slot(*slot).unwrap();
+            let begin = std::time::Instant::now();
+            for _ in 0..1000 {
+                let notes = p.midi_preview(slot, |_| None, None, &held, 2 * BAR);
+                std::hint::black_box(notes);
+            }
+            let effect = slot.device.midi_effect().unwrap();
+            let time = begin.elapsed().as_secs_f64() * 1000.;
+            println!("{effect:?}, {points} points in the tempo: {time:.1} µs");
+        }
+    }
 }
 
 /// What a slot has of the numbers that a preset sets.

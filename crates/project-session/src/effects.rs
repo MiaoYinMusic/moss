@@ -2,8 +2,8 @@
 
 use moss_effects::{Effect, Slice as EffectSlice};
 use moss_project_model::{
-    Automated, BuiltIn, Curve, Device, DrawnSteps, EditError, Editor, MidiLights, PlayNote,
-    Project, Slot, SlotId, Ticks, TrackId, TrackKind,
+    Automated, BuiltIn, Curve, Device, DrawnSteps, EditError, Editor, MidiLights, Project, Slot,
+    SlotId, TrackId, TrackKind,
 };
 use std::collections::BTreeMap;
 
@@ -589,18 +589,10 @@ impl Session {
     /// What a MIDI effect has besides its knobs: the pitches of Chord for each key, and the
     /// drawn steps of an arpeggiator, also while somebody draws them.
     pub fn midi_fields(&self, slot: SlotId) -> BTreeMap<u16, f64> {
-        let project = self.project();
         let drawn = self.core.mix.drawn.as_ref();
-        project.midi_fields(slot, drawn).unwrap_or_default()
-    }
-    /// What one MIDI effect makes of these notes until this time, with the numbers that
-    /// somebody here holds or draws just now. For the picture in its window.
-    pub fn midi_preview(&self, slot: SlotId, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
-        let mix = &self.core.mix;
-        let held = |of| mix.held.get(&of).copied();
-        let preview = self.project();
-        let preview = preview.midi_preview(slot, held, mix.drawn.as_ref(), notes, until);
-        preview.unwrap_or_default()
+        let fields =
+            { self.project().slot(slot) }.and_then(|slot| self.project().midi_fields(slot, drawn));
+        fields.unwrap_or_default()
     }
     /// What the MIDI effects of a track do just now. See [`Project::midi_place`].
     pub fn midi_lights(&self, track: TrackId) -> Option<&MidiLights> {

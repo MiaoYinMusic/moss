@@ -213,7 +213,7 @@
 ## 和弦
 
 - 和弦是 `Chord { root, kind, extensions, bass }`，音名带升降号（C♯ 和 D♭ 不同）。`Chord::parse` 读文字，写法和 Logic 一样，也认 `maj7`、`M7`、`Δ`、`-7`、`ø`、`°7`、`♭`、`♯` 等常见写法。`Display` 只有一种写法，读回来一定是同一个和弦。
-- `Chord::pitch_classes()` 给出它的音。
+- `Chord::pitch_classes()` 给出它的音。`Chord::of_pitches` 反过来，给一组音高找出常用和弦的名字。
 - 一个和弦是一个对象，建好时记下 `Birth::Chord { start, length, chord, author }`。原点 `START` 起初在 `start`，左、右边界离原点多远分别写在 `LEFT` 和 `RIGHT`，起初是 0 和 `length`。
 - `LEFT` 可以是负数。原点加上这两个数就是开头和结尾，只显示曲子里的部分。两头剪到一起或剪过了，就不显示。和弦之间可以空着。
 - 移动只写 `START`，拖哪一头就写哪一头，改和弦符号只写 `CHORD`。两个人各拖一头，或一个人移动、另一个人剪短，两次都算数。重写一串和弦时，位置、长度和符号都没变的沿用原来的编号，不再写一遍。

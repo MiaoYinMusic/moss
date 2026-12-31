@@ -187,6 +187,29 @@ impl MidiChain {
         let lines = self.lines(i, line, line);
         lines.after(lines.before(line).1).0
     }
+
+    /// The lines on which its first effect strikes, from the last one at or before `from` on.
+    /// `None` if that is no arpeggiator. With Restart at Chord these are the lines that a chord
+    /// waits for.
+    pub fn lines_from(&self, from: Ticks, count: usize) -> Option<MidiLines> {
+        let stage = self.stages.first().filter(|stage| stage.is_arp())?;
+        let first = self.lines(0, from, from).before(from).0;
+        let after = |line: &Ticks| Some(self.line_after(0, *line));
+        Some(MidiLines {
+            ticks: std::iter::successors(Some(first), after)
+                .take(count)
+                .collect(),
+            step: STEPS[stage.value(arp::RATE, from) as usize],
+        })
+    }
+}
+
+/// Where the steps of an arpeggiator begin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiLines {
+    pub ticks: Vec<Ticks>,
+    /// How long a step is without Swing.
+    pub step: Ticks,
 }
 
 impl MidiScore {
@@ -297,7 +320,7 @@ impl MidiPlayer {
         let luck = s.luck(arp::SEED, at);
         let chance = s.lane(StepLane::Chance, step, at) * i64::from(p(arp::CHANCE));
         let number_of_chance = StepLane::Chance.first();
-        if below(luck.draw(line, 0, number_of_chance, 0), 10_000) >= chance {
+        if !s.lets_all && below(luck.draw(line, 0, number_of_chance, 0), 10_000) >= chance {
             return shown;
         }
 
