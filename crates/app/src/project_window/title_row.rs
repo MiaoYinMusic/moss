@@ -326,7 +326,7 @@ impl ProjectWindow {
                     .hover(|style| style.bg(theme::capsule()).text_color(theme::text()))
                     .child(name)
                     .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                        if !click.modifiers().control {
+                        if widgets::is_primary_click(click.modifiers()) {
                             this.open_tab(id, window, cx);
                         }
                     })),

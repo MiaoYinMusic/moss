@@ -1,6 +1,8 @@
 //! One line of text. Offsets inside the field are UTF-8 grapheme boundaries.
 //! Only the input method sees UTF-16.
 
+mod dead_keys;
+
 use std::{ops::Range, time::Duration};
 
 use gpui::{
@@ -39,7 +41,7 @@ fn install_commands(cx: &mut App) {
     // actual editor. Bindings run before even a dialog's capture_key_down.
     let field = Some("EditingText");
     let composing = Some("Composing");
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-x", Cut, field),
         KeyBinding::new("cmd-c", Copy, field),
@@ -48,9 +50,8 @@ fn install_commands(cx: &mut App) {
         KeyBinding::new("cmd-z", Undo, field),
         KeyBinding::new("cmd-shift-z", Redo, field),
     ]);
-    // The keys of these commands in the app's command table, as bound on
-    // Linux. A test in the app checks that the two stay the same.
-    #[cfg(target_os = "linux")]
+    // A test in the app checks that these keys match the command table.
+    #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
         KeyBinding::new("ctrl-x", Cut, field),
         KeyBinding::new("ctrl-c", Copy, field),
@@ -58,10 +59,16 @@ fn install_commands(cx: &mut App) {
         KeyBinding::new("ctrl-a", SelectAll, field),
         KeyBinding::new("ctrl-z", Undo, field),
         KeyBinding::new("ctrl-shift-z", Redo, field),
+        KeyBinding::new("ctrl-y", Redo, field),
     ]);
     cx.bind_keys([
         KeyBinding::new("escape", ConsumeKey, composing),
         KeyBinding::new("enter", ConsumeKey, composing),
+        // Only Windows leaves the accents to the field. Their tests run everywhere.
+        #[cfg(any(test, windows))]
+        KeyBinding::new("enter", EndComposition, Some("DeadKey")),
+        #[cfg(any(test, windows))]
+        KeyBinding::new("escape", EndComposition, Some("DeadKey")),
         KeyBinding::new("up", ConsumeKey, composing),
         KeyBinding::new("down", ConsumeKey, composing),
     ]);
@@ -122,15 +129,30 @@ impl Value {
     }
 }
 
-/// With an arrow or a deleting key. Linux has only Home and End for it: Super belongs to the
+/// With an arrow or a deleting key. A PC has only Home and End for it: Super belongs to the
 /// desktop there.
 fn goes_to_the_end(m: Modifiers) -> bool {
-    m.platform && !cfg!(target_os = "linux")
+    m.platform && cfg!(target_os = "macos")
 }
 
-/// With an arrow or a deleting key. Linux has Ctrl for it, too.
+/// With an arrow or a deleting key. A PC has Ctrl for it, too.
 fn goes_by_words(m: Modifiers) -> bool {
-    m.alt || (m.control && cfg!(target_os = "linux"))
+    m.alt || (m.control && !cfg!(target_os = "macos"))
+}
+
+fn typed_text(event: &KeyDownEvent, windows: bool) -> Option<&str> {
+    let stroke = &event.keystroke;
+    let m = stroke.modifiers;
+    let types = if windows {
+        m.control == m.alt // Both modifiers together carry AltGr text on Windows.
+    } else {
+        !m.control && (cfg!(target_os = "macos") || !m.alt)
+    };
+    stroke
+        .key_char
+        .as_deref()
+        .filter(|_| !m.platform && types)
+        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
 }
 
 fn one_line(text: &str) -> String {
@@ -169,6 +191,7 @@ pub struct TextField {
     placeholder: SharedString,
     value: Value,
     marked: Option<Range<usize>>,
+    dead_key: bool,
     undo: Vec<Value>,
     redo: Vec<Value>,
     dragging: bool,
@@ -211,6 +234,7 @@ impl TextField {
             placeholder: placeholder.into(),
             value: Value::default(),
             marked: None,
+            dead_key: false,
             undo: Vec::new(),
             redo: Vec::new(),
             dragging: false,
@@ -279,6 +303,7 @@ impl TextField {
     pub fn set_value(&mut self, text: String, selected: bool, cx: &mut Context<Self>) {
         self.value = Value::new(text, selected);
         self.marked = None;
+        self.dead_key = false;
         self.undo.clear();
         self.redo.clear();
         self.changed(cx);
@@ -324,6 +349,7 @@ impl TextField {
         self.value.text.replace_range(range, &text);
         let end = start + text.encode_utf16().count();
         // A combining mark or joiner can change boundaries on either side.
+        self.dead_key = false;
         self.marked = (composing && !text.is_empty()).then(|| byte_range(self.text(), start..end));
         let selected = selection.map_or(end..end, |relative| {
             start + relative.start.min(end - start)..start + relative.end.min(end - start)
@@ -354,6 +380,7 @@ impl TextField {
         if let Some(value) = from.pop() {
             to.push(std::mem::replace(&mut self.value, value));
             self.marked = None;
+            self.dead_key = false;
             window.notify_text_input_changed(&self.focus);
             self.changed(cx);
         }
@@ -391,9 +418,22 @@ impl TextField {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
         let m = stroke.modifiers;
-        let typed = (stroke.key_char.as_deref())
-            .filter(|_| !m.platform && !m.control)
-            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control));
+        #[cfg(test)]
+        let windows = cfg!(windows) || cx.has_global::<tests::WindowsKeys>();
+        #[cfg(not(test))]
+        let windows = cfg!(windows);
+        let typed = typed_text(event, windows);
+        let altgr = (windows || !cfg!(target_os = "macos")) && m.control && m.alt;
+        if altgr && typed.is_none() {
+            return;
+        }
+        if windows && self.windows_dead_key(event, typed, window, cx) {
+            return;
+        }
+        if altgr && let Some(text) = typed {
+            self.replace_text_in_range(None, text, window, cx);
+            return;
+        }
         // AppKit has already offered composing keys to the input context.
         // A fallback doCommandBySelector must not also confirm the dialog.
         if self.marked.is_some() {
@@ -410,8 +450,8 @@ impl TextField {
             "backspace" | "delete" => return self.delete(key == "delete", m, window, cx),
             "home" | "up" => 0,
             "end" | "down" => end,
-            "a" if m.control => 0,
-            "e" if m.control => end,
+            "a" if cfg!(target_os = "macos") && m.control => 0,
+            "e" if cfg!(target_os = "macos") && m.control => end,
             "left" | "right" => {
                 let selection = self.value.selection();
                 if !m.shift && !goes_by_words(m) && !goes_to_the_end(m) && !selection.is_empty() {
@@ -434,6 +474,51 @@ impl TextField {
             }
         };
         self.select(if m.shift { self.value.anchor } else { to }, to, window, cx);
+    }
+
+    /// GPUI leaves Windows dead keys for the field to compose.
+    fn windows_dead_key(
+        &mut self,
+        event: &KeyDownEvent,
+        typed: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let stroke = &event.keystroke;
+        let m = stroke.modifiers;
+        let starts = event.prefer_character_input && !m.control && !m.alt;
+        if self.dead_key {
+            match stroke.key.as_str() {
+                "backspace" => self.replace_text_in_range(None, "", window, cx),
+                "enter" => self.unmark_text(window, cx),
+                _ => {
+                    let Some(text) = typed else {
+                        // An arrow and the like: the sign stays, and the key does what it does.
+                        self.unmark_text(window, cx);
+                        return false;
+                    };
+                    let sign = &self.text()[self.marked.clone().expect("a marked dead key")];
+                    if text == " " {
+                        self.unmark_text(window, cx);
+                    } else if starts && text != sign {
+                        self.unmark_text(window, cx);
+                        self.replace_and_mark_text_in_range(None, text, None, window, cx);
+                        self.dead_key = true;
+                    } else {
+                        let composed = dead_keys::compose(sign, text)
+                            .unwrap_or_else(|| format!("{sign}{text}"));
+                        self.replace_text_in_range(None, &composed, window, cx);
+                    }
+                }
+            }
+            return true;
+        }
+        if starts && let Some(text) = typed {
+            self.replace_and_mark_text_in_range(None, text, None, window, cx);
+            self.dead_key = true;
+            return true;
+        }
+        false
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -562,6 +647,7 @@ impl EntityInputHandler for TextField {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dead_key = false;
         if self.marked.take().is_some() {
             window.notify_text_input_changed(&self.focus);
             cx.notify();
@@ -768,6 +854,7 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         if !focused {
             self.marked = None;
+            self.dead_key = false;
             self.dragging = false;
         }
         if focused && self.value.selection().is_empty() && self.marked.is_none() {
@@ -780,7 +867,9 @@ impl Render for TextField {
             (_, true) => theme::accent(),
             _ => theme::border(),
         };
-        let context = if self.marked.is_some() {
+        let context = if self.dead_key {
+            "TextField EditingText Composing DeadKey"
+        } else if self.marked.is_some() {
             "TextField EditingText Composing"
         } else {
             "TextField EditingText"
@@ -839,7 +928,11 @@ impl Render for TextField {
             .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
                 this.select(0, this.text().len(), window, cx)
             }))
-            .on_key_down(cx.listener(Self::key_down))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !crate::is_window_system_key(&event.keystroke) {
+                    this.key_down(event, window, cx);
+                }
+            }))
             .on_key_up(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .when(self.dragging, |div| {

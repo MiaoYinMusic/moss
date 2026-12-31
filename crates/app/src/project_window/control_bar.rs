@@ -488,8 +488,7 @@ impl ProjectWindow {
                     }
                 }))
                 .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                    // With Control, it was for the menu.
-                    if !event.modifiers().control {
+                    if widgets::is_primary_click(event.modifiers()) {
                         this.record(cx);
                     }
                 })),

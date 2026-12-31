@@ -4,13 +4,23 @@
 
 Click the area you want to edit, then use the keys in the tables. See [Region boundaries when editing notes](#region-boundaries-when-editing-notes) near the end and [Current limitations](#current-limitations) for reserved keys and missing features.
 
-⌃ means Control, ⌥ Option, ⇧ Shift, ⌘ Command and ⌫ Backspace. In text fields you can type normally, including spaces. Moss treats the Chinese punctuation ，。；·／ as comma, period, semicolon, backtick and slash respectively.
+⌃ means Control, ⌥ Option, ⇧ Shift, ⌘ Command and ⌫ Backspace. In text fields you can type normally, including spaces, and with AltGr where the keyboard has it. Moss treats the Chinese punctuation ，。；·／ as comma, period, semicolon, backtick and slash respectively.
 
-On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+Alt, ⌥ is Alt and ⇧ is Shift. A few keys move instead, so that they do not clash with another command or a key the desktop keeps: ⌃⌘B is Ctrl+Alt+Shift+B, ⌥⌘A is Ctrl+Alt+Shift+A, ⌃⌘F is Ctrl+Alt+Shift+F, ⌃L is Ctrl+Alt+Shift+L, ⌃⌥⌘I is Ctrl+Alt+Shift+I, ⌃⌥⌘O is Ctrl+Alt+Shift+O, ⌃⌘⌫ is Ctrl+Shift+Backspace and ⌥Space is Ctrl+Alt+Space. Mouse gestures with ⌘ use Super, those with ⌥ use Alt and those with ⌃ keep Ctrl, as [Moss on Linux](linux.md#command-click-is-super-click) explains. Same means the key or gesture is the one a Mac uses. Keys named in the Result column are Mac keys. The Linux column covers what Moss has today, so the keys under [Current limitations](#current-limitations) are Mac keys only. Not on Linux yet marks a command whose feature [Moss on Linux](linux.md) lists as not available there yet.
+On Windows and Linux, use the keys in the column **Windows and Linux**. ⌘ is Ctrl, ⌥ is Alt, ⇧ is Shift and ⌃ is Ctrl+Shift. No key needs Ctrl and Alt together, because on many keyboards the two are AltGr, which types a sign such as @ or €. Alt+Shift takes their place. Same means that the key or gesture is the one a Mac uses.
+
+Some keys differ from this rule, so that they do not clash with another command or a key that other programs keep:
+
+- ⌥⇧R is F2, ⌃L is Ctrl+L, ⌃⌥' is Ctrl+', ⌃A is Ctrl+Shift+C and ⇧⌘A is Ctrl+Shift+J.
+- ⌥⌘A is Shift+A, ⌥F is Shift+F, ⌃I is Shift+I and ⌃⇧⌘U is Shift+U.
+- ⌃⌘B, ⌃⌘F and ⌃⌘U are Alt+Shift with the same letter. ⌥Space is Alt+Shift+Space, and ⌃⇧⌘⌫ is Alt+Shift+Backspace.
+
+With the mouse, Ctrl stands for ⌘ and Alt for ⌥. Ctrl-click also adds to a selection wherever ⇧-click does, and only the right button opens a shortcut menu. Shift with the wheel scrolls sideways.
+
+Keys named in the Result column are Mac keys. The Windows and Linux column covers what Moss has today, so the keys under [Current limitations](#current-limitations) are Mac keys only. Not on Windows and Linux yet marks a command whose feature is missing there. See [Moss on Windows](windows.md) and [Moss on Linux](linux.md).
 
 ## Transport and ruler
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Transport | Space / ⇧Space | Space / Shift+Space | Play or stop / play from the start of the first selected section, marker or chord, or the earliest selected region if none of those is selected. With no such selection, Shift+Space works like Space. Click Stop to stay in place. Click again to return to the beginning or the left cycle locator |
 | Transport | Return / ⌥Return | Enter / Alt+Enter | Go to the project start / end of the last region |
@@ -19,85 +29,88 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Transport | C / K / ⇧K | C / K / Shift+K | Toggle cycle / metronome / count-in. In Settings, Count-in offers Off, 1 Bar (default) or 2 Bars. It sounds only before recording |
 | Transport | R / ⇧R | R / Shift+R | [Start recording / Capture as Recording](#recording-and-take-folders). If you played along without pressing R, press ⇧R during playback or after stopping. Starting playback or moving the playhead during playback clears the previous performance |
 | Cycle | U / ⌘U | U / Ctrl+U | Set the locators from the selection and turn on cycle. U rounds both ends to bar lines. ⌘U keeps exact positions. Selected sections, markers or chords set the range too. With no selection the range stays put |
-| Transport | ⌃⌥⌘P or ⌥⌘-click in the ruler | Ctrl+Alt+P or Super+Alt-click in the ruler | Toggle [Autopunch Mode](#autopunch). The button follows Cycle. Switching off keeps the range |
-| Transport | ⌃⌥⌘I | Ctrl+Alt+Shift+I | Set Punch In Locator by Playhead. Set the left end and turn on Autopunch |
-| Transport | ⌃⌥⌘O | Ctrl+Alt+Shift+O | Set Punch Out Locator by Playhead. Set the right end and turn on Autopunch |
+| Transport | ⌃⌥⌘P or ⌥⌘-click in the ruler | Alt+Shift+P or Ctrl+Alt-click in the ruler | Toggle [Autopunch Mode](#autopunch). The button follows Cycle. Switching off keeps the range |
+| Transport | ⌃⌥⌘I | Alt+Shift+I | Set Punch In Locator by Playhead. Set the left end and turn on Autopunch |
+| Transport | ⌃⌥⌘O | Alt+Shift+O | Set Punch Out Locator by Playhead. Set the right end and turn on Autopunch |
 | Ruler | Click or drag on the bar numbers, or ⇧-click empty track space | Click or drag on the bar numbers, or Shift-click empty track space | Move the playhead |
 | Ruler | Drag a range at the top | Same | Turn on cycle. Drag an end to resize or the middle to move. Click to toggle. ⇧-click to adjust the nearer end. Turning cycle off keeps the range. With cycle on, playback starts at the left locator |
 | LCD | Drag a number vertically / double-click it | Same | Increase or decrease / type a value. Show bars, beats, divisions and ticks, elapsed time or both. The tempo display shows and edits the tempo at the playhead. Click Key to edit the current key signature. Narrow windows hide Key. On a Mac, the dot above the arrow at the right end lights up for a moment when a MIDI keyboard sends something, also while the song stands still |
 
 ## Global tracks
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Global tracks | Right-hand button above track headers or G / ⌥G | Right-hand button above track headers or G / Alt+G | Toggle global tracks / choose which to show. From top to bottom they are Arrangement, Marker, Tempo, Signature (time and key) and Chord. On first opening a project on this Mac, Moss reveals existing sections, markers, key changes or chords, including newly received shared content |
-| Global tracks | View menu | Same | Toggle individual rows. ⇧⌘A, ⇧⌘K and ⇧⌘T toggle Arrangement, Marker and Tempo. Moss saves visibility separately for each person |
+| Global tracks | View menu | View menu, or Ctrl+Shift+J / K / T | Toggle individual rows. ⇧⌘A, ⇧⌘K and ⇧⌘T toggle Arrangement, Marker and Tempo. Moss saves visibility separately for each person |
 | Sections and markers | Right-click → Color | Same | Recolor the selection. Default restores colors by name for sections and gray for markers |
 | Sections | Click + in the header / double-click / right-click | Same | Append an 8-bar section / rename / choose Intro, Verse, Chorus, Bridge or Outro |
 | Sections | Drag / ⌥-drag / drag a boundary | Drag / Alt-drag / drag a boundary | Move the section with all track contents between sections / copy / change length only |
-| Sections | ⌘T / ⌫ / U | Ctrl+T / Backspace / U | Split at the playhead / clear contents, then press again to remove that time / cycle the section |
-| Markers | ⌥' / ⌃⌥' / ⌥⇧' | Alt+' / Ctrl+Alt+' / Alt+Shift+' | Create at the nearest bar line to the playhead / exactly at the playhead / at the start of the first selected region with its name. The + in the Marker header uses the nearest beat |
+| Sections | ⌘T / ⌫ / U | Ctrl+T / Del / U | Split at the playhead / clear contents, then press again to remove that time / cycle the section |
+| Markers | ⌥' / ⌃⌥' / ⌥⇧' | Alt+' / Ctrl+' / Alt+Shift+' | Create at the nearest bar line to the playhead / exactly at the playhead / at the start of the first selected region with its name. The + in the Marker header uses the nearest beat |
 | Markers | ⇧' / ⌥⌫, drag / ⌥-drag / ⌥-click | Shift+' / Alt+Backspace, drag / Alt-drag / Alt-click | Rename / delete the marker at the playhead. Move / copy / jump to the marker |
-| Markers | ⌥, / ⌥. and ⌃⌥C, ⌃⌥, / ⌃⌥. | Alt+, / Alt+. and Ctrl+Alt+C, Ctrl+Alt+, / Ctrl+Alt+. | Jump to the previous or next marker and set locators. ⌃⌥C cycles the current marker. ⌃⌥, and ⌃⌥. cycle the previous and next markers |
+| Markers | ⌥, / ⌥. and ⌃⌥C, ⌃⌥, / ⌃⌥. | Alt+, / Alt+. and Alt+Shift+C, Alt+Shift+, / Alt+Shift+. | Jump to the previous or next marker and set locators. ⌃⌥C cycles the current marker. ⌃⌥, and ⌃⌥. cycle the previous and next markers |
 | Tempo | Double-click or use Pencil / drag a point vertically / horizontally | Same | Add a tempo point / change tempo / change position |
 | Tempo | Drag a step corner / double-click the dot halfway along a ramp | Same | Make a ramp and bend it / return to a step. You can also right-click and choose Ramp to Next Tempo |
-| Tempo | ⌘C / ⌘V / ⌫ | Ctrl+C / Ctrl+V / Backspace | Copy selected points / paste at the playhead / delete. You can change the opening tempo but cannot delete it |
+| Tempo | ⌘C / ⌘V / ⌫ | Ctrl+C / Ctrl+V / Del | Copy selected points / paste at the playhead / delete. You can change the opening tempo but cannot delete it |
 | Time and key signatures | + on Signature / right-click | Same | Add a time or key signature in the playhead bar / the clicked bar. Time signatures occupy the upper half and keys the lower half |
-| Time and key signatures | Double-click empty space or click with Pencil / double-click a signature / drag / ⌫ | Double-click empty space or click with Pencil / double-click a signature / drag / Backspace | Add / edit / move to a bar line / delete. You can edit the opening signatures but cannot delete them |
+| Time and key signatures | Double-click empty space or click with Pencil / double-click a signature / drag / ⌫ | Double-click empty space or click with Pencil / double-click a signature / drag / Del | Add / edit / move to a bar line / delete. You can edit the opening signatures but cannot delete them |
 | Key signatures | Choose the tonic and major or minor, or type a key such as Bbm | Same | By default, chords starting here and before the next key transpose together. Clear Transpose Chords to change the signature alone. Recordings and MIDI notes stay unchanged. Like Logic, Moss shows C for an unset key. Press Return or click OK in the dialog to set C major. Esc leaves it unset |
 | Chords | + or Navigate → Create Chord / double-click empty space, use Pencil or right-click → Create Chord | Same | Add the current key’s tonic chord at the snapped playhead / clicked grid position. It lasts up to one bar and stops at the next chord. The editor opens immediately. Esc keeps the new chord. If a chord already starts there, Moss opens it instead |
 | Chords | Double-click or right-click → Edit Chord… | Same | Type a name such as F#m7/A or choose Root, Type, Extensions and Bass. Return confirms and Esc cancels |
 | Chords | Tab / ⇧Tab | Tab / Shift+Tab | Confirm and go to the next / previous chord. At the end, Tab proposes one more bar, or one step with beat or division snap. Without a change, Tab, Return or OK extends the previous chord. Esc, Cancel or clicking outside cancels the proposal |
-| Chords | ⇧-click / ⌘A / drag / ⌥-drag / ⌥-click | Shift-click / Ctrl+A / drag / Alt-drag / Alt-click | Toggle selection / select all chords / move selected chords / copy / jump to the chord start |
-| Chords | Drag a boundary / ⌘X, ⌘C, ⌘V / ⌫ | Drag a boundary / Ctrl+X, Ctrl+C, Ctrl+V / Backspace | Resize both sides of a shared boundary together / cut, copy, paste at the playhead / delete. Chords can have gaps. A newly placed chord covers any overlap |
+| Chords | ⇧-click / ⌘A / drag / ⌥-drag / ⌥-click | Shift-click or Ctrl-click / Ctrl+A / drag / Alt-drag / Alt-click | Toggle selection / select all chords / move selected chords / copy / jump to the chord start |
+| Chords | Drag a boundary / ⌘X, ⌘C, ⌘V / ⌫ | Drag a boundary / Ctrl+X, Ctrl+C, Ctrl+V / Del | Resize both sides of a shared boundary together / cut, copy, paste at the playhead / delete. Chords can have gaps. A newly placed chord covers any overlap |
 
 ## Snap and zoom
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Tracks area | ⌘G / backtick | Ctrl+G / backtick | Toggle Snap to Grid / Catch Playhead Position. Snap offers Smart, Bar, Beat and Division |
 | Tracks area | Z | Same | Fit the selection or show everything if nothing is selected. Press again to restore the view |
 | Tracks area and Piano Roll | ⌘→ / ⌘← or ⌘+ / ⌘−, ⌘↓ / ⌘↑ | Ctrl+Right / Ctrl+Left or Ctrl++ / Ctrl+−, Ctrl+Down / Ctrl+Up | Zoom in / out horizontally, in / out vertically |
-| Tracks area, Piano Roll and Audio Editor | ⌃⌥-scroll or pinch | Ctrl+Alt-scroll or pinch | Zoom horizontally around the pointer |
+| Tracks area, Piano Roll and Audio Editor | ⌃⌥-scroll or pinch | Ctrl-scroll or pinch | Zoom horizontally around the pointer |
 | Tracks area, Piano Roll and Audio Editor | ⌥-drag down / up on the bar numbers in the ruler | Alt-drag down / up on the bar numbers in the ruler | Zoom in / out horizontally around the place where you pressed. The playhead goes there. Esc brings back the earlier view |
 | Tracks area, Piano Roll and Audio Editor | ⌃⌥-drag around an area / ⌃⌥-click | Ctrl+Alt-drag around an area / Ctrl+Alt-click | The Zoom tool. Fill the view with the area / go back one zoom. In the Tracks area and the Audio Editor, the click also takes back what Z did. It works on regions and notes, too, and changes nothing in the project. A flat area zooms only horizontally and a narrow one only vertically. The Audio Editor zooms only horizontally |
-| Dragging | Press ⌃ / ⌃⇧ after starting the drag | Press Ctrl / Ctrl+Shift after starting the drag | Snap to a division or a finer step / snap to a single displayed tick. Holding ⌃ before clicking opens a menu, and holding ⌃⌥ gives the Zoom tool |
-| Shortcut menus | Two-finger click, right-click or ⌃-click | Two-finger click, right-click or Ctrl-click | Open menus on track headers, regions, empty track space, the Piano Roll, channel strips and plug-in slots. Clicking an unselected item selects it first. Clicking a selected item keeps the full selection |
+| Dragging | Press ⌃ / ⌃⇧ after starting the drag | Press Ctrl / Ctrl+Shift after starting the drag | Snap to a division or a finer step / snap to a single displayed tick. On a Mac, holding ⌃ before clicking opens a menu. Holding ⌃⌥ gives the Zoom tool |
+| Shortcut menus | Two-finger click, right-click or ⌃-click | Right-click | Open menus on track headers, regions, empty track space, the Piano Roll, channel strips and plug-in slots. Clicking an unselected item selects it first. Clicking a selected item keeps the full selection |
+| Shortcut menus | | Menu key or Shift+F10 | Open the menu of the selected regions, or of the track if none is selected, or that of the Piano Roll or the Audio Editor. In the start window it is that of the chosen project, and in the list of presets that of the loaded one |
 | Open menus | ↑ / ↓, Return, Esc | Up / Down, Enter, Esc | Mark an item, choose it, close the menu. ← / → also move the mark in a list with several columns. Until the menu closes, key commands do not reach the project |
-| Menus of the window | Only on Linux. A Mac has them at the top of the screen | F10, then Left / Right, Up / Down, Enter, Esc | Open the first menu, go to another menu, mark a command, run it, close. F10 also closes them |
+| Menus of the window | A Mac has them at the top of the screen | F10 or, on Windows, Alt alone, then Left / Right, Up / Down, Enter, Esc | Open the first menu, go to another menu, mark a command, run it, close. F10 also closes them |
+| Menus of the window | | Alt+F / E / T / N / C / M / U / V / W / H | Open File / Edit / Track / Navigate / Record / Mix / Functions / View / Window / Help. While a menu is open, the letter alone does it |
+| Window | The green button of the window | F11 | Turn full screen on or off |
 
 ## Projects, windows and tracks
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Project | ⌘N / ⌘O / ⌘W | Ctrl+N / Ctrl+O / Ctrl+W | Open the start window / open a project / close the project |
-| Start window | Return / ⌘Return | Enter / Ctrl+Enter | Create a project with the name in the field / open the project at the top. The button that Return presses now shows ↩, or Enter on Linux |
+| Start window | Return / ⌘Return | Enter / Ctrl+Enter | Create a project with the name in the field / open the project at the top. The button that Return presses now shows ↩, or Enter on Windows and Linux |
 | Start window | ↑ / ↓ | Up / Down | Go through the templates and on to the recent projects. There, Return opens the marked one |
 | Start window | Tab / Home, End, Page Up, Page Down | Same | Change between the field and the list / go to an end of the list or on by a page |
 | Start window | ⌘J / Escape | Ctrl+J / Escape | Join a project / go back one step. **File → Join Project…** does the same from an open project |
 | Project | ⌘S / ⇧⌘S | Ctrl+S / Ctrl+Shift+S | Add a marker in History / save a separate copy |
 | Project | File → Save as Template… / New from Template | Same | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
 | Project | File → Project Alternatives | Same | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
-| Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Ctrl+Z / Ctrl+Shift+Z / Ctrl+Alt+Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
+| Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y / Alt+Shift+Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Ctrl+, / Ctrl+Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Project Audio | F / ⌘F | F / Ctrl+F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files that no region and no Sampler zone uses |
 | Project Audio | ↑ / ↓, ← / → | Up / Down, Left / Right | Select a file, collapse or expand its uses and takes. Click a region to find it in the song. Selecting a region in the song also selects its file. While the list has the focus, keys such as Delete, ⌘Delete and ⌘R leave regions and tracks alone |
-| Project Audio | ⌥Space / click the large waveform | Not on Linux yet | Play or stop the selected file / listen from that point. A take’s button starts at that take and plays through to the end of the file. Space still controls the song |
+| Project Audio | ⌥Space / click the large waveform | Not on Windows and Linux yet | Play or stop the selected file / listen from that point. A take’s button starts at that take and plays through to the end of the file. Space still controls the song |
 | Project Audio | ⌘Return in the list / Add at Playhead | Ctrl+Enter in the list / Add at Playhead (see below) | Place the file on the selected audio track. A recording begins behind its count-in, and dragging the left edge of the region uncovers it. One that came with a template begins with the count-in. If the file won’t fit or you selected another kind of track, Moss creates a track below it. ⌘Z undoes both steps |
-| Project Audio | Drag a file to the Tracks area / + | See below / not on Linux yet | Reuse the file at the snapped position on an audio track or on a new track at the bottom. A recording begins behind its count-in here, too. As with files from the Finder, you can also drop it on a Sampler, an empty instrument track header or empty space below the headers / import an audio file. You can also drop files from the Finder on the list to import them at the playhead |
+| Project Audio | Drag a file to the Tracks area / + | See below / not on Windows and Linux yet | Reuse the file at the snapped position on an audio track or on a new track at the bottom. A recording begins behind its count-in here, too. As with files from the Finder, you can also drop it on a Sampler, an empty instrument track header or empty space below the headers / import an audio file. You can also drop files from the Finder on the list to import them at the playhead |
 | Window | I / X / P or E | Same | Toggle the inspector / mixer / editor. P and E open the same pane. MIDI selections show the Piano Roll and audio selections show the Audio Editor |
-| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Ctrl+Alt+N / Ctrl+Alt+Shift+A / Ctrl+Alt+S | Open New Track / create an audio track / create a software instrument track |
+| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Alt+Shift+N / Shift+A / Alt+Shift+S | Open New Track / create an audio track / create a software instrument track |
 | New Track | S / A / B | Same | Create a software instrument track / an audio track / a bus. A song without tracks shows the same cards in the Tracks area, and the keys work there too. While Musical Typing is open, its letters play notes |
 | New Track | ← / →, Return, Esc | Left / Right, Enter, Esc | Choose another card / create the track / close the dialog. A double-click on a card also creates the track |
 | New Track | ↓ / Tab / ⇧Tab | Down / Tab / Shift+Tab | Open the Instrument, Input or Output of the chosen card / go to Name, Number of Tracks and back to the cards, or the other way round. Tab needs Details to be unfolded |
 | New Track, instrument list | Type / ← / → / ↑ / ↓ / ⌘D | Type / Left / Right / Up / Down / Ctrl+D | Search / go through All, Favorites and your groups / highlight another instrument / star it. Return takes the highlighted one. Esc closes only the list |
 | New Track | Return / Esc in Name or Number of Tracks | Enter / Esc in Name or Number of Tracks | Create the tracks / close the dialog. See [Add tracks](../features/mixing.md#add-tracks) |
-| Tracks | ⌘D / ⌘⌫ | Ctrl+D / Ctrl+Backspace | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
-| Tracks | ⇧Return | Shift+Enter | Rename selected tracks, as with a double-click on the name |
+| Tracks | ⌘D / ⌘⌫ | Ctrl+D / Ctrl+Backspace or Ctrl+Del | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
+| Tracks | ⇧Return | Shift+Enter, or F2 with no region selected or in the Mixer | Rename selected tracks, as with a double-click on the name |
 | Tracks | Menu | Same | [Freeze Track / Unfreeze Track](../features/mixing.md#freeze-tracks) for the selected tracks and those in selected stacks. A right-click on a track header offers the same. Track → Freeze Changed Tracks freezes again every frozen track that has changed |
 | Tracks | ↑ / ↓, M / S | Up / Down, M / S | Select previous / next track, mute / solo |
 | Tracks area | ⇧↑ / ⇧↓ | Shift+Up / Shift+Down | Anchor the selection at the focused track and move its other end. ↑ or ↓ alone returns to one track |
-| Track headers and channel strip names | Click / ⇧-click / ⌘-click | Click / Shift-click / Super-click | Select one / select from focus to here in the current view order / toggle a track. Removing focus shifts it to the next selected track. One track must stay selected |
+| Track headers and channel strip names | Click / ⇧-click / ⌘-click | Click / Shift-click / Ctrl-click | Select one / select from focus to here in the current view order / toggle a track. Removing focus shifts it to the next selected track. One track must stay selected |
 | Track stacks | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | Ctrl+Shift+D / Ctrl+Shift+H / Ctrl+Shift+G / Ctrl+Shift+U | Open Create Track Stack / create a Folder Stack / create a Summing Stack / flatten the enclosing stack |
 | Create Track Stack | F / S | Same | Create a Folder Stack / a Summing Stack, also while Musical Typing is open |
 | Create Track Stack | ← / →, Return, Tab, Esc | Left / Right, Enter, Tab, Esc | Choose the other card / create the stack / go to Name and back to the cards / close the dialog. A double-click on a card also creates the stack. See [Track stacks](../features/track-stacks.md#the-create-track-stack-dialog) |
@@ -106,7 +119,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Track headers | Click a selected track’s number / drag selected tracks / click without dragging | Same | Change focus only / move together in order / select one on release |
 | Track headers | Double-click a name / right-click → Track Color… | Same | Rename / choose a color. Drag volume or pan to adjust. ⌥-click to reset |
 
-On Linux, Project Audio lists recordings and where they are used. Moss cannot decode audio files there yet. Once a file shows **Can't be read yet**, Add at Playhead and Ctrl+Enter report the problem, and you cannot start a drag. While the file is still loading, you can add it or start a drag if Moss already knows its length. Dropping checks the file again. Any region you add stays silent on Linux.
+On Windows and Linux, Project Audio lists recordings and where they are used. Moss cannot decode audio files there yet. Once a file shows **Can't be read yet**, Add at Playhead and Ctrl+Enter report the problem, and you cannot start a drag. While the file is still loading, you can add it or start a drag if Moss already knows its length. Dropping checks the file again. Any region you add stays silent there.
 
 ### Start window
 
@@ -137,25 +150,25 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **Begin.** Choose a template in **File → New from Template**. Or select it in the start window, type a name for the project and click **Create**. A double-click begins at once. The open project closes, as for any other new project. The new project goes where other new projects go. It has a copy of everything, so nothing that you do there changes the template.
 - **A template has what the project has when you save it.** That includes tracks, routing, plug-ins with their settings, automation, regions with their recordings and takes, tempo, keys, chords, sections and markers. To save only your tracks and sounds, delete the regions first and undo that afterward.
 - **It leaves out the past.** There are no steps to undo, deleted material, unused recordings, invitations or names of the people who worked on the song. Names that you see in the project stay, for example of tracks and regions.
-- **Organize.** Right-click a template in the start window to rename it, move it to the Trash, or find it with **Show in Finder** on a Mac or **Show in Files** on Linux. To open the folder of all templates on a Mac, choose **File → New from Template → Show Templates in Finder**. On Linux, open **File** and choose **New from Template > Show Templates in Files**.
+- **Organize.** Right-click a template in the start window to rename it, move it to the Trash, or find it with **Show in Finder** on a Mac, **Show in File Explorer** on Windows or **Show in Files** on Linux. To open the folder of all templates on a Mac, choose **File → New from Template → Show Templates in Finder**. On Windows and Linux, open **File** and choose **New from Template > Show Templates in File Explorer** or **Show Templates in Files**.
 - Templates are ordinary project folders. If you open one with **File → Open…** or in your file manager, you change the template itself.
 - If files of the others are still on their way, Moss can wait for them and save the template then. If they can no longer arrive, for example after **Stop Sharing**, Moss says so and saves nothing. Saving a template with the same name ends an earlier wait.
 - If you quit before a template is saved, Moss asks first. During a recording, stop first.
 
 ## Arrange regions
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
-| Regions | ← / →, ⌥⇧R | Left / Right, Alt+Shift+R | Select previous / next, rename. Double-clicking the region title also renames it |
-| Regions | ⇧-click / drag from empty space / click empty space | Shift-click / drag from empty space / click empty space | Toggle selection / make a marquee selection / deselect without moving the playhead |
+| Regions | ← / →, ⌥⇧R | Left / Right, F2 | Select previous / next, rename. Double-clicking the region title also renames it |
+| Regions | ⇧-click / drag from empty space / click empty space | Shift-click or Ctrl-click / drag from empty space / click empty space | Toggle selection / make a marquee selection / deselect without moving the playhead |
 | Regions | Drag the middle / ⌥-drag / ⌥⇧-drag | Drag the middle / Alt-drag / Alt+Shift-drag | Move / copy / create a MIDI alias. ⌃A turns an alias into an independent copy |
 | Regions | Drag the lower half of either edge / upper half of the right edge | Same | Trim / loop. Hover for the loop symbol. Drag right to repeat and see the count. The drag snaps to whole passes and stops at the next region on the track. Selected regions loop together. Regions already looping to another position stay unchanged. Drag the right edge of the last pass to change the count or drag back to the first pass to turn looping off |
-| Regions | ⌃M / ⌃L / ⌘R | Ctrl+Alt+M / Ctrl+Alt+Shift+L / Ctrl+R | Mute / loop to the next region or project end / repeat |
+| Regions | ⌃M / ⌃L / ⌘R | Ctrl+Shift+M / Ctrl+L / Ctrl+R | Mute / loop to the next region or project end / repeat |
 | Regions | ⌘A / ⌘C / ⌘X / ⌘V | Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy on a track that you paste to, the paste follows that region to avoid overlap |
 | Regions | ⌘T / ⌘J | Ctrl+T / Ctrl+J | Split at the playhead / join selected regions on each track, or one region with its repetitions. With no selection, ⌘T splits all regions crossing the playhead |
 | Tracks area | Click Scissors in the toolbar, then click a region | Same | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Same | Move the start of the selection to the playhead |
-| Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Backspace or Delete / Alt+Left / Alt+Right | Delete selection / nudge left / nudge right |
+| Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Del or Backspace / Alt+Left / Alt+Right | Delete selection / nudge left / nudge right |
 | MIDI | ⌥↑ / ⌥↓, ⌥⇧↑ / ⌥⇧↓ | Alt+Up / Alt+Down, Alt+Shift+Up / Alt+Shift+Down | Transpose up / down one semitone or one octave, also from Functions. A region, or the notes selected in the Piano Roll, moves only if every note stays between C−2 and G8. A message names the regions that stay. Regions that show the same notes, such as aliases, move or stay together. The halves of a split region do not hold each other back |
 | Software instrument channel strip | Click MIDI FX | Same | Insert an effect. Click its name to open the panel. Drag to reorder. Each effect has [presets](../features/instruments-and-routing.md#patterns-and-presets) |
 | MIDI region inspector | Apply MIDI Effects to Region | Same | Write the result to selected regions, remove sustain events used by the arpeggiator, keep other controllers and bypass MIDI effects on the same track. ⌘Z restores everything in one step |
@@ -178,7 +191,7 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 
 ## Piano Roll and Musical Typing
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Software instrument track | Double-click empty space / the middle of a region | Same | Create a one-bar MIDI region / open the Piano Roll |
 | Piano Roll | ← / →, ⌘A, ⌥⇧↑ / ⌥⇧↓ | Left / Right, Ctrl+A, Alt+Shift+Up / Alt+Shift+Down | Select previous / next note, select all notes, transpose up / down an octave |
@@ -186,37 +199,37 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Piano Roll | ⌘R / semicolon | Ctrl+R / semicolon | Repeat selected notes immediately after the selection / move its start to the playhead. Repeat uses the span from earliest start to latest end rounded up to the Piano Roll grid and selects the new group |
 | Piano Roll | ⌘T / ⌘J | Ctrl+T / Ctrl+J | Split only selected notes crossing the playhead / join selected notes by pitch from earliest start to latest end with the first note’s velocity |
 | Piano Roll | In-window Functions → Force Legato / Remove Overlaps | Same | Extend or shorten each selected group to the next selected start. Notes starting together change together. The last group stays intact. Remove Overlaps shortens only notes overlapping the next selected note of the same pitch |
-| Piano Roll | Double-click or ⌘-click empty space, ⌘-drag | Double-click or Super-click empty space, Super-drag | Draw a note, drag to set its length |
-| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Shift-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction. If notes of the same pitch overlap, a selected one lies on top, so you can drag its covered end |
+| Piano Roll | Double-click or ⌘-click empty space, ⌘-drag | Double-click or Ctrl-click empty space, Ctrl-drag | Draw a note, drag to set its length |
+| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Shift-click or Ctrl-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction. If notes of the same pitch overlap, a selected one lies on top, so you can drag its covered end |
 | Piano Roll | Drag a velocity bar / click or drag keys / click or drag in the lower ruler | Same | Change velocity / audition / move the playhead |
-| Piano Roll | Choose Pencil in the toolbar or hold ⌘ | Choose Pencil in the toolbar or hold Super | Click empty space to draw notes. Draw controllers below. With Pencil selected, hold ⌘ to switch temporarily to Pointer |
+| Piano Roll | Choose Pencil in the toolbar or hold ⌘ | Choose Pencil in the toolbar or hold Ctrl | Click empty space to draw notes. Draw controllers below. With Pencil selected, hold ⌘ to switch temporarily to Pointer |
 | Below the Piano Roll | Click the name on the left | Same | Choose Velocity, Sustain, Pitch Bend, Modulation, Expression, Volume, Pan, Channel Pressure or another controller in the region. A dot marks those in use. The choice survives region changes. Delete All and Thin Out at the bottom affect only this controller in this region |
 | Below the Piano Roll | Drag the upper edge / right-click | Same | Adjust height / open commands for this controller |
 | Sustain | Click empty space / drag either end of a bar / drag the middle | Same | Hold for one step / move the press or release / move the whole bar. Bars stop at their neighbors. Drag with Pencil to draw a hold of any length |
 | Other controllers | Click the line or double-click empty space / drag a point / double-click a point | Same | Add a point / change time and value, removing crossed points / type a value. ⇧ locks direction, ⌥ copies and ⌃ adjusts finely. Pitch Bend snaps to 0 near the center |
 | Other controllers | Drag with Pencil | Same | Draw steps on the grid. Hold ⌃ for finer steps. Moss writes only changes and returns to the previous value afterward |
-| Controllers | ⌘A / ⌘C / ⌘X / ⌘V, ⌫, ← / →, ⌥← / ⌥→, ⌥↑ / ⌥↓ | Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V, Backspace, Left / Right, Alt+Left / Alt+Right, Alt+Up / Alt+Down | Use the same keys as for notes. ⌥↑ / ⌥↓ changes values. Add ⇧ for ten times the step. Paste at the playhead to replace the existing range. You can paste to another controller type |
+| Controllers | ⌘A / ⌘C / ⌘X / ⌘V, ⌫, ← / →, ⌥← / ⌥→, ⌥↑ / ⌥↓ | Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V, Del, Left / Right, Alt+Left / Alt+Right, Alt+Up / Alt+Down | Use the same keys as for notes. ⌥↑ / ⌥↓ changes values. Add ⇧ for ten times the step. Paste at the playhead to replace the existing range. You can paste to another controller type |
 | Computer keyboard | ⌘K | Ctrl+K | Show or hide Musical Typing. Playing keys take priority while open. Space, R and ⇧R still work. Drag the title bar or an empty part of the panel to move it |
 | Musical Typing | A W S E D F T G Y H U J K O L P ; ' | Same | Play 18 consecutive semitones from left to right. You can also click the keys |
 | Musical Typing | Z / X, C / V, Tab, 1 / 2 | Same | Lower / raise octave, decrease / increase velocity, hold for sustain, bend down / up |
 | MIDI keyboards and Musical Typing | Record → Keyboard Transpose +1 Semitone / Keyboard Transpose −1 Semitone / Reset Keyboard Transpose | Same | From zero, choose +1 Semitone once to play C and hear C♯. Choose it twice to hear D. Also − and + in the Musical Typing panel and in Settings → MIDI. Double-click the value to reset it. These commands have no keys. See [Play in another key](../features/instruments-and-routing.md#play-in-another-key) |
-| Plug-ins | V | Not on Linux yet | Hide or restore plug-in windows. If there is no previous set, open the selected track’s plug-ins |
+| Plug-ins | V | V, for the instruments and effects of Moss | Hide or restore plug-in windows. If there is no previous set, open the selected track’s plug-ins |
 
 ## Recording and take folders
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
-| Recording | Input at the top of the channel strip | Not on Linux yet | Choose one input channel or a pair for this audio track in the inspector or mixer |
-| Input monitoring | ⌃I | Not on Linux yet | Toggle I on selected audio tracks, just like clicking I in a header or strip. Hear only the input through track effects, fader, pan, sends and output. The file records dry audio. Settings → Audio → Software Monitoring starts on, so record-enabled tracks also monitor. Record → Auto Input Monitoring starts on too. When monitoring through R alone, you hear regions during normal playback and input while stopped or recording. [Autopunch](#autopunch) switches at the locators. Both settings stay local. Monitoring uses only local effects. If you monitor directly through your interface, turn off Software Monitoring to avoid hearing two copies |
-| Recording | ⌃R | Ctrl+Alt+R | Toggle record enable for one or more selected tracks. ⌥-click R to turn off R on the others. All armed audio tracks and the instrument tracks the keyboard plays record together. Each gets its own region and one undo covers all tracks. When recording tracks share a MIDI source, Moss first makes an independent copy of each alias that will receive overdubs. Only the last track armed for a given audio input records it. Changes to R or selection during recording apply next time |
+| Recording | Input at the top of the channel strip | Not on Windows and Linux yet | Choose one input channel or a pair for this audio track in the inspector or mixer |
+| Input monitoring | ⌃I | Not on Windows and Linux yet | Toggle I on selected audio tracks, just like clicking I in a header or strip. Hear only the input through track effects, fader, pan, sends and output. The file records dry audio. Settings → Audio → Software Monitoring starts on, so record-enabled tracks also monitor. Record → Auto Input Monitoring starts on too. When monitoring through R alone, you hear regions during normal playback and input while stopped or recording. [Autopunch](#autopunch) switches at the locators. Both settings stay local. Monitoring uses only local effects. If you monitor directly through your interface, turn off Software Monitoring to avoid hearing two copies |
+| Recording | ⌃R | Ctrl+Shift+R | Toggle record enable for one or more selected tracks. ⌥-click R to turn off R on the others. All armed audio tracks and the instrument tracks the keyboard plays record together. Each gets its own region and one undo covers all tracks. When recording tracks share a MIDI source, Moss first makes an independent copy of each alias that will receive overdubs. Only the last track armed for a given audio input records it. Changes to R or selection during recording apply next time |
 | Recording | R / Space / ⌘. | R / Space / Ctrl+. | Start recording. Press R again to end recording and keep playing. Space stops and keeps the recording. ⌘. discards it and returns to the previous position. ⌘。 also discards it |
 | Recording | ⇧R | Shift+R | **Capture as Recording** keeps the part from the first note or controller movement to the last, extending the region to the playhead if a key or the sustain pedal is still down. Like R, it picks up MIDI keyboards and Musical Typing but can’t hear the keyboard in a plug-in window |
-| Recording | Record audio with cycle on | Not on Linux yet | Each pass becomes a take in the same folder. The folder opens when you stop, with the newest take on top and playing. During recording you can still see the previous pass behind the current one. From the second pass on, Moss skips the final pass only if it is incomplete and shorter than one bar |
-| Recording | Record over audio regions | Not on Linux yet | Add a take to every region the recording overlaps. Recording only the middle creates a comp with the new middle and the original ends. See [What becomes a take](#what-becomes-a-take) |
+| Recording | Record audio with cycle on | Not on Windows and Linux yet | Each pass becomes a take in the same folder. The folder opens when you stop, with the newest take on top and playing. During recording you can still see the previous pass behind the current one. From the second pass on, Moss skips the final pass only if it is incomplete and shorter than one bar |
+| Recording | Record over audio regions | Not on Windows and Linux yet | Add a take to every region the recording overlaps. Recording only the middle creates a comp with the new middle and the original ends. See [What becomes a take](#what-becomes-a-take) |
 | Recording | Record MIDI with cycle on | Same | By default every pass goes into the same region and you hear the earlier ones. With **Take Folder** each pass becomes a take. See [MIDI takes](#midi-takes) |
 | Record button | Right-click, or Record → Overlapping MIDI Recordings | Same | Choose **Merge** (default) or **Take Folder** for notes. The button looks the same in both |
-| Record button | Right-click, or Record → Overlapping Audio Recordings | Not on Linux yet | Choose **Take Folder** (default) or **New Region** for the next recording. A small plus on the red dot means New Region. Hover over the button to see the mode |
-| Take folder | Triangle left of title, double-click region body or ⌥F | Triangle left of title, double-click region body or Alt+F | Expand or collapse. Lower tracks move down to make room |
+| Record button | Right-click, or Record → Overlapping Audio Recordings | Not on Windows and Linux yet | Choose **Take Folder** (default) or **New Region** for the next recording. A small plus on the red dot means New Region. Hover over the button to see the mode |
+| Take folder | Triangle left of title, double-click region body or ⌥F | Triangle left of title, double-click region body or Shift+F | Expand or collapse. Lower tracks move down to make room |
 | Take folder | Hold the speaker button before the name of a take | Same | Hear the take in place of the comp with the rest of the song. A recorded movement of a plug-in knob is not part of an audition, except in audio rendered with it. The knobs go on as the folder plays them. During playback, the playhead must be inside the take. If the song stands still, the take plays once from its start, or only the part inside the active cycle. Release to return to the comp and, if the song stood still, to where the playhead was. MIDI controllers such as volume can stay where the take left them, as after playing on a keyboard. Only you hear the take, and the folder keeps its choice |
 | Take folder | Swipe across a take | Same | Use this take for that passage. Release the mouse to apply the edit. Undo it in one step. Several passages make a comp. Each join starts a 10 ms transition that survives flattening |
 | Take folder | Drag an edge of the chosen passage / drag its middle | Same | Move the join to lengthen one side and shorten the other / move the whole block. Hold ⇧ to leave silence behind |
@@ -224,7 +237,7 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Take folder | ⌥Q or the switch to the right of the title | Alt+Q or the switch to the right of the title | Toggle Quick Swipe Comping. With it off, one click selects a whole take |
 | Take folder | ⇧⌘↑ / ⇧⌘↓ | Ctrl+Shift+Up / Ctrl+Shift+Down | Select the previous / next take or comp |
 | Take folder | Arrow right of title or right-click a take | Same | Choose a take or comp, create a comp, rename, delete, flatten, **Flatten and Merge** or unpack |
-| Take folder | ⌃⌘F / ⌃⌘U / ⌃⇧⌘U | Ctrl+Alt+Shift+F / Ctrl+Alt+U / Ctrl+Alt+Shift+U | Pack selected audio regions into a take folder / unpack with unused takes muted / unpack to new tracks |
+| Take folder | ⌃⌘F / ⌃⌘U / ⌃⇧⌘U | Alt+Shift+F / Alt+Shift+U / Shift+U | Pack selected audio regions into a take folder / unpack with unused takes muted / unpack to new tracks |
 
 **Flatten Take Folder** gives you a region for each part of the comp. **Flatten and Merge** makes one new recording of the comp and gives the region the folder’s name. A folder playing one whole take needs no new file. Press ⌘Z to edit the takes again.
 
@@ -273,21 +286,21 @@ If a recording is too quiet, turn up the region with the Gain tool, Gain in the 
 
 The waveform is as high as the region’s Gain makes it. A red line along its lower edge shows where the gain lifts the sound above full scale (0 dBFS).
 
-On Linux, Moss cannot read audio files yet. Audio regions are silent there, and Flex cannot analyze them.
+On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent there, and Flex cannot analyze them.
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
-| Audio | ⇧⌘I | Not on Linux yet | Import an audio file at the playhead |
+| Audio | ⇧⌘I | Not on Windows and Linux yet | Import an audio file at the playhead |
 | Audio | Drag an upper corner or ⌃⇧-drag either edge | Drag an upper corner or Ctrl+Shift-drag either edge | Set fade in or fade out length in milliseconds. Drag the line vertically to change curvature. ⌃-click the line for a menu with Remove Fade. For a fade out, the menu also offers Out, X, EqP and X S. The last three center on a join and play as Out without one. Drag either upper corner at a join to resize the whole crossfade. Each side can span up to the shorter region’s length. Split inside a crossfade and both pieces continue along the original curve. Click a line to select the region under the pointer. Dragging the line changes the left region’s fade out |
 | Regions | Drag menu above the tracks | Same | Overlap keeps overlaps. No Overlap trims covered material underneath. X-Fade cuts halfway through each overlap with an adjacent audio region you can hear and adds an equal-power crossfade only at the two ends of the dragged group. This setting affects only mouse drags on your Mac |
 | Audio | Gain tool | Same | Hover over an audio region to see its gain. Drag up or down to change all selected audio regions by the same amount |
 | Audio | ⇧ or ⌃ during a Gain drag | Shift or Ctrl during a Gain drag | Make fine adjustments |
 | Audio | ⌥-click with Gain | Alt-click with Gain | Reset selected audio regions to 0 dB |
 | Audio | Escape | Same | Cancel the Gain drag and return to the Pointer tool |
-| Audio | ⌃⌥G | Ctrl+Alt+G | Normalize Region Gain sets gain by true peak (dBTP) or integrated loudness (LUFS). Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
+| Audio | ⌃⌥G | Alt+Shift+G | Normalize Region Gain sets gain by true peak (dBTP) or integrated loudness (LUFS). Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
 | Audio | Inspector → More → Reverse | Same | Play the trimmed passage backward from its end at the left edge. Flex Time suspends reverse. Flex Pitch allows reverse without moving the region. Flatten a take folder first. Use Flatten and Merge to reverse the whole comp as one region |
 | Regions | ⌥-drag the lower-right corner, or either lower corner for MIDI | Alt-drag the lower-right corner, or either lower corner for MIDI | Stretch selected regions by the same ratio. MIDI and tempo-following audio use beats. Other audio uses seconds. Audio keeps its pitch. For audio regions, you can also double-click Stretch in the inspector and enter 25 to 400. Use 100 to reset. Moss makes MIDI aliases independent before changing notes and controllers |
-| Audio | ⌃F | Ctrl+Alt+F | Toggle Flex on selected audio tracks. On first use Moss analyzes the sound. Clear drum hits get Slicing and other audio gets Polyphonic. Turning Flex off and on keeps the algorithm |
+| Audio | ⌃F | Ctrl+Shift+F | Toggle Flex on selected audio tracks. On first use Moss analyzes the sound. Clear drum hits get Slicing and other audio gets Polyphonic. Turning Flex off and on keeps the algorithm |
 | Audio | Track header or Audio Editor → Flex Pitch | Same | See notes and curves for a solo voice or instrument. Drag vertically to transpose, ⌥⇧-drag to fine-tune, drag horizontally to move or drag edges to resize. Tall tracks also allow vertical dragging |
 | Flex Pitch | Six handles | Same | From left to right, the top row has Drift In, Fine Pitch and Drift Out. The bottom row has Gain, Vibrato and Formant. ⌥-click a handle to reset |
 | Flex Pitch | ⌘A, marquee selection, ⌥-arrow | Ctrl+A, marquee selection, Alt-arrow | Select all, select a group, move by semitone or grid step. ⌥⇧↑ and ⌥⇧↓ move an octave |
@@ -298,7 +311,7 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Audio | Double-click a region’s middle or select it and press E | Same | Open the Audio Editor with every region on that track. Dotted lines mark detected transients. A stereo recording shows the left channel above the right one. One waveform stands for both if they sound the same, if the editor is low or in Flex Pitch |
 | Audio Editor | Click or drag in the upper half of the waveform | Same | First turn on Flex Time and select only this region. Then a click in its first pass adds a flex marker at the pointer, or on the transient under the pointer if there is one. Drag to stretch or compress audio on both sides up to the next marker or region edge |
 | Audio Editor | Click or drag in the lower half of the waveform | Same | With the same settings, add up to three markers. One goes at the pointer. On each side, Moss anchors the nearest transient before the next marker or region edge, if one exists |
-| Audio Editor | Double-click a marker or click it and press ⌫ | Double-click a marker or click it and press Backspace | Delete the marker |
+| Audio Editor | Double-click a marker or click it and press ⌫ | Double-click a marker or click it and press Del | Delete the marker |
 | Audio Editor | ⌘A | Ctrl+A | Select all regions on this track. With several selected, click one to select it alone |
 | Audio Editor | Right-click | Same | Delete a marker, split at this transient, quantize, slice or reset Flex |
 | Audio Editor | ⌘→ / ⌘← or ⌘+ / ⌘−, ⌘↓ / ⌘↑, Z, ⌘G | Ctrl+Right / Ctrl+Left or Ctrl++ / Ctrl+−, Ctrl+Down / Ctrl+Up, Z, Ctrl+G | Zoom horizontally, change waveform height, show all, toggle snap. At maximum zoom you can see individual samples |
@@ -307,37 +320,37 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 
 ## Automation
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Automation | A or the button above track headers | Same | Show or hide automation. One curve overlays each track, initially volume |
 | Automation | Parameter name in the track header / Read | Same | Choose which parameter the lane shows. A ● marks parameters that already have a curve / choose Read, Touch, Latch or Write, or turn automation off |
 | Automation | Parameter menu | Same | Browse by effect. Open an effect with more than 30 parameters to see Search Parameters. Last Touched identifies the last plug-in parameter you adjusted if it belongs to this track |
 | Automation | Triangle on the left of the header, + / × | Same | Expand additional lanes below the track, add a lane / close one |
 | Automation | Click an empty track / click a curve beside its dots / double-click empty space | Same | Create a curve without changing the sound / add a point on the line / add a point at the pointer |
-| Automation | Double-click a point or select it and press ⌫ | Double-click a point or select it and press Backspace | Delete it |
+| Automation | Double-click a point or select it and press ⌫ | Double-click a point or select it and press Del | Delete it |
 | Automation | Drag a point / drag the line between points / drag empty space | Same | Move and overwrite points you cross / add and move a point / select points in a time range |
 | Automation | Drag the dot in the middle of a line / ⌃⇧-drag the line between its points / double-click the dot | Drag the dot in the middle of a line / Ctrl+Shift-drag the line between its points / double-click the dot | [Bend the line](../features/mixing.md#bend-a-line) / the same / make it straight again |
-| Automation | ⇧-click / ⌥-click / ⌥-drag | Shift-click / Alt-click / Alt-drag | Toggle selection / select this point and all later points / copy selected points |
+| Automation | ⇧-click / ⌥-click / ⌥-drag | Shift-click or Ctrl-click / Alt-click / Alt-drag | Toggle selection / select this point and all later points / copy selected points |
 | Automation | Press ⌃ after starting a drag | Press Ctrl after starting a drag | Adjust the value in finer steps |
 | Automation | Pencil / ⌥ with Pencil | Pencil / Alt with Pencil | Draw a curve / draw steps, one per division |
 | Automation | ⌘C / ⌘X / ⌘V | Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut or paste at the playhead, including onto a different curve |
 | Automation | Settings → Automation, or right-click a lane → Move Track Automation with Regions | Same | Choose Never, Always or Ask for [automation under regions you move or copy](../features/mixing.md#move-automation-with-regions) |
-| Automation | ⌃⌘⌫ / ⌃⇧⌘⌫ | Ctrl+Shift+Backspace / Ctrl+Alt+Shift+Backspace | Delete the visible curve / all curves on the selected track. The Mix menu can also clear every track, remove redundant points and add points at region boundaries |
+| Automation | ⌃⌘⌫ / ⌃⇧⌘⌫ | Ctrl+Shift+Backspace / Alt+Shift+Backspace | Delete the visible curve / all curves on the selected track. The Mix menu can also clear every track, remove redundant points and add points at region boundaries |
 | Automation | In Touch, Latch or Write, drag a fader or knob during playback | Same | Write automation. Touch glides back to the old curve on release. Latch holds until you stop. Write begins writing when playback starts. Plug-in window knobs work the same way |
 
 ## Mixer and instruments
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
-| Mixer | ⇧-click a channel strip name / ⌘-click a name | Shift-click a channel strip name / Super-click a name | Select a range / toggle individual strips. Selected strips link temporarily |
+| Mixer | ⇧-click a channel strip name / ⌘-click a name | Shift-click a channel strip name / Ctrl-click a name | Select a range / toggle individual strips. Selected strips link temporarily |
 | Mixer | Group below the output | Same | New Group groups the selected strips. Click a group name to join or leave. In Group Settings…, click the name to rename it and press Return to confirm |
 | Mixer | ⇧G / Groups Active | Shift+G / Groups Active | Suspend or resume groups for yourself. Suspended strips show Groups Off |
 | Mixer | Click a send slot / drag the adjacent knob | Same | Select or create a bus. Choose Post Pan, Post Fader or Pre Fader / set the level. ⌥-click the name to bypass or the knob to return to 0 dB |
 | Mixer | Click the output slot | Same | Route to Stereo Out, a bus or a new bus |
 | Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. |
-| Sampler | Drag a file or audio region | Not on Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
+| Sampler | Drag a file or audio region | Not on Windows and Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
-| Audio region | Right-click → Convert to New Sampler Track | Not on Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
+| Audio region | Right-click → Convert to New Sampler Track | Not on Windows and Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |
 | Mixer | Output slot → No Output | Same | Turn off direct output while keeping sends and side chains |
@@ -352,13 +365,13 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 
 Drag an audio or MIDI file over Tracks to see where each region will land and how long it is. Drag audio over a track header to see where Moss will create or fill a Sampler, or over the open Sampler to preview the waveform and duration before dropping.
 
-| Area | Key or gesture | Linux | Result |
+| Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Import MIDI | ⌘I or drag from Finder | Ctrl+I or drag from the file manager | File → Import → MIDI File… places the file at the bar line nearest the playhead. Drop files at the bar line nearest the pointer, even alongside audio. Each file takes one undo. Moss reads only formats 0 and 1 with quarter-note timing. Moss creates a software instrument track for each channel with notes in each file track. Split files larger than 64 MiB or files whose import or undo change exceeds 4 MiB |
-| Export MIDI | ⌥⌘E | Ctrl+Alt+E | File → Export → Selection as MIDI File… exports selected MIDI regions from the bar containing the earliest region. If no regions are selected, Moss uses the MIDI regions inside selected stacks, by subtrack. Format 1 uses 960 ticks per quarter note. Channel assignment skips channel 10. Export omits plug-in parameter automation |
+| Export MIDI | ⌥⌘E | Alt+Shift+E | File → Export → Selection as MIDI File… exports selected MIDI regions from the bar containing the earliest region. If no regions are selected, Moss uses the MIDI regions inside selected stacks, by subtrack. Format 1 uses 960 ticks per quarter note. Channel assignment skips channel 10. Export omits plug-in parameter automation |
 | Export tracks | ⌘E / ⇧⌘E | Ctrl+E / Ctrl+Shift+E | File → Export uses selected tracks / all tracks with regions, including subtracks in [track stacks](../features/track-stacks.md). Each track gets one file. Under **Name** put together what the files are called, from your own text, `{name}` and `{number}`, the number that stands beside the track, such as `{number} {name} Night Drive`. Moss lists the names below. If one is taken in the folder that you choose, Moss shows the new names first and writes them after another click, or you choose **Another Folder…**. Existing files stay as they are. With ⌘E on a Folder Stack’s main track, each enclosed strip gets a file. A Summing Stack’s main track gives one mix file. Starts align with the mix. Mute and solo switches have no effect. To reconstruct the mix, choose strips feeding Stereo Out directly (including bus returns) and include volume, pan and tails. Output is 48 kHz stereo WAV, 24-bit or 32-bit float. **Include Tempo Information** writes tempo, beats and time signature into each file, for programs that look for loops. If the tempo changes in a file, Moss leaves that out and says so |
 | Export regions | Menu | Same | File → Export → Regions as Audio Files… writes one WAV per region, with names like those of exported tracks. `{number}` is that of its track. Separate export and bounce in place keep audio outside region boundaries that contributes to crossfades even with tails off |
-| Bounce in place | ⌃B / ⌃⌘B | Not on Linux yet | File → Bounce uses selected regions / selected tracks. Create new audio tracks or replace sources |
+| Bounce in place | ⌃B / ⌃⌘B | Not on Windows and Linux yet | File → Bounce uses selected regions / selected tracks. Create new audio tracks or replace sources |
 | Bounce | ⌘B | Ctrl+B | Bounce to one stereo file. Moss proposes the cycle range when cycle is on and the whole song otherwise. **Whole Song**, **Cycle Range** (also while cycle is off) and **Selected Regions** (from the first start to the last end of what is selected) fill in the start and end, and you can type both. A range that you chose by its name follows the song if somebody edits it meanwhile. Only when the selected regions get shorter does it stay as it was. What you type or drag stays. In the picture you can also drag both edges, which snap to bars, or the whole range. Tab goes to the edges, rows, fields and buttons. ← and → move an edge to the next bar line on that side or choose in a row, Home and End move an edge as far as the picture goes. The two edges never meet. Return bounces and Esc cancels. Choose WAV with 16-bit, 24-bit or 32-bit float on macOS, Linux or Windows. On a Mac you can also choose M4A (AAC, 256 kbit/s). The sample rate can be 44.1 or 48 kHz. 16-bit files get a very quiet noise (dither), so that soft sounds do not distort. **Overload Protection Only** turns the level down if the true peak is above 0 dBTP, and **On** brings it to 0 dBTP. For M4A it is -1 dBTP, because the encoder changes the peaks a little. Afterwards Moss says the loudness and the true peak of the file |
 
 ## Region boundaries when editing notes

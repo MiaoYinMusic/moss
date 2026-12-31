@@ -1580,6 +1580,9 @@ impl ProjectWindow {
     /// Key commands that are plain characters or must not repeat. Not key bindings, because
     /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if event.keystroke.key == "escape"
             // It goes back by one step, or a dialog has closed with it. The repeats are for nobody.
             && (widgets::is_held(event, cx) || self.cancel_file_drag(window, cx))
@@ -1661,11 +1664,36 @@ impl ProjectWindow {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_dialog(cx) || self.has_menu(cx) || cx.has_active_drag() {
+            return;
+        }
+        if self
+            .effects
+            .panels
+            .update(cx, |p, cx| p.selection_menu(window, cx))
+        {
+            return;
+        }
+        if self.roll.focus_handle(cx).is_focused(window) {
+            self.roll.update(cx, |r, cx| r.selection_menu(window, cx));
+        } else if self.audio.focus_handle(cx).is_focused(window) {
+            self.audio.update(cx, |a, cx| a.selection_menu(window, cx));
+        } else if self.timeline.read(cx).focus.is_focused(window) || self.focus.is_focused(window) {
+            self.timeline
+                .update(cx, |t, cx| t.selection_menu(window, cx));
+        }
+    }
+
     /// A question or menu gets the keys before whatever has the focus. The
     /// focus decides what the commands in a menu are about.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
-        if crate::app_menu_linux::has_taken_key(cx) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        if crate::app_menu::has_taken_key(cx) {
             return cx.stop_propagation();
         }
         if matches!(
@@ -2098,16 +2126,18 @@ impl Render for ProjectWindow {
             }))
             .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down));
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let root = {
             let shell = cx.weak_entity();
             let opened = move |cx: &mut App| {
                 let _ = shell.update(cx, Self::release_notes);
             };
-            crate::app_menu_linux::with_strip(root, opened, window, cx)
+            let root = root.on_action(cx.listener(|this, _: &commands::OpenContextMenu, w, cx| {
+                this.selection_menu(w, cx);
+            }));
+            crate::app_menu::with_strip(root, opened, window, cx)
         };
-        // After the menus on Linux, which have to hear of every key that comes up. Before a text
-        // field, which keeps the release of a key that went down elsewhere.
+        // The menu row sees each key that comes up before a text field can keep it.
         let root = root.capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
             this.typing_key(event, cx);
         }));

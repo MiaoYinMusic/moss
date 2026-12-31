@@ -1,6 +1,7 @@
 //! Test piano roll focus and editing.
 
 use super::*;
+use crate::ui_tests::MOUSE_COMMAND as CMD;
 mod controller_lane;
 mod ruler_zoom;
 mod zoom_tool;
@@ -17,10 +18,6 @@ const NONE: Modifiers = Modifiers {
     alt: false,
     control: false,
     function: false,
-};
-const CMD: Modifiers = Modifiers {
-    platform: true,
-    ..NONE
 };
 const SHIFT: Modifiers = Modifiers {
     shift: true,
@@ -153,12 +150,15 @@ impl<'a> Rig<'a> {
     }
 
     fn drag(&mut self, a: Pt, b: Pt, m: Modifiers) {
-        // Control is for the grid only once the drag has begun: a click with it opens
-        // a menu.
+        // These drags press Control for the grid after the button goes down.
         let pressed = Modifiers {
             control: false,
             ..m
         };
+        self.drag_with(a, b, pressed, m);
+    }
+
+    fn drag_with(&mut self, a: Pt, b: Pt, pressed: Modifiers, m: Modifiers) {
         self.cx.simulate_mouse_down(a, MouseButton::Left, pressed);
         self.cx.simulate_mouse_move(b, MouseButton::Left, m);
         self.cx.simulate_mouse_up(b, MouseButton::Left, m);
@@ -183,15 +183,15 @@ impl<'a> Rig<'a> {
 }
 
 #[test]
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn the_pointer_tip_names_the_mac_key() {
     assert_eq!(paint::pointer_tip(), "Pointer tool. ⌘ gives the Pencil");
 }
 
 #[test]
-#[cfg(target_os = "linux")]
-fn the_pointer_tip_names_the_linux_key() {
-    assert_eq!(paint::pointer_tip(), "Pointer tool. Super gives the Pencil");
+#[cfg(not(target_os = "macos"))]
+fn the_pointer_tip_names_ctrl() {
+    assert_eq!(paint::pointer_tip(), "Pointer tool. Ctrl gives the Pencil");
 }
 
 #[gpui::test]
@@ -242,7 +242,7 @@ fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppConte
             velocity: 65
         }]
     );
-    r.drag(a, r.at(3120 * T, 61), CMD);
+    r.drag_with(a, r.at(3120 * T, 61), CMD, CMD);
     assert_eq!(
         r.edits(),
         [RollEvent::Add {
@@ -268,6 +268,75 @@ fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppConte
     assert!(r.edits().is_empty());
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_note_without_changing_other_notes(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let a = r.at(1200 * T, 60);
+    let b = r.at(2100 * T, 62);
+    r.cx.simulate_click(a, NONE);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected(), [1, 2]);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected(), [1]);
+    assert!(r.edits().is_empty());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_shows_the_pencil_beside_a_note_and_the_pointer_over_it(cx: &mut TestAppContext) {
+    use crate::ui_tests::zoom::cursor_style;
+
+    let r = Rig::new(cx);
+    let note = r.at(1200 * T, 60);
+    let empty = r.at(2430 * T, 61);
+    r.cx.simulate_click(note, NONE);
+    r.cx.simulate_mouse_move(empty, None, NONE);
+    assert_ne!(cursor_style(r.cx), "Crosshair");
+    r.cx.simulate_modifiers_change(Modifiers::control());
+    r.cx.update(|window, cx| window.simulate_next_frame(cx));
+    r.cx.run_until_parked();
+    assert_eq!(cursor_style(r.cx), "Crosshair");
+    r.cx.simulate_mouse_move(note, None, Modifiers::control());
+    assert_eq!(cursor_style(r.cx), "OpenHand");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_draws_a_note_on_the_grid_until_released_and_pressed_again(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let from = r.at(2468 * T, 61);
+    let to = r.at(3191 * T, 61);
+    let control = Modifiers::control();
+    let snap = |p: Pt, m| r.read(|v| v.snap(v.tick(p.x), m) - v.offset());
+    let start = snap(from, NONE);
+    let end = snap(to, NONE);
+    let fine_end = snap(to, control);
+    assert_ne!(snap(from, control), start);
+    assert_ne!(fine_end, end);
+    for (lets_go, end) in [(false, end), (true, fine_end)] {
+        r.cx.simulate_mouse_down(from, MouseButton::Left, control);
+        if lets_go {
+            r.cx.simulate_modifiers_change(NONE);
+            r.cx.simulate_modifiers_change(control);
+        }
+        r.cx.simulate_mouse_move(to, MouseButton::Left, control);
+        r.cx.simulate_mouse_up(to, MouseButton::Left, control);
+        let edits = r.edits();
+        let [
+            RollEvent::Add {
+                start: actual,
+                length,
+                ..
+            },
+        ] = edits[..]
+        else {
+            panic!("{edits:?}");
+        };
+        assert_eq!((actual, actual + length), (start, end));
+    }
+}
+
 #[gpui::test]
 fn a_slip_of_the_pencil_draws_a_whole_note(cx: &mut TestAppContext) {
     const FREE: Modifiers = Modifiers {
@@ -289,7 +358,11 @@ fn a_slip_of_the_pencil_draws_a_whole_note(cx: &mut TestAppContext) {
         ("down and a little right", 2430, slip(2., 5.), FREE),
     ] {
         let at = r.at(tick * T, 61);
-        r.drag(at, at + slip, m);
+        let pressed = Modifiers {
+            shift: m.shift,
+            ..CMD
+        };
+        r.drag_with(at, at + slip, pressed, m);
         r.cx.simulate_click(at, CMD);
         let lengths: Vec<_> = (r.edits().into_iter())
             .map(|event| match event {
@@ -790,19 +863,34 @@ fn edit_keys_reach_the_focused_roll(cx: &mut TestAppContext) {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 #[gpui::test]
-fn control_alt_keys_in_the_roll_are_not_edits(cx: &mut TestAppContext) {
-    let r = Rig::new(cx);
+fn altgr_and_the_desktop_modifier_do_not_edit_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
     r.cx.simulate_click(r.at(1200 * T, 60), NONE);
     r.take();
     r.cx.simulate_keystrokes("ctrl-alt-m ctrl-alt-a ctrl-alt-x ctrl-alt-r ctrl-alt-shift-a");
-    // Super is the key of the desktop.
     r.cx.simulate_keystrokes("super-a super-x super-r super-j super-alt-up super-right");
     assert_eq!(r.selected(), [1]);
     assert!(r.edits().is_empty());
-    r.cx.simulate_keystrokes("ctrl-a");
+    r.key("cmd-a");
     assert_eq!(r.selected(), [1, 2, 3]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_wheel_zooms_the_piano_roll(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let position = r.read(|v| v.areas.lanes.center());
+    let before = r.view().ticks_per_px();
+    r.cx.simulate_event(ScrollEvent {
+        position,
+        modifiers: Modifiers::control(),
+        delta: ScrollDelta::Lines(point(0., 3.)),
+        touch_phase: TouchPhase::Started,
+        ..Default::default()
+    });
+    assert!(r.view().ticks_per_px() < before);
 }
 
 #[gpui::test]

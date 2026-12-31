@@ -14,6 +14,7 @@ use super::{GlobalTrack, Pt, Selected};
 use crate::menus::Popup;
 use crate::musical_time::bpm_text;
 use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
+use crate::widgets;
 
 /// Between the edges of the lane and what it can show.
 const MARGIN: f32 = 9.0;
@@ -249,11 +250,13 @@ impl Timeline {
             Kind::New { tick, bpm }
         } else {
             match under {
-                Under::Point(Some(id)) if is_double && made != Some(id) => {
+                Under::Point(Some(id))
+                    if widgets::deletes_with_double_click(event) && made != Some(id) =>
+                {
                     return self.delete_tempo(&[Some(id)].into(), cx);
                 }
                 Under::Point(id) => {
-                    if m.shift && !m.alt {
+                    if widgets::adds_to_selection(m) && !m.alt {
                         let mut ids = match &self.globals.selected {
                             Selected::Tempo(ids) => ids.clone(),
                             _ => BTreeSet::new(),
@@ -291,10 +294,11 @@ impl Timeline {
                     }
                 }
                 Under::Nothing => {
-                    if !m.shift || !matches!(self.globals.selected, Selected::Tempo(_)) {
+                    let extend = widgets::adds_to_selection(m);
+                    if !extend || !matches!(self.globals.selected, Selected::Tempo(_)) {
                         self.select_tempo([], cx);
                     }
-                    Kind::Range { extend: m.shift }
+                    Kind::Range { extend }
                 }
             }
         };
@@ -504,7 +508,7 @@ impl Timeline {
     pub fn release_tempo(&mut self, drag: TempoDrag, cx: &mut Context<Self>) {
         match drag.kind {
             Kind::Points { grabbed, along } if !drag.has_moved => {
-                if !drag.modifiers.shift && along.is_none() {
+                if !widgets::adds_to_selection(drag.modifiers) && along.is_none() {
                     self.select_tempo([grabbed], cx);
                 }
             }

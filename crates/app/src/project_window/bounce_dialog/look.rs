@@ -853,7 +853,7 @@ impl Render for BounceDialog {
             .aria_label(t!("Bounce"))
             .capture_key_down(cx.listener(Self::capture_key))
             // Musical Typing would play the others.
-            .on_key_down(|_, _, cx| cx.stop_propagation());
+            .on_key_down(|event, _, cx| widgets::keep_key(&event.keystroke, cx));
         div()
             .absolute()
             .inset_0()

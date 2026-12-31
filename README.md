@@ -71,7 +71,7 @@ target/release/moss
 
 ### Build on Windows
 
-Install rustup and run `cargo build --locked -p moss` from the repository root. Check the resulting binary in PowerShell with `.\target\debug\moss.exe --version`. The default profile folder is `%LOCALAPPDATA%\Moss`. Reading audio files and recording audio are unavailable on Windows.
+Windows support is early, too. Moss builds, opens and plays, but the same features are missing as on Linux, and there is no installer yet. The [Windows guide](docs/en/guide/windows.md) says how to build Moss and what works.
 
 ### First launch
 

@@ -4,8 +4,8 @@
 //! means something there must not do anything else here.
 
 pub(super) mod dispatch;
-#[cfg(target_os = "linux")]
-pub(crate) mod keys_linux;
+#[cfg(not(target_os = "macos"))]
+pub(crate) mod keys_pc;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -185,6 +185,9 @@ actions!(
     ]
 );
 
+#[cfg(not(target_os = "macos"))]
+actions!(daw, [ToggleFullScreen, OpenContextMenu]);
+
 /// File > Open Recent.
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = daw, no_json)]
@@ -252,7 +255,7 @@ impl Overlapping {
 pub struct Command {
     /// Apple's name for it, so that it is found where a Logic user looks.
     label: &'static str,
-    /// As GPUI writes it. Empty if Logic has no such command.
+    /// The key on a Mac as GPUI writes it. Empty if the command has none.
     key: &'static str,
     pub action: fn() -> Box<dyn Action>,
 }
@@ -304,6 +307,8 @@ pub const COMMANDS: &[Command] = &[
     command::<Bounce>("Project or Section…", "cmd-b"),
     command::<BounceRegions>("Regions in Place…", "ctrl-b"),
     command::<BounceTrack>("Selected Tracks in Place…", "ctrl-cmd-b"),
+    #[cfg(not(target_os = "macos"))]
+    command::<ToggleFullScreen>("Full Screen", "f11"),
     command::<Minimize>("Minimize", "cmd-m"),
     command::<ToggleSnap>("Snap to Grid", "cmd-g"),
     command::<ToggleCatch>("Catch Playhead Position", "`"),
@@ -438,9 +443,8 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// The key to bind for the Mac key `mac`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn bound(mac: &str) -> std::borrow::Cow<'_, str> {
-    #[cfg(target_os = "macos")]
     if !mac.is_empty() {
         let os = gpui::OperatingSystem::Mac;
         let key = Keystroke::parse_with_os(mac, os).expect("the keys in the list are valid");
@@ -451,13 +455,12 @@ pub(crate) fn bound(mac: &str) -> std::borrow::Cow<'_, str> {
     }
     mac.into()
 }
-#[cfg(target_os = "linux")]
-pub(crate) use keys_linux::bound;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use keys_pc::bound;
 
 /// What GPUI sends for a key of a US keyboard. A sign that needs Shift arrives as that sign,
 /// without Shift, so Shift+' is `"`. On another keyboard, the sign counts and not the place of
 /// its key.
-#[cfg(not(windows))]
 pub(crate) fn sent(mut key: Keystroke) -> Keystroke {
     const ALONE: &str = r"`1234567890-=[]\;',./";
     const SHIFTED: &str = r#"~!@#$%^&*()_+{}|:"<>?"#;
@@ -481,10 +484,10 @@ pub(crate) fn pressed(mac: &str) -> String {
 /// The keystroke a test presses for the Mac key `mac`, as [`pressed`] has it.
 #[cfg(test)]
 pub(crate) fn pressed_keystroke(mac: &str) -> Keystroke {
-    let os = if cfg!(target_os = "linux") {
-        gpui::OperatingSystem::Linux
-    } else {
+    let os = if cfg!(target_os = "macos") {
         gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
     };
     Keystroke::parse_with_os(&bound(mac), os).expect("a valid key")
 }
@@ -551,24 +554,24 @@ impl Command {
     /// Whether the key types a character or is Return, so that it must not be a key binding.
     /// Those also fire when a held key repeats.
     fn is_plain(&self) -> bool {
-        let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
+        let Some(key) = self.keystroke() else {
             return false;
         };
+        #[cfg(not(target_os = "macos"))]
+        let key = keys_pc::on_keyboard(key);
+        let Keystroke { modifiers, key, .. } = key;
         !(modifiers.platform || modifiers.control || modifiers.alt)
             && (matches!(key.as_str(), "space" | "enter") || key.chars().count() == 1)
     }
 
     /// Whether one press runs it once, however long the key is held. It is no key binding either:
     /// each repeat would put the new stack into another one, or a marker upon the new marker.
-    pub fn once(&self) -> bool {
-        // Windows sends another sign for this one, and GPUI translates only key bindings.
-        if cfg!(windows) && self.key == "alt-shift-'" {
-            return false;
-        }
-        matches!(
-            self.key,
-            "shift-cmd-h" | "shift-cmd-g" | "alt-'" | "ctrl-alt-'" | "alt-shift-'"
-        )
+    fn once(&self) -> bool {
+        self.is_plain()
+            || matches!(
+                self.key,
+                "shift-cmd-h" | "shift-cmd-g" | "alt-'" | "ctrl-alt-'" | "alt-shift-'"
+            )
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
@@ -581,7 +584,7 @@ impl Command {
 }
 
 /// The Mac key `mac` as menus and tips write it, such as ⇧⌘Z.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub fn written(mac: &str) -> String {
     let Keystroke { modifiers, key, .. } =
         Keystroke::parse_with_os(mac, gpui::OperatingSystem::Mac).expect("a valid key");
@@ -601,7 +604,7 @@ pub fn written(mac: &str) -> String {
 }
 
 /// Modifier keys of a Mac as tips write them, such as ⌃⌥.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub fn held(mac: Modifiers) -> String {
     let signs = [
         (mac.control, '⌃'),
@@ -615,15 +618,15 @@ pub fn held(mac: Modifiers) -> String {
 }
 
 /// What the modifiers of a pressed key are on a Mac, for views that read Command keys themselves.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn as_mac(pressed: Modifiers) -> Modifiers {
     pressed
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) use keys_linux::as_mac;
-#[cfg(target_os = "linux")]
-pub use keys_linux::{held, written};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use keys_pc::as_mac;
+#[cfg(not(target_os = "macos"))]
+pub use keys_pc::{held, written};
 
 /// The command of a key that types a character or must not repeat.
 pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
@@ -637,7 +640,7 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
         key => key,
     };
     COMMANDS.iter().find(|command| {
-        (command.is_plain() || command.once())
+        command.once()
             && Keystroke::parse_with_os(&bound(command.key), gpui::OperatingSystem::Mac)
                 .is_ok_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
     })
@@ -742,13 +745,15 @@ pub fn bind_keys(cx: &mut App) {
         let sign = KeyBinding::load(&key, (command.action)(), context, false, None, cx);
         cx.bind_keys([sign.expect("the keys in the list are valid")]);
     }
+    #[cfg(not(target_os = "macos"))]
+    keys_pc::bind_second_keys(cx, &tracks, &outside_the_list, &in_window);
     let bindings: Vec<_> = COMMANDS
         .iter()
         .filter(|command| !command.key.is_empty())
         .map(|command| {
             let context = match command.key {
-                "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
-                _ if command.is_plain() || command.once() => Some(in_menus.clone()),
+                "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" | "f11" => None,
+                _ if command.once() => Some(in_menus.clone()),
                 "left" | "right" | "down" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 key if key.ends_with("backspace") => Some(outside_the_list.clone()),
@@ -787,24 +792,34 @@ pub fn bind_keys(cx: &mut App) {
         alias("cmd-=", Box::new(ZoomIn), "Daw && !TextField"),
         alias("cmd-+", Box::new(ZoomIn), "Daw && !TextField"),
         alias("cmd--", Box::new(ZoomOut), "Daw && !TextField"),
+        #[cfg(target_os = "macos")]
         alias(
             "delete",
             Box::new(DeleteSelection),
             "Daw && !TextField && !PianoRoll && !PanelKeys",
         ),
+        #[cfg(target_os = "macos")]
         alias(
             "cmd-delete",
             Box::new(DeleteTrack),
             "Daw && !TextField && !AudioList",
         ),
+        #[cfg(not(target_os = "macos"))]
+        alias("menu", Box::new(OpenContextMenu), HAS_SELECTION),
+        #[cfg(not(target_os = "macos"))]
+        alias("shift-f10", Box::new(OpenContextMenu), HAS_SELECTION),
     ]);
 }
+
+/// What can be selected in the project window and in the start window.
+#[cfg(not(target_os = "macos"))]
+const HAS_SELECTION: &str = "(Daw && !TextField) || StartSelection";
 
 fn item<A: Action + Default>() -> MenuItem {
     MenuItem::action(Command::of::<A>().label(), A::default())
 }
 
-/// The menu bar at the top of the screen, with the same menus as in Logic Pro.
+/// The menus of the application.
 /// `recent` are the projects of File > Open Recent, and `templates` those of New from Template.
 /// Of the alternatives of the open project, one is open.
 /// `update` is the version that is ready to be installed.
@@ -857,6 +872,7 @@ pub fn app_menus(
         None => item::<CheckForUpdates>(),
     };
     vec![
+        #[cfg(target_os = "macos")]
         Menu::new("Moss").items([
             update,
             item::<WhatsNew>(),
@@ -899,6 +915,12 @@ pub fn app_menus(
                 item::<BounceRegions>(),
                 item::<BounceTrack>(),
             ])),
+            #[cfg(not(target_os = "macos"))]
+            line(),
+            #[cfg(windows)]
+            MenuItem::action(t!("Exit"), Quit),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            item::<Quit>(),
         ]),
         Menu::new(t!("Edit")).items([
             item::<Undo>(),
@@ -922,6 +944,10 @@ pub fn app_menus(
             item::<NudgeRight>(),
             item::<PreviousRegion>(),
             item::<NextRegion>(),
+            #[cfg(not(target_os = "macos"))]
+            line(),
+            #[cfg(not(target_os = "macos"))]
+            item::<Settings>(),
         ]),
         Menu::new(t!("Track")).items([
             item::<NewTracks>(),
@@ -1097,13 +1123,18 @@ pub fn app_menus(
             item::<ToggleMusicalTyping>(),
             item::<TogglePluginWindows>(),
             line(),
+            #[cfg(not(target_os = "macos"))]
+            item::<ToggleFullScreen>(),
             item::<Minimize>(),
         ]),
+        #[cfg(not(target_os = "macos"))]
+        Menu::new(t!("Help")).items([update, item::<WhatsNew>(), line(), item::<ReportProblem>()]),
     ]
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     use std::collections::HashSet;
 
     use super::*;
@@ -1111,8 +1142,13 @@ mod tests {
     #[test]
     fn whats_new_follows_the_update_command_even_when_a_release_is_ready() {
         for ready in [None, Some(Version::current())] {
-            let moss = &app_menus(&[], &[], &[], ready, Default::default())[0];
-            assert_eq!(moss.name, "Moss");
+            let menus = app_menus(&[], &[], &[], ready, Default::default());
+            let name = if cfg!(target_os = "macos") {
+                "Moss"
+            } else {
+                "Help"
+            };
+            let moss = menus.iter().find(|menu| menu.name == name).unwrap();
             assert!(
                 matches!(&moss.items[0], MenuItem::Action { action, .. } if action.partial_eq(&CheckForUpdates))
             );
@@ -1171,7 +1207,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "linux"))]
     fn midi_file_menus_and_shortcuts() {
         let file = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()
@@ -1208,7 +1243,7 @@ mod tests {
             "Selected Tracks in Place…",
             &BounceTrack
         ));
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
             assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
             assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
@@ -1275,7 +1310,6 @@ mod tests {
     }
 
     /// GPUI sends a sign that needs Shift as that sign, without Shift.
-    #[cfg(not(windows))]
     #[gpui::test]
     fn no_sign_is_bound_with_shift(cx: &mut gpui::TestAppContext) {
         cx.update(bind_keys);
@@ -1300,6 +1334,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn no_key_has_two_meanings() {
         let mut keys = HashSet::new();
@@ -1392,7 +1427,7 @@ mod tests {
                 "Transpose −1 Octave"
             ]
         );
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
             assert_eq!(Command::of::<TransposeOctaveUp>().key_hint(), "⌥⇧↑");
             assert_eq!(Command::of::<TransposeOctaveDown>().key_hint(), "⌥⇧↓");
@@ -1408,7 +1443,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     fn hints_look_like_those_in_menus() {
         assert_eq!(hint::<ToggleAutopunch>(), "Autopunch Mode   ⌃⌥⌘P");
         assert_eq!(Command::of::<Redo>().key_hint(), "⇧⌘Z");

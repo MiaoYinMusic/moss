@@ -571,7 +571,7 @@ impl Timeline {
             .scrolled_at
             .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
         if event.touch_phase == TouchPhase::Started || paused {
-            self.scroll_zooms = event.modifiers.control && event.modifiers.alt;
+            self.scroll_zooms = widgets::wheel_zooms(event.modifiers);
         }
         self.scrolled_at = Some(Instant::now());
 
@@ -580,7 +580,8 @@ impl Timeline {
         let extent = self.extent(cx);
         if self.scroll_zooms {
             let x = self.lane_position(event.position).x;
-            self.viewport.zoom_by_way(x.into(), dy, extent);
+            self.viewport
+                .zoom_by_way(x.into(), widgets::wheel_zoom(event), extent);
         } else {
             self.viewport.pan(dx, dy, extent);
             // Otherwise the view would jump back at once.
@@ -751,17 +752,12 @@ impl Timeline {
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
         let strip = self.areas.strip_at(position);
-        let toggle = Modifiers {
-            alt: true,
-            platform: true,
-            ..Modifiers::default()
-        };
         if zooms {
             self.gesture = Some(Gesture::Zoom {
                 pressed: position,
                 now: position,
             });
-        } else if event.modifiers == toggle
+        } else if Self::has_autopunch_keys(event.modifiers, cx)
             && (strip.is_some() || self.areas.seek.contains(&position))
         {
             self.toggle_autopunch(cx);
@@ -856,12 +852,54 @@ impl Timeline {
             let start = self.snapped_tick_under(at, Modifiers::default(), cx);
             Popup::Lane(track.map(|track| (track, start)))
         };
+        self.show_context_menu(popup, at, window, cx);
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A selected marker or point does not mean the track that is selected, too.
+        let has_other = self.globals.has_any_selected() || self.automation.has_selection();
+        if self.gesture.is_some() || has_other {
+            return;
+        }
+        let w = self.document.read(cx);
+        let selected = w.selection();
+        let region = selected.regions.iter().find_map(|&id| w.project().clip(id));
+        let track = region.map(|clip| clip.track).or(selected.track);
+        let Some(row) = track.and_then(|id| self.visible_row(id, cx)) else {
+            return;
+        };
+        let lane = self.lane_bounds(row);
+        let (popup, x, visible) = match region {
+            Some(clip) => {
+                let middle = (clip.start as f64 + clip.end() as f64) / 2.0;
+                let x = lane.left() + px(self.viewport.x_of(middle));
+                (Popup::Region, x, self.areas.lanes)
+            }
+            None => (
+                Popup::Track,
+                self.areas.headers.center().x,
+                self.areas.headers,
+            ),
+        };
+        // The selection can be out of sight or covered by another region.
+        let at = crate::app_menu::menu_position(point(x, lane.center().y), visible);
+        self.show_context_menu(popup, at, window, cx);
+    }
+
+    fn show_context_menu(
+        &mut self,
+        popup: Popup,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus.focus(window, cx);
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
         cx.emit(OpenMenu { popup, at });
         cx.notify();
-        true
     }
 
     // A release after undo must not write the old preview over the restored values.
@@ -999,6 +1037,10 @@ impl Timeline {
         clips.filter(|c| !c.muted).map(|c| c.track).collect()
     }
 
+    fn has_autopunch_keys(m: Modifiers, cx: &App) -> bool {
+        m.alt && m.secondary(cx) && m.number_of_modifiers() == 2
+    }
+
     pub fn cursor_over(
         &self,
         position: Point<Pixels>,
@@ -1009,6 +1051,11 @@ impl Timeline {
             Some(CursorStyle::Crosshair)
         } else if modifiers == Modifiers::alt() && self.areas.seek.contains(&position) {
             Some(CursorStyle::ResizeUpDown)
+        } else if cfg!(not(target_os = "macos"))
+            && Self::has_autopunch_keys(modifiers, cx)
+            && (self.areas.strip_at(position).is_some() || self.areas.seek.contains(&position))
+        {
+            None
         } else if let Some(strip) = self.areas.strip_at(position) {
             self.range_cursor(strip, position)
         } else if self.areas.globals.contains(&position) {

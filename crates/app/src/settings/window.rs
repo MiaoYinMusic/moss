@@ -2046,8 +2046,7 @@ mod tests {
             "macos" => {
                 "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K)."
             }
-            "linux" => "Use your computer keyboard (Ctrl+K).",
-            _ => "Use your computer keyboard (⌘K).",
+            _ => "Use your computer keyboard (Ctrl+K).",
         };
         assert_eq!(no_midi_hint(), hint);
     }
@@ -2061,12 +2060,11 @@ mod tests {
     }
 
     /// Without that, a second press within a second would count as a held key.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn the_settings_hear_that_a_key_comes_up(cx: &mut TestAppContext) {
         let rig = Rig::new(cx);
-        rig.cx
-            .update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        rig.cx.update(|_, cx| crate::app_menu::pretend_x11(cx));
         let is_held = |cx: &VisualTestContext| cx.read(|cx| cx.global::<widgets::Repeats>().0);
         for _ in 0..2 {
             rig.cx.simulate_keystrokes("enter");

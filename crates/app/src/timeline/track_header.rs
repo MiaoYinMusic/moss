@@ -539,7 +539,8 @@ impl Timeline {
         } else {
             self.globals.selected = Selected::Nothing;
             let m = event.modifiers;
-            if layout.name.contains(&p) && !m.shift && !m.platform {
+            let selects = m.shift || m.secondary(cx);
+            if layout.name.contains(&p) && !selects {
                 let double = event.click_count == 2;
                 self.document
                     .update(cx, |w, cx| w.name_click(id, double, cx));
@@ -549,13 +550,13 @@ impl Timeline {
             }
             let session = self.document.read(cx).session();
             let group = session.strip_selected(id) && session.selected_tracks().len() > 1;
-            if group && !m.shift && !m.platform && p.x < layout.tile.left() {
+            if group && !selects && p.x < layout.tile.left() {
                 let ids = session.selected_tracks();
                 self.document
                     .update(cx, |w, cx| w.select_tracks(id, &ids, true, cx));
                 return;
             }
-            collapse = group && !m.shift && !m.platform;
+            collapse = group && !selects;
             if !collapse {
                 self.document
                     .update(cx, |w, cx| w.pick_track(id, m, false, cx));

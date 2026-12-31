@@ -163,7 +163,7 @@ gpui::actions!(daw, [ToggleGroups]);
 struct GroupCommands;
 impl gpui::Global for GroupCommands {}
 
-fn install_groups(cx: &mut App) {
+pub(crate) fn install_groups(cx: &mut App) {
     if cx.has_global::<GroupCommands>() {
         return;
     }

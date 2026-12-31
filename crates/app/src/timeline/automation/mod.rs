@@ -24,6 +24,7 @@ use crate::presenters::wave_synth;
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::{clip_inset, clip_title_bottom};
 use crate::timeline::{Gesture, SIDEWAYS, Timeline, Tool, passed_threshold};
+use crate::widgets;
 
 type Pt = Point<Pixels>;
 
@@ -839,13 +840,13 @@ impl Timeline {
                 Kind::Draw(self.document.read(cx).session().editor().begin_automation())
             }
             // A double-click on the line only makes a point.
-            Under::Point(id) if event.click_count == 2 && made != Some(id) => {
+            Under::Point(id) if widgets::deletes_with_double_click(event) && made != Some(id) => {
                 self.delete_points(of, &[id], cx);
                 return true;
             }
             Under::Point(id) => {
                 let is_selected = self.automation.is_selected(of, id);
-                if m.shift && !m.alt {
+                if widgets::adds_to_selection(m) && !m.alt {
                     let old = self.automation.selected.take();
                     let mut ids = old.filter(|old| old.0 == of).unwrap_or((of, [].into())).1;
                     if !ids.remove(&id) {
@@ -871,10 +872,11 @@ impl Timeline {
             },
             Under::Line(tick, value) => Kind::New { tick, value },
             Under::Nothing | Under::Dot(_) => {
-                if !m.shift {
+                let extend = widgets::adds_to_selection(m);
+                if !extend {
                     self.select_points(of, []);
                 }
-                Kind::Range { extend: m.shift }
+                Kind::Range { extend }
             }
         };
         let mut drag = self.curve_drag(lane, event, kind);
@@ -1235,7 +1237,7 @@ impl Timeline {
                 let after = points[from.unwrap_or(points.len())..].iter();
                 self.select_points(of, after.map(|point| point.id));
             }
-            Some(_) if drag.modifiers.shift => {}
+            Some(_) if widgets::adds_to_selection(drag.modifiers) => {}
             Some(id) => self.select_points(of, [id]),
             None => {
                 self.select_points(of, []);

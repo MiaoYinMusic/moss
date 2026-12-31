@@ -2,11 +2,12 @@
 
 [English](../en/README.md)
 
-按你想做的事选择一篇。文中的设置和菜单名称与 Moss 的中文界面一致。界面还是英文时，在 Mac 上按 `⌘,`，在 Linux 上按 `Ctrl+,` 打开设置。在第一个标签页的 **Language** 下面选**简体中文**，再点 **Restart**。没有这个按钮就重新打开 Moss。见[界面语言](../../README.zh-CN.md#界面语言)。
+按你想做的事选择一篇。文中的设置和菜单名称与 Moss 的中文界面一致。界面还是英文时，在 Mac 上按 `⌘,`，在 Windows 和 Linux 上按 `Ctrl+,` 打开设置。在第一个标签页的 **Language** 下面选**简体中文**，再点 **Restart**。没有这个按钮就重新打开 Moss。见[界面语言](../../README.zh-CN.md#界面语言)。
 
 ## 使用 Moss
 
 - [键盘命令和鼠标](guide/key-commands.md) 按区域查走带、录音、编辑和混音操作。
+- [在 Windows 上使用 Moss](guide/windows.md) 介绍那里能用的功能、菜单和按键，以及从源码编译。
 - [在 Linux 上使用 Moss](guide/linux.md) 介绍从源码编译、实时音频优先级、没有输出设备时怎么办，以及 Linux 上还不能用的功能。
 
 ## 设置共享

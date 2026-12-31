@@ -705,7 +705,15 @@ fn a_damaged_template_leaves_no_song() {
         let begun = rock.begin(&song, me.clone()).map(drop);
         for error in [rock.check(), begun].map(Result::unwrap_err) {
             let error = error.to_string();
-            assert!(error.contains("“Rock” is damaged"), "{error}");
+            let bin = if cfg!(windows) {
+                "Recycle Bin"
+            } else {
+                "Trash"
+            };
+            assert!(
+                error.contains(&format!("“Rock” is damaged. Move it to the {bin}")),
+                "{error}"
+            );
         }
         assert!(!song.exists());
     };

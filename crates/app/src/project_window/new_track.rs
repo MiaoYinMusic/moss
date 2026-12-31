@@ -369,6 +369,8 @@ impl NewTrack {
             "enter" => (self.draft.card, true),
             "left" => (self.draft.card.beside(Card::ALL.len() - 1), false),
             "right" => (self.draft.card.beside(1), false),
+            // Shift+A is the project command for a new audio track.
+            "a" if !cfg!(target_os = "macos") && modifiers.shift => return false,
             key => match Card::from_key(key) {
                 Some(card) if letters => (card, true),
                 _ => return false,

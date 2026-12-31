@@ -875,6 +875,43 @@ fn of_two_regions_the_one_that_is_heard_is_taken(cx: &mut TestAppContext) {
     assert_eq!(rig.read(|e| chosen(e, shared)), Some(copy));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_in_the_audio_editor_asks_to_toggle_the_region(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let pieces = rig.project.slice_clip(DRUMS, &[42_000]).unwrap();
+    let [a, b] = pieces[..] else {
+        panic!("{pieces:?}");
+    };
+    rig.show(&[a, b]);
+    let at = rig.at(12_000, 0.75);
+    rig.cx.simulate_click(at, Modifiers::control());
+    let toggle = AudioEvent::Select {
+        clip: a,
+        extend: true,
+    };
+    assert_eq!(rig.take(), std::slice::from_ref(&toggle));
+    rig.show(&[b]);
+    rig.cx.simulate_click(at, Modifiers::control());
+    assert_eq!(rig.take(), [toggle]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_wheel_zooms_the_audio_editor(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let position = rig.read(|e| e.areas.lane.center());
+    let before = rig.read(|e| e.viewport.ticks_per_px());
+    rig.cx.simulate_event(ScrollEvent {
+        position,
+        modifiers: Modifiers::control(),
+        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+        touch_phase: TouchPhase::Started,
+        ..Default::default()
+    });
+    assert!(rig.read(|e| e.viewport.ticks_per_px()) < before);
+}
+
 #[gpui::test]
 fn a_click_on_one_of_several_regions_chooses_it(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -1043,6 +1080,22 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
         }] if notes.len() == 2 && notes[1].shift == -45));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_flex_pitch_note_without_changing_other_notes(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let [(a, first), (b, second)] = rig.notes(DRUMS)[..] else {
+        panic!("the drums have two notes here");
+    };
+    rig.click(first, 1);
+    rig.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(rig.chosen(), [a, b]);
+    rig.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(rig.chosen(), [a]);
+    assert!(rig.take().is_empty());
+}
+
 /// Of the regions that are selected, one is worked on, whichever comes first.
 #[gpui::test]
 fn flex_pitch_stays_with_the_region_of_the_chosen_note(cx: &mut TestAppContext) {
@@ -1123,13 +1176,30 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         .collect();
     assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     {
-        // Super is the key of the desktop, and Ctrl+Alt stands for the Control of a Mac.
+        // AltGr and Super do not edit notes.
         let others = "ctrl-alt-up ctrl-alt-shift-down ctrl-alt-left super-alt-up super-j";
         rig.cx.simulate_keystrokes(others);
         assert_eq!(rig.take(), []);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn shift_i_leaves_the_pitch_scissors_alone(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    rig.show(&[DRUMS]);
+    let [(_, at), _] = rig.notes(DRUMS)[..] else {
+        panic!("the drums have two notes here");
+    };
+    rig.click(at, 1);
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("ctrl-i"));
+    assert!(!rig.read(|e| e.pitch.scissors));
+    rig.cx.simulate_keystrokes("i");
+    assert!(rig.read(|e| e.pitch.scissors));
 }
 
 #[gpui::test]

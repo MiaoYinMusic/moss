@@ -766,7 +766,8 @@ impl Controls {
 
     fn wheel(&mut self, field: Field, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(12.));
-        if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
+        let dy = widgets::vertical_wheel(delta, event.modifiers);
+        if dy == px(0.) || delta.x.abs() > dy.abs() {
             return;
         }
         cx.stop_propagation();
@@ -776,7 +777,7 @@ impl Controls {
         let Some(value) = self.data.value_mut(field).copied() else {
             return;
         };
-        let step = delta.y / px(if event.modifiers.shift { 6000. } else { 600. });
+        let step = dy / px(if event.modifiers.shift { 6000. } else { 600. });
         let db = decibels(fraction(value) + step);
         self.change(field, db, true, cx);
     }
@@ -1864,7 +1865,7 @@ fn menu_slot(
             }
         }))
         .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-            if !event.modifiers().control {
+            if widgets::is_primary_click(event.modifiers()) {
                 cx.emit(action(corner.get(), event.modifiers().alt));
             }
         }));
@@ -2236,7 +2237,7 @@ mod tests {
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
 
     #[test]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     fn track_switch_tips_name_the_mac_keys() {
         assert_eq!(
             record_tip(),
@@ -2246,13 +2247,13 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    fn track_switch_tips_name_the_linux_keys() {
+    #[cfg(not(target_os = "macos"))]
+    fn track_switch_tips_name_the_pc_keys() {
         assert_eq!(
             record_tip(),
-            "Record Enable (Ctrl+Alt+R) · Alt-click to disarm other tracks"
+            "Record Enable (Ctrl+Shift+R) · Alt-click to disarm other tracks"
         );
-        assert_eq!(monitor_tip(), "Input Monitoring (Ctrl+Alt+I)");
+        assert_eq!(monitor_tip(), "Input Monitoring (Shift+I)");
     }
 
     #[test]
@@ -2515,6 +2516,32 @@ mod tests {
         cx.simulate_mouse_up(end, MouseButton::Left, none);
         assert_eq!(events.try_recv().unwrap(), level(db, true));
         assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn shift_wheel_turns_a_fader_in_finer_steps(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        let mut data = strip(1);
+        data.sends.truncate(1);
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let position = center(cx, "send-level");
+        cx.simulate_event(ScrollEvent {
+            position,
+            modifiers: Modifiers::shift(),
+            delta: ScrollDelta::Lines(point(1., 0.)),
+            ..Default::default()
+        });
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetSendLevel {
+                send: 101,
+                db: decibels(fraction(-12.) + 0.002),
+                finished: true,
+            }
+        );
     }
 
     #[gpui::test]
@@ -2821,6 +2848,24 @@ mod tests {
                 track: 5,
                 choice: catalog().choices[7].clone(),
                 position: 0
+            }
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn ctrl_click_on_an_output_slot_opens_the_same_picker_as_a_plain_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        let bounds = cx.debug_bounds("output-slot").unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::control());
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::OpenOutputs {
+                track: 1,
+                at: bounds.bottom_left()
             }
         );
     }
@@ -3138,8 +3183,7 @@ mod tests {
             events.try_recv().unwrap(),
             StripEvent::RemovePlugin { slot: 3 }
         );
-        // The same with Control, as on a trackpad without a right button.
-        cx.simulate_click(slot, Modifiers::control());
+        crate::ui_tests::context_click(cx, slot);
         assert!(cx.debug_bounds("menu-No Plug-in").is_some());
         // Another press just closes it.
         right(cx, slot);

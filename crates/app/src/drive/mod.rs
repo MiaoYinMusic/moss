@@ -464,18 +464,15 @@ fn key(text: &str) -> Result<Keystroke> {
     Ok(key)
 }
 
-/// Scripts name Mac keys. This is what the keyboard of a Mac sends for one.
-#[cfg(target_os = "macos")]
+/// Scripts name Mac keys. Find the key held here before Shift folds into a sign.
 fn bound_here(mac: &Keystroke) -> Keystroke {
-    crate::commands::sent(mac.clone())
-}
-/// Scripts name Mac keys. This is the key bound in its place here.
-#[cfg(target_os = "linux")]
-fn bound_here(mac: &Keystroke) -> Keystroke {
-    let linux = crate::commands::bound(&mac.unparse(OperatingSystem::Mac)).into_owned();
-    Keystroke {
-        key_char: mac.key_char.clone(),
-        ..Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+    #[cfg(target_os = "macos")]
+    {
+        mac.clone()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::commands::keys_pc::on_keyboard(mac.clone())
     }
 }
 
@@ -485,6 +482,11 @@ fn modifiers(text: &str) -> Result<Modifiers> {
         stroke.key == "x" && stroke.modifiers.modified(),
         "Use cmd, shift, ctrl, alt or fn."
     );
+    #[cfg(not(target_os = "macos"))]
+    let stroke = Keystroke {
+        modifiers: crate::commands::keys_pc::on_mouse(stroke.modifiers),
+        ..stroke
+    };
     Ok(stroke.modifiers)
 }
 
@@ -884,14 +886,14 @@ impl Driver {
     /// Where the content of the window begins. Scripts give the places and
     /// sizes of a Mac, where the menu bar is not in the window.
     fn top(&self) -> Pixels {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         if let Some(window) = self.window
             && matches!(
                 window.root_entity_type_name().rsplit("::").next(),
                 Some("ProjectWindow" | "StartWindow")
             )
         {
-            return px(crate::app_menu_linux::STRIP_HEIGHT);
+            return px(crate::app_menu::STRIP_HEIGHT);
         }
         px(0.)
     }
@@ -1205,14 +1207,9 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
-        let shift = stroke.modifiers.shift;
-        #[cfg(not(windows))]
         let stroke = bound_here(&stroke);
-        // Shift is down, although the sign that it makes comes without it.
-        let held = Modifiers {
-            shift: shift || stroke.modifiers.shift,
-            ..stroke.modifiers
-        };
+        let held = stroke.modifiers;
+        let stroke = crate::commands::sent(stroke);
         self.frame(cx)?;
         self.update(cx, |w, cx| {
             change_modifiers(w, cx, held);
@@ -1518,22 +1515,44 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn a_key_of_a_script_keeps_fn_and_what_it_types() {
-        for (named, mac, linux) in [
+        for (named, mac, pc) in [
             ("fn-r", "fn-r", "fn-r"),
             ("cmd-shift-z", "cmd-shift-z", "ctrl-shift-z"),
             ("shift-'", "\"", "\""),
+            ("ctrl-alt-.", "ctrl-alt-.", "alt->"),
+            ("alt-shift-r", "alt-shift-r", "f2"),
+            ("cmd-shift-a", "cmd-shift-a", "ctrl-shift-j"),
+            (
+                "ctrl-cmd-shift-backspace",
+                "ctrl-cmd-shift-backspace",
+                "alt-shift-backspace",
+            ),
+            ("ctrl-tab", "ctrl-tab", "ctrl-tab"),
+            ("ctrl-enter", "ctrl-enter", "shift-f10"),
             ("a->ä", "a->ä", "a->ä"),
         ] {
-            let sent = if cfg!(target_os = "macos") {
-                mac
-            } else {
-                linux
-            };
-            assert_eq!(bound_here(&key(named).unwrap()), key(sent).unwrap());
+            let sent = if cfg!(target_os = "macos") { mac } else { pc };
+            let stroke = bound_here(&key(named).unwrap());
+            assert_eq!(crate::commands::sent(stroke), key(sent).unwrap());
         }
+    }
+
+    #[test]
+    fn a_click_of_a_script_with_command_is_one_with_ctrl_on_a_pc() {
+        let command = if cfg!(target_os = "macos") {
+            Modifiers::command()
+        } else {
+            Modifiers::control()
+        };
+        assert_eq!(modifiers("cmd").unwrap(), command);
+        let both = Modifiers {
+            alt: true,
+            ..command
+        };
+        assert_eq!(modifiers("alt-cmd").unwrap(), both);
+        assert_eq!(modifiers("shift").unwrap(), Modifiers::shift());
     }
 
     #[test]
@@ -1805,7 +1824,7 @@ mod tests {
         assert_eq!((id, text), ("play", "New Track"));
         assert_eq!(a, point(px(-1.), px(2.)));
         assert_eq!(b, point(px(3.), px(-4.)));
-        assert!(mods.platform && mods.shift);
+        assert!(crate::commands::as_mac(mods).platform && mods.shift);
         assert_eq!(duration, Duration::from_millis(75));
         assert!(matches!(
             parse("type 夜曲 #1").unwrap(),

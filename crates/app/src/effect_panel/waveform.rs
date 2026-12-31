@@ -628,13 +628,14 @@ impl Panel {
                     {
                         zoom
                     }
-                    _ => e.modifiers.control && e.modifiers.alt,
+                    _ => widgets::wheel_zooms(e.modifiers),
                 };
                 wave.scroll = Some((std::time::Instant::now(), zoom));
-                let delta = e.delta.pixel_delta(px(20.));
                 if zoom {
-                    wave.zoom(e.position.x, (f64::from(f32::from(delta.y)) * 0.01).exp());
+                    let way = f64::from(widgets::wheel_zoom(e));
+                    wave.zoom(e.position.x, (way * 0.01).exp());
                 } else {
+                    let delta = e.delta.pixel_delta(px(20.));
                     wave.change(|v| {
                         v.pan(v.first - f64::from(f32::from(delta.x)) * v.span / WIDTH)
                     });

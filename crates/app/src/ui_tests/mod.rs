@@ -276,17 +276,21 @@ impl<'a> Rig<'a> {
     }
 
     fn second_click(&mut self, position: Point<Pixels>) {
+        self.second_click_with(position, Modifiers::default());
+    }
+
+    fn second_click_with(&mut self, position: Point<Pixels>, modifiers: Modifiers) {
         self.cx.simulate_event(MouseDownEvent {
             position,
             button: MouseButton::Left,
-            modifiers: Modifiers::default(),
+            modifiers,
             click_count: 2,
             first_mouse: false,
         });
         self.cx.simulate_event(MouseUpEvent {
             position,
             button: MouseButton::Left,
-            modifiers: Modifiers::default(),
+            modifiers,
             click_count: 2,
         });
     }
@@ -408,6 +412,22 @@ const ZOOM: Modifiers = Modifiers {
     platform: false,
     function: false,
 };
+
+pub(crate) const MOUSE_COMMAND: Modifiers = Modifiers {
+    platform: cfg!(target_os = "macos"),
+    control: cfg!(not(target_os = "macos")),
+    ..zoom::NONE
+};
+
+/// Exercise the Mac's Control-click fallback or the PC's ordinary context click.
+pub(crate) fn context_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    if cfg!(target_os = "macos") {
+        cx.simulate_click(at, Modifiers::control());
+    } else {
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    }
+}
 
 #[gpui::test]
 fn dragging_moves_a_clip_in_one_undoable_step(cx: &mut TestAppContext) {
@@ -658,8 +678,7 @@ fn autopunch_shares_the_ruler_without_moving_the_tracks(cx: &mut TestAppContext)
 
     let toggle = Modifiers {
         alt: true,
-        platform: true,
-        ..Modifiers::default()
+        ..MOUSE_COMMAND
     };
     for (at, on) in [
         (r.in_punch_strip(2 * BAR), false),
@@ -1433,6 +1452,24 @@ fn rewind_during_the_first_beat_goes_to_the_previous_bar(cx: &mut TestAppContext
     assert_eq!(rig.playhead(), BAR as f64);
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_drag_extends_the_region_selection_without_moving_the_playhead(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let midi = r.at(BAR / 4, 0);
+    r.click(midi);
+    let drums = r.at(BAR / 4, 1);
+    let bottom = r.timeline(|t| t.areas.lanes.bottom()) - px(2.);
+    let empty = point(drums.x + px(15.), bottom);
+    let control = Modifiers::control();
+    r.cx.simulate_click(empty, control);
+    assert_eq!(r.selected(), [MIDI]);
+    assert_eq!(r.playhead(), 0.);
+    r.modified_drag(empty, drums, control);
+    assert!(r.selected().contains(&MIDI) && r.selected().contains(&DRUMS));
+    assert_eq!(r.playhead(), 0.);
+}
+
 #[gpui::test]
 fn shift_click_seeks_in_empty_space_and_the_lower_ruler_scrubs(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -1642,9 +1679,8 @@ fn track_order_with_a_bus_compact_headers_and_scrolling(cx: &mut TestAppContext)
     r.cx.simulate_click(
         strip(1.),
         Modifiers {
-            platform: true,
             alt: true,
-            ..Default::default()
+            ..MOUSE_COMMAND
         },
     );
     assert_eq!(r.tracks(), [b]);
@@ -1720,6 +1756,51 @@ fn track_export_and_bounce_capture_all_sources(cx: &mut TestAppContext) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn control_e_keeps_the_caret_in_place_and_does_not_export(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.edit_tempo();
+    r.cx.simulate_input("12");
+    r.press("home", false);
+    r.press("cmd-e", false);
+    r.cx.simulate_input("3");
+    r.frames();
+    assert_eq!(r.typed(), "312");
+    assert!(!r.is_shown("audio-ok"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_track_without_changing_other_tracks(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [a, b] = [2, 4].map(TrackId::from_raw);
+    r.pick(1, Modifiers::none());
+    r.pick(3, Modifiers::control());
+    assert_eq!(r.tracks(), [a, b]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.pick(3, Modifiers::control());
+    assert_eq!(r.tracks(), [a]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_strip_without_changing_other_strips(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [a, b] = [2, 3].map(TrackId::from_raw);
+    r.press("x", false);
+    r.tick();
+    let strip = |i: f32| point(px(280. + 112. * i), px(841. + BELOW_TITLE_ROW));
+    r.click(strip(1.));
+    r.cx.simulate_click(strip(2.), Modifiers::control());
+    assert_eq!(r.tracks(), [a, b]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(strip(2.), Modifiers::control());
+    assert_eq!(r.tracks(), [a]);
+    r.right_click(strip(2.));
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
 #[gpui::test]
 fn track_range_toggle_focus_and_regions(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -1728,10 +1809,7 @@ fn track_range_toggle_focus_and_regions(cx: &mut TestAppContext) {
         shift: true,
         ..Default::default()
     };
-    let cmd = Modifiers {
-        platform: true,
-        ..Default::default()
-    };
+    let cmd = MOUSE_COMMAND;
     r.pick(1, Default::default());
     assert_eq!(r.selected().len(), 5);
     r.pick(3, shift);
@@ -1781,10 +1859,7 @@ fn track_range_toggle_focus_and_regions(cx: &mut TestAppContext) {
 fn track_drag_keeps_the_selection_until_release_and_uses_live_ids(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let [a, b, c, d] = [2, 3, 4, 5].map(TrackId::from_raw);
-    let cmd = Modifiers {
-        platform: true,
-        ..Default::default()
-    };
+    let cmd = MOUSE_COMMAND;
     r.pick(1, Default::default());
     r.pick(3, cmd);
     let p = r.header(3, 95., 28.);
@@ -1942,13 +2017,7 @@ fn track_group_created_from_selection_and_volume_with_groups_off(cx: &mut TestAp
     r.tick();
     // With the group active its second strip follows even outside the selection.
     r.pick(1, Default::default());
-    r.pick(
-        3,
-        Modifiers {
-            platform: true,
-            ..Default::default()
-        },
-    );
+    r.pick(3, MOUSE_COMMAND);
     let all = [2, 3, 4].map(TrackId::from_raw);
     r.press("m", false);
     assert!(r.project(|p| all.iter().all(|&id| p.track(id).unwrap().muted)));
@@ -2065,6 +2134,22 @@ fn track_inputs_switches_and_groups_off(cx: &mut TestAppContext) {
     let pan = r.header(2, 231., 52.);
     r.drag(pan, pan + point(px(20.), px(0.)));
     assert!(r.project(|p| [a, b].iter().all(|&id| p.track(id).unwrap().pan > 0.)));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_region_without_changing_other_regions(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let a = r.at(BAR / 4, 1);
+    let b = r.at(BAR / 4, 2);
+    r.click(a);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected(), [DRUMS, ClipId::from_raw(0x1002)]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected(), [DRUMS]);
+    r.right_click(b);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
 }
 
 #[gpui::test]
@@ -2222,6 +2307,44 @@ fn option_copies_and_option_shift_links_the_source(cx: &mut TestAppContext) {
     }
 }
 
+/// Alt and Ctrl together are AltGr for a key, which types a sign. In a drag they are a copy with
+/// finer steps, also on a keyboard where the right Alt sends both.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_during_an_alt_drag_makes_finer_steps_and_opens_no_menus(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.update(|window, cx| {
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
+        cx.set_menus(menus);
+        crate::app_menu::pretend_alt_opens_menus(cx);
+        window.refresh();
+    });
+    r.cx.run_until_parked();
+    let from = r.at(BAR / 4, 0);
+    let to = r.at(3 * BAR + BAR / 4 + BAR / 16, 0);
+    let before = r.project(|p| p.clip(MIDI).unwrap().clone());
+    let both = Modifiers {
+        control: true,
+        ..Modifiers::alt()
+    };
+    r.cx.simulate_modifiers_change(Modifiers::alt());
+    r.cx.executor().advance_clock(Duration::from_millis(30));
+    r.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::alt());
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
+    r.cx.simulate_modifiers_change(both);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, both);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, both);
+    r.cx.simulate_modifiers_change(Modifiers::alt());
+    r.cx.simulate_modifiers_change(Modifiers::default());
+    r.frames();
+    assert!(!r.is_shown("app-menu-list"));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    let copy = r.selected()[0];
+    assert_ne!(copy, MIDI);
+    assert_eq!(r.clip(copy).1, 3 * BAR + BAR / 16);
+    assert_eq!(r.project(|p| p.clip(MIDI).unwrap().clone()), before);
+}
+
 #[gpui::test]
 fn corners_and_audio_fades_commit_on_release(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -2285,6 +2408,125 @@ fn split_join_repeat_mute_and_rename(cx: &mut TestAppContext) {
         r.project(|p| p.clip(repeated).unwrap().name.clone()),
         "Verse"
     );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn f2_renames_the_regions_or_the_track_when_no_region_is_selected(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    let region = r.selected()[0];
+    let (track, _) = r.clip(region);
+    let old_track_name = r.project(|p| p.track(track).unwrap().name.clone());
+    r.press("f2", false);
+    r.frames();
+    r.enter_text("Verse");
+    assert_eq!(r.project(|p| p.clip(region).unwrap().name.clone()), "Verse");
+    assert_eq!(
+        r.project(|p| p.track(track).unwrap().name.clone()),
+        old_track_name
+    );
+
+    r.document
+        .update(r.cx, |w, cx| w.select(Some(track), vec![], cx));
+    r.frames();
+    r.press("f2", false);
+    r.frames();
+    r.enter_text("Lead");
+    assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Lead");
+    assert_eq!(r.project(|p| p.clip(region).unwrap().name.clone()), "Verse");
+
+    // In the mixer one sees tracks, whatever is selected above it.
+    r.click(at);
+    assert_eq!(r.selected(), [region]);
+    r.press("x", false);
+    r.frames();
+    r.press("f2", false);
+    r.frames();
+    r.enter_text("Melody");
+    assert_eq!(
+        r.project(|p| p.track(track).unwrap().name.clone()),
+        "Melody"
+    );
+    assert_eq!(r.project(|p| p.clip(region).unwrap().name.clone()), "Verse");
+}
+
+/// The commands that are Shift with a letter on a PC: a new audio track, Input Monitoring, takes.
+#[cfg(not(target_os = "macos"))]
+const SHIFTED_LETTERS: [&str; 4] = ["alt-cmd-a", "ctrl-i", "alt-f", "ctrl-shift-cmd-u"];
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn capital_letters_in_a_text_field_are_only_text(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.edit_tempo();
+    let field = r.shell(|shell| shell.entry.as_ref().unwrap().field.clone());
+    field.update(r.cx, |field, cx| field.set_value(String::new(), false, cx));
+    let track = r.selected_track();
+    let state = |r: &mut Rig| {
+        let monitors = (r.cx).read(|cx| {
+            let session = r.document.read(cx).session();
+            session.track_state(track).monitoring
+        });
+        (r.project(|p| p.clone()), monitors)
+    };
+    let before = state(&mut r);
+    for key in SHIFTED_LETTERS {
+        r.press(key, false);
+    }
+    r.frames();
+    assert_eq!(r.typed(), "");
+    // A keyboard sends the letter with the key.
+    r.cx.simulate_input("AIFU");
+    r.frames();
+    assert_eq!(r.typed(), "AIFU");
+    assert!(before == state(&mut r), "a command has run");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn capital_letters_play_nothing_in_musical_typing_and_leave_no_note_hanging(
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    r.tick();
+    let sounding = |r: &mut Rig| {
+        r.cx.read(|cx| {
+            let roll = r.shell.read(cx).roll.read(cx);
+            (0..=127).filter(|&key| roll.key_is_held(key)).count()
+        })
+    };
+    let let_go = |r: &mut Rig, key: &'static str| {
+        r.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+        r.tick();
+    };
+    // Somebody holds a note, and Shift comes down while the key repeats.
+    r.press("a", false);
+    r.tick();
+    assert_eq!(sounding(&mut r), 1);
+    let tracks = r.project(|p| p.tracks_in_order().len());
+    r.press("alt-cmd-a", true);
+    r.tick();
+    assert_eq!(sounding(&mut r), 1);
+    assert_eq!(r.project(|p| p.tracks_in_order().len()), tracks);
+    let_go(&mut r, "shift-a");
+    assert_eq!(sounding(&mut r), 0);
+
+    for key in SHIFTED_LETTERS {
+        r.press(key, false);
+        r.tick();
+        assert_eq!(sounding(&mut r), 0, "{key}");
+    }
+    for key in ["shift-a", "shift-i", "shift-f", "shift-u"] {
+        let_go(&mut r, key);
+        assert_eq!(sounding(&mut r), 0, "{key}");
+    }
 }
 
 #[gpui::test]
@@ -4113,9 +4355,8 @@ fn an_empty_place_has_a_menu_too(cx: &mut TestAppContext) {
     r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     assert_eq!(r.project(|p| p.clips().len()), 0);
     let track = r.project(|p| p.tracks_in_order()[0].id);
-    // Control does the same as two fingers.
     let at = r.at(BAR + T, 0);
-    r.cx.simulate_click(at, Modifiers::control());
+    context_click(r.cx, at);
     r.frames();
     assert!(matches!(
         r.shell(|s| s.open_popup),
