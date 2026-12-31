@@ -374,6 +374,7 @@ impl Panel {
         let line = named(line, format!("card-item-{item}"), name)
             .role(Role::ListItem)
             .aria_selected(is_chosen)
+            .when(is_chosen, |line| line.aria_active_descendant())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |p, _, _, cx| p.choose_in_card(card, item, cx)),

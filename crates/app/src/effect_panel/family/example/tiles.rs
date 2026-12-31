@@ -608,7 +608,7 @@ mod tests {
     use super::super::super::ask_tests::Desk;
     use super::super::tests::open_example;
     use super::*;
-    use crate::effect_panel::tests::{center, click, name_in_focus};
+    use crate::effect_panel::tests::{center, click, line_in_focus, name_in_focus};
     use crate::presenters::effects::Effects;
     use gpui::{Bounds, Modifiers, MouseUpEvent, TestAppContext, VisualTestContext};
     use moss_project_session::Instrument;
@@ -848,11 +848,13 @@ mod tests {
             let card = cx.debug_bounds("card-over-the-stage").unwrap();
             let lines = cx.debug_bounds("card-lines").unwrap();
             assert!(card.contains(&lines.origin) && card.contains(&lines.bottom_right()));
-            // The arrows try sounds, and the line is seen.
+            assert_eq!(line_in_focus(cx), NAMES[0]);
+            // The arrows try sounds, and the line is seen and said.
             for _ in 0..9 {
                 assert!(key(cx, "down"));
             }
             assert_eq!(sound(cx), 9);
+            assert_eq!(line_in_focus(cx), NAMES[9]);
             let line = cx.debug_bounds("card-item-9").unwrap();
             assert!(line.top() >= lines.top() && line.bottom() <= lines.bottom());
             assert!(key(cx, "right"));

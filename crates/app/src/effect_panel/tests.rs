@@ -79,6 +79,15 @@ pub(super) fn tap(cx: &mut VisualTestContext, position: Pos) {
 
 /// The name of what has the keys, as a screen reader says it.
 pub(super) fn name_in_focus(cx: &mut VisualTestContext) -> String {
+    name_of(cx, "gpui_focus")
+}
+
+/// The line that a reader says while the list around it has the keys.
+pub(super) fn line_in_focus(cx: &mut VisualTestContext) -> String {
+    name_of(cx, "active_descendant_focus")
+}
+
+fn name_of(cx: &mut VisualTestContext, focus: &str) -> String {
     cx.simulate_accessibility_activation();
     let tree = cx.update(|w, cx| {
         w.refresh();
@@ -86,7 +95,7 @@ pub(super) fn name_in_focus(cx: &mut VisualTestContext) -> String {
         w.debug_a11y_tree_json().unwrap()
     });
     let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-    let node = tree["gpui_focus"].as_str().map(|id| &tree["nodes"][id]);
+    let node = tree[focus].as_str().map(|id| &tree["nodes"][id]);
     let name = node.and_then(|node| node["aria"]["label"].as_str());
     name.unwrap_or_default().to_owned()
 }
