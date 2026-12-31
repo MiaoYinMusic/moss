@@ -45,6 +45,7 @@ const CHANGES_IN_A_GROUP: usize = 64;
 pub struct ProjectFolder {
     path: PathBuf,
     log: File,
+    log_file_id: project_file::FileId,
     log_length: u64,
     /// Records that belong together, until all of them are there. See [`Self::hold`].
     held: Option<Vec<Vec<u8>>>,
@@ -88,21 +89,23 @@ struct Disk {
 }
 
 impl Disk {
-    fn open(path: &Path, log: &File) -> io::Result<Arc<Mutex<Self>>> {
+    fn open(path: &Path, log: &File) -> io::Result<(Arc<Mutex<Self>>, project_file::FileId)> {
         let own = project_file::existing(
             &path.join(LOG),
             project_file::options().read(true).write(true),
         )?;
-        if project_file::id_of(&own)? != project_file::id_of(log)? {
+        let id = project_file::id_of(log)?;
+        if project_file::id_of(&own)? != id {
             return Err(io::ErrorKind::ResourceBusy.into());
         }
-        Ok(Arc::new(Mutex::new(Self {
+        let disk = Arc::new(Mutex::new(Self {
             log: own,
             confirmed: 0,
             asked: 0,
             has_lost: false,
             folders: Vec::new(),
-        })))
+        }));
+        Ok((disk, id))
     }
 
     /// Waits until the log is on the disk up to here, or as far as a failed flush has tried.
@@ -432,7 +435,7 @@ impl ProjectFolder {
             .open(path.join(LOG))
             .map_err(error)?;
         log.write_all(LOG_HEADER).map_err(error)?;
-        let disk = Disk::open(path, &log).map_err(error)?;
+        let (disk, log_file_id) = Disk::open(path, &log).map_err(error)?;
         // Not on Windows, see `project_file::sync_folder`.
         if cfg!(unix) {
             // macOS could ask the person whether Moss may look into Documents, only for that.
@@ -444,6 +447,7 @@ impl ProjectFolder {
         let mut folder = Self {
             path: path.to_owned(),
             log,
+            log_file_id,
             disk,
             session: None,
             log_length: LOG_HEADER.len() as u64,
@@ -506,10 +510,12 @@ impl ProjectFolder {
             // Earlier builds appended these to local. Move them before rewriting it.
             local.write_extra(path).map_err(error)?;
         }
+        let (disk, log_file_id) = Disk::open(path, &log).map_err(error)?;
         let mut folder = Self {
             path: path.to_owned(),
-            disk: Disk::open(path, &log).map_err(error)?,
+            disk,
             log,
+            log_file_id,
             session: None,
             log_length: length as u64,
             held: None,
@@ -677,6 +683,17 @@ impl ProjectFolder {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The file we opened, even if the path now leads somewhere else.
+    pub fn log_file_id(&self) -> project_file::FileId {
+        self.log_file_id
+    }
+
+    pub fn log_file_id_at(path: &Path) -> io::Result<project_file::FileId> {
+        let log = path.join(LOG);
+        project_file::check_file(&log)?;
+        project_file::id_at(&log)
     }
 
     /// The opened log keeps its inode and birth time across a rename or

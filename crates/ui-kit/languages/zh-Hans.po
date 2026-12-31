@@ -7292,6 +7292,9 @@ msgstr "共享…"
 msgid "Sharing"
 msgstr "共享"
 
+msgid "Sharing has changed. Choose a session again."
+msgstr "共享状态已更改。请重新选取共享项目。"
+
 msgid "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This {computer} only."
 msgstr "共享设置没有保存。请在“设置 > 共享”中输入有效的服务器，或选取“仅这台 {computer}”。"
 

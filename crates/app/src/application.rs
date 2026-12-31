@@ -4,6 +4,7 @@
 //! the keyboards, the sound card and its folder before the next one takes them.
 
 use std::borrow::Cow;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,9 +14,9 @@ use gpui::{
     AnyWindowHandle, App, Bounds, Entity, Global, Menu, Pixels, Size, Task, TitlebarOptions,
     WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
-use moss_project_model::{Alternative, ChangeId, demo};
+use moss_project_model::{Alternative, ChangeId, ProjectFolder, demo, project_file::FileId};
 use moss_project_session::{
-    Keyboards, Others, Output, PersonState, PluginHost, Profile, Sent, Session, Setup,
+    Keyboards, Others, Output, PersonState, PluginHost, Profile, Sent, Session, Setup, SharedCopy,
     SystemPlugins, Template, TemplateCopy,
 };
 use moss_ui_kit::words::{self, Text};
@@ -628,20 +629,24 @@ fn perform_event(event: StartEvent, queue_if_busy: bool, cx: &mut App) {
         StartEvent::New { .. }
         | StartEvent::FromTemplate { .. }
         | StartEvent::Open { .. }
+        | StartEvent::OpenSession { left: false, .. }
         | StartEvent::Join { .. } => {
             check_on_worker(
                 move || {
-                    check(&event)?;
-                    Ok(event)
+                    let checked = check(&event);
+                    (event, checked)
                 },
-                |checked, cx| match checked {
-                    Ok(event) => open_project(event, cx),
+                |(event, checked), cx| match checked {
+                    Ok(log_file_id) => open_project(event, log_file_id, cx),
+                    Err(problem) if matches!(event, StartEvent::OpenSession { .. }) => {
+                        show_session_error(problem, cx);
+                    }
                     Err(problem) => tell(problem, cx),
                 },
                 cx,
             );
         }
-        StartEvent::OpenSession { .. } => open_project(event, cx),
+        StartEvent::OpenSession { left: true, .. } => open_project(event, None, cx),
         StartEvent::TrashTemplate(ref template) => {
             let name = &template.name;
             let question = t!("Move the template “{name}” to the Trash?", name);
@@ -789,10 +794,10 @@ fn check_on_worker<T: Send + 'static>(
 }
 
 /// Finds the usual mistakes before the open project is closed for nothing.
-fn check(event: &StartEvent) -> Result<(), String> {
+fn check(event: &StartEvent) -> Result<Option<FileId>, String> {
     match event {
         StartEvent::New { folder, name } | StartEvent::Join { folder, name, .. } => {
-            ProjectStore::destination(folder, name).map(drop)
+            ProjectStore::destination(folder, name).map(|_| None)
         }
         StartEvent::FromTemplate {
             template,
@@ -804,16 +809,36 @@ fn check(event: &StartEvent) -> Result<(), String> {
                 return Err(t!("The template “{name}” is not there any more.", name));
             }
             (template.check()).map_err(|error| words::say(&error.to_string()))?;
-            ProjectStore::destination(folder, name).map(drop)
+            ProjectStore::destination(folder, name).map(|_| None)
         }
-        StartEvent::Open { path } if !path.join("changes.log").is_file() => {
-            let name = path.file_name().unwrap_or(path.as_os_str()).display();
-            Err(t!(
-                "“{name}” is not a Moss project. Choose a folder that ends in .moss.",
-                name
-            ))
+        StartEvent::Open { path }
+        | StartEvent::OpenSession {
+            path, left: false, ..
+        } => {
+            if let StartEvent::OpenSession { invite, .. } = event {
+                SharedCopy::check(path, invite, false)
+                    .map_err(|error| words::say(&error.to_string()))?;
+            }
+            match ProjectFolder::log_file_id_at(path) {
+                Ok(id) => Ok(Some(id)),
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    let name = path.file_name().unwrap_or(path.as_os_str()).display();
+                    Err(t!(
+                        "“{name}” is not a Moss project. Choose a folder that ends in .moss.",
+                        name
+                    ))
+                }
+                Err(error) => {
+                    let error = words::say(&error.to_string());
+                    Err(t!(
+                        "Moss couldn’t check {path}. Choose another folder. {error}",
+                        path = path.display(),
+                        error
+                    ))
+                }
+            }
         }
-        _ => Ok(()),
+        _ => Ok(None),
     }
 }
 
@@ -1081,21 +1106,36 @@ pub fn save_template(
 
 // ---- the project ---------------------------------------------------------------
 
-fn open_project(event: StartEvent, cx: &mut App) {
+fn open_project(event: StartEvent, log_file_id: Option<FileId>, cx: &mut App) {
     if let Some(open) = project(cx) {
         let session = open.read(cx).session();
-        // Closing our own project to join it would stop the server we need.
-        let is_same = match &event {
-            StartEvent::Open { path } => session.path().as_ref() == Some(path),
-            StartEvent::OpenSession {
-                path,
-                invite,
-                left: false,
-            } => {
-                session.path().as_ref() == Some(path)
-                    && session.sharing().invite.as_deref() == Some(&invite.to_string())
+        let same_folder = session
+            .editor()
+            .folder()
+            .filter(|folder| Some(folder.log_file_id()) == log_file_id);
+        let is_same = match (&event, same_folder) {
+            (StartEvent::Open { .. }, Some(_)) => true,
+            (
+                StartEvent::OpenSession {
+                    invite,
+                    left: false,
+                    ..
+                },
+                Some(folder),
+            ) => {
+                let same_invite = folder
+                    .local()
+                    .invite
+                    .as_deref()
+                    .is_some_and(|saved| saved.eq_ignore_ascii_case(&invite.to_string()));
+                if !same_invite {
+                    let problem = t!("Sharing has changed. Choose a session again.").to_owned();
+                    return show_session_error(problem, cx);
+                }
+                true
             }
-            StartEvent::Join { invite, .. } => {
+            (StartEvent::Join { invite, .. }, _) => {
+                // Closing our own project to join it would stop the server we need.
                 session.sharing().invite.as_deref() == Some(invite.trim())
             }
             _ => false,
@@ -1151,15 +1191,19 @@ fn replace_project(event: StartEvent, cx: &mut App) {
                 }
                 Ok(_) => {}
                 Err(problem) if matches!(event, StartEvent::OpenSession { .. }) => {
-                    // Refresh both the local identities and the server lists.
-                    close_start(cx);
-                    show_chooser(None, Some(problem), true, cx);
+                    show_session_error(problem, cx);
                 }
                 Err(problem) => show_start(Some(problem), cx),
             }
         });
     })
     .detach();
+}
+
+fn show_session_error(problem: String, cx: &mut App) {
+    // Refresh both the local identities and the server lists.
+    close_start(cx);
+    show_chooser(None, Some(problem), true, cx);
 }
 
 fn refresh_menus(cx: &App) {
@@ -1658,8 +1702,12 @@ mod tests {
     }
 
     fn new_project(rig: &Rig, name: &str, cx: &mut TestAppContext) {
+        new_project_in(rig.folder(), name, cx);
+    }
+
+    fn new_project_in(folder: &Path, name: &str, cx: &mut TestAppContext) {
         let event = StartEvent::New {
-            folder: rig.folder().to_owned(),
+            folder: folder.to_owned(),
             name: name.into(),
         };
         perform_and_wait(event, cx);
@@ -1758,6 +1806,103 @@ mod tests {
         cx.executor().advance_clock(REQUESTS_INTERVAL);
         cx.run_until_parked();
         assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+    }
+
+    #[gpui::test]
+    fn choosing_the_open_song_from_recent_keeps_its_window(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let songs = rig.folder().join("Songs");
+        let link = rig.folder().join("Music");
+        std::fs::create_dir(&songs).unwrap();
+        if !crate::links::symlink(&songs, &link) {
+            return;
+        }
+        begin(&rig, &[], cx);
+        let given = link.join("Song.moss");
+        new_project_in(&link, "Song", cx);
+        let open = cx.update(|cx| {
+            let open = project(cx).unwrap().clone();
+            assert_eq!(open.read(cx).session().path().as_ref(), Some(&given));
+            open
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let path = loop {
+            if let Some(path) = cx.update(|cx| cx.global::<Application>().recent.first().cloned()) {
+                break path;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the song is missing from Open Recent"
+            );
+            cx.update(refresh_recent);
+            cx.run_until_parked();
+        };
+        assert_eq!(path, projects::real_path(&given).unwrap());
+        assert_ne!(path, given);
+
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+        assert!(start_window(cx).is_some());
+        cx.update(|cx| cx.dispatch_action(&commands::OpenRecent { path }));
+        cx.run_until_parked();
+        assert!(start_window(cx).is_none());
+        assert!(cx.update(|cx| project(cx) == Some(&open)));
+    }
+
+    #[gpui::test]
+    fn a_link_with_another_name_keeps_the_open_song(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        rig.close();
+        let path = rig.folder().join("Alias.moss");
+        if !crate::links::symlink(&rig.song(), &path) {
+            return;
+        }
+        begin(&rig, &[], cx);
+        perform_and_wait(StartEvent::Open { path: rig.song() }, cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+
+        perform_and_wait(StartEvent::Open { path }, cx);
+        assert!(cx.update(|cx| project(cx) == Some(&open)));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn moving_a_link_does_not_change_which_song_is_open(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let [songs, elsewhere, link] =
+            ["Songs", "Elsewhere", "Music"].map(|name| rig.folder().join(name));
+        std::fs::create_dir(&songs).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        assert!(crate::links::symlink(&songs, &link));
+        begin(&rig, &[], cx);
+        new_project_in(&link, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        std::fs::remove_file(&link).unwrap();
+        assert!(crate::links::symlink(&elsewhere, &link));
+
+        let path = songs.join("Song.moss");
+        perform_and_wait(StartEvent::Open { path }, cx);
+        std::fs::remove_file(&link).unwrap();
+        assert!(crate::links::symlink(&songs, &link));
+        assert!(cx.update(|cx| project(cx) == Some(&open)));
+    }
+
+    #[gpui::test]
+    fn another_song_with_the_same_name_can_be_opened(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let other = rig.folder().join("Other");
+        begin(&rig, &[], cx);
+        new_project_in(&other, "Song", cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        let path = other.join("Song.moss");
+
+        perform_and_wait(StartEvent::Open { path: path.clone() }, cx);
+        cx.update(|cx| {
+            let next = project(cx).unwrap();
+            assert!(next != &open);
+            assert_eq!(next.read(cx).session().path(), Some(path));
+        });
     }
 
     #[gpui::test]
@@ -2619,6 +2764,149 @@ mod tests {
         );
         assert!(cx.update(|cx| project(cx) == Some(&open)));
         assert!(!rig.folder().join("Second copy.moss").exists());
+    }
+
+    #[gpui::test]
+    fn opening_the_same_shared_copy_keeps_its_server_running(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let music = rig.folder().join("Music");
+        let folder = rig.folder().join("Songs");
+        std::fs::create_dir(&folder).unwrap();
+        if !crate::links::symlink(&folder, &music) {
+            return;
+        }
+        begin(&rig, &[], cx);
+        new_project_in(&music, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        let invite = open.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.share().unwrap();
+                session.sharing().invite.as_ref().unwrap().parse().unwrap()
+            })
+        });
+
+        perform_and_wait(
+            StartEvent::OpenSession {
+                path: folder.join("Song.moss"),
+                invite,
+                left: false,
+            },
+            cx,
+        );
+        assert!(!cx.has_pending_prompt());
+        assert!(cx.update(|cx| {
+            project(cx) == Some(&open) && open.read(cx).session().sharing().is_host
+        }));
+        cx.update(close_project);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn choosing_the_open_session_ignores_the_case_of_the_server_name(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let path = rig.song();
+        let mut invite = moss_sharing::Invite {
+            address: "Relay.moss.test:8443".parse().unwrap(),
+            project: [1; 16],
+            secret: [2; 32],
+        };
+        {
+            let me = rig.profile.me().clone();
+            let mut editor = moss_project_model::Editor::create(&path, me).unwrap();
+            editor
+                .folder_mut()
+                .unwrap()
+                .update_local(|local| local.invite = Some(invite.to_string()))
+                .unwrap();
+        }
+        begin(&rig, &[], cx);
+        perform_and_wait(StartEvent::Open { path: path.clone() }, cx);
+        cx.simulate_prompt_answer("Stay Offline");
+        cx.run_until_parked();
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        cx.update(join_with_invite);
+        cx.run_until_parked();
+        assert!(start_window(cx).is_some());
+
+        invite.address = "relay.moss.test:8443".parse().unwrap();
+        perform_and_wait(
+            StartEvent::OpenSession {
+                path,
+                invite,
+                left: false,
+            },
+            cx,
+        );
+        assert!(start_window(cx).is_none());
+        assert!(cx.update(|cx| project(cx) == Some(&open)));
+    }
+
+    #[gpui::test]
+    fn a_stale_session_choice_keeps_the_open_project(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Other", cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        let invite = open.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.share().unwrap();
+                session.sharing().invite.clone().unwrap()
+            })
+        });
+
+        for name in ["Gone.moss", "Other.moss"] {
+            cx.update(join_with_invite);
+            cx.run_until_parked();
+            let chooser = start_window(cx).unwrap();
+            perform_and_wait(
+                StartEvent::OpenSession {
+                    path: rig.folder().join(name),
+                    invite: invite.parse().unwrap(),
+                    left: false,
+                },
+                cx,
+            );
+            assert!(cx.update(|cx| {
+                project(cx) == Some(&open) && open.read(cx).session().sharing().is_host
+            }));
+            assert!(start_window(cx).unwrap() != chooser);
+            assert!(start_error(cx).contains("This folder now holds another project."));
+        }
+        cx.update(close_project);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn stopping_sharing_during_an_open_check_keeps_the_project(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        let invite = open.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.share().unwrap();
+                session.sharing().invite.as_ref().unwrap().parse().unwrap()
+            })
+        });
+        let event = StartEvent::OpenSession {
+            path: rig.song(),
+            invite,
+            left: false,
+        };
+        let id = check(&event).unwrap();
+        assert!(id.is_some());
+        open.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.stop_sharing().unwrap());
+        });
+
+        cx.update(|cx| open_project(event, id, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| project(cx) == Some(&open)));
+        assert_eq!(
+            start_error(cx),
+            "Sharing has changed. Choose a session again."
+        );
     }
 
     fn newest_notice(cx: &mut TestAppContext) -> String {
