@@ -168,6 +168,10 @@ fn check(session: &Session, slot: SlotId) -> Result<f64, SessionError> {
     if there.device.built_in().and_then(effect_of) != Some(Effect::Compressor) {
         return Err(SessionError::say("Choose a Compressor."));
     }
+    // It would hear nothing.
+    if there.bypassed {
+        return Err(SessionError::say("Turn the Compressor on first."));
+    }
     let moved = |id| project.heard_curve(Automated::Knob(slot, id)).is_some();
     if [MAKEUP, AUTO_GAIN, MIX].into_iter().any(moved) {
         return Err(SessionError::say(

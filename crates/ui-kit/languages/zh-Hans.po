@@ -9470,6 +9470,9 @@ msgstr "要冻结“{name}”，请关闭它的录音启用。"
 msgid "Turn off Reverse on this track before enabling Flex."
 msgstr "请先关闭这个轨道上的“倒转”，再打开 Flex。"
 
+msgid "Turn the Compressor on first."
+msgstr "请先打开 Compressor。"
+
 msgid "Twice"
 msgstr "各两次"
 

@@ -245,6 +245,9 @@ fn match_loudness_makes_a_track_as_loud_as_without_its_compressor() {
     }
     assert_eq!(rig.project(), &before);
     // Neither can a single number follow a curve, nor a Compressor that is not in the sound.
+    rig.bypass_plugin(slot, true).unwrap();
+    assert_eq!(refused(&rig, slot), "Turn the Compressor on first.");
+    rig.bypass_plugin(slot, false).unwrap();
     rig.turn_knobs(slot, &[(MIX, Some(0.))]).unwrap();
     assert!(refused(&rig, slot).starts_with("Raise Mix first."));
     rig.undo(UndoScope::Edits).unwrap();
