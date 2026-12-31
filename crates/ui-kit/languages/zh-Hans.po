@@ -11156,6 +11156,9 @@ msgctxt "apart"
 msgid "they are stretched, reversed or follow the tempo differently"
 msgstr "它们的伸展、倒转或跟随速度的设置不同"
 
+msgid "this alternative has a time that no clock shows. Open another alternative first"
+msgstr "这个备选的时间不可能存在。请先打开另一个备选"
+
 msgid "this alternative is not in the project"
 msgstr "项目中没有这个备选"
 

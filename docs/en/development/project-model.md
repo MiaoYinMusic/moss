@@ -333,7 +333,7 @@ If you have already received a collaborator’s move into a stack, undoing stack
 
 **Timestamps** combine server-corrected time with a counter and never fall below the highest time seen. Offline, Moss uses the [last correction](sharing.md#changes-and-files). An inaccurate clock affects which change wins. All copies still converge.
 
-**There is always a later time.** `Clock::see` follows a change only if a clock can show its time or people can have counted to it from there. It remembers the others and follows them once it has come close by itself. So it does not matter in which order changes arrive. What such a change has written stays, in every copy.
+**There is always a later time.** `Clock::see` follows a change only if a clock can show its time or people can have counted to it from there. It remembers the others and follows them once it has come close by itself. So it does not matter in which order changes arrive. What such a change has written stays, in every copy. Moss makes no write that would lose against it, so what Moss does by itself, such as writing down the ends of loops, does not fill the history. Nobody can begin an alternative inside one that has such a time, because each one has to be later than the one in which it begins.
 
 **View repairs never write back to the document.** A merged document can contain inconsistencies, such as a region on a deleted track. The arrangement view handles these with fixed rules and leaves the document alone. An early openDAW approach let each client roll back independently. Copies silently diverged. A later prototype used rules that depend only on the final document [Source].
 

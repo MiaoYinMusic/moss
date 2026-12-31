@@ -1449,6 +1449,10 @@ impl Editor {
     }
 
     /// Writes a value that `origin` wrote first.
+    ///
+    /// What a change has written that the clock does not follow stays for good. A write that loses
+    /// against it here loses in every copy, so none is made. Otherwise Moss would write it down
+    /// again in each moment, for example the ends of loops.
     pub(crate) fn put_from(
         &mut self,
         object: ObjectId,
@@ -1458,24 +1462,22 @@ impl Editor {
     ) {
         let draft = self.draft.as_mut().expect("only edits write");
         let before = self.document.entry(object, field).cloned();
+        let entry = Entry {
+            value: value.clone(),
+            stamp: draft.change.id,
+            origin: origin.unwrap_or(draft.change.id),
+        };
+        if !self.document.write(object, field, entry) {
+            let is_late = before.is_some_and(|it| it.stamp.time > Clock::END);
+            debug_assert!(is_late, "the clock is never behind what was seen");
+            return;
+        }
         // put skips equal values. Undo can also restore an origin, and
         // a second write to a field may cancel the first one.
         draft.needs_compaction |= origin.is_some()
             || before
                 .as_ref()
                 .is_some_and(|entry| entry.stamp == draft.change.id);
-        let entry = Entry {
-            value: value.clone(),
-            stamp: draft.change.id,
-            origin: origin.unwrap_or(draft.change.id),
-        };
-        let won = self.document.write(object, field, entry);
-        // What a change has written that the clock does not follow stays for good.
-        let is_beaten = || before.as_ref().is_some_and(|it| it.stamp.time > Clock::END);
-        debug_assert!(
-            won || is_beaten(),
-            "the clock is never behind what was seen"
-        );
         draft.repeats.remove(&(object, field));
         draft.before.push(before);
         draft.stale.push(object);
@@ -1494,6 +1496,11 @@ impl Editor {
 
     pub(crate) fn session(&self) -> u64 {
         self.session
+    }
+
+    /// Whether what is made next is later than this one, which is here.
+    pub(crate) fn is_followed(&self, id: ChangeId) -> bool {
+        id.time <= self.clock.last
     }
 
     /// A fresh ID in this editing session.
