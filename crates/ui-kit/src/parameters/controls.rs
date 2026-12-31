@@ -226,6 +226,9 @@ impl Parameters {
         let quiet = ids
             .iter()
             .find_map(|&id| self.note(id).and_then(|note| note.quiet));
+        let is_short = matches!(target, Target::Knob(_) | Target::Ring(_))
+            && self.note(id).is_some_and(|note| note.name.is_some());
+        let tip = tip.or_else(|| is_short.then(|| label.to_owned()));
         let tip = match (tip, quiet) {
             (Some(tip), Some(why)) => Some(format!("{tip} · {why}")),
             (Some(tip), None) => Some(tip),
@@ -245,15 +248,15 @@ impl Parameters {
                         .role(gpui::Role::Tab)
                         .aria_selected(p.item(value) == i)
                         .when(p.item(value) == i, |button| {
-                            button.aria_value(self.says(id))
+                            button.aria_value(self.spoken(id))
                         });
                 }
-                let mut text = self.says(id);
+                let mut text = self.spoken(id);
                 if let Target::Handle(ref g) = target
                     && let &[_, second] = g.ids()
                 {
                     let other = self.parameter(second);
-                    let (name, value) = (name_of(other), self.says(second));
+                    let (name, value) = (name_of(other), self.spoken(second));
                     text = format!("{text}, {name} {value}");
                 }
                 let button = button.aria_value(text);
@@ -473,7 +476,8 @@ impl Parameters {
         const PAD: Pixels = px(5.);
         const EDGE: Pixels = px(6.);
         const GAP: Pixels = px(4.);
-        let (items, chosen) = match &choices.of {
+        const BETWEEN: Pixels = px(3.); // The cells of a grid.
+        let (items, chosen): (Vec<gpui::SharedString>, _) = match &choices.of {
             &Of::Knob(id) => {
                 let p = self.parameter(id);
                 let items = self.items(id).iter();
@@ -482,8 +486,13 @@ impl Parameters {
             }
             Of::Own(list) => (list.items.clone(), list.chosen),
         };
+        let look = self.lines(&choices.of);
         let room = (extent.height - EDGE * 2.).min(px(320.));
-        let height = (ROW * items.len() as f32 + PAD * 2.).min(room);
+        let inside = match look {
+            Lines::Grid(rows) => ROW * rows as f32 + BETWEEN * (rows - 1) as f32,
+            _ => ROW * items.len() as f32,
+        };
+        let height = (inside + PAD * 2.).min(room);
         let below = field.bottom() + GAP;
         let above = field.top() - GAP - height;
         let last = (extent.height - EDGE - height).max(EDGE);
@@ -492,42 +501,52 @@ impl Parameters {
         } else {
             above.clamp(EDGE, last)
         };
-        let lines = items
-            .into_iter()
-            .enumerate()
-            .map(|(i, name): (usize, gpui::SharedString)| {
-                let is_chosen = chosen == Some(i);
-                let line = div()
-                    .flex_none()
-                    .h(ROW)
+        let line = |(i, name): (usize, gpui::SharedString)| {
+            let is_chosen = chosen == Some(i);
+            let line = div().flex_none().h(ROW).flex().items_center();
+            let sign = match &look {
+                Lines::Signs(sign) => Some(sign(i).flex_none()),
+                _ => None,
+            };
+            let line = match look {
+                Lines::Grid(_) => line
+                    .w(px(58.))
+                    .justify_center()
+                    .bg(gpui::rgb(0x363a3c))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(name.clone()),
+                _ => line
                     .px(px(8.))
-                    .flex()
-                    .items_center()
                     .gap(px(8.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .whitespace_nowrap()
-                    .id(("option", i))
-                    .debug_selector(move || format!("option-{i}"))
-                    .role(gpui::Role::ListItem)
-                    .aria_label(name.clone())
-                    .aria_selected(is_chosen)
-                    .when(is_chosen, |d| d.text_color(theme::accent()))
+                    .children(sign)
                     .child(div().flex_1().child(name.clone()))
                     .child(
                         div()
                             .w(px(12.))
                             .children(is_chosen.then(|| icon(Icon::Check, 12., theme::accent()))),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        self.listener(move |p, _, _, cx| {
-                            cx.stop_propagation();
-                            p.choose_line(i, cx);
-                        }),
-                    );
-                widgets::findable(choices.keys.line(i, line), format!("option-{i}"), name)
-            });
+                    ),
+            };
+            let line = line
+                .rounded(px(5.))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .id(("option", i))
+                .debug_selector(move || format!("option-{i}"))
+                .role(gpui::Role::ListItem)
+                .aria_label(name.clone())
+                .aria_selected(is_chosen)
+                .when(is_chosen, |d| d.text_color(theme::accent()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    self.listener(move |p, _, _, cx| {
+                        cx.stop_propagation();
+                        p.choose_line(i, cx);
+                    }),
+                );
+            widgets::findable(choices.keys.line(i, line), format!("option-{i}"), name)
+        };
+        let count = items.len();
+        let mut lines = items.into_iter().enumerate().map(line);
         let shadow = |y: f32, blur: f32, color| {
             gpui::BoxShadow::new(px(0.), px(y), gpui::rgba(color).into()).blur_radius(px(blur))
         };
@@ -536,13 +555,9 @@ impl Parameters {
             .debug_selector(|| "options".into())
             .role(gpui::Role::List)
             .flex_none()
-            .min_w(field.size.width)
             .max_h(height)
             .p(PAD)
             .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&choices.keys.scroll)
             .occlude()
             .bg(gpui::rgb(0x303335))
             .rounded(px(7.))
@@ -550,8 +565,21 @@ impl Parameters {
                 shadow(8., 24., 0x00000099),
                 shadow(0., 0., 0xffffff1c).spread_radius(px(1.)).inset(),
             ])
-            .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)))
-            .children(lines);
+            .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
+        let list = match look {
+            Lines::Grid(rows) => list
+                .gap(BETWEEN)
+                .children((0..count.div_ceil(rows)).map(|_| {
+                    let column = div().flex().flex_col().gap(BETWEEN);
+                    column.children(lines.by_ref().take(rows))
+                })),
+            _ => list
+                .min_w(field.size.width)
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&choices.keys.scroll)
+                .children(lines),
+        };
         // A list that is wider than the room at its right pushes the gap before it together.
         let before = div().min_w_0().w((field.left() - EDGE).max(px(0.)));
         div()

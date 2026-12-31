@@ -71,6 +71,7 @@ fn pick(panel: &mut Panel, press: &MouseDownEvent, _: &mut Window, cx: &mut Cont
 
 static VOICES: Family = Family {
     title: |_, _, _| Vec::new(),
+    aside: |_| None,
     stage: |panel, layout, cx| {
         let done = panel.own::<Voices>(cx).done;
         let said = done.map(|done| div().debug_selector(move || format!("done-{done}")));
@@ -571,6 +572,7 @@ const LAST_SLOPE: u16 = 802;
 /// Two bands of an EQ whose numbers have no knob here: a grip for each, and one stop for both.
 static BANDS: Family = Family {
     title: |_, _, _| Vec::new(),
+    aside: |_| None,
     stage: |panel, _, cx| {
         let params = panel.parameters.read(cx);
         let grip = |band: u16| point(px(f32::from(band) * 120.), px(112.));

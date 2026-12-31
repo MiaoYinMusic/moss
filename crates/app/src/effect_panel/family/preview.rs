@@ -3,7 +3,9 @@
 use super::*;
 use crate::widgets::parameters::value_of;
 use live::{Picture, Wants};
-use parts::look::{Ring, Slot, knob_row};
+use parts::look::{Ring, Slot, Way, grip_at, knob_row, named_knob_row};
+use pull::Pull;
+use sketch::{Ink, Sketch};
 
 pub(in crate::effect_panel) const NARROW: Family = Family {
     sizes: |_| const { &[Layout::NARROW.with_preset_width(228.)] },
@@ -18,8 +20,9 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
             [(0, Ring::Large), (1, Ring::Middle), (2, Ring::Middle)],
         ))
     },
+    notes: |_| BTreeMap::new(),
     live: || Box::new(Gain::default()),
-    sketch: gain_sketch,
+    sketch: |values, size| Sketch::wave(&gain_sketch(values), size),
     ..example::REVERB
 };
 
@@ -38,6 +41,7 @@ pub(in crate::effect_panel) const DRUMS: Family = Family {
     },
     stage: drums_stage,
     cards: drums_cards,
+    notes: |_| BTreeMap::new(),
     live: || Box::new(Still),
     sketch: drum_sketch,
     ..example::REVERB
@@ -96,11 +100,22 @@ pub(in crate::effect_panel) fn data(effect: Face, slot: u128, sound: Sound) -> P
     }
 }
 
+/// Where the shape of the width stands.
+fn width_plot(layout: Layout) -> Frame {
+    let (x, y, width, _) = layout.stage();
+    (x + width * 0.6, y + 26., width * 0.32, 82.)
+}
+
 fn gain_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let (x, y, _, _) = layout.stage();
+    let (left, top, wide, high) = width_plot(layout);
+    let end = 0.5 - 0.45 * params.value(2) as f32 / 200.;
+    let pull = Pull::new("gain-width".into(), None, Some((2, 0.45 * high)));
+    let grip = grip_at(params, point(px(wide), px(end * high)), Way::Round, pull);
     let gain = value_of(params.parameter(0), params.value(0));
     div()
+        .child(area(left, top, wide, high).child(grip))
         .child(area(x + 22., y + 49., 64., 20.).child(parts::heading(t!("Input"))))
         .child(area(x + 105., y + 49., 64., 20.).child(parts::heading(t!("Change"))))
         .child(area(x + 187., y + 49., 64., 20.).child(parts::heading(t!("Output"))))
@@ -113,7 +128,7 @@ fn gain_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 }
 
 fn gain_pictures(shown: &Shown, layout: Layout) -> Vec<Picture> {
-    let (x, y, width, _) = layout.stage();
+    let (x, y, _, _) = layout.stage();
     let meter = |x, levels: [f32; 2], color| Picture {
         at: (x, y + 71., 64., 36.),
         of: levels.map(f64::from).to_vec(),
@@ -136,7 +151,7 @@ fn gain_pictures(shown: &Shown, layout: Layout) -> Vec<Picture> {
         meter(x + 22., shown.meters.input, theme::text_dim()),
         meter(x + 187., shown.meters.output, green),
         Picture {
-            at: (x + width * 0.6, y + 26., width * 0.32, 82.),
+            at: width_plot(layout),
             of: vec![width_value],
             draw: Box::new(move |b| {
                 let points = sketch
@@ -185,7 +200,13 @@ fn drums_cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         if id == 2103 { slot.level() } else { slot }
     });
     div()
-        .child(knob_row(layout.knobs(), n!("Kick"), params, on, dials))
+        .child(named_knob_row(
+            layout.knobs(),
+            n!("Kick"),
+            params,
+            on,
+            dials,
+        ))
         .child(
             parts::look::lit_card(layout.cards(), n!("Room"))
                 .p(px(8.))
@@ -193,8 +214,23 @@ fn drums_cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         )
 }
 
-fn drum_sketch(values: &BTreeMap<u16, f64>) -> Vec<f32> {
-    (0..4).flat_map(|i| pad_sketch(values, i)).collect()
+/// How four drums die away.
+fn drum_sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
+    let pad = width / 4.;
+    (0..4).fold(Sketch::default(), |sketch, n| {
+        let decay = (values[&(2101 + 5 * n)] / 100.) as f32;
+        let level = |t: f32| 0.45 * height * (1. - t).powf(2. / decay);
+        let side = |i: u8, sign: f32| {
+            let t = f32::from(i) / 9.;
+            (
+                pad * (f32::from(n) + 0.9 * t),
+                0.5 * height + sign * level(t),
+            )
+        };
+        let above = (0..10).map(|i| side(i, -1.));
+        let below = (0..10).rev().map(|i| side(i, 1.));
+        sketch.surface(above.chain(below).collect(), Ink::Front)
+    })
 }
 
 fn pad_sketch(values: &BTreeMap<u16, f64>, pad: u16) -> Vec<f32> {
@@ -207,4 +243,42 @@ fn pad_sketch(values: &BTreeMap<u16, f64>, pad: u16) -> Vec<f32> {
             (t * (56. + 40. * tone)).sin() * (1. - t).powf(2. / decay)
         })
         .collect()
+}
+
+/// The pictures of `--capture`.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures {
+    use super::*;
+    use crate::effect_panel::capture::{FamilyCapture, press_tab};
+
+    const DRUM_KIT: Face = Face::Instrument(Instrument::Drums);
+
+    pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
+        (
+            "effect-family-drums",
+            FamilyCapture {
+                browse: true,
+                ..FamilyCapture::new(DRUM_KIT, Layout::LOW, &DRUMS)
+            },
+        ),
+        (
+            "effect-family-level",
+            FamilyCapture {
+                input: Some(tab_to_level),
+                ..FamilyCapture::new(DRUM_KIT, Layout::LARGE, &DRUMS)
+            },
+        ),
+        (
+            "effect-family-narrow",
+            FamilyCapture {
+                browse: true,
+                ..FamilyCapture::new(Face::Fx(Effect::Gain), Layout::NARROW, &NARROW)
+            },
+        ),
+    ];
+
+    fn tab_to_level(_: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+        press_tab(w, cx);
+        press_tab(w, cx);
+    }
 }

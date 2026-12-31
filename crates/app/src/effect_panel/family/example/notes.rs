@@ -3,11 +3,11 @@
 
 use super::super::*;
 use crate::piano_roll::key_name;
-use drawing::sketch;
 use live::Picture;
 use parts::Frame;
 use parts::look::{GREEN, Ring::*, datum, detail_card, knob_row, open_card, signal};
 use parts::notes::{Keys, Marks, Touch, range_grips};
+use sketch::Sketch;
 use std::rc::Rc;
 
 const SCALE: u16 = 3030;
@@ -27,11 +27,12 @@ const LIT: [u8; 2] = [55, 69];
 pub(in crate::effect_panel) const NOTES: Family = Family {
     sizes: |_| &[Layout::NARROW],
     title: |_, _, _| Vec::new(),
+    aside: |_| None,
     stage,
     cards,
     notes,
     live: || Box::new(Notes),
-    sketch: |_| Vec::new(),
+    sketch: |_, _| Sketch::default(),
 };
 
 pub(in crate::effect_panel) fn set_limits(data: &mut PanelData) {
@@ -102,7 +103,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let on = !panel.data.bypassed;
     let [range, track] = card_frames(layout);
     let slope = (params.value(KEY_TRACK) / 127.) as f32;
-    let line = sketch(&[-slope, slope], signal(on, GREEN));
+    let line = drawing::sketch(&[-slope, slope], signal(on, GREEN));
     let fields = LIMITS.map(|id| div().flex_1().min_w_0().child(datum(params, id)));
     div()
         .child(knob_row(
@@ -171,6 +172,28 @@ impl Alive for Notes {
                 draw: Box::new(move |b| KEYBOARD.draw(b, &marks)),
             },
         ]
+    }
+}
+
+/// The picture of `--capture`.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures {
+    use super::*;
+    use crate::effect_panel::capture::FamilyCapture;
+
+    const VELOCITY: Face = Face::Midi(MidiEffect::Velocity);
+
+    pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[(
+        "effect-family-notes",
+        FamilyCapture {
+            prepare: Some(limits),
+            ..FamilyCapture::new(VELOCITY, Layout::NARROW, &NOTES)
+        },
+    )];
+
+    fn limits(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+        set_limits(&mut data);
+        panels.set_data(vec![data], cx);
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::borrow::Borrow;
 
+use super::sketch::Sketch;
 use super::*;
 use gpui::{Global, Task};
 use moss_project_session::Profile;
@@ -9,7 +10,7 @@ use moss_project_session::instrument_presets::{InstrumentPresets, changes};
 
 pub(super) struct Listed {
     pub preset: InstrumentPreset,
-    pub sketch: Vec<f32>,
+    pub sketch: Sketch,
 }
 
 impl Borrow<InstrumentPreset> for Listed {
@@ -19,11 +20,13 @@ impl Borrow<InstrumentPreset> for Listed {
 }
 
 pub(super) type List = Arc<Vec<Listed>>;
-pub(super) type Sketch = fn(&BTreeMap<u16, f64>) -> Vec<f32>;
+/// Draws the values of a preset in a picture that is so wide and so high.
+pub(super) type Draw = fn(&BTreeMap<u16, f64>, (f32, f32)) -> Sketch;
 
 struct Catalog {
     device: Face,
-    sketch: Sketch,
+    draw: Draw,
+    size: (f32, f32),
     /// It stays without a panel, so the next one has it at once.
     list: Entity<List>,
     changes: u64,
@@ -49,7 +52,12 @@ pub(super) fn files(cx: &App) -> Option<InstrumentPresets> {
 }
 
 /// The list of a panel that opens. The files are read again behind it.
-pub(super) fn watch(device: Face, sketch: Sketch, cx: &mut Context<Panel>) -> Option<Entity<List>> {
+pub(super) fn watch(
+    device: Face,
+    draw: Draw,
+    size: (f32, f32),
+    cx: &mut Context<Panel>,
+) -> Option<Entity<List>> {
     let mut catalogs = cx.try_global::<Library>()?.catalogs.iter();
     let known = catalogs.find(|it| it.device == device);
     let list = if let Some(known) = known {
@@ -58,7 +66,8 @@ pub(super) fn watch(device: Face, sketch: Sketch, cx: &mut Context<Panel>) -> Op
         let list = cx.new(|_| List::default());
         cx.global_mut::<Library>().catalogs.push(Catalog {
             device,
-            sketch,
+            draw,
+            size,
             list: list.clone(),
             changes: changes(),
             _reading: Task::ready(()),
@@ -84,7 +93,8 @@ pub(super) fn read(device: Face, cx: &mut App) {
     };
     let catalog = &library.catalogs[at];
     let list = catalog.list.clone();
-    let sketch = catalog.sketch;
+    let (draw, size) = (catalog.draw, catalog.size);
+    let before = list.read(cx).clone();
     let files = library.files.clone();
     let revision = changes();
     let all = cx.background_spawn(async move {
@@ -92,8 +102,15 @@ pub(super) fn read(device: Face, cx: &mut App) {
             .all(device)
             .into_iter()
             .map(|preset| {
+                let known = before.iter().find(|it| {
+                    it.preset.name == preset.name && it.preset.sound().ok() == preset.sound().ok()
+                });
+                if let Some(known) = known {
+                    let sketch = known.sketch.clone();
+                    return Listed { preset, sketch };
+                }
                 let sketch = preset.sound().map_or_else(
-                    |_| Vec::new(),
+                    |_| Sketch::default(),
                     |sound| {
                         let mut values: BTreeMap<_, _> = device
                             .parameters()
@@ -101,7 +118,7 @@ pub(super) fn read(device: Face, cx: &mut App) {
                             .map(|knob| (knob.id, knob.default))
                             .collect();
                         values.extend(sound.values.iter().map(|(&id, &value)| (id, value)));
-                        sketch(&values)
+                        draw(&values, size)
                     },
                 );
                 Listed { preset, sketch }

@@ -89,7 +89,21 @@ enum Of {
 pub struct List {
     pub items: Vec<gpui::SharedString>,
     pub chosen: Option<usize>,
+    pub lines: Lines,
     pub choose: Rc<Choose>,
+}
+
+/// How a list at its field looks.
+#[derive(Clone, Default)]
+pub enum Lines {
+    #[default]
+    Names,
+    /// With what this draws before the name of an item, equally wide for each. A field can show
+    /// that of the chosen one. A new closure alone is no new picture: if it draws from more than
+    /// the item, the window has to be drawn again for that.
+    Signs(Rc<dyn Fn(usize) -> Div>),
+    /// Columns of so many short names, each from the top down, such as the lengths of notes.
+    Grid(usize),
 }
 
 /// Gets the number of the item. The list shows what there was when it opened, so a list of things
@@ -556,13 +570,28 @@ impl Parameters {
             Of::Knob(id) => self.items(*id).len(),
             Of::Own(list) => list.items.len(),
         };
-        let columns = if field.is_some() { 1 } else { columns(count) };
-        match keys.press_in_columns(event, &vec![true; count], columns, cx) {
+        let pressed = match (field, self.lines(of)) {
+            (None, _) => {
+                let columns = columns(count);
+                keys.press_in_columns(event, &vec![true; count], columns, cx)
+            }
+            (_, Lines::Grid(rows)) => keys.press_in_grid(event, count, rows, cx),
+            _ => keys.press(event, &vec![true; count], cx),
+        };
+        match pressed {
             Some(MenuKey::Choose(item)) => self.choose_line(item, cx),
             Some(MenuKey::Close) => self.close_menu(cx),
             None => cx.notify(),
         }
         true
+    }
+
+    fn lines(&self, of: &Of) -> Lines {
+        match of {
+            Of::Knob(id) => self.note(*id).map(|note| note.lines.clone()),
+            Of::Own(list) => Some(list.lines.clone()),
+        }
+        .unwrap_or_default()
     }
 
     /// What a choice offers, and nothing for the other kinds.

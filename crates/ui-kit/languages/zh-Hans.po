@@ -1524,6 +1524,9 @@ msgstr "点按插件旁的星标，把它添加到这里。"
 msgid "Click the star of a preset to add it here."
 msgstr "点按预置旁的星标，把它添加到这里。"
 
+msgid "Click to end"
+msgstr "点按以结束"
+
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
 

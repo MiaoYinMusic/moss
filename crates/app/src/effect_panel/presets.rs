@@ -1,6 +1,5 @@
 //! Browse, try and manage the presets of a factory device.
 
-use super::drawing::sketch;
 use super::instrument::named;
 use super::library::{self, List, Listed};
 use super::parts::{Frame, card, heading, placed};
@@ -58,7 +57,7 @@ pub(super) struct Sizes {
     cell_pad: f32,
     cell_text: f32,
     star: f32,
-    sketch: (f32, f32),
+    pub(super) sketch: (f32, f32),
     category: Option<f32>,
 }
 
@@ -77,7 +76,7 @@ impl Sizes {
         sketch: (40., 14.),
         category: Some(56.),
     };
-    pub(super) const FAMILY: Self = Self {
+    pub(super) const BELOW: Self = Self {
         search_pad: 6.,
         rail: 8.,
         problem: 20.,
@@ -88,8 +87,13 @@ impl Sizes {
         cell_pad: 4.,
         cell_text: 12.,
         star: 16.,
-        sketch: (40., 21.),
+        sketch: (82., 21.),
         category: None,
+    };
+    /// In the narrow list of a large window.
+    pub(super) const RIGHT: Self = Self {
+        sketch: (40., 21.),
+        ..Self::BELOW
     };
 }
 
@@ -1601,6 +1605,12 @@ impl Panel {
                 theme::text_dim().opacity(0.6),
             ),
         };
+        let front = match (family, is_loaded) {
+            (true, true) => gpui::rgb(0xc1f49a).into(),
+            (true, false) => gpui::rgb(0xb5c2be).into(),
+            (false, true) => color,
+            (false, false) => dim,
+        };
         let sizes = places.sizes;
         let title = div()
             .text_size(px(sizes.cell_text))
@@ -1658,10 +1668,12 @@ impl Panel {
         };
         let face = face
             .child(
-                sketch(&listed.sketch, if is_loaded { color } else { dim })
+                div()
                     .flex_none()
                     .w(px(sizes.sketch.0))
-                    .h(px(sizes.sketch.1)),
+                    .h(px(sizes.sketch.1))
+                    .debug_selector(move || format!("preset-sketch-{n}"))
+                    .child(listed.sketch.picture(front).size_full()),
             )
             .when_some(sizes.category, |face, width| {
                 face.child(
