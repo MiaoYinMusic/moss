@@ -149,7 +149,14 @@ impl Meter {
             self.is_playing = is_playing;
             // A block of 0.4 seconds never has something of both.
             (self.energy, self.frames, self.known) = (0., 0, 0);
+            self.tell_extremes();
         }
+    }
+
+    fn tell_extremes(&self) {
+        let put = |place: &AtomicU32, value: f64| place.store((value as f32).to_bits(), Relaxed);
+        put(&self.board.true_peak, self.true_peak);
+        put(&self.board.lowest_gain, self.lowest_gain);
     }
 
     #[inline]
@@ -184,8 +191,7 @@ impl Meter {
         let put = |place: &AtomicU32, value: f64| place.store((value as f32).to_bits(), Relaxed);
         put(&self.board.momentary, momentary);
         put(&self.board.short_term, mean(SHORT_TERM));
-        put(&self.board.true_peak, self.true_peak);
-        put(&self.board.lowest_gain, self.lowest_gain);
+        self.tell_extremes();
         if self.is_playing && self.known == MOMENTARY && momentary > LOWEST {
             let i = ((momentary - LOWEST) / WIDTH) as usize;
             self.board.blocks[i.min(BINS - 1)].fetch_add(1, Relaxed);

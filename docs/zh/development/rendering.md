@@ -142,7 +142,7 @@
   哪个线程来查，就在自己的线程局部缓存（`thread_local`）里按轨道留着合并后的演奏，按起点把音符分给覆盖它且结束最晚的窗口。片段位置、源音符、控制器或效果链变化时重算。`Editor::apply_midi_effects` 为替身分离音符，写回所选片段并旁通轨道上的效果，合为一次撤销。
 - 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。Arpeggiator 音型的每一步、每一行都是插槽的一个字段（`StepLane`），两个人可以同时画不同的步。用 `Editor::set_midi_steps` 写入，拖动时用 `Session::draw_midi_steps`。
 
-  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset`，没有会话时用 `Editor::load_midi_preset`。内容在 `midi_effects/presets.rs`，[写法和所有设备的预置一样](project-model.md#通道条与自动化)。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_preview` 画音符：它用播放器本身算一个效果，旋钮取手上正在拧的值。`midi_preview_all` 把 Chance 可能略去的音符也全部算上，`midi_lines` 给出 Arpeggiator 各步从哪里开始，`midi_scale` 给出 Transposer 放行哪些音。`touch` 和 `echo_row` 不用播放器，直接算出一个力度和一串回声。预置的小图没有歌曲，用 `MidiChain::alone`。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
+  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset`，没有会话时用 `Editor::load_midi_preset`。内容在 `midi_effects/presets.rs`，[写法和所有设备的预置一样](project-model.md#通道条与自动化)。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_preview` 画音符：它用播放器本身算一个效果，旋钮取手上正在拧的值。`midi_preview_all` 把 Chance 可能略去的音符也全部算上，`midi_lines` 给出 Arpeggiator 各步从哪里开始，`midi_scale` 给出 Transposer 的音阶里有哪些音（移调之后）。`touch` 和 `echo_row` 不用播放器，直接算出一个力度和一串回声。预置的小图没有歌曲，用 `MidiChain::alone`。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
 
   `Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
 
@@ -255,7 +255,7 @@ Flex Pitch 轨道和显式请求才触发文件的单音分析。Files 在分析
 - **渲染好的片段。** `PlanTrack::prints` 按 `before` 分组，在指定的插槽之前汇入信号，`MAX_SLOTS` 表示在所有效果器之后。每组先按普通片段的方式播放和交叉渐变，再等上游总线、乐器和前面各插槽的声音到齐。
 - **自带效果器**实现同一个 `AudioProcessor`，但在音频线程里直接运行，不用另外的进程。它们的编号、旋钮的单位和算法都算项目格式的一部分，不能改，只能加新的。编号照旧而声音是新的时，配方里[有一个编号](#别人听到的渲染好的声音)。凡是落在歌曲固定位置上的动作，例如 EQ 频段的步进，都从 `position_samples` 减去 `AudioProcessor::sound_is_late` 给出的帧数。这样，前面的插件有延迟也不会改变结果。
 
-除了 EQ 和 Reverb，每个效果器每 256 帧写一个 `Slice`：最高的输入、输出、检测电平和衰减量，以及它从歌曲的哪一帧开始。播放、停止和跳转会提前结束当前这个，所以没有哪个跨着两处。窗口用 `Session::effect_history` 读新的，多久读一次都行，5 秒以内不会漏。
+除了 EQ 和 Reverb，每个效果器每 256 帧写一个 `Slice`：最高的输入、输出、检测电平和衰减量，以及它从歌曲的哪一帧开始。播放、停止和跳转会提前结束当前这个，所以没有哪个跨着两处。窗口用 `Session::effect_history` 读新的，多久读一次都行。最新的 1023 个会留着，在 48 kHz 的歌里是 5 秒。
 
 Limiter 的“上限”是峰值上限。现在用八倍过采样。最高频率的波峰恰在两个检测点之间时，最近的读数只有峰值的 cos(π/16)。向下取到 98%，留约 0.175 dB。也检查测量表用的四倍插值滤音器，取两者中较高的读数来限幅。持续限幅的 1 kHz 正弦波比上限低约 0.18 dB。`Session::effect_loudness` 给出现在听到的瞬时和短期响度，以及歌曲播放过的全部声音的综合响度、真峰值和最大衰减量。后三个在歌曲停着时不变，只有 `restart_effect_loudness` 让它们重新开始。
 

@@ -748,6 +748,9 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
     }
     /// The knobs stay where a curve has put them. The engine only tells changes.
     fn silence(&mut self) {
+        if self.frames != 0 {
+            self.publish();
+        }
         self.dsp.reset();
         self.settings.playing = false;
         self.settings.glide = 0;

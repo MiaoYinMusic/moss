@@ -704,30 +704,48 @@ fn a_meter_shows_the_same_with_every_block_size() {
 fn a_slice_says_where_in_the_song_it_was_heard() {
     for effect in [Effect::Gain, Compressor, Effect::Delay] {
         let (mut p, c) = create(effect, RATE, &[]);
-        let mut play = |song: Transport| {
-            p.process(&song, &[], Instant::now(), &mut [0.1; 500], &mut [0.1; 500]);
+        let mut play = |song: Transport, level: f32| {
+            let (mut left, mut right) = ([level; 500], [level; 500]);
+            p.process(&song, &[], Instant::now(), &mut left, &mut right);
         };
         for i in 0..10 {
             // The engine rounds the place of each block to a frame.
-            play(at(48_000 + i * 500 + [0, 1][i % 2]));
+            play(at(48_000 + i * 500 + [0, 1][i % 2]), 0.6);
         }
-        play(at(0));
+        play(at(0), 0.5);
         let stopped = Transport {
             playing: false,
             ..at(500)
         };
-        play(stopped);
-        play(stopped);
-        play(at(500));
+        play(stopped, 0.4);
+        play(stopped, 0.4);
+        play(at(500), 0.3);
 
         let mut slices = [Slice::default(); 40];
         let count = c.since(0, &mut slices) as usize;
-        let places: Vec<_> = slices[..count].iter().map(|slice| slice.at).collect();
-        // Each jump ends the slice that is not full yet.
-        let song = (0..20).map(|i| Some(48_000 + i * 256));
-        let wanted = song.chain([Some(0), Some(256), None, None, None, None, Some(500)]);
-        assert_eq!(places, wanted.collect::<Vec<_>>(), "{effect:?}");
-        assert!(slices[..count].iter().all(|slice| slice.input == 0.1));
+        let heard: Vec<_> = slices[..count].iter().map(|it| (it.at, it.input)).collect();
+        // Each jump ends the slice that is not full yet, and nothing of one is in the other.
+        let mut wanted: Vec<_> = (0..20).map(|i| (Some(48_000 + i * 256), 0.6)).collect();
+        wanted.extend([(Some(0), 0.5), (Some(256), 0.5)]);
+        wanted.extend([(None, 0.4); 4]);
+        wanted.push((Some(500), 0.3));
+        assert_eq!(heard, wanted, "{effect:?}");
+    }
+}
+
+/// The engine calls it when an effect is off, and then there is no next block.
+#[test]
+fn what_was_heard_before_a_silence_is_not_lost() {
+    for effect in [Effect::Gain, Effect::Delay] {
+        let (mut p, c) = create(effect, RATE, &[]);
+        let mut slices = [Slice::default(); 3];
+        process(&mut *p, &at(0), &mut [0.5; 100], &mut [0.5; 100]);
+        p.silence();
+        assert_eq!(c.since(0, &mut slices), 1);
+        assert_eq!((slices[0].at, slices[0].input), (Some(0), 0.5));
+        process(&mut *p, &at(100), &mut [0.1; 256], &mut [0.1; 256]);
+        assert_eq!(c.since(1, &mut slices), 2);
+        assert_eq!((slices[0].at, slices[0].input), (Some(100), 0.1));
     }
 }
 
@@ -763,8 +781,10 @@ fn a_gain_keeps_slices() {
 
 #[test]
 fn a_delay_keeps_slices_across_its_cells() {
-    // It is asleep at the end, and the song does not begin with one of its cells.
+    // It is asleep until the noise comes in the middle of a slice and of a cell, and the song
+    // does not begin with one of its cells.
     let mut x = noise(256 * 40);
+    x[..2000].fill(0.);
     x[256 * 20..].fill(0.);
     let knobs = [(0, 0.), (1, 20.), (3, 0.)];
     let run = |block: usize| {
@@ -782,11 +802,11 @@ fn a_delay_keeps_slices_across_its_cells() {
             let output = most(&left).max(most(&right));
             assert_eq!(slice.output, output, "{block}: {i}");
         }
-        slices
+        (slices, left, right)
     };
     let wanted = run(512);
     for block in [64, 100] {
-        assert_eq!(run(block), wanted, "{block}");
+        assert!(run(block) == wanted, "{block}");
     }
 }
 
@@ -1118,6 +1138,29 @@ fn what_sounds_while_the_song_stands_is_not_measured() {
     let nothing = play(false, 1, -30.);
     assert_eq!(of_song(nothing), (f64::NEG_INFINITY, 0., 0.));
     near(play(true, 1, -30.).integrated, -30., 0.1, "a new bar");
+}
+
+/// It is shorter than the pieces in which a Limiter counts.
+#[test]
+fn a_peak_just_before_stop_is_there_at_once() {
+    let (mut p, c) = create(Limiter, RATE, &[]);
+    render(&mut *p, &tone(SECOND / 20, 1000., 6.));
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    process(&mut *p, &stopped, &mut [0.; 64], &mut [0.; 64]);
+    let at_stop = c.loudness().unwrap();
+    assert!(
+        at_stop.true_peak > 0.5 && at_stop.reduction > 5.,
+        "{at_stop:?}"
+    );
+    process(&mut *p, &stopped, &mut [0.; SECOND], &mut [0.; SECOND]);
+    let later = c.loudness().unwrap();
+    assert_eq!(
+        (at_stop.true_peak, at_stop.reduction),
+        (later.true_peak, later.reduction)
+    );
 }
 
 #[test]
