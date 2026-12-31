@@ -203,7 +203,9 @@ mod tests {
     use crate::presenters::support::Rig;
     use crate::project_window::history_panel::{self as panel, HistoryEvent, HistoryLine};
     use moss_project_model::demo::SplitMix64;
-    use moss_project_model::{Change, EditError, Person, PersonId, TrackId, TrackKind, UndoScope};
+    use moss_project_model::{
+        Agent, Author, Change, EditError, Person, PersonId, TrackId, TrackKind, UndoScope,
+    };
     use std::collections::BTreeMap;
 
     /// With the parts of a line behind it, as an open one shows them. The newest comes first.
@@ -456,5 +458,132 @@ mod tests {
             }
         }
         assert!(together > 100 && hidden > 100, "{together} and {hidden}");
+    }
+
+    fn step(n: u8, moved: &[(Automated, f64, f64)]) -> (HistoryEntry, Vec<MixerEdit>) {
+        let entry = HistoryEntry {
+            id: ChangeId::from_bytes([n; 16]),
+            author: Author {
+                person: PersonId::from_bytes([1; 16]),
+                agent: None,
+            },
+            kind: ChangeKind::Mixer,
+            label: String::new(),
+            is_undone: false,
+            unix_ms: 0,
+            made_in: ChangeId::MAIN,
+        };
+        let edit = |&(of, from, to)| MixerEdit {
+            of,
+            from,
+            to,
+            is_crossed: false,
+        };
+        (entry, moved.iter().map(edit).collect())
+    }
+
+    /// Of steps that follow each other: how many each line with several of them has, and the
+    /// place of those without a line.
+    fn folded(steps: Vec<(HistoryEntry, Vec<MixerEdit>)>, conflict: bool) -> (Vec<usize>, Vec<u8>) {
+        let edits = steps.iter().map(|(entry, edits)| (entry.id, edits.clone()));
+        let edits = edits.collect();
+        let history: Vec<_> = steps.into_iter().map(|(entry, _)| entry).collect();
+        let last = history.last().filter(|_| conflict).map(|entry| entry.id);
+        let folds = fold(&history, &edits, &last.into_iter().collect());
+        let mut hidden: Vec<_> = folds.hidden.iter().map(|id| id.to_bytes()[0]).collect();
+        hidden.sort_unstable();
+        let folded = folds.folded.values().map(|fold| fold.steps.len());
+        (folded.collect(), hidden)
+    }
+
+    #[test]
+    fn what_ends_a_line() {
+        let track = TrackId::OUTPUT;
+        let (volume, pan) = (Automated::Volume(track), Automated::Pan(track));
+        let steps = || {
+            vec![
+                step(1, &[(volume, 0., -3.)]),
+                step(2, &[(volume, -3., -6.)]),
+            ]
+        };
+        let nobody: [usize; 0] = [];
+        assert_eq!(folded(steps(), false).0, [2]);
+        assert_eq!(folded(steps(), true).0, nobody, "a conflict");
+        let mut short = steps();
+        short[1].0.unix_ms = PAUSE_MS;
+        assert_eq!(folded(short, false).0, [2], "a short pause");
+
+        type Change = fn(&mut [(HistoryEntry, Vec<MixerEdit>)]);
+        let changes: [(&str, Change); 8] = [
+            ("a long pause", |it| it[1].0.unix_ms = PAUSE_MS + 1),
+            ("two people", |it| {
+                it[1].0.author.person = PersonId::from_bytes([2; 16]);
+            }),
+            ("an agent", |it| {
+                for (entry, _) in it {
+                    entry.author.agent = Some(Agent {
+                        task: 1,
+                        name: "Claude".into(),
+                    });
+                }
+            }),
+            ("the newer one is undone", |it| it[1].0.is_undone = true),
+            ("the older one is undone", |it| it[0].0.is_undone = true),
+            ("the author did not know it", |it| {
+                it[1].1[0].is_crossed = true
+            }),
+            ("an alternative begins", |it| {
+                it[1].0.made_in = ChangeId::from_bytes([9; 16]);
+            }),
+            ("no edit", |it| it[1].0.kind = ChangeKind::Save),
+        ];
+        for (what, change) in changes {
+            let mut steps = steps();
+            change(&mut steps);
+            assert_eq!(folded(steps, false).0, nobody, "{what}");
+        }
+        let both = step(2, &[(volume, -3., -6.), (pan, 0., 1.)]);
+        let one = step(3, &[(volume, -6., -9.)]);
+        let steps = vec![steps().remove(0), both, one];
+        assert_eq!(
+            folded(steps, false).0,
+            nobody,
+            "not all of the same controls"
+        );
+    }
+
+    #[test]
+    fn only_mute_switches_that_are_as_before_leave_no_line() {
+        let [a, b] = [1, 2].map(|raw| Automated::Mute(TrackId::from_raw(raw)));
+        let muted = |of| [(of, 0., 1.)];
+        let heard = |of| [(of, 1., 0.)];
+        let volume = Automated::Volume(TrackId::OUTPUT);
+        let none = (vec![], vec![]);
+        for (steps, expected) in [
+            (vec![muted(a), heard(a)], (vec![], vec![1, 2])),
+            (vec![heard(a), muted(a)], (vec![], vec![1, 2])),
+            (vec![muted(a), heard(a), muted(a)], (vec![], vec![1, 2])),
+            (
+                vec![muted(a), muted(b), heard(a), heard(b)],
+                (vec![], vec![1, 2, 3, 4]),
+            ),
+            (vec![muted(a), muted(b), heard(b)], (vec![], vec![2, 3])),
+            (vec![muted(a), muted(b), heard(a)], none.clone()),
+            (vec![muted(a), [(volume, 0., -3.)], heard(a)], none),
+            // It has been somewhere else, and somebody may want to go there again.
+            (
+                vec![[(volume, 0., -3.)], [(volume, -3., 0.)]],
+                (vec![2], vec![]),
+            ),
+        ] {
+            let what = format!("{steps:?}");
+            let steps = (1..).zip(&steps).map(|(n, moved)| step(n, moved));
+            assert_eq!(folded(steps.collect(), false), expected, "{what}");
+        }
+        let mut undone = vec![step(1, &muted(a)), step(2, &heard(a))];
+        undone
+            .iter_mut()
+            .for_each(|(entry, _)| entry.is_undone = true);
+        assert_eq!(folded(undone, false), (vec![2], vec![]));
     }
 }
