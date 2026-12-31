@@ -66,7 +66,7 @@ const CLOSED: [&str; 12] = [
     "place",
 ];
 
-/// What this computer is called: “Mac”, or “computer” on Linux.
+/// What this computer is called: “Mac”, or “computer” elsewhere.
 const THIS_COMPUTER: &str = "computer";
 
 /// Among how many texts of a message stay English: so many that it is another message.

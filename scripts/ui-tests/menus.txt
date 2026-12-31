@@ -1,11 +1,10 @@
 # scripts/ui-tests/run-one-window.sh target/menus scripts/ui-tests/menus.txt --demo --clips 8
-# F10 opens the menus that Linux has in the window. scripts/test-all.sh leaves this out on a Mac.
+# F10 opens the menus that Windows and Linux have in the window. scripts/test-all.sh leaves this out on a Mac.
 window main
 size 1440,900
 wait-idle
 shot closed.png
 key f10
-key right
 wait-for #menu-item "Save As…"
 shot file.png
 key right

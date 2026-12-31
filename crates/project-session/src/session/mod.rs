@@ -11,9 +11,9 @@ use std::time::Duration;
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
-    ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash,
-    HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId,
-    TrackKind, UndoScope, project_file,
+    Automated, ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field,
+    FileHash, HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks,
+    TrackId, TrackKind, UndoScope, project_file,
 };
 
 use crate::automation::Automation;
@@ -22,8 +22,8 @@ use crate::recording::Recording;
 use crate::sharing::{MissingFiles, Sharing};
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
-    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, file_hash,
-    key_of,
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TrackState,
+    file_hash, key_of,
 };
 use crate::voice_chat::Call;
 use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
@@ -1692,6 +1692,27 @@ impl Session {
                         .iter()
                         .all(|&id| mix.solo.silences(id))),
         }
+    }
+
+    /// The one place that knows it, for all that show a track. Mutes count as they are at this
+    /// moment, on their curve or in a hand. A solo also shuts sends.
+    pub fn silence(&self, track: TrackId) -> Option<Silence> {
+        let project = self.project();
+        let is_off = |send| {
+            let send = project.send(send);
+            send.is_some_and(|it| !self.core.mix.solo.lets_through(it.track, it.to))
+        };
+        let is_shut = |of: Automated| {
+            matches!(of, Automated::Level(send) if is_off(send))
+                || self.value_of(of).is_some_and(|value| of.is_shut_at(value))
+        };
+        if is_shut(Automated::Mute(track)) {
+            return Some(Silence::Muted);
+        }
+        if let Some(stack) = project.silencing_stack(track, is_shut) {
+            return Some(Silence::Stack(stack));
+        }
+        (self.track_state(track).silenced_by_solo).then_some(Silence::Solo)
     }
 
     /// Only for this computer, as everything that is in [`TrackState`].

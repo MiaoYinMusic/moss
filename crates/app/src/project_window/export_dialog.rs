@@ -702,7 +702,7 @@ impl Render for Dialog {
                         _ => {}
                     }
                 }
-                cx.stop_propagation();
+                widgets::keep_key(&event.keystroke, cx);
             }))
             .child(
                 div()
@@ -1337,9 +1337,7 @@ mod names {
         let mut stage = Stage::new(cx);
         let folder = stage.folder.clone();
         std::fs::write(folder.join("Voice.wav"), "old").unwrap();
-        stage
-            .cx
-            .update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        stage.cx.update(|_, cx| crate::app_menu::pretend_x11(cx));
         stage.export_to(&folder);
         // The wait before the first repeat, two more of them, and a new press after a pause.
         for (wait, jobs) in [(660, 0), (40, 0), (40, 0), (2_000, 1)] {

@@ -433,6 +433,15 @@ impl Panels {
         front.is_some_and(|panel| panel.update(cx, press))
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&self, window: &Window, cx: &mut App) -> bool {
+        self.front_in_hand().is_some_and(|front| {
+            front
+                .panel
+                .update(cx, |panel, cx| panel.preset_selection_menu(window, cx))
+        })
+    }
+
     /// Puts back what a hand has taken from a Wave Synth, or closes its open part, or its window.
     /// Returns false if the last press was somewhere else.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {

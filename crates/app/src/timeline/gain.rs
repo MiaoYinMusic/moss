@@ -141,7 +141,8 @@ impl Timeline {
         self.gesture = Some(Gesture::Gain(drag));
     }
 
-    /// As with the Pointer: of a selection, a click leaves only this, and ⇧ takes it out.
+    /// As with the Pointer: of a selection, a click leaves only this. With what adds to a selection,
+    /// it takes this out.
     fn click_regions(&mut self, clicked: &[ClipId], toggle: bool, cx: &mut Context<Self>) {
         let before = &self.before_drag.regions;
         if !clicked.iter().all(|id| before.contains(id)) {

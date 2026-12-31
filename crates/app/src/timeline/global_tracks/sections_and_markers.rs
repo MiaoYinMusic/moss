@@ -253,7 +253,7 @@ impl Timeline {
             self.select_box(under.id, false, cx);
             return cx.emit(RenameGlobal);
         }
-        let extends = modifiers.shift && !modifiers.alt;
+        let extends = widgets::adds_to_selection(modifiers) && !modifiers.alt;
         let deselects = extends && self.is_box_selected(under.id);
         if !self.is_box_selected(under.id) {
             self.select_box(under.id, extends, cx);
@@ -304,12 +304,13 @@ impl Timeline {
             return 0;
         };
         let time = &sections[i].time;
-        let least = self.grid.division_length();
+        let bars = self.document.read(cx).project().bars();
+        let least_at = |tick| self.grid.division_in(bars.at(tick).signature);
         let tick = time.end as f64 + self.tick_under(drag.now) - drag.pressed_tick;
         let next = sections.get(i + 1);
-        let latest = next.map_or(MAX_TIME, |next| next.time.end - least);
+        let latest = next.map_or(MAX_TIME, |next| next.time.end - least_at(next.time.end - 1));
         let end = self.snapped(tick, drag.modifiers, cx);
-        end.min(latest).max(time.start + least) - time.start
+        end.min(latest).max(time.start + least_at(time.start)) - time.start
     }
 
     /// Before which section the selected ones would go: `None` for the end.
@@ -428,7 +429,7 @@ impl Timeline {
                 if let Some(it) = grabbed.iter().find(|it| it.id == drag.grabbed) {
                     self.go_to(it.time.start, cx);
                 }
-            } else if !modifiers.shift {
+            } else if !widgets::adds_to_selection(modifiers) {
                 self.select_box(drag.grabbed, false, cx);
             }
             return;

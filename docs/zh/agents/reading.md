@@ -36,7 +36,7 @@
 | `waveform` | 音频片段 `region`，想看细一点就再给 `from` 和 `to`。读取合成片段时，只需这个范围内用到的录音就绪。最多 100 行 `rows`，每行一样长，给出位置和这一段里最低、最高的采样值（-1 到 1，未计增益和淡变）。只要片段用到的某个已就绪录音左右声道不同，`stereo` 就为 true，每行先列左声道，再列右声道，次序见 `columns`。其他情况下，每行只列一对采样值。循环只列第一遍 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults`。把 `read takes` 里的序号交给 [`audition_take`](mcp.md#本机走带)，让用户试听这个分段 |
 
-[堆栈](editing.md#同时改几条通道条)的主轨道和子轨道可用 `read project` 查看。每条轨道有 `stack`，主轨道有 `stack_kind` 和 `subtracks`，文件夹堆栈里的轨道另给 `effective_volume_db`。
+[堆栈](editing.md#同时改几条通道条)的主轨道和子轨道可用 `read project` 查看。每条轨道有 `stack`，主轨道有 `stack_kind` 和 `subtracks`，文件夹堆栈里的轨道另给 `effective_volume_db`。`muted` 只说轨道自己的静音。轨道自己没有静音，却因为外面的堆栈静音而没有声音时，`muted_by` 给出那个堆栈。
 
 轨道带 `freeze` 时，说明它在这台 Mac 上[冻结](editing.md#冻结轨道)了（`frozen`）、正在冻结（`freezing`），或者冻结以后变过、又由插件播放（`changed`）。`read strip` 也给出这一项。
 

@@ -16,7 +16,8 @@ use moss_project_model::{
     SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::{
-    FreezeState, Session, instrument_presets::PresetsOfSlots, presets, wave_synth::is_off_point,
+    FreezeState, Session, Silence, instrument_presets::PresetsOfSlots, presets,
+    wave_synth::is_off_point,
 };
 use serde_json::{Map, Value, json};
 
@@ -828,6 +829,9 @@ fn strip(
     }
     if track.muted {
         about["muted"] = json!(true);
+    }
+    if let Some(Silence::Stack(stack)) = session.silence(track.id) {
+        about["muted_by"] = json!(names.of(Thing::Track(stack)));
     }
     if let Some(output) = track.output {
         about["output"] = json!(names.of(Thing::Track(output)));

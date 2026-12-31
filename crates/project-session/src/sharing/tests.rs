@@ -16,6 +16,7 @@ use crate::{LiveEvent, Session};
 
 mod alternatives;
 mod apart;
+mod readable;
 mod settling;
 mod take_backs;
 
@@ -712,6 +713,162 @@ fn what_cannot_be_read_ends_the_sharing() {
         rig.tick();
         assert_eq!(rig.sharing().unsent, 1);
     }
+}
+
+#[test]
+fn everybody_goes_on_after_the_owner_has_cut_what_nobody_can_read() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, server, relay) = on_server();
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_tls_options(relay.options());
+    b.join(&a.sharing().invite.clone().unwrap());
+    until([&mut a, &mut b], "Ben is there", |[a, b]| {
+        a.sharing().unsent == 0 && b.sharing().unsent == 0 && a.editor().seen() == b.editor().seen()
+    });
+    let seen = a.editor().seen();
+    let newer = moss_sharing::Change {
+        id: [7; 16],
+        author: [8; 16],
+        bytes: vec![99, 1, 2, 3],
+    };
+    b.sharing.client.as_ref().unwrap().send(newer).unwrap();
+    until([&mut a, &mut b], "nobody can go on", |rigs| {
+        let mut rigs = rigs.iter();
+        rigs.all(|it| matches!(it.sharing().status, SharingStatus::Refused(_)))
+    });
+    for rig in [&mut a, &mut b] {
+        assert!(refusal(rig).contains("Update Moss"), "{}", refusal(rig));
+        rig.edit(|editor| editor.add_track(TrackKind::Audio, "Mine", None))
+            .unwrap();
+    }
+
+    let (port, root) = (server.address().port(), a.folder().join("relay"));
+    drop(server);
+    let projects = fs::read_dir(&root)
+        .unwrap()
+        .map(|it| it.unwrap().file_name());
+    let project = (projects.filter_map(|name| name.into_string().ok()))
+        .find(|name| name.len() == 32)
+        .unwrap();
+    let mut history = moss_sharing::History::open(&root, &project).unwrap();
+    let first = history.first_unreadable().unwrap();
+    assert_eq!(first, Some(seen + 1));
+    history.cut_before(seen + 1).unwrap();
+    let _server = moss_sharing::Server::start(&root, port).unwrap();
+    for rig in [&mut a, &mut b] {
+        rig.begin_share().unwrap();
+    }
+    until([&mut a, &mut b], "both have all", |rigs| {
+        let mut rigs = rigs.iter();
+        rigs.all(|it| it.project().track_count() == 2 && it.sharing().unsent == 0)
+    });
+    assert_eq!(a.project(), b.project());
+}
+
+/// The server reads each change before it numbers it, but in its own way.
+#[test]
+fn a_server_takes_songs_of_all_released_versions() {
+    let model = std::path::Path::new("../project-model/src/tests/fixtures");
+    let own = std::path::Path::new("tests/fixtures");
+    let mut songs = 0;
+    for folder in [
+        model.join("0.2.8"),
+        model.join("0.2.10"),
+        model.join("0.2.11"),
+        model.join("0.2.13"),
+        own.join("0.2.1"),
+        own.join("0.2.13"),
+        own.join("travelled/song"),
+    ] {
+        for file in fs::read_dir(folder).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_none_or(|it| it != "log") {
+                continue;
+            }
+            let mut a = Rig::without_project("Anna");
+            fs::create_dir_all(a.song()).unwrap();
+            fs::copy(&file, a.song().join("changes.log")).unwrap();
+            a.open();
+            // The numbers in it are those of another server.
+            let copy = a.folder().join("Copy.moss");
+            a.save_as_it_is(&copy).unwrap();
+            a.share().unwrap();
+            let mut b = Rig::without_project("Ben");
+            b.join(&a.sharing().invite.clone().unwrap());
+            until([&mut a, &mut b], "both have all", |[a, b]| {
+                let unsent = a.sharing().unsent + b.sharing().unsent;
+                unsent == 0 && a.editor().seen() == b.editor().seen()
+            });
+            assert!(a.project() == b.project(), "{}", file.display());
+            assert!(a.editor().seen() > 1, "{}", file.display());
+            songs += 1;
+        }
+    }
+    assert!(songs >= 22, "{songs}");
+}
+
+/// A change with the last time that every Moss still reads.
+fn from_the_end_of_time() -> Change {
+    let mut change = changes().swap_remove(0);
+    let mut id = change.id.to_bytes();
+    id[..8].copy_from_slice(&(1_u64 << 62).to_be_bytes());
+    change.id = ChangeId::from_bytes(id);
+    change
+}
+
+/// Then it is like any other song.
+#[test]
+fn a_song_with_a_change_from_the_end_of_time_can_be_shared_again() {
+    let late = from_the_end_of_time();
+    let mut a = Rig::new("Anna");
+    a.edit(|editor| editor.add_track(TrackKind::Audio, "Zero", None))
+        .unwrap();
+    let number = a.editor().seen() + 1;
+    a.core.editor.receive([(number, late)]).unwrap();
+    let copy = a.folder().join("Copy.moss");
+    a.save_as(&copy).unwrap();
+    a.share().unwrap();
+    let mut b = Rig::without_project("Ben");
+    b.join(&a.sharing().invite.clone().unwrap());
+    for name in ["Two", "Three"] {
+        for rig in [&mut a, &mut b] {
+            rig.edit(|editor| editor.add_track(TrackKind::Audio, name, None))
+                .unwrap();
+        }
+    }
+    until([&mut a, &mut b], "both have all", |rigs| {
+        let mut rigs = rigs.iter();
+        rigs.all(|it| it.project().track_count() == 6 && it.sharing().unsent == 0)
+    });
+    assert_eq!(a.project(), b.project());
+}
+
+/// It reaches nobody, so nobody else has to do anything about it.
+#[test]
+fn a_change_from_the_end_of_time_only_ends_the_sharing_of_who_sends_it() {
+    let mut a = shared();
+    let mut b = Rig::without_project("Ben");
+    b.join(&a.sharing().invite.clone().unwrap());
+    until([&mut a, &mut b], "Ben is there", |[_, b]| {
+        b.sharing().unsent == 0
+    });
+    let late = from_the_end_of_time();
+    let sent = moss_sharing::Change {
+        id: late.id.to_bytes(),
+        author: late.author.person.to_bytes(),
+        bytes: late.to_bytes(),
+    };
+    b.sharing.client.as_ref().unwrap().send(sent).unwrap();
+    until([&mut a, &mut b], "Ben hears why", |[_, b]| {
+        matches!(b.sharing().status, SharingStatus::Refused(_))
+    });
+    assert!(refusal(&b).contains("Save As"), "{}", refusal(&b));
+    a.edit(|editor| editor.add_track(TrackKind::Audio, "Mine", None))
+        .unwrap();
+    a.until("it goes on", |session| session.sharing().unsent == 0);
+    assert_eq!(a.project().track_count(), 1);
 }
 
 /// Play and stop right after each other: when the server answers to play, I have

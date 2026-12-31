@@ -33,7 +33,6 @@ pub struct Selection {
 pub struct TrackState {
     pub soloed: bool,
     pub armed: bool,
-    pub silenced: bool,
 }
 
 /// What new tracks get on this computer only.
@@ -424,7 +423,7 @@ impl Workspace {
         {
             let range: Vec<_> = order[a.min(b)..=a.max(b)].iter().map(|t| t.id).collect();
             self.select_tracks(anchor, &range, m.alt, cx);
-        } else if m.platform {
+        } else if m.secondary(cx) {
             let mut ids = self.session().selected_tracks();
             if ids.contains(&id) {
                 if ids.len() == 1 {
@@ -645,7 +644,6 @@ impl Workspace {
         let state = self.session().track_state(track);
         TrackState {
             soloed: state.soloed,
-            silenced: state.silenced_by_solo,
             armed: state.armed,
         }
     }

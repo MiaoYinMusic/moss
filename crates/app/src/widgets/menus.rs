@@ -36,10 +36,10 @@ impl Render for Tooltip {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) use crate::app_menu_linux::is_open as menu_strip_is_open;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use crate::app_menu::is_open as menu_strip_is_open;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn menu_strip_is_open(_: &Window, _: &App) -> bool {
     false
 }

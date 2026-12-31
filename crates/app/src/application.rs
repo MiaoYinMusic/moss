@@ -323,6 +323,12 @@ impl Application {
         self.is_busy || self.checking.is_some()
     }
 
+    /// Forgets the song that is being looked at, and the one chosen meanwhile.
+    fn open_nothing(&mut self) {
+        self.checking = None;
+        self.pending_open = None;
+    }
+
     fn setup(&self, cx: &App) -> Setup {
         let mut preferences = self.settings.read(cx).preferences();
         if let Some(frames) = self.args.buffer_frames {
@@ -612,7 +618,7 @@ fn perform_event(event: StartEvent, queue_if_busy: bool, cx: &mut App) {
     match event {
         StartEvent::Close => {
             let program = cx.global_mut::<Application>();
-            program.checking = None;
+            program.open_nothing();
             if program.project.is_none() && !program.is_busy {
                 return ask_to_end(Leaving::Quit, cx, end);
             }
@@ -1373,10 +1379,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
                     show_alternatives(&workspace, cx);
                 }
                 Err(error) => {
-                    #[cfg(not(target_os = "linux"))]
-                    let problem = t!("macOS could not open the window. {error}", error);
-                    #[cfg(target_os = "linux")]
-                    let problem = t!("The window could not be opened. {error}", error);
+                    let problem = window_open_failed(error);
                     return show_start(Some(problem), cx);
                 }
             }
@@ -1387,6 +1390,14 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+fn window_open_failed(error: impl std::fmt::Display) -> String {
+    if cfg!(target_os = "macos") {
+        t!("macOS could not open the window. {error}", error)
+    } else {
+        t!("The window could not be opened. {error}", error)
+    }
 }
 
 fn activate_project(cx: &mut App) {
@@ -1424,7 +1435,7 @@ pub fn close_project(cx: &mut App) {
     ask_to_leave(Leaving::Close, cx, |cx| {
         let program = cx.global_mut::<Application>();
         if program.project.is_some() && !program.is_busy {
-            program.checking = None;
+            program.open_nothing();
             let told = close_window(cx).unwrap_or_else(Some);
             show_start(told, cx);
         }
@@ -1657,8 +1668,7 @@ fn restart_as(is_update: bool, cx: &mut App) {
 
 pub fn quit_now(cx: &mut App) {
     let program = cx.global_mut::<Application>();
-    program.checking = None;
-    program.pending_open = None;
+    program.open_nothing();
     let (Ok(Some(problem)) | Err(problem)) = close_session(cx) else {
         return end(cx);
     };
@@ -1807,6 +1817,16 @@ mod tests {
                 .as_ref()
                 .map(|start| start.0)
         })
+    }
+
+    #[test]
+    fn a_window_error_names_macos_only_on_a_mac() {
+        let expected = if cfg!(target_os = "macos") {
+            "macOS could not open the window. No display."
+        } else {
+            "The window could not be opened. No display."
+        };
+        assert_eq!(window_open_failed("No display."), expected);
     }
 
     #[gpui::test]
@@ -3811,6 +3831,40 @@ mod tests {
             perform(StartEvent::Open { path }, cx);
             close_project(cx);
         });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        assert!(start_window(cx).is_some());
+    }
+
+    #[gpui::test]
+    fn closing_also_forgets_what_was_chosen_during_a_check(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        for name in ["Three", "Two", "One"] {
+            new_project(&rig, name, cx);
+        }
+        let choose_two_songs = |cx: &mut App| {
+            for name in ["Two.moss", "Three.moss"] {
+                let path = rig.folder().join(name);
+                perform(StartEvent::Open { path }, cx);
+            }
+        };
+
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            choose_two_songs(cx);
+            perform(StartEvent::Close, cx);
+        });
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+
+        cx.update(|cx| {
+            choose_two_songs(cx);
+            close_project(cx);
+        });
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
         cx.run_until_parked();
         assert_eq!(open_project_name(cx), None);
         assert!(start_window(cx).is_some());

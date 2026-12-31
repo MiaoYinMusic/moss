@@ -64,6 +64,8 @@ thread_local! {
     pub(crate) static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many regions of closed stacks have been looked at to paint them.
     pub(crate) static OVERVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often a stack has been asked for the color of its bar.
+    pub(crate) static BARS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The regions as a drag shows them, in the order in which they are painted.
@@ -249,6 +251,7 @@ pub struct Band {
     offset: BandOffset,
     now: Pt,
     extend: bool,
+    seeks_on_click: bool,
     /// The view and corner at the last selection, if it has moved.
     view: Viewport,
     last_corner: Option<(Pt, Option<TrackId>)>,
@@ -1036,7 +1039,8 @@ impl Timeline {
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
         } else {
-            if !m.shift {
+            let extend = widgets::adds_to_selection(m);
+            if !extend {
                 self.select(track, vec![], cx);
             }
             let y = f32::from(self.lane_position(p).y);
@@ -1056,7 +1060,8 @@ impl Timeline {
                 row,
                 offset,
                 now: p,
-                extend: m.shift,
+                extend,
+                seeks_on_click: m.shift,
                 view: self.viewport,
                 last_corner: None,
             }));
@@ -1072,17 +1077,18 @@ impl Timeline {
     ) -> bool {
         let w = self.document.read(cx);
         let selected = clicked.iter().all(|&id| w.is_selected(id));
+        let extend = widgets::adds_to_selection(m);
         let ids = if selected {
             w.selection().regions.clone()
         } else {
             let mut ids = w.with_partners(clicked.iter().copied());
-            if m.shift && !m.alt {
+            if extend && !m.alt {
                 ids.splice(0..0, w.selection().regions.iter().copied());
             }
             ids
         };
         self.select(Some(track), ids, cx);
-        selected && m.shift
+        selected && extend
     }
 
     fn start_region_drag(
@@ -1204,7 +1210,7 @@ impl Timeline {
             if changed {
                 self.move_band(band, band.now, cx);
             }
-        } else if band.extend {
+        } else if band.seeks_on_click {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),
                 cx,

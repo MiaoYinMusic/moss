@@ -24,4 +24,4 @@
 | [moss-sharing-network](sharing-network/README.zh-CN.md) | 让不同网络里的 Moss 直接连到共享服务器，必要时通过中继连接。 |
 | [测试共用代码](test-support/README.zh-CN.md) | 几个 crate 的测试共用的代码，不在 Moss 里。 |
 
-在 Linux 和 Windows 上，有些模块用同目录下的另一个文件代替 macOS 的实现，例如用 `name_linux.rs` 代替 `name.rs`。上级模块里的 `#[cfg_attr(…, path = "…")]` 一行选定这个文件。这一行里写着 `not(target_os = "macos")` 时，Windows 也用 Linux 的文件。voice-chat 里由 `opus/linux.rs` 代替 `opus` 模块。用 `rg 'cfg_attr\(.*path' crates -g '*.rs'` 可以找到这些地方。app 里还有两个只在 Linux 上使用、没有对应 macOS 文件的模块：`app/src/menus/app_menu_linux.rs` 在窗口里画出菜单栏，`app/src/commands/keys_linux.rs` 把 Mac 的键盘命令换成 Linux 上的按键。
+在 Linux 和 Windows 上，有些模块用同目录下的另一个文件代替 macOS 的实现，例如用 `name_linux.rs` 代替 `name.rs`。上级模块里的 `#[cfg_attr(…, path = "…")]` 一行选定这个文件。这一行里写着 `not(target_os = "macos")` 时，Windows 也用 Linux 的文件。voice-chat 里由 `opus/linux.rs` 代替 `opus` 模块。用 `rg 'cfg_attr\(.*path' crates -g '*.rs'` 可以找到这些地方。app 里还有两个只在 Windows 和 Linux 上使用、没有对应 macOS 文件的模块：`app/src/menus/app_menu.rs` 在窗口里画出菜单栏，`app/src/commands/keys_pc.rs` 把 Mac 的键盘命令换成 PC 上的按键。

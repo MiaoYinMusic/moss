@@ -74,7 +74,7 @@ async fn answer<T, E>(
             #[cfg(target_os = "linux")]
             cx.update(|cx| {
                 let key = if chosen.is_some() { "enter" } else { "escape" };
-                crate::app_menu_linux::key_is_down(key, cx);
+                crate::app_menu::key_is_down(key, cx);
             });
             Ok(chosen)
         }
@@ -153,17 +153,17 @@ fn prompt(
     cx.spawn(async move |_| answer.await.ok())
 }
 
-#[cfg(not(target_os = "linux"))]
 fn panel_failed(error: impl std::fmt::Display) -> String {
-    t!("macOS could not open its file panel. {error}", error)
-}
-
-#[cfg(target_os = "linux")]
-fn panel_failed(error: impl std::fmt::Display) -> String {
-    t!(
-        "The desktop could not open its file chooser. {error}",
-        error
-    )
+    if cfg!(target_os = "macos") {
+        t!("macOS could not open its file panel. {error}", error)
+    } else if cfg!(windows) {
+        t!("Windows could not open its file dialog. {error}", error)
+    } else {
+        t!(
+            "The desktop could not open its file chooser. {error}",
+            error
+        )
+    }
 }
 
 /// GPUI gives Escape only to a button that says “Cancel”, if nobody tells it which one it is.
@@ -194,7 +194,7 @@ pub(crate) fn question(
 ) -> RenderablePromptHandle {
     // The key that is down may have opened this, and X11 does not say that it repeats.
     #[cfg(target_os = "linux")]
-    crate::app_menu_linux::use_up_key(cx);
+    crate::app_menu::use_up_key(cx);
     // The song does not always hear then that the key of a note comes up, whichever window asks.
     let windows = cx.windows().into_iter();
     for window in windows.filter_map(|window| window.downcast::<ProjectWindow>()) {
@@ -222,7 +222,7 @@ struct Question {
 impl Question {
     /// As on a Mac, Return is for the first button and Escape for Cancel.
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
+        widgets::keep_key(&event.keystroke, cx);
         let answer = match event.keystroke.key.as_str() {
             "enter" if !widgets::is_held(event, cx) => Some(0),
             "escape" if !widgets::is_held(event, cx) => {
@@ -232,7 +232,7 @@ impl Question {
         };
         if let Some(answer) = answer {
             #[cfg(target_os = "linux")]
-            crate::app_menu_linux::use_up_key(cx);
+            crate::app_menu::use_up_key(cx);
             cx.emit(PromptResponse(answer));
         }
     }
@@ -285,5 +285,17 @@ mod tests {
         for english in ["OK", "Cancel", "Discard"] {
             assert_eq!(button(english, english), english.into());
         }
+    }
+
+    #[test]
+    fn the_file_dialog_error_names_the_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            "macOS could not open its file panel. No display."
+        } else if cfg!(windows) {
+            "Windows could not open its file dialog. No display."
+        } else {
+            "The desktop could not open its file chooser. No display."
+        };
+        assert_eq!(panel_failed("No display."), expected);
     }
 }

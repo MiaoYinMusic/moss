@@ -49,6 +49,16 @@ The server has six jobs.
 
 Each Mac merges documents and renders audio locally.
 
+**A change gets a number only if everybody can read it.** The server cannot take a change out of a history again, and whoever cannot read one stops there, because leaving it out would make another song of it. So `Log::append` reads each new change as far as `Change::from_bytes` does and refuses one that is damaged. [change_check.rs](../../../crates/sharing/src/change_check.rs) does it on its own, because the server knows nothing of the project model. A test in `project-session` shares songs of all released versions through it, and another one compares both readers with many damaged changes. What somebody has done in an alternative stands behind a change that does nothing. The server reads that, too, or nobody could go on in that alternative. Only whoever shares a song may bring one that has such an alternative already. A format that is newer than the server passes unread. If nobody can read a change all the same, `moss-server --history` finds it and [ends the history before it](../guide/sharing-server-linux.md#if-nobody-can-read-a-change).
+
+**A change leaves time for all later ones.** The later change wins, so there must always be a later time. No clock shows one after the year 3084, and nobody makes four billion changes before the others have them. The server refuses a change from far behind that. This also keeps songs editable for people with an older Moss, while a newer one [sees to it itself](project-model.md#when-two-people-edit-at-once). Whoever shares a song brings all that is in it, so a song that has such a change already can be shared again.
+
+**Files leave the last part of every limit to edits.** That is a twentieth of the limit, but at most 200 MB per project and 1 GB for the whole server. Nothing takes a finished file away, so otherwise a few long recordings would also stop the edits of everybody until the server has more space.
+
+**A place is free as soon as the line is gone,** also while the server still checks a large file from it. Up to eight such checks go on without a place. Whoever only waits for the check of another connection stops waiting.
+
+**At the entry point, nobody waits for a place either.** When more than 128 connections have not said yet what they want, the one goes that has been silent for longest. At most 12 invitations and keys are looked up on the disk at once, and none of somebody who has gone meanwhile. Those that the network process passes on have places of their own: 96 through the relay and 128 of the older kind.
+
 ## Who is where
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.

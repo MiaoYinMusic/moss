@@ -751,7 +751,7 @@ impl Render for ShareDialog {
                 if event.keystroke.key == "escape" && !widgets::is_held(event, cx) {
                     this.cancel(cx);
                 }
-                cx.stop_propagation();
+                widgets::keep_key(&event.keystroke, cx);
             }))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))

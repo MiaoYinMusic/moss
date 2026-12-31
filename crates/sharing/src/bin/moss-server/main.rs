@@ -15,8 +15,10 @@ mod isolation;
 const GB: u64 = 1_000_000_000;
 const USAGE: &str = "Usage: moss-server <folder> <port or IP:port> [--direct [--direct-lookup none|iroh]] [--key-file <file>] [--max-gb <n>] [--reserve-gb <n>] [--project-gb <n>] [--project-changes <n>] [--project-connections <n>]
        moss-server --check <IP:port>
+       moss-server --history <folder> <project> [--cut-before <change>]
 Defaults are 50 GB for the folder, 5 GB kept free, and 10 GB, 1,000,000 changes and 8 connections (1–31) per project.
-The check waits up to 5 seconds for a protocol 2 reply.";
+The check waits up to 5 seconds for a protocol 2 reply.
+The history of a project can only be read or cut while the server is stopped.";
 
 struct Options {
     direct: Option<Lookup>,
@@ -103,6 +105,38 @@ fn options(mut args: impl Iterator<Item = OsString>) -> io::Result<Options> {
     })
 }
 
+/// Says what is in the history of a project, or cuts it. A project has the name of its folder,
+/// or how that begins.
+fn history(args: &[OsString]) -> io::Result<String> {
+    let usage = || {
+        io::Error::other("Usage: moss-server --history <folder> <project> [--cut-before <change>]")
+    };
+    let (folder, project, cut) = match args {
+        [folder, project] => (folder, project, None),
+        [folder, project, flag, number] if flag == "--cut-before" => {
+            let number = number.to_str().and_then(|it| it.parse::<u64>().ok());
+            (folder, project, Some(number.ok_or_else(usage)?))
+        }
+        _ => return Err(usage()),
+    };
+    let project = project.to_str().ok_or_else(usage)?;
+    let mut history = moss_sharing::History::open(folder.as_ref(), project)?;
+    let count = history.count();
+    if let Some(number) = cut {
+        let rest = history.cut_before(number)?;
+        return Ok(format!(
+            "Kept {} of {count} changes. The others are in {rest}.",
+            number - 1
+        ));
+    }
+    Ok(match history.first_unreadable()? {
+        None => format!("This version can read the whole history. Changes: {count}."),
+        Some(number) => format!(
+            "This version cannot read change {number} of {count}. If somebody uses a newer Moss, update the server and look again."
+        ),
+    })
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -165,6 +199,10 @@ fn run() -> io::Result<()> {
             ))
         })?;
         println!("Moss sharing server ready at {address}.");
+        return Ok(());
+    }
+    if args.peek().is_some_and(|s| s == "--history") {
+        println!("{}", history(&args.skip(1).collect::<Vec<_>>())?);
         return Ok(());
     }
     let args = options(args)?;

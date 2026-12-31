@@ -169,7 +169,7 @@ gpui::actions!(daw, [ToggleGroups]);
 struct GroupCommands;
 impl gpui::Global for GroupCommands {}
 
-fn install_groups(cx: &mut App) {
+pub(crate) fn install_groups(cx: &mut App) {
     if cx.has_global::<GroupCommands>() {
         return;
     }
@@ -647,7 +647,7 @@ pub(crate) mod examples {
     };
     use crate::project_window::inspector::{Quantize, RegionData};
     use moss_project_model::Tap;
-    use moss_project_session::AutomationMode;
+    use moss_project_session::{AutomationMode, Silence};
 
     pub fn catalog() -> Rc<PluginCatalog> {
         Rc::new(PluginCatalog {
@@ -800,9 +800,12 @@ pub(crate) mod examples {
             color: theme::track(i).wave,
             volume_db: [-6.5, -1., 0., -15., 2., f32::NEG_INFINITY, -3., 0.][i],
             pan: [-0.4, 0., 0., 0.75, -1., 1., -0.15, 0.][i],
-            muted: i == 3,
+            silence: match i {
+                3 => Some(Silence::Muted),
+                4 => Some(Silence::Solo),
+                _ => None,
+            },
             soloed: i == 2,
-            silenced_by_solo: i == 4,
             monitoring: false,
             armed: (kind == StripKind::Audio).then_some(i == 1),
             input: (kind == StripKind::Audio).then(moss_project_model::InputChannels::default),

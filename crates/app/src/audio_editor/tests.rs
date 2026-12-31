@@ -652,6 +652,41 @@ fn a_slip_on_a_note_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
     }
 }
 
+/// Eighth triplets have no lines in 6/8, sixteenth triplets have. The song begins in 4/4, but
+/// where the note is counts.
+#[gpui::test]
+fn the_keys_move_a_pitch_by_a_beat_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let signature = moss_project_model::TimeSignature::new(6, 8);
+    let before_the_note = TICKS_PER_QUARTER / 4;
+    (rig.project.set_signature(before_the_note, signature)).unwrap();
+    rig.turn_on_flex_pitch();
+    let note = rig.read(|e| {
+        let r = e.region(DRUMS).unwrap();
+        let first = r.notes().next().unwrap();
+        e.bar(r, first, 0)
+    });
+    rig.click(note.center(), 1);
+    rig.take();
+    // An eighth lasts a quarter of a second.
+    for (division, frames) in [(12, 12_000), (24, 4_000)] {
+        rig.editor
+            .update(rig.cx, |editor, cx| editor.set_division(division, cx));
+        (rig.cx).simulate_keystrokes(&crate::commands::pressed("alt-right"));
+        let events = rig.take();
+        let [
+            AudioEvent::Pitch {
+                action: PitchAction::Move(way, ..),
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*way, frames, "/{division}");
+    }
+}
+
 #[gpui::test]
 fn without_flex_a_press_changes_nothing(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -980,6 +1015,43 @@ fn of_two_regions_the_one_that_is_heard_is_taken(cx: &mut TestAppContext) {
     assert_eq!(rig.read(|e| chosen(e, shared)), Some(copy));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_in_the_audio_editor_asks_to_toggle_the_region(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let pieces = rig.project.slice_clip(DRUMS, &[42_000]).unwrap();
+    let [a, b] = pieces[..] else {
+        panic!("{pieces:?}");
+    };
+    rig.show(&[a, b]);
+    let at = rig.at(12_000, 0.75);
+    rig.cx.simulate_click(at, Modifiers::control());
+    let toggle = AudioEvent::Select {
+        clip: a,
+        extend: true,
+    };
+    assert_eq!(rig.take(), std::slice::from_ref(&toggle));
+    rig.show(&[b]);
+    rig.cx.simulate_click(at, Modifiers::control());
+    assert_eq!(rig.take(), [toggle]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_wheel_zooms_the_audio_editor(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let position = rig.read(|e| e.areas.lane.center());
+    let before = rig.read(|e| e.viewport.ticks_per_px());
+    rig.cx.simulate_event(ScrollEvent {
+        position,
+        modifiers: Modifiers::control(),
+        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+        touch_phase: TouchPhase::Started,
+        ..Default::default()
+    });
+    assert!(rig.read(|e| e.viewport.ticks_per_px()) < before);
+}
+
 #[gpui::test]
 fn a_click_on_one_of_several_regions_chooses_it(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -1096,6 +1168,15 @@ fn q_takes_the_grid_that_was_chosen(cx: &mut TestAppContext) {
         .update(rig.cx, |editor, _| editor.grid.snap = Snap::Beat);
     rig.cx.dispatch_action(crate::commands::Quantize);
     assert_eq!(rig.take(), [AudioEvent::Quantize(TICKS_PER_QUARTER)]);
+
+    // Eighth triplets have no lines in 6/8, but Q still means them.
+    let signature = moss_project_model::TimeSignature::new(6, 8);
+    rig.project.set_signature(0, signature).unwrap();
+    rig.show(&[DRUMS]);
+    rig.editor
+        .update(rig.cx, |editor, _| editor.grid.snap = Snap::Division);
+    rig.cx.dispatch_action(crate::commands::Quantize);
+    assert_eq!(rig.take(), [AudioEvent::Quantize(division)]);
 }
 
 #[gpui::test]
@@ -1146,6 +1227,22 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
             action: PitchAction::Shift(13),
             notes
         }] if notes.len() == 2 && notes[1].shift == -45));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_flex_pitch_note_without_changing_other_notes(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let [(a, first), (b, second)] = rig.notes(DRUMS)[..] else {
+        panic!("the drums have two notes here");
+    };
+    rig.click(first, 1);
+    rig.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(rig.chosen(), [a, b]);
+    rig.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(rig.chosen(), [a]);
+    assert!(rig.take().is_empty());
 }
 
 #[gpui::test]
@@ -1349,13 +1446,30 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         .collect();
     assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     {
-        // Super is the key of the desktop, and Ctrl+Alt stands for the Control of a Mac.
+        // AltGr and Super do not edit notes.
         let others = "ctrl-alt-up ctrl-alt-shift-down ctrl-alt-left super-alt-up super-j";
         rig.cx.simulate_keystrokes(others);
         assert_eq!(rig.take(), []);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn shift_i_leaves_the_pitch_scissors_alone(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    rig.show(&[DRUMS]);
+    let [(_, at), _] = rig.notes(DRUMS)[..] else {
+        panic!("the drums have two notes here");
+    };
+    rig.click(at, 1);
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("ctrl-i"));
+    assert!(!rig.read(|e| e.pitch.scissors));
+    rig.cx.simulate_keystrokes("i");
+    assert!(rig.read(|e| e.pitch.scissors));
 }
 
 #[gpui::test]

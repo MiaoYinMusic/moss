@@ -71,7 +71,7 @@ target/release/moss
 
 ### 在 Windows 上编译
 
-装好 rustup，在仓库根目录运行 `cargo build --locked -p moss`。在 PowerShell 中用 `.\target\debug\moss.exe --version` 检查生成的程序。默认配置文件夹是 `%LOCALAPPDATA%\Moss`。Windows 目前还不能读取音频文件或录制音频。
+Windows 支持也在早期。Moss 能编译、打开和播放，但缺少的功能和 Linux 上一样，也还没有安装程序。怎么编译、哪些能用，见 [Windows 指南](docs/zh/guide/windows.md)。
 
 ### 第一次打开
 

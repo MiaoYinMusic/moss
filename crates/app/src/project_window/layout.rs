@@ -17,9 +17,9 @@ pub const SIDE_WIDTH: f32 = 280.0;
 /// The name of the song and its alternatives. On a Mac, this is the title bar.
 pub const TITLE_ROW_HEIGHT: f32 = 28.0;
 /// The menus, above everything else. Elsewhere they are not in the window.
-#[cfg(target_os = "linux")]
-pub const MENUS_HEIGHT: f32 = crate::app_menu_linux::STRIP_HEIGHT;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(target_os = "macos"))]
+pub const MENUS_HEIGHT: f32 = crate::app_menu::STRIP_HEIGHT;
+#[cfg(target_os = "macos")]
 pub const MENUS_HEIGHT: f32 = 0.0;
 pub const BELOW_TITLE_ROW: f32 = MENUS_HEIGHT + TITLE_ROW_HEIGHT;
 pub const CONTROL_BAR_HEIGHT: f32 = 56.0;
