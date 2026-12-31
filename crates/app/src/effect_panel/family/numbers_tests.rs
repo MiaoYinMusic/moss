@@ -8,6 +8,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::{Picture, Wants};
 use moss_effects::{Kind, Unit};
 use moss_project_model::chord_start;
+use parts::over::{Card, Line};
 use tests::{drag, key, page_key};
 
 const VOICES: [u16; 2] = [1, 2];
@@ -264,6 +265,34 @@ fn a_menu_that_stands_for_two_knobs_turns_both_in_one_step(cx: &mut TestAppConte
     panels.update(cx, |panels, cx| panels.set_values(7, &values, cx));
     cx.run_until_parked();
     assert_eq!(numbers(cx, &panels), [(MENU, 3.)].into());
+}
+
+#[gpui::test]
+fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestAppContext) {
+    static CARD: Card = Card {
+        name: crate::widgets::words::Text("Chords"),
+        columns: |_| vec![vec![Line::Item(0, "Major".into())]],
+        height: 26.,
+        chosen: |_, _| None,
+        draw: |_, _, _| div(),
+        choose: |_, _, _| (),
+        head: |_, _| div(),
+        free: |_| Vec::new(),
+    };
+    let song = data(MidiEffect::Chord, &stored(60, &[50, 57]));
+    let (panels, cx) = open(cx, song, &CHORD);
+    while name_in_focus(cx) != "Voice 2" {
+        assert!(page_key(cx, &panels, &key("tab")));
+    }
+    let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+    let toggle = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| panel.update(cx, |panel, cx| panel.toggle_card(&CARD, w, cx)));
+        cx.run_until_parked();
+    };
+    toggle(cx);
+    assert_eq!(name_in_focus(cx), "Chords");
+    toggle(cx);
+    assert_eq!(name_in_focus(cx), "Voice 2");
 }
 
 #[gpui::test]

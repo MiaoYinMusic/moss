@@ -151,10 +151,11 @@ impl Panel {
         let before = match self.layers.card.take() {
             Some(open) => open.before,
             None => {
-                let params = self.parameters.read(cx);
-                let focus = w.focused(cx).filter(|_| params.has_focus(w));
+                let is_here = self.sets().any(|set| set.read(cx).has_focus(w));
+                let focus = w.focused(cx).filter(|_| is_here);
                 if focus.is_some() {
-                    params.stop_focus(LINES, cx).focus(w, cx);
+                    let lines = self.parameters.read(cx).stop_focus(LINES, cx);
+                    lines.focus(w, cx);
                 }
                 focus
             }
