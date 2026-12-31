@@ -538,7 +538,9 @@ impl SharedPlayback {
             // so, or if there is none any more, anybody.
             let is_mine = self.leader() == Some(core.editor.me());
             let patience = if is_mine { 500 } else { 1_500 };
+            // Far from the server, its answer to that takes longer.
             if let Some(client) = connected
+                && self.pending.is_none()
                 && since > Duration::from_millis(patience)
             {
                 self.wrong_since = None;
@@ -1554,11 +1556,29 @@ mod tests {
         }
     }
 
+    /// Anna has set this tempo, and now her edit arrives.
+    fn hear_a_tempo(session: &mut crate::Session, bpm: f64) {
+        let bpm = moss_project_model::Bpm::new(bpm).unwrap();
+        let mut anna = crate::support::Rig::new("Anna");
+        anna.core.editor.take_outgoing();
+        anna.edit(|e| e.set_bpm(bpm)).unwrap();
+        let changes = anna.core.editor.take_outgoing().into_iter();
+        let changes = changes.map(|change| moss_sharing::Change {
+            id: change.id.to_bytes(),
+            author: change.author.person.to_bytes(),
+            bytes: change.to_bytes(),
+        });
+        let next = session.editor().seen() + 1;
+        hear(session, Event::Changes((next..).zip(changes).collect()));
+        assert_eq!(session.project().bpm(), bpm);
+    }
+
     /// Anna sets another tempo, or presses Play in it. The room hears of it at once, but the edit has
     /// to wait for the disk of the server, and comes when both should have begun already. Then Ben
     /// goes where she is, and not she where he has waited.
     #[test]
     fn who_gets_a_new_tempo_late_goes_to_who_has_set_it() {
+        let bpm = 200.;
         for plays_on in [true, false] {
             let (mut rig, play) = far_into_the_song();
             let mut clock = moss_sharing::test_relay::Clock::start();
@@ -1574,7 +1594,7 @@ mod tests {
             // In the new tempo, she plays one beat until then.
             let command = Command {
                 beat: session.playhead() / BEAT + 1.,
-                bpm: 200.,
+                bpm,
                 server_time_us: now + AHEAD,
                 ..play
             };
@@ -1583,23 +1603,7 @@ mod tests {
             clock.advance(late);
             session.advance(late);
 
-            let mut anna = crate::support::Rig::new("Anna");
-            anna.core.editor.take_outgoing();
-            let bpm = moss_project_model::Bpm::new(200.).unwrap();
-            anna.edit(|e| e.set_bpm(bpm)).unwrap();
-            let changes =
-                anna.core
-                    .editor
-                    .take_outgoing()
-                    .into_iter()
-                    .map(|change| moss_sharing::Change {
-                        id: change.id.to_bytes(),
-                        author: change.author.person.to_bytes(),
-                        bytes: change.to_bytes(),
-                    });
-            let next = session.editor().seen() + 1;
-            hear(session, Event::Changes((next..).zip(changes).collect()));
-            assert_eq!(session.project().bpm(), bpm);
+            hear_a_tempo(session, bpm);
             let (sharing, core) = (&mut session.sharing, &mut session.core);
             // Whoever waits for a tempo takes the lead after 1.5 s.
             sharing.room.wrong_since = Some(Instant::now() - Duration::from_secs(2));
@@ -1614,6 +1618,34 @@ mod tests {
                 "{apart} ms apart, she plays on: {plays_on}"
             );
         }
+    }
+
+    /// Ben leads, and Anna, who is not in the room, sets another tempo. The server takes longer to
+    /// answer than he waits before he tells the room where he is. If he told it once more meanwhile,
+    /// each answer would be an old one for him, and he would go on telling it for ever.
+    #[test]
+    fn who_tells_the_room_of_a_tempo_waits_for_the_answer() {
+        let (mut rig, play) = far_into_the_song();
+        let mut clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        let mine = Command {
+            controller: session.editor().me().to_bytes(),
+            number: play.number + 1,
+            ..play
+        };
+        hear(session, Event::Room(mine));
+        hear_a_tempo(session, 200.);
+        let mut told = Vec::new();
+        for _ in 0..2 {
+            let late = Duration::from_millis(600);
+            clock.advance(late);
+            session.advance(late);
+            let (sharing, core) = (&mut session.sharing, &mut session.core);
+            sharing.room.wrong_since = Some(Instant::now() - late);
+            sharing.room.tick(core, sharing.client.as_ref(), true);
+            told.push(sharing.room.pending.as_ref().unwrap().server_time_us);
+        }
+        assert_eq!(told[0], told[1], "he tells it once more");
     }
 
     /// Nobody plays, and Ben has chosen another cycle without a line. The next one is for all again.
