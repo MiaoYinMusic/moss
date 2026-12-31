@@ -179,7 +179,6 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub song: Song,
     pub open: Open,
     /// The settings at the press, while a hand is on a grip. A picture can show both.
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub before: Option<&'a BTreeMap<u16, f64>>,
     scales: &'a Scales,
 }

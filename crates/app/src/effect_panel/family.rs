@@ -27,7 +27,9 @@ mod numbers_tests;
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
-// The windows of the two spaces use it, and none of them is open yet.
+// Until the old panel goes, only tests and pictures open this window.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod reverb;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod space;
 #[cfg(test)]

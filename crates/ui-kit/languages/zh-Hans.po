@@ -2345,6 +2345,9 @@ msgctxt "preset"
 msgid "Dry Pocket"
 msgstr "干爽律动"
 
+msgid "Dry comes from the track"
+msgstr "干声来自轨道"
+
 msgid "Dual"
 msgstr "双时间"
 
@@ -3210,6 +3213,9 @@ msgstr "最高"
 
 msgid "High Cut"
 msgstr "高音截频"
+
+msgid "High Decay"
+msgstr "高频衰减"
 
 msgid "High Frequency"
 msgstr "高频频率"
@@ -9883,6 +9889,9 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
+
+msgid "Works with Ducking"
+msgstr "开启闪避时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"
