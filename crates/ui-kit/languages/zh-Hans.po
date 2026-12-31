@@ -10874,6 +10874,9 @@ msgstr "这个片段的内容缺失"
 msgid "the destination is full. Remove an audio effect first or choose another strip"
 msgstr "目标通道条已满。请先移除一个音频效果，或选择其他通道条"
 
+msgid "the file is larger than 2 GB"
+msgstr "这个文件超过 2 GB"
+
 msgctxt "lost"
 msgid "the file “{name}”"
 msgstr "文件“{name}”"
