@@ -105,8 +105,8 @@ pub(super) fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
     r.selected_track()
 }
 
-/// How much in the row of a track has a color, beside the buttons that are on.
-fn colored(r: &mut Rig, row: usize) -> usize {
+/// The colors of all that is drawn in the row of a track, without its texts.
+fn painted(r: &mut Rig, row: usize) -> Vec<gpui::Hsla> {
     let bounds = r.cx.read(|cx| {
         let t = r.timeline.read(cx);
         let lane = t.lane_bounds(row);
@@ -123,11 +123,18 @@ fn colored(r: &mut Rig, row: usize) -> usize {
             let at = quad.bounds.map(|v| px(v.0 / scale));
             bounds.contains(&at.origin) && bounds.contains(&at.center())
         });
-        let colors = of_row.filter_map(|quad| quad.background.as_solid());
-        colors
-            .filter(|color| color.s > 0.15 && color.a > 0. && *color != theme::mute())
-            .count()
+        of_row
+            .filter_map(|quad| quad.background.as_solid())
+            .collect()
     })
+}
+
+/// How much of that has a color, beside the buttons that are on.
+fn colored(r: &mut Rig, row: usize) -> usize {
+    let colors = painted(r, row).into_iter();
+    colors
+        .filter(|color| color.s > 0.15 && color.a > 0. && *color != theme::mute())
+        .count()
 }
 
 #[gpui::test]
@@ -142,9 +149,15 @@ fn a_muted_folder_is_gray_with_everything_in_it(cx: &mut TestAppContext) {
     let before = rows(&mut r);
     assert!(before.iter().all(|&count| count > 0), "{before:?}");
 
+    // Of its fader.
+    let is_bright =
+        |r: &mut Rig| [0, 1, 2, 3].map(|row| painted(r, row).contains(&theme::handle()));
+    assert_eq!(is_bright(&mut r), [true; 4]);
+
     let mute = r.header(0, 78., 52.);
     r.click(mute);
     assert_eq!(rows(&mut r), [0, 0, 0, before[3]]);
+    assert_eq!(is_bright(&mut r), [false, false, false, true]);
     r.click(mute);
     assert_eq!(rows(&mut r), before);
 
@@ -163,6 +176,18 @@ fn a_muted_folder_is_gray_with_everything_in_it(cx: &mut TestAppContext) {
     assert_eq!([0, 1].map(|row| colored(&mut r, row)), [0, closed[1]]);
 }
 
+/// In a folder of 200 tracks inside of a muted Summing Stack, asking for each row took 6 ms.
+#[gpui::test]
+fn a_frame_asks_once_for_the_bar_of_a_stack(cx: &mut TestAppContext) {
+    use crate::timeline::regions::BARS_ASKED;
+
+    let mut r = Rig::new(cx);
+    stack(&mut r, 0, 2);
+    BARS_ASKED.set(0);
+    r.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(BARS_ASKED.get(), 1);
+}
+
 #[gpui::test]
 fn a_track_heard_past_its_muted_stack_keeps_its_color(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -176,18 +201,6 @@ fn a_track_heard_past_its_muted_stack_keeps_its_color(cx: &mut TestAppContext) {
         })
         .unwrap();
     });
-/// In a folder of 200 tracks inside of a muted Summing Stack, asking for each row took 6 ms.
-#[gpui::test]
-fn a_frame_asks_once_for_the_bar_of_a_stack(cx: &mut TestAppContext) {
-    use crate::timeline::regions::BARS_ASKED;
-
-    let mut r = Rig::new(cx);
-    stack(&mut r, 0, 2);
-    BARS_ASKED.set(0);
-    r.cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(BARS_ASKED.get(), 1);
-}
-
     let [_, silent, heard] = [0, 1, 2].map(|row| colored(&mut r, row));
     // The bar of the stack beside it is gray.
     assert_eq!((silent, heard), (0, before[2] - 1));
@@ -201,6 +214,7 @@ fn a_frame_asks_once_for_the_bar_of_a_stack(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_audio_editor_is_gray_while_its_track_is_silent(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    r.look_for_sounds();
     let lane = r.header(1, 40., 20.);
     r.click(lane);
     r.press("e", false);
