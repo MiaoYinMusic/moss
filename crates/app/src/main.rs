@@ -135,6 +135,10 @@ fn main() -> ExitCode {
         if show == "wave-synth" {
             return effect_panel::measure_wave_synth();
         }
+        #[cfg(feature = "offscreen")]
+        if show == "drums" {
+            return effect_panel::measure_drums();
+        }
         if show == "controls" {
             return widgets::capture_controls(&args);
         }

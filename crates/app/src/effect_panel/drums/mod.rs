@@ -19,6 +19,8 @@ use parts::over::wants_menu;
 use parts::pages::{Pages, pages};
 use parts::tiles::{Row, controls, knobs};
 
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+mod bench;
 #[cfg(feature = "capture")]
 pub(super) mod captures;
 mod grips;
@@ -35,6 +37,9 @@ mod sounds;
 #[cfg(test)]
 mod tests;
 mod tiles;
+
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(crate) use bench::measure;
 
 /// The buttons of the pages stand beside the preset.
 const LARGE: Layout = Layout::LARGE.with_preset_width(289.);
