@@ -2,7 +2,398 @@
 
 use super::*;
 use crate::tests::stack_regions::{placed_on, source, summing_stack, target};
-use crate::{Dirty, offer_stack_regions};
+use crate::{
+    Dirty, Fit, MidiEffect, NewMidiTake, NewPrint, PassageSound, RenderJob, SAMPLE_RATE, StackKind,
+    UndoScope::Edits, offer_stack_regions,
+};
+
+/// The pedal, and the volume, which stays where it was in the regions after this one.
+fn pedal(e: &mut Editor, clip: ClipId) {
+    let [pedal, volume] = [64, 7].map(ControlKind::Controller);
+    e.add_controls(
+        source(e, clip),
+        &[
+            NewControl::new(0, pedal, 1.),
+            NewControl::new(BEAT, volume, 0.5),
+            NewControl::new(2 * BEAT, pedal, 0.),
+        ],
+    )
+    .unwrap();
+}
+
+fn rack(e: &mut Editor) -> ([TrackId; 4], TrackId, TrackId) {
+    let [keys, pad, strings, bass] = ["Keys", "Pad", "Strings", "Bass"].map(|n| e.synth_track(n));
+    let folder = e
+        .create_track_stack(&[pad], StackKind::Folder, "Pads")
+        .unwrap();
+    let inner = summing_stack(e, &[strings]);
+    let main = summing_stack(e, &[keys, folder, inner]);
+    e.insert_midi_effect(keys, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    e.chords(pad, BAR, 2 * BAR);
+    let own = e.chords(strings, 0, BAR);
+    pedal(e, own);
+    ([keys, pad, strings, bass], folder, main)
+}
+
+fn compare(e: &Editor, twin: &Editor, tracks: [TrackId; 4]) {
+    check(e);
+    check(twin);
+    for track in tracks {
+        let (p, q) = (e.project(), twin.project());
+        assert_eq!(p.performance(track), q.performance(track), "{track:?}");
+        assert_eq!(p.freeze_end(track), q.freeze_end(track), "{track:?}");
+        assert_eq!(p.freeze_key(track), q.freeze_key(track), "{track:?}");
+        let recipes = |p: &Project| {
+            let mut all = Vec::new();
+            for clip in p.played_on(track) {
+                for (start, end) in clip.passes() {
+                    let jobs: Vec<_> = p.render_jobs_at(clip, start).collect();
+                    assert!(!jobs.is_empty());
+                    all.extend(
+                        jobs.into_iter()
+                            .map(|j| (start, end, j.cut, j.recipe, j.length)),
+                    );
+                }
+            }
+            all.sort_unstable();
+            all
+        };
+        assert_eq!(recipes(p), recipes(q), "{track:?}");
+        let alone = |p: &Project| {
+            let mut clips: Vec<_> = p.played_on(track).collect();
+            clips.sort_by_key(|c| (c.start, c.repeats_until, p.notes(c.source).len()));
+            let alone = clips.into_iter().map(|clip| {
+                let before = p.controllers_before(clip);
+                (clip.start, before, p.performance_alone(&[clip]))
+            });
+            alone.collect::<Vec<_>>()
+        };
+        assert_eq!(alone(p), alone(q), "{track:?}");
+    }
+}
+
+#[test]
+fn a_region_on_the_main_track_sounds_like_a_copy_on_each_instrument() {
+    offer_stack_regions();
+    let (mut e, mut twin) = (editor(0), editor(0));
+    let (tracks, folder, main) = rack(&mut e);
+    assert_eq!(rack(&mut twin), (tracks, folder, main));
+    let [keys, pad, strings, bass] = tracks;
+    let clip = e.chords(main, BAR, BAR);
+    let seed = twin.chords(bass, BAR, BAR);
+    let copies = [keys, pad, strings].map(|track| {
+        let copy = twin.copy_clips(&[target(seed, track, BAR)], false).unwrap()[0];
+        assert_ne!(source(&twin, copy), source(&twin, seed));
+        copy
+    });
+    assert_ne!(source(&twin, copies[0]), source(&twin, copies[1]));
+    twin.delete_clips(&[seed]).unwrap();
+    assert_eq!(
+        e.project().players(main).collect::<Vec<_>>(),
+        [keys, pad, strings]
+    );
+    assert_eq!(
+        e.project().recipe(source(&e, clip), keys),
+        twin.project().recipe(source(&twin, copies[0]), keys)
+    );
+    compare(&e, &twin, tracks);
+
+    let add = |e: &mut Editor, clip| {
+        e.add_notes(source(e, clip), &[note(BEAT / 2, BEAT, 90)])
+            .unwrap();
+    };
+    add(&mut e, clip);
+    for copy in copies {
+        add(&mut twin, copy);
+    }
+    compare(&e, &twin, tracks);
+
+    let move_note = |e: &mut Editor, clip| {
+        let source = source(e, clip);
+        let id = e
+            .project()
+            .notes(source)
+            .iter()
+            .find(|n| n.key == 90)
+            .unwrap()
+            .id;
+        e.move_notes(source, &[id], BEAT / 4, 1).unwrap();
+    };
+    move_note(&mut e, clip);
+    for copy in copies {
+        move_note(&mut twin, copy);
+    }
+    compare(&e, &twin, tracks);
+
+    pedal(&mut e, clip);
+    for copy in copies {
+        pedal(&mut twin, copy);
+    }
+    compare(&e, &twin, tracks);
+
+    e.move_tracks_to(&[bass], Some(main), None).unwrap();
+    twin.move_tracks_to(&[bass], Some(main), None).unwrap();
+    let bass_copy = twin
+        .copy_clips(&[target(copies[0], bass, BAR)], false)
+        .unwrap()[0];
+    compare(&e, &twin, tracks);
+
+    e.move_tracks_to(&[folder], None, None).unwrap();
+    twin.group("Move Folder Out", |twin| {
+        twin.move_tracks_to(&[folder], None, None)?;
+        twin.delete_clips(&[copies[1]])
+    })
+    .unwrap();
+    compare(&e, &twin, tracks);
+    e.undo(Edits).unwrap();
+    twin.undo(Edits).unwrap();
+    compare(&e, &twin, tracks);
+    e.redo(Edits).unwrap();
+    twin.redo(Edits).unwrap();
+    compare(&e, &twin, tracks);
+
+    let below = [(keys, copies[0]), (strings, copies[2]), (bass, bass_copy)];
+    let ids = below.map(|(_, id)| id);
+    e.move_clips(&[target(clip, main, 2 * BAR)]).unwrap();
+    twin.move_clips(&below.map(|(track, id)| target(id, track, 2 * BAR)))
+        .unwrap();
+    compare(&e, &twin, tracks);
+    e.mute_clips(&[clip], true).unwrap();
+    twin.mute_clips(&ids, true).unwrap();
+    compare(&e, &twin, tracks);
+
+    let next = e.chords(main, 6 * BAR, BAR);
+    let next_below = below.map(|(track, _)| (track, twin.chords(track, 6 * BAR, BAR)));
+    e.loop_clips(&[clip], Loop::UntilNext).unwrap();
+    twin.loop_clips(&ids, Loop::UntilNext).unwrap();
+    compare(&e, &twin, tracks);
+    e.mute_clips(&[clip], false).unwrap();
+    twin.mute_clips(&ids, false).unwrap();
+    compare(&e, &twin, tracks);
+    e.move_clips(&[target(next, main, 7 * BAR)]).unwrap();
+    twin.move_clips(&next_below.map(|(track, id)| target(id, track, 7 * BAR)))
+        .unwrap();
+    assert_eq!(
+        e.project().played(clip, keys).unwrap().repeats_until,
+        7 * BAR
+    );
+    compare(&e, &twin, tracks);
+    let bpm = Bpm::new(105.).unwrap();
+    e.set_bpm(bpm).unwrap();
+    twin.set_bpm(bpm).unwrap();
+    compare(&e, &twin, tracks);
+}
+
+#[test]
+fn an_effect_of_a_friend_gets_the_notes_after_the_midi_effects() {
+    offer_stack_regions();
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    anna.add_slot(
+        track,
+        Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let main = summing_stack(anna, &[track]);
+    let transpose = anna
+        .insert_midi_effect(track, MidiEffect::Transposer, None)
+        .unwrap();
+    anna.turn_knobs(transpose, &[(3020, Some(12.))]).unwrap();
+    let clip = anna.chords(track, 0, BAR);
+    band.sync_all();
+    band.editors[1]
+        .add_slot(track, plugin("Compressor", false), None, None)
+        .unwrap();
+    band.sync_all();
+
+    let job = |ben: &Editor| {
+        let p = ben.project();
+        let [job]: [_; 1] = p
+            .print_jobs(ben.me(), |_| true, |_| true, |_, _| false)
+            .try_into()
+            .unwrap();
+        assert_eq!(job.passage.track, track);
+        let music = p.live_performance(&job.passage).unwrap();
+        assert_eq!(
+            music.notes.iter().map(|n| n.key).collect::<Vec<_>>(),
+            [72, 73, 74, 75]
+        );
+        job
+    };
+    let below = job(&band.editors[1]);
+    band.editors[0]
+        .move_clips(&[target(clip, main, 0)])
+        .unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let above = job(ben);
+    assert_eq!(above.recipe, below.recipe);
+    let print = ben
+        .publish_print(&NewPrint {
+            job: above,
+            file: hash(24),
+            gain: 1.,
+            bpm: ben.project().bpm(),
+            frames: 96_000,
+        })
+        .unwrap();
+    assert_eq!(ben.project().print(print).unwrap().file, hash(24));
+    check(ben);
+}
+
+fn publish(e: &mut Editor, job: &RenderJob, file: u8) -> VersionId {
+    let bpm = e.project().bpm();
+    e.publish_version_with_tempo(
+        NewVersion {
+            is_cut: job.cut.is_some(),
+            source: job.source,
+            slots: job.slots.clone(),
+            recipe: job.recipe,
+            file: hash(file),
+            gain: 1.,
+            bpm,
+            beat_zero: 0,
+            frames: (job.length as f64 * bpm.samples_per_tick(SAMPLE_RATE)).ceil() as u64,
+            length: job.length,
+        },
+        &job.tempo,
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_gain_of_a_main_region_is_heard_while_it_is_dragged() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let tracks = ["Keys", "Pad"].map(|name| e.synth_track(name));
+    let main = summing_stack(&mut e, &tracks);
+    let clip = e.chords(main, 0, BAR);
+    let jobs = e.project().render_jobs(e.me(), |_| true, |_| true);
+    assert_eq!(jobs.len(), 2);
+    for (file, job) in (1..).zip(jobs.iter()) {
+        publish(&mut e, job, file);
+    }
+    let gain_of = |p: &Project, track| {
+        let [passage] = &p.passages(track)[..] else {
+            panic!("one passage expected on {track:?}");
+        };
+        let PassageSound::Notes {
+            gain_db,
+            fit: Fit::Exact,
+            ..
+        } = passage.sound
+        else {
+            panic!("an exact file is expected on {track:?}");
+        };
+        gain_db
+    };
+    let gains = [(clip, -6.)].into();
+    let preview = e.project().with_clip_gains(&gains);
+    assert_eq!(tracks.map(|t| gain_of(e.project(), t)), [0.; 2]);
+    assert_eq!(tracks.map(|t| gain_of(&preview, t)), [-6.; 2]);
+    e.set_clip_gains(&gains).unwrap();
+    assert_eq!(&preview, e.project());
+    check(&e);
+}
+
+#[test]
+fn the_halves_of_a_main_region_share_a_whole_render_on_each_player() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let tracks = ["Keys", "Pad"].map(|name| e.synth_track(name));
+    let main = summing_stack(&mut e, &tracks);
+    let left = clip_with(&mut e, main, 0, &[note(0, 2 * BAR, 60)]);
+    let original = tracks.map(|t| e.project().recipe(source(&e, left), t).unwrap());
+    let right = e.split_clips(&[left], BAR).unwrap()[0];
+    for (track, recipe) in tracks.into_iter().zip(original) {
+        let p = e.project();
+        for id in [left, right] {
+            let played = p.played(id, track).unwrap();
+            let cuts: Vec<_> = p
+                .render_jobs_at(played, played.start)
+                .map(|job| job.cut)
+                .collect();
+            assert_eq!(cuts, [None]);
+        }
+        assert_eq!(p.recipe(source(&e, left), track), Some(recipe));
+        assert_eq!(super::played(&e, track), [(0, 2 * BAR, 60)]);
+    }
+    check(&e);
+}
+
+/// A template needs the files of all takes, also of those that nobody hears now.
+#[test]
+fn the_halves_of_a_main_region_stay_one_with_another_take() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    let main = summing_stack(&mut e, &[keys]);
+    let takes = [60, 64].map(|key| NewMidiTake {
+        start: 0,
+        end: 2 * BAR,
+        notes: vec![note(0, 2 * BAR, key)],
+        ..Default::default()
+    });
+    let left = e.record_midi_takes(main, None, &takes, Some(1)).unwrap();
+    let right = e.split_clips(&[left], BAR).unwrap()[0];
+    e.choose(right, 0).unwrap();
+    let p = e.project();
+    let of = |id| p.played(id, keys).unwrap().source;
+    assert_ne!(of(left), of(right));
+    let as_right = crate::Clip {
+        source: of(right),
+        ..p.played(left, keys).unwrap().clone()
+    };
+    assert_eq!(p.cut(&as_right, 0), None);
+    assert_eq!(p.recipe_for(&as_right), p.recipe(of(right), keys));
+    check(&e);
+}
+
+#[test]
+fn a_side_chain_waits_for_the_file_of_a_main_region() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    let main = summing_stack(&mut e, &[keys]);
+    e.chords(main, 0, BAR);
+    assert_eq!(e.project().detector_passages(keys, 0, BAR), None);
+    let jobs = e.project().render_jobs(e.me(), |_| true, |_| true);
+    publish(&mut e, &jobs[0], 1);
+    let heard = e.project().detector_passages(keys, 0, BAR).unwrap();
+    assert_eq!(heard.len(), 1);
+}
+
+#[test]
+fn an_effect_takes_the_older_file_of_a_main_region_once_its_owner_is_away() {
+    offer_stack_regions();
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let keys = anna.synth_track("Keys");
+    let main = summing_stack(anna, &[keys]);
+    let clip = anna.chords(main, 0, BAR);
+    let job = anna.project().render_jobs(anna.me(), |_| true, |_| true);
+    publish(anna, &job[0], 1);
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let compressor = plugin("Compressor", false);
+    ben.add_slot(keys, compressor, None, None).unwrap();
+    ben.add_notes(source(ben, clip), &[note(BEAT, BEAT, 90)])
+        .unwrap();
+
+    let jobs = |is_online: bool| {
+        let p = ben.project();
+        let jobs = p.print_jobs(ben.me(), |_| true, |_| is_online, |_, _| false);
+        jobs.len()
+    };
+    assert_eq!([true, false].map(jobs), [0, 1]);
+}
 
 #[test]
 fn a_note_edit_marks_the_main_track_its_players_and_their_listeners() {

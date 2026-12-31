@@ -600,7 +600,7 @@ impl Project {
             return;
         }
         let clips = || {
-            self.clips_on(track)
+            self.played_on(track)
                 .filter(|c| !c.muted && c.sound_from == track)
         };
         // The lanes of a pinned region go on: they also move effects behind its file,

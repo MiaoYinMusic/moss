@@ -54,7 +54,7 @@ impl Editor {
         self.takes_in(clip).name_of(chosen.choice).to_owned()
     }
 
-    fn choose(&mut self, clip: ClipId, index: usize) -> Result<(), EditError> {
+    pub(super) fn choose(&mut self, clip: ClipId, index: usize) -> Result<(), EditError> {
         let take = self.takes_in(clip).takes[index].id;
         self.choose_take(clip, Choice::Take(take))
     }

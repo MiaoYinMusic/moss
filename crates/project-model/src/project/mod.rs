@@ -901,6 +901,11 @@ impl Project {
                 clip.gain_db = gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
             }
         }
+        for clip in project.layers.values_mut().flatten() {
+            if let Some(&gain) = gains.get(&clip.id) {
+                clip.gain_db = gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
+            }
+        }
         project
     }
 

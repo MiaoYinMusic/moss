@@ -311,7 +311,7 @@ impl Project {
     /// They differ for regions that somebody has moved away from an instrument
     /// that only another person has.
     pub fn performance_from(&self, track: TrackId, sound_from: TrackId) -> Performance {
-        let clips = self.clips_on(track).filter(|clip| {
+        let clips = self.played_on(track).filter(|clip| {
             !clip.muted && clip.kind == TrackKind::Instrument && clip.sound_from == sound_from
         });
         let clips: Vec<_> = clips.collect();
@@ -365,7 +365,7 @@ impl Project {
             return Some(music.notes);
         }
         let clips = || {
-            self.clips_on(clip.track)
+            self.played_on(clip.track)
                 .filter(|c| c.sound_from == clip.sound_from && !c.muted && c.pinned.is_none())
         };
         let inputs = || {
@@ -560,7 +560,7 @@ impl Project {
         let mut initial = Vec::new();
         for (track, times) in starts {
             let live = self
-                .clips_on(track)
+                .played_on(track)
                 .filter(|c| !c.muted && c.sound_from == track && c.pinned.is_none());
             let mut events = self.persistent_events(live);
             events.sort_by_key(|c| c.tick);
@@ -606,7 +606,7 @@ impl Project {
     /// not here are at rest if their kind [is held](ControlKind::is_held), and
     /// nobody can know the others.
     pub fn controllers_before(&self, clip: &Clip) -> BTreeMap<ControlKind, f32> {
-        let earlier = self.clips_on(clip.sound_from).filter(|c| {
+        let earlier = self.played_on(clip.sound_from).filter(|c| {
             c.start < clip.start && !c.muted && c.sound_from == c.track && c.pinned.is_none()
         });
         // Between two ticks, because an event at the start belongs to this region.
@@ -703,11 +703,11 @@ impl Project {
         let own = (pass, (pass + clip.length).min(clip.repeats_until));
         let of = |c: &Clip| (c.track, c.sound_from, c.source);
         let with_another_take;
-        let halves = if self.clip(clip.id) == Some(clip) {
+        let halves = if self.played(clip.id, clip.track) == Some(clip) {
             self.joined.get(&of(clip))
         } else {
             // A template asks what a region would play with another of its takes.
-            let others = self.clips_on(clip.track);
+            let others = self.played_on(clip.track);
             let others = others.filter(|c| of(c) == of(clip) && c.id != clip.id);
             with_another_take = Halves::of(others);
             Some(&with_another_take)

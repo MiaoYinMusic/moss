@@ -17,7 +17,7 @@ use crate::{
 /// file would sound the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FreezeKey {
-    /// What lies on the track: its regions as they are heard, its instrument and its inserts.
+    /// What the track plays: its regions as they are heard, its instrument and its inserts.
     pub(crate) own: [u8; 32],
     /// What it follows: the tempo in the first half, and the time signatures and everything that
     /// its side chains hear in the second.
@@ -77,7 +77,7 @@ impl Project {
         if !self.track(track)?.kind.has_clips() || self.output_mask(track) != 0 {
             return None;
         }
-        self.clips_on(track).next()?;
+        self.played_on(track).next()?;
         let mut hash = Sha256::new();
         // Another number if Moss plays the same track in another way.
         hash.update(b"moss freeze 1\0");
@@ -122,7 +122,7 @@ impl Project {
 
     /// Where the file of a track ends at the latest. Nothing that comes later is in it.
     pub fn freeze_end(&self, track: TrackId) -> Option<Ticks> {
-        let clips = self.clips_on(track).filter(|clip| !clip.muted);
+        let clips = self.played_on(track).filter(|clip| !clip.muted);
         let end = clips.map(|clip| clip.repeats_until).max()?;
         let tail = self.tempo.ticks_for_seconds(end, LONGEST_TAIL_SECONDS);
         Some(end + tail.ceil() as Ticks)
@@ -212,7 +212,7 @@ impl Project {
 
     /// What the instrument of the track plays by itself.
     fn hash_music(&self, track: TrackId, end: Ticks, hash: &mut Sha256) -> Option<()> {
-        let clips = self.clips_on(track);
+        let clips = self.played_on(track);
         let clips: Vec<_> = clips.filter(|c| !c.muted && plays_live(c)).collect();
         let mut music = self.performance_of(clips.iter().copied());
         self.process_midi(track, &mut music, clips);

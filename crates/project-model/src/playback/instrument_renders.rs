@@ -135,7 +135,7 @@ impl Project {
     /// It reads all notes, so do not ask in every frame.
     pub fn recipe(&self, source: SourceId, sound_from: TrackId) -> Option<RenderFingerprint> {
         let start = self
-            .clips()
+            .all_played()
             .filter(|c| c.source == source && c.sound_from == sound_from)
             .min_by_key(|c| (c.start, c.id));
         if let Some(clip) = start {
@@ -617,7 +617,7 @@ impl Project {
                     .iter()
                     .all(|slot| !slot.device.needs_update() && can_run(&slot.device))
         };
-        let mut clips: Vec<_> = (self.clips())
+        let mut clips: Vec<_> = (self.all_played())
             .filter(|clip| clip.kind == TrackKind::Instrument && clip.pinned.is_none())
             .filter(|clip| is_mine(clip.sound_from))
             .collect();

@@ -354,7 +354,7 @@ impl Project {
     }
 
     fn note_passages(&self, track: TrackId, is_there: impl Fn(&Clip) -> bool) -> Vec<Passage> {
-        let clips = self.clips_on(track);
+        let clips = self.played_on(track);
         let clips = clips
             .filter(|clip| !clip.muted && clip.kind == TrackKind::Instrument && is_there(clip));
         let mut versions = HashMap::new();
@@ -640,14 +640,14 @@ impl Project {
             return None;
         };
         let owner = self.instrument(passage.track)?.owner;
-        let clip = self.clip(*passage.clips.first()?)?;
+        let clip = self.played(*passage.clips.first()?, passage.track)?;
         let is_live =
             job.input.is_none() && clip.sound_from == passage.track && owner == job.segment.owner;
         is_live.then(|| self.performance_of_passage(passage, zero))?
     }
 
     fn performance_of_passage(&self, passage: &Passage, zero: Ticks) -> Option<crate::Performance> {
-        let mut clip = self.clip(*passage.clips.first()?)?.clone();
+        let mut clip = self.played(*passage.clips.first()?, passage.track)?.clone();
         clip.start = passage.start;
         clip.source_start = passage.start - zero;
         clip.source_end = passage.end - zero;
@@ -853,7 +853,7 @@ impl Project {
             return Some(inputs);
         }
         let segments = self.segments(id);
-        for clip in self.clips_on(id).filter(|c| {
+        for clip in self.played_on(id).filter(|c| {
             !c.muted && c.kind == TrackKind::Instrument && c.start < end && c.repeats_until > start
         }) {
             // Every computer plays the instruments of Moss, and nobody makes a file of
@@ -1302,7 +1302,7 @@ impl Project {
             let PassageSound::Notes { zero, gain_db, .. } = passage.sound else {
                 return None;
             };
-            let clip = self.clip(*passage.clips.first()?)?;
+            let clip = self.played(*passage.clips.first()?, passage.track)?;
             let whole = self.whole_version(clip, passage.start);
             let (whole, fit) = whole.filter(|(_, fit)| *fit == Fit::Exact)?;
             let sound = PassageSound::Notes {
@@ -1548,7 +1548,10 @@ impl Project {
         let PassageSound::Notes { fit, .. } = passage.sound else {
             return true;
         };
-        let mut clips = passage.clips.iter().filter_map(|clip| self.clip(*clip));
+        let mut clips = passage
+            .clips
+            .iter()
+            .filter_map(|clip| self.played(*clip, passage.track));
         fit.is_right()
             || clips.all(|clip| {
                 let instrument = self.first_segment(clip.sound_from);
