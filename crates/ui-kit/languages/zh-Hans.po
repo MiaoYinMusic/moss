@@ -1332,8 +1332,8 @@ msgstr "选取服务器…"
 msgid "Choose Share again when you reopen this project."
 msgstr "重新打开这个项目后，请再次选取“共享”。"
 
-msgid "Choose Together. Others join automatically unless they’re playing or recording."
-msgstr "选“一起”，其他人会自动加入，正在播放或录音的人除外。"
+msgid "Choose Together. Others in Main join automatically unless they’re playing or recording."
+msgstr "选“一起”，主版本里的其他人会自动加入，正在播放或录音的人除外。"
 
 msgid "Choose a Compressor."
 msgstr "请选取一个 Compressor。"
@@ -5295,6 +5295,9 @@ msgstr "还没有其他人加入这个项目，只有你这里有。"
 msgid "Nobody else is here right now."
 msgstr "现在没有其他人在线。"
 
+msgid "Nobody else is in Main right now."
+msgstr "主版本里现在没有其他人。"
+
 msgid "Nobody else plays together right now."
 msgstr "现在没有其他人选“一起”。"
 
@@ -6118,6 +6121,9 @@ msgstr "请先播放这一段。"
 
 msgid "Play together after this recording"
 msgstr "录完后一起播放"
+
+msgid "Play together with others in Main"
+msgstr "和主版本里的其他人一起播放"
 
 msgid "Play together with {names}"
 msgstr "和 {names} 一起播放"
