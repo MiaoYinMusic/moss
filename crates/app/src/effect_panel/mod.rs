@@ -1167,6 +1167,7 @@ impl Panel {
             live.update(cx, |live, cx| {
                 let is_browsing = self.is_browsing();
                 live.follow(values, &self.data, is_browsing, self.open, is_pulled, cx);
+                live.hold(p.in_hand(), cx);
             });
         });
         self.follow_notes(cx);

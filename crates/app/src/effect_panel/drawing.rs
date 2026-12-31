@@ -146,7 +146,6 @@ pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
 }
 
 /// A filled dot that can be kept with the rest of the picture.
-#[cfg(any(test, feature = "capture"))]
 pub(super) fn spot(at: Pos, radius: f32, color: impl Into<Background>) -> Option<Shape> {
     let mut path = PathBuilder::fill();
     circle_contour(&mut path, at, px(radius));

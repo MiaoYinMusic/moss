@@ -182,6 +182,10 @@ pub(in crate::effect_panel) struct Shown<'a> {
     /// The settings at the press, while a hand is on a grip. A picture can show both.
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub before: Option<&'a BTreeMap<u16, f64>>,
+    /// The number in the hand.
+    pub held: Option<u16>,
+    /// With Reduce Motion nothing fades: what is lit stays as it is until it goes out.
+    pub is_still: bool,
     scales: &'a Scales,
 }
 
@@ -261,6 +265,11 @@ pub(in crate::effect_panel) trait Alive: Any {
         }
     }
 
+    /// A number that moves over that picture, with its place in it.
+    fn part_says(&self, _: &Shown, _part: u8) -> Option<Div> {
+        None
+    }
+
     /// What has to be made behind the window for these numbers. It is asked before each picture. One
     /// job runs at a time, and only the newest numbers wait for it, so a pull never makes a queue.
     /// Until [`Self::arrive`], draw what came last.
@@ -289,6 +298,8 @@ pub(in crate::effect_panel) struct Live {
     pub(in crate::effect_panel) change: Rc<Change>,
     /// The settings at the press, while a hand is on a grip.
     before: Option<BTreeMap<u16, f64>>,
+    held: Option<u16>,
+    is_still: bool,
     pub(super) kept: Kept<usize>,
     /// The job that runs now, and what the last one was made of.
     pub(super) job: Option<Task<()>>,
@@ -323,6 +334,8 @@ impl Live {
             scales: Scales::default(),
             change: Rc::default(),
             before: None,
+            held: None,
+            is_still: false,
             kept: Kept::default(),
             job: None,
             last_job: None,
@@ -332,6 +345,13 @@ impl Live {
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
         std::mem::replace(&mut self.alive, (self.family.live)())
+    }
+
+    /// The number that a hand has now, also one that it has not turned yet.
+    pub(in crate::effect_panel) fn hold(&mut self, held: Option<u16>, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.held, held) != held {
+            cx.notify();
+        }
     }
 
     pub(in crate::effect_panel) fn follow(
@@ -415,6 +435,8 @@ impl Live {
             song: self.song,
             open: self.open,
             before: self.before.as_ref(),
+            held: self.held,
+            is_still: self.is_still,
             scales: &self.scales,
         }
     }
@@ -461,6 +483,7 @@ impl EventEmitter<Arrived> for Live {}
 
 impl Render for Live {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.is_still = cx.reduce_motion();
         self.work(cx);
         self.move_scales(w, cx);
         let shown = self.shown();
@@ -507,7 +530,8 @@ impl Render for Live {
                 picture.of.push(part.into());
                 // One row stands for all of them.
                 let id = if is_row { 4 } else { usize::from(part) };
-                paint(OF_TILES + id, picture)
+                let says = self.alive.part_says(&shown, part);
+                paint(OF_TILES + id, picture).children(says)
             };
             faces(&tiles, layout, &self.change, picture, is_on)
         });
