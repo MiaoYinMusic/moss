@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{BAR, BEAT, Band, Editor, check, editor, two_bars};
+use super::{BAR, BEAT, Band, Editor, check, editor, note, two_bars};
 use crate::demo::SplitMix64;
 use crate::playback::Halves;
 use crate::project::{CLIP_VISITS, LOOP_REFRESHES, PASS_VISITS};
 use crate::{
-    Clip, ClipTarget, ControlKind, EditError, Field, Loop, NewControl, Placed, Project, Ticks,
-    TrackKind, UndoScope, Value,
+    Clip, ClipTarget, ControlKind, EditError, Field, Loop, MidiEffect, NewControl, Placed, Project,
+    Ticks, TrackKind, UndoScope, Value,
 };
 
 fn check_placement(project: &Project) {
@@ -138,6 +138,28 @@ fn held_pedals_do_not_look_for_halves_once_per_region() {
     e.copy_clips(&targets, true).unwrap();
     assert!(e.project().clips().all(|c| c.passes().count() == 4));
     check_looks(&e, "loops", 16 * REGIONS);
+}
+
+#[test]
+fn midi_effects_do_not_look_at_the_track_once_per_region() {
+    const REGIONS: usize = 256;
+    let mut e = editor(0);
+    let track = e.synth_track("Synth");
+    e.insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    for n in 0..REGIONS {
+        let clip = e.add_midi_clip(track, n as Ticks * BAR, BAR, "").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(source, &[note(n as Ticks, BEAT, 60)]).unwrap();
+    }
+
+    for _ in 0..2 {
+        CLIP_VISITS.set(0);
+        let jobs = e.project().render_jobs(e.me(), |_| true, |_| true);
+        let looks = CLIP_VISITS.get();
+        assert_eq!(jobs.len(), REGIONS);
+        assert!(looks < 4 * REGIONS, "{looks} looks");
+    }
 }
 
 #[test]

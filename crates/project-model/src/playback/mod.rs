@@ -290,8 +290,10 @@ struct MidiParts {
     track: (TrackId, TrackId),
     inputs: Vec<MidiPlacement>,
     chain: crate::MidiChain,
-    notes: BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>>,
+    notes: Arc<MidiNotes>,
 }
+
+type MidiNotes = BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>>;
 
 thread_local! {
     static MIDI_PARTS: std::cell::RefCell<Vec<MidiParts>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -344,18 +346,13 @@ impl Project {
         }
     }
 
-    /// Render jobs, version checks and prints all ask for one pass at a time.
-    /// Keep the expanded performance on the requesting thread. Comparing the
-    /// unexpanded placements and their immutable event lists also works for
-    /// snapshots, undo and clips borrowed from a different instrument.
     pub(crate) fn midi_part(&self, clip: &Clip, pass: Ticks) -> Option<Vec<PlayNote>> {
-        let chain = self.midi_chain(clip.sound_from)?;
-        let zero = pass - clip.source_start;
         if clip.muted || clip.pinned.is_some() {
+            let chain = self.midi_chain(clip.sound_from)?;
             let to = (pass + clip.length).min(clip.repeats_until);
             let window = Window {
                 source: clip.source,
-                zero,
+                zero: pass - clip.source_start,
                 from: pass,
                 to,
             };
@@ -363,10 +360,21 @@ impl Project {
             chain.process(&mut music, [to]);
             return Some(music.notes);
         }
-        let clips = || {
+        let parts = self.midi_parts((clip.track, clip.sound_from), || {
             self.clips_on(clip.track)
                 .filter(|c| c.sound_from == clip.sound_from && !c.muted && c.pinned.is_none())
-        };
+        })?;
+        Some(Self::midi_notes_at(&parts, clip, pass).to_vec())
+    }
+
+    /// The expanded performance can be reused while its placements, source events
+    /// and effect chain match, including when a caller reads an older snapshot.
+    fn midi_parts<'a, I: Iterator<Item = &'a Clip>>(
+        &self,
+        track: (TrackId, TrackId),
+        clips: impl Fn() -> I,
+    ) -> Option<Arc<MidiNotes>> {
+        let chain = self.midi_chain(track.1)?;
         let inputs = || {
             clips().map(|c| MidiPlacement {
                 source: c.source,
@@ -379,7 +387,6 @@ impl Project {
             })
         };
         MIDI_PARTS.with_borrow_mut(|recent| {
-            let track = (clip.track, clip.sound_from);
             let i = recent.iter().position(|p| p.track == track);
             let cached = i.map(|i| recent.swap_remove(i));
             let parts = cached
@@ -389,17 +396,11 @@ impl Project {
                     MidiParts {
                         track,
                         inputs: inputs().collect(),
-                        notes: self.divide_midi(&chain, windows),
+                        notes: Arc::new(self.divide_midi(&chain, windows)),
                         chain,
                     }
                 });
-            let key = (clip.source, zero, pass);
-            let notes = parts
-                .notes
-                .range((clip.source, zero, Ticks::MIN)..=key)
-                .next_back()
-                .map(|(_, notes)| notes.clone())
-                .unwrap_or_default();
+            let notes = parts.notes.clone();
             if recent.len() == 8 {
                 recent.remove(0);
             }
@@ -408,11 +409,15 @@ impl Project {
         })
     }
 
-    fn divide_midi(
-        &self,
-        chain: &crate::MidiChain,
-        mut windows: Vec<Window>,
-    ) -> BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>> {
+    fn midi_notes_at<'a>(parts: &'a MidiNotes, clip: &Clip, pass: Ticks) -> &'a [PlayNote] {
+        let zero = pass - clip.source_start;
+        parts
+            .range((clip.source, zero, Ticks::MIN)..=(clip.source, zero, pass))
+            .next_back()
+            .map_or(&[], |(_, notes)| notes.as_slice())
+    }
+
+    fn divide_midi(&self, chain: &crate::MidiChain, mut windows: Vec<Window>) -> MidiNotes {
         let mut music = self.performance_in(&windows, false, None);
         windows.sort_by_key(|w| w.from);
         #[cfg(test)]
