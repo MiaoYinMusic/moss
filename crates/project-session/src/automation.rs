@@ -937,7 +937,8 @@ impl Session {
     /// Loads a sound into a device. A knob that goes on there as a hand has left it, until playback
     /// stops, would hide its new value and write the old one over it. So it ends here, in the same
     /// step, and what it has written stays. In Write it goes on with the new value. A hand that
-    /// still holds a knob notices nothing, and neither does a knob that the sound leaves alone.
+    /// still holds a knob notices nothing, but what went on before it took the knob ends in the
+    /// same way. A knob that the sound leaves alone goes on.
     pub(crate) fn load_over_rides(
         &mut self,
         slot: SlotId,
@@ -946,10 +947,15 @@ impl Session {
     ) -> Result<(), EditError> {
         let (core, automation) = (&mut self.core, &mut self.automation);
         automation.tick(core);
-        let left = automation.rides.iter().filter(|(of, ride)| {
-            !ride.is_held && matches!(of, Automated::Knob(there, id) if *there == slot && has(*id))
+        let is_set =
+            |of: &Automated| matches!(of, Automated::Knob(there, id) if *there == slot && has(*id));
+        let left = automation.rides.iter().filter(|(of, _)| is_set(of));
+        let left = left.filter_map(|(of, ride)| match (&ride.before_hold, ride.is_held) {
+            (_, false) => Some((*of, ride.pass.clone())),
+            (Some((pass, _)), true) => Some((*of, Some(pass.clone()))),
+            (None, true) => None,
         });
-        let left: Vec<_> = left.map(|(of, ride)| (*of, ride.pass.clone())).collect();
+        let left: Vec<_> = left.collect();
         let is_write = |of| core.mix.mode_of(core.editor.project(), of) == AutomationMode::Write;
         let (going_on, over): (Vec<_>, Vec<_>) =
             left.into_iter().partition(|(of, _)| is_write(*of));
@@ -969,13 +975,25 @@ impl Session {
             })?;
         }
         for (of, _) in over {
+            if let Some(ride) = automation.rides.get_mut(&of).filter(|ride| ride.is_held) {
+                ride.before_hold = None;
+                continue;
+            }
             automation.rides.remove(&of);
             core.mix.held.remove(&of);
             core.mix.is_new = true;
         }
         for (of, _) in going_on {
-            if let Some(value) = standing_at(core.editor.project(), of) {
-                automation.hold(core, of, of, value, false);
+            let Some(value) = standing_at(core.editor.project(), of) else {
+                continue;
+            };
+            match automation.rides.get_mut(&of).filter(|ride| ride.is_held) {
+                Some(ride) => {
+                    if let Some((_, before)) = &mut ride.before_hold {
+                        *before = value;
+                    }
+                }
+                None => automation.hold(core, of, of, value, false),
             }
         }
         Ok(())

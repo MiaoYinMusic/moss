@@ -741,6 +741,47 @@ fn a_hand_that_holds_a_knob_goes_on_over_a_preset() {
     assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
 }
 
+/// Escape gives the knob back to what went on before the hand took it, but not past a preset.
+#[test]
+fn a_pull_that_is_given_up_does_not_bring_back_what_a_preset_has_ended() {
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    for mode in [AutomationMode::Latch, AutomationMode::Write] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+        let of = Automated::Knob(slot, 0);
+        if mode == AutomationMode::Write {
+            rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+                .unwrap();
+        }
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.turn_by_hand(slot, &[(0, -10.)], false).unwrap();
+        rig.play_for(BAR_TIME / 2);
+        rig.load_preset(slot, 1).unwrap();
+        assert_eq!(rig.knob(slot, 0), Some(-10.), "{mode:?}: the hand goes on");
+        rig.play_for(BAR_TIME / 2);
+        rig.drop_hold(slot, &[0]);
+        rig.play_for(BAR_TIME);
+
+        let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+        let heard = rig.knob(slot, 0).unwrap();
+        assert!(
+            put > -20. && (heard - put).abs() < 1e-6,
+            "{mode:?}: {heard}"
+        );
+        rig.stop();
+        rig.tick();
+        for (tick, value) in [(BAR * 3 / 2, -50.), (BAR * 7 / 2, put)] {
+            let there = knob.from_unit(at(&rig, of, tick));
+            assert!((there - value).abs() < 1e-6, "{mode:?}, {tick}: {there}");
+        }
+    }
+}
+
 /// No preset has the Root of a Transposer, so none changes what is written there.
 #[test]
 fn a_preset_leaves_a_knob_alone_that_it_does_not_have() {
