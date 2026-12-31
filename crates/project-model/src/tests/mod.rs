@@ -201,6 +201,7 @@ fn live_fields(
 fn check(editor: &Editor) {
     let project = editor.project();
     let at_once = Project::of(editor.document());
+    assert_eq!(project.removed.0, at_once.removed.0);
     assert_eq!(*project, at_once, "computed in steps and at once");
     check_lists(project);
     assert_eq!(project.strips_in_order().len(), project.tracks.len() + 1);

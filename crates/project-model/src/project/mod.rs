@@ -88,6 +88,17 @@ impl PartialEq for Births {
     }
 }
 
+/// Where the plug-ins were that have been removed.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Removed(pub BTreeMap<SlotId, TrackId>);
+
+/// As for [`Births`]: a plug-in that came and went by undo leaves the same project.
+impl PartialEq for Removed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A plug-in on a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
@@ -609,6 +620,7 @@ pub struct Project {
     pub(crate) clips: BTreeMap<ClipId, Clip>,
     /// By instrument track: the regions from main tracks as this track plays them, in id order.
     pub(crate) layers: BTreeMap<TrackId, Vec<Clip>>,
+    pub(crate) removed: Removed,
     /// The clips by track and time, made again for each track on which one has changed. Tracks
     /// without clips are not in it.
     placed: BTreeMap<TrackId, Vec<Placed>>,

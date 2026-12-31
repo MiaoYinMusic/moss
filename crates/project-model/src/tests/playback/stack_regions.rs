@@ -3,8 +3,8 @@
 use super::*;
 use crate::tests::stack_regions::{placed_on, source, summing_stack, target};
 use crate::{
-    Dirty, Fit, MidiEffect, NewMidiTake, NewPrint, PassageSound, RenderJob, SAMPLE_RATE, StackKind,
-    UndoScope::Edits, offer_stack_regions,
+    Automated, Dirty, Fit, MidiEffect, NewMidiTake, NewPrint, PassageSound, RenderJob, SAMPLE_RATE,
+    StackKind, UndoScope::Edits, offer_stack_regions,
 };
 
 /// The pedal, and the volume, which stays where it was in the regions after this one.
@@ -304,6 +304,108 @@ fn the_gain_of_a_main_region_is_heard_while_it_is_dragged() {
 }
 
 #[test]
+fn plug_in_curves_rest_on_the_main_track_and_come_back_below() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let [keys, pad] = ["Keys", "Pad"].map(|name| e.synth_track(name));
+    let main = summing_stack(&mut e, &[keys, pad]);
+    let clip = e.chords(keys, 2 * BAR, BAR);
+    let filters = [keys, pad].map(|track| {
+        e.add_slot(track, plugin("Filter", false), None, None)
+            .unwrap()
+    });
+    let of = Automated::Parameter(filters[0], 7);
+    let kind = e.project().parameter_kind(filters[0], 7).unwrap();
+    let part = |e: &Editor, track| {
+        let c = e.project().played(clip, track).unwrap();
+        e.project().render_jobs_at(c, c.start).collect::<Vec<_>>()
+    };
+    let keys_of = |e: &Editor| [keys, pad].map(|t| e.project().freeze_key(t).unwrap());
+    let placed_up = target(clip, main, 2 * BAR);
+    // A long window would need a part if the curve behind the source were heard.
+    e.trim_right(&[(clip, 4 * BAR)]).unwrap();
+    e.move_clips(&[placed_up]).unwrap();
+    let plain = [keys, pad].map(|t| part(&e, t));
+    assert!(
+        plain
+            .iter()
+            .all(|jobs| jobs.len() == 1 && jobs[0].cut.is_none())
+    );
+    let freeze = keys_of(&e);
+    e.undo(Edits).unwrap();
+    e.add_controls(
+        source(&e, clip),
+        &[
+            NewControl::new(0, kind, 0.25),
+            NewControl::new(BEAT, kind, 0.75),
+            NewControl::new(BAR + BEAT, kind, 0.5),
+        ],
+    )
+    .unwrap();
+    let below = e.project().curve(of).unwrap().clone();
+    let with_curves = part(&e, keys);
+    assert_eq!(with_curves.len(), 2);
+    assert_ne!(with_curves[1].recipe, plain[0][0].recipe);
+
+    e.move_clips(&[placed_up]).unwrap();
+    assert_eq!([keys, pad].map(|t| part(&e, t)), plain);
+    assert_eq!(keys_of(&e), freeze);
+    for (track, filter) in [keys, pad].into_iter().zip(filters) {
+        let p = e.project();
+        let of = Automated::Parameter(filter, 7);
+        assert_eq!(p.curve(of), None);
+        assert!(p.points(of).is_empty());
+        assert!(p.performance(track).parameters.is_empty());
+        assert_eq!(p.performance(track).notes.len(), 4);
+    }
+    let earlier = e.chords(keys, 0, BAR);
+    e.add_points(of, &[(0, 0.5)]).unwrap();
+    assert_eq!(part(&e, keys), plain[0]);
+    e.delete_clips(&[earlier]).unwrap();
+
+    let effect = e
+        .add_slot(keys, plugin("Filter", false), Some(0), None)
+        .unwrap();
+    e.move_slot(effect, pad, 0).unwrap();
+    assert_eq!(e.project().slot(effect).unwrap().track, pad);
+    e.remove_slot(effect).unwrap();
+    assert_eq!([keys, pad].map(|t| part(&e, t)), plain);
+
+    e.move_clips(&[target(clip, keys, 2 * BAR)]).unwrap();
+    assert_eq!(e.project().curve(of), Some(&below));
+    assert_eq!(part(&e, keys), with_curves);
+    check(&e);
+}
+
+#[test]
+fn a_resting_curve_behind_the_end_of_a_region_does_not_call_for_a_part() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    let main = summing_stack(&mut e, &[keys]);
+    let filter = plugin("Filter", false);
+    let filter = e.add_slot(keys, filter, None, None).unwrap();
+    let clip = e.add_midi_clip(main, 0, 2 * BAR, "Riff").unwrap();
+    let notes = source(&e, clip);
+    e.add_notes(notes, &[note(0, BEAT, 60)]).unwrap();
+    e.trim_right(&[(clip, BAR)]).unwrap();
+    let whole = |e: &Editor| {
+        let p = e.project();
+        let clip = p.played(clip, keys).unwrap();
+        (p.cut(clip, 0).is_none(), p.recipe_for(clip))
+    };
+    let plain = whole(&e);
+    assert!(plain.0);
+
+    let kind = e.project().parameter_kind(filter, 7).unwrap();
+    let curve = [NewControl::new(BAR + BEAT, kind, 0.5)];
+    e.add_controls(notes, &curve).unwrap();
+    assert_eq!(whole(&e), plain);
+    e.move_clips(&[target(clip, keys, 0)]).unwrap();
+    assert!(!whole(&e).0);
+}
+
+#[test]
 fn the_halves_of_a_main_region_share_a_whole_render_on_each_player() {
     offer_stack_regions();
     let mut e = editor(0);
@@ -393,6 +495,100 @@ fn an_effect_takes_the_older_file_of_a_main_region_once_its_owner_is_away() {
         jobs.len()
     };
     assert_eq!([true, false].map(jobs), [0, 1]);
+}
+
+#[test]
+fn an_alias_on_the_main_track_does_not_hold_the_plug_ins_of_a_player() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let [keys, pad] = ["Keys", "Pad"].map(|name| e.synth_track(name));
+    let main = summing_stack(&mut e, &[keys, pad]);
+    let filters: Vec<_> = (0..2)
+        .map(|_| {
+            let filter = plugin("Filter", false);
+            e.add_slot(keys, filter, None, None).unwrap()
+        })
+        .collect();
+    let clip = e.chords(keys, 0, BAR);
+    let second = Automated::Parameter(filters[1], 7);
+    e.add_points(second, &[(0, 0.2), (BEAT, 0.8)]).unwrap();
+    let curve = e.project().curve(second).cloned();
+    e.copy_clips(&[target(clip, main, 4 * BAR)], true).unwrap();
+    e.move_slot(filters[1], keys, 0).unwrap();
+    assert_eq!(e.project().curve(second).cloned(), curve);
+    check(&e);
+    // Another instrument that plays them does.
+    e.copy_clips(&[target(clip, pad, 4 * BAR)], true).unwrap();
+    assert!(e.move_slot(filters[1], keys, 1).is_err());
+}
+
+#[test]
+fn a_plug_in_that_was_taken_back_leaves_the_same_project() {
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    let before = e.project().clone();
+    let filter = plugin("Filter", false);
+    e.add_slot(keys, filter, None, None).unwrap();
+    e.undo(crate::UndoScope::Everything).unwrap();
+    assert_eq!(e.project(), &before);
+    check(&e);
+}
+
+#[test]
+fn a_replaced_instrument_keeps_its_older_sound_but_nobody_gets_that_of_another_player() {
+    offer_stack_regions();
+    let mut band = Band::new(2);
+    let ben = &mut band.editors[1];
+    let tracks = ["A", "B"].map(|name| ben.synth_track(name));
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let main = summing_stack(anna, &tracks);
+    let clip = anna.chords(main, 0, BAR);
+    band.sync_all();
+
+    let ben = &mut band.editors[1];
+    let jobs = ben.project().render_jobs(ben.me(), |_| true, |_| true);
+    assert_eq!(jobs.len(), 2);
+    for (i, track) in tracks.into_iter().enumerate() {
+        let job = jobs.iter().find(|j| j.sound_from == track).unwrap();
+        assert_eq!(job.above, Some(main));
+        ben.take_dirty();
+        publish(ben, job, 10 + i as u8);
+        assert_eq!(ben.take_dirty().tracks, [main, tracks[0], tracks[1]].into());
+    }
+    band.sync_all();
+    let sound = |e: &Editor, track| {
+        let p = e.project();
+        let played = p.played(clip, track).unwrap();
+        assert_eq!((played.track, played.above), (track, Some(main)));
+        p.version_for(played).map(|(v, fit)| (v.file, fit))
+    };
+    let anna = &mut band.editors[0];
+    assert_eq!(
+        tracks.map(|t| sound(anna, t)),
+        [Some((hash(10), Fit::Exact)), Some((hash(11), Fit::Exact))]
+    );
+    anna.add_notes(source(anna, clip), &[note(BEAT, BEAT, 70)])
+        .unwrap();
+    let older = [
+        Some((hash(10), Fit::Outdated)),
+        Some((hash(11), Fit::Outdated)),
+    ];
+    assert_eq!(tracks.map(|t| sound(anna, t)), older);
+    band.sync_all();
+
+    let ben = &mut band.editors[1];
+    let old = ben.project().instrument(tracks[0]).unwrap().id;
+    ben.replace_slot(old, plugin("C", true), None).unwrap();
+    let third = ben.synth_track("D");
+    ben.move_tracks_to(&[third], Some(main), None).unwrap();
+    assert_eq!(tracks.map(|t| sound(ben, t)), older);
+    assert_eq!(sound(ben, third), None);
+    check(ben);
+    band.sync_all();
+    assert_eq!(tracks.map(|t| sound(&band.editors[0], t)), older);
+    assert_eq!(sound(&band.editors[0], third), None);
+    assert_eq!(band.editors[0].project(), band.editors[1].project());
 }
 
 #[test]

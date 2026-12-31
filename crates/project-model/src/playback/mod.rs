@@ -260,6 +260,7 @@ struct Window {
     zero: Ticks,
     from: Ticks,
     to: Ticks,
+    curves_rest: bool,
 }
 
 #[derive(Clone)]
@@ -359,8 +360,9 @@ impl Project {
                 zero,
                 from: pass,
                 to,
+                curves_rest: clip.above.is_some(),
             };
-            let mut music = self.performance_in(&[window], false, None);
+            let mut music = self.performance_in(&[window], false, None, None);
             chain.process(&mut music, [to]);
             return Some(music.notes);
         }
@@ -414,7 +416,7 @@ impl Project {
         chain: &crate::MidiChain,
         mut windows: Vec<Window>,
     ) -> BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>> {
-        let mut music = self.performance_in(&windows, false, None);
+        let mut music = self.performance_in(&windows, false, None, None);
         windows.sort_by_key(|w| w.from);
         #[cfg(test)]
         MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
@@ -454,7 +456,19 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
-        self.performance_in(&Self::windows(clips), true, None)
+        let mut has_layers = false;
+        let clips = clips
+            .into_iter()
+            .inspect(|clip| has_layers |= clip.above.is_some());
+        let mut windows = Self::unmerged_windows(clips);
+        let parameters = has_layers.then(|| {
+            // Notes can join across windows from both levels, but their plug-in curves cannot.
+            let mut own = windows.iter().copied().filter(|w| !w.curves_rest).collect();
+            Self::merge_windows(&mut own);
+            self.play_parameters(&own)
+        });
+        Self::merge_windows(&mut windows);
+        self.performance_in(&windows, true, None, parameters)
     }
 
     /// The same for a join, with the silent ends of keys whose attack stays outside of it.
@@ -464,7 +478,7 @@ impl Project {
         clips: &[Clip],
         pairs: &mut Vec<(PlayNote, PlayNote)>,
     ) -> Performance {
-        self.performance_in(&Self::windows(clips), true, Some(pairs))
+        self.performance_in(&Self::windows(clips), true, Some(pairs), None)
     }
 
     /// `join` makes one sound of the parts of what somebody held over an edge, see [`Hold`].
@@ -474,9 +488,10 @@ impl Project {
         windows: &[Window],
         join: bool,
         mut keep: Option<&mut Vec<(PlayNote, PlayNote)>>,
+        parameters: Option<BTreeMap<ControlKind, Curve>>,
     ) -> Performance {
         let mut performance = Performance {
-            parameters: self.play_parameters(windows),
+            parameters: parameters.unwrap_or_else(|| self.play_parameters(windows)),
             ..Performance::default()
         };
         let mut releases = Vec::new();
@@ -670,7 +685,13 @@ impl Project {
     }
 
     fn windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
-        let mut windows: Vec<_> = (clips.into_iter())
+        let mut windows = Self::unmerged_windows(clips);
+        Self::merge_windows(&mut windows);
+        windows
+    }
+
+    fn unmerged_windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
+        (clips.into_iter())
             .flat_map(|clip| {
                 let (source, start) = (clip.source, clip.source_start);
                 clip.passes().map(move |(from, to)| Window {
@@ -678,9 +699,13 @@ impl Project {
                     zero: from - start,
                     from,
                     to,
+                    curves_rest: clip.above.is_some(),
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    fn merge_windows(windows: &mut Vec<Window>) {
         // Two windows that show the same source at the same place are one. So a
         // note goes on over a split, and nothing sounds twice after two people
         // have split the same region.
@@ -693,8 +718,6 @@ impl Project {
             }
             continues
         });
-
-        windows
     }
 
     /// Where the notes around a pass begin and end: they go on from one half of a split

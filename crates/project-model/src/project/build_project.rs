@@ -162,6 +162,12 @@ impl Project {
                 }
                 Some(Birth::Slot(_)) | None => {
                     let id = SlotId(id);
+                    match record.raw(Field::STRIP) {
+                        Value::Strip(track, _) if record.is_deleted() => {
+                            self.removed.0.insert(id, *track);
+                        }
+                        _ => drop(self.removed.0.remove(&id)),
+                    }
                     let old = match slot(id, record) {
                         Some(slot) => {
                             strips.insert(slot.track);

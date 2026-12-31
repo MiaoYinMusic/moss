@@ -55,6 +55,8 @@ pub struct RenderJob {
     pub source: SourceId,
     /// The track whose plug-ins play it.
     pub sound_from: TrackId,
+    /// Set if the region lies on this main track, see [`Clip::above`].
+    pub above: Option<TrackId>,
     pub slots: Vec<SlotId>,
     pub recipe: RenderFingerprint,
     /// Lanes absent from this source that have already played on the instrument.
@@ -141,7 +143,7 @@ impl Project {
         if let Some(clip) = start {
             return self.recipe_for(clip);
         }
-        self.recipe_at(source, sound_from, 0, 0, None, None)
+        self.recipe_at(source, (sound_from, false), 0, 0, None, None)
             .map(|(recipe, _)| recipe)
     }
 
@@ -156,12 +158,12 @@ impl Project {
         }
         let zero = pass - clip.source_start;
         let end = (pass + clip.length).min(clip.repeats_until) - zero;
-        let is_whole = |part| self.is_whole(clip.source, part);
+        let is_whole = |part| self.is_whole(clip.source, part, clip.above.is_some());
         // The halves of a split region need the same file, so the first one has to know what
         // sounds in the second. To look for that one takes long on a track with many regions.
         let may_sound_on = || {
             self.has_midi_fx(clip.sound_from)
-                || self.sounds_behind(clip.source, clip.sound_from, zero, None, Ticks::MAX)
+                || self.sounds_behind(clip.source, player(clip), zero, None, Ticks::MAX)
         };
         if is_whole((clip.source_start, end)) && !may_sound_on() {
             return None;
@@ -173,7 +175,7 @@ impl Project {
         let sounds_behind = || {
             let midi_notes = self.midi_part(clip, pass);
             let midi_notes = midi_notes.as_deref();
-            self.sounds_behind(clip.source, clip.sound_from, zero, midi_notes, part.1)
+            self.sounds_behind(clip.source, player(clip), zero, midi_notes, part.1)
         };
         let is_whole = is_whole(part) && !(is_longer() && sounds_behind());
         (part.0 < part.1 && !is_whole).then_some(part)
@@ -186,7 +188,7 @@ impl Project {
     fn sounds_behind(
         &self,
         source: SourceId,
-        sound_from: TrackId,
+        (sound_from, rests): (TrackId, bool),
         zero: Ticks,
         midi_notes: Option<&[crate::PlayNote]>,
         to: Ticks,
@@ -195,7 +197,7 @@ impl Project {
         let Some(end) = end.filter(|end| *end < to) else {
             return false;
         };
-        let ignored = self.track(sound_from).is_some_and(|t| t.ignores_automation);
+        let ignored = rests || self.track(sound_from).is_some_and(|t| t.ignores_automation);
         let controls = self.controls(source);
         let behind = controls.partition_point(|c| c.tick <= end);
         let mut last = (controls.iter().enumerate().rev()).take_while(|(_, c)| c.tick >= end);
@@ -225,26 +227,27 @@ impl Project {
     fn render_end(
         &self,
         source: SourceId,
-        sound_from: TrackId,
+        player: (TrackId, bool),
         zero: Ticks,
         midi_notes: Option<&[crate::PlayNote]>,
         cut: Option<SourcePart>,
     ) -> Option<Ticks> {
         let end = self.source(source)?.end;
         Some(match cut {
-            Some((_, to)) if self.sounds_behind(source, sound_from, zero, midi_notes, to) => to,
+            Some((_, to)) if self.sounds_behind(source, player, zero, midi_notes, to) => to,
             _ => end,
         })
     }
 
     /// Whether nothing of the source sounds before or after this part.
-    fn is_whole(&self, source: SourceId, (from, to): SourcePart) -> bool {
+    fn is_whole(&self, source: SourceId, (from, to): SourcePart, rests: bool) -> bool {
         let (notes, controls) = (self.notes(source), self.controls(source));
         let is_left_whole = notes.first().is_none_or(|note| note.start >= from);
+        let last = || controls.iter().rfind(|c| !rests || !c.kind.is_parameter());
         is_left_whole
             && (self.source(source).is_none_or(|s| s.end <= to)
                 || (notes.iter().all(|note| note.start + note.length <= to)
-                    && controls.last().is_none_or(|control| control.tick < to)
+                    && last().is_none_or(|control| control.tick < to)
                     && !is_any_held(&controls)))
     }
 
@@ -258,7 +261,7 @@ impl Project {
     pub fn recipe_for(&self, clip: &Clip) -> Option<RenderFingerprint> {
         self.recipe_at(
             clip.source,
-            clip.sound_from,
+            player(clip),
             clip.start,
             clip.source_start,
             self.midi_part(clip, clip.start).as_deref(),
@@ -270,11 +273,11 @@ impl Project {
     fn initial_values(
         &self,
         source: SourceId,
-        track: TrackId,
+        (track, rests): (TrackId, bool),
         start: Ticks,
     ) -> BTreeMap<ControlKind, f64> {
         let mut values = BTreeMap::new();
-        if let Some(lanes) = self.region_points.get(&track) {
+        if !rests && let Some(lanes) = self.region_points.get(&track) {
             for &of in lanes.keys() {
                 let Automated::Parameter(slot, parameter) = of else {
                     continue;
@@ -305,7 +308,7 @@ impl Project {
     fn recipe_at(
         &self,
         source: SourceId,
-        sound_from: TrackId,
+        (sound_from, rests): (TrackId, bool),
         start: Ticks,
         offset: Ticks,
         midi_notes: Option<&[crate::PlayNote]>,
@@ -318,8 +321,8 @@ impl Project {
         if segment.is_empty() {
             return None;
         }
-        let initial = self.initial_values(source, sound_from, start);
-        let ignored = self.track(sound_from).is_some_and(|t| t.ignores_automation);
+        let initial = self.initial_values(source, (sound_from, rests), start);
+        let ignored = rests || self.track(sound_from).is_some_and(|t| t.ignores_automation);
         let (notes, controls) = (self.notes(source), self.controls(source));
         // What is not heard stays out of it, so that it can change.
         let (from, to) = cut.unwrap_or((Ticks::MIN, Ticks::MAX));
@@ -381,7 +384,7 @@ impl Project {
             postcard::to_stdvec(&initial).ok()?
         };
         let zero = start - offset;
-        let end = self.render_end(source, sound_from, zero, midi_notes, cut)?;
+        let end = self.render_end(source, (sound_from, rests), zero, midi_notes, cut)?;
         let clock = self.tempo().from(zero, zero + end);
         let outputs = self.output_mask(sound_from);
         let has_arp = self.midi_chain(sound_from).is_some_and(|c| c.has_arp());
@@ -506,7 +509,7 @@ impl Project {
         };
         let recipe = self.recipe_at(
             clip.source,
-            clip.sound_from,
+            player(clip),
             pass,
             clip.source_start,
             midi_notes.as_deref(),
@@ -518,10 +521,13 @@ impl Project {
         }
         let zero = pass - clip.source_start;
         let midi_notes = midi_notes.as_deref();
-        let lacks_more = self.sounds_behind(clip.source, clip.sound_from, zero, midi_notes, cut.1);
+        let lacks_more = self.sounds_behind(clip.source, player(clip), zero, midi_notes, cut.1);
         match self.whole_version_at(clip, pass, midi_notes) {
             Some((whole, Fit::Exact)) if !lacks_more => Some((whole, Fit::Uncut)),
-            whole => part.or(whole.map(|(whole, _)| (whole, Fit::Outdated))),
+            whole => part.or_else(|| {
+                let (version, _) = whole.filter(|(v, _)| self.can_stand_in(v, clip))?;
+                Some((version, Fit::Outdated))
+            }),
         }
     }
 
@@ -552,14 +558,16 @@ impl Project {
         for _ in 0..20 {
             let (recipe, _) = self.recipe_at(
                 source,
-                clip.sound_from,
+                player(clip),
                 pass,
                 clip.source_start,
                 midi_notes,
                 None,
             )?;
             let is_original = source == clip.source;
-            if let Some(version) = self.by_recipe(&recipe) {
+            if let Some(version) = self.by_recipe(&recipe)
+                && (is_original || self.can_stand_in(version.0, clip))
+            {
                 let fit = if is_original {
                     version.1
                 } else {
@@ -570,7 +578,11 @@ impl Project {
             let slots: Vec<_> = self.first_segment(clip.sound_from);
             let slots: Vec<_> = slots.iter().map(|slot| slot.id).collect();
             let same_slots = self.versions_of(source).rfind(|v| v.slots == slots);
-            let outdated = same_slots.or_else(|| self.versions_of(source).next_back());
+            // Several instruments play a layer. Never the file of another one of them.
+            let outdated = same_slots.or_else(|| {
+                let mut all = self.versions_of(source);
+                all.rfind(|v| self.can_stand_in(v, clip))
+            });
             if let Some(version) = outdated {
                 return Some((version, Fit::Outdated));
             }
@@ -583,6 +595,16 @@ impl Project {
             }
         }
         None
+    }
+
+    /// Whether this file can stand in for what the region plays now.
+    /// A main track can feed different instruments, so another player's old file can sound wrong.
+    pub fn can_stand_in(&self, version: &Version, clip: &Clip) -> bool {
+        let place = |slot: &SlotId| {
+            let now = self.slot(*slot).map(|slot| slot.track);
+            now.or_else(|| self.removed.0.get(slot).copied())
+        };
+        clip.above.is_none() || version.slots.first().and_then(place) == Some(clip.track)
     }
 
     /// The newest version in the whole project with this recipe, or else with
@@ -629,7 +651,7 @@ impl Project {
             for pass in self.render_passes(clip) {
                 // Copies that begin with the same values sound the same. A recipe reads
                 // all notes, and a loop can have hundreds of copies.
-                let initial = self.initial_values(clip.source, clip.sound_from, pass);
+                let initial = self.initial_values(clip.source, player(clip), pass);
                 let initial: Vec<_> = (initial.iter())
                     .map(|(kind, value)| (*kind, value.to_bits()))
                     .collect();
@@ -640,7 +662,7 @@ impl Project {
                 let tempo = self.tempo.steady(zero, end).map(|b| b.get().to_bits());
                 if tempo.is_some()
                     && !self.has_midi_fx(clip.sound_from)
-                    && !done.insert((clip.source, clip.sound_from, initial, tempo, cut))
+                    && !done.insert((clip.source, player(clip), initial, tempo, cut))
                 {
                     continue;
                 }
@@ -678,7 +700,7 @@ impl Project {
         let mut midi_notes = self.midi_part(clip, pass);
         let (recipe, initial) = self.recipe_at(
             clip.source,
-            clip.sound_from,
+            player(clip),
             pass,
             clip.source_start,
             midi_notes.as_deref(),
@@ -686,7 +708,7 @@ impl Project {
         )?;
         let zero = pass - clip.source_start;
         let notes = midi_notes.as_deref();
-        let end = self.render_end(clip.source, clip.sound_from, zero, notes, cut)?;
+        let end = self.render_end(clip.source, player(clip), zero, notes, cut)?;
         if let Some(notes) = &mut midi_notes {
             for n in notes {
                 n.start -= zero;
@@ -700,6 +722,7 @@ impl Project {
             tempo: self.tempo.from(zero, zero + end),
             source: clip.source,
             sound_from: clip.sound_from,
+            above: clip.above,
             slots: self
                 .first_segment(clip.sound_from)
                 .iter()
@@ -713,6 +736,11 @@ impl Project {
             },
         })
     }
+}
+
+/// Who plays a region, and whether the plug-in curves in it rest because it lies above.
+fn player(clip: &Clip) -> (TrackId, bool) {
+    (clip.sound_from, clip.above.is_some())
 }
 
 /// Whether a pedal, a wheel or the like is not at rest after these.
