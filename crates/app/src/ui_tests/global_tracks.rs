@@ -271,6 +271,16 @@ fn sections_and_tempo_points_keep_a_beat_if_the_division_does_not_fit(cx: &mut T
     let (border, start) = (rig.global(Arrangement, border), rig.global(Arrangement, 0));
     rig.drag(border, start);
     assert_eq!(rig.sections()[0].1, BEAT / 2);
+    // The other one keeps what is a division where it ends.
+    rig.edit(|e| {
+        let second = e.project().song_sections()[1].id;
+        e.resize_song_section(second, 3 * BAR - BEAT / 2).unwrap();
+        e.set_signature(2 * BAR, TimeSignature::new(4, 4)).unwrap();
+    });
+    let border = rig.global(Arrangement, BEAT / 2);
+    let end = rig.global(Arrangement, 3 * BAR);
+    rig.drag(border, end);
+    assert_eq!(rig.sections()[1].1, BAR / 6);
 
     let (from, start) = (rig.on_tempo(BAR, 90.), rig.on_tempo(0, 90.));
     rig.drag(from, start);
