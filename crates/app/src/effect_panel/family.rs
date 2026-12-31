@@ -27,6 +27,9 @@ mod numbers_tests;
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
+// The windows of the two spaces use it, and none of them is open yet.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod space;
 #[cfg(test)]
 mod strike_tests;
 #[cfg(test)]

@@ -89,6 +89,9 @@ crates/ui-kit/src/text_field/mod.rs "TextField EditingText"
 crates/ui-kit/src/words/mod.rs "English"
 
 # Units, what stays as it is in Logic Pro, and the id of a button.
+crates/app/src/effect_panel/family/space.rs "1 kHz"
+crates/app/src/effect_panel/family/space.rs "10 kHz"
+crates/app/src/effect_panel/family/space.rs "100 Hz"
 crates/app/src/project_window/audio_panel/draw.rs "{:.1} MB"
 crates/app/src/project_window/audio_panel/draw.rs "{} · {} kHz{bits} · {channels} · {mb:.1} MB"
 crates/app/src/project_window/bounce_dialog/look.rs "44.1 kHz"
