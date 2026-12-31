@@ -2,7 +2,7 @@
 //! streams play only what a test asks for. Installed per thread, so tests in parallel
 //! do not see each other's devices.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 
 use cpal::platform::CustomHost;
@@ -20,7 +20,7 @@ type OutputCallback = Box<dyn FnMut(&mut Data, &OutputCallbackInfo) + Send>;
 thread_local! {
     static DEVICES: RefCell<Option<Vec<FakeDevice>>> = const { RefCell::new(None) };
     static INPUT: RefCell<Option<(u16, InputCallback)>> = const { RefCell::new(None) };
-    static REFUSED_INPUT_CHANNELS: Cell<Option<u16>> = const { Cell::new(None) };
+    static REFUSED_INPUTS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
     /// Of the output that was opened last.
     static OUTPUT: RefCell<Option<OutputCallback>> = const { RefCell::new(None) };
 }
@@ -58,14 +58,14 @@ impl Drop for Installed {
     fn drop(&mut self) {
         DEVICES.with(|devices| *devices.borrow_mut() = None);
         INPUT.with(|input| *input.borrow_mut() = None);
-        REFUSED_INPUT_CHANNELS.with(|channels| channels.set(None));
+        REFUSED_INPUTS.with(|refused| refused.borrow_mut().clear());
         OUTPUT.with(|output| *output.borrow_mut() = None);
     }
 }
 
-/// With how many channels an input was asked for in vain.
-pub(crate) fn refused_input_channels() -> Option<u16> {
-    REFUSED_INPUT_CHANNELS.with(Cell::get)
+/// With how many channels an input was asked for in vain, each time.
+pub(crate) fn refused_inputs() -> Vec<u16> {
+    REFUSED_INPUTS.with(|refused| refused.borrow().clone())
 }
 
 /// Brings these frames to the input that was opened last.
@@ -246,9 +246,14 @@ impl DeviceTrait for FakeDevice {
         E: FnMut(Error) + Send + 'static,
     {
         let channels = config.channels;
-        if self.id == FIRST_STREAM_ONLY && channels > 2 {
-            REFUSED_INPUT_CHANNELS.with(|refused| refused.set(Some(channels)));
-            return Err(Error::new(ErrorKind::UnsupportedConfig));
+        let refusal = match self.id.as_str() {
+            BUSY => Some(ErrorKind::DeviceBusy),
+            FIRST_STREAM_ONLY if channels > 2 => Some(ErrorKind::UnsupportedConfig),
+            _ => None,
+        };
+        if let Some(kind) = refusal {
+            REFUSED_INPUTS.with(|refused| refused.borrow_mut().push(channels));
+            return Err(Error::new(kind));
         }
         INPUT.with(|input| *input.borrow_mut() = Some((channels, Box::new(callback))));
         Ok(FakeStream)

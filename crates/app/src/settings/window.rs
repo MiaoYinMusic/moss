@@ -49,9 +49,10 @@ const POLL: Duration = Duration::from_millis(50);
 const QUIET: u32 = 3_000 / POLL.as_millis() as u32;
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 
-/// What a test of the input has found so far. Everything is counted in polls.
+/// What a test of the input has found so far. Its time is counted in polls.
 #[derive(Default)]
 struct InputTest {
+    /// Since the input was opened.
     buffers: u64,
     /// In a row.
     without_buffer: u32,
@@ -61,10 +62,6 @@ struct InputTest {
 
 impl InputTest {
     fn poll(&mut self, buffers: u64, is_heard: bool) {
-        // The device was lost, or opened again.
-        if buffers < self.buffers {
-            *self = Self::default();
-        }
         if buffers == self.buffers {
             self.without_buffer += 1;
         } else {
@@ -83,13 +80,20 @@ impl InputTest {
             ));
         }
         // Who has been heard may pause.
-        (self.with_buffer >= QUIET && !self.was_heard).then(|| {
-            t!(
-                "The device sends no sound, or too little to see. Check the socket and the gain, \
-                 and the phantom power (48 V) if the microphone needs it, also in the mixer app of \
-                 the interface. Moss must be allowed in System Settings → Privacy & Security → \
-                 Microphone."
-            )
+        let is_silent = self.with_buffer >= QUIET && !self.was_heard;
+        is_silent.then(|| match cfg!(target_os = "macos") {
+            // It gives silence to a program that may not use the microphone.
+            true => t!(
+                "The device sends no sound, or too little to see. Check the socket. Check the \
+                 gain, and the phantom power (48 V) if the microphone needs it, also in the mixer \
+                 app of the interface. Moss must be allowed in System Settings → Privacy & \
+                 Security → Microphone."
+            ),
+            false => t!(
+                "The device sends no sound, or too little to see. Check the socket. Check the \
+                 gain, and the phantom power (48 V) if the microphone needs it, also in the mixer \
+                 app of the interface."
+            ),
         })
     }
 }
@@ -538,7 +542,7 @@ impl SettingsWindow {
                     s.audio = audio;
                 });
                 if opens_input {
-                    self.begin_test(cx);
+                    self.begin_test();
                 }
                 self.refresh(true, cx);
             }
@@ -555,21 +559,17 @@ impl SettingsWindow {
     fn choose_again(&mut self, output: bool, cx: &mut Context<Self>) {
         let result = self.devices.clone().choose_again(output, cx);
         if !output && result.is_ok() {
-            self.begin_test(cx);
+            self.begin_test();
         }
         self.message = result.err().map(|error| words::say(&error));
         self.refresh(true, cx);
         cx.notify();
     }
 
-    /// Forgets what was found, also with another device. An armed track can have had buffers
-    /// from this one before.
-    fn begin_test(&mut self, cx: &App) {
+    /// Forgets what was found, also with another device.
+    fn begin_test(&mut self) {
         self.levels.clear();
-        self.input_test = InputTest {
-            buffers: self.devices.tested_buffers(cx).unwrap_or_default(),
-            ..Default::default()
-        };
+        self.input_test = InputTest::default();
     }
 
     fn test(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -594,7 +594,7 @@ impl SettingsWindow {
         match self.devices.clone().test_input(on, cx) {
             Ok(()) => {
                 self.testing = on;
-                self.begin_test(cx);
+                self.begin_test();
                 self.message = None;
             }
             Err(error) => self.message = Some(words::say(&error)),
@@ -646,9 +646,14 @@ impl SettingsWindow {
                 if self.testing {
                     let Some(buffers) = self.devices.tested_buffers(cx) else {
                         self.testing = false;
-                        self.begin_test(cx);
+                        self.begin_test();
                         return cx.notify();
                     };
+                    // The device was lost, or opened again.
+                    if buffers < self.input_test.buffers {
+                        self.begin_test();
+                        cx.notify();
+                    }
                     let mut levels = self.devices.input_levels(cx);
                     for (index, level) in levels.iter_mut().enumerate() {
                         let before = self.levels.get(index).copied().unwrap_or_default();
@@ -2988,11 +2993,16 @@ mod tests {
         assert!(!rig.shows("input-quiet"));
         rig.tick();
         assert!(rig.shows("input-quiet"));
-        let silence = "The device sends no sound, or too little to see. Check the socket and the \
-                       gain, and the phantom power (48 V) if the microphone needs it, also in the \
-                       mixer app of the interface. Moss must be allowed in System Settings → \
-                       Privacy & Security → Microphone.";
-        assert_eq!(rig.labelled(silence), 1);
+        let mut silence = "The device sends no sound, or too little to see. Check the socket. \
+                           Check the gain, and the phantom power (48 V) if the microphone needs \
+                           it, also in the mixer app of the interface."
+            .to_owned();
+        // Elsewhere there is no such place, and a forbidden input does not open at all.
+        if std::env::consts::OS == "macos" {
+            silence +=
+                " Moss must be allowed in System Settings → Privacy & Security → Microphone.";
+        }
+        assert_eq!(rig.labelled(&silence), 1);
         rig.devices.levels.replace(Some(vec![0.0, 0.64]));
         rig.tick();
         assert!(!rig.shows("input-quiet"));
@@ -3061,7 +3071,9 @@ mod tests {
         rig.devices.stalled.set(true);
         rig.click("Audio");
         rig.click("test-input");
-        for (menu, choice) in [("input", "input-1"), ("buffer", "buffer-0")] {
+        // The same device once more opens it again.
+        let device = ("input", "input-1");
+        for (menu, choice) in [device, device, ("buffer", "buffer-0")] {
             for _ in 0..QUIET {
                 rig.tick();
             }
@@ -3077,6 +3089,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_output_or_default_input_leaves_the_input_test_alone(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0; 2]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET {
+            rig.tick();
+        }
+        for (menu, choice) in [
+            ("output", "output-1"),
+            ("output", "output-1"),
+            ("default-input", "default-input-1"),
+        ] {
+            rig.click(menu);
+            rig.click(choice);
+            assert!(rig.shows("input-quiet"), "{menu}");
+        }
+        assert_eq!(rig.saved().audio.output.as_deref(), Some("one"));
+        assert_eq!(*rig.devices.chosen_again.borrow(), [true]);
+        assert_eq!(rig.saved().audio.input_channel, 1);
+    }
+
+    #[gpui::test]
     fn a_device_that_is_lost_is_not_called_silent(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.devices.levels.replace(Some(vec![0.0]));
@@ -3089,6 +3125,21 @@ mod tests {
         rig.devices.stalled.set(true);
         rig.tick();
         assert!(!rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn a_device_that_comes_back_silent_is_named_although_it_was_heard(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.devices.buffers.set(100);
+        rig.tick();
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.buffers.set(0);
+        for _ in 0..=QUIET {
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
     }
 
     #[gpui::test]
