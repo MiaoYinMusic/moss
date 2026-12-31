@@ -39,7 +39,7 @@ pub(super) mod track;
 
 use std::time::{Duration, Instant};
 
-use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks};
+use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks, Weight};
 use rtrb::{Consumer, Producer};
 
 use crate::engine::playback_plan::{Compiled, Facts, MAX_TRACKS, PlanTrack, TrackKey};
@@ -1338,19 +1338,19 @@ impl Renderer {
         let next_beat = |tick: f64| match self.state {
             State::Playing if self.metronome_on => {
                 let beat = bars.next_beat(tick);
-                Some((beat.start, beat.opens_bar))
+                Some((beat.start, beat.weight))
             }
             State::CountIn(start) => Some(next_count(bars, start, tick)),
             _ => None,
         };
         let mut done = 0;
         let mut from = self.notes_from;
-        while let Some((tick, opens_bar)) = next_beat(from)
+        while let Some((tick, weight)) = next_beat(from)
             && (tick as f64) < until
         {
             let frame = frame_in_block(&self.stretch, tick, self.frame as i64, frames).max(done);
             (self.metronome).add_to(&mut left[done..frame], &mut right[done..frame]);
-            self.metronome.strike(opens_bar);
+            self.metronome.strike(weight);
             done = frame;
             from = (tick + 1) as f64;
         }
@@ -1459,14 +1459,13 @@ pub(crate) fn count_in_start(bars: &Bars, tick: Ticks, count: u32) -> Ticks {
     tick - Ticks::from(count) * bars.at(tick).signature.bar_length()
 }
 
-/// The first beat at or after `from` while counting in to `start`, and whether it
-/// opens a bar. The beats are those of the bar at `start`, continued backwards.
-fn next_count(bars: &Bars, start: Ticks, from: f64) -> (Ticks, bool) {
+/// The first beat at or after `from` while counting in to `start`. The beats are those of
+/// the bar at `start`, continued backwards.
+fn next_count(bars: &Bars, start: Ticks, from: f64) -> (Ticks, Weight) {
     let bar = bars.at(start);
     let length = bar.signature.beat_length();
     let beat = ((from - bar.start as f64) / length as f64).ceil() as Ticks;
-    let opens_bar = beat.rem_euclid(bar.signature.beats().into()) == 0;
-    (bar.start + beat * length, opens_bar)
+    (bar.start + beat * length, bar.signature.weight(beat))
 }
 
 #[cfg(test)]

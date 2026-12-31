@@ -337,6 +337,65 @@ fn ctrl_draws_a_note_on_the_grid_until_released_and_pressed_again(cx: &mut TestA
     }
 }
 
+/// The Audio Editor has the same ruler.
+#[gpui::test]
+fn the_ruler_shows_the_groups_of_six_eight_apart_from_bars_and_beats(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut bars = Bars::default();
+    bars.set(0, moss_project_model::TimeSignature::new(6, 8));
+    r.set(Some(RollContent {
+        id: 43,
+        bars,
+        ..content()
+    }));
+    let (ruler, xs) = r.read(|r| {
+        // The view begins with the region, in the third bar.
+        let bar = r.content.as_ref().unwrap().bars.get(3).start;
+        let xs = [0, 1, 2, 3, 4, 5].map(|eighth| r.x((bar + eighth * 480 * T) as f64));
+        (r.areas.ruler, xs)
+    });
+    let heights = r.cx.update(|window, _| {
+        let quads = window.painted_quads();
+        xs.map(|x| {
+            let lines = quads.iter().filter_map(|quad| {
+                let at = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+                let is_line = at.size.width == px(1.) && at.bottom() == ruler.bottom();
+                (is_line && (at.left() - x).abs() < px(1.)).then_some(at.size.height)
+            });
+            lines.collect::<Vec<_>>()
+        })
+    });
+    let due = [16., 6., 6., 10., 6., 6.].map(|height| vec![px(height)]);
+    assert_eq!(heights, due);
+}
+
+/// Nobody can choose another division there than sixteenths, which fit.
+#[gpui::test]
+fn a_new_note_is_a_sixteenth_in_six_eight_and_begins_on_a_line(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut bars = Bars::default();
+    bars.set(0, moss_project_model::TimeSignature::new(6, 8));
+    r.set(Some(RollContent {
+        id: 43,
+        bars,
+        ..content()
+    }));
+    // An eighth has 5 pixels, so only the groups and the bars have lines.
+    r.roll.update(r.cx, |r, cx| {
+        let extent = r.extent();
+        let factor = r.viewport.ticks_per_px() / (96 * T) as f64;
+        r.viewport.zoom_at(0., factor, extent);
+        cx.notify();
+    });
+    r.cx.run_until_parked();
+    // In the middle of the fourth bar.
+    r.cx.simulate_click(r.at(2600 * T, 61), CMD);
+    let [RollEvent::Add { start, length, .. }] = r.edits()[..] else {
+        panic!("no new note")
+    };
+    assert_eq!((start, length), (2400 * T, 240 * T));
+}
+
 #[gpui::test]
 fn a_slip_of_the_pencil_draws_a_whole_note(cx: &mut TestAppContext) {
     const FREE: Modifiers = Modifiers {

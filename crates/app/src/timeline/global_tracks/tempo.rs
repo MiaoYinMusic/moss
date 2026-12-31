@@ -354,7 +354,8 @@ impl Timeline {
         if is_sideways {
             let tick = anchor.tick as f64 + self.tick_under(drag.now) - drag.pressed_tick;
             let to = self.snapped(tick, drag.modifiers, cx);
-            let earliest = self.grid.division_length().min(first.tick);
+            let signature = self.document.read(cx).project().bars().at(0).signature;
+            let earliest = self.grid.division_in(signature).min(first.tick);
             let later = (to - anchor.tick)
                 .clamp(earliest - first.tick, MAX_TIME.max(last.tick) - last.tick);
             for it in &mut moved {

@@ -547,6 +547,41 @@ fn a_slip_on_a_note_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
     }
 }
 
+/// Eighth triplets have no lines in 6/8, sixteenth triplets have. The song begins in 4/4, but
+/// where the note is counts.
+#[gpui::test]
+fn the_keys_move_a_pitch_by_a_beat_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let signature = moss_project_model::TimeSignature::new(6, 8);
+    let before_the_note = TICKS_PER_QUARTER / 4;
+    (rig.project.set_signature(before_the_note, signature)).unwrap();
+    rig.turn_on_flex_pitch();
+    let note = rig.read(|e| {
+        let r = e.region(DRUMS).unwrap();
+        let first = r.notes().next().unwrap();
+        e.bar(r, first, 0)
+    });
+    rig.click(note.center(), 1);
+    rig.take();
+    // An eighth lasts a quarter of a second.
+    for (division, frames) in [(12, 12_000), (24, 4_000)] {
+        rig.editor
+            .update(rig.cx, |editor, cx| editor.set_division(division, cx));
+        (rig.cx).simulate_keystrokes(&crate::commands::pressed("alt-right"));
+        let events = rig.take();
+        let [
+            AudioEvent::Pitch {
+                action: PitchAction::Move(way, ..),
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*way, frames, "/{division}");
+    }
+}
+
 #[gpui::test]
 fn without_flex_a_press_changes_nothing(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -1028,6 +1063,15 @@ fn q_takes_the_grid_that_was_chosen(cx: &mut TestAppContext) {
         .update(rig.cx, |editor, _| editor.grid.snap = Snap::Beat);
     rig.cx.dispatch_action(crate::commands::Quantize);
     assert_eq!(rig.take(), [AudioEvent::Quantize(TICKS_PER_QUARTER)]);
+
+    // Eighth triplets have no lines in 6/8, but Q still means them.
+    let signature = moss_project_model::TimeSignature::new(6, 8);
+    rig.project.set_signature(0, signature).unwrap();
+    rig.show(&[DRUMS]);
+    rig.editor
+        .update(rig.cx, |editor, _| editor.grid.snap = Snap::Division);
+    rig.cx.dispatch_action(crate::commands::Quantize);
+    assert_eq!(rig.take(), [AudioEvent::Quantize(division)]);
 }
 
 #[gpui::test]

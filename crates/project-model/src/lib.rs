@@ -101,7 +101,7 @@ pub use time::key::{KeySignature, Keys, NoteName};
 pub use time::tempo::TempoMap;
 pub use time::{
     Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
-    TimeSignature,
+    TimeSignature, Weight,
 };
 
 #[cfg(test)]

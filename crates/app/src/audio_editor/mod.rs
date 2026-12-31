@@ -897,13 +897,14 @@ impl AudioEditor {
 
     // ---- the keyboard and the view -----------------------------------------
 
-    /// To the grid that was chosen here, and to the finest lines if none was.
+    /// To the grid that was chosen here, and to the division if none was. A division counts
+    /// even where it has no lines, as with Q in the Tracks area.
     fn quantize(&mut self, cx: &mut Context<Self>) {
         let Some(c) = &self.content else { return };
         let start = self.selected_regions().next().map(|r| r.clip.start);
         let signature = c.bars.at(start.unwrap_or(0).max(0)).signature;
         let grid = match self.grid.snap {
-            Snap::Smart => self.grid.division_length(),
+            Snap::Smart | Snap::Division => self.grid.division_length(),
             _ => self.grid.step(signature, self.viewport.ticks_per_px()),
         };
         cx.emit(AudioEvent::Quantize(grid));

@@ -74,6 +74,13 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Third-party track effects render per region for collaborators | One editor | [Collaborators can listen without the plug-in](mixing.md#how-collaborators-hear-third-party-effects) |
 | Plug-ins on buses and Stereo Out require local installation | One editor | Mixed audio belongs to no single region |
 
+### Bars and beats
+
+| Moss | Logic | Why |
+| --- | --- | --- |
+| In 6/8, 9/8, 12/8 and other signatures with groups of three eighths or shorter notes, the metronome plays the first beat of a bar high, the first of each other group lower and the rest softly. The ruler has longer lines for the groups. There is nothing to set | Beat Grouping in the Time Signature dialog sets the groups, also others such as 2+2+3 | You hear the two halves of a 6/8 bar at once, also in songs that you made before |
+| A triplet division that does not fill the bar, or a group of three beats, has no lines, and nothing snaps to it. The beats take its place. Examples are `/6` and `/12` in 6/8, 9/8, 12/8, 3/8, 5/8 and 7/8, and `/6` in 3/4 and 5/4. A finer triplet has all their places: `/24`, or `/12` in 3/4 and 5/4. The tip of Division in the LCD names it. Quantize (Q) still uses the division you chose | The guide does not say what the ruler shows | Lines at uneven distances look like a broken ruler. Quarter triplets fill a bar of 4/4, but not one of 6/8 |
+
 ### Tracks and mixer
 
 | Moss | Logic | Why |
@@ -187,7 +194,7 @@ Check ⌘M and key forwarding from plug-in windows in a real Moss window. Check 
 7. What do Shift-Space and U do without a selection? (Same as Space. Nothing.)
 8. With cycle on, does Return go to the beginning or the left locator? (The beginning.)
 9. Where is the initial cycle range? (Bars 1 through 4, off.)
-10. In 7/8 and 6/8, does the metronome click on each eighth note? Does it accent the first beat? (Yes to both.)
+10. In 7/8 and 6/8, does the metronome click on each eighth note? Does it accent the first beat? (Yes to both.) Does Logic accent the fourth eighth of 6/8 if nobody has set Beat Grouping? (Moss does.)
 11. What if an earlier time signature change leaves a later one off a bar line? (It stays at its original time and starts a new bar there, shortening the preceding bar.)
 12. When duplicating settings for nonadjacent tracks, does each copy follow its original? (All copies go below the last selected track.)
 13. Is ⇧⌘U the default key command for flattening a track stack? The guide does not specify.

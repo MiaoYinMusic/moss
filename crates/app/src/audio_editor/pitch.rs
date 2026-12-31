@@ -500,8 +500,10 @@ impl AudioEditor {
             (false, true, "left" | "right") => {
                 if let Some(n) = self.chosen_notes(false).first() {
                     let at = r.tick_of(&r.flex, n.from as i64);
-                    let dt =
-                        self.grid.division_length() as f64 * if key == "right" { 1. } else { -1. };
+                    let signature =
+                        (self.content.as_ref()).map(|c| c.bars.at(at as Ticks).signature);
+                    let division = self.grid.division_in(signature.unwrap_or_default());
+                    let dt = division as f64 * if key == "right" { 1. } else { -1. };
                     let d = (r.heard_at(at + dt) - r.heard_at(at)).round() as i64;
                     self.pitch_command(PitchAction::Move(d, d, all), cx);
                 }

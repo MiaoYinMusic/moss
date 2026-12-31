@@ -25,6 +25,7 @@ use crate::project_window::job_progress;
 use crate::project_window::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::project_window::workspace::{self, Workspace};
 use crate::project_window::{ProjectWindow, together_popup};
+use crate::timeline::grid::{division_in, finer, fits, length};
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
@@ -635,7 +636,7 @@ impl ProjectWindow {
             display == Display::Time || display == Display::BeatsAndTime && !room.only_first;
         let shows_project = display == Display::BeatsAndProject && !room.only_first;
         let shows_division = shows_project && !room.no_division;
-        if !shows_division && self.open_popup == Some(Popup::Division) {
+        if !shows_division && matches!(self.open_popup, Some(Popup::Division(_))) {
             // The menu goes with its button. Unseen, it would still take the keys.
             self.close_popup(window, cx);
         }
@@ -872,8 +873,23 @@ impl ProjectWindow {
     /// How a bar is divided, which is also what things snap to.
     fn render_division(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let division = self.timeline.read(cx).grid.division;
-        let id = Popup::Division.id();
         let text = format!("/{division}");
+        let signature = self.shown_signature(cx);
+        let popup = match self.open_popup {
+            Some(open @ Popup::Division(_)) => open,
+            _ => Popup::Division(signature),
+        };
+        let id = popup.id();
+        let is_used = fits(length(division), signature);
+        let tip = match finer(division, signature).filter(|_| !is_used) {
+            None => t!("The length of a division").to_owned(),
+            Some(finer) => t!(
+                "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and covers every position of /{division}.",
+                division,
+                signature,
+                finer
+            ),
+        };
         let button = div()
             .id(id)
             .debug_selector(|| id.to_owned())
@@ -883,15 +899,13 @@ impl ProjectWindow {
             .flex_col()
             .items_center()
             .cursor_pointer()
-            .tooltip(widgets::tip(t!("The length of a division")))
-            .child(small_digits(text.clone()))
+            .tooltip(widgets::tip(tip))
+            .child(
+                small_digits(text.clone())
+                    .when(!is_used, |text| text.text_color(theme::text_dim())),
+            )
             .child(caption(t!("Division")));
-        self.popup_on(
-            Popup::Division,
-            widgets::findable(button, id, text),
-            window,
-            cx,
-        )
+        self.popup_on(popup, widgets::findable(button, id, text), window, cx)
     }
 
     /// How hard the computer works, or for a while how often the sound has been
@@ -1108,7 +1122,7 @@ fn playhead_after(
             (new.start + from - bar.start).min(new.end - 1)
         }
         Number::Beat => beats_away(from, steps, bars),
-        Number::Division => from + steps * division,
+        Number::Division => from + steps * division_in(division, bar.signature),
         Number::Tick => from + steps,
         Number::Hours => time(Duration::from_secs(3_600)),
         Number::Minutes => time(Duration::from_secs(60)),
