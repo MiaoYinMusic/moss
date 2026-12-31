@@ -3,11 +3,12 @@
 use super::live::{Beat, PALE};
 use super::shapes::{self, Outline, Strike};
 use super::*;
-use drawing::{Shape, below, filled, straight};
+use drawing::{Shape, below, filled, spot, straight};
 use family::live::Picture;
 use gpui::{Hsla, linear_color_stop, linear_gradient};
 use moss_project_session::drums::{pad_filter, velocity_gain, velocity_tone};
 use parts::look::{GREEN, signal};
+use parts::reduction::strip;
 use std::rc::Rc;
 
 const LAYER: u32 = 0x65bea2; // One that is not in front.
@@ -24,11 +25,15 @@ pub(super) fn picture(beat: &Beat, shown: &Shown, part: u8, at: Frame) -> Pictur
         1 => shape(strike, shown),
         2 => {
             let touch = [Of::Velocity, Of::VelTone].map(|of| shown.values[&knob(shown.open, of)]);
-            (touch.into(), Box::new(move |b| response(b, touch, on)))
+            let last = beat.heard.velocities[chosen(shown.open)];
+            let of = vec![touch[0], touch[1], last.into()];
+            (of, Box::new(move |b| response(b, touch, last, on)))
         }
         _ => {
             let room = [ROOM_DECAY, ROOM_GATE].map(|id| shown.values[&id]);
-            (room.into(), Box::new(move |b| room_tail(b, room, on)))
+            let taken = beat.heard.reduction;
+            let of = vec![room[0], room[1], taken.into()];
+            (of, Box::new(move |b| room_tail(b, room, taken, on)))
         }
     };
     let mut of = of;
@@ -99,16 +104,18 @@ fn layers(strike: Option<Rc<Strike>>, shown: &Shown) -> (Vec<f64>, Draw) {
     (of, Box::new(draw))
 }
 
+/// How far to the right and how high, both from 0 to 1.
+fn place(b: Rect, way: f64, high: f64) -> Pos {
+    let inside = b.size - size(px(8.), px(7.));
+    let high = high.clamp(0., 1.) as f32;
+    let at = point(inside.width * way as f32, inside.height * (1. - high));
+    b.origin + point(px(4.), px(3.5)) + at
+}
+
 /// A line over the whole width. `high` says how high it is, from 0 to 1.
 fn line(b: Rect, high: impl Fn(f64) -> f64) -> Vec<Pos> {
-    let inside = b.size - size(px(8.), px(7.));
-    let place = |n: usize| {
-        let way = n as f64 / (POINTS - 1) as f64;
-        let high = high(way).clamp(0., 1.) as f32;
-        let at = point(inside.width * way as f32, inside.height * (1. - high));
-        b.origin + point(px(4.), px(3.5)) + at
-    };
-    (0..POINTS).map(place).collect()
+    let ways = (0..POINTS).map(|n| n as f64 / (POINTS - 1) as f64);
+    ways.map(|way| place(b, way, high(way))).collect()
 }
 
 /// With the light below it that the picture of a level has.
@@ -158,19 +165,25 @@ fn shape(strike: Option<Rc<Strike>>, shown: &Shown) -> (Vec<f64>, Draw) {
 }
 
 /// How loud a pad is over the velocity, 60 dB from the top to the foot, and how bright.
-fn response(b: Rect, [range, tone]: [f64; 2], on: bool) -> Vec<Shape> {
-    let level = line(b, |velocity| {
-        1. + velocity_gain(velocity, range).max(1e-9).log10() / 3.
-    });
+/// The dot is the last hit, with this velocity.
+fn response(b: Rect, [range, tone]: [f64; 2], last: u8, on: bool) -> Vec<Shape> {
+    let loud = |velocity| 1. + velocity_gain(velocity, range).max(1e-9).log10() / 3.;
+    let level = line(b, loud);
     // The softest hit is two octaves darker with a Vel Tone of 100.
     let bright = line(b, |velocity| 1. + velocity_tone(velocity, tone) * 0.5);
     let mut all: Vec<_> = with_ground(b, &level, signal(on, PALE)).into();
     all.push(straight(&bright, 1.5, signal(on, TONE)));
+    if last > 0 {
+        let velocity = f64::from(last) / 127.;
+        let at = place(b, velocity, loud(velocity));
+        all.push(spot(at, 2.5, signal(on, PALE)));
+    }
     all.into_iter().flatten().collect()
 }
 
-/// How the room dies away, and where its gate cuts it off.
-fn room_tail(b: Rect, [decay, gate]: [f64; 2], on: bool) -> Vec<Shape> {
+/// How the room dies away, and where its gate cuts it off. Above it stands how many decibels Glue
+/// takes away just now.
+fn room_tail(b: Rect, [decay, gate]: [f64; 2], taken: f32, on: bool) -> Vec<Shape> {
     let seen = shapes::axis(decay);
     let level = line(b, |way| shapes::tail(way * seen, decay, gate).sqrt());
     let mut all: Vec<_> = with_ground(b, &level, signal(on, PALE)).into();
@@ -180,5 +193,11 @@ fn room_tail(b: Rect, [decay, gate]: [f64; 2], on: bool) -> Vec<Shape> {
         let ends = [b.top() + px(5.), b.bottom() - px(4.)].map(|y| point(x, y));
         all.push(straight(&ends, 1.5, signal(on, TONE)));
     }
-    all.into_iter().flatten().collect()
+    let mut all: Vec<_> = all.into_iter().flatten().collect();
+    if taken > 0. {
+        let foot = b.top() + px((3. * taken).min(12.));
+        let foot = [b.left(), b.right()].map(|x| point(x, foot));
+        all.extend(strip(&foot, b.top(), on, true));
+    }
+    all
 }

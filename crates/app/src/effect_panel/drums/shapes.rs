@@ -72,6 +72,16 @@ impl Outline {
 
 /// The first quarter of a second of a sound, for its pad.
 pub(super) fn on_a_pad(numbers: &Numbers, pad: usize) -> Outline {
+    beginning(numbers, pad, ON_A_PAD)
+}
+
+/// The same for a line of a list. That is so narrow that a slow sound shows only its first waves.
+pub(super) fn in_a_list(numbers: &Numbers, pad: usize) -> Outline {
+    beginning(numbers, pad, 0.1)
+}
+
+/// `seconds` is how much of it one sees if it is so slow that it is a line.
+fn beginning(numbers: &Numbers, pad: usize, seconds: f64) -> Outline {
     let velocity = f64::from(USUAL_VELOCITY) / 127.;
     let wave = pad_wave(numbers, pad, velocity, Some(ON_A_PAD), PAD_COLUMNS);
     let values: BTreeMap<_, _> = numbers.iter().copied().collect();
@@ -81,8 +91,11 @@ pub(super) fn on_a_pad(numbers: &Numbers, pad: usize) -> Outline {
         _ => None,
     };
     let is_slow = hertz.is_some_and(|hertz| hertz * ON_A_PAD * 10. <= PAD_COLUMNS as f64);
-    let count = PAD_COLUMNS / if is_slow { 1 } else { 2 };
-    outline(&wave, ON_A_PAD, count, hertz, is_slow)
+    let (until, count) = match is_slow {
+        true => (seconds, (PAD_COLUMNS as f64 * seconds / ON_A_PAD) as usize),
+        false => (ON_A_PAD, PAD_COLUMNS / 2),
+    };
+    outline(&wave, until, count, hertz, is_slow)
 }
 
 /// So many heights of a wave until this time.

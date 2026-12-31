@@ -16,12 +16,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-const FACE: Face = Face::Instrument(Instrument::Drums);
-const SIZES: [Layout; 2] = [LARGE, LOW];
+pub(super) const FACE: Face = Face::Instrument(Instrument::Drums);
+pub(super) const SIZES: [Layout; 2] = [LARGE, LOW];
 /// A pad without a body.
 const CLOSED_HAT: usize = 4;
 
-fn open(cx: &mut TestAppContext, layout: Layout) -> (Entity<Panels>, &mut VisualTestContext) {
+pub(super) fn open(
+    cx: &mut TestAppContext,
+    layout: Layout,
+) -> (Entity<Panels>, &mut VisualTestContext) {
     let (panels, cx) = open_example(cx, FACE, &DRUMS);
     // An open tile is there at once.
     cx.update(|_, cx| cx.set_reduce_motion(true));
@@ -30,16 +33,16 @@ fn open(cx: &mut TestAppContext, layout: Layout) -> (Entity<Panels>, &mut Visual
     (panels, cx)
 }
 
-fn panel(cx: &VisualTestContext, panels: &Entity<Panels>) -> Entity<Panel> {
+pub(super) fn panel(cx: &VisualTestContext, panels: &Entity<Panels>) -> Entity<Panel> {
     cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone())
 }
 
-fn show(cx: &mut VisualTestContext, panels: &Entity<Panels>, open: Open) {
+pub(super) fn show(cx: &mut VisualTestContext, panels: &Entity<Panels>, open: Open) {
     panel(cx, panels).update(cx, |panel, cx| panel.show(open, cx));
     paint(cx);
 }
 
-fn paint(cx: &mut VisualTestContext) {
+pub(super) fn paint(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|w, cx| {
         w.refresh();
@@ -48,7 +51,10 @@ fn paint(cx: &mut VisualTestContext) {
 }
 
 /// All that the window tells the song from now on.
-fn told(cx: &mut VisualTestContext, panels: &Entity<Panels>) -> Rc<RefCell<Vec<PanelEvent>>> {
+pub(super) fn told(
+    cx: &mut VisualTestContext,
+    panels: &Entity<Panels>,
+) -> Rc<RefCell<Vec<PanelEvent>>> {
     let told: Rc<RefCell<Vec<PanelEvent>>> = Rc::default();
     let keep = told.clone();
     cx.update(|_, cx| {
@@ -149,18 +155,26 @@ fn the_arrows_go_from_pad_to_pad_and_return_strikes_it(cx: &mut TestAppContext) 
 }
 
 /// All numbers of a new kit.
-fn new_kit() -> BTreeMap<u16, f64> {
+pub(super) fn new_kit() -> BTreeMap<u16, f64> {
     let all = FACE.parameters().iter();
     all.map(|knob| (knob.id, knob.default)).collect()
 }
 
-fn set(cx: &mut VisualTestContext, panels: &Entity<Panels>, values: &BTreeMap<u16, f64>) {
+pub(super) fn set(
+    cx: &mut VisualTestContext,
+    panels: &Entity<Panels>,
+    values: &BTreeMap<u16, f64>,
+) {
     panels.update(cx, |panels, cx| panels.set_values(7, values, cx));
     // A picture while the job behind the window goes on.
     cx.update(|w, cx| w.draw(cx).clear(cx));
 }
 
-fn beat<R>(cx: &VisualTestContext, panels: &Entity<Panels>, read: impl FnOnce(&Beat) -> R) -> R {
+pub(super) fn beat<R>(
+    cx: &VisualTestContext,
+    panels: &Entity<Panels>,
+    read: impl FnOnce(&Beat) -> R,
+) -> R {
     let panel = panel(cx, panels);
     cx.read(|cx| read(panel.read(cx).own::<Beat>(cx)))
 }
@@ -372,22 +386,22 @@ fn only_what_has_changed_is_made_again(cx: &mut TestAppContext) {
     assert_eq!(times(cx), expected);
 }
 
-fn press(cx: &mut VisualTestContext, at: Pos) {
+pub(super) fn press(cx: &mut VisualTestContext, at: Pos) {
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     paint(cx);
 }
 
-fn pull_to(cx: &mut VisualTestContext, at: Pos) {
+pub(super) fn pull_to(cx: &mut VisualTestContext, at: Pos) {
     cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
     paint(cx);
 }
 
-fn let_go(cx: &mut VisualTestContext, at: Pos) {
+pub(super) fn let_go(cx: &mut VisualTestContext, at: Pos) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     paint(cx);
 }
 
-fn value(cx: &VisualTestContext, panels: &Entity<Panels>, id: u16) -> f64 {
+pub(super) fn value(cx: &VisualTestContext, panels: &Entity<Panels>, id: u16) -> f64 {
     let panel = panel(cx, panels);
     cx.read(|cx| panel.read(cx).parameters.read(cx).value(id))
 }
@@ -508,10 +522,10 @@ fn the_axis_waits_for_the_hand(cx: &mut TestAppContext) {
 }
 
 /// The window in front of a real session.
-struct Stand {
-    desk: Desk,
-    slot: SlotId,
-    panels: Entity<Panels>,
+pub(super) struct Stand {
+    pub desk: Desk,
+    pub slot: SlotId,
+    pub panels: Entity<Panels>,
     events: Rc<RefCell<Vec<PanelEvent>>>,
 }
 
@@ -524,9 +538,10 @@ impl Render for Root {
 }
 
 impl Stand {
-    fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
+    pub fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
         let (mut desk, slot) = Desk::with(Instrument::Drums, cx);
         desk.run();
+        cx.update(|cx| library::install(&desk.rig.profile, cx));
         desk.open(slot, &DRUMS, cx);
         let panels = desk.effects.panels.clone();
         let (_, cx) = cx.add_window_view(|_, _| Root(panels.clone()));
@@ -545,7 +560,7 @@ impl Stand {
 
     /// The song takes what the window says, and the window shows what the song has then. Returns
     /// what it has said.
-    fn settle(&mut self, cx: &mut VisualTestContext) -> Vec<PanelEvent> {
+    pub fn settle(&mut self, cx: &mut VisualTestContext) -> Vec<PanelEvent> {
         paint(cx);
         let told = self.events.take();
         for event in &told {
@@ -556,11 +571,11 @@ impl Stand {
         told
     }
 
-    fn steps(&self) -> usize {
+    pub fn steps(&self) -> usize {
         self.desk.rig.editor().history_len()
     }
 
-    fn knob(&self, id: u16) -> f64 {
+    pub fn knob(&self, id: u16) -> f64 {
         self.desk.rig.knob(self.slot, id).unwrap()
     }
 
@@ -612,7 +627,7 @@ fn a_pull_is_one_step_to_undo_and_escape_gives_the_pad_back(cx: &mut TestAppCont
     }
 }
 
-fn layer(pad: usize, of: Of) -> String {
+pub(super) fn layer(pad: usize, of: Of) -> String {
     format!("layer-{}", knobs_of_pad(pad)[of as usize])
 }
 
@@ -631,15 +646,10 @@ fn the_name_of_a_layer_pulls_its_level_down_to_off(cx: &mut TestAppContext) {
             let range = FACE.parameter(id).unwrap();
             let way = range.to_unit(before) - range.to_unit(value(cx, &panels, id));
             assert!((way - 0.1).abs() < 0.02, "{key}: {way}");
-            let place = cx.debug_bounds(key).unwrap().origin;
             pull_to(cx, from + point(px(0.), px(200.)));
             let least = if of == Of::Room { 0. } else { shapes::OFF };
             assert_eq!(value(cx, &panels, id), least);
-            assert_eq!(
-                center(cx, key),
-                place,
-                "{key} stays while it is in the hand"
-            );
+            assert!(cx.debug_bounds(key).is_some(), "{key} is in the hand");
             let_go(cx, from);
             assert!(cx.debug_bounds(key).is_none(), "{key} has nothing to show");
         }
@@ -650,33 +660,96 @@ fn the_name_of_a_layer_pulls_its_level_down_to_off(cx: &mut TestAppContext) {
     }
 }
 
+fn mixer(chosen: u128) -> Open {
+    Open {
+        page: MIX,
+        chosen: Some(chosen),
+        ..Open::default()
+    }
+}
+
 #[gpui::test]
-fn a_bar_of_the_mixer_turns_the_number_of_its_own_pad(cx: &mut TestAppContext) {
-    let none = Modifiers::none();
+fn a_bar_and_its_knob_are_one_number(cx: &mut TestAppContext) {
     for layout in SIZES {
         let (panels, cx) = open(cx, layout);
-        let mix = Open {
-            page: MIX,
-            ..Open::default()
-        };
-        show(cx, &panels, mix);
+        show(cx, &panels, mixer(1));
+        let all = [("level", Of::Level), ("pan", Of::Pan), ("room", Of::Room)];
+        for ((key, of), (_, _, wide)) in all.into_iter().zip(mix::bars(layout)) {
+            let [id, of_kick] = [1, 0].map(|pad| knobs_of_pad(pad)[of as usize]);
+            let unit = |cx: &VisualTestContext| {
+                let knob = FACE.parameter(id).unwrap();
+                knob.to_unit(value(cx, &panels, id)) as f32
+            };
+            let (before, kick) = (unit(cx), value(cx, &panels, of_kick));
+            let from = center(cx, String::leak(format!("mix-{key}-1")));
+            press(cx, from);
+            pull_to(cx, from + point(px(-9.), px(0.)));
+            let_go(cx, from + point(px(-9.), px(0.)));
+            // The end of the bar has gone as far as the hand.
+            let way = (before - unit(cx)) * wide;
+            assert!((way - 9.).abs() < 0.6, "{key}: {way} points");
+            assert_eq!(value(cx, &panels, of_kick), kick, "{key} of the Kick");
+            // The knob in the card below turns it, too. That of Room stands in a tile.
+            if of != Of::Room {
+                let after = unit(cx);
+                let knob = center(cx, String::leak(format!("knob-{id}")));
+                press(cx, knob);
+                pull_to(cx, knob - point(px(0.), px(12.)));
+                let_go(cx, knob - point(px(0.), px(12.)));
+                assert!(unit(cx) > after, "{key}");
+            }
+            let bars = panel(cx, &panels);
+            let bars = cx.read(|cx| {
+                let (_, live) = bars.read(cx).family.as_ref().unwrap();
+                let live = live.read(cx);
+                let beat = Beat::default();
+                let bars = mix::Bars::of(&beat, 1, &live.shown(), layout);
+                bars.values().collect::<Vec<_>>()
+            });
+            let n = [Of::Level, Of::Pan, Of::Room]
+                .iter()
+                .position(|it| *it == of);
+            assert_eq!(bars[n.unwrap()] as f32, unit(cx), "{key} is drawn");
+        }
+    }
+}
+
+#[gpui::test]
+fn escape_goes_back_to_the_pads(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (panels, cx) = open(cx, layout);
+        show(cx, &panels, mixer(5));
+        assert!(panels.update(cx, |panels, cx| panels.escape(cx)));
+        paint(cx);
+        let open = panel(cx, &panels);
+        let open = cx.read(|cx| open.read(cx).open);
+        assert_eq!((open.page, open.chosen), (0, Some(5)));
+        assert!(cx.debug_bounds("strike-decay").is_some());
+    }
+}
+
+#[gpui::test]
+fn tab_stops_once_at_the_pads_in_mix(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (panels, cx) = open(cx, layout);
         let params = panel(cx, &panels);
         let params = cx.read(|cx| params.read(cx).parameters.clone());
-        let value = |cx: &VisualTestContext, pad, of| {
-            let id = knobs_of_pad(pad)[of as usize];
-            cx.read(|cx| params.read(cx).value(id))
-        };
-        for (key, of) in [("level", Of::Level), ("pan", Of::Pan), ("room", Of::Room)] {
-            let before = [1, 0].map(|pad| value(cx, pad, of));
-            let name = String::leak(format!("mix-{key}-1"));
-            let from = center(cx, name);
-            let to = from + point(px(-9.), px(0.));
-            cx.simulate_mouse_down(from, MouseButton::Left, none);
-            cx.simulate_mouse_move(to, MouseButton::Left, none);
-            cx.simulate_mouse_up(to, MouseButton::Left, none);
+        show(cx, &panels, mixer(1));
+        let mut names: Vec<String> = Vec::new();
+        for _ in 0..60 {
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
             paint(cx);
-            assert!(value(cx, 1, of) < before[0], "{name}");
-            assert_eq!(value(cx, 0, of), before[1], "the Kick keeps its {name}");
+            names.push(name_in_focus(cx));
+        }
+        let first = names.iter().position(|name| name == "Kit").unwrap();
+        let round = &names[first..];
+        let next = round.iter().skip(1).position(|name| name == "Kit");
+        let round = &round[..=next.expect("Tab comes back")];
+        assert!(round.len() < 25, "{round:?}");
+        // They stand in the card, once.
+        for name in ["Level", "Pan"] {
+            let count = round.iter().filter(|it| *it == name).count();
+            assert_eq!(count, 1, "{name} in {round:?}");
         }
     }
 }

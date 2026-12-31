@@ -1,21 +1,21 @@
 //! The pictures of the Drums: the shapes on the pads and the strike of the one that is chosen.
 
+use super::heard::Heard;
 use super::shapes::{self, Numbers, Outline, Plan, Strike};
 use super::*;
-use drawing::{Shape, below, filled, rounded, rounded_line, straight};
-use family::live::{Alive, Job, Made, Picture};
-use gpui::{Background, Hsla, linear_color_stop, linear_gradient, rgba};
+use crate::widgets::even_digits;
+use drawing::{Shape, below, filled, rounded, straight};
+use family::live::{Alive, Job, Made, News, Picture, Wants};
+use gpui::{Background, Hsla, linear_color_stop, linear_gradient};
 use moss_project_session::drums::{velocity_gain, velocity_tone};
 use moss_ui_kit::parameters::ms;
-use parts::look::{GREEN, signal};
+use parts::look::{GOLD, GREEN, signal};
+use parts::over::Card;
+use parts::reduction;
 use parts::tiles::Tile;
 use sketch::{Ink, Sketch};
 use std::rc::Rc;
 
-const PAD: [u32; 2] = [0x43494b, 0x2d3234]; // The ground of a pad, from its top to its foot.
-const PAD_LIGHT: u32 = 0xffffff1c; // On its upper edge.
-const CHOSEN: u32 = 0xa9e77e; // The line around the pad that is chosen.
-const SHAPE: u32 = 0xc5cccb; // The sound on a pad.
 pub(super) const PALE: u32 = 0xc1f49a; // The line of the front layer, and the value at its name.
 const FRONT: [u32; 2] = [0x35512f, 0x1b2c1c]; // Below the line of the front layer.
 const FRONT_OFF: [u32; 2] = [0x3b3f41, 0x1e2122]; // The same while the Drums are bypassed.
@@ -56,12 +56,22 @@ pub(super) struct Beat {
     /// How often each of them has come, and the strike as the last one. A picture knows a new one
     /// by it.
     pub times: [usize; PADS.len() + 1],
+    pub heard: Heard,
+    /// The line of the card that somebody tries before it closes, and what it turns.
+    pub tried: Option<(usize, Numbers)>,
+    /// The shapes for the lines of the card that was open last, and what they were made of.
+    list: Option<((usize, Numbers), Vec<Rc<Outline>>)>,
+    /// The pad that somebody has copied. Its numbers are read when he pastes it.
+    pub copied: Option<usize>,
+    /// The pad below a hand that carries another one.
+    pub target: Option<usize>,
 }
 
 /// What comes back from behind the window.
 enum Ready {
     Strike(Strike),
     Pads(Vec<(usize, Numbers, Outline)>),
+    List((usize, Numbers), Vec<Outline>),
 }
 
 /// How much of the sound of a pad gets into the room, from 0.
@@ -101,9 +111,8 @@ impl Beat {
         };
         let ids = knobs_of_pad(strike.pad);
         let value = |of: Of| shown.values[&ids[of as usize]];
-        let level = shapes::gain(value(Of::Level));
-        let height = |of| (level * shapes::gain(value(of))).sqrt().min(1.) as f32;
-        let heights = [Of::Body, Of::Strike, Of::Noise].map(|of| (of, height(of)));
+        let layers = [Of::Body, Of::Strike, Of::Noise];
+        let heights = layers.map(|of| (of, height_of(shown, strike.pad, of)));
         let touch = [Of::Velocity, Of::VelTone].map(value);
         let room = [ROOM_DECAY, ROOM_GATE].map(|id| shown.values[&id]);
         let scene = Scene {
@@ -128,62 +137,67 @@ impl Beat {
         }
     }
 
-    fn pad_picture(&self, pad: usize, shown: &Shown, layout: Layout) -> Picture {
-        let page = shown.open.page;
-        let is_chosen = pad == chosen(shown.open);
-        let is_off = shown.values[&knobs_of_pad(pad)[Of::Level as usize]] <= shapes::OFF;
-        let on = shown.is_on;
-        let shape = self.pads[pad].as_ref().filter(|_| page != MIX);
-        let shape = shape.map(|(_, shape)| shape.clone());
-        // In the low window the sign of Choke stands beside the end of the sound.
-        let choke = shown.values[&knobs_of_pad(pad)[Of::Choke as usize]];
-        let is_short = is_low(layout) && choke != 0.;
-        let of = [
-            self.times[pad],
-            page.into(),
-            is_chosen.into(),
-            is_off.into(),
-            is_short.into(),
-        ];
-        let high = if is_low(layout) { 17. } else { 42. };
+    /// Where the strike is just now, over the height of its front layer.
+    fn playhead(&self, shown: &Shown, layout: Layout) -> Picture {
+        let line = || {
+            let at = self.heard.at.filter(|_| shown.is_on)?;
+            let (strike, plan) = self.seen(shown, layout)?;
+            let x = WIDE * at / shown.scale(TIME);
+            let (middle, half) = plan.front;
+            let half = half * height_of(shown, strike.pad, strike.layers.first()?.of);
+            (x <= WIDE).then_some([LEFT + x, middle - half, middle + half])
+        };
+        let line = line();
         Picture {
-            at: grid(layout, page, pad),
-            of: of.map(|it| it as f64).into(),
+            at: strike_at(layout),
+            of: line.into_iter().flatten().map(f64::from).collect(),
             draw: Box::new(move |b| {
-                let ink = signal(on, SHAPE).opacity(if is_off { 0.35 } else { 1. });
-                let at = b.origin + point(px(6.), px(if high < 20. { 23. } else { 24. }));
-                let at = Rect::new(at, size(px(89.), px(high)));
-                let part = if is_short { 0.74 } else { 1. };
-                let shape = shape.iter().flat_map(|shape| on_pad(shape, part, at, ink));
-                ground(b, is_chosen, on)
-                    .into_iter()
-                    .flatten()
-                    .chain(shape)
-                    .collect()
+                let line = line.into_iter().flat_map(|[x, top, foot]| {
+                    let ends = [top, foot].map(|y| b.origin + point(px(x), px(y)));
+                    let dark = Hsla::from(rgb(0x0e1210)).opacity(0.8);
+                    [
+                        straight(&ends, 3.6, dark),
+                        straight(&ends, 1.2, rgb(0xffffff)),
+                    ]
+                });
+                line.flatten().collect()
             }),
         }
     }
-}
 
-impl Alive for Beat {
-    fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
-        let Some(strike) = &self.strike else {
-            return Vec::new();
-        };
-        let [above, under] = strike.span(shown.values);
-        let seconds = shapes::axis(strike.end_with(shown.values)) as f32;
-        let percent = strike.of_decay().map(|it| (OF_DECAY, it as f32));
-        let mut scales = vec![(TIME, seconds), (ABOVE, above), (UNDER, under)];
-        scales.extend(percent);
-        scales
+    /// How hard the chosen pad was hit, green while that is new.
+    fn velocity(&self, shown: &Shown) -> Option<(u8, Hsla)> {
+        let pad = chosen(shown.open);
+        let velocity = Some(self.heard.velocities[pad]).filter(|velocity| *velocity > 0)?;
+        let is_new = self.heard.light(pad, shown) > 0.;
+        let color = if is_new { PALE } else { look::DIM };
+        Some((velocity, rgb(color).into()))
     }
 
-    fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
-        let pads = (0..PADS.len()).map(|pad| self.pad_picture(pad, shown, layout));
-        pads.chain([self.strike_picture(shown, layout)]).collect()
+    fn velocity_picture(&self, shown: &Shown, layout: Layout) -> Picture {
+        let velocity = self.velocity(shown);
+        let of = velocity.map(|(velocity, color)| [velocity.into(), color.l.into()]);
+        Picture {
+            at: (794., head_at(layout) + 7., 51., 10.),
+            of: of.into_iter().flatten().collect(),
+            draw: Box::new(move |b| {
+                let Some((velocity, color)) = velocity else {
+                    return Vec::new();
+                };
+                let lit = (f32::from(velocity) / 127. * 13.).ceil();
+                let bar = |n: u8| {
+                    let at = b.origin + point(px(4. * f32::from(n)), px(0.));
+                    let is_lit = f32::from(n) < lit;
+                    let color = if is_lit { color } else { rgb(AXIS).into() };
+                    rounded(Rect::new(at, size(px(3.), px(10.))), px(1.), color)
+                };
+                (0..13).filter_map(bar).collect()
+            }),
+        }
     }
 
-    fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
+    /// The times below the strike, and its pitch.
+    fn words_of_strike(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         let Some((strike, plan)) = self.seen(shown, layout) else {
             return Vec::new();
         };
@@ -217,6 +231,90 @@ impl Alive for Beat {
         words
     }
 
+    /// The shapes for the lines of this card.
+    pub fn listed(&self, is_kits: bool) -> Option<&[Rc<Outline>]> {
+        let ((_, numbers), shapes) = self.list.as_ref()?;
+        (numbers.is_empty() == is_kits).then_some(shapes)
+    }
+
+    /// Those for the open card, after all that one sees without it.
+    fn list_ahead(&self, shown: &Shown) -> Option<Job> {
+        let new = sounds::listed(shown.card?, shown.values, chosen(shown.open));
+        if self.list.as_ref().is_some_and(|(old, _)| *old == new) {
+            return None;
+        }
+        let (pad, numbers) = &new;
+        let mut of = vec![-2., *pad as f64];
+        of.extend(numbers.iter().map(|(_, value)| value));
+        Some(Job {
+            about: 0,
+            of,
+            make: Box::new(move || {
+                let shapes = sounds::shapes_of(&new);
+                Box::new(Ready::List(new, shapes))
+            }),
+        })
+    }
+
+    pub fn shape(&self, pad: usize) -> Option<Rc<Outline>> {
+        self.pads[pad].as_ref().map(|(_, shape)| shape.clone())
+    }
+}
+
+/// How high a layer of a pad is, from 0 to 1.
+fn height_of(shown: &Shown, pad: usize, of: Of) -> f32 {
+    let gain = |of: Of| shapes::gain(shown.values[&knobs_of_pad(pad)[of as usize]]);
+    (gain(Of::Level) * gain(of)).sqrt().min(1.) as f32
+}
+
+impl Alive for Beat {
+    fn hear(&mut self, news: &News, open: Open) -> Wants {
+        let strike = self.strike.as_ref();
+        let strike = strike.filter(|strike| strike.pad == chosen(open));
+        let end = strike.map_or(0., |strike| strike.end());
+        Wants::pictures(self.heard.hear(news, open, end))
+    }
+
+    fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
+        let Some(strike) = &self.strike else {
+            return Vec::new();
+        };
+        let [above, under] = strike.span(shown.values);
+        let seconds = shapes::axis(strike.end_with(shown.values)) as f32;
+        let percent = strike.of_decay().map(|it| (OF_DECAY, it as f32));
+        let mut scales = vec![(TIME, seconds), (ABOVE, above), (UNDER, under)];
+        scales.extend(percent);
+        scales
+    }
+
+    fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        let pads = (0..PADS.len()).map(|pad| pads::picture(self, pad, shown, layout));
+        let others = [
+            self.strike_picture(shown, layout),
+            self.playhead(shown, layout),
+            self.velocity_picture(shown, layout),
+        ];
+        pads.chain(others).collect()
+    }
+
+    fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
+        let mut all = pads::words(self, shown, layout);
+        if let Some((velocity, color)) = self.velocity(shown) {
+            let top = head_at(layout) + 4.;
+            let number = dim().text_right().font_features(even_digits());
+            let number = number.text_color(color).child(format!("{velocity}"));
+            all.push(((851., top, 25., 16.), number));
+            let name = dim().text_right().child(t!("Velocity"));
+            all.push(((730., top, 58., 16.), name));
+        }
+        all.extend(self.words_of_strike(shown, layout));
+        all
+    }
+
+    fn lists(&self) -> Option<(&'static [u16], &'static Card)> {
+        Some((&sounds::FIELDS, &sounds::SOUNDS))
+    }
+
     fn tiles(&self, shown: &Shown) -> Option<[Tile; 4]> {
         let id = |of| knob(shown.open, of);
         let sound = sound_of(shown.values, chosen(shown.open));
@@ -234,6 +332,13 @@ impl Alive for Beat {
 
     fn part(&self, shown: &Shown, part: u8, at: Frame, _: bool) -> Picture {
         tiles::picture(self, shown, part, at)
+    }
+
+    fn part_says(&self, shown: &Shown, part: u8) -> Option<Div> {
+        let reduction = Some(self.heard.reduction).filter(|by| part == 3 && *by > 0.)?;
+        let word = dim().absolute().top(px(12.)).right(px(4.));
+        let word = word.text_color(signal(shown.is_on, GOLD));
+        Some(word.child(reduction::text(Some(reduction), shown.is_on)))
     }
 
     /// First the strike, because a hand can be on it, and then the pads whose numbers are new.
@@ -257,7 +362,7 @@ impl Alive for Beat {
         };
         let new: Vec<_> = numbers.filter(is_new).collect();
         if new.is_empty() {
-            return None;
+            return self.list_ahead(shown);
         }
         let of = new.iter().flat_map(|(pad, numbers)| {
             let values = numbers.iter().map(|(_, value)| *value);
@@ -287,6 +392,9 @@ impl Alive for Beat {
                     self.pads[pad] = Some((numbers, shape.into()));
                     self.times[pad] += 1;
                 }
+            }
+            Ready::List(of, shapes) => {
+                self.list = Some((of, shapes.into_iter().map(Rc::new).collect()));
             }
         }
     }
@@ -331,20 +439,8 @@ fn shaded([top, foot]: [u32; 2]) -> Background {
     )
 }
 
-/// A pad without what is on it.
-fn ground(b: Rect, is_chosen: bool, on: bool) -> [Option<Shape>; 3] {
-    let from = b.origin + point(px(7.), px(0.5));
-    let to = point(b.right() - px(7.), from.y);
-    let line = is_chosen.then(|| rounded_line(b, 7., 2., signal(on, CHOSEN)));
-    [
-        rounded(b, px(7.), shaded(PAD)),
-        straight(&[from, to], 1., rgba(PAD_LIGHT)),
-        line.flatten(),
-    ]
-}
-
 /// The places of these heights beside each other in this rectangle, up or down from its middle.
-fn places(heights: &[f32], b: Rect, way: f32) -> Vec<Pos> {
+pub(super) fn places(heights: &[f32], b: Rect, way: f32) -> Vec<Pos> {
     let last = heights.len().saturating_sub(1).max(1) as f32;
     let half = b.size.height * 0.5 * way;
     let place = |(n, height): (usize, &f32)| {
@@ -355,32 +451,10 @@ fn places(heights: &[f32], b: Rect, way: f32) -> Vec<Pos> {
 }
 
 /// The whole surface of a band.
-fn around(heights: &[f32], b: Rect) -> Vec<Pos> {
+pub(super) fn around(heights: &[f32], b: Rect) -> Vec<Pos> {
     let mut all = places(heights, b, 1.);
     all.extend(places(heights, b, -1.).into_iter().rev());
     all
-}
-
-/// The first `part` of a sound. The time goes on as fast as on the other pads.
-fn on_pad(shape: &Outline, part: f32, mut b: Rect, ink: Hsla) -> Option<Shape> {
-    let cut = |heights: &[f32]| (heights.len() as f32 * part) as usize;
-    b.size.width *= part;
-    match shape {
-        Outline::Line(heights) => straight(&places(&heights[..cut(heights)], b, 1.), 1.6, ink),
-        Outline::Band(heights) => {
-            let heights = &heights[..cut(heights)];
-            // A tail without height would still be seen as a hair.
-            let seen = heights.iter().rposition(|height| *height > 0.03)? + 1;
-            let wide = b.size.width * (seen as f32 / heights.len() as f32);
-            filled(
-                &around(
-                    &heights[..seen],
-                    Rect::new(b.origin, size(wide, b.size.height)),
-                ),
-                ink,
-            )
-        }
-    }
 }
 
 /// The first drum of a kit, beside its name in the list.

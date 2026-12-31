@@ -1,131 +1,153 @@
 //! The page Mix: Level, Pan and Room of all pads at once.
 
+use super::live::{Beat, PALE};
+use super::pads::{DARK_SHAPE, ink};
 use super::*;
-use gpui::{linear_color_stop, linear_gradient};
-use parts::look::{INK, signal};
+use drawing::{Shape, rounded, spot, straight};
+use gpui::{Background, linear_color_stop, linear_gradient};
+use moss_project_session::Instrument;
+use moss_ui_kit::parameters::value_of;
+use parts::look::{HELD_TEXT, INK, signal};
 use pull::Pull;
 
 const TRACK: u32 = 0x101413; // Behind a bar.
+const LIGHT_TRACK: u32 = 0xd3f0b4; // Behind that of Room on a pad that is lit.
 const LEVEL: [u32; 2] = [0x57b98a, 0xa3dc76]; // From the left end of a bar to its right end.
 const ROOM: u32 = 0x5cc7ab;
 const LINE: u32 = 0xa9b0b1; // Of Pan, with its middle.
 
-/// Where the bars are on a pad. Level and Pan begin at the same place, Level and Room end at the
-/// same.
-struct Bars {
-    left: f32,
-    level: (f32, f32),
-    small: (f32, f32),
+/// The middle of a bar and how wide it is, from the left upper corner of its pad.
+type Bar = (f32, f32, f32);
+
+/// Level, Pan and Room. Level and Pan begin at the same place, Level and Room end at the same.
+pub(super) fn bars(layout: Layout) -> [Bar; 3] {
+    let (left, (level, long), (small, short)) = match is_low(layout) {
+        true => (101., (12., 102.), (36.5, 47.)),
+        false => (6., (45., 89.), (62.5, 40.)),
+    };
+    [
+        (left, level, long),
+        (left, small, short),
+        (left + long - short, small, short),
+    ]
 }
 
-/// What stands on a pad in the mixer. A bar has a key of its own, because the knob of the chosen
-/// pad stands below as well, and is no stop for Tab.
-pub(super) fn face(params: &Parameters, pad: usize, layout: Layout, on: bool) -> Div {
-    let ids = knobs_of_pad(pad);
-    let [level, pan, room] = [Of::Level, Of::Pan, Of::Room].map(|of| ids[of as usize]);
-    let low = is_low(layout);
-    // From the top to the middle of Level and of the other two, and how wide they are.
-    let bars = match low {
-        true => Bars {
-            left: 101.,
-            level: (12., 102.),
-            small: (36.5, 47.),
-        },
-        false => Bars {
-            left: 6.,
-            level: (45., 89.),
-            small: (62.5, 40.),
-        },
+fn ids(pad: usize) -> [u16; 3] {
+    [Of::Level, Of::Pan, Of::Room].map(|of| knobs_of_pad(pad)[of as usize])
+}
+
+fn unit(id: u16, value: f64) -> f32 {
+    let knob = Instrument::Drums.parameter(id);
+    knob.map_or(0., |knob| knob.to_unit(value) as f32)
+}
+
+/// What a hand pulls on a pad in the mixer. The knob of the chosen pad stands below as well, so a
+/// bar has a key of its own and is no stop for Tab.
+pub(super) fn handles(params: &Parameters, pad: usize, layout: Layout) -> Div {
+    let all = ["level", "pan", "room"].into_iter().zip(ids(pad));
+    let handles = all.zip(bars(layout)).map(|((key, id), bar)| {
+        let (left, middle, wide) = bar;
+        let tip = format!("{} {}", params.name(id), params.says(id));
+        let pull = Pull::new(format!("mix-{key}-{pad}"), Some((id, wide)), None).says(tip);
+        let face = div().size_full().cursor(CursorStyle::ResizeLeftRight);
+        let face = params.handle(face, pull).occlude();
+        parts::placed((left - 4., middle - 8., wide + 8., 16.)).child(face)
+    });
+    div().size_full().children(handles)
+}
+
+/// The name of a pad and the number in the hand, or else that of Level.
+pub(super) fn words(pad: usize, shown: &Shown, layout: Layout, light: f32) -> Div {
+    let held = shown.held.filter(|id| ids(pad).contains(id));
+    let id = held.unwrap_or(ids(pad)[0]);
+    let value = shown.values[&id];
+    let says = match Instrument::Drums.parameter(id) {
+        _ if id == ids(pad)[0] && value <= shapes::OFF => t!("Off").into(),
+        Some(knob) => value_of(knob, value),
+        None => String::new(),
     };
-    // The number under the hand, and else that of the level.
-    let said = [pan, room].into_iter().find(|&id| params.holds(id));
-    let said = said.unwrap_or(level);
-    let name = Text(PADS[pad].1).look_up();
-    let text = |at: Frame| {
-        parts::placed(at)
-            .text_size(px(11.))
-            .font_weight(FontWeight::MEDIUM)
-    };
-    let [name_at, value_at] = match low {
+    let color = if held.is_some() { HELD_TEXT } else { INK };
+    let [name_at, value_at] = match is_low(layout) {
         true => [(7., 8., 92., 16.), (7., 27., 92., 16.)],
         false => [(6., 5., 89., 16.), (6., 25., 89., 16.)],
     };
-    let ink = if params.holds(said) {
-        look::HELD_TEXT
-    } else {
-        INK
-    };
-    let value = text(value_at).text_color(rgb(ink)).child(params.says(said));
-    let bar = |key: &str, id: u16, left: f32, (middle, wide): (f32, f32), face: Div| {
-        let tip = format!("{} {}", params.name(id), params.says(id));
-        let pull = Pull::new(format!("mix-{key}-{pad}"), Some((id, wide)), None).says(tip);
-        let face = div().size_full().relative().cursor_pointer().child(face);
-        let face = params.handle(face, pull).occlude();
-        parts::placed((left - 4., middle - 8., wide + 8., 16.)).child(face)
-    };
-    let unit = |id| params.unit(id);
-    let (_, long) = bars.level;
-    let (_, short) = bars.small;
-    let right = bars.left + long - short;
+    let name = parts::placed(name_at).truncate();
+    let value = parts::placed(value_at)
+        .text_color(rgb(ink(light, color, DARK_SHAPE)))
+        .when(!is_low(layout), |value| value.text_right())
+        .child(says);
     div()
-        .size_full()
-        .child(text(name_at).truncate().child(name))
-        .child(value.when(!low, |value| value.text_right()))
-        .child(bar(
-            "level",
-            level,
-            bars.left,
-            bars.level,
-            level_bar(unit(level), long, on),
-        ))
-        .child(bar(
-            "pan",
-            pan,
-            bars.left,
-            bars.small,
-            pan_bar(unit(pan), short),
-        ))
-        .child(bar(
-            "room",
-            room,
-            right,
-            bars.small,
-            room_bar(unit(room), short, on),
-        ))
+        .child(name.child(Text(PADS[pad].1).look_up()))
+        .child(value)
 }
 
-/// What is inside of a handle, whose middle is 8 below its top and whose left end is 4 before.
-fn track(wide: f32, high: f32) -> Div {
-    let at = (4., 8. - high * 0.5, wide, high);
-    parts::placed(at).rounded_full().bg(rgb(TRACK))
+/// How far each bar goes, from 0 to 1.
+pub(super) struct Bars {
+    at: [Bar; 3],
+    units: [f32; 3],
+    /// How loud the pad is now, on the scale of Level.
+    heard: f32,
 }
 
-fn level_bar(unit: f32, wide: f32, on: bool) -> Div {
-    let [from, to] = LEVEL.map(|color| signal(on, color));
-    let color = linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
-    let mark = parts::placed((wide * unit - 1.5, -1., 3., 8.));
-    track(wide, 6.)
-        .child(
-            parts::placed((0., 0., wide * unit, 6.))
-                .rounded_full()
-                .bg(color),
-        )
-        .child(mark.rounded(px(1.)).bg(rgb(0xffffff)))
-}
+impl Bars {
+    pub fn of(beat: &Beat, pad: usize, shown: &Shown, layout: Layout) -> Self {
+        let level = f64::from(beat.heard.levels[pad]);
+        Self {
+            at: bars(layout),
+            units: ids(pad).map(|id| unit(id, shown.values[&id])),
+            heard: if shown.is_on {
+                unit(ids(pad)[0], level)
+            } else {
+                0.
+            },
+        }
+    }
 
-fn room_bar(unit: f32, wide: f32, on: bool) -> Div {
-    let bar = parts::placed((0., 0., wide * unit, 3.)).rounded_full();
-    track(wide, 3.).child(bar.bg(signal(on, ROOM)))
-}
+    /// All that the picture depends on.
+    pub fn values(&self) -> impl Iterator<Item = f64> {
+        let (left, ..) = self.at[0];
+        let units = self.units.into_iter();
+        units.chain([self.heard, left]).map(f64::from)
+    }
 
-/// Pan goes both ways from its middle.
-fn pan_bar(unit: f32, wide: f32) -> Div {
-    let line = parts::placed((4., 7.5, wide, 1.)).bg(rgb(LINE).opacity(0.6));
-    let middle = parts::placed((4. + wide * 0.5 - 0.5, 5., 1., 6.)).bg(rgb(LINE));
-    let dot = parts::placed((4. + wide * unit - 2.5, 5.5, 5., 5.)).rounded_full();
-    div()
-        .size_full()
-        .child(line)
-        .child(middle)
-        .child(dot.bg(rgb(INK)))
+    pub fn shapes(&self, b: Rect, light: f32, on: bool) -> Vec<Shape> {
+        let [level, pan, room] = self.at;
+        let [loud, side, sent] = self.units;
+        let bar = |(left, middle, wide): Bar, high: f32, unit: f32, color: Background| {
+            let wide = wide * unit;
+            let at = b.origin + point(px(left), px(middle - high * 0.5));
+            let radius = high.min(wide) * 0.5;
+            (wide > 0.).then(|| rounded(Rect::new(at, size(px(wide), px(high))), px(radius), color))
+        };
+        let ends = LEVEL.map(|color| signal(on, ink(light, color, DARK_SHAPE)));
+        let ends = [0, 1].map(|n| linear_color_stop(ends[n], n as f32));
+        let to = |(left, middle, wide): Bar, unit: f32, up: f32| {
+            b.origin + point(px(left + wide * unit), px(middle + up))
+        };
+        let mark = [-4., 4.].map(|up| to(level, loud, up));
+        let line = rgb(ink(light, LINE, DARK_SHAPE));
+        let dot = rgb(ink(light, INK, DARK_SHAPE));
+        let track = rgb(TRACK).into();
+        let room_track = rgb(ink(light, TRACK, LIGHT_TRACK)).into();
+        let sent_to = signal(on, ink(light, ROOM, DARK_SHAPE)).into();
+        // What sounds stands just above the level that is set.
+        let heard = (self.heard > 0.).then(|| {
+            let line = [0., self.heard].map(|unit| to(level, unit, -5.5));
+            straight(&line, 1.5, signal(on, ink(light, PALE, DARK_SHAPE)))
+        });
+        [
+            heard.flatten(),
+            bar(level, 6., 1., track).flatten(),
+            bar(level, 6., loud, linear_gradient(90., ends[0], ends[1])).flatten(),
+            straight(&mark, 3., rgb(0xffffff)),
+            straight(&[to(pan, 0., 0.), to(pan, 1., 0.)], 1., line.opacity(0.6)),
+            straight(&[-3., 3.].map(|up| to(pan, 0.5, up)), 1., line),
+            spot(to(pan, side, 0.), 2.5, dot),
+            bar(room, 3., 1., room_track).flatten(),
+            bar(room, 3., sent, sent_to).flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 }

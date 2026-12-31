@@ -15,20 +15,26 @@ use moss_project_session::PADS;
 use moss_project_session::drums::{Of, knobs_of_pad, pad_corner, uses};
 use parts::Frame;
 use parts::look::{self, Ring::*, Slot, named_knob_row};
+use parts::over::wants_menu;
 use parts::pages::{Pages, pages};
 use parts::tiles::{Row, controls, knobs};
 
 #[cfg(feature = "capture")]
 pub(super) mod captures;
 mod grips;
+mod heard;
 mod live;
 mod mix;
+mod pads;
+#[cfg(test)]
+mod play_tests;
 mod shapes;
+#[cfg(test)]
+mod sound_tests;
+mod sounds;
 #[cfg(test)]
 mod tests;
 mod tiles;
-
-const KEY: u32 = 0xd9dedf; // The name of its key on a pad.
 
 /// The buttons of the pages stand beside the preset.
 const LARGE: Layout = Layout::LARGE.with_preset_width(289.);
@@ -100,6 +106,12 @@ fn grid(layout: Layout, page: u8, pad: usize) -> Frame {
     (x, y, wide, high)
 }
 
+/// Where the row above the pads and the strike begins.
+fn head_at(layout: Layout) -> f32 {
+    let (_, y, ..) = layout.stage();
+    y + if is_low(layout) { 9. } else { 13. }
+}
+
 fn name_of_pad(pad: usize) -> String {
     format!("pad-{}", PADS[pad].0)
 }
@@ -123,8 +135,8 @@ fn title(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Placed {
 }
 
 fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
-    let (x, y, ..) = layout.stage();
-    let top = y + if is_low(layout) { 9. } else { 13. };
+    let (x, ..) = layout.stage();
+    let top = head_at(layout);
     let row = Pages {
         name: n!("View"),
         names: vec![t!("Pads").into(), t!("Mix").into()],
@@ -140,7 +152,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .size_full()
         .child(pages(panel, (x + 309., top, 126., 24.), row, open, cx))
         .child(pads(panel, layout, cx))
-        .child(parts::placed((x + 444., top, 290., 24.)).child(head(panel, cx)))
+        .child(parts::placed((x + 444., top, 274., 24.)).child(head(panel, cx)))
         .children(grips::grips(panel, layout, cx))
 }
 
@@ -163,7 +175,8 @@ fn head(panel: &Panel, cx: &Context<Panel>) -> Div {
         .child(div().min_w_0().max_w(px(132.)).child(sound))
 }
 
-/// All pads. They are one stop for Tab, and the arrows go from one to the next.
+/// All pads. They are one stop for Tab, and the arrows go from one to the next. What one sees of
+/// them lies below, in `pads.rs` and `mix.rs`.
 fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
     let params = panel.parameters.read(cx);
     let (now, page) = (chosen(panel.open), panel.open.page);
@@ -171,25 +184,30 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         let name = Text(name).look_up();
         let sound = params.says(knobs_of_pad(n)[Of::Sound as usize]);
         let face = div().size_full().rounded(px(7.)).cursor_pointer();
-        let face = face.child(match page {
-            MIX => mix::face(params, n, layout, !panel.data.bypassed),
-            _ => face_of_pad(params, n, layout),
+        let face = face.when(page == MIX, |face| {
+            face.child(mix::handles(params, n, layout))
         });
         let face = named(face, name_of_pad(n), name)
             .role(gpui::Role::Button)
             .aria_selected(n == now)
             .aria_value(format!("{}, {sound}", key_name(key)));
-        let face = parts::notes::pad(face, key, move |panel, cx| choose(panel, n, cx), cx);
+        let menu = move |panel: &Panel, cx: &App| sounds::commands(panel, n, cx);
+        let face = panel.with_menu(face, name_of_pad(n), menu, cx);
+        let struck = move |panel: &mut Panel, press: &MouseDownEvent, cx: &mut Context<Panel>| {
+            choose(panel, n, cx);
+            if press.modifiers.alt {
+                sounds::carry(panel, n, press, layout, cx);
+            }
+        };
+        let face = parts::notes::pad(face, key, struck, cx);
         parts::placed(grid(layout, page, n)).child(face)
     });
     let keys = cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
         match Press::of(event, cx) {
+            _ if wants_menu(event) => panel.open_menu_of(&name_of_pad(now), cx),
+            _ if sounds::copy_key(panel, event, cx) => {}
             Some(Press::Step { across, up, .. }) => choose(panel, beside(now, across, up), cx),
-            Some(Press::Click) => {
-                let key = PADS[now].0;
-                panel.strike(key, Some(USUAL_VELOCITY), cx);
-                panel.release(key, cx);
-            }
+            Some(Press::Click) => sounds::tap(panel, now, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -197,35 +215,6 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
     let all = div().id("drum-pads").role(gpui::Role::Group);
     let all = params.stop(all.aria_label(t!("Kit")), "pads", cx);
     all.size_full().children(pads).on_key_down(keys)
-}
-
-/// What stands on a pad. Its ground and the shape of its sound lie below, in `Beat::pictures`.
-fn face_of_pad(params: &Parameters, pad: usize, layout: Layout) -> Div {
-    let (key, name) = PADS[pad];
-    let choke = params.value(knobs_of_pad(pad)[Of::Choke as usize]);
-    let line = div()
-        .px(px(5.))
-        .pt(px(5.))
-        .flex()
-        .justify_between()
-        .gap(px(3.))
-        .text_size(px(11.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(div().min_w_0().truncate().child(Text(name).look_up()))
-        .child(div().flex_none().text_color(rgb(KEY)).child(key_name(key)));
-    let (_, _, _, high) = grid(layout, 0, pad);
-    // Pads with the same number cut each other off.
-    let group = (choke != 0.).then(|| {
-        parts::placed((70., high - 19., 26., 16.))
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(3.))
-            .text_size(px(11.))
-            .child(icon(Icon::Link, 11., rgb(look::INK).into()))
-            .child(format!("{choke}"))
-    });
-    div().size_full().child(line).children(group)
 }
 
 fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
