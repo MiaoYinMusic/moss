@@ -80,6 +80,8 @@ impl Parameters {
         self.watch(w, cx);
         self.release(None, cx);
         let value = self.value(id);
+        // These go from item to item. A press on any other choice opens its list.
+        let is_pulled = matches!(&target, Target::Ring(_) | Target::Handle(_));
         let ring_choice = matches!(&target, Target::Ring(_)) && p.items().is_some();
         if e.modifiers.alt {
             let ids = match target {
@@ -98,7 +100,7 @@ impl Parameters {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 && !ring_choice {
             self.type_beside(id, Some(e.position - self.origin.get()), w, cx);
-        } else if p.items().is_some() && !ring_choice && self.choice_position.is_none() {
+        } else if p.items().is_some() && !is_pulled && self.choice_position.is_none() {
             self.open_choices(id, cx);
             cx.notify();
         } else {
