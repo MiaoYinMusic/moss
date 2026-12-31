@@ -2,7 +2,7 @@
 //! came in, what went out and what was taken away, and the words and buttons around them.
 
 use super::*;
-use drawing::{Shape, rounded, shaded_below, straight};
+use drawing::{Shape, shaded_below, straight};
 use family::live::{Picture, Shown};
 use gpui::{FontWeight, SharedString, Stateful, rgb, rgba};
 use history::{History, Piece};
@@ -29,7 +29,6 @@ pub(super) const FREQUENCY: u16 = 22;
 const AXIS: u32 = 0xa4a9ab; // The words along a picture.
 const COMING: u32 = 0xc2cbcc; // The line of what comes in.
 const GROUND: [u32; 2] = [0x97ea79, 0x42a578]; // Below what goes out, at its top and its foot.
-const SCREEN: u32 = 0x111213; // Behind a small picture in a card.
 
 /// What the device has done to one slice, in dB. The output and the reduction are those of this
 /// input, also if they come later.
@@ -427,16 +426,6 @@ fn working_point(b: Rect, at: Pos, on: bool) -> Vec<Shape> {
     shapes.into_iter().flatten().collect()
 }
 
-/// The dark ground of a small picture in a card.
-fn screen(b: Rect) -> Vec<Shape> {
-    let lip = b + point(px(0.), px(1.));
-    let shapes = [
-        rounded(lip, 5., rgba(0xffffff12)),
-        rounded(b, 5., rgb(SCREEN)),
-    ];
-    shapes.into_iter().flatten().collect()
-}
-
 /// The ground and the line of a small picture, `b` high to 3 points above its foot.
 fn small_line(line: &[Pos], b: Rect, on: bool) -> Vec<Shape> {
     let green = look::signal(on, look::GREEN);
@@ -466,7 +455,7 @@ fn detector(at: Frame, shown: &Shown) -> Picture {
             .collect(),
         draw: Box::new(move |b| {
             let value = |id| (values.iter().find(|(known, _)| *known == id)).map_or(0., |it| it.1);
-            let mut shapes = screen(b);
+            let mut shapes = Vec::from_iter(look::ground(b));
             shapes.extend([100_f32, 1000., 10_000.].iter().filter_map(|hertz| {
                 let x = b.left() + b.size.width * ((hertz / 20.).ln() / 1000_f32.ln());
                 let ends = [b.top() + px(2.), b.bottom() - px(2.)];

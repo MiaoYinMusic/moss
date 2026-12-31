@@ -70,7 +70,7 @@ pub trait Ask {
     fn input(&self, _into: &mut [f32]) -> usize {
         0
     }
-    /// The same for both sides of a Gain and of the echoes of a Delay.
+    /// The same for both sides of a Gain, of a Reverb and of the echoes of a Delay.
     fn pair(&self, _left: &mut [f32], _right: &mut [f32]) -> usize {
         0
     }
@@ -179,8 +179,9 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub song: Song,
     pub open: Open,
     /// The settings at the press, while a hand is on a grip. A picture can show both.
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub before: Option<&'a BTreeMap<u16, f64>>,
+    /// Reduce Motion is on, so nothing in a picture travels or grows. It can still fade.
+    pub is_still: bool,
     scales: &'a Scales,
 }
 
@@ -288,6 +289,7 @@ pub(in crate::effect_panel) struct Live {
     pub(in crate::effect_panel) change: Rc<Change>,
     /// The settings at the press, while a hand is on a grip.
     before: Option<BTreeMap<u16, f64>>,
+    is_still: bool,
     pub(in crate::effect_panel) kept: Kept<usize>,
     /// The job that runs now, and what the last one was made of.
     pub(super) job: Option<Task<()>>,
@@ -322,6 +324,7 @@ impl Live {
             scales: Scales::default(),
             change: Rc::default(),
             before: None,
+            is_still: false,
             kept: Kept::default(),
             job: None,
             last_job: None,
@@ -383,10 +386,12 @@ impl Live {
         if wants.pictures || moved {
             cx.notify();
         }
-        let has_new_tempo = self.song.bpm != news.song.bpm;
+        // A knob that does nothing to a sound that Freeze holds says so.
+        let is_told =
+            moved || self.song.bpm != news.song.bpm || self.meters.held != news.meters.held;
         self.meters = news.meters;
         self.song = news.song;
-        (moved || has_new_tempo, wants)
+        (is_told, wants)
     }
 
     /// The controls and the pictures are two views. Whichever is drawn first moves the scales and
@@ -414,6 +419,7 @@ impl Live {
             song: self.song,
             open: self.open,
             before: self.before.as_ref(),
+            is_still: self.is_still,
             scales: &self.scales,
         }
     }
@@ -456,6 +462,7 @@ impl Render for Live {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.work(cx);
         self.move_scales(w, cx);
+        self.is_still = cx.reduce_motion();
         let shown = self.shown();
         let layout = self.family.layout(shown.open, room(w));
         let is_on = shown.is_on;

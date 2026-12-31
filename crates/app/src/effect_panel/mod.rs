@@ -52,7 +52,6 @@ impl PartialEq for ZoneView {
     }
 }
 mod drawing;
-// Nobody opens these windows until the first of them takes the place of its old one.
 mod dynamics;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
@@ -587,8 +586,7 @@ impl Panels {
     pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                let has_notes = matches!(f.effect, Face::Fx(Effect::Delay | Effect::Reverb));
-                if p.tempo != bpm && has_notes {
+                if p.tempo != bpm && f.effect == Face::Fx(Effect::Delay) {
                     p.tempo = bpm;
                     cx.notify();
                 }
@@ -714,11 +712,10 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Reverb) => (900., 476.),
         Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
-        Face::Fx(Effect::Compressor) => unreachable!("its family has the size"),
+        Face::Fx(Effect::Compressor | Effect::Reverb) => unreachable!("its family has the size"),
     };
     size(px(w), px(h))
 }

@@ -804,7 +804,7 @@ fn small_curve(at: Frame, shown: &Shown) -> Picture {
         draw: Box::new(move |b| {
             let inside = small_inside(b);
             let unity = [inside.bottom_left(), inside.top_right()];
-            let mut shapes = screen(b);
+            let mut shapes = Vec::from_iter(look::ground(b));
             shapes.extend(straight(&unity, 1., rgba(0xffffff44)));
             shapes.extend(small_line(&curve_line(&values, inside, 74), b, on));
             shapes

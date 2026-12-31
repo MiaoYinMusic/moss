@@ -42,7 +42,7 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 7] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 8] = [
     dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
     examples::dynamics::captures::ROWS,
@@ -50,6 +50,7 @@ const FAMILIES: [&[(&str, FamilyCapture)]; 7] = [
     examples::random::captures::ROWS,
     examples::tiles::captures::ROWS,
     families::captures::ROWS,
+    family::reverb::captures::ROWS,
 ];
 
 fn families() -> impl Iterator<Item = &'static (&'static str, FamilyCapture)> {
@@ -370,7 +371,6 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             (800, 1.),
         ]),
         Effect::Delay => BTreeMap::from([(3, 66.), (4, 1.), (5, 20.), (11, 65.)]),
-        Effect::Reverb => BTreeMap::from([(2, 3.6), (3, 80.), (11, 80.)]),
         _ => BTreeMap::new(),
     };
     let automated = BTreeSet::from([if effect == Effect::Eq { 502 } else { 2 }]);

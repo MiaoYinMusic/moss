@@ -148,32 +148,31 @@ pub(super) fn shaded_below(points: &[Pos], b: Rect, [top, ground]: [Hsla; 2]) ->
     Some((path.build().ok()?, colors))
 }
 
-/// A surface with round corners.
-pub(super) fn rounded(b: Rect, radius: f32, color: impl Into<Background>) -> Option<Shape> {
-    let radius = px(radius);
-    let radii = point(radius, radius);
-    let (across, down) = (point(radius, px(0.)), point(px(0.), radius));
-    let mut path = PathBuilder::fill();
-    path.move_to(b.origin + across);
-    for (corner, from, to) in [
-        (b.top_right(), -across, down),
-        (b.bottom_right(), -down, -across),
-        (b.bottom_left(), across, -down),
-        (b.origin, down, across),
-    ] {
-        path.line_to(corner + from);
-        path.arc_to(radii, px(0.), false, true, corner + to);
-    }
-    path.close();
-    Some((path.build().ok()?, color.into()))
-}
-
 /// The surface inside of these points.
 pub(super) fn filled(points: &[Pos], color: impl Into<Background>) -> Option<Shape> {
     let (first, rest) = points.split_first()?;
     let mut line = PathBuilder::fill();
     line.move_to(*first);
     rest.iter().for_each(|point| line.line_to(*point));
+    line.close();
+    Some((line.build().ok()?, color.into()))
+}
+
+/// A surface with round corners.
+pub(super) fn rounded(b: Rect, radius: Pixels, color: impl Into<Background>) -> Option<Shape> {
+    let mut line = PathBuilder::fill();
+    let radii = point(radius, radius);
+    let (across, down) = (point(radius, px(0.)), point(px(0.), radius));
+    line.move_to(b.origin + across);
+    for (before, after) in [
+        (b.top_right() - across, b.top_right() + down),
+        (b.bottom_right() - down, b.bottom_right() - across),
+        (b.bottom_left() + across, b.bottom_left() - down),
+        (b.origin + down, b.origin + across),
+    ] {
+        line.line_to(before);
+        line.arc_to(radii, px(0.), false, true, after);
+    }
     line.close();
     Some((line.build().ok()?, color.into()))
 }

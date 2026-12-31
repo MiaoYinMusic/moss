@@ -2,14 +2,11 @@
 
 use super::tags::{Name, Side};
 use super::{Frame, card, heading, placed};
-use crate::effect_panel::{
-    Listening, Panel, PanelEvent, Pos, drawing::orbit, instrument::named, pull::Pull,
-};
+use crate::effect_panel::drawing::{Shape, orbit, rounded};
+use crate::effect_panel::{Listening, Panel, PanelEvent, Pos, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{
-    Handle, Lines, List, Parameters, around, centered, circle, name_of,
-};
+use crate::widgets::parameters::{Handle, Lines, List, Parameters, around, centered, circle};
 use crate::widgets::tip;
 use crate::widgets::words::Text;
 use gpui::{
@@ -212,7 +209,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
 
 /// What a grip says under the pointer.
 fn grip_tip(params: &Parameters, pull: &Pull) -> String {
-    let says = |&id: &u16| format!("{} {}", name_of(params.parameter(id)), params.says(id));
+    let says = |&id: &u16| format!("{} {}", params.whole_name(id), params.says(id));
     let said: Vec<_> = pull.ids().iter().map(says).collect();
     said.join(" · ")
 }
@@ -641,6 +638,11 @@ pub(in crate::effect_panel) fn detail_card(
         )
 }
 
+/// The dark ground of a small picture on a card, as its first shape.
+pub(in crate::effect_panel) fn ground(b: super::Rect) -> Option<Shape> {
+    rounded(b, px(5.), rgb(STAGE_OFF[1]))
+}
+
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
     let p = params.parameter(id);
     let quiet = is_quiet(params, id);
@@ -789,9 +791,22 @@ pub(super) fn value(params: &Parameters, id: u16, on: bool) -> Div {
 /// A button that is green while its switch is on. It is as wide as its name unless it is told
 /// otherwise.
 pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) -> Stateful<Div> {
+    switch_with(params, id, None, name)
+}
+
+/// The same with a sign before its name.
+pub(in crate::effect_panel) fn switch_with(
+    params: &Parameters,
+    id: u16,
+    shape: Option<Icon>,
+    name: Text,
+) -> Stateful<Div> {
     let is_lit = params.value(id) != 0.;
-    let face = button(is_lit, is_quiet(params, id))
+    let quiet = is_quiet(params, id);
+    let color = field_color(button_ink(is_lit, quiet), quiet);
+    let face = button(is_lit, quiet)
         .children(params.place(id))
+        .children(shape.map(|shape| icon(shape, 16., color)))
         .child(name.look_up())
         .children(automation(params, id, true))
         .children(hand_on_corner(params, id));
@@ -953,12 +968,16 @@ pub(in crate::effect_panel) fn notice(
     panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
 }
 
-fn button(is_lit: bool, quiet: bool) -> Div {
-    let ink = match (quiet, is_lit) {
+fn button_ink(is_lit: bool, quiet: bool) -> u32 {
+    match (quiet, is_lit) {
         (true, _) => DIM,
         (_, true) => LIT,
         (_, false) => INK,
-    };
+    }
+}
+
+fn button(is_lit: bool, quiet: bool) -> Div {
+    let ink = button_ink(is_lit, quiet);
     match is_lit {
         true => push_button(ink, LIT_FIELD, LIT_FIELD, quiet),
         false => push_button(ink, FIELD, HOVER, quiet),
@@ -1026,6 +1045,53 @@ pub(in crate::effect_panel) fn double(
                 .when(index != 0, |d| d.child(divider().h(gpui::relative(0.56))))
                 .child(edited_half(params, id, face))
         }))
+}
+
+/// One of the numbers of [`shares`].
+#[derive(Clone, Copy)]
+pub(in crate::effect_panel) struct Share {
+    pub id: u16,
+    /// In points. All of them together are as wide as the field.
+    pub width: f32,
+    /// Its name stands at the left and its value at the right. Else the value stands in the middle.
+    pub has_name: bool,
+}
+
+/// A field whose numbers keep their shares of it, so that the line between them and what stands
+/// beside it stay where they are while a number changes. The name belongs to the first number and
+/// turns it, too.
+pub(in crate::effect_panel) fn shares<const N: usize>(
+    params: &Parameters,
+    shares: [Share; N],
+    inset: f32,
+) -> Div {
+    let quiet = shares.iter().all(|share| is_quiet(params, share.id));
+    let parts = (0..).zip(shares).map(|(n, share)| {
+        let Share {
+            id,
+            width,
+            has_name,
+        } = share;
+        let name = has_name.then(|| {
+            let name = drawn_name(params, id).text_color(rgb(DIM));
+            name.flex_1()
+        });
+        let face = half(params, id)
+            .w_full()
+            .when(has_name, |face| face.px(px(inset)))
+            .children(name)
+            .children(readout(params, id));
+        let line = divider().absolute().left_0().top(gpui::relative(0.22));
+        div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .child(edited_half(params, id, face))
+            .when(n > 0, |part| part.child(line.h(gpui::relative(0.56))))
+    });
+    let parts: Vec<_> = parts.collect();
+    field(DATUM, 0., quiet).h(px(24.)).gap_0().children(parts)
 }
 
 fn half(params: &Parameters, id: u16) -> Div {
@@ -1108,7 +1174,7 @@ pub(in crate::effect_panel) fn list_and_number(
 mod tests {
     use super::*;
     use crate::effect_panel::tests::{center, double as double_click};
-    use crate::widgets::parameters::Note;
+    use crate::widgets::parameters::{Note, name_of};
     use gpui::{
         Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext,
         VisualTestContext,
@@ -1141,6 +1207,48 @@ mod tests {
                 size(px(320.), px(200.)),
             )
         }
+    }
+
+    struct Shared(Entity<Parameters>);
+
+    impl Render for Shared {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let share = |id, width, has_name| Share {
+                id,
+                width,
+                has_name,
+            };
+            let field = shares(p, [share(13, 110., true), share(14, 60., false)], 5.);
+            let field = placed((20., 18., 170., 24.)).child(field);
+            p.panel(div().size_full().child(field), size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn numbers_keep_their_shares_of_a_field_whatever_they_say(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+            cx.observe(&p, |_, _, cx| cx.notify()).detach();
+            Shared(p)
+        });
+        cx.simulate_resize(size(px(320.), px(200.)));
+        let halves = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            ["knob-13", "knob-14"].map(|id| cx.debug_bounds(id).unwrap())
+        };
+        let [amount, hertz] = halves(cx);
+        assert_eq!([amount, hertz].map(|b| b.size.width), [px(110.), px(60.)]);
+        assert_eq!(hertz.left(), amount.right());
+        let p = cx.read(|cx| view.read(cx).0.clone());
+        p.update(cx, |p, cx| p.set(vec![(13, 25.), (14, 1000.)], cx));
+        assert_eq!(halves(cx), [amount, hertz]);
+        // Its name turns the first number.
+        let name = cx.debug_bounds("name-13").unwrap();
+        assert!(amount.contains(&name.center()) && name.left() < amount.center().x);
+        let old = cx.read(|cx| p.read(cx).value(13));
+        drag_up(cx, "name-13");
+        cx.read(|cx| assert!(p.read(cx).value(13) > old));
     }
 
     /// The filter of the side chain in the Compressor: Off, Low Cut or High Cut, and its place.
@@ -1263,6 +1371,38 @@ mod tests {
         let before = cx.read(|cx| p.read(cx).value(2));
         drag_up(cx, "knob-2");
         cx.read(|cx| assert!(p.read(cx).value(2) > before));
+    }
+
+    #[gpui::test]
+    fn a_number_that_says_something_else_has_that_name_for_a_reader_and_in_the_tip(
+        cx: &mut TestAppContext,
+    ) {
+        let (p, cx) = controls(cx);
+        cx.update(|_, cx| {
+            p.update(cx, |p, cx| {
+                let note = Note {
+                    whole_name: Some(t!("High Decay")),
+                    says: Some("1.5 s".into()),
+                    ..Note::default()
+                };
+                p.set_notes([(1, note)].into());
+                cx.notify();
+            });
+        });
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        });
+        let song = name_of(&Effect::Reverb.parameters()[1]);
+        assert!(
+            tree.contains(t!("High Decay")) && !tree.contains(song),
+            "{tree}"
+        );
+        let pull = Pull::new("tail".into(), Some((1, 20.)), None);
+        let tip = cx.read(|cx| grip_tip(p.read(cx), &pull));
+        assert_eq!(tip, format!("{} 1.5 s", t!("High Decay")));
     }
 
     #[gpui::test]

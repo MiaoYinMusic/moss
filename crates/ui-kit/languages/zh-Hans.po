@@ -2363,6 +2363,9 @@ msgctxt "preset"
 msgid "Dry Pocket"
 msgstr "干爽律动"
 
+msgid "Dry comes from the track"
+msgstr "干声来自轨道"
+
 msgid "Dual"
 msgstr "双时间"
 
@@ -3215,6 +3218,9 @@ msgstr "收听通话"
 msgid "Hear {who}"
 msgstr "听 {who} 说话"
 
+msgid "Held"
+msgstr "已保持"
+
 msgctxt "preset"
 msgid "Held Pulse"
 msgstr "持续脉动"
@@ -3243,6 +3249,9 @@ msgstr "最高"
 
 msgid "High Cut"
 msgstr "高音截频"
+
+msgid "High Decay"
+msgstr "高频衰减"
 
 msgid "High Frequency"
 msgstr "高频频率"
@@ -5291,6 +5300,9 @@ msgstr "还没有更改。"
 msgid "No connection could be made because the target machine actively refused it. (os error {n})"
 msgstr "连接被拒绝（错误 {n}）"
 
+msgid "No effect while the sound is held"
+msgstr "保持声音时不生效"
+
 msgid "No favorites."
 msgstr "没有个人收藏。"
 
@@ -6897,6 +6909,9 @@ msgctxt "search"
 msgid "Reverb"
 msgstr "混响"
 
+msgid "Reverb Level"
+msgstr "混响电平"
+
 msgid "Reverse"
 msgstr "倒转"
 
@@ -7853,9 +7868,6 @@ msgstr "来源"
 msgid "Sources edited during the bounce were left in place."
 msgstr "并轨期间编辑过的来源保留在原处。"
 
-msgid "Space"
-msgstr "空间"
-
 msgctxt "key"
 msgid "Space"
 msgstr "空格键"
@@ -8274,6 +8286,10 @@ msgstr "测试输入"
 
 msgid "Texture"
 msgstr "纹理"
+
+msgctxt "space"
+msgid "Texture"
+msgstr "质感"
 
 msgid "That MIDI file already exists. Choose its full name to replace it."
 msgstr "这个 MIDI 文件已经存在。要替换它，请在文件名末尾加上“.mid”。"
@@ -9972,6 +9988,9 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
+
+msgid "Works with Ducking"
+msgstr "开启闪避时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"

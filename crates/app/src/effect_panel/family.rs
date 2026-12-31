@@ -27,6 +27,8 @@ mod numbers_tests;
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
+pub(super) mod reverb;
+mod space;
 #[cfg(test)]
 mod strike_tests;
 #[cfg(test)]
@@ -71,6 +73,7 @@ impl Family {
     pub(super) fn of(face: Face) -> Option<&'static Self> {
         match face {
             Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
+            Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
             _ => None,
         }
     }
