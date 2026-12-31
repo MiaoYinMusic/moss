@@ -1364,8 +1364,8 @@ impl Worker {
                 awaiting_room = None;
             }
             let in_room = awaiting_room.is_some() || self.shared.in_room.load(Ordering::Relaxed);
-            self.transfers.set_room(in_room);
-            self.transfers.set_call(self.shared.is_talking());
+            self.transfers
+                .set_realtime(in_room || self.shared.is_talking());
             if (!remote || clock.hold_until.is_none_or(|until| Instant::now() >= until))
                 && let Some(request) = self.transfers.request()
             {
@@ -1520,7 +1520,7 @@ mod tests {
         assert!(clock.pong(t0, time, time, &mut transfers, &shared));
         assert!(clock.outstanding.is_empty());
         assert!(clock.probe.is_none());
-        transfers.set_room(true);
+        transfers.set_realtime(true);
         transfers.push(Job {
             hash: [0; 32],
             path: PathBuf::new(),
