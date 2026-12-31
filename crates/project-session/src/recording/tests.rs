@@ -1196,6 +1196,32 @@ fn redo_brings_back_a_rename_and_then_a_refused_take() {
     assert_eq!(rig.project().performance(keys).notes.len(), 1);
 }
 
+/// A voice alone is not tried again, so the second Undo is the last that can say it.
+#[test]
+fn a_second_undo_leaves_the_step_before_a_refused_voice_alone() {
+    let (mut rig, voice, mut mic) = singer();
+    let scope = UndoScope::Edits;
+    let name = |rig: &Rig| rig.project().track(voice).unwrap().name.clone();
+    rig.edit(|e| e.rename_track(voice, "Lead")).unwrap();
+    rig.record().unwrap();
+    // The first bar is the count-in.
+    sing(&mut rig, &mut mic, 2 * BAR_TIME);
+    rig.recording.disk_is_full = true;
+    rig.stop();
+    // The last samples arrive, and nothing has looked at them yet.
+    let at = rig.host_time();
+    let heard = rig.let_pass(4 * TICK);
+    mic.feed(&vec![0.2; heard.len() / 2], at);
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+
+    let refused = rig.undo(scope).unwrap_err().to_string();
+    assert!(refused.contains("nothing more was undone"), "{refused}");
+    assert_eq!(name(&rig), "Lead");
+    assert_eq!(rig.interrupted_recordings().len(), 1);
+    assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
+    assert_eq!(name(&rig), "Voice");
+}
+
 #[test]
 fn what_a_full_disk_refuses_can_be_saved_on_another_one() {
     let (mut rig, voice, keys, _mic) = refused();

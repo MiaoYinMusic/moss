@@ -2412,7 +2412,7 @@ mod tests {
         advance(cx, Duration::from_secs(1));
         assert_eq!(newest_notice(cx), "Something else.", "it is told once");
         fs::remove_dir(&local).unwrap();
-        fs::rename(kept, &local).unwrap();
+        fs::rename(&kept, &local).unwrap();
 
         advance(cx, Duration::from_millis(500));
         assert_eq!(saved_layout(), baseline, "the next save is not due yet");
@@ -2421,6 +2421,31 @@ mod tests {
             let saved = saved_layout();
             assert_eq!(saved.bounds, Some(bounds), "before closing");
             assert_eq!(saved.view, view, "before closing");
+
+            // The same window is refused once more, after another one was saved.
+            let resize = |cx: &mut TestAppContext, width, height| {
+                cx.update(|cx| {
+                    window.update(cx, |shell, window, cx| {
+                        window.resize(size(px(width), px(height)));
+                        window.bounds_changed(cx);
+                        shell.timeline.update(cx, |_, cx| cx.notify());
+                    })
+                })
+                .unwrap();
+                advance(cx, Duration::from_secs(1));
+            };
+            resize(cx, 1300.0, 700.0);
+            assert_ne!(saved_layout().bounds, Some(bounds));
+            fs::rename(&local, &kept).unwrap();
+            fs::create_dir(&local).unwrap();
+            resize(cx, 1280.0, 680.0);
+            let told = newest_notice(cx);
+            fs::remove_dir(&local).unwrap();
+            fs::rename(&kept, &local).unwrap();
+            assert!(
+                told.starts_with("The window could not be remembered"),
+                "{told}"
+            );
         }
         cx.update(close_project);
         cx.run_until_parked();

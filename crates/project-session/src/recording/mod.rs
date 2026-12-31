@@ -83,6 +83,9 @@ const RETRY_NANOS: u64 = 1_000_000_000;
 
 const KEPT: &str = "It is kept as an interrupted recording. You can try again the next time you \
                     open the project.";
+const ONLY_KEPT: &str = "The last recording could not be put into the project, so nothing more was \
+                         undone. It is kept as an interrupted recording. You can try again the \
+                         next time you open the project.";
 const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-in is gone \
                          from the track or belongs to someone else. Put the plug-in back or take \
                          it over, then open the project again to recover the recording.";
@@ -817,11 +820,16 @@ impl Recording {
             if !wait_for(&mut self.finishing.audio, LAST_SAMPLES) {
                 return Err(EditError::Impossible(STILL_WRITING));
             }
+            let kept_before = self.interrupted.len();
             self.complete(core);
-            return match self.is_finishing() {
-                true => Err(EditError::Impossible(DISK_FULL)),
-                false => Ok(false),
-            };
+            if self.is_finishing() {
+                return Err(EditError::Impossible(DISK_FULL));
+            }
+            // Audio alone is not tried again. Redo could not bring it back either.
+            if self.interrupted.len() > kept_before {
+                return Err(EditError::Impossible(ONLY_KEPT));
+            }
+            return Ok(false);
         }
         self.is_undone = self.is_finishing();
         self.update_overlay();
