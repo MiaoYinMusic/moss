@@ -52,6 +52,31 @@ fn a_held_key_runs_its_command_once_on_x11(cx: &mut TestAppContext) {
     assert!(rig.is_cycling());
 }
 
+/// Ctrl+A selects everything. Ctrl comes up first, and A still repeats.
+#[gpui::test]
+fn a_letter_that_stays_down_after_its_command_plays_no_note_on_x11(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    as_on_x11(&mut rig);
+    rig.press("cmd-k", false);
+    rig.tick();
+    release(&mut rig, "k");
+    let sounding = |rig: &mut Rig| {
+        let session = |cx: &gpui::App| rig.document.read(cx).session().held_keys().count();
+        rig.cx.read(session)
+    };
+    rig.press("cmd-a", false);
+    for _ in 0..3 {
+        rig.cx.executor().advance_clock(Duration::from_millis(40));
+        rig.press("a", false);
+        assert_eq!(sounding(&mut rig), 0);
+    }
+    release(&mut rig, "a");
+    rig.press("a", false);
+    assert_eq!(sounding(&mut rig), 1, "a new press plays");
+    release(&mut rig, "a");
+    assert_eq!(sounding(&mut rig), 0);
+}
+
 /// The first press closes the dialog. The others are not for what lies behind it.
 #[gpui::test]
 fn a_held_escape_closes_only_the_dialog(cx: &mut TestAppContext) {
