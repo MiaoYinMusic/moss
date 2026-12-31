@@ -1753,7 +1753,7 @@ mod tests {
             assert!(cx.did_prompt_for_paths());
             cx.simulate_path_prompt_response(|_| None);
             cx.run_until_parked();
-            click(cx, "app-menu Moss");
+            click(cx, "app-menu Edit");
             assert!(is_open(cx));
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
@@ -1766,8 +1766,8 @@ mod tests {
             cx.update(|_, cx| pretend_x11(cx));
             let count = cx.windows().len();
             for (key, windows) in [("escape", count), ("enter", count + 1)] {
-                // Select What's New so Return can run it without checking for updates.
-                cx.simulate_keystrokes("f10 down");
+                // Help: Check for Updates, What's New.
+                cx.simulate_keystrokes("alt-h down");
                 cx.run_until_parked();
                 assert!(is_open(cx));
                 cx.update(|_, cx| key_is_down(key, cx));
