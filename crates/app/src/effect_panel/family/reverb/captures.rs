@@ -1,7 +1,8 @@
 //! The window of the Reverb for `--capture`.
 
+use super::bench::{Bench, FRAMES, SONG, noise, silence};
 use super::*;
-use crate::effect_panel::capture::{EXAMPLE_METERS, FamilyCapture, Input, open_list, parameters};
+use crate::effect_panel::capture::{FamilyCapture, Input, open_list, parameters};
 use gpui::{MouseMoveEvent, PlatformInput};
 
 const DEVICE: Face = Face::Fx(Effect::Reverb);
@@ -53,6 +54,8 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         },
     ),
     ("effect-reverb-pulled", after(pull)),
+    ("effect-reverb-sounding", preset(sounding)),
+    ("effect-reverb-held", preset(held)),
     ("effect-reverb-off", preset(off)),
     ("effect-reverb-bus", preset(bus)),
     ("effect-reverb-widest", preset(widest)),
@@ -89,12 +92,7 @@ fn show(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
     let heard = BTreeMap::new();
     panels.set_data(vec![data], cx);
     let news = News {
-        meters: EXAMPLE_METERS,
-        song: Song {
-            bpm: 120.,
-            rate: 48_000.,
-            ..Song::default()
-        },
+        song: SONG,
         ..News::quiet(&heard)
     };
     panels.hear(slot, &news, cx);
@@ -103,6 +101,48 @@ fn show(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
 fn off(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
     data.bypassed = true;
     hall(panels, data, cx);
+}
+
+/// A drum plays into it.
+fn sounding(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    let slot = data.slot;
+    load(panels, data, "Vocal Hall", cx);
+    let mut bench = listen(panels, slot, cx);
+    bench.set(DUCKING, 9.);
+    panels.set_values(slot, &bench.values, cx);
+    // The last hit is a quarter of a second old.
+    drum(panels, slot, &mut bench, 68, cx);
+}
+
+/// Somebody presses Freeze under a wide sound.
+fn held(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    let slot = data.slot;
+    load(panels, data, "Vocal Hall", cx);
+    let mut bench = listen(panels, slot, cx);
+    for n in 0..30 {
+        bench.play(|i| 0.9 * noise(n * FRAMES + i));
+        panels.hear(slot, &bench.news(), cx);
+    }
+    bench.set(FREEZE, 1.);
+    panels.set_values(slot, &bench.values, cx);
+    for _ in 0..30 {
+        bench.play(silence);
+        panels.hear(slot, &bench.news(), cx);
+    }
+}
+
+fn listen(panels: &Panels, slot: u128, cx: &App) -> Bench {
+    let panel = panels.get(slot).expect("the window").panel.read(cx);
+    Bench::new(panel.parameters.read(cx).values().clone())
+}
+
+/// Two hits in each second, for so many pictures.
+fn drum(panels: &mut Panels, slot: u128, bench: &mut Bench, pictures: usize, cx: &mut App) {
+    for n in 0..pictures {
+        let fades = |i: usize| (-((n % 15 * FRAMES + i) as f32) / 1500.).exp();
+        bench.play(|i| 0.8 * fades(i) * noise(n * FRAMES + i));
+        panels.hear(slot, &bench.news(), cx);
+    }
 }
 
 /// The widest text in each field, to see that it has room.

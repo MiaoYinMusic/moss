@@ -1,21 +1,15 @@
 //! The window of the Reverb against the sound of the Reverb.
 
+use super::bench::{SONG, TRANSPORT};
 use super::room::{EDGE, REST};
 use super::*;
 use crate::effect_panel::tests::center;
 use crate::ui_tests::automation::in_each_language;
 use family::{example::tests::open_example, tests::drag};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use moss_audio_engine::Transport;
 use std::time::Instant;
 
 pub(super) const DEVICE: Face = Face::Fx(Effect::Reverb);
-pub(super) const SONG: Song = Song {
-    beat: 0.,
-    bpm: 120.,
-    rate: 48_000.,
-    is_playing: false,
-};
 
 /// A Reverb with these numbers and else as it is when it is new.
 pub(super) fn values(own: &[(u16, f64)]) -> BTreeMap<u16, f64> {
@@ -265,18 +259,6 @@ fn read_rim(room: &Room, hertz: f64, speed: f64) -> f64 {
     let lean = 31. * end.depth as f32;
     f64::from((x - lean - zero) / (first - zero)) * step
 }
-
-pub(super) const TRANSPORT: Transport = Transport {
-    playing: false,
-    bpm: SONG.bpm,
-    position_beats: 0.,
-    time_signature: (4, 4),
-    bar_start_beats: 0.,
-    bar: 0,
-    position_samples: 0,
-    continuous_samples: 0,
-    loop_beats: None,
-};
 
 /// What the device makes of one sample.
 fn impulse(own: &[(u16, f64)], seconds: f64) -> Vec<f64> {

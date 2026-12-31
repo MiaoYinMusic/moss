@@ -14,6 +14,8 @@ use sounding::{Crest, QUIET_WHILE_HELD, Sounding};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[cfg(any(test, feature = "capture"))]
+mod bench;
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) mod captures;
 mod grips;
