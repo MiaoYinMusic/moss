@@ -1161,7 +1161,6 @@ impl ProjectWindow {
         self.document.update(cx, |w, cx| {
             w.change(cx, Session::save);
         });
-        self.people.saved();
     }
 
     pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
