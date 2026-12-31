@@ -197,6 +197,45 @@ mod tests {
         })
     }
 
+    /// With those that the row of menus and the mixer bind themselves.
+    fn all_bindings(cx: &mut TestAppContext) -> Vec<KeyBinding> {
+        cx.update(|cx| {
+            crate::mixer::install_groups(cx);
+            crate::app_menu::pretend_x11(cx);
+        });
+        bindings(cx)
+    }
+
+    /// The list is the same on every system, so what is added for a Mac is not missing here. A key
+    /// can be held by another program, and then the menus are the only way.
+    #[gpui::test]
+    fn every_command_is_in_the_menus_and_its_key_works(cx: &mut TestAppContext) {
+        let bindings = bindings(cx);
+        let menus = cx.update(|cx| {
+            let menus = super::super::app_menus(&[], &[], &[], None, Default::default());
+            cx.set_menus(menus);
+            crate::app_menu::strip_menus(cx.get_menus().unwrap())
+        });
+        let rows: Vec<_> = (menus.iter().flat_map(|menu| &menu.sections).flatten()).collect();
+        let mut missing = Vec::new();
+        for command in COMMANDS {
+            let action = (command.action)();
+            let is_found = rows.iter().any(|row| row.action.partial_eq(&*action));
+            let works = match command.key {
+                "" => true,
+                key if command.once() => plain_command(&pressed_keystroke(key))
+                    .is_some_and(|it| (it.action)().partial_eq(&*action)),
+                key => bindings.iter().any(|it| {
+                    key_of(it) == &pressed_keystroke(key) && it.action().partial_eq(&*action)
+                }),
+            };
+            if !is_found || !works {
+                missing.push(command.label);
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
     #[test]
     fn every_exception_is_the_key_of_a_command() {
         for (mac, _) in EXCEPTIONS {
@@ -266,8 +305,15 @@ mod tests {
             (RenameTrack.name(), RenameRegions.name()),
             (SearchProjectAudio.name(), SearchPresets.name()),
         ];
-        let bindings = bindings(cx);
+        let bindings = all_bindings(cx);
+        // Nothing has the context MenuHint, which only tells the menus what to write. The project
+        // window hears these keys itself, after the bindings.
         let menu_hint = KeyBindingContextPredicate::parse("MenuHint").unwrap();
+        let in_window = Rc::new(KeyBindingContextPredicate::parse("Daw && !TextField").unwrap());
+        let place = |binding: &KeyBinding| match binding.predicate() {
+            Some(it) if *it == menu_hint => Some(in_window.clone()),
+            it => it,
+        };
         for (index, first) in bindings.iter().enumerate() {
             for second in &bindings[index + 1..] {
                 if key_of(first) != key_of(second) || first.action().partial_eq(second.action()) {
@@ -277,16 +323,7 @@ mod tests {
                 if meant.contains(&names) {
                     continue;
                 }
-                let predicates = [first.predicate(), second.predicate()];
-                // MenuHint is used only to display shortcuts. No window has it.
-                if predicates
-                    .iter()
-                    .filter(|it| it.as_deref() == Some(&menu_hint))
-                    .count()
-                    == 1
-                {
-                    continue;
-                }
+                let predicates = [place(first), place(second)];
                 let mut identifiers = Vec::new();
                 for predicate in predicates.iter().flatten() {
                     names_in(predicate, &mut identifiers);
@@ -301,6 +338,10 @@ mod tests {
                         if mask & (1 << bit) != 0 {
                             context.add(identifier);
                         }
+                    }
+                    // An open menu takes the place of the project's own context.
+                    if context.contains("AppMenu") && context.contains("Daw") {
+                        continue;
                     }
                     let overlap = predicates.iter().all(|predicate| {
                         predicate
