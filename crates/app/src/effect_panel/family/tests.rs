@@ -559,6 +559,36 @@ fn the_decay_knob_stays_at_its_setting_while_the_picture_hears_the_curve(cx: &mu
 }
 
 #[gpui::test]
+fn a_picture_knows_the_settings_of_the_press_until_the_hand_lets_go(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    let live = cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        panel.family.as_ref().unwrap().1.clone()
+    });
+    let shown = |cx: &VisualTestContext| {
+        cx.read(|cx| {
+            let shown = live.read(cx).shown();
+            (shown.values.clone(), shown.before.cloned())
+        })
+    };
+    let (set, before) = shown(cx);
+    assert_eq!(before, None);
+    let at = center(cx, "reverb-tail");
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    for x in [20., 40.] {
+        cx.simulate_mouse_move(at + point(px(x), px(0.)), MouseButton::Left, none);
+        cx.run_until_parked();
+        let (now, before) = shown(cx);
+        assert_ne!(now, set);
+        assert_eq!(before.as_ref(), Some(&set));
+    }
+    view.update(cx, |panels, cx| assert!(panels.escape(cx)));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (set, None));
+}
+
+#[gpui::test]
 fn a_time_said_as_a_note_follows_the_tempo(cx: &mut TestAppContext) {
     const SYNCED: Family = Family {
         notes: |shown| {

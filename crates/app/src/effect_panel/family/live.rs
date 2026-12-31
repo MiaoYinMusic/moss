@@ -132,9 +132,6 @@ pub(in crate::effect_panel) struct Wants {
     pub pictures: bool,
     /// So is something that the controls show, such as how far a search has come.
     pub controls: bool,
-    /// The result of a work that has taken its time, such as a level that was measured. It gets
-    /// into the song as one step.
-    pub turns: Vec<(u16, f64)>,
 }
 
 impl Wants {
@@ -167,6 +164,9 @@ pub(in crate::effect_panel) struct Shown<'a> {
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub song: Song,
     pub open: Open,
+    /// The settings at the press, while a hand is on a grip. A picture can show both.
+    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
+    pub before: Option<&'a BTreeMap<u16, f64>>,
     scales: &'a Scales,
 }
 
@@ -251,7 +251,8 @@ pub(in crate::effect_panel) struct Live {
     open: Open,
     browsing: bool,
     scales: Scales,
-    is_pulled: bool,
+    /// The settings at the press, while a hand is on a grip.
+    before: Option<BTreeMap<u16, f64>>,
     pub(super) kept: Kept<usize>,
 }
 
@@ -275,7 +276,7 @@ impl Live {
             open,
             browsing: false,
             scales: Scales::default(),
-            is_pulled: false,
+            before: None,
             kept: Kept::default(),
         }
     }
@@ -298,8 +299,10 @@ impl Live {
             || self.data != *data
             || self.browsing != browsing
             || self.open != open
-            || self.is_pulled != is_pulled
+            || self.before.is_some() != is_pulled
         {
+            self.before =
+                is_pulled.then(|| self.before.take().unwrap_or_else(|| self.values.clone()));
             // Where no curve moves the knob, the picture follows a hand at once.
             for (&id, &value) in values {
                 let old = self.values.insert(id, value);
@@ -310,7 +313,6 @@ impl Live {
             self.data.clone_from(data);
             self.browsing = browsing;
             self.open = open;
-            self.is_pulled = is_pulled;
             cx.notify();
         }
     }
@@ -344,7 +346,7 @@ impl Live {
     /// that a grip and the picture below it have the same one in each frame.
     pub(in crate::effect_panel) fn move_scales(&self, w: &mut Window, cx: &App) {
         for (name, goal) in self.alive.scales(&self.shown()) {
-            self.scales.at(name, goal, self.is_pulled, w, cx);
+            self.scales.at(name, goal, self.before.is_some(), w, cx);
         }
     }
 
@@ -357,6 +359,7 @@ impl Live {
             data: &self.data,
             song: self.song,
             open: self.open,
+            before: self.before.as_ref(),
             scales: &self.scales,
         }
     }

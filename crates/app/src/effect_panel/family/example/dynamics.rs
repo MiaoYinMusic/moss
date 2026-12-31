@@ -22,7 +22,6 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
     stage,
     cards,
     notes: |_| BTreeMap::new(),
-    let_go: |_, _, _| false,
     live: || Box::new(Dynamics::default()),
     sketch: |values| {
         (0..32)

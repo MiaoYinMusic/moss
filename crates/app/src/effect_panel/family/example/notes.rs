@@ -30,7 +30,6 @@ pub(in crate::effect_panel) const NOTES: Family = Family {
     stage,
     cards,
     notes,
-    let_go: |_, _, _| false,
     live: || Box::new(Notes),
     sketch: |_| Vec::new(),
 };

@@ -88,7 +88,7 @@ use moss_effects::{Effect, Meters, Parameter};
 
 use crate::project_window::layout::{BARS_HEIGHT, BELOW_TITLE_ROW};
 use crate::{widgets, widgets::theme};
-use family::live::{Alive, Dots, Live, Wants};
+use family::live::{Alive, Dots, Live};
 pub use family::live::{Ask, News, Song};
 use family::{Family, Layout};
 use paint::Monitor;
@@ -584,14 +584,8 @@ impl Panels {
                 }
             });
         }
-        let Wants {
-            controls, turns, ..
-        } = wants;
-        if controls {
+        if wants.controls {
             panel.update(cx, |_, cx| cx.notify());
-        }
-        if !turns.is_empty() {
-            parameters.update(cx, |p, cx| p.set(turns, cx));
         }
     }
 
@@ -820,6 +814,8 @@ struct Panel {
     dots: Option<Entity<Dots>>,
     /// The key that a hand holds in a picture of this panel.
     sounding: Option<u8>,
+    /// What it does there besides.
+    gesture: Option<family::gesture::Gesture>,
     /// It lets go when another window comes to the front.
     is_watching: bool,
     /// Title controls and width as drawn by this cached view.
@@ -990,6 +986,7 @@ impl Panel {
             open,
             dots,
             sounding: None,
+            gesture: None,
             is_watching: false,
             title_frames: Vec::new(),
             title_width: px(0.),
@@ -1047,14 +1044,13 @@ impl Panel {
         cx.notify();
     }
 
-    /// Ends what a hand does here besides turning a knob: it holds a key, or has a gesture of this
-    /// window. Returns false if there is no such gesture.
+    /// Ends what a hand does here besides turning a knob. Returns false if that is no more than a
+    /// key that sounds.
     fn let_go(&mut self, keep: bool, cx: &mut Context<Self>) -> bool {
         if let Some(key) = self.sounding {
             self.play(key, false, cx);
         }
-        let family = self.family.as_ref().map(|(family, _)| *family);
-        family.is_some_and(|family| (family.let_go)(self, keep, cx))
+        self.end_gesture(keep, cx)
     }
 
     /// A gesture does not go on while the person is in another app.
@@ -1118,7 +1114,7 @@ impl Panel {
                         &self.data,
                         self.is_browsing(),
                         self.open,
-                        p.pulls(),
+                        p.pulls() || self.gesture.is_some(),
                         cx,
                     );
                     (family.notes)(&live.shown())
@@ -1204,6 +1200,7 @@ impl Panel {
             self.parameters
                 .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
+        self.check_gesture(cx);
         self.follow_family(cx);
         self.follow(cx);
         cx.notify();

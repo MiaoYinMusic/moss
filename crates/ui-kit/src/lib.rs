@@ -688,7 +688,7 @@ pub fn follow_drag(
 
 /// The same for somebody who also wants to know where the release was. `on_move` gets `None` if
 /// nobody has seen it.
-pub(crate) fn follow_hand(
+pub fn follow_hand(
     window: &mut Window,
     on_move: impl Fn(Option<&MouseMoveEvent>, &mut Window, &mut App) + 'static,
     on_release: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,

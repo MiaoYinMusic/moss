@@ -152,6 +152,8 @@ Put the levels in their own picture so a meter can move without rebuilding the p
 The pictures lie below the controls. For a picture in a card, name the card in `Alive::grounds` and put its controls in an `open_card`.
 The controls show the settings. `Alive::hear` gets the heard values, the meters, the place in the song, the time of the picture and what is open. A ring has a white dot where a curve is heard and not the setting.
 All else the window asks through `News::ask`: samples, what an effect has done over time and where in the song, the loudness, the bars, the pads of the Drums, the notes of the Sampler or the `MidiChain` of a MIDI effect. `Ask` lists the questions. Nothing is worked out that no window asks.
+What only this window needs, such as a zoom or the lane that is open, is a field of its `Alive`. Read it with `Panel::own` and change it with `Panel::tell`. It stays after Escape and while the window is closed.
+For a gesture that turns no number, such as a stroke or a move of a zone, call `Panel::take_hold` at the press. Say what the hand holds, and give one function that hears of each movement and once of the end. The gesture is kept when the person closes the window, shows another page or goes to another app. It is given up at Escape, when the slot or the song goes, or when somebody else changes what the hand holds.
 Name the scales of the pictures in `Alive::scales`. They keep still while a hand is on a grip and glide afterwards.
 `History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a keyboard and a strip of all keys.
 Use the shared signal colors for bypass.

@@ -21,7 +21,6 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
     stage,
     cards,
     notes,
-    let_go: |_, _, _| false,
     live: || Box::new(Reverb::default()),
     sketch: |v| {
         (0..32)

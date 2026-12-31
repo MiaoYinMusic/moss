@@ -362,6 +362,11 @@ impl Parameters {
         })
     }
 
+    /// Where a place in the main window is in the panel, as it was drawn last.
+    pub fn inside(&self, place: Pos) -> Pos {
+        place - self.origin.get()
+    }
+
     /// What a hand turns.
     pub fn in_hand(&self) -> Option<u16> {
         self.drag.as_ref().map(|drag| drag.id)

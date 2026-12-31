@@ -4,8 +4,11 @@
 use super::*;
 use crate::effect_panel::tests::{center, name_in_focus};
 use crate::widgets::parameters::Press;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use live::Picture;
+use gesture::{Hand, Phase};
+use gpui::{InputEvent, Modifiers, MouseUpEvent, TestAppContext, VisualTestContext};
+use live::{Picture, Wants};
+use moss_project_model::{FileHash, Zone, ZoneId};
+use moss_project_session::FileState;
 use tests::{key, page_key};
 
 /// The notes that a hand picks for the key 60 are one step of the song, when it lets go.
@@ -13,23 +16,18 @@ use tests::{key, page_key};
 struct Voices {
     lane: u8,
     stroke: Vec<u8>,
-    /// How much of a search is done, out of 3.
+    /// All that the last gesture has said.
+    hands: Vec<(Hand, Phase)>,
+    /// How far a search is that somebody else does.
     done: Option<u8>,
 }
 
 impl Alive for Voices {
     fn hear(&mut self, _: &News, _: Open) -> Wants {
-        let Some(done) = &mut self.done else {
-            return Wants::default();
-        };
-        *done += 1;
-        let is_done = *done == 3;
-        if is_done {
-            self.done = None;
-        }
+        let controls = self.done.is_some();
+        self.done = self.done.map(|done| done + 1);
         Wants {
-            controls: true,
-            turns: is_done.then_some((SCALE, 80.)).into_iter().collect(),
+            controls,
             ..Wants::default()
         }
     }
@@ -37,9 +35,39 @@ impl Alive for Voices {
     fn pictures(&self, _: &Shown, _: Layout) -> Vec<Picture> {
         Vec::new()
     }
+
+    fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
+        let lane = self.lane;
+        let word = div().debug_selector(move || format!("moving-lane-{lane}"));
+        vec![((600., 90., 100., 24.), word)]
+    }
 }
 
-const SCALE: u16 = 3030;
+/// Each point is a note.
+const NOTES: Frame = (16., 330., 128., 24.);
+
+/// Picks each note from here to there. The zone stands for the thing that the hand holds.
+fn pick(panel: &mut Panel, press: &MouseDownEvent, _: &mut Window, cx: &mut Context<Panel>) {
+    let zone = |panel: &Panel, _: &App| panel.data.zones.first().map(|zone| zone.zone);
+    panel.tell(cx, |own: &mut Voices| own.hands.clear());
+    let follow = |panel: &mut Panel, hand: Hand, phase, cx: &mut Context<Panel>| {
+        let picked = panel.tell(cx, |own: &mut Voices| {
+            own.hands.push((hand, phase));
+            if phase != Phase::Moves {
+                return std::mem::take(&mut own.stroke);
+            }
+            let [from, to] = [hand.before, hand.now].map(|at| (f32::from(at.x) - NOTES.0) as u8);
+            own.stroke.extend(from.min(to)..=from.max(to));
+            own.stroke.sort();
+            own.stroke.dedup();
+            Vec::new()
+        });
+        if phase == Phase::Ends {
+            cx.emit(PanelEvent::Chord(panel.data.slot, 60, picked));
+        }
+    };
+    panel.take_hold(press, zone, follow, cx);
+}
 
 static VOICES: Family = Family {
     title: |_, _, _| Vec::new(),
@@ -61,19 +89,12 @@ static VOICES: Family = Family {
             _ => stage.child((example::notes::NOTES.stage)(panel, layout, cx)),
         }
     },
-    cards: |_, _, _| div(),
-    notes: |_| BTreeMap::new(),
-    let_go: |panel, keep, cx| {
-        let (notes, work) = panel.tell(cx, |own: &mut Voices| {
-            let work = own.done.take_if(|_| !keep);
-            (std::mem::take(&mut own.stroke), work)
-        });
-        let was_there = !notes.is_empty() || work.is_some();
-        if keep && !notes.is_empty() {
-            cx.emit(PanelEvent::Chord(panel.data.slot, 60, notes));
-        }
-        was_there
+    cards: |panel, _, cx| {
+        let notes = parts::placed(NOTES).debug_selector(|| "notes".into());
+        let notes = notes.on_mouse_down(MouseButton::Left, cx.listener(pick));
+        div().children((panel.open.page == 1).then_some(notes))
     },
+    notes: |_| BTreeMap::new(),
     live: || Box::new(Voices::default()),
     ..example::REVERB
 };
@@ -84,7 +105,24 @@ fn data() -> PanelData {
         device: Some(device),
         ..Sound::default()
     };
-    preview::data(device, 7, sound)
+    PanelData {
+        zones: vec![zone()],
+        ..preview::data(device, 7, sound)
+    }
+}
+
+fn zone() -> ZoneView {
+    ZoneView {
+        analysis: None,
+        tempo: (120., false),
+        id: ZoneId::from_raw(1),
+        zone: Zone::new(FileHash([1; 32]), 48_000),
+        has_old_loop: false,
+        name: "Kick".into(),
+        samples: None,
+        peaks: None,
+        state: FileState::Ready,
+    }
 }
 
 fn open(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
@@ -152,33 +190,261 @@ fn a_key_ends_once_whatever_takes_its_picture_from_the_hand(cx: &mut TestAppCont
     }
 }
 
+/// The place of a note in the main window.
+fn note(cx: &mut VisualTestContext, note: u8) -> Pos {
+    cx.debug_bounds("notes").unwrap().origin + point(px(f32::from(note) + 0.5), px(12.))
+}
+
+/// Presses the button on one note and pulls to another.
+fn stroke(cx: &mut VisualTestContext, [from, to]: [u8; 2]) {
+    let (from, to) = (note(cx, from), note(cx, to));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    paint(cx);
+}
+
+fn chords(next: impl FnMut() -> Option<PanelEvent>) -> Vec<Vec<u8>> {
+    let all = std::iter::from_fn(next);
+    let chords = all.filter_map(|event| match event {
+        PanelEvent::Chord(7, 60, notes) => Some(notes),
+        _ => None,
+    });
+    chords.collect()
+}
+
 #[gpui::test]
 fn a_stroke_is_kept_when_the_window_goes_and_given_up_at_escape(cx: &mut TestAppContext) {
+    const LETS_GO: Leave = |cx, _| {
+        let at = note(cx, 67);
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    };
+    const OTHER_SONG: Leave = |cx, panels| panels.update(cx, |p, cx| p.song_changed(cx));
     for (leave, is_kept) in [
+        (LETS_GO, true),
         (ESCAPE, false),
         (CLOSE, true),
         (PAGE, true),
         (OTHER_APP, true),
         // There is nothing left that could keep it.
         (GONE, false),
+        (OTHER_SONG, false),
     ] {
         let (panels, cx) = open(cx);
         let mut events = cx.events(&panels);
-        panel(cx, &panels).update(cx, |p, cx| {
-            p.tell(cx, |own: &mut Voices| own.stroke.extend([64, 67]));
-        });
+        stroke(cx, [64, 67]);
+        assert!(
+            chords(|| events.try_recv().ok()).is_empty(),
+            "the song waits for the end"
+        );
         leave(cx, &panels);
         paint(cx);
-        let mut chords = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            chords.extend(matches!(event, PanelEvent::Chord(..)).then_some(event));
-        }
-        let kept = PanelEvent::Chord(7, 60, vec![64, 67]);
-        assert_eq!(chords, Vec::from_iter(is_kept.then_some(kept)));
+        let kept = Vec::from_iter(is_kept.then(|| vec![64, 65, 66, 67]));
+        assert_eq!(chords(|| events.try_recv().ok()), kept);
         if leave as usize == ESCAPE as usize {
             let page = panel(cx, &panels).read_with(cx, |p, _| p.open.page);
             assert_eq!(page, 1, "Escape gives up one thing at a time");
         }
+        // The hand is still there, but has nothing any more.
+        let at = point(px(20.), px(5.));
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        assert!(chords(|| events.try_recv().ok()).is_empty());
+    }
+}
+
+#[gpui::test]
+fn a_tap_that_ends_before_the_next_picture_is_a_whole_stroke(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    let position = note(cx, 64);
+    let button = MouseButton::Left;
+    let down = MouseDownEvent {
+        position,
+        button,
+        ..Default::default()
+    };
+    let up = MouseUpEvent {
+        position,
+        button,
+        ..Default::default()
+    };
+    cx.update(|w, cx| {
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    assert_eq!(chords(|| events.try_recv().ok()), [[64]]);
+}
+
+#[gpui::test]
+fn a_gesture_ends_when_its_thing_goes(cx: &mut TestAppContext) {
+    let changes: [(fn(&mut PanelData), _); 3] = [
+        (|data| data.zones.clear(), false),
+        (|data| data.zones[0].zone.gain_db = -3., false),
+        // Something else changes, and the hand goes on.
+        (|data| data.track = "Guitar".into(), true),
+    ];
+    for (change, goes_on) in changes {
+        let (panels, cx) = open(cx);
+        let mut events = cx.events(&panels);
+        stroke(cx, [64, 67]);
+        let mut data = data();
+        change(&mut data);
+        panels.update(cx, |panels, cx| panels.set_data(vec![data], cx));
+        paint(cx);
+        let own = panel(cx, &panels);
+        let hands = |cx: &VisualTestContext| {
+            let hands = |p: &Panel, cx: &App| p.own::<Voices>(cx).hands.clone();
+            cx.read(|cx| hands(own.read(cx), cx))
+        };
+        let last = if goes_on {
+            Phase::Moves
+        } else {
+            Phase::IsGivenUp
+        };
+        assert_eq!(hands(cx).last().unwrap().1, last);
+        let at = note(cx, 69);
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        let kept = Vec::from_iter(goes_on.then(|| vec![64, 65, 66, 67, 68, 69]));
+        assert_eq!(chords(|| events.try_recv().ok()), kept);
+        let ends = hands(cx)
+            .iter()
+            .filter(|hand| hand.1 != Phase::Moves)
+            .count();
+        assert_eq!(ends, 1);
+    }
+    // Without the thing there is nothing to begin.
+    let (panels, cx) = open(cx);
+    let mut empty = data();
+    empty.zones.clear();
+    panels.update(cx, |panels, cx| panels.set_data(vec![empty], cx));
+    paint(cx);
+    let mut events = cx.events(&panels);
+    stroke(cx, [64, 67]);
+    let at = note(cx, 67);
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert!(chords(|| events.try_recv().ok()).is_empty());
+}
+
+#[gpui::test]
+fn option_and_shift_count_at_the_press(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let pressed = Modifiers {
+        alt: true,
+        shift: true,
+        ..Modifiers::none()
+    };
+    // The same place is said also where the window is moved or scrolled.
+    for scrolled in [px(0.), px(90.)] {
+        if scrolled > px(0.) {
+            cx.simulate_resize(size(px(900.), px(BELOW_TITLE_ROW + 330.)));
+            paint(cx);
+            let position = center(cx, "effect-7");
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), -scrolled)),
+                ..Default::default()
+            });
+            paint(cx);
+        }
+        let [a, b, c, d] = [64, 66, 65, 63].map(|key| note(cx, key));
+        cx.simulate_mouse_down(a, MouseButton::Left, pressed);
+        paint(cx);
+        cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(c, MouseButton::Left, Modifiers::command());
+        // It lets go further than it was seen.
+        cx.simulate_mouse_up(d, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        let hands = panel(cx, &panels);
+        let hands = cx.read(|cx| hands.read(cx).own::<Voices>(cx).hands.clone());
+        let at = |key: u8| point(px(NOTES.0 + f32::from(key) + 0.5), px(NOTES.1 + 12.));
+        let hand = |before, now| Hand {
+            from: at(64),
+            before: at(before),
+            now: at(now),
+            modifiers: pressed,
+        };
+        let expected = [
+            (hand(64, 64), Phase::Moves),
+            (hand(64, 66), Phase::Moves),
+            (hand(66, 65), Phase::Moves),
+            (hand(65, 63), Phase::Moves),
+            (hand(65, 63), Phase::Ends),
+        ];
+        assert_eq!(hands, expected);
+    }
+}
+
+#[gpui::test]
+fn the_scales_stay_while_a_hand_draws(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let own = panel(cx, &panels);
+    // What a picture knows of the press, and what holds the scales.
+    let is_held = |cx: &VisualTestContext| {
+        cx.read(|cx| {
+            let (_, live) = own.read(cx).family.as_ref().unwrap();
+            live.read(cx).shown().before.is_some()
+        })
+    };
+    assert!(!is_held(cx));
+    stroke(cx, [64, 67]);
+    assert!(is_held(cx));
+    let at = note(cx, 67);
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    assert!(!is_held(cx));
+}
+
+#[gpui::test]
+fn no_key_does_anything_while_a_hand_draws(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    let params = panel(cx, &panels);
+    let params = cx.read(|cx| params.read(cx).parameters.clone());
+    let lane = |cx: &mut VisualTestContext| cx.debug_bounds("moving-lane-0").is_some();
+    while name_in_focus(cx) != "Page" {
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        paint(cx);
+    }
+    stroke(cx, [64, 67]);
+    for name in ["down", "enter"] {
+        assert!(
+            page_key(cx, &panels, &key(name)),
+            "{name} is for nobody else"
+        );
+        paint(cx);
+    }
+    assert!(cx.debug_bounds("options").is_none());
+    assert!(lane(cx));
+    let at = note(cx, 67);
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    assert_eq!(chords(|| events.try_recv().ok()).len(), 1);
+}
+
+#[gpui::test]
+fn escape_leaves_what_is_only_the_windows(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let own = panel(cx, &panels);
+    own.update(cx, |p, cx| p.tell(cx, |own: &mut Voices| own.lane = 3));
+    stroke(cx, [64, 67]);
+    let part = |p: &mut Panel, cx: &mut Context<Panel>| {
+        let part = Some(2);
+        p.show(Open { part, ..p.open }, cx);
+    };
+    own.update(cx, part);
+    // The tile, then the page.
+    for left in [(1, None), (0, None)] {
+        panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+        paint(cx);
+        cx.read(|cx| {
+            let panel = own.read(cx);
+            assert_eq!((panel.open.page, panel.open.part), left);
+            assert_eq!(panel.own::<Voices>(cx).lane, 3);
+        });
     }
 }
 
@@ -195,37 +461,28 @@ fn a_window_opens_as_this_person_left_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_work_that_takes_its_time_shows_how_far_it_is_and_ends_in_one_step(cx: &mut TestAppContext) {
+fn the_controls_show_how_far_a_work_is(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx);
-    let mut events = cx.events(&panels);
     panel(cx, &panels).update(cx, |p, cx| {
         p.tell(cx, |own: &mut Voices| own.done = Some(0));
     });
     paint(cx);
     for done in ["done-0", "done-1", "done-2"] {
         assert!(cx.debug_bounds(done).is_some(), "{done} should be shown");
-        assert!(events.try_recv().is_err());
         hear(cx, &panels);
     }
-    let turn = PanelEvent::Turn {
-        slot: 7,
-        knobs: vec![(SCALE, 80.)],
-        finished: true,
-    };
-    assert_eq!(events.try_recv().unwrap(), turn);
-    // The search is over, and what it has found stands there now.
-    hear(cx, &panels);
-    assert!(events.try_recv().is_err());
-    let value = cx.read(|cx| {
-        panels
-            .read(cx)
-            .get(7)
-            .unwrap()
-            .panel
-            .read(cx)
-            .value(SCALE, cx)
-    });
-    assert_eq!(value, 80.);
+}
+
+#[gpui::test]
+fn a_press_reaches_the_moving_part(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx);
+    assert!(cx.debug_bounds("moving-lane-0").is_some());
+    for id in ["lane", "option-2"] {
+        let at = center(cx, id);
+        cx.simulate_click(at, Modifiers::none());
+        paint(cx);
+    }
+    assert!(cx.debug_bounds("moving-lane-2").is_some());
 }
 
 #[gpui::test]
@@ -289,22 +546,12 @@ fn a_list_that_is_no_parameter_is_chosen_with_the_hand_and_with_the_keys(cx: &mu
 }
 
 #[gpui::test]
-fn another_alternative_gets_nothing_of_a_stroke_or_a_work(cx: &mut TestAppContext) {
+fn another_alternative_gets_nothing_of_a_key(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx);
     let mut events = cx.events(&panels);
     let at = center(cx, "velocity-keyboard");
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-    panel(cx, &panels).update(cx, |p, cx| {
-        p.tell(cx, |own: &mut Voices| {
-            own.stroke.push(64);
-            own.done = Some(0);
-        });
-    });
-    hear(cx, &panels);
     panels.update(cx, |panels, cx| panels.song_changed(cx));
-    for _ in 0..3 {
-        hear(cx, &panels);
-    }
     panels.update(cx, |panels, cx| panels.close(7, cx));
     paint(cx);
     let mut downs = Vec::new();

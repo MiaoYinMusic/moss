@@ -56,7 +56,10 @@ impl Panel {
     ) -> bool {
         // One hand at a time: an arrow would load a preset over what the hand pulls.
         let is_held = |params: &Entity<Parameters>| params.read(cx).in_hand().is_some();
-        if is_held(&self.parameters) || self.amounts.as_ref().is_some_and(is_held) {
+        if is_held(&self.parameters)
+            || self.amounts.as_ref().is_some_and(is_held)
+            || self.gesture.is_some()
+        {
             return Press::of(event, cx).is_some();
         }
         let key = &event.keystroke;
