@@ -149,6 +149,7 @@ pub struct FollowState {
 }
 
 /// Identity of a recent copy. Leaving a project keeps the history on disk.
+#[derive(Clone)]
 pub struct SharedCopy {
     pub server: String,
     pub project: moss_sharing::Id,

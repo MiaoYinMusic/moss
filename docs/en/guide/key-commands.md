@@ -112,7 +112,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 - **A green dot** on a badge says that this person is in the project now. While the start window is in front, Moss asks the servers of these projects every ten seconds. It does not ask for projects that you left or for which you chose **Stay Offline**. Dots need a project in the session list of a server in **Settings → Sharing**. A project that you only joined by invitation has none.
 - **Join** takes an invitation, which opens one project, or a server link, which shows all listed projects of a server. At the top you see who is in the chosen session, or the regions of your copy if you have one. A copy gets the name of its session if that is in the list. If you left a project, the first click on **Rejoin** says what will be sent, and the second one rejoins.
 - **Right-click a project** in the list, or its picture at the top, to show it in the Finder, remove it from the list or move it to the Trash. **Remove from List** leaves the project where it is, and opening it brings it back to the list. Before **Move to Trash…**, Moss asks. For a shared project, it also says if only you have it, or if the others may not have everything in your copy. Their copies stay, and so does the one on a server. If the project is shared from this Mac, their changes no longer come together without yours.
-- **Reopen Last Project** skips the start window the next time that you open Moss.
+- **Reopen Last Project** skips the start window if the last project is available. A recent project whose disk does not answer in time is marked **Not found**, and comes back by itself as soon as the disk answers.
 
 ### Project alternatives
 

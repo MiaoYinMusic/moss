@@ -68,11 +68,19 @@ pub struct Application {
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
     /// A window is being opened, or a project. Nothing else may be meanwhile.
     is_busy: bool,
+    /// The latest menu request made during an open.
+    pending_open: Option<PendingOpen>,
     /// The window with the question whether to leave, see [`is_asking`].
     asking: Option<AnyWindowHandle>,
 }
 
 impl Global for Application {}
+
+enum PendingOpen {
+    Chooser { to_join: bool },
+    Project(StartEvent),
+    Template(Template),
+}
 
 /// What the Finder wants to have opened. GPUI passes it on outside of the app's
 /// event loop.
@@ -214,6 +222,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         project: None,
         start: None,
         is_busy: false,
+        pending_open: None,
         asking: None,
     });
     // Quitting ends in `exit`, which runs no Rust destructors.
@@ -266,6 +275,7 @@ pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
                     Ok(Outcome::Opened { session, notices }) => {
                         show(*session, notices.into_iter().chain(notice).collect(), cx);
                     }
+                    Ok(Outcome::Updated(data)) => show_chooser(Some(data), notice, false, cx),
                     Ok(_) => show_start(notice, cx),
                     Err(problem) => show_start(Some(problem), cx),
                 }
@@ -277,9 +287,21 @@ pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(REQUESTS_INTERVAL).await;
-            if let Some(path) = requests.take() {
-                cx.update(|cx| perform(StartEvent::Open { path }, cx));
-            }
+            cx.update(|cx| {
+                if cx.global::<Application>().is_busy || is_asking(cx) {
+                    return;
+                }
+                match cx.global_mut::<Application>().pending_open.take() {
+                    Some(PendingOpen::Chooser { to_join }) => show_chooser(None, None, to_join, cx),
+                    Some(PendingOpen::Project(event)) => perform(event, cx),
+                    Some(PendingOpen::Template(template)) => new_from_template(template, cx),
+                    None => {
+                        if let Some(path) = requests.take() {
+                            perform(StartEvent::Open { path }, cx);
+                        }
+                    }
+                }
+            });
         }
     })
     .detach();
@@ -406,14 +428,14 @@ pub fn tell_in_dialog(message: &str, detail: &str, cx: &mut App) {
 
 /// `problem` says why the last wish could not be fulfilled.
 pub fn show_start(problem: Option<String>, cx: &mut App) {
-    show_chooser(problem, false, cx);
+    show_chooser(None, problem, false, cx);
 }
 
 pub fn join_with_invite(cx: &mut App) {
-    show_chooser(None, true, cx);
+    show_chooser(None, None, true, cx);
 }
 
-fn show_chooser(problem: Option<String>, to_join: bool, cx: &mut App) {
+fn show_chooser(data: Option<StartData>, problem: Option<String>, to_join: bool, cx: &mut App) {
     let program = cx.global::<Application>();
     if let Some((window, view)) = program.start.clone() {
         let has_project = program.project.is_some();
@@ -430,14 +452,24 @@ fn show_chooser(problem: Option<String>, to_join: bool, cx: &mut App) {
         return;
     }
     let program = cx.global_mut::<Application>();
-    if std::mem::replace(&mut program.is_busy, true) {
+    if program.is_busy {
+        if data.is_none() && problem.is_none() {
+            program.pending_open = Some(PendingOpen::Chooser { to_join });
+        }
         return;
     }
+    program.is_busy = true;
     let store = program.store.clone();
     let folder = store.projects.clone();
-    let data = cx.background_spawn(async move { store.start_data(None) });
     cx.spawn(async move |cx| {
-        let (data, problem) = match data.await {
+        let data = match data {
+            Some(data) => Ok(data),
+            None => {
+                cx.background_spawn(async move { store.start_data(None) })
+                    .await
+            }
+        };
+        let (data, problem) = match data {
             Ok(data) => (data, problem),
             // Without the list one can still make a project, or choose one.
             Err(error) => (StartData::without_recents(folder), Some(error)),
@@ -503,7 +535,7 @@ fn open_start(
         cx.subscribe(&start, |_, event: &StartEvent, cx| {
             let event = event.clone();
             // Opening a project may close the window that has just said this.
-            cx.defer(|cx| perform(event, cx));
+            cx.defer(|cx| perform_event(event, false, cx));
         })
         .detach();
         window.on_window_should_close(cx, |_, cx| {
@@ -539,6 +571,26 @@ fn close_start(cx: &mut App) {
 /// Carries out what was chosen in the start window, in the File menu or in the
 /// Finder.
 pub fn perform(event: StartEvent, cx: &mut App) {
+    perform_event(event, true, cx);
+}
+
+fn perform_event(event: StartEvent, queue_if_busy: bool, cx: &mut App) {
+    if cx.global::<Application>().is_busy
+        && matches!(
+            event,
+            StartEvent::OpenPanel
+                | StartEvent::New { .. }
+                | StartEvent::FromTemplate { .. }
+                | StartEvent::Open { .. }
+                | StartEvent::Join { .. }
+                | StartEvent::OpenSession { .. }
+        )
+    {
+        if queue_if_busy {
+            cx.global_mut::<Application>().pending_open = Some(PendingOpen::Project(event));
+        }
+        return;
+    }
     if let Some((_, view)) = cx.global::<Application>().start.clone() {
         view.update(cx, |view, cx| view.begin(&event, cx));
     }
@@ -731,14 +783,12 @@ fn check(event: &StartEvent) -> Result<(), String> {
 }
 
 /// Where a project is that has left the list. Join does not find each shared one without it.
-fn place_of_forgotten(event: &StartEvent, cx: &App) -> Option<String> {
-    let StartEvent::Forget { path } = event else {
-        return None;
-    };
-    let open = project(cx).and_then(|it| it.read(cx).session().path());
-    let is_open = open.is_some_and(|it| it.canonicalize().is_ok_and(|it| it == *path));
-    let is_there = !is_open && path.join("changes.log").is_file();
-    let folder = path.parent().filter(|_| is_there)?;
+fn place_of_forgotten(path: &Path, open: Option<&Path>, store: &ProjectStore) -> Option<String> {
+    let is_open =
+        open.is_some_and(|it| projects::real_path(it).is_ok_and(|it| it.as_path() == path));
+    let folder = path
+        .parent()
+        .filter(|_| !is_open && store.recent_is_available(path))?;
     let name = projects::short(&projects::name_of(path));
     let folder = start_window::shown(folder);
     Some(t!(
@@ -758,15 +808,27 @@ fn change_start(event: StartEvent, cx: &mut App) {
     let window = AnyWindowHandle::from(window);
     let folder = view.read(cx).folder().to_owned();
     let setup = program.setup(cx);
-    let outcome = projects::start_event(&program.store, &event, Some(folder), setup, cx);
+    let store = program.store.clone();
+    let outcome = projects::start_event(&store, &event, Some(folder), setup, cx);
     cx.spawn(async move |cx| {
         let outcome = outcome.await;
+        let place = match (&event, &outcome) {
+            (StartEvent::Forget { path }, Ok(_)) => {
+                let path = path.clone();
+                let open = cx.update(|cx| project(cx).and_then(|it| it.read(cx).session().path()));
+                cx.background_spawn(
+                    async move { place_of_forgotten(&path, open.as_deref(), &store) },
+                )
+                .await
+            }
+            _ => None,
+        };
         cx.update(|cx| {
             // The window may have been closed meanwhile.
             let _ = window.update(cx, |_, window, cx| match outcome {
                 Ok(outcome) => {
                     outcome.apply(&view, window, cx);
-                    if let Some(place) = place_of_forgotten(&event, cx) {
+                    if let Some(place) = place {
                         view.update(cx, |view, cx| view.set_note(place, cx));
                     }
                 }
@@ -816,6 +878,11 @@ pub fn refresh_recent(cx: &mut App) {
     .detach();
 }
 
+/// See [`ProjectStore::waits_for_recents`].
+pub fn waits_for_recents(cx: &App) -> bool {
+    (cx.try_global::<Application>()).is_some_and(|program| program.store.waits_for_recents())
+}
+
 /// What the start window shows, as it is now.
 pub fn start_data(cx: &App) -> Option<gpui::Task<Result<StartData, String>>> {
     let store = cx.try_global::<Application>()?.store.clone();
@@ -843,7 +910,12 @@ pub const FILES_EVERY: Duration = Duration::from_millis(500);
 
 /// File > New from Template: where New… would make a project, and with the same name.
 pub fn new_from_template(template: Template, cx: &mut App) {
-    let folder = cx.global::<Application>().store.projects.clone();
+    let program = cx.global_mut::<Application>();
+    if program.is_busy {
+        program.pending_open = Some(PendingOpen::Template(template));
+        return;
+    }
+    let folder = program.store.projects.clone();
     match StartData::in_folder(Vec::new(), folder) {
         Ok(place) => {
             let event = StartEvent::FromTemplate {
@@ -1040,7 +1112,7 @@ fn replace_project(event: StartEvent, cx: &mut App) {
                 Err(problem) if matches!(event, StartEvent::OpenSession { .. }) => {
                     // Refresh both the local identities and the server lists.
                     close_start(cx);
-                    show_chooser(Some(problem), true, cx);
+                    show_chooser(None, Some(problem), true, cx);
                 }
                 Err(problem) => show_start(Some(problem), cx),
             }
@@ -1503,17 +1575,27 @@ mod tests {
 
     /// Moss as it is after the start, without a sound card.
     fn begin(rig: &Rig, arguments: &[&str], cx: &mut TestAppContext) -> OpenRequests {
+        let store = ProjectStore::new(
+            rig.profile.folder().to_owned(),
+            rig.folder().to_owned(),
+            Some(rig.folder().join("Trash")),
+        );
+        begin_with_store(rig, arguments, store, cx)
+    }
+
+    fn begin_with_store(
+        rig: &Rig,
+        arguments: &[&str],
+        store: ProjectStore,
+        cx: &mut TestAppContext,
+    ) -> OpenRequests {
         let parts = Parts {
             profile: rig.profile.clone(),
             keyboards: rig.keyboards.clone(),
             plugins: rig.plugins.clone(),
             system: Rc::default(),
             output: Output::Offline,
-            store: ProjectStore {
-                profile: rig.profile.folder().to_owned(),
-                projects: rig.folder().to_owned(),
-                trash: Some(rig.folder().join("Trash")),
-            },
+            store,
         };
         let args = Args::parse(arguments.iter().map(OsString::from)).unwrap();
         let requests = OpenRequests::default();
@@ -1596,6 +1678,157 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(open_project_name(cx).as_deref(), Some("One"));
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_request_from_the_file_manager_waits_for_the_window_to_open(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        rig.close();
+        let requests = begin(&rig, &[], cx);
+
+        cx.update(|cx| cx.global_mut::<Application>().is_busy = true);
+        requests.add(vec![format!("file://{}/", rig.song().display())]);
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+
+        cx.update(|cx| cx.global_mut::<Application>().is_busy = false);
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+    }
+
+    #[gpui::test]
+    fn an_open_from_the_menu_waits_for_the_window_to_open(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        rig.close();
+        begin(&rig, &[], cx);
+
+        cx.update(|cx| cx.global_mut::<Application>().is_busy = true);
+        cx.update(|cx| cx.dispatch_action(&commands::OpenRecent { path: rig.song() }));
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+
+        cx.update(|cx| cx.global_mut::<Application>().is_busy = false);
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+    }
+
+    #[gpui::test]
+    fn new_from_the_menu_waits_for_the_project_window(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        cx.update(|cx| {
+            cx.global_mut::<Application>().is_busy = true;
+            show_start(None, cx);
+        });
+        assert!(start_window(cx).is_none());
+
+        cx.update(|cx| cx.global_mut::<Application>().is_busy = false);
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert!(start_window(cx).is_some());
+    }
+
+    fn silence_recent(store: &mut ProjectStore) -> std::sync::mpsc::Sender<()> {
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let waiting = Mutex::new(waiting);
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        store.before_probe(move |path| {
+            if path.ends_with("Song.moss") {
+                let _ = waiting
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
+            }
+        });
+        release
+    }
+
+    #[gpui::test]
+    async fn a_silent_recent_does_not_keep_the_start_window_or_a_song_closed(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = Rig::new("Ann");
+        let mut store = ProjectStore::new(
+            rig.profile.folder().to_owned(),
+            rig.folder().to_owned(),
+            Some(rig.folder().join("Trash")),
+        );
+        let earlier_path = rig.folder().join("Earlier.moss");
+        let earlier = Session::create(&earlier_path, rig.setup()).unwrap();
+        cx.update(|cx| projects::remember(&store, &earlier, cx))
+            .await
+            .unwrap();
+        earlier.close().unwrap();
+        cx.update(|cx| projects::remember(&store, &rig, cx))
+            .await
+            .unwrap();
+        store.set_reopen_last(true).unwrap();
+        rig.close();
+
+        let release = silence_recent(&mut store);
+        begin_with_store(&rig, &[], store, cx);
+        let song_is_missing = |name: &str, cx: &mut TestAppContext| {
+            start_window(cx)
+                .unwrap()
+                .read_with(cx, |start, _| {
+                    start
+                        .data()
+                        .recents
+                        .iter()
+                        .find(|it| it.name == name)
+                        .unwrap()
+                        .missing
+                })
+                .unwrap()
+        };
+        assert!(song_is_missing("Song", cx));
+        new_project(&rig, "One", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        new_project(&rig, "Two", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Two"));
+        perform_and_wait(StartEvent::Open { path: earlier_path }, cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Earlier"));
+
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert!(song_is_missing("Song", cx));
+        drop(release);
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while song_is_missing("Song", cx) || song_is_missing("Earlier", cx) {
+            assert!(
+                std::time::Instant::now() < until,
+                "the local songs did not come back"
+            );
+            // The window looks again by itself.
+            cx.executor().advance_clock(start_window::LOOK_AGAIN);
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    async fn a_silent_recent_can_be_removed_from_the_list(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        let mut store = ProjectStore::new(
+            rig.profile.folder().to_owned(),
+            rig.folder().join("Projects"),
+            Some(rig.folder().join("Trash")),
+        );
+        cx.update(|cx| projects::remember(&store, &rig, cx))
+            .await
+            .unwrap();
+        rig.close();
+        let release = silence_recent(&mut store);
+        begin_with_store(&rig, &[], store, cx);
+        let path = projects::real_path(&rig.song()).unwrap();
+        perform_and_wait(StartEvent::Forget { path }, cx);
+        assert!(recents(cx).is_empty());
+        assert_eq!(start_note(cx), None);
+        drop(release);
+        assert!(rig.song().is_dir());
     }
 
     /// What has a check mark in Record > Overlapping Audio Recordings.
@@ -3588,6 +3821,23 @@ mod tests {
         wait_for_files(cx);
         let told = "Saved the template “Jazz”.";
         assert_eq!(start_note(cx).as_deref(), Some(told));
+    }
+
+    #[gpui::test]
+    fn a_template_requested_while_busy_gets_the_next_free_name(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        save_as_template("Rock", &[], cx);
+        cx.update(|cx| cx.global_mut::<Application>().is_busy = true);
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        std::fs::create_dir(rig.folder().join("Untitled 1.moss")).unwrap();
+
+        cx.update(|cx| cx.global_mut::<Application>().is_busy = false);
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 2"));
     }
 
     #[gpui::test]

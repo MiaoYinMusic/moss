@@ -1928,11 +1928,11 @@ mod tests {
             plugins: Rc::new(moss_project_session::SystemPlugins::default()),
             system: Rc::default(),
             output: moss_project_session::Output::Offline,
-            store: crate::presenters::projects::ProjectStore {
-                profile: folder.to_owned(),
-                projects: folder.join("Projects"),
-                trash: None,
-            },
+            store: crate::presenters::projects::ProjectStore::new(
+                folder.to_owned(),
+                folder.join("Projects"),
+                None,
+            ),
         };
         cx.update(|cx| open(script, args, parts, None, cx));
         (cx, outcome)
