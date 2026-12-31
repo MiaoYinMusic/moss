@@ -36,7 +36,7 @@
 | `waveform` | 音频片段 `region`，想看细一点就再给 `from` 和 `to`。最多 100 行 `rows`，每行一样长，给出位置和这一段里最低、最高的采样值（-1 到 1，未计增益和淡变）。`stereo` 为 true 时，每行先左声道后右声道，次序见 `columns`；否则两个声道完全相同。循环只列第一遍 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults`。把 `read takes` 里的序号交给 [`audition_take`](mcp.md#本机走带)，让用户试听这个分段 |
 
-[堆栈](editing.md#同时改几条通道条)的主轨道和子轨道可用 `read project` 查看。每条轨道有 `stack`，主轨道有 `stack_kind` 和 `subtracks`，文件夹堆栈里的轨道另给 `effective_volume_db`。
+[堆栈](editing.md#同时改几条通道条)的主轨道和子轨道可用 `read project` 查看。每条轨道有 `stack`，主轨道有 `stack_kind` 和 `subtracks`，文件夹堆栈里的轨道另给 `effective_volume_db`。`muted` 只说轨道自己的静音。轨道自己没有静音，却因为外面的堆栈静音而没有声音时，`muted_by` 给出那个堆栈。
 
 轨道带 `freeze` 时，说明它在这台 Mac 上[冻结](editing.md#冻结轨道)了（`frozen`）、正在冻结（`freezing`），或者冻结以后变过、又由插件播放（`changed`）。`read strip` 也给出这一项。
 
@@ -68,6 +68,8 @@
 `actions` 列出那次请求里的各个操作。每行有编号 `action`、名称 `do` 和它改过的东西的 `ids`，最多 20 个，其余的数量在 `more_ids`。没有编号的用 `what` 写明类别。已经撤销的带 `"undone":true`。把编号交给 [`undo`](mcp.md#撤销和重做) 就能只撤销这几个操作。
 
 别人的步骤带名字，如 `"乙 12"`，同名会加序号，照抄就能查。按类列出短编号和 `fields`。片段另列音符增改删数，曲线列出写入点的起止位置。曲线用 `target` 指明，速度点、拍号和调号用 `at`，没有编号。
+
+效果器行用 `device` 给出设备名称，并列出固定值有变化的旋钮名称和分组。Moss 比较这一步结束时的设置与略去这一步后的设置。此版本无法读取或命名的旋钮保留编号。如果这一步保存了预置名，`preset` 会给出这个名字。带 `preset_inferred: true` 时，名称来自唯一匹配的出厂预置。总线也可匹配只输出湿声的设置。
 
 每类最多 100 项，各类共用 `skip`。加上 `region`，如 `{"kind":"history","step":12,"region":"r1"}`，单看这一步前后片段里的 MIDI 音符。
 

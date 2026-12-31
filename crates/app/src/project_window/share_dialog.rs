@@ -32,6 +32,7 @@ pub struct ShareData {
     pub unsent: usize,
     pub uploads: Option<usize>,
     pub upload_errors: Vec<String>,
+    pub downloads_to_retry: bool,
     pub invite: Option<String>,
     pub people: Vec<PersonData>,
     pub is_host: bool,
@@ -101,7 +102,7 @@ impl ShareData {
             && !self.moving
             && match self.state {
                 ShareState::Offline { .. } | ShareState::Refused { .. } => true,
-                ShareState::Connected => !self.upload_errors.is_empty(),
+                ShareState::Connected => self.downloads_to_retry || !self.upload_errors.is_empty(),
                 _ => false,
             }
     }
@@ -750,7 +751,7 @@ impl Render for ShareDialog {
                 if event.keystroke.key == "escape" && !widgets::is_held(event, cx) {
                     this.cancel(cx);
                 }
-                cx.stop_propagation();
+                widgets::keep_key(&event.keystroke, cx);
             }))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
@@ -950,6 +951,27 @@ mod tests {
     fn show(dialog: &gpui::Entity<ShareDialog>, data: &ShareData, cx: &mut VisualTestContext) {
         dialog.update(cx, |dialog, cx| dialog.set_data(data.clone(), cx));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn try_again_is_available_when_only_a_download_failed(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        let mut data = ShareData {
+            state: ShareState::Connected,
+            invite: Some("moss+tls://relay.test:8443/invite".into()),
+            uploads: Some(0),
+            ..Default::default()
+        };
+        show(&dialog, &data, cx);
+        assert!(cx.debug_bounds("retry-share").is_none());
+        data.downloads_to_retry = true;
+        show(&dialog, &data, cx);
+        click(cx, "retry-share");
+        assert_eq!(events.try_recv().unwrap(), ShareEvent::Retry);
+        data.downloads_to_retry = false;
+        show(&dialog, &data, cx);
+        assert!(cx.debug_bounds("retry-share").is_none());
     }
 
     fn server(has_list: bool) -> ShareTarget {

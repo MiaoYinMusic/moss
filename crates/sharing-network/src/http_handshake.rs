@@ -1,13 +1,13 @@
 //! Negotiate connection offers and relay access over HTTP.
 
-use super::{TEN, copy_half};
+use super::{TEN, copy_half, server::greetings::Greeting};
 use serde::Deserialize;
 use std::{fmt, io, net::SocketAddr, sync::Arc};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::Notify,
+    sync::{Notify, Semaphore},
     task::spawn_blocking,
     time::{Instant, timeout, timeout_at},
 };
@@ -223,10 +223,57 @@ pub enum CheckError {
 
 pub(super) type Check = dyn Fn(&Auth) -> Result<(), CheckError> + Send + Sync;
 
+/// Where a connection goes that stays. These have places of their own, so they take none from
+/// people who have just come.
+pub(super) struct Onward {
+    to: SocketAddr,
+    places: Semaphore,
+}
+
+impl Onward {
+    pub fn new(to: SocketAddr, most: usize) -> Self {
+        Self {
+            to,
+            places: Semaphore::new(most),
+        }
+    }
+}
+
+/// Looks up whether somebody may come in, which can take as long as the disk of the server.
+pub(super) struct Checks {
+    check: Arc<Check>,
+    places: Arc<Semaphore>,
+}
+
+impl Checks {
+    /// Fewer than the threads that may wait for the disk, or nobody could look up a name.
+    pub const MOST: usize = 12;
+
+    pub fn new(check: Arc<Check>) -> Self {
+        Self {
+            check,
+            places: Arc::new(Semaphore::new(Self::MOST)),
+        }
+    }
+
+    /// Whoever goes while they wait for a place leaves nothing to look up.
+    async fn check(&self, auth: Auth) -> Result<(), CheckError> {
+        let place = self.places.clone().acquire_owned().await;
+        let place = place.map_err(|_| CheckError::Unavailable)?;
+        let check = self.check.clone();
+        let task = spawn_blocking(move || {
+            // Until it is done, also if nobody waits for it any more.
+            let _place = place;
+            check(&auth)
+        });
+        task.await.unwrap_or(Err(CheckError::Unavailable))
+    }
+}
+
 pub(super) struct Entrance {
-    pub legacy: Option<SocketAddr>,
-    pub relay: SocketAddr,
-    pub check: Arc<Check>,
+    pub legacy: Option<Onward>,
+    pub relay: Onward,
+    pub checks: Checks,
     pub offer: Offer,
 }
 
@@ -288,16 +335,22 @@ fn probe_response<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 }
 
 impl Entrance {
-    pub async fn handle(&self, mut socket: TcpStream) -> io::Result<()> {
+    pub async fn handle(&self, mut socket: TcpStream, greeting: Greeting) -> io::Result<()> {
         socket.set_nodelay(true)?;
         let mut buf = [0; 4096];
         let until = Instant::now() + TEN;
         let n = timeout_at(until, header(&mut socket, &mut buf)).await??;
+        greeting.has_asked();
         let bytes = &buf[..n];
         if bytes.starts_with(b"MOSS")
-            && let Some(server) = self.legacy
+            && let Some(server) = &self.legacy
         {
-            return forward(socket, bytes, server).await;
+            drop(greeting);
+            // Without an answer, these versions try again later.
+            let Ok(_place) = server.places.try_acquire() else {
+                return Ok(());
+            };
+            return forward(socket, bytes, server.to).await;
         }
         if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n")
             && let Ok(head) = std::str::from_utf8(&bytes[..end])
@@ -316,7 +369,11 @@ impl Entrance {
                         if !authorized_relay(lines, &self.offer.token) {
                             return empty(&mut socket, "403 Forbidden").await;
                         }
-                        return forward(socket, bytes, self.relay).await;
+                        drop(greeting);
+                        let Ok(_place) = self.relay.places.try_acquire() else {
+                            return empty(&mut socket, "503 Service Unavailable").await;
+                        };
+                        return forward(socket, bytes, self.relay.to).await;
                     }
                     // Answer a single probe. Never forward pipelined requests.
                     "/ping" => return empty(&mut socket, "200 OK").await,
@@ -339,12 +396,9 @@ impl Entrance {
         let result = match auth {
             Some(None) => Ok(None),
             Some(Some(auth)) => {
-                let check = self.check.clone();
-                let task = spawn_blocking(move || check(&auth));
-                match timeout_at(until, task).await {
-                    Ok(Ok(result)) => result.map(|_| Some(&self.offer)),
-                    _ => Err(CheckError::Unavailable),
-                }
+                let result = timeout_at(until, self.checks.check(auth)).await;
+                let result = result.unwrap_or(Err(CheckError::Unavailable));
+                result.map(|()| Some(&self.offer))
             }
             None => return empty(&mut socket, "400 Bad Request").await,
         };

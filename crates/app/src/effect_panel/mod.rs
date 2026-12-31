@@ -462,6 +462,18 @@ impl Panels {
         self.stack.iter().any(|f| f.panel.read(cx).is_coming())
     }
 
+    /// Opens the menu of the preset that is loaded. Returns false if no browser has the keys.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&self, window: &Window, cx: &mut App) -> bool {
+        self.front_in_hand().is_some_and(|front| {
+            let origin = front.origin.unwrap_or_default();
+            let open = |p: &mut Panel, cx: &mut Context<Panel>| {
+                p.preset_selection_menu(origin, window, cx)
+            };
+            front.panel.update(cx, open)
+        })
+    }
+
     /// Gives up such presets. Returns false if there are none.
     pub fn cancel_coming(&self, cx: &mut App) -> bool {
         let was_coming = self.is_coming(cx);

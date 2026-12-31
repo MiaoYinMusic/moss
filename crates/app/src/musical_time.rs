@@ -6,8 +6,11 @@ use moss_project_model::{
     Bars, Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, TempoMap, Ticks, TimeSignature,
 };
 
+use crate::timeline::grid::division_in;
+
 /// Bar, beat, division and tick, all counted from one, as Logic Pro shows them.
-/// A division that does not fit into the beat is cut short by the next beat.
+/// A division that does not fit into the beat is cut short by the next beat. One that does not
+/// even [fit](crate::timeline::grid::fits) the signature is as long as a beat, so it is always 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
     pub bar: i64,
@@ -17,10 +20,11 @@ pub struct Position {
 }
 
 impl Position {
-    /// `division` is the length of a division.
+    /// `division` is the length of a division, as it was chosen.
     pub fn of(tick: Ticks, bars: &Bars, division: Ticks) -> Self {
         let tick = tick.max(0);
         let bar = bars.at(tick);
+        let division = division_in(division, bar.signature);
         let beat = bar.signature.beat_length();
         let in_bar = tick - bar.start;
         let in_beat = in_bar % beat;
@@ -36,7 +40,7 @@ impl Position {
         let bar = bars.get(self.bar - 1);
         bar.start
             + (self.beat - 1) * bar.signature.beat_length()
-            + (self.division - 1) * division
+            + (self.division - 1) * division_in(division, bar.signature)
             + (self.tick - 1) * TICKS_PER_SHOWN_TICK
     }
 }
@@ -163,6 +167,25 @@ mod tests {
         // An eighth note has two sixteenths.
         assert_eq!(text((7_680 + 6 * 480 + 240) * T), "3 7 2 1");
         assert_eq!(text((7_680 + 7 * 480) * T), "4 1 1 1");
+    }
+
+    /// Quarter and eighth triplets have no lines in 6/8, so there is nothing to count.
+    #[test]
+    fn a_division_that_does_not_fit_is_always_the_first() {
+        let mut bars = Bars::default();
+        bars.set(0, TimeSignature::new(6, 8));
+        for division in [640 * T, 320 * T] {
+            let text = |tick| Position::of(tick, &bars, division).to_string();
+            assert_eq!(text((480 + 400) * T), "1 2 1 401");
+            assert_eq!(text(4 * 480 * T), "1 5 1 1");
+            // Typed, the second one is the next beat.
+            let typed = |text| parse_position(text, &bars, division, &TempoMap::default());
+            assert_eq!(typed("1 2 1 401"), Some((480 + 400) * T));
+            assert_eq!(typed("1 2 2 1"), Some(2 * 480 * T));
+        }
+        // Sixteenth triplets have some.
+        let text = Position::of((480 + 400) * T, &bars, 160 * T).to_string();
+        assert_eq!(text, "1 2 3 81");
     }
 
     #[test]

@@ -424,6 +424,10 @@ impl AudioPanel {
         self.reveal(open);
     }
 
+    pub(in crate::project_window) fn shows_menu(&self) -> bool {
+        self.menu.is_some()
+    }
+
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.notify();
@@ -438,6 +442,9 @@ impl AudioPanel {
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if let Some(menu) = &self.menu {
             match menu.press(event, &[true; Order::ALL.len()], cx) {
                 Some(MenuKey::Choose(i)) => self.sort_by(Order::ALL[i].0, cx),

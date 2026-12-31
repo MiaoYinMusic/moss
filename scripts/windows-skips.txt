@@ -17,6 +17,8 @@
 #   both_ends_check_the_user_and_private_modes
 #   a_leftover_profile_cannot_make_a_key_public
 #   a_lock_is_that_of_the_folder_which_has_the_name_now
+# - A directory link is replaced while the song is open:
+#   application::tests::moving_a_link_does_not_change_which_song_is_open
 # - moss-server --direct:
 #   direct_requires_loopback_and_a_valid_identity
 #   direct_peers_die_together_and_keep_their_keys_private
@@ -24,11 +26,6 @@
 #   a_disk_that_cannot_sync_folders_has_not_refused
 # - Frozen tracks, which wait for the reading of audio files: all tests in
 #   crates/project-session/tests/freeze.rs, frozen.rs and frozen_alternatives.rs
-# - Shift with a sign, which arrives as another sign. On Windows, only GPUI translates it yet, and only
-#   for key bindings, so Shift+' does nothing there:
-#   a_marker_is_renamed_and_made_with_shift
-#   a_key_of_a_script_keeps_fn_and_what_it_types
-#   no_sign_is_bound_with_shift
 # - Plug-ins: all tests in crates/app/src/agents/plugins/tests.rs, and those of the process and the
 #   memory of a plug-in in crates/plugin-host/src/process.
 

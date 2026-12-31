@@ -460,6 +460,29 @@ fn presets(d: &mut ActionRunner, s: &mut Rig, filter: Value) -> Vec<Value> {
 }
 
 #[test]
+fn history_names_the_loaded_sound_and_the_macro_as_it_was_then() {
+    let (mut d, mut s) = start();
+    let preset = presets(&mut d, &mut s, json!({}))[0]["name"].clone();
+    let load = json!([{"do":"add_track","kind":"instrument","instrument":"Wave Synth",
+        "name":"Lead","preset":preset}]);
+    let loaded = perform(&mut d, &mut s, load).unwrap();
+    let slot = loaded["done"][0]["slot"].clone();
+    let change = json!([{"do":"set_effect","slot":slot,"macro_names":{"Macro 1":"Sway"},
+        "knobs":{"Macro 1":"75%"}}]);
+    let changed = perform(&mut d, &mut s, change).unwrap();
+    let rename = json!({"do":"set_effect","slot":slot,"macro_names":{"Macro 1":"Motion"}});
+    act(&mut d, &mut s, rename).unwrap();
+
+    let history = |d: &mut ActionRunner, s: &mut Rig, step: &Value| {
+        read(d, s, json!({"kind":"history","step":step}))["effects"][0].clone()
+    };
+    assert_eq!(history(&mut d, &mut s, &loaded["step"])["preset"], preset);
+    let row = history(&mut d, &mut s, &changed["step"]);
+    assert_eq!(row["fields"], json!(["macro_name", "Sway"]));
+    assert!(row["preset"].is_null());
+}
+
+#[test]
 fn an_agent_finds_loads_changes_and_saves() {
     let (mut d, mut s) = start();
     let all = presets(&mut d, &mut s, json!({}));

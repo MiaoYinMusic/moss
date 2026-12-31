@@ -50,6 +50,21 @@ impl Rig<'_> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_can_star_and_choose_a_plug_in(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_slot("Audio FX");
+    let star = r.center("star-EQ");
+    r.cx.simulate_click(star, Modifiers::control());
+    r.frames();
+    assert!(r.favorites().is_starred(EQ));
+    let row = r.center("menu-EQ");
+    r.cx.simulate_click(row, Modifiers::control());
+    r.frames();
+    assert_eq!(r.effects().last().map(String::as_str), Some("EQ"));
+}
+
 #[gpui::test]
 fn a_star_only_changes_the_star_and_opens_the_favorites_next_time(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

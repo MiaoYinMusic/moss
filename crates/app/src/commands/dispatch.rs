@@ -26,6 +26,9 @@ impl ProjectWindow {
         let root = root.on_action(in_shell::<ToggleCallMicrophone>(cx, |this, cx| {
             (this.document).update(cx, Workspace::toggle_call_microphone);
         }));
+        if crate::file_dialogs::is_asking(window, cx) {
+            return root;
+        }
         // Even where the menus are in reach above a dialog, the song behind it stays as it is.
         if self.has_dialog(cx) {
             // The Share dialog tells people to choose Save As.

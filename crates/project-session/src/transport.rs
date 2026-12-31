@@ -3,6 +3,8 @@
 //! When listening together, the room decides when it starts. `sharing` then does
 //! what the engine would be told here.
 
+use std::time::Instant;
+
 use moss_project_model::{ClipId, MAX_TIME, TICKS_PER_SHOWN_TICK, TakeId, Ticks};
 
 use crate::session::{DISK_FULL, STILL_WRITING};
@@ -334,7 +336,7 @@ impl Session {
         };
         match self.recording.prepare(&mut self.core, from, pass) {
             Err(error) => {
-                self.sharing.come_back(&mut self.core);
+                self.sharing.come_back(&mut self.core, Instant::now());
                 return Err(error);
             }
             // The first block can run before the next tick.

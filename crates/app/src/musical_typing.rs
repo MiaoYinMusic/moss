@@ -201,7 +201,8 @@ impl MusicalTyping {
             let Some(button) = button(&down.keystroke.key) else {
                 return false;
             };
-            if !down.is_held && !self.held.iter().any(|p| !p.mouse && p.button == button) {
+            let is_held = widgets::is_held(down, cx);
+            if !is_held && !self.held.iter().any(|p| !p.mouse && p.button == button) {
                 self.press(button, false, cx);
             }
         } else if let Some(up) = event.downcast_ref::<KeyUpEvent>() {

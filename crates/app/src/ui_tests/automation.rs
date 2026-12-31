@@ -53,14 +53,14 @@ impl Rig<'_> {
         })
     }
 
-    fn add_points(&mut self, of: Automated, points: &[(Ticks, f64)]) {
+    pub(super) fn add_points(&mut self, of: Automated, points: &[(Ticks, f64)]) {
         self.document.update(self.cx, |w, cx| {
             w.edit(cx, |e| e.add_points(of, points)).unwrap();
         });
         self.cx.run_until_parked();
     }
 
-    fn points(&mut self, of: Automated) -> Vec<CurvePoint> {
+    pub(super) fn points(&mut self, of: Automated) -> Vec<CurvePoint> {
         self.project(|p| p.points(of).to_vec())
     }
 
@@ -68,7 +68,7 @@ impl Rig<'_> {
         self.points(of).iter().map(|p| p.tick).collect()
     }
 
-    fn selected_ticks(&mut self, of: Automated) -> Vec<Ticks> {
+    pub(super) fn selected_ticks(&mut self, of: Automated) -> Vec<Ticks> {
         let points = self.points(of);
         self.timeline(|t| {
             points
@@ -132,6 +132,12 @@ impl Rig<'_> {
             .update(|window, cx| shell.update(cx, |shell, cx| shell.labels(popup, window, cx)))
     }
 
+    pub(super) fn keys_in_menu(&mut self, popup: Popup) -> Vec<String> {
+        let shell = self.shell.clone();
+        self.cx
+            .update(|window, cx| shell.update(cx, |shell, cx| shell.keys(popup, window, cx)))
+    }
+
     pub(super) fn choose(&mut self, popup: Popup, label: &'static str) {
         self.open_menu(popup);
         self.click_widget(label);
@@ -154,7 +160,7 @@ impl Rig<'_> {
         })
     }
 
-    fn pan_lane(&mut self) -> Lane {
+    pub(super) fn pan_lane(&mut self) -> Lane {
         self.press("a", false);
         self.choose(
             Popup::Parameters {
@@ -172,38 +178,38 @@ impl Rig<'_> {
 /// Runs a test again in a process for each language, because a process has only one. Returns
 /// whether this is such a process.
 pub(crate) fn in_each_language(test: &str, languages: &[&str]) -> bool {
-    in_own_process("MOSS_TEST_LANGUAGE", test, languages)
-}
-
-/// The same for a test of the window where the Wave Synth is offered: the other tests must not
-/// see it.
-pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
-    let test = format!("ui_tests::{test}");
-    let is_there = in_own_process("MOSS_TEST_WAVE_SYNTH", &test, languages);
-    if is_there {
-        moss_project_session::offer_wave_synth();
-    }
-    is_there
-}
-
-fn in_own_process(child: &str, test: &str, languages: &[&str]) -> bool {
-    if let Ok(language) = std::env::var(child) {
+    const CHILD: &str = "MOSS_TEST_LANGUAGE";
+    if let Ok(language) = std::env::var(CHILD) {
         assert!(words::start(&language));
         return true;
     }
     for language in languages {
-        let done = std::process::Command::new(std::env::current_exe().unwrap())
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([test, "--exact"])
-            .env(child, language)
+            .env(CHILD, language)
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&done.stdout);
+        let said = String::from_utf8_lossy(&child.stdout);
         assert!(
-            done.status.success() && said.contains("1 passed"),
+            child.status.success() && said.contains("1 passed"),
             "{language}: {said}"
         );
     }
     false
+}
+
+/// The same for a test of the window, named as in this folder.
+pub(super) fn speaks(test: &str, languages: &[&str]) -> bool {
+    in_each_language(&format!("ui_tests::{test}"), languages)
+}
+
+/// The same with the Wave Synth, which the other tests must not see.
+pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
+    let is_child = speaks(test, languages);
+    if is_child {
+        moss_project_session::offer_wave_synth();
+    }
+    is_child
 }
 
 fn close(a: f64, b: f64) {
@@ -585,6 +591,21 @@ fn cut_asks_once_and_each_paste_has_its_own_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn only_a_new_escape_cancels_the_automation_question(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ride();
+    let (from, to) = (r.at(BEAT, 0), r.at(3 * BEAT, 0));
+    r.drag(from, to);
+    assert!(r.asks());
+    for is_held in [true, true, false] {
+        r.press("escape", is_held);
+        r.frames();
+        assert_eq!(r.asks(), is_held);
+        assert_eq!(r.clip(MIDI), (FIRST, 0));
+    }
+}
+
+#[gpui::test]
 fn copy_keeps_the_ride_and_paste_asks_even_if_the_setting_changed(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();
@@ -734,8 +755,8 @@ fn a_key_for_the_menus_does_not_answer_the_question(cx: &mut TestAppContext) {
         cx.set_menus(menus);
     });
     r.ride();
-    // Moss, File, Edit: Undo, Undo History, Cut.
-    r.cx.simulate_keystrokes("f10 right right down down enter");
+    // File, Edit: Undo, Undo History, Cut.
+    r.cx.simulate_keystrokes("f10 right down down enter");
     assert!(r.asks());
     r.cx.simulate_keystrokes("enter enter");
     assert!(r.asks());
@@ -1022,6 +1043,59 @@ fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppCo
     assert_eq!(r.ticks(VOLUME), [0, 6 * BEAT]);
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_point_without_changing_other_points(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, 0.), (2 * BEAT, 0.)]);
+    let a = r.on_curve(lane, BEAT, 0.);
+    let b = r.on_curve(lane, 2 * BEAT, 0.);
+    r.click(a);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 2 * BEAT]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    // Twice in quick succession selects it and takes it out again. It is no double-click.
+    r.cx.simulate_click(b, Modifiers::control());
+    r.second_click_with(b, Modifiers::control());
+    assert_eq!(r.ticks(PAN), [BEAT, 2 * BEAT]);
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    r.right_click(b);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
+/// The Menu key does not know that of a point yet, and that of the track would be the wrong one.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_does_not_open_the_menu_of_the_track_for_a_point(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, 0.)]);
+    let point = r.on_curve(lane, BEAT, 0.);
+    r.click(point);
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_dragging_a_range_keeps_the_points_already_selected(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.25), (2 * BEAT, 0.25), (4 * BEAT, 0.5)]);
+    let a = r.on_curve(lane, BEAT, -0.25);
+    let from = r.on_curve(lane, 5 * BEAT, -0.9);
+    let to = r.on_curve(lane, 3 * BEAT, -0.9);
+    r.click(a);
+    r.modified_drag(from, to, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 4 * BEAT]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+}
+
 #[gpui::test]
 fn shift_toggles_points_and_option_selects_the_tail(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -1041,6 +1115,112 @@ fn shift_toggles_points_and_option_selects_the_tail(cx: &mut TestAppContext) {
     assert_eq!(r.ticks(PAN), [BEAT]);
     r.double_click(a);
     assert!(r.points(PAN).is_empty());
+}
+
+#[gpui::test]
+fn an_automation_point_can_finish_a_pixel_from_its_start(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    let tick = BEAT + 3;
+    r.add_points(PAN, &[(tick, -0.5)]);
+    let old = r.points(PAN)[0];
+    let from = r.on_curve(lane, tick, old.value);
+    let scale = r.view().ticks_per_px();
+    let none = Modifiers::default();
+    let free = Modifiers {
+        control: true,
+        shift: true,
+        ..none
+    };
+    for (snap_on, modifiers, moves_freely) in [
+        (true, none, false),
+        (true, free, true),
+        (false, none, true),
+        (false, Modifiers::control(), false),
+    ] {
+        if !snap_on && modifiers == none {
+            r.press("cmd-g", false);
+            r.frames();
+        }
+        for (first_x, first_y, last, went_aside) in [
+            (10., 0., 1., true),
+            (10., 0., -2., true),
+            (-10., 0., 3., true),
+            (10., 0., 0., false),
+            (3., 0., 3., false),
+            (2., -12., 2., false),
+        ] {
+            let to = from + point(px(last), px(0.));
+            let history = r.history_len();
+            r.drag_moves(from, from + point(px(first_x), px(first_y)), modifiers);
+            r.cx.simulate_mouse_move(to, MouseButton::Left, modifiers);
+            let shown = r.shown(lane);
+            r.lift(to);
+            assert_eq!(r.points(PAN), shown);
+            if moves_freely && went_aside {
+                let wanted = tick as f64 + f64::from(last) * scale;
+                assert!((shown[0].tick as f64 - wanted).abs() <= T as f64);
+                assert_eq!(shown[0].id, old.id);
+                assert_eq!(shown[0].value, old.value);
+                r.press("cmd-z", false);
+                assert_eq!(r.points(PAN), [old]);
+            } else {
+                assert_eq!(shown, [old]);
+                assert_eq!(r.history_len(), history);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_one_pixel_adjustment_can_move_away_from_a_nearby_point(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.press("cmd-g", false);
+    r.frames();
+    let tick = 2 * BEAT;
+    let scale = r.view().ticks_per_px();
+    let near = tick - (4. * scale) as Ticks;
+    r.add_points(PAN, &[(near, 0.5), (tick, -0.5)]);
+    let before = r.points(PAN);
+    let from = r.on_curve(lane, tick, -0.5);
+    let to = from + point(px(1.), px(0.));
+    let none = Modifiers::default();
+    r.drag_moves(from, from + point(px(10.), px(0.)), none);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    let shown = r.shown(lane);
+    r.lift(to);
+
+    assert_eq!(shown.len(), 2);
+    let wanted = tick as f64 + scale;
+    assert!((shown[1].tick as f64 - wanted).abs() <= T as f64);
+    assert_eq!(shown[0], before[0]);
+    assert_eq!(shown[1].id, before[1].id);
+    assert_eq!(r.points(PAN), shown);
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), before);
+    r.press("cmd-shift-z", false);
+    assert_eq!(r.points(PAN), shown);
+}
+
+#[gpui::test]
+fn a_new_automation_point_can_finish_a_pixel_from_its_start(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.press("cmd-g", false);
+    r.frames();
+    r.add_points(PAN, &[(BEAT, -0.5), (3 * BEAT, -0.5)]);
+    let from = r.on_curve(lane, 2 * BEAT, -0.5);
+    let to = from + point(px(1.), px(0.));
+    let none = Modifiers::default();
+    r.drag_moves(from, from + point(px(10.), px(0.)), none);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    let shown = r.shown(lane);
+    r.lift(to);
+    assert_eq!(r.ticks(PAN), [BEAT, shown[1].tick, 3 * BEAT]);
+    let wanted = (2 * BEAT) as f64 + r.view().ticks_per_px();
+    assert!((shown[1].tick as f64 - wanted).abs() <= T as f64);
+    close(r.points(PAN)[1].value, -0.5);
 }
 
 #[gpui::test]
@@ -1069,6 +1249,102 @@ fn passing_points_is_reversible_until_release(cx: &mut TestAppContext) {
     close(r.points(PAN)[0].value, 0.5);
     r.press("cmd-z", false);
     assert_eq!(&r.points(PAN)[1..], &old[1..]);
+}
+
+#[gpui::test]
+fn select_all_leaves_the_point_in_the_hand(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.5), (6 * BEAT, 0.5)]);
+    let before = r.points(PAN);
+    let [from, middle, to] = [BEAT, 2 * BEAT, 3 * BEAT].map(|tick| r.on_curve(lane, tick, -0.5));
+    r.drag_moves(from, middle, Modifiers::default());
+    let mut expected = before.clone();
+    expected[0].tick = 2 * BEAT;
+    assert_eq!(r.shown(lane), expected);
+
+    r.press("cmd-a", false);
+    assert_eq!(r.selected().len(), r.project(|p| p.clips().len()));
+    assert_eq!(r.shown(lane), expected);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    expected[0].tick = 3 * BEAT;
+    assert_eq!(r.shown(lane), expected);
+    assert_eq!(r.points(PAN), before);
+    r.lift(to);
+    assert_eq!(r.points(PAN), expected);
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), before);
+}
+
+#[gpui::test]
+fn select_all_before_moving_keeps_the_bend_in_the_copy(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.bend_course(PAN, &[(BEAT, -0.5, 0.5), (3 * BEAT, 0.5, 0.)]);
+    let first = r.on_curve(lane, BEAT, -0.5);
+    let last = r.on_curve(lane, 3 * BEAT, 0.5);
+    r.click(first);
+    r.cx.simulate_click(last, Modifiers::shift());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 3 * BEAT]);
+    let from = r.on_curve(lane, 2 * BEAT, -0.9);
+    let to = r.on_curve(lane, 6 * BEAT, -0.9);
+    r.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    r.press("cmd-a", false);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
+
+    let ticks = [1, 3, 5, 7].map(|beat| beat * BEAT);
+    let shown = r.shown(lane);
+    assert_eq!(shown.iter().map(|p| p.tick).collect::<Vec<_>>(), ticks);
+    assert_eq!(shown[2].bend.get(), 0.5);
+    r.lift(to);
+    assert_eq!(r.ticks(PAN), ticks);
+    assert_eq!(r.bends(PAN)[2], 0.5);
+}
+
+#[gpui::test]
+fn a_point_that_replaces_one_in_the_hand_stays_where_it_is(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.5), (3 * BEAT, 0.5)]);
+    let from = r.on_curve(lane, BEAT, -0.5);
+    let other = r.on_curve(lane, 3 * BEAT, 0.5);
+    let to = r.on_curve(lane, 2 * BEAT, -0.5);
+    r.click(from);
+    r.cx.simulate_click(other, Modifiers::shift());
+    let id = r.points(PAN)[1].id;
+    r.drag_moves(from, to, Modifiers::default());
+    r.press("cmd-a", false);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_points(PAN, &[id])).unwrap();
+    });
+    r.add_points(PAN, &[(3 * BEAT, 0.25)]);
+    let mut expected = r.points(PAN);
+    assert_ne!(expected[1].id, id);
+    expected[0].tick = 2 * BEAT;
+    assert_eq!(r.shown(lane), expected);
+    r.lift(to);
+    assert_eq!(r.points(PAN), expected);
+}
+
+#[gpui::test]
+fn a_copy_with_no_points_left_keeps_the_point_at_the_start(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, 0.), (BEAT, -0.5)]);
+    let id = r.points(PAN)[1].id;
+    let from = r.on_curve(lane, BEAT, -0.5);
+    let to = r.on_curve(lane, 3 * BEAT, -0.5);
+    r.drag_moves(from, to, Modifiers::alt());
+    r.press("cmd-a", false);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_points(PAN, &[id])).unwrap();
+    });
+    let remaining = r.points(PAN);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].tick, 0);
+    assert_eq!(r.shown(lane), remaining);
+    r.lift(to);
+    assert_eq!(r.points(PAN), remaining);
 }
 
 #[gpui::test]
@@ -1206,6 +1482,28 @@ fn a_fast_option_pencil_stroke_holds_each_grid_step(cx: &mut TestAppContext) {
         close(curve.at((BEAT - 1) as f64), 0.);
         close(curve.at((2 * BEAT + step) as f64), 0.);
         r.press("cmd-z", false);
+    }
+}
+
+/// As long as a beat, and not as a triplet that has no lines there.
+#[gpui::test]
+fn the_steps_of_the_option_pencil_are_beats_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.edit(|e| e.set_signature(0, TimeSignature::new(6, 8)).unwrap());
+    r.timeline.update(r.cx, |t, _| t.grid.division = 12);
+    let lane = r.pan_lane();
+    r.click_widget("tool-pencil");
+    let eighth = BEAT / 2;
+    let at = r.on_curve(lane, eighth + eighth / 4, 0.75);
+    r.modified_drag(at, at + point(px(1.), px(0.)), Modifiers::alt());
+    let curve = r.project(|p| p.curve(PAN).unwrap().clone());
+    for (tick, value) in [
+        (eighth - 1, 0.),
+        (eighth, 0.75),
+        (2 * eighth - 1, 0.75),
+        (2 * eighth, 0.),
+    ] {
+        close(curve.at(tick as f64), value);
     }
 }
 
@@ -1382,7 +1680,8 @@ fn take_lanes_come_before_automation_and_both_work(cx: &mut TestAppContext) {
     });
     r.cx.run_until_parked();
     let below = r.at(BEAT, 2);
-    r.cx.simulate_keystrokes("alt-f a");
+    r.press("alt-f", false);
+    r.press("a", false);
     r.triangle(1);
     let lane = r.lanes(1)[1];
     // The drums already there become the first of three takes.

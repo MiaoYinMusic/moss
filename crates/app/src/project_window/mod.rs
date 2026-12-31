@@ -42,8 +42,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
-    StyleRefinement, Task, Window, div, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, SharedString, StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
@@ -89,7 +89,7 @@ use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
-use crate::{application, file_dialogs, widgets, widgets::theme};
+use crate::{application, file_dialogs, interface_size, widgets, widgets::theme};
 
 /// How often the session is looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
@@ -111,7 +111,7 @@ enum ImportFrom {
 
 pub struct ProjectWindow {
     pub focus: FocusHandle,
-    mixer_focus: FocusHandle,
+    pub(crate) mixer_focus: FocusHandle,
     pub document: Entity<Workspace>,
     pub timeline: Entity<Timeline>,
     pub layout: Layout,
@@ -133,6 +133,8 @@ pub struct ProjectWindow {
 
     /// Levels and load with a slow fall, so short peaks stay readable.
     pub meters: Meters,
+    late_blocks: u64,
+    late_track: Option<String>,
     last_dropout: Option<Instant>,
     /// The sound was interrupted a short while ago.
     pub has_dropouts: bool,
@@ -403,6 +405,8 @@ impl ProjectWindow {
             share_dialog: None,
             bounce_dialog: None,
             meters: Meters::default(),
+            late_blocks: 0,
+            late_track: None,
             last_dropout: None,
             has_dropouts: false,
             output_problem: output_problem(w.session()),
@@ -463,8 +467,9 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        let shows_card = self.shows_card(cx);
         self.alternatives
-            .update(cx, |pictures, cx| pictures.tick(&changed, cx));
+            .update(cx, |pictures, cx| pictures.tick(&changed, shows_card, cx));
         if self.check_together_popup(cx) {
             cx.notify();
         }
@@ -622,14 +627,30 @@ impl ProjectWindow {
             load: fall(old.load, new.load),
             underruns: new.underruns,
         };
-        if new.underruns > old.underruns {
-            self.last_dropout = Some(Instant::now());
+        let session = self.document.read(cx).session();
+        let (late, track) = session.plugin_dropouts();
+        let name = match track {
+            Some(TrackId::OUTPUT) => Some(t!("Stereo Out")),
+            Some(id) => session.project().track(id).map(|track| track.name.as_str()),
+            None => None,
+        };
+        let track_changed = self.late_track.as_deref() != name;
+        if track_changed {
+            self.late_track = name.map(str::to_owned);
         }
-        let last = self.last_dropout;
-        let has_dropouts = last.is_some_and(|at| at.elapsed() < DROPOUTS_SHOWN);
+        let old_late = std::mem::replace(&mut self.late_blocks, late);
+        let now = cx.background_executor().now();
+        if new.underruns > old.underruns || late > old_late {
+            self.last_dropout = Some(now);
+        }
+        let has_dropouts = self
+            .last_dropout
+            .is_some_and(|at| now - at < DROPOUTS_SHOWN);
         let had_dropouts = std::mem::replace(&mut self.has_dropouts, has_dropouts);
         if (self.meters.levels, self.meters.underruns, has_dropouts)
             != (old.levels, old.underruns, had_dropouts)
+            || late != old_late
+            || track_changed
         {
             cx.notify();
         }
@@ -670,11 +691,16 @@ impl ProjectWindow {
         self.saved_at = Instant::now();
         let w = self.document.read(cx);
         let transport = w.session().transport();
-        let Bounds { origin, size } = window.window_bounds().get_bounds();
+        let factor = interface_size::of(cx);
+        let bounds = window.window_bounds().get_bounds();
+        let Bounds { origin, size } = bounds.map(|v| factor.to_system(v));
+        // Only changes that can be saved should write window state.
+        let mut layout = self.layout.clone();
+        layout.show_lower(layout.lower);
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
             playhead: w.session().resting_playhead() as Ticks,
-            layout: self.layout.clone(),
+            layout,
             view: self.timeline.read(cx).view(),
             cycle: transport.cycle,
             cycle_is_on: transport.cycle_is_on,
@@ -945,8 +971,7 @@ impl ProjectWindow {
             }
         });
         if matches!(event, RollEvent::Close) && self.layout.lower == Some(Lower::Editor) {
-            self.layout.lower = None;
-            self.focus_tracks(window, cx);
+            self.close_lower(window, cx);
         }
     }
 
@@ -1159,7 +1184,6 @@ impl ProjectWindow {
         self.document.update(cx, |w, cx| {
             w.change(cx, Session::save);
         });
-        self.people.saved();
     }
 
     pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1465,38 +1489,54 @@ impl ProjectWindow {
     }
 
     pub fn toggle_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.lower != Some(lower) {
-            return self.open_lower(lower, window, cx);
-        }
-        // Also ends what is heard of a note that is being held.
-        self.roll_event(&RollEvent::Close, window, cx);
-        self.leave_mixer(cx);
-        self.layout.lower = None;
-        self.focus_tracks(window, cx);
-    }
-
-    fn leave_mixer(&mut self, cx: &mut Context<Self>) {
-        if self.layout.lower == Some(Lower::Mixer) {
-            let mixer = &self.mixing.mixer;
-            mixer.update(cx, |mixer, cx| {
-                mixer.close_popups(cx);
-                mixer.let_go(cx);
-            });
-        }
+        let before = self.layout.lower;
+        self.layout.toggle_lower(lower);
+        self.lower_changed(before, window, cx);
     }
 
     pub fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
-        if lower != Lower::Mixer {
-            self.leave_mixer(cx);
+        let before = self.layout.lower;
+        self.layout.show_lower(Some(lower));
+        self.lower_changed(before, window, cx);
+    }
+
+    /// The close button of an editor puts the whole area away.
+    pub fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.layout.lower;
+        self.layout.show_lower(None);
+        self.lower_changed(before, window, cx);
+    }
+
+    /// Ends what goes on in the view that is gone, and gives the keys to the one that is there.
+    fn lower_changed(
+        &mut self,
+        before: Option<Lower>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if before != self.layout.lower {
+            self.splitter = None;
+            match before {
+                Some(Lower::Mixer) => self.mixing.mixer.update(cx, |mixer, cx| {
+                    mixer.close_popups(cx);
+                    mixer.let_go(cx);
+                }),
+                // Also ends what is heard of a note that is being held.
+                Some(Lower::Editor) => {
+                    self.roll.update(cx, |roll, cx| roll.cancel(cx));
+                    self.audio.update(cx, |audio, cx| audio.cancel(cx));
+                }
+                None => {}
+            }
         }
-        self.layout.lower = Some(lower);
-        let focus = match lower {
-            Lower::Editor if self.edits_audio(cx) => {
+        let focus = match self.layout.lower {
+            Some(Lower::Editor) if self.edits_audio(cx) => {
                 self.show_audio(cx);
                 self.audio.focus_handle(cx)
             }
-            Lower::Editor => self.roll.focus_handle(cx),
-            Lower::Mixer => self.mixer_focus.clone(),
+            Some(Lower::Editor) => self.roll.focus_handle(cx),
+            Some(Lower::Mixer) => self.mixer_focus.clone(),
+            None => return self.focus_tracks(window, cx),
         };
         focus.focus(window, cx);
         cx.notify();
@@ -1606,10 +1646,10 @@ impl ProjectWindow {
     /// Key commands that are plain characters or must not repeat. Not key bindings, because
     /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape"
-            // It goes back by one step, or a dialog has closed with it. The repeats are for nobody.
-            && (widgets::is_held(event, cx) || self.cancel_file_drag(window, cx))
-        {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
+        if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
             return cx.stop_propagation();
         }
         if self.typing_key(event, cx) {
@@ -1665,6 +1705,26 @@ impl ProjectWindow {
                 .is_some_and(|form| form.read(cx).has_menu())
     }
 
+    pub(crate) fn shows_menu(&self, cx: &App) -> bool {
+        if self.document.read(cx).is_closed() {
+            return false;
+        }
+        self.has_menu(cx)
+            || self.layout.inspector && self.mixing.inspector.read(cx).shows_popup(cx)
+            || self.layout.side == Some(Side::Audio) && self.audio_panel.read(cx).shows_menu()
+            || self
+                .timeline
+                .read(cx)
+                .new_track_form()
+                .is_some_and(|form| form.read(cx).shows_browser())
+            || match self.layout.lower {
+                Some(Lower::Mixer) => self.mixing.mixer.read(cx).shows_menu(cx),
+                Some(Lower::Editor) if self.edits_audio(cx) => self.audio.read(cx).has_menu(cx),
+                Some(Lower::Editor) => self.roll.read(cx).has_menu(cx),
+                None => false,
+            }
+    }
+
     /// Somebody else has added the first track while the cards were in use in the lanes.
     /// They go on in the dialog, but never take the keys from something else.
     fn show_waiting_cards(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1687,11 +1747,44 @@ impl ProjectWindow {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_dialog(cx) || self.has_menu(cx) || cx.has_active_drag() {
+            return;
+        }
+        if self
+            .effects
+            .panels
+            .update(cx, |p, cx| p.selection_menu(window, cx))
+        {
+            return;
+        }
+        if self.roll.focus_handle(cx).is_focused(window) {
+            self.roll.update(cx, |r, cx| r.selection_menu(window, cx));
+        } else if self.audio.focus_handle(cx).is_focused(window) {
+            self.audio.update(cx, |a, cx| a.selection_menu(window, cx));
+        } else if self.timeline.read(cx).focus.is_focused(window) || self.focus.is_focused(window) {
+            self.timeline
+                .update(cx, |t, cx| t.selection_menu(window, cx));
+        }
+    }
+
     /// A question or menu gets the keys before whatever has the focus. The
     /// focus decides what the commands in a menu are about.
+    /// Musical Typing gets its playing keys before the Piano Roll's shortcuts.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
-        if crate::app_menu_linux::has_taken_key(cx) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
+        if file_dialogs::is_asking(window, cx) {
+            return cx.stop_propagation();
+        }
+        #[cfg(not(target_os = "macos"))]
+        if crate::app_menu::has_taken_key(cx) {
+            return cx.stop_propagation();
+        }
+        // Escape goes back by one step, even when the press has changed what has the keys.
+        if event.keystroke.key == "escape" && widgets::is_held(event, cx) {
             return cx.stop_propagation();
         }
         if matches!(
@@ -1718,7 +1811,10 @@ impl ProjectWindow {
             || (self.timeline.read(cx).new_track_form().cloned())
                 .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
             || event.keystroke.key == "escape" && self.close_together_help(cx)
-            || self.panel_key(event, window, cx);
+            || self.panel_key(event, window, cx)
+            || self.roll.focus_handle(cx).is_focused(window)
+                && ((self.roll).update(cx, |roll, cx| roll.menu_key(event, window, cx))
+                    || self.typing_key(event, cx));
         if is_taken {
             cx.stop_propagation();
         }
@@ -2128,26 +2224,29 @@ impl Render for ProjectWindow {
             })
             .track_focus(&self.focus)
             // They change where files land, and the tool under the pointer.
-            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
-                this.timeline.update(cx, |_, cx| cx.notify());
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                (this.timeline).update(cx, |t, cx| t.keys_changed(event.modifiers, cx));
                 this.roll.update(cx, |_, cx| cx.notify());
                 this.audio.update(cx, |_, cx| cx.notify());
             }))
-            .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down));
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let root = {
             let shell = cx.weak_entity();
             let opened = move |cx: &mut App| {
                 let _ = shell.update(cx, Self::release_notes);
             };
-            crate::app_menu_linux::with_strip(root, opened, window, cx)
+            let root = root.on_action(cx.listener(|this, _: &commands::OpenContextMenu, w, cx| {
+                this.selection_menu(w, cx);
+            }));
+            crate::app_menu::with_strip(root, opened, window, cx)
         };
-        // After the menus on Linux, which have to hear of every key that comes up. Before a text
-        // field, which keeps the release of a key that went down elsewhere.
-        let root = root.capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-            this.typing_key(event, cx);
-        }));
+        // The menu row sees each key before Musical Typing or a text field can keep it.
+        let root = root
+            .capture_key_down(cx.listener(Self::capture_key))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.typing_key(event, cx);
+            }));
         let root = self
             .with_actions(root, window, cx)
             .relative()

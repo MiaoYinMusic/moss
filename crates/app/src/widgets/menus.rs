@@ -2,8 +2,60 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Context, Div, KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    AnyView, App, Context, Div, KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px,
+};
 use moss_ui_kit::{MenuKey, MenuKeys, menu_row, theme};
+
+use crate::project_window::ProjectWindow;
+use crate::start_window::StartWindow;
+
+pub fn tip(text: impl Into<String>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    hide_tip_while_menu_is_open(moss_ui_kit::tip(text))
+}
+
+pub fn hide_tip_while_menu_is_open(
+    build: impl Fn(&mut Window, &mut App) -> AnyView,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        let content = build(window, cx);
+        cx.new(|_| Tooltip(content)).into()
+    }
+}
+
+struct Tooltip(AnyView);
+
+impl Render for Tooltip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI can already have queued the tip when a menu opens.
+        if menu_is_open(window, cx) {
+            gpui::Empty.into_any_element()
+        } else {
+            self.0.clone().into_any_element()
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) use crate::app_menu::is_open as menu_strip_is_open;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn menu_strip_is_open(_: &Window, _: &App) -> bool {
+    false
+}
+
+fn menu_is_open(window: &mut Window, cx: &App) -> bool {
+    if menu_strip_is_open(window, cx) {
+        return true;
+    }
+    if let Some(Some(start)) = window.root::<StartWindow>() {
+        start.read(cx).shows_menu()
+    } else if let Some(Some(project)) = window.root::<ProjectWindow>() {
+        project.read(cx).shows_menu(cx)
+    } else {
+        false
+    }
+}
 
 type Run<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
 

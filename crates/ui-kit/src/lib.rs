@@ -4,6 +4,7 @@ pub mod editor_paint;
 pub mod envelope;
 mod held_keys;
 pub mod icons;
+pub mod interface_size;
 mod menu_keys;
 pub mod parameters;
 pub mod text_field;
@@ -150,6 +151,20 @@ pub trait Floating: Styled {
 }
 
 impl<E: Styled> Floating for E {}
+
+/// Windows handles these keys when the window lets them through.
+pub fn is_window_system_key(key: &gpui::Keystroke) -> bool {
+    cfg!(windows)
+        && key.modifiers == gpui::Modifiers::alt()
+        && matches!(key.key.as_str(), "f4" | "space")
+}
+
+/// This key ends here, unless Windows itself does something with it.
+pub fn keep_key(key: &gpui::Keystroke, cx: &mut gpui::App) {
+    if !is_window_system_key(key) {
+        cx.stop_propagation();
+    }
+}
 
 /// A small round button that closes something.
 pub fn close(id: &'static str) -> Stateful<Div> {
@@ -323,6 +338,16 @@ pub fn menu_button(
     is_open: bool,
 ) -> Stateful<Div> {
     let label = label.into();
+    menu_button_with_label(id, label.clone(), label, is_open)
+}
+
+/// A menu button whose label has its own text styling.
+pub fn menu_button_with_label(
+    id: &'static str,
+    label: SharedString,
+    text: impl IntoElement,
+    is_open: bool,
+) -> Stateful<Div> {
     let button = div()
         .id(id)
         .debug_selector(|| id.to_owned())
@@ -337,7 +362,7 @@ pub fn menu_button(
         .cursor_pointer()
         .when(is_open, |button| button.bg(theme::control_hover()))
         .hover(|style| style.bg(theme::control_hover()))
-        .child(label.clone())
+        .child(text)
         .child(chevron());
     findable(button, id, label)
 }
@@ -467,7 +492,7 @@ pub fn slider_with(
                     point(bounds.left(), middle - height / 2.0),
                     size(bounds.size.width, height),
                 );
-                paint_level_groove(groove, levels, at, window);
+                paint_level_groove(groove, levels, at, theme::handle(), window);
             } else {
                 for (width, color) in [
                     (bounds.size.width, theme::lcd()),
@@ -477,7 +502,7 @@ pub fn slider_with(
                     let groove = fill(Bounds::new(left, size(width, px(3.0))), color);
                     window.paint_quad(groove.corner_radii(px(1.5)));
                 }
-                paint_knob(at, KNOB_WIDTH - 2.0, window);
+                paint_knob(at, KNOB_WIDTH - 2.0, theme::handle(), window);
             }
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
 
@@ -510,11 +535,12 @@ pub fn slider_with(
 }
 
 /// The groove of a volume that lies on its side, with the levels in it and its
-/// handle at `knob`.
+/// handle at `knob` in this `color`.
 pub fn paint_level_groove(
     groove: Bounds<Pixels>,
     levels: [f32; 2],
     knob: Point<Pixels>,
+    color: Hsla,
     window: &mut Window,
 ) {
     let height = groove.size.height;
@@ -538,7 +564,7 @@ pub fn paint_level_groove(
         };
         window.paint_quad(fill(Bounds::new(at, size(width, px(2.0))), color));
     }
-    paint_knob(knob, f32::from(height) - 2.0, window);
+    paint_knob(knob, f32::from(height) - 2.0, color, window);
 }
 
 /// How far something is, from 0 to 1.
@@ -555,11 +581,11 @@ pub fn even_digits() -> FontFeatures {
 }
 
 /// The round handle of a slider.
-fn paint_knob(at: Point<Pixels>, width: f32, window: &mut Window) {
+fn paint_knob(at: Point<Pixels>, width: f32, color: Hsla, window: &mut Window) {
     let around = |width: f32| Bounds::centered_at(at, size(px(width), px(width)));
     let shade = fill(around(width + 2.0), theme::lcd().opacity(0.6));
     window.paint_quad(shade.corner_radii(px(width / 2.0 + 1.0)));
-    let knob = fill(around(width), gpui::rgb(0xc9cdcf));
+    let knob = fill(around(width), color);
     window.paint_quad(knob.corner_radii(px(width / 2.0)));
 }
 
@@ -940,14 +966,93 @@ impl Editor {
     }
 }
 
-/// Whether a press asks for the menu of what is there: the right button, two
-/// fingers on a trackpad, or a click with Control.
+/// Whether a press asks for the menu. On a Mac, Control-click does too.
 pub fn wants_menu(event: &MouseDownEvent) -> bool {
     match event.button {
         MouseButton::Right => true,
-        MouseButton::Left => event.modifiers == gpui::Modifiers::control(),
+        MouseButton::Left => {
+            cfg!(target_os = "macos") && event.modifiers == gpui::Modifiers::control()
+        }
         _ => false,
     }
+}
+
+/// A click or an area can add to a selection with Shift, or with Ctrl off the Mac.
+pub fn adds_to_selection(m: gpui::Modifiers) -> bool {
+    m.shift || cfg!(not(target_os = "macos")) && m.control
+}
+
+/// Ctrl that went down before the mouse button. Off the Mac it selects or draws, so it means finer
+/// steps for the drag only after it has come up and gone down again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CtrlOfPress {
+    was_down: bool,
+    is_still_down: bool,
+}
+
+impl CtrlOfPress {
+    pub fn new(press: gpui::Modifiers) -> Self {
+        let is_down = cfg!(not(target_os = "macos")) && press.control;
+        Self {
+            was_down: is_down,
+            is_still_down: is_down,
+        }
+    }
+
+    /// What the keys that are down now mean for the drag. This also has to hear of the keys that
+    /// change while the pointer stands still.
+    pub fn leave_out(&mut self, mut now: gpui::Modifiers) -> gpui::Modifiers {
+        self.is_still_down &= now.control;
+        now.control &= !self.is_still_down;
+        now
+    }
+
+    /// See [`adds_to_selection`]. `m` is what the drag was told, without this Ctrl.
+    pub fn adds_to_selection(self, m: gpui::Modifiers) -> bool {
+        self.was_down || adds_to_selection(m)
+    }
+}
+
+/// For the place of a press, whose Ctrl does not ask for finer steps. See [`CtrlOfPress`].
+pub fn without_ctrl_of_press(m: gpui::Modifiers) -> gpui::Modifiers {
+    CtrlOfPress::new(m).leave_out(m)
+}
+
+/// A Control-click can have opened a menu already on the Mac.
+pub fn is_primary_click(m: gpui::Modifiers) -> bool {
+    cfg!(not(target_os = "macos")) || !m.control
+}
+
+/// Whether a press is the second of a double-click that deletes what is under it. With Ctrl off the
+/// Mac, each click only selects it or takes it out again, however fast.
+pub fn deletes_with_double_click(event: &MouseDownEvent) -> bool {
+    event.click_count == 2 && (cfg!(target_os = "macos") || !event.modifiers.control)
+}
+
+/// The wheel zooms with Ctrl on a PC and with Control and Option on the Mac.
+pub fn wheel_zooms(m: gpui::Modifiers) -> bool {
+    m.control && (cfg!(not(target_os = "macos")) || m.alt)
+}
+
+/// GPUI puts a Shift-wheel delta on the horizontal axis on Windows and Linux.
+pub fn vertical_wheel(delta: Point<Pixels>, m: gpui::Modifiers) -> Pixels {
+    if cfg!(not(target_os = "macos")) && m.shift && delta.y == px(0.) {
+        delta.x
+    } else {
+        delta.y
+    }
+}
+
+/// How far this turn of the wheel zooms. One notch of a mouse is three lines on a PC. With lines as
+/// high as for scrolling, each would nearly double the size.
+pub fn wheel_zoom(e: &gpui::ScrollEvent) -> f32 {
+    let line = if cfg!(target_os = "macos") { 20. } else { 7. };
+    let way = vertical_wheel(e.delta.pixel_delta(px(line)), e.modifiers).into();
+    if cfg!(target_os = "macos") {
+        return way;
+    }
+    // Windows can be set to a whole page for each notch, which arrives as four billion lines.
+    way.clamp(-70., 70.)
 }
 
 /// The rectangle that a drag from `a` to `b` draws.
@@ -1060,6 +1165,41 @@ impl Render for Tip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_the_right_button_asks_for_a_context_menu() {
+        let mut event = MouseDownEvent {
+            button: MouseButton::Left,
+            modifiers: gpui::Modifiers::control(),
+            ..Default::default()
+        };
+        assert!(!wants_menu(&event));
+        assert!(is_primary_click(event.modifiers));
+        for modifiers in [gpui::Modifiers::none(), event.modifiers] {
+            event.button = MouseButton::Right;
+            event.modifiers = modifiers;
+            assert!(wants_menu(&event));
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_notch_of_the_wheel_zooms_by_about_a_quarter() {
+        let notch = gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+            modifiers: gpui::Modifiers::control(),
+            ..Default::default()
+        };
+        assert!(wheel_zooms(notch.modifiers));
+        assert_eq!(wheel_zoom(&notch), 21.);
+        assert!((1.2..1.3).contains(&(wheel_zoom(&notch) * 0.01).exp()));
+        let page = gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Lines(point(0., -(u32::MAX as f32))),
+            ..notch
+        };
+        assert!((0.4..0.6).contains(&(wheel_zoom(&page) * 0.01).exp()));
+    }
 
     #[test]
     fn control_and_option_mean_the_zoom_tool_also_as_gpui_sends_them_on_the_mac() {

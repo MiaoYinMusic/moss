@@ -29,9 +29,10 @@ This comparison is for Logic Pro users and people designing the Moss interface. 
 - **Project Audio** opens on the right with F. Each file has one row, even when a cycle recording has several takes. Color shows the parts the song plays. Gray shows the rest. Sort by date, name or length, or choose Unused to find recordings you can reuse. The line below Add at Playhead tells you where the new region will go.
 - **The control bar** groups controls by purpose on rounded backgrounds of equal height. Groups cover panel switches, transport, LCD, count-in and metronome, collaboration and right-hand panels. The 1234 button controls the count-in. Like the metronome, it turns purple when active. The transport includes Rewind, Forward, Stop, Play, Record, Cycle and Autopunch.
 - Hover over an icon button or a zoom slider to see its name and key command. As the window narrows, Key goes first, then CPU, master volume, Rewind and Forward, then the Share label and LCD division. Last, a number takes the place of the faces in Together. A small ring to the left of master volume shows progress for loading, rendering and file transfers. Hover to see individual jobs. Bounces retain a text display because you start them yourself and can cancel them.
+- **Dropouts** replaces CPU for ten seconds after a device underrun or a late plug-in block. It adds both counts since the project opened, including across stops and changes of alternative. Hover to see the plug-in count and which track in the open alternative had the most late blocks.
 - **Gain** shows a yellow line and a dB value over an audio region. Drag up or down to change selected audio regions together. Others see the change when you release.
 - Moss green marks playback, keyboard focus, the chosen tool, and switches, checkboxes and list rows that are on or selected. Open panel buttons and selected tracks are gray. Cycle, Solo, input monitoring and a [Keyboard Transpose](instruments-and-routing.md#play-in-another-key) other than 0 are yellow, Mute is blue, and the count-in and metronome are purple. Red marks recording and errors.
-- **Menus** include Moss, File, Edit, Track, Navigate, Record, Mix, Functions, View and Window. The Tracks area also has Edit, Functions and View. With notes selected, transposing from the menu changes only those notes. Unavailable commands such as Cut appear gray.
+- **Menus** include Moss, File, Edit, Track, Navigate, Record, Mix, Functions, View and Window. On Windows and Linux there is no Moss menu. Settings is in Edit, and updates and Report a Problem are in Help. The Tracks area also has Edit, Functions and View. With notes selected, transposing from the menu changes only those notes. Unavailable commands such as Cut appear gray.
 - **Minimize** with ⌘M.
 - **Focus** in the mixer still lets Space play. Cut and Delete leave regions alone. Click the Tracks area to resume editing there. Settings opens in its own window, where single letters leave the project alone.
 - **The interface** is in English or Simplified Chinese and [follows the computer](../../../README.md#language) unless you choose. The Chinese window and the Chinese edition of these documents use the terms of Logic Pro in Chinese. This table gives their English equivalents.
@@ -61,7 +62,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Settings → Sharing lets you share locally or through a server | No equivalent setting | Existing shares keep their original server |
 | Track selection and focus stay local. Other selections survive a collaborator moving, hiding or deleting a track, even during a drag | One editor | Each person can work on a different selection |
 | Groups share names, colors, members and switches. Solo, record enable, automation mode and ⇧G stay local | One editor | One person can write automation while the other listens in Read |
-| ⌘Z undoes only your own work and stops if someone else has changed it | Undo the last step | Undo must never silently remove another person’s work |
+| ⌘Z undoes your own work. If the same step is still blocked in this alternative on the next press, Moss leaves it in place and tries the step before it | Undo the last step | Undo must never silently remove another person’s work |
 | The owner edits a third-party instrument’s notes and settings | One editor | Others may lack the instrument |
 | Anyone with the matching plug-in can use Take Over from the plug-in slot, Piano Roll, shortcut menu or Track menu. ⌘Z reverses it | No other member | Work can continue while the owner is away |
 | A region moved to someone else’s instrument track uses that instrument. On an empty track it can keep its borrowed instrument | The track determines the sound | The person moving it may lack the original plug-in |
@@ -74,6 +75,13 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Third-party track effects render per region for collaborators | One editor | [Collaborators can listen without the plug-in](mixing.md#how-collaborators-hear-third-party-effects) |
 | Plug-ins on buses and Stereo Out require local installation | One editor | Mixed audio belongs to no single region |
 
+### Bars and beats
+
+| Moss | Logic | Why |
+| --- | --- | --- |
+| In 6/8, 9/8, 12/8 and other signatures with groups of three eighths or shorter notes, the metronome plays the first beat of a bar high, the first of each other group lower and the rest softly. The ruler has longer lines for the groups. There is nothing to set | Beat Grouping in the Time Signature dialog sets the groups, also others such as 2+2+3 | You hear the two halves of a 6/8 bar at once, also in songs that you made before |
+| A triplet division that does not fill the bar, or a group of three beats, has no lines, and nothing snaps to it. The beats take its place. Examples are `/6` and `/12` in 6/8, 9/8, 12/8, 3/8, 5/8 and 7/8, and `/6` in 3/4 and 5/4. A finer triplet has all their places: `/24`, or `/12` in 3/4 and 5/4. The tip of Division in the LCD names it. Quantize (Q) still uses the division you chose | The guide does not say what the ruler shows | Lines at uneven distances look like a broken ruler. Quarter triplets fill a bar of 4/4, but not one of 6/8 |
+
 ### Tracks and mixer
 
 | Moss | Logic | Why |
@@ -81,6 +89,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Each person expands [track stacks](track-stacks.md) independently and can edit collapsed regions directly. Summing Stacks record MIDI on separate tracks | The main track can hold MIDI regions too | Each instrument’s owner controls its notes |
 | Flattening a Folder Stack merges its fader into the subtracks | Remote control remains if the fader differs from 0 dB | Volume control stays clear after flattening |
 | ⌘+ and ⌘− zoom horizontally, too | The default keys are ⌘→ and ⌘← | Most Mac apps have them |
+| X, P or E pressed twice leads back to where you started. If X has put the mixer in the place of the editor, the second X brings the editor back | The guide does not specify | You can take a look at the mixer without losing the editor |
 | With the Zoom tool (⌃⌥), a click on a region or note also goes back one zoom | The guide says to click the background | Zoomed in, there is often no empty place left |
 | Contents always follow a section you drag | Suspend Content Connection can temporarily disconnect them | Resizing and splitting change only the section outline in this version |
 | Moving and copying insert sections between others or at the end | Drop on a section to swap, or Command-drag to replace | Insertion protects existing material |
@@ -172,7 +181,7 @@ As in Logic, ⌃⌥⌘P or ⌥⌘-click in the ruler toggles [Autopunch](../guid
 | Outside sends from Summing Stack subtracks block muting or deleting sources during bounce in place. Keeping sources mutes new regions | Bounce in place can mute original tracks | The file excludes outside reverb. Muting loses it and playing both doubles the dry signal |
 | Combining regions across tracks into one file always includes each track’s volume, pan, mute and curves. The new track starts centered at 0 dB with the first track’s output and sends | The guide offers volume and pan automation in the file or copied to the track. It does not specify the combined case | One new track cannot control the mixed tracks separately |
 | Freezing starts at once and always takes the sound in front of the fader | Starts with the next playback. Freeze Mode offers Pre Fader and Source Only | One command does one thing. The effects need the processor too |
-| Freezing belongs to one copy of the project. A track that others change plays live until you click Freeze Again | Written for one person | Others can edit the track at any time. An old file would play something else |
+| Freezing belongs to one copy of the project. An edit that changes the track’s sound marks it **Changed**. Undo can bring back a retained freeze file once it matches and the track is ready and idle | Written for one person | Others can edit the track at any time. An old file would play something else |
 
 ## Still to check
 
@@ -187,7 +196,7 @@ Check ⌘M and key forwarding from plug-in windows in a real Moss window. Check 
 7. What do Shift-Space and U do without a selection? (Same as Space. Nothing.)
 8. With cycle on, does Return go to the beginning or the left locator? (The beginning.)
 9. Where is the initial cycle range? (Bars 1 through 4, off.)
-10. In 7/8 and 6/8, does the metronome click on each eighth note? Does it accent the first beat? (Yes to both.)
+10. In 7/8 and 6/8, does the metronome click on each eighth note? Does it accent the first beat? (Yes to both.) Does Logic accent the fourth eighth of 6/8 if nobody has set Beat Grouping? (Moss does.)
 11. What if an earlier time signature change leaves a later one off a bar line? (It stays at its original time and starts a new bar there, shortening the preceding bar.)
 12. When duplicating settings for nonadjacent tracks, does each copy follow its original? (All copies go below the last selected track.)
 13. Is ⇧⌘U the default key command for flattening a track stack? The guide does not specify.

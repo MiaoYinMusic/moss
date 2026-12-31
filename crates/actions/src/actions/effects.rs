@@ -173,6 +173,27 @@ pub(crate) fn shown(p: &Parameter, value: f64) -> Value {
         json!(p.text(value))
     }
 }
+
+pub(crate) fn list_automation_value(p: &Parameter, position: f64) -> Option<Value> {
+    if !matches!(p.kind, Kind::List { .. }) {
+        return None;
+    }
+    let plain = p.from_unit(position);
+    if !p.knows(plain) {
+        return Some(json!({"exact":{"raw":position},"unknown":"This item needs a newer Moss."}));
+    }
+    let value = if p.needs_text() {
+        json!(p.text(plain))
+    } else {
+        json!(plain)
+    };
+    let mut report = json!({"value":value});
+    if p.to_unit(plain) != position {
+        report["exact"] = json!({"raw":position});
+    }
+    Some(report)
+}
+
 pub(crate) fn info(p: &Parameter) -> Value {
     match p.kind {
         Kind::Range { min, max, unit, .. } => {

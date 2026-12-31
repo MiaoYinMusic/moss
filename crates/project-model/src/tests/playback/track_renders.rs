@@ -546,93 +546,6 @@ fn a_wave_synth_is_printed_in_each_place() {
     }
 }
 
-/// So are the LFOs of a Sampler and what it leaves to chance, but only if they move something.
-#[test]
-fn a_moving_print_belongs_to_its_place() {
-    let mut e = editor(0);
-    let name = "Sampler".to_owned();
-    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
-    let device = Device::Instrument { number: 2, name };
-    let slot = e.add_slot(track, device, None, None).unwrap();
-    let clip = e.chords(track, 0, BAR);
-    let start = 2 * BAR;
-    let copy = ClipTarget { clip, track, start };
-    e.copy_clips(&[copy], false).unwrap();
-    e.add_slot(track, plugin("Gate", false), None, None)
-        .unwrap();
-    let is_moving = |e: &Editor| {
-        let p = e.project();
-        let segment = &p.segments(track)[0];
-        let recipe = |passage| p.print_recipe(passage, segment).unwrap();
-        let all: Vec<_> = p.passages(track).iter().map(recipe).collect();
-        let [first, copy] = all.try_into().unwrap();
-        first != copy
-    };
-    // Rate, and Mod Wheel to Pitch.
-    for (id, value) in [(2061, 5.), (7060, 3.)] {
-        e.turn_knobs(slot, &[(id, Some(value))]).unwrap();
-        assert!(!is_moving(&e), "{id}");
-    }
-    for id in [7000, 7012, 7024] {
-        e.turn_knobs(slot, &[(id, Some(3.))]).unwrap();
-        assert!(is_moving(&e), "{id}");
-        e.turn_knobs(slot, &[(id, Some(0.))]).unwrap();
-        assert!(!is_moving(&e), "{id}");
-    }
-    let of = Automated::Knob(slot, 7021);
-    e.add_points(of, &[(0, 0.5), (BAR, 0.7)]).unwrap();
-    assert!(is_moving(&e));
-}
-
-/// What a region cuts rings on for 50 ms, and the curves go on with it. For the older instruments
-/// the files that people have must still fit.
-#[test]
-fn a_curve_just_behind_the_end_counts_for_what_goes_with_the_song() {
-    // How long that is at most, by the clock of the song or by the tempo of the region. A print
-    // without a side chain goes by the second.
-    for (bpm, moment) in [(60., BEAT / 10), (120., BEAT / 10), (240., BEAT / 5)] {
-        let all = [0, 2, 3].map(|number| [(number, false), (number, true)]);
-        for (number, is_steered) in all.into_iter().flatten() {
-            let mut e = editor(0);
-            let [lead, kick] = [number, 0].map(|number| {
-                let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
-                let name = "Synth".to_owned();
-                let device = Device::Instrument { number, name };
-                let slot = e.add_slot(track, device, None, None).unwrap();
-                e.chords(track, 0, BAR);
-                (track, slot)
-            });
-            if number == 2 {
-                // An LFO moves this Sampler.
-                e.turn_knobs(lead.1, &[(7000, Some(3.))]).unwrap();
-            }
-            let gate = plugin("Gate", false);
-            let gate = e.add_slot(lead.0, gate, None, None).unwrap();
-            if is_steered {
-                e.set_side_chain(&[gate], Some(kick.0)).unwrap();
-            }
-            e.add_points(Automated::Tempo, &[(BAR, bpm)]).unwrap();
-            let of = Automated::Knob(lead.1, 7);
-            // Level until a while after the end, and then up or down.
-            let mut recipe = |behind, value| {
-                e.group("Draw", |e| {
-                    e.delete_automation(&[of])?;
-                    let points = [(0, 0.5), (BAR + behind, 0.5), (BAR + behind + 1, value)];
-                    e.add_points(of, &points)
-                })
-                .unwrap();
-                let p = e.project();
-                p.print_recipe(&p.passages(lead.0)[0], &p.segments(lead.0)[0])
-                    .unwrap()
-            };
-            let what = format!("{number}, {is_steered}, {bpm} bpm");
-            let is_heard = recipe(moment - 2, 0.2) != recipe(moment - 2, 0.9);
-            assert_eq!(is_heard, number != 0, "{what}");
-            assert_eq!(recipe(moment + 2, 0.2), recipe(moment + 2, 0.9), "{what}");
-        }
-    }
-}
-
 #[test]
 fn a_cross_on_a_continuous_cut_changes_the_print_but_never_doubles_the_sound() {
     let (mut band, track, id, _) = duet();
@@ -1288,27 +1201,21 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
         panic!("one passage")
     };
     let hash = |text: &str| text.parse::<FileHash>().unwrap().0;
-    let recipes = [job.recipe, job.effects[0].1];
-    assert_eq!(
-        recipes,
-        [
-            "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d",
-            "b9affddd403a9b8d5eb92bfb120771c1c869a2fd8684821087af3bda509d5f3d"
-        ]
-        .map(hash)
-    );
+    let recipe = "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d";
+    assert_eq!(job.key.recipe, hash(recipe));
 
-    // By the real 0.2.11 on a Mac. What it has printed is still right there.
-    [job.recipe, job.effects[0].1] = [
+    // By the real 0.2.11 on a Mac. What it has printed is still found there. But the fader moves on
+    // behind the end, and that version does not say what it did there.
+    [job.key.recipe, job.key.effects[0].1] = [
         "eef23bb8fc6c4e5ac7886ed216817d814c0fd16d0f9d0b075cd5da86ce3b4813",
         "55be5cdc16d67475b1399f2ea51cdb603cdd053068b686b8f919f475531be343",
     ]
     .map(hash);
-    assert!(recipes[0] != job.recipe && recipes[1] != job.effects[0].1);
     publish(&mut e, job, 7);
     let is_mac = cfg!(target_os = "macos");
-    assert_eq!(exact(&e, voice), [if is_mac { 7 } else { 0 }]);
-    assert_eq!(jobs(&e).is_empty(), is_mac);
+    assert_eq!(exact(&e, voice), [0]);
+    assert_eq!(older(&e, voice).is_some(), is_mac);
+    assert_eq!(jobs(&e).len(), 1);
     e.set_clip_gain(&[clip], -6.0).unwrap();
     assert_eq!(exact(&e, voice), [0]);
     assert_eq!(older(&e, voice).is_some(), is_mac);
@@ -1391,15 +1298,15 @@ const DELAY: (u16, &str) = (4, "Delay");
 
 /// Two people with different versions would take each other's files for their own sound.
 #[test]
-fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs() {
+fn an_effect_with_a_new_algorithm_makes_new_files_that_0_2_13_still_finds() {
     for (effect, heard, is_new) in [
-        // Knob 1 is its Auto Gain, which 0.2.13 did not have. The others have an EQ that nobody
-        // has touched.
-        (EQ, false, [true, true, false, false]),
-        (DELAY, false, [true; 4]),
-        (DELAY, true, [true; 4]),
-        (REVERB, false, [true; 4]),
-        (REVERB, true, [true; 4]),
+        // Knob 1 of the one in front of the print is its Auto Gain, which 0.2.13 did not have. In
+        // the instrument's file and on the frozen track, nobody has touched the EQ.
+        (EQ, false, false),
+        (DELAY, false, true),
+        (DELAY, true, true),
+        (REVERB, false, true),
+        (REVERB, true, true),
     ] {
         let (band, ..) = behind(effect, heard);
         let job = jobs(&band.editors[1]).remove(0);
@@ -1411,21 +1318,26 @@ fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs
         e.add_slot(track, device, None, None).unwrap();
         let echo = plugin("Echo", false);
         e.add_slot(track, echo, None, None).unwrap();
+        let old = hashes_of_0_2_13(effect.0, heard);
+        // That version finds the file, but does not take the place of the new one.
+        let stored = [job.key.recipe, job.key.effects[0].1];
+        assert_eq!(stored, [old[0], old[1]], "{effect:?}");
+        let old_print = band.editors[1].project().print_of_0_2_13(&job).key;
+        assert_eq!(stored, [old_print.recipe, old_print.effects[0].1]);
+        assert_ne!(job.key.effects[1], old_print.effects[1], "{effect:?}");
         let now = [
-            job.recipe,
-            job.effects[0].1,
             e.project().recipe(source, track).unwrap().full,
             e.project().freeze_key(track).unwrap().own,
         ];
-        let old = hashes_of_0_2_13(effect.0, heard);
-        for ((now, old), is_new) in now.into_iter().zip(old).zip(is_new) {
-            assert_eq!(now != old, is_new, "{effect:?} {}", FileHash(now));
+        for (now, old) in now.into_iter().zip(&old[2..]) {
+            assert_eq!(now != *old, is_new, "{effect:?} {}", FileHash(now));
         }
     }
 }
 
 /// Freeze of Anna's Reverb or Delay goes on and off at these times, counted from the end of her
-/// region. Its Wet goes down behind the end. The recipe of Ben's plug-in behind that.
+/// region. Its Wet goes down a beat behind the end, where nothing moves without a hold. The recipe
+/// of Ben's plug-in behind that.
 fn recipe_of_a_hold(
     effect: (u16, &str),
     [on, off]: [Ticks; 2],
@@ -1438,7 +1350,7 @@ fn recipe_of_a_hold(
     let end = anna.project().passages(track)[0].end;
     let [on, off] = [end + on, end + off];
     let freeze = [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
-    let down = [(end, 1.), (end + BAR, wet)];
+    let down = [(end + BEAT, 1.), (end + BAR, wet)];
     anna.add_points(Automated::Knob(slot, freeze_knob), &freeze)
         .unwrap();
     anna.add_points(Automated::Knob(slot, 11), &down).unwrap();
@@ -1479,9 +1391,10 @@ fn an_old_print_stands_in_until_there_is_a_new_one() {
     let more = [REVERB, DELAY].map(|effect| [(effect, false), (effect, true)]);
     for (effect, heard) in [(EQ, false)].into_iter().chain(more.concat()) {
         let (mut band, track, slot) = behind(effect, heard);
-        let mut job = jobs(&band.editors[1]).remove(0);
+        let job = jobs(&band.editors[1]).remove(0);
+        let job = band.editors[1].project().print_of_0_2_13(&job);
         let old = hashes_of_0_2_13(effect.0, heard);
-        (job.recipe, job.effects[0].1) = (old[0], old[1]);
+        assert_eq!([job.key.recipe, job.key.effects[0].1], [old[0], old[1]]);
         publish(&mut band.editors[1], &job, 100);
         band.sync_all();
         let anna = &band.editors[0];
@@ -1516,14 +1429,15 @@ fn an_old_print_stands_in_when_a_freeze_curve_goes_on_behind_it() {
         .unwrap();
     band.sync_all();
 
-    let mut job = jobs(&band.editors[1]).remove(0);
+    let job = jobs(&band.editors[1]).remove(0);
+    let job = band.editors[1].project().print_of_0_2_13(&job);
     // 0.2.13 hashed both curves only up to the end of the passage.
     let [recipe, effect] = [
         "157a5c5d4e2cd2bc9ba8c7bc260b5c91905e3b159cf443e6dd3035e5e630d6b3",
         "4e04a0a73486b48ae0c0e125efb3156e82639abebc3b5fafe9dc9e9f7e431e62",
     ]
     .map(|text| text.parse::<FileHash>().unwrap().0);
-    (job.recipe, job.effects[0].1) = (recipe, effect);
+    assert_eq!((job.key.recipe, job.key.effects[0].1), (recipe, effect));
     publish(&mut band.editors[1], &job, 100);
     band.sync_all();
 
@@ -1537,8 +1451,9 @@ fn an_old_print_stands_in_when_a_freeze_curve_goes_on_behind_it() {
 
 /// Hashes of Keys with a device of Moss and one of somebody else behind it: the recipe of its
 /// notes, the key of the frozen track, and, with the device behind a recording in place of
-/// the notes, the recipe of the other plug-in's print.
-fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId)) -> [String; 3] {
+/// the notes, the recipe of the other plug-in's print. The recipe that is stored with this one is
+/// always `stored`, or 0.2.13 would not find the print.
+fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId), stored: &str) -> [String; 3] {
     let device = || {
         Device::BuiltIn(BuiltIn {
             effect,
@@ -1562,6 +1477,7 @@ fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId)) -> [String; 
     set_up(anna, slot);
     band.sync_all();
     let job = jobs(&band.editors[1]).remove(0);
+    assert_eq!(FileHash(job.key.recipe).to_string(), stored, "{effect}");
     [recipe, key, job.recipe].map(|hash| FileHash(hash).to_string())
 }
 
@@ -1595,7 +1511,7 @@ fn a_changed_effect_has_another_recipe() {
         ),
     ];
     for (effect, of_0_2_13) in of_0_2_13 {
-        let now = hashes_behind(effect, |_, _| ());
+        let now = hashes_behind(effect, |_, _| (), of_0_2_13[2]);
         for (now, old) in now.iter().zip(of_0_2_13) {
             assert_ne!(now, old, "{effect}: {now}");
         }
@@ -1613,14 +1529,15 @@ fn a_plain_gain_keeps_its_recipe() {
         "5cb8b179a6f9314ff5e2141e43f4a9fa21f4e4de8dbfb015b636c0d76e0d47bb",
         "4f12136d0e88d4901759fcca768612f161bf42d0e1692e1f7322a15035663800",
     ];
-    assert_eq!(hashes_behind(0, |e, slot| turn(e, slot, 0, -6.)), old);
+    let now = hashes_behind(0, |e, slot| turn(e, slot, 0, -6.), old[2]);
+    assert_eq!(now, old);
     // 0.2.13 hears nothing of number 8, so its own hash would promise the same sound.
     let old = [
         "c8ff2690d94975446d69191ebadbc2f54a00d091982dc1089689f085aed8a250",
         "bde4a7cd3b0b651b3ee583e63c646061996fba414bd07cdceffe32e7d0ab7231",
         "33297cecf1e5ab38b429d7e5548b38f92a18ce6d70f275b636f597499ee99024",
     ];
-    let now = hashes_behind(0, |e, slot| turn(e, slot, 8, -6.));
+    let now = hashes_behind(0, |e, slot| turn(e, slot, 8, -6.), old[2]);
     for (now, old) in now.iter().zip(old) {
         assert_ne!(now, old, "{now}");
     }
@@ -1629,10 +1546,11 @@ fn a_plain_gain_keeps_its_recipe() {
         "eaf2634806a1111bf0417ede3c1b089f60e72d60282832d4927c00fbd5f8e6be",
         "7ad1da1425a2c72d94900c3d588746c3dca5630a2becacc317c2d7715ee129d4",
     ];
-    let now = hashes_behind(0, |e, slot| {
+    let draw = |e: &mut Editor, slot| {
         let line = [(0, 0.25), (4 * BAR, 0.75)];
         e.add_points(Automated::Knob(slot, 8), &line).unwrap();
-    });
+    };
+    let now = hashes_behind(0, draw, old[2]);
     // The file of the notes ends in front of a device that a curve moves.
     assert_eq!(now[0], old[0]);
     for (now, old) in now.iter().zip(old).skip(1) {

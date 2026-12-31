@@ -451,7 +451,7 @@ fn a_file_that_nobody_has_is_told_apart() {
     let missing = |coming: &[FileHash], nobody: &[FileHash]| MissingFiles {
         coming: coming.iter().copied().collect(),
         nobody: nobody.iter().copied().collect(),
-        received: None,
+        ..MissingFiles::default()
     };
     assert_eq!(a.missing_files(), missing(&[take], &[]));
     b.close();

@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi};
+use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, TimeSignature};
 use moss_project_session::instrument_presets::load;
 use moss_project_session::{Effect, FactoryDevice, Instrument, built_in_parameters};
 
@@ -16,6 +16,8 @@ use crate::commands::{
 use crate::effect_panel::Face;
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
+#[cfg(not(target_os = "macos"))]
+use crate::timeline::global_tracks::Selected;
 
 /// Each does something in at least one of the views behind a menu.
 const COMMANDS: [&str; 12] = [
@@ -78,6 +80,9 @@ impl Rig<'_> {
             assert!(self.song() == song, "{key} went through the menu of {line}");
             assert!(self.is_shown(line), "{key} has closed the menu of {line}");
         }
+        self.press("escape", true);
+        self.cx.run_until_parked();
+        assert!(self.is_shown(line), "held escape has closed {line}");
         self.press("escape", false);
         self.cx.run_until_parked();
         assert!(!self.is_shown(line), "{line} is still open");
@@ -90,6 +95,270 @@ impl Rig<'_> {
         self.document
             .update(self.cx, |w, _| w.session_mut().seek(song.3 as Ticks));
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_opens_the_selected_region_or_the_selected_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    // Regions come first, and a click on a track selects its own.
+    r.pick(0, Modifiers::default());
+    r.press("backspace", false);
+    let focus = r.cx.update(|window, cx| window.focused(cx));
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Track));
+    r.press("escape", false);
+    assert_eq!(r.cx.update(|window, cx| window.focused(cx)), focus);
+
+    r.press("cmd-z", false);
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert_eq!(r.selected(), [MIDI]);
+    r.press("shift-f10", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+    assert_eq!(r.selected(), [MIDI]);
+    r.press("down", false);
+    assert_eq!(r.selected(), [MIDI]);
+    r.press("escape", false);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    r.timeline.update(r.cx, |t, cx| {
+        let marker = t.new_marker(None, cx).unwrap();
+        t.select_global(Selected::Markers([marker].into()), cx);
+    });
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None, "not that of the track");
+}
+
+/// Windows closes the window with one and opens its menu with the other.
+#[cfg(windows)]
+#[gpui::test]
+fn windows_receives_its_system_keys_even_with_a_dialog_open(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.pick(0, Modifiers::default());
+    for dialog in ["alt-cmd-n", "shift-cmd-d", "cmd-e", "cmd-b"] {
+        r.press(dialog, false);
+        r.frames();
+        for key in ["alt-f4", "alt-space"] {
+            let event = gpui::PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            let result = r.cx.update(|w, cx| w.dispatch_event(event, cx));
+            assert!(result.propagate, "{key} in the dialog of {dialog}");
+        }
+        assert!(
+            r.shell.update(r.cx, |s, cx| s.has_dialog(cx)),
+            "no dialog of {dialog}"
+        );
+        r.press("escape", false);
+        r.frames();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn an_offscreen_region_gets_its_menu_at_the_visible_edge(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert_eq!(r.selected(), [MIDI]);
+    let end = r.project(|p| p.clip(MIDI).unwrap().end());
+    r.timeline.update(r.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.fit_time((end + BAR)..(end + 2 * BAR), extent);
+        cx.notify();
+    });
+    r.frames();
+    assert!(r.timeline(|t| t.viewport.x_of(end as f64)) < 0.0);
+    let edge = r.timeline(|t| t.areas.lanes.left());
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.selected(), [MIDI]);
+    let (popup, at) = r.shell(|s| (s.open_popup, s.popup_at));
+    assert_eq!(popup, Some(Popup::Region));
+    assert_eq!(at.x, edge);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_in_the_piano_roll_opens_the_notes_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.double_click(at);
+    r.tick();
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Notes));
+    let middle = r.shell(|s| s.popup_at);
+    r.press("escape", false);
+    r.press("cmd-a", false);
+    r.press("shift-f10", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Notes));
+    assert_ne!(r.shell(|s| s.popup_at), middle);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_in_the_active_controller_lane_opens_its_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.double_click(at);
+    r.tick();
+    r.click_widget("roll-strip");
+    r.frames();
+    r.click_widget("roll-show-sustain");
+    r.frames();
+    let at = r.center("roll-strip") + point(px(300.0), px(10.0));
+    r.click(at);
+    r.press("menu", false);
+    r.frames();
+    assert!(r.is_shown("roll-delete-all"));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.press("escape", false);
+    r.frames();
+    assert!(!r.is_shown("roll-delete-all"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_in_the_audio_editor_opens_its_region_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, start) = r.clip(DRUMS);
+    let row =
+        r.cx.read(|cx| {
+            r.document
+                .read(cx)
+                .session()
+                .visible_tracks(false)
+                .iter()
+                .position(|t| t.id == track)
+        })
+        .unwrap();
+    let at = r.at(start + BAR / 4, row);
+    r.double_click(at);
+    r.tick();
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(
+        r.shell(|s| s.open_popup),
+        Some(Popup::Audio {
+            marker: None,
+            hit: None
+        }),
+    );
+    assert_eq!(r.selected(), [DRUMS]);
+}
+
+#[gpui::test]
+fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let button = r.center("menu-division");
+    let tip = "The length of a division";
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.frames();
+    assert!(!r.is_shown(tip));
+
+    r.shell.update(r.cx, |shell, cx| {
+        shell.open_popup = Some(Popup::Division(TimeSignature::default()));
+        cx.notify();
+    });
+    r.frames();
+    assert!(r.is_shown("menu-division-list"));
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(!r.is_shown(tip));
+
+    r.press("escape", false);
+    r.frames();
+    let away = r.at(BAR / 4, 0);
+    r.cx.simulate_mouse_move(away, None, Modifiers::default());
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(!r.is_shown("menu-division-list"));
+    assert!(r.is_shown(tip));
+}
+
+#[gpui::test]
+fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_delay();
+    r.click_and_draw("instrument-presets");
+    let row = r.center("preset-0");
+    r.cx.simulate_mouse_move(row, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown("preset-list"));
+    assert!(!r.is_shown("One close echo that thickens a voice"));
+}
+
+#[gpui::test]
+fn the_controller_menu_hides_the_tooltip_of_its_button(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.double_click(region);
+    r.tick();
+    let button = r.center("roll-strip");
+    let tip = "Choose velocity or a controller";
+    // It is on its way when the menu opens.
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.click_and_draw("roll-strip");
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown("roll-show-velocity"));
+    assert!(!r.is_shown(tip));
+
+    r.press("escape", false);
+    r.frames();
+    r.cx.simulate_mouse_move(region, None, Modifiers::default());
+    r.cx.simulate_mouse_move(button, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(!r.is_shown("roll-show-velocity"));
+    assert!(r.is_shown(tip));
+}
+
+#[gpui::test]
+fn the_closed_project_has_no_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.double_click(region);
+    r.tick();
+    assert!(r.is_shown("roll-strip"));
+    assert_eq!(r.selected(), [MIDI]);
+
+    r.document.update(r.cx, |w, _| w.close().unwrap());
+    assert!(!r.cx.read(|cx| r.shell.read(cx).shows_menu(cx)));
+}
+
+#[gpui::test]
+fn opening_a_menu_hides_the_list_of_background_jobs(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.look_for_sounds();
+    pretend(&mut r, &[], Some(JobKind::Rendering), false);
+    let ring = r.center("busy");
+    r.cx.simulate_mouse_move(ring, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown("busy-list"));
+
+    let shell = r.shell.clone();
+    shell.update_in(r.cx, |shell, window, cx| {
+        let menu = crate::menus::OpenMenu {
+            popup: Popup::Display,
+            at: ring,
+        };
+        shell.open_menu(&menu, window, cx);
+    });
+    r.frames();
+    assert!(r.is_shown("menu-display-list"));
+    assert!(!r.is_shown("busy-list"));
 }
 
 #[gpui::test]
@@ -115,6 +384,87 @@ fn the_menus_of_the_window_keep_the_keys_from_the_song(cx: &mut TestAppContext) 
     r.keeps_keys("menu-region-list", |r| r.right_click(region));
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
+fn escape_closes_the_menu_before_putting_back_the_pointer(cx: &mut TestAppContext) {
+    use crate::timeline::Tool;
+
+    let mut r = Rig::new(cx);
+    r.timeline.update(r.cx, |timeline, cx| {
+        timeline.tool = Tool::Pencil;
+        cx.notify();
+    });
+    r.click_and_draw("menu-snap");
+    assert!(r.is_shown("menu-snap-list"));
+    r.press("escape", true);
+    r.frames();
+    assert!(r.is_shown("menu-snap-list"));
+    super::question::release(&mut r, "escape");
+    r.press("escape", false);
+    r.frames();
+    assert!(!r.is_shown("menu-snap-list"));
+    r.press("escape", true);
+    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::Pencil);
+
+    super::question::release(&mut r, "escape");
+    r.press("escape", false);
+    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::default());
+}
+
+#[gpui::test]
+fn a_held_escape_leaves_export_open_with_the_typed_name(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.dispatch_action(ExportAllTracks);
+    r.frames();
+    let dialog_focus = r.cx.update(|window, cx| window.focused(cx)).unwrap();
+    r.click_and_draw("text-field");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+    r.cx.simulate_input("Night Drive");
+    #[cfg(target_os = "linux")]
+    super::held_keys::as_on_x11(&mut r);
+
+    for name_has_focus in [true, false] {
+        if !name_has_focus {
+            r.cx.update(|window, cx| dialog_focus.focus(window, cx));
+            r.frames();
+        }
+        r.click_and_draw("audio-ok");
+        assert!(r.cx.did_prompt_for_paths());
+
+        #[cfg(target_os = "linux")]
+        {
+            // X11 can deliver a repeat before the chooser returns its answer.
+            r.press("escape", false);
+            r.frames();
+            assert!(r.is_shown("audio-ok"));
+        }
+
+        r.cx.simulate_path_prompt_response(|_| None);
+        r.frames();
+        for _ in 0..3 {
+            r.press("escape", !cfg!(target_os = "linux"));
+        }
+        r.frames();
+        assert!(r.is_shown("audio-ok"));
+        super::question::release(&mut r, "escape");
+
+        if name_has_focus {
+            r.click_and_draw("text-field");
+            r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-c"));
+            let name = r.cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(name.as_deref(), Some("Night Drive"));
+        }
+    }
+
+    let jobs = r
+        .document
+        .read_with(r.cx, |w, _| w.session().bounce_jobs().count());
+    assert_eq!(jobs, 0);
+
+    r.press("escape", false);
+    r.frames();
+    assert!(!r.is_shown("audio-ok"));
 }
 
 #[gpui::test]

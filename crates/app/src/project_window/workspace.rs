@@ -2,6 +2,7 @@
 //! the views look up in every frame.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,7 +33,6 @@ pub struct Selection {
 pub struct TrackState {
     pub soloed: bool,
     pub armed: bool,
-    pub silenced: bool,
 }
 
 /// What new tracks get on this computer only.
@@ -252,12 +252,14 @@ impl Workspace {
         if let Some(session) = self.session.as_mut() {
             self.agents.collect(session);
         }
-        for (agent, name) in self.agents.take_saved_templates() {
-            self.notices.tell(n!(
+        for (agent, name, lost) in self.agents.take_saved_templates() {
+            let told = n!(
                 "{agent} saved the template “{name}”.",
                 agent = agent,
                 name = name
-            ));
+            );
+            self.notices
+                .tell(crate::application::with_lost_settings(told, &lost));
             crate::application::look_for_templates(cx);
             cx.notify();
         }
@@ -421,7 +423,7 @@ impl Workspace {
         {
             let range: Vec<_> = order[a.min(b)..=a.max(b)].iter().map(|t| t.id).collect();
             self.select_tracks(anchor, &range, m.alt, cx);
-        } else if m.platform {
+        } else if m.secondary(cx) {
             let mut ids = self.session().selected_tracks();
             if ids.contains(&id) {
                 if ids.len() == 1 {
@@ -642,7 +644,6 @@ impl Workspace {
         let state = self.session().track_state(track);
         TrackState {
             soloed: state.soloed,
-            silenced: state.silenced_by_solo,
             armed: state.armed,
         }
     }
@@ -1096,7 +1097,7 @@ impl Workspace {
         self.people = (project.people())
             .map(|p| (p.id, person_colour(project, p.id, p.colour)))
             .collect();
-        let mut shared = HashMap::new();
+        let mut shared = HashMap::<_, Vec<_>>::new();
         for c in project.clips() {
             if let Some(owner) = project
                 .instrument(c.sound_from)
@@ -1110,16 +1111,14 @@ impl Workspace {
             }
             // Split halves share a source too, but show disjoint windows. Takes are shared
             // even if each region plays another one.
+            let range = (c.source_start, c.source_end, c.id);
             let folder = c.chosen.map(|chosen| chosen.folder.raw());
             for of in [Some(c.source.raw()), folder].into_iter().flatten() {
-                let others = shared.entry(of).or_insert_with(Vec::<&Clip>::new);
-                for other in others.iter() {
-                    if other.source_start < c.source_end && other.source_end > c.source_start {
-                        self.aliases.extend([c.id, other.id]);
-                    }
-                }
-                others.push(c);
+                shared.entry(of).or_default().push(range);
             }
+        }
+        for ranges in shared.values_mut() {
+            mark_overlapping_ranges(ranges, &mut self.aliases, Ticks::cmp);
         }
     }
 
@@ -1253,6 +1252,31 @@ impl Workspace {
     }
 }
 
+fn mark_overlapping_ranges(
+    ranges: &mut [(Ticks, Ticks, ClipId)],
+    aliases: &mut HashSet<ClipId>,
+    mut compare: impl FnMut(&Ticks, &Ticks) -> Ordering,
+) {
+    if ranges.len() < 2 {
+        return;
+    }
+    ranges.sort_unstable_by(|left, right| compare(&left.0, &right.0));
+    // An earlier range can reach past several shorter neighbours.
+    let mut furthest_end = Ticks::MIN;
+    for (i, &(start, end, id)) in ranges.iter().enumerate() {
+        if compare(&furthest_end, &start).is_gt()
+            || ranges
+                .get(i + 1)
+                .is_some_and(|(next_start, _, _)| compare(next_start, &end).is_lt())
+        {
+            aliases.insert(id);
+        }
+        if compare(&end, &furthest_end).is_gt() {
+            furthest_end = end;
+        }
+    }
+}
+
 /// What a menu and a button call it for so many tracks.
 pub fn freeze_again(tracks: usize) -> SharedString {
     match tracks {
@@ -1287,6 +1311,72 @@ pub fn free_colour(people: &[(PersonId, Option<u32>)], id: PersonId) -> Hsla {
         taken[index] = true;
     }
     theme::track(wish(id)).wave
+}
+
+#[test]
+fn a_thousand_equal_source_ranges_need_only_a_few_thousand_comparisons() {
+    let mut ranges: Vec<_> = (0..1_000)
+        .map(|id| (0, 480, ClipId::from_raw(id)))
+        .collect();
+    let mut aliases = HashSet::new();
+    let mut comparisons = 0;
+    mark_overlapping_ranges(&mut ranges, &mut aliases, |left, right| {
+        comparisons += 1;
+        left.cmp(right)
+    });
+    assert!(ranges.iter().all(|(_, _, id)| aliases.contains(id)));
+    assert!(comparisons <= 5_000, "{comparisons} comparisons");
+}
+
+#[test]
+fn random_source_ranges_mark_the_same_aliases_as_all_pairs() {
+    let mut noise = 1_u32;
+    let mut random = || {
+        noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        Ticks::from(noise >> 16)
+    };
+    for count in 0..64 {
+        let mut ranges: Vec<_> = (0..count)
+            .map(|id| {
+                let start = random() % 128 - 64;
+                (start, start + 1 + random() % 12, ClipId::from_raw(id))
+            })
+            .collect();
+        let mut expected = HashSet::new();
+        for (i, &(start, end, id)) in ranges.iter().enumerate() {
+            for &(other_start, other_end, other_id) in &ranges[..i] {
+                if other_start < end && other_end > start {
+                    expected.extend([id, other_id]);
+                }
+            }
+        }
+        let mut aliases = HashSet::new();
+        mark_overlapping_ranges(&mut ranges, &mut aliases, Ticks::cmp);
+        assert_eq!(aliases, expected, "{count} source ranges");
+    }
+}
+
+#[test]
+fn source_ranges_that_only_touch_are_not_aliases() {
+    let [a, b, c] = [1, 2, 3].map(ClipId::from_raw);
+    let mut ranges = [(5, 10, a), (-5, 0, b), (0, 5, c)];
+    let mut aliases = HashSet::new();
+    mark_overlapping_ranges(&mut ranges, &mut aliases, Ticks::cmp);
+    assert!(aliases.is_empty());
+}
+
+#[test]
+fn a_source_range_can_overlap_past_its_neighbours() {
+    let [outer, first, second, separate] = [1, 2, 3, 4].map(ClipId::from_raw);
+    let mut ranges = [
+        (2, 3, first),
+        (4, 5, second),
+        (0, 8, outer),
+        (9, 10, separate),
+    ];
+    let mut aliases = HashSet::new();
+    mark_overlapping_ranges(&mut ranges, &mut aliases, Ticks::cmp);
+    assert_eq!(aliases, HashSet::from([outer, first, second]));
 }
 
 #[gpui::test]

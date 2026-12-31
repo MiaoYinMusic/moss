@@ -1,6 +1,7 @@
 //! The edits of one person: tracks, regions, notes, the mixer, plug-ins and time signatures.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use super::*;
 use crate::{
@@ -1123,6 +1124,42 @@ fn a_failed_group_takes_everything_back() {
     assert!(result.is_err());
     assert_eq!(*e.project(), before);
     assert_eq!(*e.document(), document);
+}
+
+#[test]
+fn a_failed_inner_edit_keeps_the_snapshot_for_the_outer_group() {
+    for earlier_name in [None, Some("Piano")] {
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.chords(track, 0, BAR);
+        let source = e.project().clip(clip).unwrap().source;
+        let notes = e.project().notes(source);
+        let document = e.document().clone();
+        let result = e.group("Build", |e| {
+            e.keep_project();
+            if let Some(name) = earlier_name {
+                e.rename_track(track, name)?;
+            }
+            assert!(matches!(
+                e.add_group("", 0, &[track]),
+                Err(EditError::Impossible("enter a name for the group"))
+            ));
+            assert_eq!(
+                e.project().track(track).unwrap().name,
+                earlier_name.unwrap_or("Keys")
+            );
+            e.rename_track(track, "Lead")?;
+            e.set_signature(0, None)
+        });
+        assert!(matches!(
+            result,
+            Err(EditError::Impossible(
+                "a project always starts with a time signature; change it instead"
+            ))
+        ));
+        assert_eq!(*e.document(), document);
+        assert!(Arc::ptr_eq(&e.project().notes(source), &notes));
+    }
 }
 
 #[test]

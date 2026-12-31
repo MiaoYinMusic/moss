@@ -1,6 +1,8 @@
 //! Notices when the user has changed the settings of a plugin, and puts them into
 //! the store.
 
+use std::io::{self, Read};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
@@ -444,7 +446,7 @@ pub(in crate::sounds) fn read_settings(store: &Store, file: FileHash) -> Task<Op
         let Some(path) = store.path(&media_hash(file)) else {
             return Ok(None);
         };
-        match std::fs::read(path) {
+        match read_no_more_than(&path, moss_plugin_host::MAX_STATE) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) => Err(crate::SessionError::Io(
                 "The settings could not be read",
@@ -452,6 +454,21 @@ pub(in crate::sounds) fn read_settings(store: &Store, file: FileHash) -> Task<Op
             )),
         }
     })
+}
+
+/// A project names a file only by its content, so this may be no settings at all. No process of
+/// a plug-in takes more than `most`.
+fn read_no_more_than(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    if size > most {
+        return Err(io::Error::other("the file is larger than 2 GB"));
+    }
+    let mut bytes = Vec::new();
+    // Only this one slot has no settings if there is not enough memory for them.
+    bytes.try_reserve_exact(size as usize)?;
+    file.take(most).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// When to ask a plugin for its settings.
@@ -525,6 +542,21 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project names a file only by its content, which may be a long recording.
+    #[test]
+    fn a_file_that_is_too_large_for_settings_is_not_read() {
+        let folder = crate::support::TempFolder::new("large-settings");
+        let store = Store::open(folder.path()).unwrap();
+        let hash = moss_media_files::Hash([7; 32]);
+        let file = std::fs::File::create(folder.path().join(format!("{hash}.state"))).unwrap();
+        // It takes no room on the disk.
+        file.set_len(moss_plugin_host::MAX_STATE + 1).unwrap();
+        let read = read_settings(&store, file_hash(hash)).wait();
+        let read = read.map(|bytes| bytes.map(|bytes| bytes.len()));
+        let error = read.expect_err("a file like that").to_string();
+        assert!(error.contains("larger than"), "{error}");
+    }
 
     #[test]
     fn a_change_is_saved_after_a_rest_and_a_failure_is_tried_again() {

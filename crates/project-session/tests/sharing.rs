@@ -2034,6 +2034,50 @@ fn who_opens_the_project_later_is_brought_in() {
     assert_eq!(callers(&b), [a.editor().me()]);
 }
 
+#[test]
+fn the_room_plays_on_after_its_server_restarts() {
+    for ben_called in [true, false] {
+        let (mut a, mut b) = together();
+        let ben = b.editor().me();
+        if ben_called {
+            b.follow(true);
+        } else {
+            a.follow(true);
+        }
+        until([&mut a, &mut b], "both are in", |[a, b]| {
+            is_in(a) && is_in(b)
+        });
+        b.seek(8 * BAR);
+        until([&mut a, &mut b], "both have received the seek", |[a, b]| {
+            a.follow_state().leader == Some(ben)
+                && b.follow_state().leader == Some(ben)
+                && a.playhead() == (8 * BAR) as f64
+                && b.playhead() == a.playhead()
+        });
+        b.play_from(8 * BAR);
+        play_together(&mut a, &mut b, 8 * BAR, 100 * BAR);
+
+        a.close();
+        until([&mut b], "Ben loses the server", |[b]| is_offline(b));
+        assert!(b.transport().playing);
+        let before = b.playhead();
+        a.restart();
+        a.open();
+        until([&mut a, &mut b], "Anna sees that Ben leads", |[a, _]| {
+            a.follow_state().leader == Some(ben)
+                && a.people()
+                    .iter()
+                    .any(|p| p.id == ben && p.is_online && p.is_following && p.is_playing)
+        });
+        if !ben_called {
+            assert!(!a.transport().playing);
+            a.follow(true);
+        }
+        play_together(&mut a, &mut b, 8 * BAR, 100 * BAR);
+        assert!(a.playhead() > before);
+    }
+}
+
 /// The server keeps the last command also when the one who gave it is gone.
 #[test]
 fn an_old_command_does_not_start_anything() {
@@ -2243,6 +2287,172 @@ fn a_tempo_from_outside_the_room_counts_too() {
 }
 
 #[test]
+fn who_joins_while_history_is_held_back_does_not_move_the_room() {
+    join_during_playback(JoinHistory::Held);
+}
+
+#[test]
+fn who_joins_over_a_slow_line_does_not_move_the_room() {
+    join_during_playback(JoinHistory::Slow);
+}
+
+#[test]
+fn a_tempo_point_from_the_initial_history_does_not_move_the_room() {
+    join_during_playback(JoinHistory::TempoPoint);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JoinHistory {
+    Held,
+    Slow,
+    TempoPoint,
+}
+
+fn join_during_playback(history: JoinHistory) {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    support::GOES_ON.set(moss_sharing::test_relay::pass);
+    let folder = TempFolder::new("join-during-playback");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let fast = Relay::start(server.address(), false);
+    let line = Relay::start(server.address(), history == JoinHistory::Slow);
+    let mut a = Rig::new("Anna");
+    a.profile.set_tls_options(fast.options());
+    a.profile
+        .set_server(&fast.address().to_string(), "")
+        .unwrap();
+    let mut c = Rig::without_project("Cleo");
+    c.profile.set_tls_options(line.options());
+
+    if history != JoinHistory::Slow {
+        line.hold(Some(Held::History));
+    } else {
+        let notes: Vec<_> = (0..40_000)
+            .map(|i| NewNote {
+                hold: Default::default(),
+                start: i * 960,
+                length: 900,
+                key: (i % 128) as u8,
+                velocity: 100,
+            })
+            .collect();
+        a.edit(|editor| {
+            let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = editor.add_midi_clip(track, 64 * BAR, 40_000 * 960, "")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            editor.add_notes(source, &notes)
+        })
+        .unwrap();
+        let bytes: usize = a.editor().unsent().map(|it| it.to_bytes().len()).sum();
+        assert!(bytes >= 1_000_000, "only {bytes} bytes of history");
+    }
+    let from = 39 * BAR;
+    let later = from + TICKS_PER_QUARTER;
+    let tempo = Bpm::new(144.0).unwrap();
+    if history == JoinHistory::TempoPoint {
+        a.edit(|editor| editor.add_tempo_point(later, Some(tempo)))
+            .unwrap();
+    } else {
+        a.edit(|editor| editor.set_bpm(tempo)).unwrap();
+    }
+    a.share().unwrap();
+    a.until("the history is on the server", |a| {
+        is_connected(a)
+            && a.sharing().unsent == 0
+            && moss_sharing::test_relay::clock_error()
+                .is_some_and(|error| error < Duration::from_millis(5))
+    });
+    let anna = Some(a.editor().me());
+    a.follow(true);
+    a.play_from(from);
+    a.until("Anna is playing", |a| {
+        a.playhead() > (from + TICKS_PER_QUARTER) as f64
+    });
+
+    c.join(&invite(&a));
+    c.follow(true);
+    until([&mut a, &mut c], "Cleo follows Anna's Play", |[_, c]| {
+        is_connected(c) && c.transport().playing && c.follow_state().leader == anna
+    });
+    let has_tempo = |c: &Rig| c.project().tempo().bpm_at(later as f64) == tempo;
+    assert!(!has_tempo(&c));
+    assert!(!c.editor().has_joined());
+
+    let mut furthest = a.playhead();
+    let mut anna_plays_on = |a: &Rig| {
+        assert_eq!(a.follow_state().leader, anna);
+        assert!(a.transport().playing);
+        let here = a.playhead();
+        assert!(
+            here >= furthest - TICKS_PER_QUARTER as f64 / 4.0,
+            "Anna jumped back from {furthest} to {here}"
+        );
+        furthest = furthest.max(here);
+    };
+    let mut wait_in_the_old_tempo = |a: &mut Rig, c: &mut Rig| {
+        let start = Instant::now();
+        until(
+            [a, c],
+            "Anna plays on while Cleo has the old tempo",
+            |[a, c]| {
+                anna_plays_on(a);
+                assert!(is_connected(c));
+                assert!(!has_tempo(c));
+                assert!(!c.editor().has_joined());
+                start.elapsed() >= Duration::from_secs(2)
+            },
+        );
+    };
+    wait_in_the_old_tempo(&mut a, &mut c);
+    if history != JoinHistory::Slow {
+        if history == JoinHistory::Held {
+            // Even a copy with a local track can still be waiting for its first history.
+            assert_eq!(c.editor().seen(), 0);
+            add_track(&mut c, "Voice");
+            c.close();
+            c.open();
+            c.follow(true);
+            until([&mut a, &mut c], "Cleo follows again", |[a, c]| {
+                assert_eq!(a.follow_state().leader, anna);
+                is_connected(c) && c.transport().playing && c.follow_state().leader == anna
+            });
+            wait_in_the_old_tempo(&mut a, &mut c);
+        }
+        line.hold(None);
+    }
+    until(
+        [&mut a, &mut c],
+        "Cleo has the initial history",
+        |[a, c]| {
+            anna_plays_on(a);
+            c.editor().has_joined()
+        },
+    );
+    assert!(has_tempo(&c));
+    play_together(&mut a, &mut c, from, 400 * BAR);
+    assert_eq!(c.follow_state().leader, anna);
+
+    if history != JoinHistory::Slow {
+        a.follow(false);
+        let changed = Bpm::new(180.0).unwrap();
+        a.edit(|editor| editor.set_tempo_at(later, changed))
+            .unwrap();
+        let cleo = Some(c.editor().me());
+        until(
+            [&mut a, &mut c],
+            "Cleo tells the room about the new tempo",
+            |[a, c]| {
+                c.project().tempo().bpm_at(later as f64) == changed
+                    && a.follow_state().leader == cleo
+            },
+        );
+        a.follow(true);
+        play_together(&mut a, &mut c, from, 400 * BAR);
+    }
+}
+
+#[test]
 fn who_drifts_away_comes_back() {
     timing::check(drift_away);
 }
@@ -2406,6 +2616,58 @@ fn after_a_recording_alone_in_the_room_the_next_one_joins() {
     assert!(a.transport().playing && !b.transport().playing);
     b.follow(true);
     play_together(&mut a, &mut b, 4 * BAR, 8 * BAR);
+}
+
+#[test]
+fn a_jump_reaches_both_listeners_after_both_stop_recording() {
+    let (mut a, mut b) = together();
+    for rig in [&mut a, &mut b] {
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+    }
+    agree(&mut a, &mut b);
+    a.follow(true);
+    b.follow(true);
+    a.play_from(BAR);
+    until(
+        [&mut a, &mut b],
+        "both have played past the next bar",
+        |rigs| {
+            rigs.iter()
+                .all(|rig| rig.transport().playing && rig.playhead() > (2 * BAR) as f64)
+        },
+    );
+
+    // Both stop outside the room, so its last command is still Play.
+    a.record().unwrap();
+    a.stop();
+    until([&mut a, &mut b], "Anna waits while Ben plays", |[a, b]| {
+        a.follow_state().waits && !a.transport().playing && b.transport().playing
+    });
+    b.record().unwrap();
+    b.stop();
+    until([&mut a, &mut b], "both see the other at rest", |[a, b]| {
+        let anna = person(b, "Anna");
+        let ben = person(a, "Ben");
+        is_in(a)
+            && is_in(b)
+            && anna.is_following
+            && ben.is_following
+            && !anna.is_playing
+            && !ben.is_playing
+    });
+    let anna = a.editor().me();
+    for rig in [&a, &b] {
+        assert_eq!(rig.follow_state().leader, Some(anna));
+        assert!(!rig.transport().playing);
+    }
+    assert!(b.playhead() > 0.);
+    a.seek(0);
+    assert_eq!(a.playhead(), 0.);
+    until([&mut a, &mut b], "Ben follows Anna's jump", |[a, b]| {
+        assert!(!a.transport().playing && !b.transport().playing);
+        b.playhead() == 0.
+    });
 }
 
 /// Both are in the room and can record. Anna presses R twice at the beginning and plays on, while

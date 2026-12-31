@@ -41,6 +41,24 @@ pub fn reason(error: &io::Error) -> &'static str {
     }
 }
 
+/// What wants to have the space.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Edits, and whatever else is small. It may use everything.
+    Edits,
+    /// More of a file that has a place.
+    File,
+    NewFile,
+}
+
+/// The last part of a limit, which only edits get. Nothing takes a file away again, so if files
+/// could use everything, nobody could go on with a song before its server has more space.
+fn kept_for_edits(limit: u64, most: u64) -> u64 {
+    (limit / 20).min(most)
+}
+
+const MB: u64 = 1_000_000;
+
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
 pub fn full(error: &io::Error) -> bool {
@@ -135,12 +153,12 @@ impl StorageLimits {
         })
     }
 
-    pub fn check(&self, bytes: u64, new_file: bool) -> io::Result<()> {
+    pub fn check(&self, bytes: u64, purpose: Purpose) -> io::Result<()> {
         if let Some(usage) = &self.usage {
             usage
                 .lock()
                 .expect("server space")
-                .check(self, bytes, new_file)?;
+                .check(self, bytes, purpose)?;
         }
         Ok(())
     }
@@ -157,14 +175,15 @@ impl StorageLimits {
             return write();
         };
         let mut usage = usage.lock().expect("server space");
-        let new_file = match part {
-            Some(path) => !path.try_exists()?,
-            None => false,
+        let purpose = match part {
+            Some(path) if path.try_exists()? => Purpose::File,
+            Some(_) => Purpose::NewFile,
+            None => Purpose::Edits,
         };
-        usage.check(self, bytes, new_file)?;
+        usage.check(self, bytes, purpose)?;
         let totals = usage.entries.entry(self.folder.clone()).or_default();
         totals.bytes += bytes;
-        totals.files += u64::from(new_file);
+        totals.files += u64::from(purpose == Purpose::NewFile);
         usage.used += bytes;
         usage.available = usage.available.saturating_sub(bytes);
         write()
@@ -270,13 +289,20 @@ impl Usage {
         Ok(())
     }
 
-    fn check(&mut self, space: &StorageLimits, bytes: u64, new_file: bool) -> io::Result<()> {
+    fn check(&mut self, space: &StorageLimits, bytes: u64, purpose: Purpose) -> io::Result<()> {
+        let (project_kept, kept) = match purpose {
+            Purpose::Edits => (0, 0),
+            Purpose::File | Purpose::NewFile => (
+                kept_for_edits(self.project_max, 200 * MB),
+                kept_for_edits(self.max, 1000 * MB),
+            ),
+        };
         let totals = self.entries.get(&space.folder).copied().unwrap_or_default();
-        if (new_file && totals.files >= space.max_files)
+        if (purpose == Purpose::NewFile && totals.files >= space.max_files)
             || totals
                 .bytes
                 .checked_add(bytes)
-                .is_none_or(|n| n > self.project_max)
+                .is_none_or(|n| n > self.project_max - project_kept)
         {
             return Err(project_full());
         }
@@ -284,7 +310,7 @@ impl Usage {
         if self
             .used
             .checked_add(bytes)
-            .is_none_or(|size| size > self.max)
+            .is_none_or(|size| size > self.max - kept)
         {
             return Err(full());
         }
@@ -301,7 +327,7 @@ impl Usage {
             if self
                 .available
                 .checked_sub(bytes)
-                .is_none_or(|left| left < self.reserve)
+                .is_none_or(|left| left < self.reserve.saturating_add(kept))
             {
                 return Err(full());
             }
@@ -398,6 +424,43 @@ mod tests {
     }
 
     #[test]
+    fn a_file_leaves_the_last_part_of_every_limit_for_edits() {
+        const SONG: Id = [1; 16];
+        let temp = crate::tests::Temp::new();
+        let song = temp.0.join(crate::hex(&SONG));
+        fs::create_dir(&song).unwrap();
+        // What ends first is the project, all projects together, or the disk with its reserve.
+        for (project, max, available, left, kept) in [
+            (300, 2000, 900, 200, 15),
+            (600, 315, 900, 215, 15),
+            (600, 2000, 385, 285, 100),
+        ] {
+            fs::write(song.join("ab".repeat(32)), [0; 100]).unwrap();
+            let all = StorageLimits::open(&temp.0, max, 100, project).unwrap();
+            let space = all.project(SONG);
+            let check = |bytes, purpose| {
+                let mut usage = all.usage.as_ref().unwrap().lock().unwrap();
+                usage.available = available;
+                usage.measured = Some(Instant::now());
+                usage.check(&space, bytes, purpose)
+            };
+            for purpose in [Purpose::File, Purpose::NewFile] {
+                check(left - kept, purpose).unwrap();
+                assert!(full(&check(left - kept + 1, purpose).unwrap_err()));
+            }
+            check(left, Purpose::Edits).unwrap();
+            assert!(full(&check(left + 1, Purpose::Edits).unwrap_err()));
+        }
+        // An older server has let files in up to the end.
+        fs::write(song.join("ab".repeat(32)), [0; 295]).unwrap();
+        let space = StorageLimits::open(&temp.0, 2000, 0, 300).unwrap();
+        let space = space.project(SONG);
+        space.check(5, Purpose::Edits).unwrap();
+        let refused = space.check(1, Purpose::File).unwrap_err();
+        assert_eq!(reason(&refused), PROJECT_FULL);
+    }
+
+    #[test]
     fn what_goes_away_during_the_count_is_not_called_unreadable() {
         let temp = crate::tests::Temp::new();
         let (file, folder) = (temp.0.join("file"), temp.0.join("folder"));
@@ -466,11 +529,11 @@ mod tests {
             assert_eq!(space.notices(), [""; 0], "it was told already");
             assert_eq!(counts(&space), (250, 250));
             assert_eq!(
-                reason(&song_space.check(51, false).unwrap_err()),
+                reason(&song_space.check(51, Purpose::Edits).unwrap_err()),
                 PROJECT_FULL
             );
             assert_eq!(
-                reason(&song_space.check(1, true).unwrap_err()),
+                reason(&song_space.check(1, Purpose::NewFile).unwrap_err()),
                 PROJECT_FULL
             );
             // The others go on, and what is new in the folder counts.
@@ -478,8 +541,8 @@ mod tests {
             space.refresh().unwrap();
             assert_eq!(counts(&space), (950, 250));
             let others = space.project(OTHER);
-            others.check(50, true).unwrap();
-            assert_eq!(reason(&others.check(51, true).unwrap_err()), FULL);
+            others.check(50, Purpose::Edits).unwrap();
+            assert_eq!(reason(&others.check(51, Purpose::Edits).unwrap_err()), FULL);
             // Nothing was written in this test, so 100 is right again.
             drop(closed);
             space.refresh().unwrap();
@@ -500,7 +563,7 @@ mod tests {
             space.refresh().unwrap();
             assert_eq!(counts(&space), (100, 100));
             let others = space.project(OTHER);
-            assert_eq!(reason(&others.check(21, false).unwrap_err()), FULL);
+            assert_eq!(reason(&others.check(21, Purpose::Edits).unwrap_err()), FULL);
             // The next time is told again.
             let Some(_closed) = Closed::new(song) else {
                 return;

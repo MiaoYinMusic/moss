@@ -74,6 +74,26 @@ fn save_as(r: &mut Rig, name: &str) {
     r.frames();
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_loads_a_wave_synth_preset(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_presets::ctrl_click_loads_a_wave_synth_preset",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    click(&mut r, "preset-name");
+    let kite = r.center(line(&r, "Paper Kite"));
+    r.cx.simulate_click(kite, Modifiers::control());
+    r.tick();
+    r.frames();
+    assert_eq!(sound(&mut r, slot).name, "Paper Kite");
+    r.right_click(kite);
+    assert!(r.is_shown("item-0"));
+}
+
 #[gpui::test]
 fn escape_restores_the_wave_sound_without_a_history_step(cx: &mut TestAppContext) {
     if !has_wave_synth(
@@ -622,6 +642,27 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     assert!(all.iter().all(|it| files(&r).named(WAVE, it).is_ok()));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_preset_menu_key_uses_the_marked_preset_and_leaves_search_alone(cx: &mut TestAppContext) {
+    let test = "wave_presets::the_preset_menu_key_uses_the_marked_preset_and_leaves_search_alone";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, _) = opened(cx);
+    click(&mut r, "preset-name");
+    press(&mut r, "shift-f10");
+    assert!(!r.is_shown("item-0"));
+    let floor = line(&r, "Rubber Floor");
+    click(&mut r, floor);
+    press(&mut r, "menu");
+    assert!(r.is_shown("item-0"));
+    press(&mut r, "enter");
+    assert!(files(&r).named(WAVE, "Rubber Floor").unwrap().is_starred);
+    assert!(!r.is_shown("item-0"));
+    assert!(r.is_shown(floor));
+}
+
 /// It has chosen in the menu, and then the page gets it. X11 does not say that it is held.
 #[cfg(target_os = "linux")]
 #[gpui::test]
@@ -637,7 +678,7 @@ fn a_held_enter_does_not_close_the_page(cx: &mut TestAppContext) {
     click(&mut r, "preset-name");
     let floor = line(&r, "Rubber Floor");
     click(&mut r, floor);
-    press(&mut r, "ctrl-enter");
+    press(&mut r, "shift-f10");
     release(&mut r, "enter");
     super::held_keys::hold(&mut r, "enter");
     r.frames();

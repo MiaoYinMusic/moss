@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use moss_instruments::preset_text::{Preset, Unreadable};
 pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
 use moss_project_model::project_file::{self, id_at};
-use moss_project_model::{EditError, Editor, Project, Slot, SlotId, TrackKind, file_name};
+use moss_project_model::{Device, EditError, Editor, Project, Slot, SlotId, TrackKind, file_name};
 
 use crate::device::GROUPS;
 use crate::effects::{fitting, only_its_own_sound, write_as_a_whole};
@@ -138,6 +138,9 @@ impl InstrumentPreset {
                 Unreadable::Other => format!(
                     "“{name}” belongs to another device. Move it to that device’s preset folder."
                 ),
+                Unreadable::Damaged if cfg!(windows) => {
+                    format!("“{name}” is damaged. Move it to the Recycle Bin.")
+                }
                 Unreadable::Damaged => format!("“{name}” is damaged. Move it to the Trash."),
                 Unreadable::Closed => {
                     format!("Moss couldn’t read “{name}”. Check the permissions of its file.")
@@ -313,6 +316,29 @@ pub fn preset_there<P: Borrow<InstrumentPreset>>(all: &[P], now: &Sound) -> Opti
     } else {
         named.map(|at| (at, true))
     }
+}
+
+/// The only preset of Moss that has all these knobs. Up to 0.2.14 a Moss writes no name when it
+/// loads one, so the history of an older song can only be asked for what was written.
+pub fn matching_preset(
+    device: &Device,
+    written: &BTreeMap<u16, f64>,
+    on_bus: bool,
+) -> Option<&'static str> {
+    let device = FactoryDevice::of(device)?;
+    let levels = match device {
+        FactoryDevice::Fx(effect) if on_bus => only_its_own_sound(effect),
+        _ => Vec::new(),
+    };
+    let is_there = |preset: &&InstrumentPreset| {
+        let mut knobs: BTreeMap<_, _> = preset.knobs().into_iter().collect();
+        let is_same = knobs == *written;
+        knobs.extend(levels.iter().copied());
+        is_same || knobs == *written
+    };
+    let mut there = device.presets().iter().filter(is_there);
+    let name = there.next()?.name.as_str();
+    there.next().is_none().then_some(name)
 }
 
 /// The next one of these, or the one before, that can be loaded. After the last comes the first.

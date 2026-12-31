@@ -3,6 +3,7 @@
 use std::cell::Cell;
 
 use super::*;
+use crate::commands::{DeleteSelection, SaveAs, Share, ToggleCallMicrophone};
 use crate::file_dialogs;
 
 fn ask(r: &mut Rig) -> Rc<Cell<Option<usize>>> {
@@ -45,6 +46,66 @@ fn a_question_takes_the_keys_and_covers_the_song(cx: &mut TestAppContext) {
     }
     r.cx.simulate_keystrokes("space");
     assert!(r.is_playing(), "the song has its keys again");
+}
+
+#[gpui::test]
+fn a_question_takes_the_menu_commands_from_its_own_window_until_the_answer(
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    r.cx.dispatch_action(Share);
+    r.frames();
+    let can_save_as = |r: &mut Rig| {
+        r.cx.update(|window, cx| {
+            assert!(window.is_action_available(&ToggleCallMicrophone, cx));
+            window.is_action_available(&SaveAs, cx)
+        })
+    };
+    assert!(can_save_as(&mut r));
+
+    let mut other = r.cx.add_empty_window().clone();
+    for in_other_window in [false, true] {
+        let asking = if in_other_window {
+            &mut other
+        } else {
+            &mut *r.cx
+        };
+        asking.update(|window, cx| {
+            file_dialogs::ask("Replace it?", None, &[n!("Cancel")], window, cx).detach();
+        });
+        r.frames();
+        assert_eq!(can_save_as(&mut r), in_other_window);
+        r.cx.simulate_prompt_answer("Cancel");
+        r.frames();
+        assert!(can_save_as(&mut r));
+    }
+}
+
+#[gpui::test]
+fn an_open_question_keeps_menu_commands_from_the_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("cmd-a", false);
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let notes = r.project(|p| p.notes(source).len());
+    assert!(notes > 0);
+
+    r.cx.update(|window, cx| {
+        file_dialogs::ask("Replace it?", None, &[n!("Cancel")], window, cx).detach();
+    });
+    r.frames();
+    r.cx.dispatch_action(DeleteSelection);
+    assert_eq!(r.project(|p| p.notes(source).len()), notes);
+    r.press("backspace", false);
+    assert_eq!(r.project(|p| p.notes(source).len()), notes);
+
+    r.cx.simulate_prompt_answer("Cancel");
+    r.frames();
+    r.cx.dispatch_action(DeleteSelection);
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+    assert_eq!(r.project(|p| p.notes(source).len()), 0);
 }
 
 pub(super) fn release(r: &mut Rig, key: &'static str) {

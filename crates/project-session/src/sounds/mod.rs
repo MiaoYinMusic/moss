@@ -341,6 +341,10 @@ impl Sounds {
         self.slots.timings()
     }
 
+    pub fn plugin_dropouts(&self, project: &Project) -> (u64, Option<TrackId>) {
+        self.slots.plugin_dropouts(project)
+    }
+
     /// Why a plug-in that does not run here is not heard, and whether that will change.
     /// Only for one that is not in what is played.
     pub fn why_not_heard(&self, core: &Core, slot: &Slot) -> String {
@@ -559,8 +563,10 @@ impl Sounds {
 
     /// The names and the tracks of the plug-ins that did not give their last settings when they
     /// were asked, see [`finish_settings`](crate::Session::finish_settings).
-    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
-        self.slots.unsaved_plugins()
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.slots
+            .unsaved_plugins()
+            .map(|(_, plugin, track)| (plugin, track))
     }
 
     /// Whoever holds a knob lets go of it, and the ride is written.
@@ -603,9 +609,11 @@ fn unset_slots(project: &Project) -> BTreeSet<SlotId> {
 impl crate::Session {
     /// The project closes. Fetches settings that a plugin has not told yet, see [`Patience`],
     /// and writes them into the project. Returns what could not be imported any more, nor be
-    /// kept for the next time, and then the [plug-ins](Sounds::unsaved_plugins) that did not
-    /// tell their settings.
-    pub(crate) fn close_sounds(&mut self) -> (Vec<String>, Vec<(String, String)>) {
+    /// kept for the next time, and the plug-in losses to tell the user about.
+    pub(crate) fn close_sounds(
+        &mut self,
+        tell_unsaved: bool,
+    ) -> (Vec<String>, Vec<(String, String)>) {
         self.sounds.bouncing.clear();
         self.sounds.joins = Default::default();
         self.sounds.tick_parameters(&mut self.core, true);
@@ -614,7 +622,14 @@ impl crate::Session {
         self.sounds.files = Files::default();
         self.sounds.frozen = FrozenTracks::default();
         self.finish_settings(true);
-        let unsaved = self.sounds.unsaved_plugins().collect();
+        // Of a song that is on no disk, nothing is left to open again.
+        let unsaved = if tell_unsaved && self.core.editor.folder().is_some() {
+            self.core
+                .profile
+                .not_yet_named(&self.core.editor, self.sounds.slots.unsaved_plugins())
+        } else {
+            Vec::new()
+        };
         self.sounds.slots.save_stats(&self.core);
         self.sounds.slots = Slots::default();
         let imports = std::mem::take(&mut self.sounds.imports);

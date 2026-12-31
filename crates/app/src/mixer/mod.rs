@@ -28,6 +28,8 @@ pub struct Mixer {
     strips: HashMap<u128, Entity<ChannelStrip>>,
     catalog: Rc<PluginCatalog>,
     rack_scroll: ScrollHandle,
+    /// GPUI forgets how far something is scrolled as soon as it is not drawn.
+    scroll: ScrollHandle,
     pub(crate) preferred_height: f32,
 }
 
@@ -107,6 +109,12 @@ impl Mixer {
         }
     }
 
+    pub(crate) fn shows_menu(&self, cx: &App) -> bool {
+        self.strips
+            .values()
+            .any(|strip| strip.read(cx).shows_menu(cx))
+    }
+
     /// Use this before taking the mixer out of the window.
     pub fn close_popups(&self, cx: &mut App) {
         for strip in self.strips.values() {
@@ -129,6 +137,7 @@ impl Render for Mixer {
             .min_h_0()
             .flex()
             .overflow_scroll()
+            .track_scroll(&self.scroll)
             .bg(theme::window())
             .text_color(theme::text_dim())
             .text_xs()
@@ -163,7 +172,7 @@ gpui::actions!(daw, [ToggleGroups]);
 struct GroupCommands;
 impl gpui::Global for GroupCommands {}
 
-fn install_groups(cx: &mut App) {
+pub(crate) fn install_groups(cx: &mut App) {
     if cx.has_global::<GroupCommands>() {
         return;
     }
@@ -641,7 +650,7 @@ pub(crate) mod examples {
     };
     use crate::project_window::inspector::{Quantize, RegionData};
     use moss_project_model::Tap;
-    use moss_project_session::AutomationMode;
+    use moss_project_session::{AutomationMode, Silence};
 
     pub fn catalog() -> Rc<PluginCatalog> {
         Rc::new(PluginCatalog {
@@ -794,9 +803,12 @@ pub(crate) mod examples {
             color: theme::track(i).wave,
             volume_db: [-6.5, -1., 0., -15., 2., f32::NEG_INFINITY, -3., 0.][i],
             pan: [-0.4, 0., 0., 0.75, -1., 1., -0.15, 0.][i],
-            muted: i == 3,
+            silence: match i {
+                3 => Some(Silence::Muted),
+                4 => Some(Silence::Solo),
+                _ => None,
+            },
             soloed: i == 2,
-            silenced_by_solo: i == 4,
             monitoring: false,
             armed: (kind == StripKind::Audio).then_some(i == 1),
             input: (kind == StripKind::Audio).then(moss_project_model::InputChannels::default),

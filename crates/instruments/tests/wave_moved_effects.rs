@@ -285,7 +285,8 @@ fn a_bounce_sounds_as_it_is_played() {
                         processors.push((2, 0, Box::new(Cold)));
                     }
                     let range = from..from + 2 * BEAT;
-                    let file = render_offline_with(&plan, processors, range, tail, RATE, |_| true);
+                    let file =
+                        render_offline_with(&plan, processors, range, tail, 0, RATE, |_| true);
                     let name = name_of(target);
                     let rings = file.samples.len() / 2 - file.tail_start;
                     assert!(rings > 4000, "{name}");
@@ -320,9 +321,15 @@ fn a_new_time_signature_or_tempo_counts_from_its_frame() {
         let knobs = [&lfo[..], &more].concat();
         let live = played(&plan, &knobs, 0);
         let processors = synth(&knobs);
-        let file = render_offline_with(&plan, processors, 0..8 * BEAT, Tail::Stopped, RATE, |_| {
-            true
-        });
+        let file = render_offline_with(
+            &plan,
+            processors,
+            0..8 * BEAT,
+            Tail::Stopped,
+            0,
+            RATE,
+            |_| true,
+        );
         let same = file.samples.iter().zip(&live).take_while(|(a, b)| a == b);
         assert_eq!(same.count(), live.len(), "{note}");
     }

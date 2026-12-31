@@ -47,7 +47,7 @@ use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
 use crate::timeline::viewport::{Extent, FormerViews, TRACK_HEIGHT, Viewport, ZoomLevels};
-use crate::widgets;
+use crate::widgets::{self, CtrlOfPress};
 
 pub const HEADER_WIDTH: f32 = 250.0;
 pub const RULER_HEIGHT: f32 = 38.0;
@@ -56,8 +56,8 @@ pub const RULER_HEIGHT: f32 = 38.0;
 /// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
 
-/// From this far aside, a drag of regions, notes, flex markers or points is about time or length.
-/// Closer, it is one up or down, or a slip. Global tracks and the Cycle range have no such rule.
+/// From this far aside, a drag is about time or length. Closer, it is one up or down, or a slip.
+/// Song sections, signatures and the tempo have no such rule.
 pub const SIDEWAYS: f32 = 4.0;
 
 /// What a press in the lanes does.
@@ -88,6 +88,8 @@ pub struct Timeline {
     /// Since the last copy, in this order.
     pub pasted: Vec<Pasted>,
     pub before_drag: Selection,
+    /// Of the last press.
+    ctrl: CtrlOfPress,
     /// The regions that were selected when the button went down on one of them. These move,
     /// whatever is selected meanwhile.
     held: Vec<ClipId>,
@@ -291,6 +293,7 @@ impl Timeline {
             clipboard: Clipboard::default(),
             pasted: Vec::new(),
             before_drag: Selection::default(),
+            ctrl: CtrlOfPress::default(),
             held: Vec::new(),
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
@@ -435,7 +438,8 @@ impl Timeline {
         }
         // The rows can have moved under a still pointer, and those of the lanes are only laid out
         // after this if the same change also selected something.
-        if matches!(self.gesture, Some(Gesture::Region(_))) {
+        if let Some(Gesture::Region(drag)) = &mut self.gesture {
+            drag.other_regions_end = None;
             self.layout_lanes(cx);
             self.follow_pointer(cx);
         }
@@ -571,7 +575,7 @@ impl Timeline {
             .scrolled_at
             .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
         if event.touch_phase == TouchPhase::Started || paused {
-            self.scroll_zooms = event.modifiers.control && event.modifiers.alt;
+            self.scroll_zooms = widgets::wheel_zooms(event.modifiers);
         }
         self.scrolled_at = Some(Instant::now());
 
@@ -580,7 +584,8 @@ impl Timeline {
         let extent = self.extent(cx);
         if self.scroll_zooms {
             let x = self.lane_position(event.position).x;
-            self.viewport.zoom_by_way(x.into(), dy, extent);
+            self.viewport
+                .zoom_by_way(x.into(), widgets::wheel_zoom(event), extent);
         } else {
             self.viewport.pan(dx, dy, extent);
             // Otherwise the view would jump back at once.
@@ -751,17 +756,12 @@ impl Timeline {
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
         let strip = self.areas.strip_at(position);
-        let toggle = Modifiers {
-            alt: true,
-            platform: true,
-            ..Modifiers::default()
-        };
         if zooms {
             self.gesture = Some(Gesture::Zoom {
                 pressed: position,
                 now: position,
             });
-        } else if event.modifiers == toggle
+        } else if Self::has_autopunch_keys(event.modifiers, cx)
             && (strip.is_some() || self.areas.seek.contains(&position))
         {
             self.toggle_autopunch(cx);
@@ -787,6 +787,24 @@ impl Timeline {
         } else if position.x < self.areas.lanes.left() && !self.press_global_header(position, cx) {
             self.press_tools(position, window, cx);
         }
+        self.ctrl = match &self.gesture {
+            // In the ruler it means nothing else.
+            Some(Gesture::Playhead { .. } | Gesture::Range(_)) => CtrlOfPress::default(),
+            // As on the Mac, it has asked for these together with Shift.
+            Some(Gesture::Region(drag)) if event.modifiers.shift && drag.sets_fade() => {
+                CtrlOfPress::default()
+            }
+            Some(Gesture::Curve(drag)) if event.modifiers.shift && drag.bends_line() => {
+                CtrlOfPress::default()
+            }
+            _ => CtrlOfPress::new(event.modifiers),
+        };
+        cx.notify();
+    }
+
+    /// Also while the pointer stands still.
+    pub fn keys_changed(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        self.ctrl.leave_out(modifiers);
         cx.notify();
     }
 
@@ -856,12 +874,54 @@ impl Timeline {
             let start = self.snapped_tick_under(at, Modifiers::default(), cx);
             Popup::Lane(track.map(|track| (track, start)))
         };
+        self.show_context_menu(popup, at, window, cx);
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A selected marker or point does not mean the track that is selected, too.
+        let has_other = self.globals.has_any_selected() || self.automation.has_selection();
+        if self.gesture.is_some() || has_other {
+            return;
+        }
+        let w = self.document.read(cx);
+        let selected = w.selection();
+        let region = selected.regions.iter().find_map(|&id| w.project().clip(id));
+        let track = region.map(|clip| clip.track).or(selected.track);
+        let Some(row) = track.and_then(|id| self.visible_row(id, cx)) else {
+            return;
+        };
+        let lane = self.lane_bounds(row);
+        let (popup, x, visible) = match region {
+            Some(clip) => {
+                let middle = (clip.start as f64 + clip.end() as f64) / 2.0;
+                let x = lane.left() + px(self.viewport.x_of(middle));
+                (Popup::Region, x, self.areas.lanes)
+            }
+            None => (
+                Popup::Track,
+                self.areas.headers.center().x,
+                self.areas.headers,
+            ),
+        };
+        // The selection can be out of sight or covered by another region.
+        let at = crate::app_menu::menu_position(point(x, lane.center().y), visible);
+        self.show_context_menu(popup, at, window, cx);
+    }
+
+    fn show_context_menu(
+        &mut self,
+        popup: Popup,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus.focus(window, cx);
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
         cx.emit(OpenMenu { popup, at });
         cx.notify();
-        true
     }
 
     // A release after undo must not write the old preview over the restored values.
@@ -932,6 +992,10 @@ impl Timeline {
             }
             return;
         };
+        let event = &MouseMoveEvent {
+            modifiers: self.ctrl.leave_out(event.modifiers),
+            ..event.clone()
+        };
         let gesture = match gesture {
             Gesture::Gain(drag) => Gesture::Gain(self.move_gain(drag, event, cx)),
             Gesture::Region(drag) => {
@@ -999,6 +1063,10 @@ impl Timeline {
         clips.filter(|c| !c.muted).map(|c| c.track).collect()
     }
 
+    fn has_autopunch_keys(m: Modifiers, cx: &App) -> bool {
+        m.alt && m.secondary(cx) && m.number_of_modifiers() == 2
+    }
+
     pub fn cursor_over(
         &self,
         position: Point<Pixels>,
@@ -1009,6 +1077,11 @@ impl Timeline {
             Some(CursorStyle::Crosshair)
         } else if modifiers == Modifiers::alt() && self.areas.seek.contains(&position) {
             Some(CursorStyle::ResizeUpDown)
+        } else if cfg!(not(target_os = "macos"))
+            && Self::has_autopunch_keys(modifiers, cx)
+            && (self.areas.strip_at(position).is_some() || self.areas.seek.contains(&position))
+        {
+            None
         } else if let Some(strip) = self.areas.strip_at(position) {
             self.range_cursor(strip, position)
         } else if self.areas.globals.contains(&position) {

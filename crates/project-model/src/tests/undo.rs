@@ -755,6 +755,129 @@ fn a_chord_stays_if_the_one_before_it_cannot_come_back() {
     assert_eq!(anna.project().chord_at(0).unwrap().id, new);
 }
 
+#[test]
+fn undoing_a_deletion_brings_back_a_chord_after_redoing_a_partial_undo() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let chord = crate::Chord::parse("C").unwrap();
+    let (ids, (id, marker)) = as_agent(anna, |e| {
+        e.group("Arrange", |e| {
+            e.begin_action("add_chord");
+            let id = e.add_chord(0, Some(BAR), chord)?;
+            e.begin_action("delete_chord");
+            e.delete_chords(&[id])?;
+            e.begin_action("add_marker");
+            let marker = e.add_marker(BAR, "Verse")?;
+            e.begin_action("add_marker");
+            e.add_marker(2 * BAR, "End")?;
+            Ok((id, marker))
+        })
+        .unwrap()
+    });
+    let ok = |_: &_| Ok(());
+    anna.undo_agent_actions(&ids, agent(2), &[1], &[4], ok)
+        .unwrap();
+    band.sync_all();
+    band.editors[1].rename_marker(marker, "Bridge").unwrap();
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let left = anna.undo_agent_partly(&ids, agent(3), 1, ok).unwrap();
+    assert!(left.iter().any(|(_, why)| why.contains("Ben")), "{left:?}");
+    let receipt = anna.history().last().unwrap().id;
+    anna.undo_agent_changes(&[receipt], agent(4), 3).unwrap();
+    assert!(anna.project().chords().is_empty());
+    let undone: Vec<_> = anna
+        .actions_of(ids[0])
+        .iter()
+        .map(|a| a.is_undone)
+        .collect();
+    assert_eq!(undone, [false, false, false, true]);
+    anna.undo_agent_actions(&ids, agent(5), &[1], &[2], ok)
+        .unwrap();
+    assert_eq!(anna.project().chord_at(0).unwrap().id, id);
+    band.sync_all();
+    assert_eq!(band.editors[1].project().chord_at(0).unwrap().id, id);
+}
+
+#[test]
+fn a_combined_undo_names_the_action_that_deleted_the_destination_track() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let [from, to_track] =
+        ["Keys", "Bass"].map(|name| anna.add_track(TrackKind::Instrument, name, None).unwrap());
+    let clip = anna.add_midi_clip(from, 0, BAR, "Verse").unwrap();
+    band.sync_all();
+
+    let (ids, ()) = as_agent(&mut band.editors[0], |e| {
+        e.group("Delete", |e| {
+            e.begin_action("delete_track");
+            e.delete_tracks(&[to_track])?;
+            e.begin_action("delete_regions");
+            e.delete_clips(&[clip])
+        })
+        .unwrap();
+    });
+    band.editors[1]
+        .move_clips(&[to(clip, to_track, 0)])
+        .unwrap();
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let before = (anna.document().clone(), anna.history_len());
+    let why = anna
+        .undo_agent_actions(&ids, agent(2), &[1], &[1, 2], |_| Ok(()))
+        .unwrap_err();
+    assert!(
+        matches!(&why, EditError::UndoBlocked { who, what, blocking: Some(id), .. }
+            if *id == ids[0] && who == "Step 1 (action 1)"
+                && what.contains("has deleted the track of the region “Verse”")),
+        "{why}"
+    );
+    assert_eq!((anna.document(), anna.history_len()), (&before.0, before.1));
+}
+
+#[test]
+fn undo_advice_names_the_collaborator_who_blocks_the_combination() {
+    let mut band = Band::new(2);
+    let (ids, clip) = as_agent(&mut band.editors[0], |e| {
+        e.group("Arrange", |e| {
+            e.begin_action("add_track");
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.begin_action("add_region");
+            e.add_midi_clip(track, 0, BAR, "Verse")
+        })
+        .unwrap()
+    });
+    band.sync_all();
+    band.editors[1].rename_clips(&[clip], "Bridge").unwrap();
+    let edit = band.editors[1].history().last().unwrap().id;
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let before = (anna.document().clone(), anna.history_len());
+    let mut why = anna
+        .undo_agent_actions(&ids, agent(2), &[1], &[1], |_| Ok(()))
+        .unwrap_err();
+    if let EditError::UndoBlocked { what, .. } = &why
+        && what.contains("Use actions:[1, 2]")
+    {
+        assert!(
+            what.contains("Other edits may also block the undo."),
+            "{why}"
+        );
+        why = anna
+            .undo_agent_actions(&ids, agent(3), &[1], &[1, 2], |_| Ok(()))
+            .unwrap_err();
+    }
+    assert!(
+        matches!(&why, EditError::UndoBlocked { who, what, blocking: Some(id), .. }
+            if *id == edit && who == "Ben" && what.contains("the region “Bridge”")),
+        "{why}"
+    );
+    assert_eq!((anna.document(), anna.history_len()), (&before.0, before.1));
+}
+
 /// The old region would play together with the one that has replaced it, also if the agent
 /// had put it somewhere else before deleting it.
 #[test]

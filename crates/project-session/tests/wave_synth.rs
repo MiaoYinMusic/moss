@@ -1854,13 +1854,18 @@ fn an_unreadable_file_is_left_alone() {
     let whole = std::fs::read(file(&rig, "A")).unwrap();
     let newer = [b"moss preset 2\n", &whole[14..]].concat();
     let torn = whole[..whole.len() - 9].to_vec();
+    let damaged = if cfg!(windows) {
+        "“B” is damaged. Move it to the Recycle Bin."
+    } else {
+        "“B” is damaged. Move it to the Trash."
+    };
     for (bytes, say) in [
         (
             newer,
             "“B” comes from a newer version of Moss. Update Moss and try again.",
         ),
-        (torn, "“B” is damaged. Move it to the Trash."),
-        (vec![0xff; 9], "“B” is damaged. Move it to the Trash."),
+        (torn, damaged),
+        (vec![0xff; 9], damaged),
     ] {
         let path = file(&rig, "B");
         std::fs::write(&path, &bytes).unwrap();

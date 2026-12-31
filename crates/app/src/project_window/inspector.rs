@@ -838,7 +838,7 @@ impl Inspector {
                     .when(colour.is_none(), |d| {
                         d.child(icon(Icon::Reset, 10.0, theme::text()))
                     })
-                    .tooltip(move |_, cx| cx.new(|_| widgets::Tip(tip.into())).into())
+                    .tooltip(widgets::tip(tip))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.emit(RegionEvent::SetColour {
                             regions: this.ids(),
@@ -922,12 +922,16 @@ impl Inspector {
 
     fn quantize_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.menu else { return };
-        cx.stop_propagation();
+        widgets::keep_key(&e.keystroke, cx);
         match menu.keys.press(e, &[true; Quantize::ALL.len()], cx) {
             Some(MenuKey::Choose(line)) => self.close_quantize(Some(Quantize::ALL[line]), w, cx),
             Some(MenuKey::Close) => self.close_quantize(None, w, cx),
             None => cx.notify(),
         }
+    }
+
+    pub(super) fn shows_popup(&self, cx: &App) -> bool {
+        self.menu.is_some() || self.mixer.read(cx).shows_menu(cx)
     }
 
     fn quantize_menu(&self, menu: &QuantizeMenu, cx: &Context<Self>) -> Div {

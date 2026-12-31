@@ -7,7 +7,7 @@
 **Click + above the track headers or press ⌥⌘N, choose a card and click Create.** The new tracks go below the selected track. One ⌘Z removes all of them, with their instruments. A song without tracks shows the same cards in the Tracks area. The [key commands](../guide/key-commands.md) choose and create without the mouse.
 
 - **Instrument** lists Moss’s own instruments and your plug-ins, with the same [stars and groups](instruments-and-routing.md#favorites-and-plug-in-groups) as the slot menu. Type to search. Leave it at Empty to choose later. A single new instrument opens its window.
-- **Input** shows what the input device in Settings offers. If you leave it alone, the track follows Settings. If the input that you chose is gone when you click Create, Moss makes no track and says so.
+- **Input** shows what the input device in Settings offers. Settings → Audio → Test Input shows the level of each one, and says what to check if none of them moves. If you leave it alone, the track follows Settings. If the input that you chose is gone when you click Create, Moss makes no track and says so.
 - **Details** has the name, color, output, number of tracks, Input Monitoring and Record Enable. Moss remembers on this Mac whether it is unfolded. An output that you chose there, Input Monitoring and Record Enable do not count while Details is folded. The output of a bus is on its card.
 - **Several tracks at once** can be up to 64. Tracks called Vocal become Vocal 1, Vocal 2 and so on. Audio tracks get inputs side by side. If there are too few, Moss says so. The other tracks then follow the input in Settings, and Input Monitoring and Record Enable stay off for them.
 
@@ -39,7 +39,7 @@
 - Stereo Out always exists. You cannot delete it. Tracks without an explicit output feed the nearest enclosing Summing Stack or, outside one, Stereo Out.
 - Mute silences all three kinds of send.
 - Each track has up to 8 sends. As in Logic, new sends start at −∞.
-- **Routing cannot form a loop.** Moss rejects the edit. If simultaneous edits complete a loop, Moss breaks it at one point by a fixed rule. Once the server order arrives, Moss rolls back the later step and tells its author.
+- **Routing cannot form a loop.** When you add a send or change its destination in the Mixer, Moss skips other linked strips that would form a loop. Moss rejects the edit if the strip you click would form a loop. If simultaneous edits complete a loop, Moss breaks it at one point by a fixed rule. Once the server order arrives, Moss rolls back the later step and tells its author.
 - Delete a bus and the tracks feeding it switch to the nearest enclosing Summing Stack or to Stereo Out. Sends to the bus fall silent. Undo restores both.
 - **Solo** affects only you. Moss keeps paths downstream from the soloed track and upstream paths that feed it. Solo a vocal and you still hear its reverb. Solo the reverb and you hear only the reverb.
 - Delay compensation follows each path. Where signals meet, earlier arrivals wait for later ones.
@@ -56,7 +56,7 @@ On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because t
 
 The **Presets** button in the panel header of an instrument or effect of Moss names the preset that is there, also after Undo or when somebody else has loaded another one. It adds “(Edited)” if some knobs are elsewhere, and says Presets if no preset is close or two are equally close.
 
-**Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.14 and older, EQ and Gain only if they do something that it cannot do. The files that Moss renders for others then do not fit both versions. Whoever still has the older one hears the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
+**Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.14 and older, EQ and Gain only if they do something that it cannot do. Whoever still has the older one hears the file that Moss renders for others with the new sound, but the instruments and effects that run on that computer with the old one. Behind a Sampler whose LFOs or random values move something, or with settings of its samples that the older version does not know, and behind an EQ with a side chain that it does not listen to, that version finds no file and plays the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
 
 ### Compressor, Limiter, Gate and Gain
 
@@ -222,10 +222,10 @@ Moving or copying by whole bars, looping a region or splitting it in place can r
 
 **While a new render is pending**, after an edit or while the owner is offline, Moss tries these in order.
 
-1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name. Behind an instrument of Moss, it takes only a file with the notes and knobs of now, as one from Moss 0.2.13 can be.
+1. An older file of this region, if the only change lies behind the end of a region, for example in a curve, or if a device of Moss sounds different since then. Otherwise the matching passage from an older file of the same recording with the same effects, adjusted for the current gain. Moss shows Older sound before the region name.
 2. Audio without the missing effects. Later effects still run. Moss shows Without effects before the region name. Hover over the region to identify the missing plug-in. The region keeps playing.
 
-Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when it matches exactly, your plug-in windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.
+Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when your plug-ins are in it as they are now (changes that lie only behind the end of a region do not count), their windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.
 
 A rendered file enters partway down the strip. It skips effects already in the file and passes through later effects as usual. Playback compensates for the earlier latency.
 
@@ -246,7 +246,7 @@ A frozen track plays an audio file of its sound in front of the fader. Its plug-
 - Fader, pan, mute, solo and sends stay live, with their automation. So do groups and buses.
 - Moss refuses changes to the regions, notes, plug-ins and plug-in automation of a frozen track. The message offers Unfreeze. In the mixer the plug-ins look bypassed and don’t open. You can still copy regions from a frozen track with ⌥-drag, and edit muted regions.
 - What its [side chains](instruments-and-routing.md#side-chains) hear is in the file, so a kick still ducks a frozen bass. You can go on editing the kick. An EQ listens only with a bell or shelf that has a Range, also one from a curve. Without it, such an edit leaves the bass frozen.
-- When a collaborator, an undo, a new tempo or an edit of the kick changes the sound of the track, it plays live again and Moss tells you. Click Freeze Again in the message or choose Track → Freeze Changed Tracks. Both take every track that has changed. Moss never freezes by itself.
+- When a collaborator, an undo, a new tempo or an edit of the kick changes the track’s sound, Moss marks it **Changed**. It returns to live playback once that sound is ready. If Undo makes a retained freeze file match again, Moss can return the track to **Frozen** once the file is in memory and the track is ready and idle. To render new files for tracks that are still changed, click **Freeze Again** in the message or choose **Track → Freeze Changed Tracks**. When none are left, the button goes away.
 - Freezing applies only to your copy of the project. The others don’t notice it. The file stays in the project folder until you unfreeze the track, or edit it after it plays live again.
 - Moss can’t freeze a track without unmuted regions or longer than an hour, with more than one instrument output in use or with a plug-in that is missing here. Turn off Record Enable and Input Monitoring first.
 

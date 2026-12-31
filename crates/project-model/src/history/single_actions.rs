@@ -57,15 +57,24 @@ fn origin(writers: &Writers, write: &Write, gone: &BTreeSet<usize>) -> Option<us
         let mut all = all.into_iter().flatten().rev();
         all.find(|(i, value)| is_it(*i, value)).map(|(i, _)| *i)
     };
-    // What has moved with its section has another value. A birth is undone by a deletion.
+    let birth = || {
+        let all = writers.get(&(write.object, Field::BIRTH))?;
+        Some(all.last()?.0)
+    };
+    // What has moved with its section has another value.
     last(&|i, value| *value == write.value && !gone.contains(&i))
+        // An undone birth can write a deletion even if the action that deleted it is gone too.
+        .or_else(|| {
+            write
+                .deletes()
+                .then(birth)
+                .flatten()
+                .filter(|i| gone.contains(i))
+        })
         .or_else(|| last(&|_, value| *value == write.value))
         .or_else(|| last(&|i, _| !gone.contains(&i)))
         .or_else(|| last(&|_, _| true))
-        .or_else(|| {
-            let birth = writers.get(&(write.object, Field::BIRTH));
-            birth.and_then(|all| Some(all.last()?.0))
-        })
+        .or_else(birth)
 }
 
 impl Apart {
@@ -109,19 +118,25 @@ impl Apart {
     }
 
     /// Names the step here if something in the copy was in the way.
-    fn error_here(&self, error: EditError) -> EditError {
+    fn error_here(&self, error: EditError, agent: bool) -> EditError {
         match error {
             EditError::UndoBlocked {
                 label,
-                who,
+                mut who,
                 what,
-                blocking,
-            } => EditError::UndoBlocked {
-                label,
-                who,
-                what,
-                blocking: blocking.map(|id| self.back(id).0),
-            },
+                blocking: Some(blocking),
+            } => {
+                let (id, action) = self.back(blocking);
+                if agent && let Some(i) = action {
+                    who.push_str(&format!(" (action {})", i + 1));
+                }
+                EditError::UndoBlocked {
+                    label,
+                    who,
+                    what,
+                    blocking: Some(id),
+                }
+            }
             error => error,
         }
     }
@@ -348,9 +363,14 @@ impl Editor {
         let (search, start) = (Instant::now(), copy.history.steps.len());
         // The first reason, and all actions that would have to go as well.
         let mut first = None;
-        let refused = |(i, what): (usize, String), gone: &BTreeSet<usize>| {
+        let refused = |(i, what): &(usize, String), gone: &BTreeSet<usize>, timed_out| {
             let all: Vec<_> = gone.iter().map(|i| i + 1).collect();
-            let what = format!("{what}. Use actions:{all:?} to undo them together.");
+            let caveat = if timed_out {
+                " Other edits may also block the undo."
+            } else {
+                ""
+            };
+            let what = format!("{what}. Use actions:{all:?} to undo them together.{caveat}");
             refuse(format!("action {}", i + 1), what)
         };
         let notices = loop {
@@ -365,8 +385,10 @@ impl Editor {
             }
             now.sort_unstable_by(|a, b| b.cmp(a));
             let error = match copy.undo_steps(&now, &label, by, &HashSet::new(), unchecked) {
-                Ok(notices) if first.is_none() => break notices,
-                Ok(_) => EditError::NothingToUndo,
+                Ok(notices) => match &first {
+                    Some(first) => return Err(refused(first, &gone, false)),
+                    None => break notices,
+                },
                 Err(error) => error,
             };
             if let EditError::UndoBlocked {
@@ -383,15 +405,13 @@ impl Editor {
                     return Err(refuse(format!("action {}", i + 1), what));
                 }
                 gone.insert(i);
-                first.get_or_insert((i, what.clone()));
-                if search.elapsed() <= SEARCH {
-                    continue;
+                let first = first.get_or_insert_with(|| (i, what.clone()));
+                if search.elapsed() > SEARCH {
+                    return Err(refused(first, &gone, true));
                 }
+                continue;
             }
-            return Err(match first {
-                Some(first) => refused(first, &gone),
-                None => apart.error_here(error),
-            });
+            return Err(apart.error_here(error, true));
         };
         let made = copy.history.steps.drain(start..).next();
         if let Some(made) = made {
@@ -481,7 +501,8 @@ impl Editor {
     ) -> Result<R, EditError> {
         let mut copy = self.taken_apart(apart);
         let start = copy.history.steps.len();
-        let result = undo(&mut copy).map_err(|error| apart.error_here(error))?;
+        let result =
+            undo(&mut copy).map_err(|error| apart.error_here(error, self.agent.is_some()))?;
         let made = copy.history.steps.drain(start..).next();
         if let Some(made) = made {
             self.take_over(apart, made.change, check)?;

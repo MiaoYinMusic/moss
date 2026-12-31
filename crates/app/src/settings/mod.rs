@@ -17,6 +17,8 @@ use moss_project_model::{
 use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
 use moss_ui_kit::words::{self, Text};
 
+use crate::interface_size;
+
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 pub const COLORS: usize = crate::widgets::theme::TRACK_COLOURS;
 pub const DELAYS: std::ops::RangeInclusive<i32> = -5000..=5000;
@@ -113,6 +115,8 @@ pub struct Settings {
     /// The code of a language, also one that only another Moss knows. None is that of the
     /// computer.
     pub language: Option<String>,
+    /// One of [`interface_size::SIZES`].
+    pub interface_size: u16,
     pub agents: bool,
     pub update_by_itself: bool,
     /// Whether the New Track window shows its Details.
@@ -141,6 +145,7 @@ impl Default for Settings {
             name: first_name(),
             color: None,
             language: None,
+            interface_size: interface_size::USUAL,
             agents: false,
             update_by_itself: true,
             new_track_details: false,
@@ -210,6 +215,12 @@ fn has_no_locale(var: impl Fn(&str) -> Option<String>) -> bool {
 pub fn start_language(computer: Vec<String>, folder: Option<&Path>) {
     words::follow(computer);
     words::start(words::chosen(folder.and_then(language).as_deref()));
+}
+
+/// For the only window that can open before Moss has read the rest of the settings.
+pub fn interface_size(folder: &Path) -> Option<u16> {
+    let text = fs::read_to_string(folder.join(FILE)).ok()?;
+    Some(Settings::parse(&text)?.interface_size)
 }
 
 /// It repairs nothing.
@@ -318,6 +329,7 @@ impl Settings {
             format!("midi.keyboard_transpose = {}", self.keyboard_transpose),
             format!("call.hear = {}", self.hears_call),
             format!("me.name = {}", quote(&self.name)),
+            format!("interface.size = {}", self.interface_size),
             format!("agents.enabled = {}", self.agents),
             format!("updates.automatic = {}", self.update_by_itself),
             format!("new_track.details = {}", self.new_track_details),
@@ -404,6 +416,12 @@ impl Settings {
                 "call.input" => settings.call_input = input_channels(value),
                 "me.name" => settings.name = unquote(value)?,
                 "language" => settings.language = Some(value.to_owned()),
+                "interface.size" => {
+                    let percent = value.parse().ok();
+                    settings.interface_size = percent
+                        .filter(|it| interface_size::SIZES.contains(it))
+                        .unwrap_or(interface_size::USUAL);
+                }
                 "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
                 "new_track.details" => settings.new_track_details = value.parse().unwrap_or(false),
@@ -674,6 +692,32 @@ call.hear = false",
         fs::write(dir.join(FILE), "language = zh-Hans\nbroken").unwrap();
         assert_eq!(language(&dir), None);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_size_of_the_interface_is_kept_and_an_unknown_one_is_the_usual_one() {
+        let dir = no_folder();
+        assert_eq!(interface_size(&dir), None);
+        assert_eq!(Settings::default().interface_size, 100);
+        for (text, percent) in [
+            ("150", 150),
+            ("200", 200),
+            ("100", 100),
+            ("400", 100),
+            ("0", 100),
+            ("-150", 100),
+            ("large", 100),
+            ("", 100),
+        ] {
+            let settings = Settings::parse(&format!("interface.size = {text}")).unwrap();
+            // Windows has only one.
+            let percent = if cfg!(windows) { 100 } else { percent };
+            assert_eq!(settings.interface_size, percent, "{text}");
+            settings.save(&dir).unwrap();
+            assert_eq!(Settings::load(&dir).unwrap(), (settings, None));
+            assert_eq!(interface_size(&dir), Some(percent));
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

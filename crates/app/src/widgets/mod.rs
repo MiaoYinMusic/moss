@@ -10,7 +10,8 @@ use gpui::{
     ClickEvent, Div, FontWeight, MouseButton, Pixels, Point, Size, Stateful, deferred, div, point,
     prelude::*, px,
 };
-pub use menus::{MenuLine, Menus};
+pub(crate) use menus::menu_strip_is_open;
+pub use menus::{MenuLine, Menus, hide_tip_while_menu_is_open, tip};
 pub use moss_ui_kit::*;
 #[allow(unused_imports)]
 pub use motion::Scales;
@@ -42,11 +43,11 @@ pub fn moves_window(bar: Stateful<Div>) -> Stateful<Div> {
         })
 }
 
-/// For what an item of the menus can open. Linux has the menus in the window, and the Enter that has
-/// run the item there is not for this until it comes up.
+/// For what an item of the menus can open. On Windows and Linux, keep Enter with the
+/// menu that ran the item until the key comes up.
 pub fn without_menu_key(root: Div) -> Div {
-    #[cfg(target_os = "linux")]
-    let root = crate::app_menu_linux::without_menu_key(root);
+    #[cfg(not(target_os = "macos"))]
+    let root = crate::app_menu::without_menu_key(root);
     root
 }
 

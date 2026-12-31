@@ -497,8 +497,10 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
-        // As the tabs in other windows of the Mac.
-        if key.key == "tab" && key.modifiers.control {
+        if key.key == "tab"
+            && key.modifiers.control
+            && (cfg!(target_os = "macos") || !key.modifiers.alt && !key.modifiers.platform)
+        {
             let pages = [Page::Sound, Page::Effects, Page::Matrix];
             let now = pages.iter().position(|page| *page == self.wave.page);
             let on = if key.modifiers.shift { 2 } else { 1 };

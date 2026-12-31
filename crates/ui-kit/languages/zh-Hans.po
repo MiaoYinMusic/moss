@@ -26,12 +26,15 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
-msgid "/{division} triplet"
-msgstr "/{division} 三连音"
+msgid "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and covers every position of /{division}."
+msgstr "/{division} 不适合 {signature}，所以只在每一拍画线。\n/{finer} 适合，并且包含 /{division} 的每一个位置。"
 
 msgid "1 file of this song has not come. Perhaps nobody who is here has it."
 msgid_plural "{n} files of this song have not come. Perhaps nobody who is here has them."
 msgstr[0] "这首歌还有 {n} 个文件没有传到，可能在线的人都没有。"
+
+msgid "1/128 Triplet"
+msgstr "1/128 三连音"
 
 msgid "1/16 Triplet"
 msgstr "1/16 三连音"
@@ -41,6 +44,9 @@ msgstr "1/32 三连音"
 
 msgid "1/4 Triplet"
 msgstr "1/4 三连音"
+
+msgid "1/64 Triplet"
+msgstr "1/64 三连音"
 
 msgid "1/8 Triplet"
 msgstr "1/8 三连音"
@@ -1341,8 +1347,8 @@ msgstr "选取服务器…"
 msgid "Choose Share again when you reopen this project."
 msgstr "重新打开这个项目后，请再次选取“共享”。"
 
-msgid "Choose Together. Others join automatically unless they’re playing or recording."
-msgstr "选“一起”，其他人会自动加入，正在播放或录音的人除外。"
+msgid "Choose Together. Others in Main join automatically unless they’re playing or recording."
+msgstr "选“一起”，主版本里的其他人会自动加入，正在播放或录音的人除外。"
 
 msgid "Choose a Compressor."
 msgstr "请选取一个 Compressor。"
@@ -2106,6 +2112,9 @@ msgstr "要删除 {tracks} 和 {regions} 吗？"
 msgid "Delete “{name}”"
 msgstr "删除“{name}”"
 
+msgid "Deleted"
+msgstr "已删除"
+
 msgid "Deleted Alternatives"
 msgstr "已删除的备选"
 
@@ -2184,6 +2193,9 @@ msgstr "等份"
 
 msgid "Division"
 msgstr "等份"
+
+msgid "Do not fit {signature}"
+msgstr "不适合 {signature}"
 
 msgid "Do not hear {who}"
 msgstr "不听 {who} 说话"
@@ -2599,6 +2611,9 @@ msgstr "加入了服务器的人都能打开这个项目。"
 msgid "Example"
 msgstr "示例"
 
+msgid "Exit"
+msgstr "退出"
+
 msgid "Expected a Moss sharing server. Check the address and port."
 msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 
@@ -2937,6 +2952,9 @@ msgstr "频率"
 msgid "Frozen"
 msgstr "已冻结"
 
+msgid "Full Screen"
+msgstr "全屏"
+
 msgid "Functions"
 msgstr "功能"
 
@@ -3188,6 +3206,9 @@ msgstr "听 {who} 说话"
 msgctxt "preset"
 msgid "Held Pulse"
 msgstr "持续脉动"
+
+msgid "Help"
+msgstr "帮助"
 
 msgctxt "preset"
 msgid "Hi-Hat"
@@ -3461,6 +3482,9 @@ msgstr "更新乐器输出"
 
 msgid "Instrument bypassed."
 msgstr "乐器已旁通。"
+
+msgid "Interface Size"
+msgstr "界面大小"
 
 msgid "Interval"
 msgstr "间隔"
@@ -3776,6 +3800,9 @@ msgstr "语言 (Language)"
 msgctxt "preset"
 msgid "Lantern Rain"
 msgstr "灯雨"
+
+msgid "Larger sizes need a larger screen."
+msgstr "更大的界面需要更大的屏幕。"
 
 msgid "Last Played"
 msgstr "上次演奏"
@@ -4419,9 +4446,6 @@ msgstr "镜像"
 msgid "Missing"
 msgstr "缺失"
 
-msgid "Missing download."
-msgstr "收到的文件没有对应的下载。"
-
 msgid "Missing file request."
 msgstr "收到的文件没有对应的请求。"
 
@@ -4623,6 +4647,9 @@ msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。在�
 msgid "Moss could not put together what several people have edited there: {why}. It tries that again by itself."
 msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。Moss 会自动重试。"
 
+msgid "Moss could not read all interrupted recordings. The files stay in the project. Reopen the project to try again."
+msgstr "Moss 无法读取全部未完成的录音。文件仍保留在项目中。请重新打开项目再试。"
+
 msgid "Moss could not remember which files it has sent. Check your settings folder. {error}"
 msgstr "Moss 无法记住哪些文件已经传出去。请检查你的设置文件夹。{error}"
 
@@ -4796,6 +4823,9 @@ msgstr "Moss {version} 已准备好。它会在你退出后安装，也可以选
 msgid "Moss {version} is the newest version."
 msgstr "Moss {version} 已是最新版本。"
 
+msgid "Most late blocks on “{name}”"
+msgstr "超时最多的轨道是“{name}”"
+
 msgid "Mouth"
 msgstr "口形"
 
@@ -4807,6 +4837,9 @@ msgstr "移动自动化"
 
 msgid "Move Automation Point"
 msgstr "移动自动化点"
+
+msgid "Move Bundle to Recycle Bin"
+msgstr "将插件包移到回收站"
 
 msgid "Move Bundle to Trash"
 msgstr "将插件包移到废纸篓"
@@ -5323,6 +5356,9 @@ msgstr "还没有其他人加入这个项目，只有你这里有。"
 msgid "Nobody else is here right now."
 msgstr "现在没有其他人在线。"
 
+msgid "Nobody else is in Main right now."
+msgstr "主版本里现在没有其他人。"
+
 msgid "Nobody else plays together right now."
 msgstr "现在没有其他人选“一起”。"
 
@@ -5423,6 +5459,9 @@ msgstr "音符 {key}（{velocity}）"
 
 msgid "Note {key} up"
 msgstr "松开音符 {key}"
+
+msgid "Nothing arrives from the device, not even silence. Connect it again, or choose another input device."
+msgstr "没有从设备收到任何数据，连静音也没有。请重新连接，或选取其他输入设备。"
 
 msgid "Nothing comes from the input. Check whether the microphone is switched on, or choose another input in the settings."
 msgstr "输入没有信号。请检查麦克风是否已打开，或在设置中选取其他输入。"
@@ -5588,6 +5627,9 @@ msgstr "每个键一样响"
 
 msgid "One of its audio files is damaged."
 msgstr "它的一个音频文件已损坏。"
+
+msgid "One of your changes has a time that no clock shows. Choose File → Save As… and share the new project. Send a new invitation."
+msgstr "你有一项更改的时间不可能存在。请选取“文件 > 保存为…”，共享新的项目，并发送新的邀请。"
 
 msgid "One of {who}’s steps hasn’t been taken back yet. It does not fit together with a step of somebody else. {who}’s Moss takes it back as soon as it is connected and not recording. Until then, regions can be in the wrong place or play twice."
 msgstr "{who} 有一个步骤尚未收回。它与别人的步骤无法合在一起。{who} 的 Moss 连接上并且没有在录音时，会自动收回它。在那之前，片段的位置可能不对，或者会重复播放。"
@@ -6149,6 +6191,9 @@ msgstr "请先播放这一段。"
 
 msgid "Play together after this recording"
 msgstr "录完后一起播放"
+
+msgid "Play together with others in Main"
+msgstr "和主版本里的其他人一起播放"
 
 msgid "Play together with {names}"
 msgstr "和 {names} 一起播放"
@@ -7332,6 +7377,9 @@ msgstr "共享…"
 msgid "Sharing"
 msgstr "共享"
 
+msgid "Sharing has changed. Choose a session again."
+msgstr "共享状态已更改。请重新选取共享项目。"
+
 msgid "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This {computer} only."
 msgstr "共享设置没有保存。请在“设置 > 共享”中输入有效的服务器，或选取“仅这台 {computer}”。"
 
@@ -8297,6 +8345,12 @@ msgstr "当前的录音还没有传到服务器。"
 msgid "The desktop could not open its file chooser. {error}"
 msgstr "桌面环境无法打开文件选取器。{error}"
 
+msgid "The device sends no sound, or too little to see. Check the socket. Check the gain, and the phantom power (48 V) if the microphone needs it, also in the mixer app of the interface."
+msgstr "设备没有送来声音，或者声音太小，看不出来。请检查插口。再检查增益，麦克风需要幻象供电（48V）时，也看它是否已打开。这两项也可能在音频接口的混音 App 里。"
+
+msgid "The device sends no sound, or too little to see. Check the socket. Check the gain, and the phantom power (48 V) if the microphone needs it, also in the mixer app of the interface. Moss must be allowed in System Settings → Privacy & Security → Microphone."
+msgstr "设备没有送来声音，或者声音太小，看不出来。请检查插口。再检查增益，麦克风需要幻象供电（48V）时，也看它是否已打开。这两项也可能在音频接口的混音 App 里。还要在“系统设置 > 隐私与安全性 > 麦克风”中允许 Moss。"
+
 msgid "The disk did not confirm the last recording. Moss tries again. Check the disk."
 msgstr "磁盘没有确认上一次的录音。Moss 会再次尝试。请检查磁盘。"
 
@@ -8627,6 +8681,9 @@ msgstr "所选片段已静音。请先取消静音。"
 msgid "The selected tracks or regions are gone. Choose others."
 msgstr "所选的轨道或片段已经不在了。请选取其他的。"
 
+msgid "The server cannot read one of your changes. Update Moss, and then connect again."
+msgstr "服务器无法读取你的一项更改。请更新 Moss，然后重新连接。"
+
 msgid "The server file is damaged. Ask a collaborator to upload it again."
 msgstr "服务器上的文件已损坏。请让其他成员重新上传。"
 
@@ -8710,6 +8767,9 @@ msgstr "无法给模板重新命名"
 
 msgid "The template “{name}” comes from a newer version of Moss. Update Moss and try again."
 msgstr "模板“{name}”来自更高版本的 Moss。请更新 Moss，然后再试一次。"
+
+msgid "The template “{name}” is damaged. Move it to the Recycle Bin and save a new one."
+msgstr "模板“{name}”已损坏。请将它移到回收站，然后保存一个新的。"
 
 msgid "The template “{name}” is damaged. Move it to the Trash and save a new one."
 msgstr "模板“{name}”已损坏。请将它移到废纸篓，然后保存一个新的。"
@@ -8882,6 +8942,9 @@ msgstr "这段 MIDI 太长。请导出较短的选区。"
 
 msgid "This alternative is open. Open another one, and then delete it."
 msgstr "这个备选已打开。请先打开另一个备选，然后再删除它。"
+
+msgid "This alternative was deleted. You can keep working in it."
+msgstr "这个备选已删除。你仍可继续编辑。"
 
 msgid "This band does not follow the sound. Choose a bell or a shelf."
 msgstr "这个频段不会跟着声音动。请选取钟形或搁架。"
@@ -9846,6 +9909,9 @@ msgstr "宽度"
 
 msgid "Window"
 msgstr "窗口"
+
+msgid "Windows could not open its file dialog. {error}"
+msgstr "Windows 无法打开文件对话框。{error}"
 
 msgid "Windows keeps this name for itself. Enter another one."
 msgstr "Windows 保留了这个名称。请输入其他名称。"
@@ -10915,6 +10981,9 @@ msgstr "这个片段的内容缺失"
 msgid "the destination is full. Remove an audio effect first or choose another strip"
 msgstr "目标通道条已满。请先移除一个音频效果，或选择其他通道条"
 
+msgid "the file is larger than 2 GB"
+msgstr "这个文件超过 2 GB"
+
 msgctxt "lost"
 msgid "the file “{name}”"
 msgstr "文件“{name}”"
@@ -11193,6 +11262,9 @@ msgstr "这些分段是以不同速度录制的，只有片段打开“跟随速
 msgctxt "apart"
 msgid "they are stretched, reversed or follow the tempo differently"
 msgstr "它们的伸展、倒转或跟随速度的设置不同"
+
+msgid "this alternative has a time that no clock shows. Open another alternative first"
+msgstr "这个备选的时间不可能存在。请先打开另一个备选"
 
 msgid "this alternative is not in the project"
 msgstr "项目中没有这个备选"
@@ -11513,8 +11585,8 @@ msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位�
 msgid "{db} dB"
 msgstr "{db} dB"
 
-msgid "{device}\n{khz} kHz, {frames} frames, {ms} ms\n{dropouts} dropouts"
-msgstr "{device}\n{khz} kHz，{frames} 个采样，{ms} ms\n中断 {dropouts} 次"
+msgid "{device}\n{khz} kHz, {frames} frames, {ms} ms"
+msgstr "{device}\n{khz} kHz，{frames} 个采样，{ms} ms"
 
 msgid "{error} Check the free space on the disk, then freeze the track again."
 msgstr "{error}请检查磁盘的可用空间，然后重新冻结轨道。"
@@ -11700,6 +11772,10 @@ msgstr[0] "{n} 项更改等待发送"
 msgid "{n} channels"
 msgstr "{n} 个通道"
 
+msgid "{n} dropout"
+msgid_plural "{n} dropouts"
+msgstr[0] "中断 {n} 次"
+
 msgid "{n} file"
 msgid_plural "{n} files"
 msgstr[0] "{n} 个文件"
@@ -11714,6 +11790,10 @@ msgstr "{n} 个冻结轨道的声音有了变化，所以恢复为实时播放�
 msgid "{n} input"
 msgid_plural "{n} inputs"
 msgstr[0] "{n} 个输入"
+
+msgid "{n} late plug-in block"
+msgid_plural "{n} late plug-in blocks"
+msgstr[0] "插件处理超时 {n} 块"
 
 msgid "{n} plug-in"
 msgid_plural "{n} plug-ins"
@@ -11890,6 +11970,9 @@ msgstr "{who} 接手了“{track}”上的{items}。"
 msgid "{who} is recording on “{track}”. Wait until the recording is finished."
 msgstr "{who} 正在“{track}”上录音。请等录音结束。"
 
+msgid "{who} is recording, and has made an edit in Main that does not fit together with another one. Wait until they stop, and try again."
+msgstr "{who} 正在录音，对方在主版本中的一项编辑和另一项编辑有冲突。请等对方录完再试。"
+
 msgid "{who} is recording, and has made an edit in “{alternative}” that does not fit together with another one. Wait until they stop, and try again."
 msgstr "{who} 正在录音，对方在“{alternative}”中的一项编辑和另一项编辑有冲突。请等对方录完再试。"
 
@@ -12046,6 +12129,9 @@ msgstr "“{name}”已损坏"
 
 msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
 msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is damaged. Move it to the Recycle Bin."
+msgstr "“{name}”已损坏。请将它移到回收站。"
 
 msgid "“{name}” is damaged. Move it to the Trash."
 msgstr "“{name}”已损坏。请将它移到废纸篓。"

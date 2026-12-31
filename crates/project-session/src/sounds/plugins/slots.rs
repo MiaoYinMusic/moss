@@ -5,6 +5,8 @@
 
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
@@ -35,6 +37,7 @@ const _: () = assert!(EFFECTS == moss_project_model::Editor::MAX_AUDIO_EFFECTS);
 pub(in crate::sounds) struct Slots {
     pub revision: u64,
     stats: RefCell<BTreeMap<moss_plugin_host::PluginId, Stats>>,
+    late_by_track: BTreeMap<TrackId, Arc<AtomicU64>>,
     pub(in crate::sounds) unset_at_open: BTreeSet<SlotId>,
     /// These tracks play a file, so nothing of them runs here.
     frozen: BTreeSet<TrackId>,
@@ -423,14 +426,18 @@ impl Slots {
         let seats = leaving.chain(self.live.iter().map(|live| &live.seat));
         let mut taken: BTreeSet<_> = seats.filter_map(ProcessorConnection::place).collect();
         for live in &mut self.live {
-            if let ProcessorConnection::Waiting(_) = live.seat
-                && let Some(place) = live.wanted_place()
+            if let Some(place) = live.wanted_place()
+                && let ProcessorConnection::Waiting(processor) = &mut live.seat
                 && taken.insert(place)
             {
                 if self.gone.remove(&place.track) {
                     for index in 0..MAX_SLOTS {
                         engine.set_processor(key_of(place.track), index, None);
                     }
+                }
+                if live.device.plugin().is_some() {
+                    let counter = self.late_by_track.entry(place.track).or_default();
+                    processor.count_late_blocks_in(Arc::clone(counter));
                 }
                 live.seat.take(place, engine);
             }
@@ -515,6 +522,19 @@ impl Slots {
     pub fn timings(&self) -> impl Iterator<Item = Timing> {
         let running = self.live.iter().filter_map(|live| live.running());
         running.map(|running| running.plugin.timing())
+    }
+
+    pub fn plugin_dropouts(&self, project: &Project) -> (u64, Option<TrackId>) {
+        let (mut total, mut most, mut track) = (0, 0, None);
+        for (&id, blocks) in &self.late_by_track {
+            let blocks = blocks.load(Relaxed);
+            total += blocks;
+            if blocks > most && project.track(id).is_some() {
+                most = blocks;
+                track = Some(id);
+            }
+        }
+        (total, track)
     }
 
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
@@ -708,9 +728,9 @@ impl Slots {
     }
 
     /// See [`Sounds::unsaved_plugins`](crate::sounds::Sounds::unsaved_plugins).
-    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (SlotId, &str, &str)> {
         let unsaved = self.live.iter().filter(|live| live.owes_settings());
-        unsaved.map(|live| (live.device.name().to_owned(), live.track_name.clone()))
+        unsaved.map(|live| (live.slot, live.device.name(), live.track_name.as_str()))
     }
 
     /// See [`Sounds::song_changed`](crate::sounds::Sounds::song_changed).
@@ -797,6 +817,7 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
                     let slot = core.editor.project().slot(live.slot);
                     if slot.is_some_and(|slot| slot.state == Some(settings)) {
                         live.saved(settings);
+                        core.profile.plugin_saved(&core.editor, live.slot);
                     }
                 }
                 Err(error) => core.notice(SessionError::from(error).to_string()),
@@ -810,7 +831,10 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
                 save(&mut core.editor)
             };
             match result {
-                Ok(()) => live.saved(settings),
+                Ok(()) => {
+                    live.saved(settings);
+                    core.profile.plugin_saved(&core.editor, live.slot);
+                }
                 Err(error @ EditError::Disk(_)) => {
                     if live.not_saved(Instant::now()) {
                         core.notice(SessionError::from(error).to_string());

@@ -22,7 +22,7 @@ We call these scripts stories. A story’s name is its filename without the exte
 
 Find logs in `target/test-all/name.log` and screenshots and bounces in `target/test-all/name/`. Rerunning a check clears its previous output. If you set `CARGO_TARGET_DIR`, the runner uses that directory in place of `target`.
 
-For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300) and `MOSS_DRIVE_LANGUAGE` ([below](#texts-in-other-languages)). It builds a release binary before running stories. If the build fails, it skips the stories.
+For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300), `MOSS_DRIVE_LANGUAGE` ([below](#texts-in-other-languages)) and `MOSS_DRIVE_INTERFACE_SIZE` ([below](#a-larger-interface)). It builds a release binary before running stories. If the build fails, it skips the stories.
 
 Interrupting the runner stops the current check too. Each check and build has a one-hour limit. Inspect screenshots and any state the story does not check.
 
@@ -41,7 +41,7 @@ The script file must exist but can be empty. The launcher builds in release mode
 
 Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. Set `MOSS_DRIVE_TIMEOUT=600` to change the limit. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together. `run-one-window.sh` also takes `MOSS_DRIVE_VISIBLE=1` and `MOSS_DRIVE_STRICT=0`.
 
-You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window. A driven Moss speaks English, whatever the computer and its profile say. `--language zh-Hans` starts it in Chinese, and `--language settings` in the language that its profile names. `--language test` puts invisible marks around each text that was looked up, and `--language long` makes these texts 40% longer. Released versions of Moss do not have these two options.
+You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window. A driven Moss speaks English, whatever the computer and its profile say. `--language zh-Hans` starts it in Chinese, and `--language settings` in the language that its profile names. `--language test` puts invisible marks around each text that was looked up, and `--language long` makes these texts 40% longer. `--interface-size 150` writes that size into the settings of the profile first. Released versions of Moss do not have these options.
 
 Direct runs use a temporary profile unless you set `--profile` or `MOSS_DRIVE_SETTINGS`. New projects default to `Projects/` inside that profile, leaving `~/Music` alone.
 
@@ -69,6 +69,16 @@ Both launchers start Moss with this `--language`, except the first player of `la
 With `long`, look at the screenshots for texts that are cut off. This run checks nothing else.
 
 To add a text or a language, see [Languages of the window](../../../crates/ui-kit/languages/README.md).
+
+## A larger interface
+
+```sh
+MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh menus zoom gain templates
+```
+
+Both launchers start Moss with this `--interface-size`, one of 100, 110, 125, 150, 175 and 200. Scripts keep their coordinates, because these count in points of Moss. A hidden Moss then has a screen of 3840 × 2160 points, so each size fits. Its pictures have more pixels. Leave out the story `interface-size`, which begins at 100% and chooses by itself.
+
+A hidden Moss uses GPUI’s window system for tests, which cannot be wrapped. The driver sets the same scale and size there. What the wrapper itself converts is checked by the unit tests in `interface_size/tests.rs`. With `MOSS_DRIVE_VISIBLE=1` the wrapper takes part, but the clicks of a script go past it.
 
 ## Example
 
@@ -108,19 +118,19 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 - `offer 0.2.7 notes.md` opens the window that offers a new version, with the notes from this file beside the script.
 - A script sees no motion, so that no picture shows something halfway: a light that would slide is at its goal at once. `motion on` lets things move, `motion reduced` as with Reduce Motion in the system settings, and `motion off` stops that again. In a hidden window a picture takes no time of the motion, so `shot` and `wait 0.016` in turn show it frame by frame.
 - `size 1120,620` resizes the content area. `full-screen` goes to full screen and back, only in a visible window.
-- `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
+- `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Scripts always name the keys and modifiers of a Mac, also for the mouse. On Windows and Linux, Moss presses what stands in their place. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
 - `drag-file 700,200 loop.wav` holds a file over a place, as a drag from Finder does. `drop-file` lets go of it there, and `exit-file` takes it out of the window again.
 - `pinch target 0.25` zooms in like a trackpad gesture. A negative number zooms out.
 - `midi 60 90` presses key 60 of a pretended MIDI keyboard with velocity 90, and `midi 60 0` lets go of it. Settings → MIDI does not list this keyboard.
 - `project file` writes the complete project model, including what `state` rounds or leaves out.
 - Give `click`, `double`, `right`, `move`, `down` and `up` a target. Use `drag start end [modifiers] [milliseconds]` for a drag (default 160 ms). `scroll target dx dy` uses logical pixels. Modifiers include `cmd-shift`, `alt` and `ctrl`.
-- Targets include coordinates from the window’s top left (`162,250`), IDs (`#play`) and text (`"General"` in Settings). IDs and text target the center. Add an offset as in `#play+3,-2`. `text file` lists registered controls, text, left, top, width and height. Use coordinates for unregistered areas such as the custom timeline. Divide Retina screenshot coordinates by the scale factor. On Linux, the menus take the top 24 points of the project window and the start window. Coordinates begin below them, also in the list of `text`, so that stories have the same places as on a Mac. Screenshots show the menus, so subtract 24 from a height measured there. If an ID or text isn’t there yet, Moss looks again on every frame for up to 3 seconds before the command fails.
+- Targets include coordinates from the window’s top left (`162,250`), IDs (`#play`) and text (`"General"` in Settings). IDs and text target the center. Add an offset as in `#play+3,-2`. `text file` lists registered controls, text, left, top, width and height. Use coordinates for unregistered areas such as the custom timeline. Divide Retina screenshot coordinates by the scale factor. On Windows and Linux, the menus take the top 24 points of the project window and the start window. Coordinates begin below them, also in the list of `text`, so that stories have the same places as on a Mac. Screenshots show the menus, so subtract 24 from a height measured there. If an ID or text isn’t there yet, Moss looks again on every frame for up to 3 seconds before the command fails.
 - `wait 0.5` waits half a second. `wait-for` and `wait-gone` wait until a control appears or disappears. Give them `"text"`, `#id` or `#id "text"`, then the limit in seconds (default 5). The text only has to be part of the control’s text. With `0` they check once. `wait-state "text" [seconds]` waits until the output of `state` contains the text (default 15 seconds). `wait-state 3 "text"` waits until it occurs at least three times, and `wait-state 0 "text"` until it is gone. `wait-recorded` waits up to 15 seconds for recording, finishing and recovery to end. Check the expected takes or regions separately. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
 - `shot file.png` includes the pointer. `state file` writes the current project one line at a time in a fixed format. First come the project name, tempo and time signatures, keys, chords, tempo points, markers, arrangement sections, tracks (buses and main output last), routing, sends, automation curves, plug-ins, built-in effect controls, the names of the sound and the macros of a Wave Synth, regions, notes and controllers such as pitch bend and pedal. The `transport` line starts local state. This includes automation modes other than Read (`mode`), selections, audio devices, sharing status, calls (`call` and `caller`), people online, work in progress (`looking for plug-ins` until the list of plug-ins is complete or the search pauses), recent messages, and the size and place of the window (`window`, with the size that `size` takes). Only `MOSS_DRIVE_INCLUDE_INVITE=1` includes the invitation. The two-window runner removes it after reading.
 
   For two copies of the same project, only fields marked `here` can differ in the first part.
 - `clock file` writes local monotonic time in nanoseconds, the playhead position in ticks and playback status. `quit` exits directly. Use `key cmd-q` to see any prompts before quitting.
-- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
+- To check a narrow panel on its own, build Moss in release mode with `--features capture` or `--features drive`. Then run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
 - `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` tells how long a picture of the Wave Synth takes while a note sounds, with one window open and with ten.
 
 ## Two people
@@ -254,7 +264,7 @@ Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/
 
 ## Stories and screenshots
 
-Run one story with `scripts/test-all.sh story-name`. For two-player stories, look in each player’s directory.
+Run one story with `scripts/test-all.sh story-name`. This runner keeps its stories hidden. For two-player stories, look in each player’s directory.
 
 | Story | What it checks | Screenshots to inspect |
 | --- | --- | --- |
@@ -282,11 +292,12 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `gain` | Drag the gain line of a region: two regions together, fine steps, Escape, above full scale, in a loop, in low and high tracks | hover.png, holding.png, together.png, fine.png, pointer.png, loud.png, loop.png, low.png, tall.png |
 | `groups` | A selects a range, creates and renames a group and adds a member while B drags a fader. Check linked region selection and ⇧G, then compare synthetic tones sample by sample | settings.png, membership.png, drag.png, suspended.png |
 | `instruments` | A imports MIDI, opens all three instruments and drags a region to a track header. B edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Sampler.png, ben/notes.png |
+| `interface-size` | Choose 150% in the settings while a song is open. Type and click in the larger windows, then go back to 100% | choices.png, settings.png, larger.png |
 | `join` | Record takes, make a comp, flatten and join it, then use Flatten and Merge. Each result is one region “Vocals” with a new file, and Undo returns the parts. Project Audio lists the new file as used and the takes under Unused, and Undo swaps them. At the end, loop the region and join its repetitions from its menu | menu.png, flat.png, joined.png, merged.png, files.png, unused.png, files-small.png, undone.png, looped.png, loops-joined.png |
 | `language-setting` | A chooses Chinese in the settings, starts again, then goes back to English in the same way. The row says that the choice waits for the next start, and the shared project, written out by Moss, stays the same | anna/chosen.png, chinese.png, song-chinese.png, chosen-back.png, ben/row.png |
 | `languages` | A’s window is in Chinese, B’s in English. Both edit in turn, undo and redo, and edit without a connection. Both projects are the same, and each window has the history in its own language. A’s refused undo is explained in Chinese | Both history.png |
 | `loops` | Drag a region edge to loop it while the collaborator pastes repeatedly | handle.png, looped.png, pasted.png |
-| `menus` | On Linux, open the menus in the window with F10, walk to File and Edit and close them. Then Space plays and stops the song | closed.png, file.png, edit.png |
+| `menus` | On Linux, open the File menu in the window with F10, walk to Edit and close the menus. Then Space plays and stops the song | closed.png, file.png, edit.png |
 | `midi-light` | The dot in the LCD is faint, lights up when a key of a MIDI keyboard goes down and when it comes up, and goes out by itself, while the song stands still. Rest on it to read what it means | rest.png, lit.png, after.png, tip.png, narrow.png |
 | `midi-takes` | Record notes round a cycle, open the takes, choose another one, open its notes and undo | menu.png, second-pass.png, open.png, take-menu.png, editor.png |
 | `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
@@ -309,6 +320,6 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `templates` | Save a song as a template, replace it, begin projects from the start window, rename it there and ask before the Trash | dialog.png, begun.png, start.png, menu.png, rename.png |
 | `tracks` | Multiple selection, moves, linked faders, routing, record enable and export | selected.png, moved.png, faders.png, routed.png, armed.png, export.png |
 | `wave-synth` | The window of the unfinished Wave Synth, which the runner turns on with `MOSS_WAVE_SYNTH=1`. A chooses a table, turns its position, sets the filter and an envelope, draws an LFO, goes back with Escape and reopens the song. B looks at every page in Chinese. Then A drags LFO 1 onto Position while B turns it, loads ten presets while the song plays, moves Reverb before Drive and does the rest with keys: a modulation in the Matrix, a search and a preset of her own. No text may be cut off, and both see the ring around Position | anna/1-sound.png to 11-save.png, ben/sound.png, one for each page, tables.png, macro.png, ring.png, small.png |
-| `who-is-where` | A goes to another alternative. B sees in People where she is, and Go There opens it while the song plays on. Together is gray there, and works again in Main. A deletes the alternative that B is in, and B restores it from the message | one-song.png, main.png, away.png, ben/card.png, gray.png, help.png, deleted.png, restored.png, narrow.png |
-| `window-size` | Close and open a song ten times. The story checks itself that the window has the same size each time. After a change of the project window, also run it with `MOSS_DRIVE_VISIBLE=1` on a Mac, because hidden windows have no title bar | first.png, last.png |
+| `who-is-where` | A goes to another alternative. B sees in People where she is, and the tab card updates while A changes the tempo twice. Go There opens the alternative while the song plays on. Together is gray there, and works again in Main. A deletes B’s open alternative. After the notice goes away, B sees the deleted tab and its card, then restores the alternative in Edit Alternatives at minimum width | one-song.png, main.png, away.png, ben/card.png, gray.png, help.png, deleted.png, deleted-card.png, deleted-list.png, narrow-deleted-list.png, restored.png, narrow.png |
+| `window-size` | Close and open a song ten times. The story checks itself that the window has the same size each time. After a change of the project window, also check the visible title bar on a Mac. Prefix the `run-one-window.sh` command at the top of `scripts/ui-tests/window-size.txt` with `MOSS_DRIVE_VISIBLE=1` | first.png, last.png |
 | `zoom` | Zoom with ⌘+ and ⌘−, by dragging in the ruler, and with the Zoom tool in the Tracks area and the Piano Roll, and go back. The story checks the views itself by what a click hits | hint.png, ruler.png, drag.png, zoomed.png, notes-drag.png, notes.png |

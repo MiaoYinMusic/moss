@@ -2203,7 +2203,15 @@ fn only_letting_go_leaves_the_region_alone() {
         let folder = crate::support::TempFolder::new("diary");
         p.take.write_to(folder.path()).unwrap();
         let path = p.take.path().unwrap();
-        assert!(crate::recording::recovery::look_at(path, &p.editor).is_none());
+        assert!(
+            crate::recording::recovery::look_at(
+                path,
+                &p.editor,
+                crate::recording::Unfinished::read
+            )
+            .unwrap()
+            .is_none()
+        );
         assert_eq!(p.take.land(&mut p.editor).unwrap(), []);
         assert_eq!(p.music(), [(0, BEAT, 40)]);
     }

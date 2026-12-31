@@ -853,13 +853,14 @@ impl Project {
 
     /// Finds out where loops end, which depends on other clips.
     fn refresh_loops(&mut self, dirty: &mut Dirty) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "clip-visits"))]
         super::LOOP_REFRESHES.set(super::LOOP_REFRESHES.get() + 1);
-        let own_end = |clip: &Clip| match clip.looped {
-            Loop::Until(tick) => tick.clamp(clip.end(), MAX_TIME),
-            Loop::Off | Loop::UntilNext => clip.end(),
-        };
-        self.end = self.clips.values().map(own_end).max().unwrap_or(0);
+        self.end = self
+            .clips
+            .values()
+            .map(Clip::end_with_fixed_loop)
+            .max()
+            .unwrap_or(0);
 
         let mut starts: BTreeMap<TrackId, Vec<Ticks>> = BTreeMap::new();
         self.open_loops.clear();
@@ -890,7 +891,7 @@ impl Project {
                     let next = starts.get(next).copied().unwrap_or(self.end);
                     next.max(clip.end())
                 }
-                _ => own_end(clip),
+                _ => clip.end_with_fixed_loop(),
             };
             if until != clip.repeats_until {
                 clip.repeats_until = until;
@@ -990,6 +991,13 @@ pub(crate) fn main_output(record: Option<&Record>) -> Track {
 }
 
 fn slot(id: SlotId, record: &Record) -> Option<Slot> {
+    if record.is_deleted() {
+        return None;
+    }
+    slot_settings(id, record)
+}
+
+pub(crate) fn slot_settings(id: SlotId, record: &Record) -> Option<Slot> {
     let Value::Strip(track, position) = record.raw(Field::STRIP) else {
         return None;
     };
@@ -998,7 +1006,7 @@ fn slot(id: SlotId, record: &Record) -> Option<Slot> {
         Value::Raw(_) => &Device::Unknown,
         _ => return None,
     };
-    (!record.is_deleted()).then(|| Slot {
+    Some(Slot {
         id,
         track: *track,
         device: device.clone(),

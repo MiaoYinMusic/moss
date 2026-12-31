@@ -75,11 +75,12 @@ Changes ──► Project document (CRDT) ──► Arrangement ──► Playba
 
 | Thread | Responsibilities | Restrictions |
 | --- | --- | --- |
-| App main thread | Runs GPUI and `Session`, sends requests to plug-in processes and reclaims old objects | Never runs plug-in code or waits for plug-ins. Waits for the audio thread only when starting or stopping audio (about 10–70 ms with the default buffer) |
+| App main thread | Runs GPUI and `Session`, sends requests to plug-in processes and reclaims old objects | Never runs plug-in code. Requests are usually asynchronous. When closing a project or changing alternatives, the main thread can wait for final plug-in settings. Each wait lasts up to two seconds without progress and ten seconds overall. Waits for the audio thread only when starting or stopping audio (about 10–70 ms with the default buffer) |
 | App audio thread (CoreAudio callback) | Renders audio tracks, passes blocks to plug-in processes, waits for results and publishes playback position | Never allocates or frees memory, takes locks, logs or waits past a plug-in deadline |
 | Plug-in process main thread | Handles creation, activation, parameters, state and editor windows for all three formats | |
 | Plug-in process audio thread | Calls the plug-in’s `process`. On a Mac it tells macOS the deadline of each block, so that it gets a [fast core](plug-in-hosting.md) | Same restrictions as the app audio thread, for our own code only |
 | App call thread (`moss call`) | Encodes local speech, decodes and mixes incoming speech. Waits up to 5 ms with local input or incoming activity and up to 0.5 seconds when idle | Never waits for the network or accesses the project |
+| Threads that render a file, such as a bounce | One runs the whole song as the audio thread does. Up to seven [helpers](rendering.md#bounce-export-and-measurement) (`moss-helper-1` and so on) play our own devices of several tracks at once | Helpers never allocate or free memory, take locks or log |
 | Scan subprocess | Reads plug-in class information | |
 
 Each loaded plug-in has its own process. The host cannot control what the plug-in does inside it. A crash or hang takes out only that plug-in.
@@ -131,7 +132,8 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `ui-kit/src/icons.rs`.
 - **Colors** live in `ui-kit/src/theme.rs`.
-- **Motion** comes from one spring, `glide` in `widgets/motion.rs`. It keeps its place and speed when the target changes, and asks for frames only until it comes to rest. Only the light between Alone and Together uses it so far. Its two edges follow from how far it has come and how wide the halves are now, so a changed layout counts at once. Moss asks macOS and Windows twice a second whether to reduce motion. The light then fades in its place. Linux does not say yet.
+- **Motion** comes from one spring, `glide` in `widgets/motion.rs`. It keeps its place and speed when the target changes, and asks for frames only until it comes to rest. The Alone/Together indicator and the Bounce range handles both use it. The indicator’s two edges follow from how far it has come and how wide the halves are now, so a changed layout counts at once. Moss asks macOS and Windows twice a second whether to reduce motion. With Reduce Motion, the indicator fades in place and the handles appear at their final positions immediately. Linux does not say yet.
+- **Interface Size** in Settings enlarges everything at one place. `interface_size/platform.rs` stands between GPUI and the window system. It divides the lengths and mouse positions that a window reports and multiplies its scale, so GPUI draws the same number of pixels from fewer points. Code that draws needs to know nothing about it. Where Moss talks to the system without the window in between, it converts with `interface_size::of(cx)`: the sizes of displays, remembered window places, and what `TextField` tells an input method. After an update of GPUI, run `cargo clippy -p moss --bin moss -- -W clippy::missing_trait_methods`, because a new method that the wrapper does not pass on is lost without an error. On Windows, GPUI cannot be wrapped without the `windows` crate, so the setting is not there.
 - **Texts** of the window are marked with `t!` and translated in `ui-kit/languages`. `main` picks the language from the settings or the computer before the first window opens, and it stays until Moss quits. Whatever goes into the song, a file, a log or an answer to an agent stays English. A third language is one more `.po` file in that folder, and the build finds it by itself. Its first entry holds the name of the language for Settings, which computers get it, and its plural rule. The [guide](../../../crates/ui-kit/languages/README.md) shows how to add a text or a language.
 - **Parameter panels** start with the [Bell example](../../../crates/ui-kit/examples/bell.rs). Give one `Parameters` entity the table, values and automation marks. Lay out rows, cards and envelopes, then listen for `Edit`. The kit handles drags and typing. The app adds the slot, routes undo and keeps EQ band rules, waveforms and slices.
 
@@ -186,7 +188,7 @@ Use `effect-family-presets` for the browser below the stage and `effect-family-d
 The project stores [channel strip groups](project-model.md#channel-strip-groups). Temporary selections and the following gestures stay local.
 
 - `Session::move_faders(of, value, take_along, finished)` starts with direct group members, the temporary selection and the audible values at mouse-down. Overlapping groups count each track once.
-- Sends match by slot. Changes to destination, tap point and bypass, as well as removal, apply together. Adding a send fills only the next free slot at the matching position. A drag updates the held value at each address. Release sends all values to Editor together. Each track applies its own automation read or write mode. History classifies changes to static volume, pan or mute alone under Mixer.
+- Sends match by slot. Changes to destination, tap point and bypass, as well as removal, apply together. Adding a send fills only the next free slot at the matching position. Adding a send or changing its destination skips linked strips that would cause feedback. If the clicked strip would cause feedback, the edit fails. A drag updates the held value at each address. Release sends all values to Editor together. Each track applies its own automation read or write mode. History classifies changes to static volume, pan or mute alone under Mixer.
 - Session keeps solo, record enable, automation mode and the global group switch. When tracks compete for an input, the clicked track takes priority.
 
 ## Timeline rendering
@@ -252,7 +254,9 @@ Users must still be able to adjust flex markers, quantization and automation poi
 
 ### Local agents
 
-`main` branches to `moss mcp` before creating GPUI or starting audio. The helper handles MCP over standard input and output and tracks concurrent request IDs. `app/src/agents/wire.rs` defines local protocol v2. In the profile, `Agents/` has mode 0700 and `moss.sock` has mode 0600. Both ends check ownership, permissions and the peer’s effective user.
+`main` branches to `moss mcp` before creating GPUI or starting audio. The helper handles MCP over standard input and output and tracks concurrent request IDs. `app/src/agents/wire.rs` defines local protocol v2.
+
+On macOS and Linux, `Agents/` has mode 0700 and `moss.sock` has mode 0600. The server checks ownership and permissions at startup and the helper checks them before connecting. Both check the peer’s effective user. On Windows, Moss restricts access through the `Agents` directory’s access control list. It checks the path types, rejects symbolic links and sets a write timeout on the connection.
 
 For long paths, macOS uses a thread-local working directory and Linux `/proc/self/fd`. Moss opens no network port for agents.
 

@@ -819,6 +819,22 @@ fn sampler_panel_zoom_follows_the_file_and_zone_buttons_play_only_their_id(
     assert_eq!(cx.debug_bounds("sample-bar").unwrap().size.width, full);
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_wheel_zooms_the_sampler(cx: &mut TestAppContext) {
+    let (_view, cx) = sampler_panel(cx, 24000);
+    let position = center(cx, "sample-0") + point(px(9.), px(-60.));
+    let before = cx.debug_bounds("sample-bar").unwrap().size.width;
+    cx.simulate_event(ScrollEvent {
+        position,
+        modifiers: Modifiers::control(),
+        delta: ScrollDelta::Lines(point(0., 4.)),
+        ..Default::default()
+    });
+    let after = cx.debug_bounds("sample-bar").unwrap().size.width;
+    assert!(after < before);
+}
+
 #[gpui::test]
 fn sampler_panel_scroll_keeps_the_pointer_frame_and_the_bar_pans(cx: &mut TestAppContext) {
     let (_view, cx) = sampler_panel(cx, 24000);
@@ -826,7 +842,7 @@ fn sampler_panel_scroll_keeps_the_pointer_frame_and_the_bar_pans(cx: &mut TestAp
     let position = at + point(px(9.), px(-60.));
     cx.simulate_event(ScrollEvent {
         position,
-        delta: ScrollDelta::Lines(point(0., 4.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(80.))),
         modifiers: Modifiers {
             alt: true,
             control: true,

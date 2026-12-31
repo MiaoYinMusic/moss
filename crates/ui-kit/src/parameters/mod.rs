@@ -699,7 +699,8 @@ impl Parameters {
             return;
         }
         let p = self.parameter(id);
-        let dy = e.delta.pixel_delta(px(12.)).y * self.direction(id) as f32;
+        let dy = crate::vertical_wheel(e.delta.pixel_delta(px(12.)), e.modifiers)
+            * self.direction(id) as f32;
         if dy == px(0.) || p.kind == Kind::Switch {
             return;
         }

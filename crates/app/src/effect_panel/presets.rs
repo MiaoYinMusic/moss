@@ -5,7 +5,6 @@ use super::library::{self, List, Listed};
 use super::parts::{Frame, card, heading, placed};
 use super::wave::menus::Of;
 use super::*;
-use crate::commands::as_mac;
 use crate::file_dialogs::ask;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::button;
@@ -689,9 +688,12 @@ impl Panel {
         }
         let key = &event.keystroke;
         let is_typing = self.browser.field(w, cx).is_some();
-        // On Linux, Alt belongs to a Control key.
-        let held = as_mac(key.modifiers);
-        if key.key == "enter" && held.control && !held.platform && !held.shift {
+        if cfg!(target_os = "macos")
+            && key.key == "enter"
+            && key.modifiers.control
+            && !key.modifiers.platform
+            && !key.modifiers.shift
+        {
             // As in lists of the Mac, the menu of what is chosen.
             let all = self.preset_list(cx);
             if let Some((n, _)) = self.loaded(&all) {
@@ -990,6 +992,30 @@ impl Panel {
             form.category = category;
             cx.notify();
         }
+    }
+
+    /// The panel stands at `origin` in the window.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn preset_selection_menu(
+        &mut self,
+        origin: Pos,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_browsing() {
+            return false;
+        }
+        let all = self.preset_list(cx);
+        if let Some((n, _)) = self.loaded(&all) {
+            let place = self.shown(&all, cx).iter().position(|it| *it == n);
+            let at = self.below(place.unwrap_or(0), &all, w, cx);
+            let list = self.browser.scroll.0.borrow().base_handle.bounds();
+            let viewport = gpui::Bounds::new(Pos::default(), w.viewport_size());
+            let at = crate::app_menu::menu_position(at + origin, list.intersect(&viewport));
+            self.open_preset_menu(&all[n].preset, at - origin, cx);
+            self.show_mark();
+        }
+        true
     }
 
     fn open_preset_menu(&mut self, preset: &InstrumentPreset, at: Pos, cx: &mut Context<Self>) {
@@ -1711,8 +1737,7 @@ impl Panel {
             .when_some(tip, |line, tip| line.tooltip(widgets::tip(tip)))
             .when_some(said, |line, said| line.aria_description(said))
             .on_click(cx.listener(move |p, event: &gpui::ClickEvent, w, cx| {
-                // With this key it is the click of the right button.
-                if !event.modifiers().control {
+                if widgets::is_primary_click(event.modifiers()) {
                     p.load_preset(&wanted, false, w, cx);
                 }
             }))

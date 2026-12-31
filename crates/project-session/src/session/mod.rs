@@ -11,9 +11,9 @@ use std::time::Duration;
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
-    ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash,
-    HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId,
-    TrackKind, UndoScope, project_file,
+    Automated, ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field,
+    FileHash, HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks,
+    TrackId, TrackKind, UndoScope, project_file,
 };
 
 use crate::automation::Automation;
@@ -22,8 +22,8 @@ use crate::recording::Recording;
 use crate::sharing::{MissingFiles, Sharing};
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
-    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, file_hash,
-    key_of,
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TrackState,
+    file_hash, key_of,
 };
 use crate::voice_chat::Call;
 use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
@@ -85,6 +85,10 @@ pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is n
 
 pub(crate) const STILL_WRITING: &str =
     "The last recording is still being written. Try again in a moment.";
+
+pub(crate) fn settings_lost(plugin: &str, track: &str) -> String {
+    format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
+}
 
 /// How many edits of one agent that others have crossed the window tells one by one.
 const SHOWN_CROSSINGS: usize = 3;
@@ -625,13 +629,12 @@ impl Session {
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
     /// a second or two, and longer with a slow disk. Files that are still being imported
     /// go on with that when the project is opened again. The error says what the disk refuses.
-    /// Without one, the song is whole, and what comes back names the plug-ins that did not give
-    /// their last settings.
+    /// Without one, the song is whole, and what comes back names new losses of plug-in settings.
     pub fn close(mut self) -> Result<Option<String>, SessionError> {
-        self.shut_down()
+        self.shut_down(true)
     }
 
-    fn shut_down(&mut self) -> Result<Option<String>, SessionError> {
+    fn shut_down(&mut self, tell_unsaved: bool) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(None);
         }
@@ -644,9 +647,10 @@ impl Session {
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
         // Not as a notice: the session is gone before anybody can read one.
-        let refused = self.automation.close(&mut self.core).err();
+        let mut refused = Vec::from_iter(self.automation.close(&mut self.core).err());
+        refused.extend(self.keep_region_gains().err());
         let mut lost = self.recording.lost();
-        let (files, unsaved) = self.close_sounds();
+        let (files, unsaved) = self.close_sounds(tell_unsaved);
         lost.extend(files);
         if self.sharing.is_shared() {
             // What closing has changed comes after what the recording has waited for.
@@ -666,11 +670,12 @@ impl Session {
             ));
         }
         let is_whole = told.is_empty();
-        // Of a song that is on no disk, nothing is left to open again.
-        if self.path().is_some() && !unsaved.is_empty() {
-            told.extend(unsaved.iter().map(|(plugin, track)| {
-                format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
-            }));
+        if !unsaved.is_empty() {
+            told.extend(
+                unsaved
+                    .iter()
+                    .map(|(plugin, track)| settings_lost(plugin, track)),
+            );
             // Another song can be open by the time that somebody reads it.
             let name = self.project().name();
             told.push(format!("Open “{name}” again and check the sound."));
@@ -749,6 +754,17 @@ impl Session {
 
     pub fn project(&self) -> &Project {
         self.core.editor.project()
+    }
+
+    /// The song closes, and somebody still holds them.
+    fn keep_region_gains(&mut self) -> Result<(), SessionError> {
+        let mut gains = std::mem::take(&mut self.held_gains);
+        let project = self.core.editor.project();
+        gains.retain(|&id, db| project.clip(id).is_some_and(|clip| clip.gain_db != *db));
+        match gains.is_empty() {
+            true => Ok(()),
+            false => Ok(self.edit(|e| e.set_clip_gains(&gains))?),
+        }
     }
 
     /// What to show and play during a drag. An empty map lets go without an edit.
@@ -1674,6 +1690,27 @@ impl Session {
         }
     }
 
+    /// The one place that knows it, for all that show a track. Mutes count as they are at this
+    /// moment, on their curve or in a hand. A solo also shuts sends.
+    pub fn silence(&self, track: TrackId) -> Option<Silence> {
+        let project = self.project();
+        let is_off = |send| {
+            let send = project.send(send);
+            send.is_some_and(|it| !self.core.mix.solo.lets_through(it.track, it.to))
+        };
+        let is_shut = |of: Automated| {
+            matches!(of, Automated::Level(send) if is_off(send))
+                || self.value_of(of).is_some_and(|value| of.is_shut_at(value))
+        };
+        if is_shut(Automated::Mute(track)) {
+            return Some(Silence::Muted);
+        }
+        if let Some(stack) = project.silencing_stack(track, is_shut) {
+            return Some(Silence::Stack(stack));
+        }
+        (self.track_state(track).silenced_by_solo).then_some(Silence::Solo)
+    }
+
     /// Only for this computer, as everything that is in [`TrackState`].
     pub fn solo_tracks(&mut self, tracks: &[TrackId], on: bool) {
         let tracks: BTreeSet<_> = tracks
@@ -2049,7 +2086,7 @@ impl Core {
 impl Drop for Session {
     fn drop(&mut self) {
         // Who wants to know about errors calls `close`.
-        let _ = self.shut_down();
+        let _ = self.shut_down(false);
     }
 }
 
@@ -2492,7 +2529,112 @@ mod group_tests {
     }
 
     #[test]
-    fn group_send_menu_follows_one_slot_and_rejects_feedback_atomically() {
+    fn a_send_skips_a_selected_strip_that_cannot_reach_the_bus() {
+        let mut s = Rig::new("Anna");
+        let a = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Snare", None))
+            .unwrap();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Bus 1", None))
+            .unwrap();
+        let b = s
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let tracks = [a, b, bus];
+        s.select_tracks(Some(a), &tracks);
+        let n = s.history().len();
+
+        let error = s.edit(|e| e.add_send(bus, bus)).unwrap_err();
+        assert!(error.to_string().contains("round in a circle"));
+        assert!(tracks.iter().all(|&t| s.project().sends(t).is_empty()));
+        assert_eq!(s.history().len(), n);
+
+        s.edit(|e| e.add_send(a, bus)).unwrap();
+        assert_eq!(tracks.map(|t| s.project().sends(t).len()), [1, 1, 0]);
+        for t in [a, b] {
+            assert_eq!(s.project().sends(t)[0].to, bus);
+        }
+        assert_eq!(s.history().len(), n + 1);
+        s.undo(UndoScope::Edits).unwrap();
+        assert!(tracks.iter().all(|&t| s.project().sends(t).is_empty()));
+        s.select_tracks(Some(bus), &[bus]);
+        s.redo(UndoScope::Edits).unwrap();
+        assert_eq!(tracks.map(|t| s.project().sends(t).len()), [1, 1, 0]);
+    }
+
+    #[test]
+    fn changing_a_send_target_skips_selected_strips_that_would_feed_back() {
+        let mut s = Rig::new("Anna");
+        let [reverb, bus, downstream] = ["Reverb", "Bus 1", "Delay"]
+            .map(|name| s.edit(|e| e.add_track(TrackKind::Bus, name, None)).unwrap());
+        let [a, b] = ["Snare", "Room"].map(|name| {
+            s.edit(|e| e.add_track(TrackKind::Audio, name, None))
+                .unwrap()
+        });
+        s.edit(|e| e.set_output(&[bus], downstream)).unwrap();
+        let tracks = [a, b, bus, downstream];
+        let sends = tracks.map(|t| s.edit(|e| e.add_send(t, reverb)).unwrap());
+        let [lead, _, _, blocked] = sends;
+        let destinations = |s: &Rig| sends.map(|id| s.project().send(id).unwrap().to);
+        s.select_tracks(Some(a), &tracks);
+        let n = s.history().len();
+
+        let error = s.edit(|e| e.set_send_target(blocked, bus)).unwrap_err();
+        assert!(error.to_string().contains("round in a circle"));
+        assert_eq!(destinations(&s), [reverb; 4]);
+        assert_eq!(s.history().len(), n);
+
+        s.edit(|e| e.set_send_target(lead, bus)).unwrap();
+        assert_eq!(destinations(&s), [bus, bus, reverb, reverb]);
+        assert_eq!(s.history().len(), n + 1);
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(destinations(&s), [reverb; 4]);
+        s.select_tracks(Some(bus), &[bus]);
+        s.redo(UndoScope::Edits).unwrap();
+        assert_eq!(destinations(&s), [bus, bus, reverb, reverb]);
+    }
+
+    #[test]
+    fn selected_strips_share_send_destinations_with_groups_off() {
+        let (mut s, g, a, b) = kit();
+        let c = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Kick", None))
+            .unwrap();
+        let [reverb, delay] = ["Reverb", "Delay"]
+            .map(|name| s.edit(|e| e.add_track(TrackKind::Bus, name, None)).unwrap());
+        let grouped = s.edit(|e| e.add_send(b, delay)).unwrap();
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        s.set_groups_active(false);
+        let tracks = [a, c, delay];
+        s.select_tracks(Some(a), &tracks);
+
+        let lead = s.edit(|e| e.add_send(a, delay)).unwrap();
+        assert_eq!(tracks.map(|t| s.project().sends(t).len()), [1, 1, 0]);
+        assert_eq!(s.project().sends(c)[0].to, delay);
+
+        s.edit(|e| e.set_send_target(lead, reverb)).unwrap();
+        assert_eq!(s.project().sends(c)[0].to, reverb);
+        assert_eq!(s.project().send(grouped).unwrap().to, delay);
+    }
+
+    #[test]
+    fn choosing_the_current_send_destination_adds_no_history_step() {
+        let (mut s, g, a, b) = kit();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+            .unwrap();
+        let [lead, _] = [a, b].map(|t| s.edit(|e| e.add_send(t, bus)).unwrap());
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        let n = s.history().len();
+
+        s.edit(|e| e.set_send_target(lead, bus)).unwrap();
+        assert_eq!(s.history().len(), n);
+    }
+
+    #[test]
+    fn group_send_menu_follows_one_slot_and_skips_feedback() {
         let (mut s, g, a, b) = kit();
         let bus = s
             .edit(|e| e.add_track(TrackKind::Bus, "Bus", None))
@@ -2500,11 +2642,8 @@ mod group_tests {
         s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
             .unwrap();
         s.edit(|e| e.set_group_membership(g, &[bus], true)).unwrap();
-        assert!(s.edit(|e| e.add_send(a, bus)).is_err());
-        assert!(s.project().sends(a).is_empty());
-        s.edit(|e| e.set_group_membership(g, &[bus], false))
-            .unwrap();
         let x = s.edit(|e| e.add_send(a, bus)).unwrap();
+        assert!(s.project().sends(bus).is_empty());
         let y = s.project().sends(b)[0].id;
         s.edit(|e| e.set_send_tap(x, moss_project_model::Tap::PreFader))
             .unwrap();

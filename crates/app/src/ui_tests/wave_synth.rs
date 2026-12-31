@@ -755,6 +755,13 @@ fn nothing_happens_on_a_page_that_is_closed(cx: &mut TestAppContext) {
     let (mut r, slot) = opened(cx);
     let order = |r: &mut Rig| r.project(|p| wave_synth::effects_inside(p, slot).join(" "));
     let first = order(&mut r);
+    #[cfg(not(target_os = "macos"))]
+    {
+        click(&mut r, "wave-Osc-A");
+        r.cx.simulate_keystrokes("ctrl-alt-tab ctrl-super-tab");
+        r.frames();
+        assert!(r.is_shown("knob-4102"));
+    }
     // A source stays in the hand, but the knob is not below it any more.
     let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
     click(&mut r, "wave-Osc-A");

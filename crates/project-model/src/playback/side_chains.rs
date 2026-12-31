@@ -1,7 +1,7 @@
 //! Whether an effect does something with its side chain. If it does not, the other track is no
 //! part of its recipe, of a freeze or of a job, and may go on changing.
 
-use super::algorithms::{Algorithms, EQ_TYPES};
+use super::algorithms::{EQ_TYPES, Hashed};
 use crate::{Automated, Project, Slot, TrackId};
 
 impl Project {
@@ -35,11 +35,12 @@ impl Project {
         (1..).zip(EQ_TYPES).any(moves).then_some(source)
     }
 
-    /// The one that is in a recipe. Up to 0.2.13, that was each of them.
-    pub(super) fn hashed_side_chain(&self, slot: &Slot, algorithms: Algorithms) -> Option<TrackId> {
-        match algorithms {
-            Algorithms::Numbered => self.heard_side_chain(slot),
-            Algorithms::LeftOut => slot.side_chain,
+    /// The one that is in a recipe. Up to 0.2.13, that was each of them. With one that nobody
+    /// hears, each edit of the other track would make a new print.
+    pub(super) fn hashed_side_chain(&self, slot: &Slot, hashed: Hashed) -> Option<TrackId> {
+        match hashed {
+            Hashed::Now | Hashed::Stored => self.heard_side_chain(slot),
+            Hashed::Old => slot.side_chain,
         }
     }
 }

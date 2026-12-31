@@ -24,6 +24,8 @@ import sys
 binary, folder, script, *options = sys.argv[1:]
 if language := os.getenv("MOSS_DRIVE_LANGUAGE"):
     options += ["--language", language]
+if size := os.getenv("MOSS_DRIVE_INTERFACE_SIZE"):
+    options += ["--interface-size", size]
 args = [os.path.abspath(binary), "--mute", "--drive", script, *options]
 if os.getenv("MOSS_DRIVE_VISIBLE") != "1":
     args.append("--drive-hidden")

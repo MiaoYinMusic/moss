@@ -273,6 +273,8 @@ impl Draft {
 #[derive(Clone, Debug)]
 pub struct Clock {
     last: u64,
+    /// Times that it has seen and does not follow, see [`Self::see`].
+    too_far: BTreeSet<u64>,
     /// Server time minus the time of this computer.
     correction_ms: i64,
     /// For tests and synthetic projects.
@@ -280,9 +282,15 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// The latest time that a clock shows, in the year 3084. Behind it, changes are only counted.
+    pub(crate) const END: u64 = 1 << 61;
+    /// More changes than anybody makes before the others have them.
+    pub(crate) const MOST_AHEAD: u64 = 1 << 32;
+
     pub fn system() -> Self {
         Self {
             last: 0,
+            too_far: BTreeSet::new(),
             correction_ms: 0,
             fixed_ms: None,
         }
@@ -305,12 +313,31 @@ impl Clock {
         let now = now.saturating_add_signed(self.correction_ms);
         // The lower 16 bits count changes within a millisecond. They may overflow
         // into the milliseconds, which does no harm.
-        self.last = (now.min(1 << 45) << 16).max(self.last + 1);
-        self.last
+        let next = (now.min(Self::END >> 16) << 16).max(self.last + 1);
+        self.see(next);
+        next
     }
 
+    /// Follows the time of a change that is here. But no clock shows a time far behind
+    /// [`Self::END`], and nobody can have counted to there. After that there would be no later
+    /// time for anything that somebody still does in the song. The clock follows such a change
+    /// only once it has come close by itself, so the order in which changes come does not matter.
     fn see(&mut self, time: u64) {
+        if time > self.reach() {
+            self.too_far.insert(time);
+            return;
+        }
         self.last = self.last.max(time);
+        while let Some(&time) = self.too_far.first()
+            && time <= self.reach()
+        {
+            self.too_far.pop_first();
+            self.last = time;
+        }
+    }
+
+    fn reach(&self) -> u64 {
+        self.last.max(Self::END) + Self::MOST_AHEAD
     }
 }
 
@@ -359,7 +386,7 @@ pub enum EditError {
         label: String,
         who: String,
         what: String,
-        /// The write to try undoing first, independent of the wording above.
+        /// The edit in the way, independent of the wording above.
         blocking: Option<ChangeId>,
     },
     /// The change could not be saved, and was not made.
@@ -769,12 +796,15 @@ impl Editor {
         })
     }
 
-    /// Whether this is between two gestures, so that nobody is surprised.
+    /// Whether Moss can edit the open alternative by itself.
     pub(crate) fn can_edit_by_itself(&self) -> bool {
-        self.draft.is_none()
-            && self.gesture.is_none()
+        self.alternatives.check().is_ok() && self.can_settle_elsewhere()
+    }
+
+    /// Whether automatic edits can be written to the project for a closed alternative.
+    pub fn can_settle_elsewhere(&self) -> bool {
+        self.between_gestures().is_ok()
             && self.agent.is_none()
-            && self.alternatives.check().is_ok()
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
@@ -785,7 +815,7 @@ impl Editor {
     ) -> Result<(Project, Dirty), EditError> {
         self.settle();
         let marked = self.draft.as_ref().map(|draft| draft.dirty.clone());
-        let before = (self.clock.last, self.objects, self.next_number);
+        let before = (self.clock.clone(), self.objects, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
             editor.keep_project();
@@ -796,7 +826,7 @@ impl Editor {
             // This takes all of it back, as if it had failed.
             Err::<(), _>(EditError::Impossible("this was only tried"))
         });
-        (self.clock.last, self.objects, self.next_number) = before;
+        (self.clock, self.objects, self.next_number) = before;
         // An edit around this says only what it has changed itself.
         if let (Some(draft), Some(marked)) = (&mut self.draft, marked) {
             draft.dirty = marked;
@@ -1070,11 +1100,15 @@ impl Editor {
     }
 
     /// Whether this copy has the whole song as it was on the server when somebody joined with it.
-    /// Its first change introduces them, and is sent before anything comes. So its number is
-    /// behind all that was there.
+    /// The server numbers its introduction after all the changes that were there before it.
     pub fn has_joined(&self) -> bool {
         let first = self.alternatives.with(&self.history.steps).next();
-        first.is_some_and(|it| it.number.or(it.former_number).is_some())
+        first.is_some_and(|it| {
+            it.number.is_some_and(|number| number <= self.seen)
+                || it
+                    .former_number
+                    .is_some_and(|number| number <= self.former_seen)
+        })
     }
 
     /// What somebody who edits now has seen: what was here on the server before, too, even if
@@ -1295,7 +1329,7 @@ impl Editor {
             if let Some(draft) = &mut self.draft {
                 draft.change.rest.truncate(marked);
             }
-            self.withdraw(start);
+            self.withdraw(start, is_whole);
             if is_whole {
                 self.draft = None;
             }
@@ -1422,6 +1456,10 @@ impl Editor {
     }
 
     /// Writes a value that `origin` wrote first.
+    ///
+    /// What a change has written that the clock does not follow stays for good. A write that loses
+    /// against it here loses in every copy, so none is made. Otherwise Moss would write it down
+    /// again in each moment, for example the ends of loops.
     pub(crate) fn put_from(
         &mut self,
         object: ObjectId,
@@ -1431,19 +1469,22 @@ impl Editor {
     ) {
         let draft = self.draft.as_mut().expect("only edits write");
         let before = self.document.entry(object, field).cloned();
+        let entry = Entry {
+            value: value.clone(),
+            stamp: draft.change.id,
+            origin: origin.unwrap_or(draft.change.id),
+        };
+        if !self.document.write(object, field, entry) {
+            let is_late = before.is_some_and(|it| it.stamp.time > Clock::END);
+            debug_assert!(is_late, "the clock is never behind what was seen");
+            return;
+        }
         // put skips equal values. Undo can also restore an origin, and
         // a second write to a field may cancel the first one.
         draft.needs_compaction |= origin.is_some()
             || before
                 .as_ref()
                 .is_some_and(|entry| entry.stamp == draft.change.id);
-        let entry = Entry {
-            value: value.clone(),
-            stamp: draft.change.id,
-            origin: origin.unwrap_or(draft.change.id),
-        };
-        let won = self.document.write(object, field, entry);
-        debug_assert!(won, "the clock is never behind what was seen");
         draft.repeats.remove(&(object, field));
         draft.before.push(before);
         draft.stale.push(object);
@@ -1460,8 +1501,18 @@ impl Editor {
         draft.map_or("", |draft| &draft.change.label)
     }
 
+    pub(crate) fn is_undoing(&self, id: ChangeId) -> bool {
+        let kind = self.draft.as_ref().map(|draft| &draft.change.kind);
+        matches!(kind, Some(ChangeKind::Undo(ids)) if ids.contains(&id))
+    }
+
     pub(crate) fn session(&self) -> u64 {
         self.session
+    }
+
+    /// Whether what is made next is later than this one, which is here.
+    pub(crate) fn is_followed(&self, id: ChangeId) -> bool {
+        id.time <= self.clock.last
     }
 
     /// A fresh ID in this editing session.
@@ -1484,7 +1535,7 @@ impl Editor {
     }
 
     /// Takes back what was written after the first `start` writes.
-    fn withdraw(&mut self, start: usize) {
+    fn withdraw(&mut self, start: usize, is_whole: bool) {
         self.note_frozen();
         let Some(draft) = &mut self.draft else { return };
         if draft.before.len() == start {
@@ -1496,17 +1547,18 @@ impl Editor {
             self.document.restore(write.object, write.field, before);
         }
         draft.stale.clear();
-        // Objects may be gone without a trace, which nothing else ever does. It
-        // is rare, so the project is simply computed again.
-        self.project = match draft.original.take() {
-            Some(project) if start == 0 => Arc::unwrap_or_clone(project),
-            _ => Project::of(&self.document),
+        // A nested edit leaves the snapshot for the group that owns it.
+        let original = match start {
+            0 if is_whole => draft.original.take(),
+            0 => draft.original.clone(),
+            _ => None,
         };
+        self.project = original.map_or_else(|| Project::of(&self.document), Arc::unwrap_or_clone);
     }
 
-    /// The project as it is now. Before the first write, this also makes it cheap to take
-    /// back the whole edit, for those that are only tried.
-    pub(crate) fn keep_project(&mut self) -> Arc<Project> {
+    /// The project as it is now. Inside a group, call this before the first write to keep
+    /// the same snapshot for rollback.
+    pub fn keep_project(&mut self) -> Arc<Project> {
         let project = Arc::new(self.project.clone());
         if let Some(draft) = &mut self.draft
             && draft.before.is_empty()
@@ -1641,7 +1693,7 @@ impl Editor {
         if let Some(message) = draft.too_large {
             if draft.exceeds(LIMIT) || draft.size_of_redo() > LIMIT {
                 self.draft = Some(draft);
-                self.withdraw(0);
+                self.withdraw(0, true);
                 self.draft = None;
                 return Err(EditError::Impossible(message));
             }

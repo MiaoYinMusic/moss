@@ -267,6 +267,17 @@ pub struct TrackState {
     pub silenced_by_solo: bool,
 }
 
+/// Why nothing of a track is heard, however loud it is. If several are true, the first one counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Silence {
+    /// Its own mute is on.
+    Muted,
+    /// The mute of this track stack around it is on.
+    Stack(TrackId),
+    /// Another track is soloed, and this one has nothing to do with it.
+    Solo,
+}
+
 /// Something that takes time, for a progress display.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {

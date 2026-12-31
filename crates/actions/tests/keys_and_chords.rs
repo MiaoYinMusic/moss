@@ -4,8 +4,10 @@
 #[path = "../../project-session/tests/support.rs"]
 mod support;
 
+use std::sync::Arc;
+
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, Undo};
-use moss_project_model::TICKS_PER_QUARTER as BEAT;
+use moss_project_model::{FlexMode, SourceId, TICKS_PER_QUARTER as BEAT, TrackKind};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -439,8 +441,49 @@ fn an_undone_key_is_not_set_again() {
     assert!(look.get("keys").is_none(), "{look}");
 }
 
-/// A recording r1 of one A, on a track with Flex Pitch.
-fn melody() -> (ActionRunner, Rig) {
+fn add_keys(d: &mut ActionRunner, r: &mut Rig) -> SourceId {
+    send(
+        d,
+        r,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.2","1/8",60,80]]}
+        ]),
+    )
+    .unwrap();
+    r.project()
+        .clips()
+        .find(|c| c.kind == TrackKind::Instrument)
+        .unwrap()
+        .source
+}
+
+#[test]
+fn a_refused_request_restores_the_original_note_list() {
+    let (mut d, mut r) = song();
+    let keys = add_keys(&mut d, &mut r);
+    let notes = r.project().notes(keys);
+    assert_eq!(notes.len(), 1);
+    let before = r.editor().document().clone();
+    let error = send(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"change_notes","regions":"r1","choose":{"numbers":[1]},"pitch":"G4"},
+            {"do":"set_key","at":"5","key":"remove"}
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.text,
+        "action 2: set_key: No key change at 5. Read keys and choose an existing change."
+    );
+    assert_eq!(r.editor().document(), &before);
+    assert!(Arc::ptr_eq(&r.project().notes(keys), &notes));
+}
+
+/// A recording r1 of one A, with Flex off.
+fn recording() -> (ActionRunner, Rig) {
     let (mut d, mut r) = song();
     let path = r.folder().join("Melody.wav");
     let samples: Vec<_> = (0..144_000)
@@ -463,12 +506,62 @@ fn melody() -> (ActionRunner, Rig) {
         s.project().clips().len() == 1 && s.jobs().is_empty()
     });
     d.look(&r, &Pointing::default());
+    (d, r)
+}
+
+/// A recording r1 of one A, on a track with Flex Pitch.
+fn melody() -> (ActionRunner, Rig) {
+    let (mut d, mut r) = recording();
     one(
         &mut d,
         &mut r,
         json!({"do":"set_strip","track":"Melody","flex":"pitch"}),
     );
     (d, r)
+}
+
+#[test]
+fn a_request_waiting_for_pitch_keeps_the_original_note_list() {
+    let (mut d, mut r) = recording();
+    let audio = r.project().clips().next().unwrap();
+    let (track, source) = (audio.track, audio.source);
+    let keys = add_keys(&mut d, &mut r);
+    let notes = r.project().notes(keys);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(r.project().track(track).unwrap().flex, None);
+    assert!(r.pitches_for(source).is_none());
+    let before = r.editor().document().clone();
+    let request = Request::parse(json!({"label":"Tune Melody","actions":[
+        {"do":"set_strip","track":"Melody","flex":"pitch"},
+        {"do":"correct_pitch","region":"r1","scale":"Eb major"}
+    ]}))
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            d.perform(&mut r, &Pointing::default(), &request).unwrap(),
+            Outcome::NotYet(
+                "action 2: correct_pitch: Moss is still looking for pitch notes in the recording."
+                    .into()
+            )
+        );
+        assert_eq!(r.editor().document(), &before);
+        assert_eq!(r.project().track(track).unwrap().flex, None);
+        assert!(Arc::ptr_eq(&r.project().notes(keys), &notes));
+    }
+
+    r.until("pitch notes", |s| s.pitches_for(source).is_some());
+    let Outcome::Done(answer) = d.perform(&mut r, &Pointing::default(), &request).unwrap() else {
+        panic!("pitch notes are ready");
+    };
+    assert!(answer["step"].is_u64());
+    assert_eq!(
+        answer["done"][1],
+        json!({"do":"correct_pitch","notes":1,"strength":100.,"scale":"Eb major"})
+    );
+    assert_eq!(
+        r.project().track(track).unwrap().flex,
+        Some(FlexMode::Pitch)
+    );
 }
 
 #[test]
