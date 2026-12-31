@@ -390,7 +390,9 @@ impl Timeline {
         let is_gone = |gesture: &mut Gesture| match gesture {
             Gesture::Gain(drag) => project.clip(drag.id).is_none(),
             Gesture::Region(drag) => {
-                project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
+                project.clip(drag.id).is_none()
+                    || project.clip(drag.target()).is_none()
+                    || !drag.crossfade_is_current(document)
             }
             Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
             // A recording keeps the range that it began with, so the ruler shows that one.
