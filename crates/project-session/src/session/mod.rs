@@ -1671,13 +1671,21 @@ impl Session {
     }
 
     /// The one place that knows it, for all that show a track. Mutes count as they are at this
-    /// moment, on their curve or in a hand.
+    /// moment, on their curve or in a hand. A solo also shuts sends.
     pub fn silence(&self, track: TrackId) -> Option<Silence> {
-        let is_shut = |of: Automated| self.value_of(of).is_some_and(|value| of.is_shut_at(value));
+        let project = self.project();
+        let is_off = |send| {
+            let send = project.send(send);
+            send.is_some_and(|it| !self.core.mix.solo.lets_through(it.track, it.to))
+        };
+        let is_shut = |of: Automated| {
+            matches!(of, Automated::Level(send) if is_off(send))
+                || self.value_of(of).is_some_and(|value| of.is_shut_at(value))
+        };
         if is_shut(Automated::Mute(track)) {
             return Some(Silence::Muted);
         }
-        if let Some(stack) = self.project().silencing_stack(track, is_shut) {
+        if let Some(stack) = project.silencing_stack(track, is_shut) {
             return Some(Silence::Stack(stack));
         }
         (self.track_state(track).silenced_by_solo).then_some(Silence::Solo)

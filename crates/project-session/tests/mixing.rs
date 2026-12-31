@@ -933,6 +933,24 @@ fn a_solo_somewhere_else_is_the_last_reason_for_silence() {
     assert_silence(&mut rig, voice, None);
 }
 
+/// Whoever solos a stack does not want the sends of what is in it.
+#[test]
+fn a_solo_of_a_muted_summing_stack_also_shuts_the_ways_past_it() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let sum = stack(&mut rig, &[voice], StackKind::Summing);
+    let (send, _) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
+    rig.edit(|e| e.set_send_level(send, -6.0)).unwrap();
+    mute(&mut rig, sum, true);
+    rig.play_from(0);
+    rig.solo_tracks(&[sum], true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(sum)));
+    // The voice alone takes its echo along.
+    rig.solo_nothing();
+    rig.solo_tracks(&[voice], true);
+    assert_silence(&mut rig, voice, None);
+}
+
 #[test]
 fn a_bounce_has_the_whole_mix_but_not_how_loud_it_is_played_here() {
     let mut rig = Rig::new("Anna");
