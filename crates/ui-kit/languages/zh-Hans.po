@@ -8449,6 +8449,9 @@ msgstr "这个项目在共享服务器上的密钥已损坏。请让服务器的
 msgid "The last decibel of a finished song"
 msgstr "成品歌曲的最后一分贝"
 
+msgid "The last recording could not be put into the project, so nothing more was undone. It is kept as an interrupted recording. You can try again the next time you open the project."
+msgstr "上一次的录音无法放进项目，所以没有再撤销别的操作。它已作为未完成的录音保留。下次打开项目时，你可以再试一次。"
+
 msgid "The last recording is in the project now."
 msgstr "上一次的录音现在已在项目中。"
 

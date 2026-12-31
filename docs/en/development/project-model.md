@@ -522,4 +522,4 @@ Solo, record enable, the selection, the cycle and the zoom stay, as with Go Back
 
 The window does its part around this. It refuses while a button of the mouse is held, because the release would edit the other song. It closes menus and text fields. Afterwards, it calls off what still waits: new tracks for their audio device, a Sampler for the hits of a file or for the next key. Whatever you add to the window that finishes later has to end in `ProjectWindow::song_changed` or compare `Editor::alternative` with the one it began in.
 
-MIDI files are read and written on workers. An import lands only if its project and alternative are open when the read finishes. An export captures the regions after the Save panel returns and both still match. The write can then finish while another alternative is open.
+MIDI files are read and written on workers. An import lands only if its project and alternative are open when the read finishes. An export takes the regions that were selected before the Save panel opened. It reads what is in them after the panel returns, if both still match. The write can then finish while another alternative is open.

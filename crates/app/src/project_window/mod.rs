@@ -725,7 +725,10 @@ impl ProjectWindow {
             let extra = state.write_extra();
             self.document.update(cx, |w, cx| {
                 match w.session_mut().set_window_state_with_extra(bytes, extra) {
-                    Ok(()) => self.saved = state,
+                    Ok(()) => {
+                        self.saved = state;
+                        self.not_saved = None;
+                    }
                     // It tries again every second.
                     Err(error) => {
                         if self.not_saved.replace(state.clone()) != Some(state) {
