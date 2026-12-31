@@ -366,7 +366,8 @@ def pull_out_both(moss, count, form):
         moss.do("window main", "key space", 'wait-state "playing true" 5')
     moss.device("remove", "six-pairs")
     name = moss.name + "-without"
-    moss.do("wait 1", deadline=time.monotonic() + 20)
+    # Drawing alone can keep a busy virtual Mac from answering for a minute.
+    moss.do("wait 1", deadline=time.monotonic() + 90)
     if form == "recording":
         moss.do('wait-state "recording false" 10')
     state = moss.state(name)
