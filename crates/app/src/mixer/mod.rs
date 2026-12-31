@@ -28,6 +28,8 @@ pub struct Mixer {
     strips: HashMap<u128, Entity<ChannelStrip>>,
     catalog: Rc<PluginCatalog>,
     rack_scroll: ScrollHandle,
+    /// GPUI forgets how far something is scrolled as soon as it is not drawn.
+    scroll: ScrollHandle,
     pub(crate) preferred_height: f32,
 }
 
@@ -135,6 +137,7 @@ impl Render for Mixer {
             .min_h_0()
             .flex()
             .overflow_scroll()
+            .track_scroll(&self.scroll)
             .bg(theme::window())
             .text_color(theme::text_dim())
             .text_xs()

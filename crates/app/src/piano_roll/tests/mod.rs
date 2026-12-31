@@ -871,6 +871,7 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
     r.widget("roll-Beat");
     r.key("q");
     r.key("p");
+    r.key("e");
     r.widget("roll-close");
     assert_eq!(
         r.take(),
@@ -880,7 +881,6 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
                 ids: vec![1],
                 grid: 960 * T
             },
-            RollEvent::Close,
             RollEvent::Close
         ]
     );
