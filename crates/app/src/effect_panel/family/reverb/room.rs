@@ -12,7 +12,7 @@ pub(super) const REST: f64 = 675.;
 /// No frequency rings beyond this while a hand pulls.
 pub(super) const EDGE: f64 = 775.;
 /// So far to the right lies 16 kHz of 50 Hz.
-const LEAN: f64 = 31.;
+pub(super) const LEAN: f64 = 31.;
 /// From the floor up to a sound at 0 dB. A sound at −60 dB lies on the floor.
 const TALL: f64 = 46.;
 /// So many ridges, and four steps of the rim from one to the next.

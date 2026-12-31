@@ -2,11 +2,11 @@
 
 use super::*;
 use crate::widgets::icons::Icon;
-use crate::widgets::parameters::{Lines, ms};
+use crate::widgets::parameters::{Lines, ms, name_of, value_of};
 use drawing::Shape;
 use live::Picture;
 use look::{GREEN, Ring::*, Share, Slot, signal};
-use moss_effects::{Echoes, Kind, Unit, reverb_echoes};
+use moss_effects::{Echoes, Kind, Parameter, Unit, reverb_echoes};
 use parts::Frame;
 use room::{Numbers, Room};
 use sketch::{Ink, Sketch};
@@ -105,7 +105,7 @@ fn seconds(time: f64) -> String {
 }
 
 /// The numbers of the cards whose field has no room for all digits beside the name.
-const SHORT: [u16; 9] = [
+const SHORT: [u16; 8] = [
     LOW_DECAY_HZ,
     DAMPING_HZ,
     LOW_CUT,
@@ -114,16 +114,16 @@ const SHORT: [u16; 9] = [
     MODULATION,
     WIDTH,
     SHIMMER,
-    DUCKING_RELEASE,
 ];
 
-/// Three digits of a frequency, and no part of a per cent or a millisecond.
-fn short(value: f64, unit: Unit) -> f64 {
-    let step = match unit {
-        Unit::Hertz => 10_f64.powi(value.max(1.).log10().floor() as i32 - 2),
-        _ => 1.,
+/// Three digits of a frequency, and no part of a per cent.
+fn short(p: &Parameter, value: f64) -> String {
+    let is_hertz = matches!(p.kind, Kind::Range { unit, .. } if unit == Unit::Hertz);
+    let step = match is_hertz {
+        true => 10_f64.powi(value.max(1.).log10().floor() as i32 - 2),
+        false => 1.,
     };
-    (value / step).round() * step
+    value_of(p, (value / step).round() * step)
 }
 
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
@@ -134,9 +134,9 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let all = Effect::Reverb.parameters();
     for (id, hertz) in [(LOW_DECAY, low), (DAMPING, high)] {
         let p = &all[usize::from(id)];
-        let name = crate::widgets::parameters::name_of(p);
+        let name = name_of(p);
         // What the song and its curves say.
-        let per_cent = crate::widgets::parameters::value_of(p, shown.values[&id]);
+        let per_cent = value_of(p, shown.values[&id]);
         let now = numbers.clone();
         let read = move |text: &str| {
             if text.trim_end().ends_with('%') {
@@ -152,13 +152,10 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     }
     for id in SHORT {
         let p = &all[usize::from(id)];
-        let Kind::Range { unit, .. } = p.kind else {
-            continue;
-        };
-        let exact = crate::widgets::parameters::value_of(p, shown.values[&id]);
-        let says = crate::widgets::parameters::value_of(p, short(shown.values[&id], unit));
+        let value = shown.values[&id];
+        let (exact, says) = (value_of(p, value), short(p, value));
         if says != exact {
-            let name = crate::widgets::parameters::name_of(p);
+            let name = name_of(p);
             let note = notes.entry(id).or_default();
             note.tip = Some(format!("{name} {exact}"));
             note.says = Some(says);
@@ -289,8 +286,8 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         pair(both, 43., y)
     };
     let duck = [
-        share(DUCKING, 46., false),
-        share(DUCKING_RELEASE, 100., true),
+        share(DUCKING, 45., false),
+        share(DUCKING_RELEASE, 101., true),
     ];
     let [tone, texture, ducking] = card_frames(layout);
     div()

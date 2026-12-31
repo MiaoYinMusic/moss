@@ -1,7 +1,7 @@
 //! What is drawn of a Reverb: the landscape on the stage and the small pictures on two cards.
 
 use super::super::space::{FLOOR, floor, hertz, shapes};
-use super::room::{DRY_X, EDGE, End, RIDGES, Room, decibels, early_x, lift, mark, risen};
+use super::room::{DRY_X, EDGE, End, LEAN, RIDGES, Room, decibels, early_x, lift, mark, risen};
 use super::*;
 use drawing::{Shape, below, filled, straight};
 use gpui::{Background, linear_color_stop, linear_gradient};
@@ -61,7 +61,7 @@ pub(super) fn ruler(start: f64, speed: f64) -> impl Iterator<Item = (f32, String
 pub(super) fn ground(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
     let (start, speed) = (room.start, with.speed);
     let grid = gpui::white().opacity(0.075);
-    let lean = |depth: f64| (start + 31. * depth) as f32;
+    let lean = |depth: f64| (start + LEAN * depth) as f32;
     let across = [100., 1000., 10_000.].map(|hz| {
         let depth = space::depth(hz);
         let y = floor(depth);
@@ -69,7 +69,7 @@ pub(super) fn ground(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
     });
     let front = line(b, &[(DRY_X as f32, FLOOR), (EDGE as f32, FLOOR)], 1., grid);
     let marks = ruler(start, speed).flat_map(|(x, _)| {
-        let behind = (x + 31., floor(1.));
+        let behind = (x + LEAN as f32, floor(1.));
         let tick = gpui::white().opacity(0.26);
         [
             line(b, &[(x, FLOOR), behind], 1., grid),
