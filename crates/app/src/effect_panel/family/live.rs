@@ -287,7 +287,7 @@ pub(in crate::effect_panel) struct Live {
     pub(in crate::effect_panel) change: Rc<Change>,
     /// The settings at the press, while a hand is on a grip.
     before: Option<BTreeMap<u16, f64>>,
-    pub(super) kept: Kept<usize>,
+    pub(in crate::effect_panel) kept: Kept<usize>,
     /// The job that runs now, and what the last one was made of.
     pub(super) job: Option<Task<()>>,
     last_job: Option<(Subject, Vec<f64>)>,
