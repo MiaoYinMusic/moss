@@ -73,17 +73,19 @@ impl Editor {
     pub fn mixer_edits(&self) -> HashMap<ChangeId, Vec<MixerEdit>> {
         let mut controls = HashMap::<Automated, Moves>::new();
         let mut edits = HashMap::new();
+        let known_until = self.history.known_until();
         for step in self.history.in_order() {
             let change = &step.change;
             let person = change.author.person;
             let number = step.number_here_or_before().unwrap_or(u64::MAX);
+            let known = known_until(change);
             let mut moved = Vec::new();
             for write in &change.writes {
                 let Some((of, to)) = self.mixer_write(write) else {
                     continue;
                 };
                 let moves = controls.entry(of).or_default();
-                let from = moves.known_to(person, change.seen);
+                let from = moves.known_to(person, known);
                 let from = from.unwrap_or_else(|| unwritten(of));
                 let newest = moves.all.last().map(|last| last.newest);
                 let stood = newest.map_or(unwritten(of), |(_, value)| value);
