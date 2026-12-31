@@ -436,6 +436,7 @@ impl From<(u16, Ring)> for Slot {
     }
 }
 
+/// A card that has nothing but knobs.
 pub(in crate::effect_panel) fn knob_row(
     frame: Frame,
     name: Text,
@@ -443,8 +444,19 @@ pub(in crate::effect_panel) fn knob_row(
     on: bool,
     slots: impl IntoIterator<Item: Into<Slot>>,
 ) -> Stateful<Div> {
+    lit_card(frame, name).child(knobs(params, on, slots))
+}
+
+/// Knobs beside each other over the whole element around them. A card that has a picture too is an
+/// `open_card` with these in it.
+pub(in crate::effect_panel) fn knobs(
+    params: &Parameters,
+    on: bool,
+    slots: impl IntoIterator<Item: Into<Slot>>,
+) -> Div {
     let mut previous = None::<Ring>;
-    lit_card(frame, name)
+    div()
+        .size_full()
         .flex()
         .items_center()
         .children(slots.into_iter().map(|slot| {
@@ -953,6 +965,32 @@ mod tests {
         let ring = dial.center().x - px(25.)..dial.center().x + px(25.);
         assert_eq!(button.left() - ring.end, px(9.));
         assert_eq!((ring.start + button.right()) * 0.5, px(250.));
+    }
+
+    struct RowAndCard(Entity<Parameters>);
+
+    impl Render for RowAndCard {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let slots = |ids: [u16; 2]| ids.map(|id| (id, Ring::Large));
+            let row = knob_row((0., 0., 200., 100.), n!("Reverb"), p, true, slots([2, 3]));
+            let card = open_card((0., 100., 300., 100.), n!("Tone"));
+            let half = placed((0., 0., 200., 100.)).child(knobs(p, true, slots([1, 9])));
+            let whole = div().size_full().child(row).child(card.child(half));
+            p.panel(whole, size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn knobs_stand_in_a_part_of_a_card_as_in_a_row(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            RowAndCard(cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx)))
+        });
+        let mut at = |id| cx.debug_bounds(id).unwrap();
+        for (row, card) in [("knob-2", "knob-1"), ("knob-3", "knob-9")] {
+            let below = at(row) + point(px(0.), px(100.));
+            assert_eq!(at(card), below);
+        }
     }
 
     #[gpui::test]
