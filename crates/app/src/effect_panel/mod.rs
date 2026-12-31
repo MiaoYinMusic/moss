@@ -198,6 +198,8 @@ pub enum PanelEvent {
         category: &'static str,
         replace: bool,
     },
+    /// Why the files of the presets have not changed, while no browser is open that says it.
+    Complain(String),
     /// The preset of the slot has another name now.
     NamePreset {
         slot: u128,

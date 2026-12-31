@@ -779,11 +779,16 @@ impl Panel {
         let Some(files) = library::files(cx) else {
             return false;
         };
-        let result = change(&files);
-        self.browser.problem = result.err().map(|why| words::say(&why.to_string()));
+        let problem = change(&files).err().map(|why| why.to_string());
         library::read(self.data.effect, cx);
         cx.notify();
-        self.browser.problem.is_none()
+        let is_done = problem.is_none();
+        if self.is_browsing() {
+            self.browser.problem = problem.map(|why| words::say(&why));
+        } else if let Some(why) = problem {
+            cx.emit(PanelEvent::Complain(why));
+        }
+        is_done
     }
 
     fn star(&mut self, name: &str, on: bool, cx: &mut Context<Self>) {
