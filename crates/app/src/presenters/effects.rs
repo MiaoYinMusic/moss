@@ -115,7 +115,13 @@ impl Effects {
     /// Opens the panel of an effect, or brings it to the front.
     pub fn open(&self, session: &Session, slot: SlotId, cx: &mut App) {
         if let Some(data) = panel(session, slot) {
-            self.panels.update(cx, |panels, cx| panels.open(data, cx));
+            self.panels.update(cx, |panels, cx| {
+                panels.open(data, cx);
+                // Its first picture already shows what is heard.
+                tell(session, slot, song(session), |news| {
+                    panels.hear(slot.raw(), news, cx);
+                });
+            });
         }
     }
 
@@ -158,14 +164,7 @@ impl Effects {
 
     /// Several times a second: what moves by itself.
     pub fn frame(&mut self, session: &Session, cx: &mut App) {
-        let now = Instant::now();
-        let playhead = session.playhead();
-        let song = Song {
-            beat: playhead / TICKS_PER_QUARTER as f64,
-            bpm: session.project().tempo().bpm_at(playhead).get(),
-            rate: SAMPLE_RATE,
-            is_playing: session.transport().playing,
-        };
+        let song = song(session);
         for slot in self.slots(cx) {
             let Some(face) = session
                 .project()
@@ -188,17 +187,10 @@ impl Effects {
         }
         let listening = self.panels.update(cx, |panels, cx| panels.listening(cx));
         for raw in listening {
-            let slot = SlotId::from_raw(raw);
-            let heard = values(session, slot, Session::knob);
-            let news = News {
-                heard: &heard,
-                meters: session.effect_meters(slot).unwrap_or_default(),
-                song,
-                now,
-                ask: &Asked { session, slot },
-            };
-            self.panels
-                .update(cx, |panels, cx| panels.hear(raw, &news, cx));
+            tell(session, SlotId::from_raw(raw), song, |news| {
+                self.panels
+                    .update(cx, |panels, cx| panels.hear(raw, news, cx));
+            });
         }
         self.panels.update(cx, |panels, cx| {
             panels.set_meters(
@@ -380,6 +372,27 @@ impl Effects {
             },
         }
     }
+}
+
+pub fn song(session: &Session) -> Song {
+    let playhead = session.playhead();
+    Song {
+        beat: playhead / TICKS_PER_QUARTER as f64,
+        bpm: session.project().tempo().bpm_at(playhead).get(),
+        rate: SAMPLE_RATE,
+        is_playing: session.transport().playing,
+    }
+}
+
+/// What the window of this slot gets now.
+pub fn tell(session: &Session, slot: SlotId, song: Song, hear: impl FnOnce(&News)) {
+    hear(&News {
+        heard: &values(session, slot, Session::knob),
+        meters: session.effect_meters(slot).unwrap_or_default(),
+        song,
+        now: Instant::now(),
+        ask: &Asked { session, slot },
+    });
 }
 
 /// `None` if it is none of Moss's own effects, or has been removed, or its track is frozen.
