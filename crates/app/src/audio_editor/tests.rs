@@ -264,6 +264,32 @@ impl<'a> Rig<'a> {
 const NONE: Modifiers = Modifiers { alt: false, ..ALT };
 
 #[gpui::test]
+fn an_open_question_keeps_menu_commands_from_the_audio_editor(cx: &mut TestAppContext) {
+    use crate::commands::ToggleFlex;
+
+    let rig = Rig::new(cx);
+    let focus = rig.read(|e| e.focus.clone());
+    rig.cx.update(|window, cx| {
+        focus.focus(window, cx);
+    });
+    rig.cx.dispatch_action(ToggleFlex);
+    assert_eq!(rig.take(), [AudioEvent::ToggleFlex]);
+
+    rig.cx.update(|window, cx| {
+        crate::file_dialogs::ask("Replace it?", None, &[n!("Cancel")], window, cx).detach();
+    });
+    rig.cx.update(|window, cx| window.simulate_next_frame(cx));
+    rig.cx.dispatch_action(ToggleFlex);
+    assert!(rig.take().is_empty());
+
+    rig.cx.simulate_prompt_answer("Cancel");
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, cx| window.simulate_next_frame(cx));
+    rig.cx.dispatch_action(ToggleFlex);
+    assert_eq!(rig.take(), [AudioEvent::ToggleFlex]);
+}
+
+#[gpui::test]
 fn the_upper_half_makes_one_marker_and_the_lower_half_three(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     // Next to a hit, the marker goes right onto it.

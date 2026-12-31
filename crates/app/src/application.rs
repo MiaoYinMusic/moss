@@ -2660,6 +2660,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quitting_or_restarting_keeps_commands_from_the_shared_song(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Anna");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        let invite = open.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.share().unwrap();
+                session.sharing().invite.clone().unwrap()
+            })
+        });
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&invite);
+        crate::presenters::support::until([&mut ben], "Ben is online", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                w.session()
+                    .people()
+                    .iter()
+                    .any(|p| p.is_online && p.name == "Ben")
+            })
+        });
+
+        let mut window = in_project_window(cx);
+        let shortcut = commands::pressed("alt-cmd-s");
+        for leave in [quit as fn(&mut App), restart] {
+            let before = tracks(cx);
+            cx.update(leave);
+            cx.run_until_parked();
+            assert!(cx.pending_prompt().unwrap().0.contains("Ben"));
+            window.update(|window, cx| window.simulate_next_frame(cx));
+            window.simulate_keystrokes(&shortcut);
+            window.dispatch_action(commands::NewAudio);
+            assert_eq!(tracks(cx), before);
+
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            window.update(|window, cx| window.simulate_next_frame(cx));
+            window.simulate_keystrokes(&shortcut);
+            assert_eq!(tracks(cx).len(), before.len() + 1);
+        }
+    }
+
+    #[gpui::test]
     fn an_open_offer_follows_automatic_checks(cx: &mut TestAppContext) {
         let (rig, place) = (Rig::without_project("Ann"), Place::new());
         begin(&rig, &[], cx);

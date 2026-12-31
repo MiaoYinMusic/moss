@@ -1681,6 +1681,9 @@ impl ProjectWindow {
     /// A question or menu gets the keys before whatever has the focus. The
     /// focus decides what the commands in a menu are about.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if file_dialogs::is_asking(window, cx) {
+            return cx.stop_propagation();
+        }
         #[cfg(target_os = "linux")]
         if crate::app_menu_linux::has_taken_key(cx) {
             return cx.stop_propagation();
