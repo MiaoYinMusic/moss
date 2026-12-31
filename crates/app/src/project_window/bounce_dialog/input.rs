@@ -239,10 +239,9 @@ impl BounceDialog {
         let now = self.focused(window);
         match event.keystroke.key.as_str() {
             "tab" => self.next_stop(modifiers.shift, window, cx),
-            // GPUI makes a click of it when the key comes up.
-            "enter" if now == Some(Stop::Cancel) => return,
             // A held key would open one panel after another.
             "enter" | "escape" if widgets::is_held(event, cx) => {}
+            "enter" if now == Some(Stop::Cancel) => cx.emit(DismissEvent),
             "enter" => self.choose_file(cx),
             "escape" => cx.emit(DismissEvent),
             key => {

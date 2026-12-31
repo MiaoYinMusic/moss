@@ -86,6 +86,10 @@ pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is n
 pub(crate) const STILL_WRITING: &str =
     "The last recording is still being written. Try again in a moment.";
 
+pub(crate) fn settings_lost(plugin: &str, track: &str) -> String {
+    format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
+}
+
 /// How many edits of one agent that others have crossed the window tells one by one.
 const SHOWN_CROSSINGS: usize = 3;
 
@@ -624,13 +628,12 @@ impl Session {
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
     /// a second or two, and longer with a slow disk. Files that are still being imported
     /// go on with that when the project is opened again. The error says what the disk refuses.
-    /// Without one, the song is whole, and what comes back names the plug-ins that did not give
-    /// their last settings.
+    /// Without one, the song is whole, and what comes back names new losses of plug-in settings.
     pub fn close(mut self) -> Result<Option<String>, SessionError> {
-        self.shut_down()
+        self.shut_down(true)
     }
 
-    fn shut_down(&mut self) -> Result<Option<String>, SessionError> {
+    fn shut_down(&mut self, tell_unsaved: bool) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(None);
         }
@@ -640,9 +643,10 @@ impl Session {
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
         // Not as a notice: the session is gone before anybody can read one.
-        let refused = self.automation.close(&mut self.core).err();
+        let mut refused = Vec::from_iter(self.automation.close(&mut self.core).err());
+        refused.extend(self.keep_region_gains().err());
         let mut lost = self.recording.lost();
-        let (files, unsaved) = self.close_sounds();
+        let (files, unsaved) = self.close_sounds(tell_unsaved);
         lost.extend(files);
         if self.sharing.is_shared() {
             // What closing has changed comes after what the recording has waited for.
@@ -662,11 +666,12 @@ impl Session {
             ));
         }
         let is_whole = told.is_empty();
-        // Of a song that is on no disk, nothing is left to open again.
-        if self.path().is_some() && !unsaved.is_empty() {
-            told.extend(unsaved.iter().map(|(plugin, track)| {
-                format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
-            }));
+        if !unsaved.is_empty() {
+            told.extend(
+                unsaved
+                    .iter()
+                    .map(|(plugin, track)| settings_lost(plugin, track)),
+            );
             // Another song can be open by the time that somebody reads it.
             let name = self.project().name();
             told.push(format!("Open “{name}” again and check the sound."));
@@ -745,6 +750,17 @@ impl Session {
 
     pub fn project(&self) -> &Project {
         self.core.editor.project()
+    }
+
+    /// The song closes, and somebody still holds them.
+    fn keep_region_gains(&mut self) -> Result<(), SessionError> {
+        let mut gains = std::mem::take(&mut self.held_gains);
+        let project = self.core.editor.project();
+        gains.retain(|&id, db| project.clip(id).is_some_and(|clip| clip.gain_db != *db));
+        match gains.is_empty() {
+            true => Ok(()),
+            false => Ok(self.edit(|e| e.set_clip_gains(&gains))?),
+        }
     }
 
     /// What to show and play during a drag. An empty map lets go without an edit.
@@ -2026,7 +2042,7 @@ impl Core {
 impl Drop for Session {
     fn drop(&mut self) {
         // Who wants to know about errors calls `close`.
-        let _ = self.shut_down();
+        let _ = self.shut_down(false);
     }
 }
 

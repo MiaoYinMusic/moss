@@ -66,8 +66,17 @@ impl HistoryPanel {
         &self.lines
     }
 
-    /// Most recent first, in server order. Clocks can disagree.
+    /// For somebody who opens it, or another alternative.
+    pub fn go_to_top(&mut self) {
+        self.choosing = false;
+        self.list.scroll_to(gpui::ListOffset::default());
+    }
+
+    /// Most recent first, in server order. Clocks can disagree. The line at the top stays there,
+    /// unless it is the newest one.
     pub fn set_data(&mut self, lines: Vec<HistoryLine>, cx: &mut Context<Self>) {
+        let mut top = self.list.logical_scroll_top();
+        let anchor = self.visible.get(top.item_ix).map(|&i| self.lines[i].id);
         self.current = lines.iter().position(|line| !line.undone);
         // A person and an agent working for them have different labels
         // but the same person id. Let the user filter them separately.
@@ -84,10 +93,17 @@ impl HistoryPanel {
         });
         self.lines = lines;
         self.apply_filter(filter, cx);
+        if (top.item_ix != 0 || top.offset_in_item != px(0.)) && !self.visible.is_empty() {
+            top.item_ix = self
+                .visible
+                .iter()
+                .position(|&i| Some(self.lines[i].id) == anchor)
+                .unwrap_or(top.item_ix.min(self.visible.len() - 1));
+            self.list.scroll_to(top);
+        }
     }
 
     fn apply_filter(&mut self, filter: Option<usize>, cx: &mut Context<Self>) {
-        self.choosing = false;
         self.filter = filter;
         self.visible = (0..self.lines.len())
             .filter(|&i| {
@@ -148,7 +164,10 @@ impl HistoryPanel {
                     .items_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::control_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_filter(id, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.choosing = false;
+                        this.apply_filter(id, cx);
+                    }))
                     .child(widgets::check(id == self.filter))
                     .children(person.map(|p| dot(p.colour)))
                     .child(
@@ -530,5 +549,89 @@ mod tests {
             HistoryEvent::GoBackTo { id: line(99997).id }
         );
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_new_step_leaves_the_list_where_it_is(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        view.update(cx, |panel, cx| {
+            panel.set_data((0..1000).rev().map(line).collect(), cx)
+        });
+        cx.simulate_resize(size(px(235.), px(500.)));
+        view.update(cx, |panel, cx| {
+            panel.list.scroll_to(gpui::ListOffset {
+                item_ix: 500,
+                offset_in_item: px(7.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let filter = cx.debug_bounds("filter").unwrap().center();
+        cx.simulate_click(filter, Default::default());
+        view.update(cx, |panel, cx| {
+            panel.set_data((0..=1000).rev().map(line).collect(), cx)
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let panel = view.read(cx);
+            let top = panel.list.logical_scroll_top();
+            assert_eq!(panel.lines[panel.visible[top.item_ix]].id, line(499).id);
+            assert_eq!(top.offset_in_item, px(7.));
+        });
+        assert!(cx.debug_bounds("author-0").is_some());
+    }
+
+    #[gpui::test]
+    fn the_list_follows_new_steps_only_at_the_very_top(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        view.update(cx, |panel, cx| {
+            panel.set_data((0..40).rev().map(line).collect(), cx)
+        });
+        cx.simulate_resize(size(px(235.), px(500.)));
+        view.update(cx, |panel, cx| {
+            panel.set_data((0..=40).rev().map(line).collect(), cx);
+            let top = panel.list.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (0, px(0.)));
+            assert_eq!(panel.lines[panel.visible[0]].id, line(40).id);
+
+            panel.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(7.),
+            });
+            panel.set_data((0..=41).rev().map(line).collect(), cx);
+            let top = panel.list.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (1, px(7.)));
+            assert_eq!(panel.lines[panel.visible[top.item_ix]].id, line(40).id);
+        });
+    }
+
+    #[gpui::test]
+    fn a_missing_step_leaves_the_list_at_the_same_filtered_index(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        view.update(cx, |panel, cx| {
+            panel.set_data((0..100).rev().map(line).collect(), cx)
+        });
+        cx.simulate_resize(size(px(235.), px(500.)));
+        for selector in ["filter", "author-2"] {
+            let p = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(p, Default::default());
+        }
+        assert!(cx.debug_bounds("author-0").is_none());
+        view.update(cx, |panel, cx| {
+            panel.list.scroll_to(gpui::ListOffset {
+                item_ix: 8,
+                offset_in_item: px(7.),
+            });
+            assert_eq!(panel.lines[panel.visible[8]].id, line(82).id);
+            panel.set_data((0..=100).rev().filter(|&i| i != 82).map(line).collect(), cx);
+            let top = panel.list.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (8, px(7.)));
+            assert_eq!(panel.lines[panel.visible[8]].id, line(84).id);
+
+            panel.set_data(vec![line(2), line(1), line(0)], cx);
+            assert!(panel.list.logical_scroll_top().item_ix < panel.visible.len());
+            panel.set_data(Vec::new(), cx);
+            assert_eq!(panel.list.logical_scroll_top().item_ix, 0);
+        });
     }
 }

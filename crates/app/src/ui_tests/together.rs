@@ -226,6 +226,32 @@ fn anna_brings_him_in(anna: &mut support::Rig, ben: &mut Rig) {
 }
 
 #[gpui::test]
+fn together_can_be_turned_on_when_everyone_else_is_outside_main(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    let tip = |rig: &mut Rig| rig.shell(|shell| shell.people.together().unwrap().tip(true));
+    assert_eq!(tip(&mut ben), "Bring the others in");
+
+    let slow = anna.new_alternative("Slow").unwrap();
+    until(&mut anna, &mut ben, "Anna is in Slow", |_, ben| {
+        ben.session(|session| {
+            session.people().iter().any(|person| {
+                person.name == "Anna" && person.is_online && person.alternative == Some(slow)
+            })
+        })
+    });
+    let nobody = "Nobody else is in Main right now.";
+    let half = ben.center("play-together");
+    ben.cx.simulate_mouse_move(half, None, Modifiers::default());
+    ben.cx.run_until_parked();
+    ben.cx.executor().advance_clock(Duration::from_secs(1));
+    ben.frames();
+    assert!(ben.is_shown(nobody));
+    choose(&mut ben, "play-together");
+    assert!(ben.is_in());
+    assert_eq!(tip(&mut ben), nobody);
+}
+
+#[gpui::test]
 fn the_people_panel_has_the_same_choice(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.click_and_draw("side-people");
@@ -323,6 +349,10 @@ fn the_help_leaves_the_keys_alone_and_is_never_too_long(cx: &mut TestAppContext)
         .map(|text| rig.cx.debug_bounds(text).unwrap());
         assert!(help.left() < alone.left() && alone.right() < together.left());
         assert!(together.right() < help.right(), "{together:?} in {help:?}");
+        let joins = "Choose Together. Others in Main join automatically unless they’re \
+                     playing or recording.";
+        let joins = rig.cx.debug_bounds(joins).unwrap();
+        assert!(joins.bottom() <= help.bottom(), "{joins:?} in {help:?}");
     }
 
     // A long sentence takes another line, beside the faces.

@@ -596,7 +596,11 @@ impl PluginHost for FakePlugins {
                 holds: offline.then(|| self.holds_renders.clone()),
                 ..FakeOrgan::new(settings, config.sample_rate)
             }),
-            false => Box::new(FakeGain(settings, None)),
+            false => Box::new(FakeGain {
+                settings,
+                side_chain: None,
+                track_late: None,
+            }),
         };
         let loaded: Box<dyn LoadedPlugin> = Box::new(Loaded(fake));
         let mut started = Some((loaded, processor));
@@ -657,6 +661,8 @@ struct Settings {
     other: AtomicU8,
     changes: AtomicU32,
     has_crashed: AtomicBool,
+    to_miss: AtomicU64,
+    missed: AtomicU64,
 }
 
 impl Settings {
@@ -665,9 +671,29 @@ impl Settings {
         self.knob.store(knob, Relaxed);
         self.other.store(other, Relaxed);
     }
+
+    fn misses_block(&self, track_late: Option<&AtomicU64>) -> bool {
+        if self.to_miss.load(Relaxed) == 0 {
+            return false;
+        }
+        self.to_miss.fetch_sub(1, Relaxed);
+        self.missed.fetch_add(1, Relaxed);
+        if let Some(counter) = track_late {
+            counter.fetch_add(1, Relaxed);
+        }
+        true
+    }
 }
 
 impl FakePlugin {
+    pub fn miss_blocks(&self, blocks: u64) {
+        self.settings.to_miss.fetch_add(blocks, Relaxed);
+    }
+
+    pub fn missed_blocks(&self) -> u64 {
+        self.settings.missed.load(Relaxed)
+    }
+
     /// As if the user had turned the only knob, from 0 to 255.
     pub fn turn_knob(&self, value: u8) {
         self.settings.knob.store(value, Relaxed);
@@ -941,7 +967,12 @@ impl LoadedPlugin for Loaded {
     }
 
     fn timing(&self) -> moss_plugin_host::Timing {
-        self.0.timing
+        let missed = self.0.missed_blocks();
+        moss_plugin_host::Timing {
+            late: self.0.timing.late + missed,
+            silent: self.0.timing.silent + missed,
+            ..self.0.timing
+        }
     }
 }
 
@@ -956,6 +987,7 @@ struct FakeOrgan {
     bend: f64,
     is_endless: bool,
     holds: Option<Arc<AtomicBool>>,
+    track_late: Option<Arc<AtomicU64>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -982,6 +1014,7 @@ impl FakeOrgan {
             bend: 0.0,
             is_endless: false,
             holds: None,
+            track_late: None,
         }
     }
 
@@ -1043,6 +1076,10 @@ impl FakeOrgan {
 }
 
 impl AudioProcessor for FakeOrgan {
+    fn count_late_blocks_in(&mut self, counter: Arc<AtomicU64>) {
+        self.track_late = Some(counter);
+    }
+
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
         for i in 0..l.len() {
             l[i] = self.output[i] * f32::from(pair) * 0.25;
@@ -1070,13 +1107,14 @@ impl AudioProcessor for FakeOrgan {
         while self.holds.as_ref().is_some_and(|holds| holds.load(Relaxed)) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let is_dead = self.settings.has_crashed.load(Relaxed);
+        let is_silent = self.settings.has_crashed.load(Relaxed)
+            || self.settings.misses_block(self.track_late.as_deref());
         let mut notes = notes.iter().peekable();
         for frame in 0..left.len() {
             while let Some(note) = notes.next_if(|note| note.offset as usize <= frame) {
                 self.handle(note);
             }
-            let sample = if is_dead { 0.0 } else { self.next_frame() };
+            let sample = if is_silent { 0.0 } else { self.next_frame() };
             self.output[frame] = sample;
             (left[frame], right[frame]) = (sample, sample);
         }
@@ -1084,13 +1122,21 @@ impl AudioProcessor for FakeOrgan {
 }
 
 /// At 0, the sound passes unchanged; at 255, nothing does.
-struct FakeGain(Arc<Settings>, Option<[f32; moss_audio_engine::MAX_BLOCK]>);
+struct FakeGain {
+    settings: Arc<Settings>,
+    side_chain: Option<[f32; moss_audio_engine::MAX_BLOCK]>,
+    track_late: Option<Arc<AtomicU64>>,
+}
 
 impl AudioProcessor for FakeGain {
+    fn count_late_blocks_in(&mut self, counter: Arc<AtomicU64>) {
+        self.track_late = Some(counter);
+    }
+
     fn side_chain(&mut self, l: &[f32], _: &[f32]) {
         let mut key = [0.; moss_audio_engine::MAX_BLOCK];
         key[..l.len()].copy_from_slice(l);
-        self.1 = Some(key);
+        self.side_chain = Some(key);
     }
     fn process(
         &mut self,
@@ -1100,23 +1146,30 @@ impl AudioProcessor for FakeGain {
         left: &mut [f32],
         right: &mut [f32],
     ) {
+        let is_silent = self.settings.has_crashed.load(Relaxed)
+            || self.settings.misses_block(self.track_late.as_deref());
         let mut notes = notes.iter().peekable();
         for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
             while let Some(note) = notes.next_if(|n| n.offset as usize <= i) {
                 if let NoteKind::Parameter { id: 7, value } = note.kind {
-                    self.0.knob.store((value * 255.0).round() as u8, Relaxed);
+                    self.settings
+                        .knob
+                        .store((value * 255.0).round() as u8, Relaxed);
                 }
             }
-            let gain = if self.0.has_crashed.load(Relaxed) {
+            let gain = if is_silent || self.settings.has_crashed.load(Relaxed) {
                 0.0
             } else {
-                1.0 - f32::from(self.0.knob.load(Relaxed)) / 255.0
+                1.0 - f32::from(self.settings.knob.load(Relaxed)) / 255.0
             };
-            let gain = self.1.as_ref().map_or(gain, |key| gain * key[i].abs());
+            let gain = self
+                .side_chain
+                .as_ref()
+                .map_or(gain, |key| gain * key[i].abs());
             *l *= gain;
             *r *= gain;
         }
-        self.1 = None;
+        self.side_chain = None;
     }
 }
 

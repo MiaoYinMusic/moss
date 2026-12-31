@@ -56,8 +56,8 @@ pub const RULER_HEIGHT: f32 = 38.0;
 /// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
 
-/// From this far aside, a drag of regions, notes, flex markers or points is about time or length.
-/// Closer, it is one up or down, or a slip. Global tracks and the Cycle range have no such rule.
+/// From this far aside, a drag is about time or length. Closer, it is one up or down, or a slip.
+/// Song sections, signatures and the tempo have no such rule.
 pub const SIDEWAYS: f32 = 4.0;
 
 /// What a press in the lanes does.
@@ -435,7 +435,8 @@ impl Timeline {
         }
         // The rows can have moved under a still pointer, and those of the lanes are only laid out
         // after this if the same change also selected something.
-        if matches!(self.gesture, Some(Gesture::Region(_))) {
+        if let Some(Gesture::Region(drag)) = &mut self.gesture {
+            drag.other_regions_end = None;
             self.layout_lanes(cx);
             self.follow_pointer(cx);
         }

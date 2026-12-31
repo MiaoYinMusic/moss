@@ -339,6 +339,73 @@ fn a_point_follows_the_pointer_to_both_sides_of_zero(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_controller_point_can_finish_a_pixel_from_its_start(cx: &mut TestAppContext) {
+    let mut r = Rig::strip(cx, WHEEL);
+    let tick = BEAT + 3;
+    r.set(Some(with(vec![control(20, tick, WHEEL, 100)])));
+    let from = r.on(tick, 100);
+    let scale = r.view().ticks_per_px();
+    let free = Modifiers {
+        shift: true,
+        ..CONTROL
+    };
+    for (snap_on, modifiers, moves_freely) in [
+        (true, NONE, false),
+        (true, free, true),
+        (false, NONE, true),
+        (false, CONTROL, false),
+    ] {
+        if !snap_on && modifiers == NONE {
+            r.widget("roll-snap");
+        }
+        for (first_x, first_y, last, went_aside) in [
+            (10., 0., 1., true),
+            (10., 0., -2., true),
+            (-10., 0., 3., true),
+            (10., 0., 0., false),
+            (3., 0., 3., false),
+            (2., -12., 2., false),
+        ] {
+            let to = from + point(px(last), px(0.));
+            r.down(from, NONE);
+            r.to(from + point(px(first_x), px(first_y)), modifiers);
+            r.to(to, modifiers);
+            let shown = r.shown();
+            r.up(to);
+            if moves_freely && went_aside {
+                let wanted = tick as f64 + f64::from(last) * scale;
+                let (at, number) = shown[0];
+                assert!((at as f64 - wanted).abs() <= T as f64);
+                assert_eq!(number, 100);
+                let (verb, edit) = r.edit();
+                assert_eq!(verb, "Move");
+                assert_eq!(placed(edit), [(20, at, 100)]);
+            } else {
+                assert_eq!(shown, [(tick, 100)]);
+                assert!(r.edits().is_empty());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_new_controller_point_can_finish_a_pixel_from_its_start(cx: &mut TestAppContext) {
+    let mut r = Rig::strip(cx, WHEEL);
+    r.widget("roll-snap");
+    let from = r.on(2 * BEAT, 100);
+    let to = from + point(px(1.), px(0.));
+    r.down(from, NONE);
+    r.to(from + point(px(10.), px(0.)), NONE);
+    r.to(to, NONE);
+    let shown = r.shown();
+    r.up(to);
+    let wanted = (2 * BEAT) as f64 + r.view().ticks_per_px();
+    assert!((shown[1].0 as f64 - wanted).abs() <= T as f64);
+    assert_eq!(shown[1].1, 100);
+    assert_eq!(added(r.edit().1), [shown[1]]);
+}
+
+#[gpui::test]
 fn several_points_move_together_and_push_others_away(cx: &mut TestAppContext) {
     let mut r = Rig::strip(cx, BEND);
     let corner = r.on(BEAT - PART, 8_191);

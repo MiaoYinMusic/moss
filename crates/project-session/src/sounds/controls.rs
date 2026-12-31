@@ -226,6 +226,12 @@ impl Session {
         self.sounds.plugin_timings()
     }
 
+    /// Playback deadlines missed since opening the session, and the track still in
+    /// the project with the most misses across its plug-ins.
+    pub fn plugin_dropouts(&self) -> (u64, Option<TrackId>) {
+        self.sounds.plugin_dropouts(self.project())
+    }
+
     /// Opens the window of a plugin, or brings it to the front.
     pub fn open_plugin_window(&mut self, slot: SlotId) -> Result<(), SessionError> {
         self.sounds.open_window(&mut self.core, slot)

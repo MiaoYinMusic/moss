@@ -1039,6 +1039,10 @@ impl StartWindow {
         !self.is_about_new && matches!(self.page, Page::New)
     }
 
+    pub(crate) fn shows_menu(&self) -> bool {
+        self.menu.is_some()
+    }
+
     fn open_menu(&self, cx: &Context<Self>) -> Option<Div> {
         let (_, at) = self.menu.as_ref()?;
         let list = div()
@@ -2455,6 +2459,33 @@ mod tests {
                 cx.simulate_keystrokes("escape");
             }
         }
+    }
+
+    #[gpui::test]
+    fn the_project_menu_hides_the_folder_tooltip(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
+        let go_to = |cx: &mut VisualTestContext, name: &'static str| {
+            let place = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_mouse_move(place, None, Default::default());
+        };
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        // It is on its way when the menu opens. A press takes away one that is there already.
+        go_to(cx, "recent-folder-2");
+        press(cx, "recent-folder-2", MouseButton::Right, 1);
+        rest(cx);
+        assert!(cx.debug_bounds("project-forget").is_some());
+        assert!(cx.debug_bounds("Music").is_none());
+
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("project-forget").is_none());
+        go_to(cx, "recent-name-2");
+        go_to(cx, "recent-folder-2");
+        rest(cx);
+        assert!(cx.debug_bounds("Music").is_some());
     }
 
     #[gpui::test]

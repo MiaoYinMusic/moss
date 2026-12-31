@@ -253,12 +253,14 @@ impl Workspace {
         if let Some(session) = self.session.as_mut() {
             self.agents.collect(session);
         }
-        for (agent, name) in self.agents.take_saved_templates() {
-            self.notices.tell(n!(
+        for (agent, name, lost) in self.agents.take_saved_templates() {
+            let told = n!(
                 "{agent} saved the template “{name}”.",
                 agent = agent,
                 name = name
-            ));
+            );
+            self.notices
+                .tell(crate::application::with_lost_settings(told, &lost));
             crate::application::look_for_templates(cx);
             cx.notify();
         }

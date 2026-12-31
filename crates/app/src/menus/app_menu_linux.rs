@@ -7,10 +7,10 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, AnchoredPositionMode, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
-    InputHandler, KeyBinding, KeyUpEvent, KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem,
-    Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription, UTF16Selection, WeakEntity,
-    Window, actions, anchored, canvas, deferred, div, prelude::*, px,
+    Action, AnchoredPositionMode, AnyElement, AnyWindowHandle, App, Bounds, Context, Div, Entity,
+    EntityId, FocusHandle, InputHandler, KeyBinding, KeyUpEvent, KeystrokeEvent, MouseButton,
+    OwnedMenu, OwnedMenuItem, Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription,
+    UTF16Selection, WeakEntity, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
 };
 
 use crate::commands::{COMMANDS, Command};
@@ -73,6 +73,23 @@ impl RenderOnce for Above {
 const STRIP_KEY: &str = "app-menu-strip";
 /// It opens the menu bar in GNOME and KDE applications.
 const MENU_KEY: &str = "f10";
+
+#[derive(Default)]
+struct Strips(Vec<(AnyWindowHandle, EntityId, WeakEntity<AppMenu>)>);
+impl gpui::Global for Strips {}
+
+pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
+    let Some(strips) = cx.try_global::<Strips>() else {
+        return false;
+    };
+    let window = window.window_handle();
+    strips.0.iter().any(|(owner, _, strip)| {
+        *owner == window
+            && strip
+                .upgrade()
+                .is_some_and(|strip| strip.read(cx).open.is_some())
+    })
+}
 
 fn bind_menu_keys(cx: &mut App) {
     struct Bound;
@@ -160,11 +177,14 @@ pub fn use_up_key(cx: &mut App) {
     cx.default_global::<Keys>().is_used = true;
 }
 
-/// This key has gone down in a panel, which is another program, so no window has seen it. If it
-/// goes down now, it only repeats.
+/// A panel in another program may have answered with this key. On X11 this lets the window
+/// recognize a repeat of a press it did not see.
 pub fn key_is_down(key: &str, cx: &mut App) {
     let now = cx.background_executor().now();
-    cx.default_global::<Keys>().repeats(key, now);
+    let keys = cx.default_global::<Keys>();
+    if keys.is_x11 {
+        keys.repeats(key, now);
+    }
 }
 
 /// Whether the key that goes down is for the strip alone. GPUI asks the first who listens on the
@@ -212,12 +232,14 @@ fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     if !has_taken {
         return;
     }
+    if is_used || is_held && matches!(key.as_str(), "enter" | "escape") {
+        return cx.stop_propagation();
+    }
     let keymap = cx.key_bindings();
     let (bindings, _) =
         (keymap.borrow()).bindings_for_input(std::slice::from_ref(&event.keystroke), stack);
     let menu_action = bindings
         .iter()
-        .filter(|_| !is_used)
         .find(|binding| binding.action().name().starts_with("app_menu::"))
         .map(|binding| binding.action().boxed_clone());
     // The context of the menu is only on the way to what has the keys.
@@ -300,6 +322,17 @@ pub struct AppMenu {
 impl AppMenu {
     fn new(opened: Option<Opened>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind_menu_keys(cx);
+        let id = cx.entity().entity_id();
+        let strip = cx.weak_entity();
+        cx.default_global::<Strips>()
+            .0
+            .push((window.window_handle(), id, strip));
+        cx.on_release(move |_, cx| {
+            cx.global_mut::<Strips>()
+                .0
+                .retain(|(_, other, _)| *other != id);
+        })
+        .detach();
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close(window, cx);
@@ -1005,6 +1038,7 @@ mod tests {
         use moss_project_session::Session;
 
         use super::*;
+        use crate::file_dialogs::{self, Wanted};
         use crate::presenters::devices::SessionDevices;
         use crate::presenters::library::Library;
         use crate::presenters::support;
@@ -1062,6 +1096,22 @@ mod tests {
 
         fn is_open(cx: &mut VisualTestContext) -> bool {
             cx.debug_bounds("app-menu-list").is_some()
+        }
+
+        #[gpui::test]
+        fn the_menu_bar_hides_the_tooltip_of_a_project_button(cx: &mut TestAppContext) {
+            let r = project(cx);
+            let stop = r.cx.debug_bounds("stop").unwrap().center();
+            let tip = "Stop. Again, Go to Beginning";
+            r.cx.simulate_mouse_move(stop, None, Modifiers::default());
+            r.cx.executor().advance_clock(Duration::from_secs(1));
+            r.cx.run_until_parked();
+            assert!(r.cx.debug_bounds(tip).is_some());
+
+            r.cx.dispatch_action(ToggleMenus);
+            r.cx.run_until_parked();
+            assert!(is_open(r.cx));
+            assert!(r.cx.debug_bounds(tip).is_none());
         }
 
         /// Opens a menu of the strip and clicks one of its items.
@@ -1364,6 +1414,48 @@ mod tests {
         fn release(cx: &mut VisualTestContext, key: &'static str) {
             let keystroke = gpui::Keystroke::parse(key).unwrap();
             cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
+
+        #[gpui::test]
+        fn a_fresh_escape_closes_the_menu_after_a_chooser_cancels_on_wayland(
+            cx: &mut TestAppContext,
+        ) {
+            let (_parts, cx) = start(cx);
+            cx.update(|_, cx| {
+                cx.default_global::<Keys>().is_x11 = false;
+                file_dialogs::open(Wanted::Folder, cx).detach();
+            });
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| None);
+            cx.run_until_parked();
+            click(cx, "app-menu Moss");
+            assert!(is_open(cx));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!is_open(cx));
+        }
+
+        #[gpui::test]
+        fn a_key_already_down_cannot_choose_or_close_a_menu(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            cx.update(|_, cx| pretend_x11(cx));
+            let count = cx.windows().len();
+            for (key, windows) in [("escape", count), ("enter", count + 1)] {
+                // Select What's New so Return can run it without checking for updates.
+                cx.simulate_keystrokes("f10 down");
+                cx.run_until_parked();
+                assert!(is_open(cx));
+                cx.update(|_, cx| key_is_down(key, cx));
+                repeat(cx, key);
+                assert!(is_open(cx), "{key}");
+                assert_eq!(cx.windows().len(), count);
+
+                release(cx, key);
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                assert!(!is_open(cx), "{key}");
+                assert_eq!(cx.windows().len(), windows);
+            }
         }
 
         #[gpui::test]

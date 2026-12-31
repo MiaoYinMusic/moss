@@ -855,11 +855,12 @@ impl Project {
     fn refresh_loops(&mut self, dirty: &mut Dirty) {
         #[cfg(any(test, feature = "clip-visits"))]
         super::LOOP_REFRESHES.set(super::LOOP_REFRESHES.get() + 1);
-        let own_end = |clip: &Clip| match clip.looped {
-            Loop::Until(tick) => tick.clamp(clip.end(), MAX_TIME),
-            Loop::Off | Loop::UntilNext => clip.end(),
-        };
-        self.end = self.clips.values().map(own_end).max().unwrap_or(0);
+        self.end = self
+            .clips
+            .values()
+            .map(Clip::end_with_fixed_loop)
+            .max()
+            .unwrap_or(0);
 
         let mut starts: BTreeMap<TrackId, Vec<Ticks>> = BTreeMap::new();
         self.open_loops.clear();
@@ -890,7 +891,7 @@ impl Project {
                     let next = starts.get(next).copied().unwrap_or(self.end);
                     next.max(clip.end())
                 }
-                _ => own_end(clip),
+                _ => clip.end_with_fixed_loop(),
             };
             if until != clip.repeats_until {
                 clip.repeats_until = until;

@@ -769,12 +769,15 @@ impl Editor {
         })
     }
 
-    /// Whether this is between two gestures, so that nobody is surprised.
+    /// Whether Moss can edit the open alternative by itself.
     pub(crate) fn can_edit_by_itself(&self) -> bool {
-        self.draft.is_none()
-            && self.gesture.is_none()
+        self.alternatives.check().is_ok() && self.can_settle_elsewhere()
+    }
+
+    /// Whether automatic edits can be written to the project for a closed alternative.
+    pub fn can_settle_elsewhere(&self) -> bool {
+        self.between_gestures().is_ok()
             && self.agent.is_none()
-            && self.alternatives.check().is_ok()
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 

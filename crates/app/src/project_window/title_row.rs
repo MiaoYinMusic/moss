@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
-    Stateful, Subscription, Window, div, prelude::*, px,
+    Stateful, Subscription, Window, div, prelude::*, px, relative,
 };
 use moss_project_model::{Alternative, ChangeId};
 
@@ -117,8 +117,13 @@ impl ProjectWindow {
         let opening = self.title_row.opening.as_ref().map(|(id, _)| *id);
         let open = opening.unwrap_or(session.editor().alternative());
         let mut all = session.alternatives();
+        (self.title_row.renaming)
+            .take_if(|(id, _)| !all.iter().any(|it| it.id == *id && !it.is_gone));
         all.retain(|it| !it.is_gone || it.id == open);
         let has_tabs = all.len() > 1;
+        if !has_tabs {
+            self.title_row.card = None;
+        }
         let room = f32::from(window.viewport_size().width) - 2.0 * SIDE;
         let longest = if has_tabs { room / 3.0 } else { room };
         let name = widgets::text("song-name", song.clone())
@@ -179,8 +184,6 @@ impl ProjectWindow {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        // Somebody may have deleted it.
-        (self.title_row.renaming).take_if(|(id, _)| all.iter().all(|it| it.id != *id));
         let renamed = self.title_row.renaming.as_ref().map(|(id, _)| *id);
         let widths = all.iter().map(|it| match it.id == open {
             _ if renamed == Some(it.id) => Width {
@@ -198,6 +201,9 @@ impl ProjectWindow {
         let more = |count: usize| t!("{count} More", count);
         let more_width = width_of(&more(all.len()), FontWeight::NORMAL, window);
         let (shown, longest) = fit(&widths, room, more_width + MORE);
+        self.title_row.card.take_if(|(id, _)| {
+            renamed == Some(*id) || !shown.iter().any(|&place| all[place].id == *id)
+        });
         let rest = all.iter().enumerate();
         let rest = rest.filter(|(place, _)| !shown.contains(place));
         self.title_row.rest = rest.map(|(_, it)| it.clone()).collect();
@@ -285,7 +291,19 @@ impl ProjectWindow {
         }
         let name = (div().flex_1().min_w_0().truncate())
             .font_weight(weight(is_open))
-            .child(shown_name(it));
+            .child(shown_name(it))
+            .when(it.is_gone, |name| {
+                name.relative().child(
+                    div()
+                        .debug_selector(|| "alternative-tab-strike".into())
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(relative(0.5))
+                        .h(px(1.0))
+                        .bg(theme::text()),
+                )
+            });
         let popup = Popup::OpenAlternative;
         let menu = (is_open && self.open_popup == Some(popup)).then(|| {
             let menu = self.render_popup(popup, window, cx);
@@ -302,7 +320,7 @@ impl ProjectWindow {
         let press = Rc::new(press);
         let other = press.clone();
         tab.child(self.watch_tab(id, cx))
-            .children(self.render_card(it, cx))
+            .children(self.render_card(it, window, cx))
             .px(px(PADDING))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 press(event, window, cx);
@@ -382,7 +400,7 @@ impl ProjectWindow {
 
     pub(crate) fn rename_tab(&mut self, id: ChangeId, window: &mut Window, cx: &mut Context<Self>) {
         let all = self.document.read(cx).session().editor().alternatives();
-        let Some(it) = all.into_iter().find(|it| it.id == id) else {
+        let Some(it) = all.into_iter().find(|it| it.id == id && !it.is_gone) else {
             return;
         };
         let original = it.name.clone();
@@ -391,10 +409,11 @@ impl ProjectWindow {
             if name == original.as_str() {
                 return true;
             }
-            let renamed = this.document.update(cx, |w, cx| {
-                w.change(cx, |session| session.rename_alternative(id, name))
-            });
-            renamed.is_some()
+            this.document.update(cx, |w, cx| {
+                w.session().editor().alternative_deleted_by(id).is_some()
+                    || w.change(cx, |session| session.rename_alternative(id, name))
+                        .is_some()
+            })
         };
         let close = |this: &mut Self| this.title_row.renaming = None;
         let editor = widgets::Editor::open(it.name, window, cx, accept, close);

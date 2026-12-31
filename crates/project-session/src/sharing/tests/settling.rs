@@ -8,7 +8,7 @@ use moss_project_model::{AllSongs, ChangeId, ClipId, Person, Ticks};
 
 use super::super::settling::IN_VAIN;
 use super::super::{NOT_UP_TO_DATE, STILL_CROSSED};
-use super::alternatives::{BAR, agree, invite, names, note, together};
+use super::alternatives::{BAR, agree, invite, names, note, send_as_newer, together};
 use super::*;
 use crate::support::LIMIT;
 
@@ -106,6 +106,61 @@ const IN_SLOW: &str = "In the alternative “Slow”: ";
 fn told_of_slow(rig: &Rig) -> usize {
     let notices = rig.notices();
     notices.iter().filter(|it| it.starts_with(IN_SLOW)).count()
+}
+
+fn with_bright_locked() -> (Rig, Rig, ChangeId, ChangeId) {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    looks_after([&mut a, &mut b], Duration::MAX);
+    let bright = a.core.editor.new_alternative("Bright").unwrap();
+    a.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    cross(&mut a, &mut b, slow, clips);
+
+    b.core.editor.open_alternative(bright).unwrap();
+    a.core.editor.open_alternative(bright).unwrap();
+    let track = a.project().tracks_in_order()[0].id;
+    a.core.editor.rename_track(track, "Bright Voice").unwrap();
+    send_as_newer(&mut a);
+    b.until("Bright is locked", |b| {
+        b.editor().check_alternative().is_err()
+    });
+    assert_eq!(b.editor().alternative(), bright);
+    assert!(
+        b.editor()
+            .alternatives()
+            .iter()
+            .any(|it| it.id == bright && it.needs_update)
+    );
+    assert!(!is_settled(&b, slow));
+    (a, b, slow, bright)
+}
+
+#[test]
+fn what_crossed_in_a_closed_alternative_is_settled_while_the_open_one_is_locked() {
+    let (_a, mut b, slow, bright) = with_bright_locked();
+    looks_after([&mut b], SOON);
+    until([&mut b], "Slow is settled", |[b]| is_settled(b, slow));
+    assert_eq!(b.editor().alternative(), bright);
+    assert!(b.editor().check_alternative().is_err());
+    assert_eq!(told_of_slow(&b), 1);
+}
+
+#[test]
+fn nothing_begins_to_settle_elsewhere_while_the_project_is_read_only() {
+    let (_a, mut b, slow, _) = with_bright_locked();
+    let log = b.song().join("changes.log");
+    let rights = log.metadata().unwrap().permissions();
+    let mut read_only = rights.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&log, read_only).unwrap();
+    looks_after([&mut b], Duration::ZERO);
+    assert!(b.sharing.settling.pace.is_due());
+    b.tick();
+    let started = b.sharing.settling.is_running();
+    fs::set_permissions(&log, rights).unwrap();
+    assert!(!started);
+    assert!(!is_settled(&b, slow));
+    until([&mut b], "Slow is settled", |[b]| is_settled(b, slow));
 }
 
 #[test]
@@ -392,6 +447,36 @@ fn save_as_settles_all_alternatives_first() {
     for id in [ChangeId::MAIN, slow] {
         assert!(is_settled(&a, id), "{:?}", spans(&a, id));
     }
+}
+
+#[test]
+fn save_as_settles_a_closed_alternative_while_the_open_one_is_locked() {
+    let (_a, mut b, slow, bright) = with_bright_locked();
+    let copy = b.folder().join("Copy.moss");
+    b.save_as(&copy).unwrap();
+    assert_eq!(b.path(), Some(copy));
+    assert!(is_settled(&b, slow), "{:?}", spans(&b, slow));
+    assert_eq!(b.editor().alternative(), bright);
+    assert!(b.editor().check_alternative().is_err());
+}
+
+#[test]
+fn save_as_names_the_closed_alternative_the_disk_refuses_while_the_open_one_is_locked() {
+    let (_a, mut b, slow, _) = with_bright_locked();
+    break_the_log(&b);
+    let copy = b.folder().join("Copy.moss");
+    b.save_as(&copy).unwrap();
+    assert_eq!(b.path(), Some(copy));
+    assert_eq!(spans(&b, slow), [(0, 2 * BAR), (BAR, 3 * BAR)]);
+    b.tick();
+    let notices = b.notices();
+    let told: Vec<_> = notices
+        .iter()
+        .filter(|it| it.starts_with(IN_SLOW))
+        .collect();
+    assert_eq!(told.len(), 1, "{notices:?}");
+    assert!(told[0].contains("Moss could not put together"));
+    assert!(told[0].contains("Check in the copy"));
 }
 
 /// It is written from memory. That is the way out if the disk does not give the song any more.

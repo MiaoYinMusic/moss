@@ -142,7 +142,7 @@ fn paint_arc(bounds: Bounds<Pixels>, done: f32, window: &mut Window) {
 /// Everything that takes time, and how far it is. It goes on while it is shown.
 pub fn list(shell: &Entity<ProjectWindow>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let shell = shell.downgrade();
-    move |_, cx| {
+    widgets::hide_tip_while_menu_is_open(move |_, cx| {
         let shell = shell.clone();
         cx.new(|cx| {
             if let Some(shell) = shell.upgrade() {
@@ -151,7 +151,7 @@ pub fn list(shell: &Entity<ProjectWindow>) -> impl Fn(&mut Window, &mut App) -> 
             List(shell)
         })
         .into()
-    }
+    })
 }
 
 struct List(WeakEntity<ProjectWindow>);

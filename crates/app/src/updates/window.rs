@@ -306,6 +306,7 @@ impl Render for NotesWindow {
             .map(widgets::without_menu_key)
             .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
+                    "enter" | "escape" if widgets::is_held(event, cx) => {}
                     "enter" => view.answer(default.0, window, cx),
                     "escape" => window.remove_window(),
                     "w" if as_mac(event.keystroke.modifiers).platform => window.remove_window(),

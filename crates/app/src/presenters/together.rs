@@ -131,6 +131,7 @@ pub struct Together {
     pub myself: PersonData,
     /// Who is online. First those who play together, then the rest, each by name.
     pub others: Vec<PersonData>,
+    others_in_main: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,8 +159,15 @@ impl Together {
             _ if follow.comes_back => Me::PlaysOn,
             _ => Me::Alone,
         };
-        let people = session.people().into_iter();
+        let people = session.people();
+        let others_in_main = people
+            .iter()
+            .filter(|person| {
+                person.is_online && !person.is_me && person.alternative == Some(ChangeId::MAIN)
+            })
+            .count();
         let (myself, mut others): (Vec<_>, Vec<_>) = people
+            .into_iter()
             .filter(|person| person.is_online || person.is_me)
             .map(|person| people::person(session.project(), person, None))
             .partition(|person| person.you);
@@ -173,6 +181,7 @@ impl Together {
             waits: follow.waits,
             myself: myself.into_iter().next()?,
             others,
+            others_in_main,
         })
     }
 
@@ -221,6 +230,7 @@ impl Together {
             (Me::Recording { .. }, _) => t!("You are recording.").into(),
             (Me::PlaysOn, _) => t!("You play on alone. You join at the next start.").into(),
             _ if is_empty => t!("Nobody else is here right now.").into(),
+            _ if self.others_in_main == 0 => t!("Nobody else is in Main right now.").into(),
             (Me::Alone, 0) => t!("Nobody plays together right now.").into(),
             (Me::Here, 0) => t!("Nobody else plays together right now.").into(),
             (Me::Alone, 1) => t!("{names} has Together on. You listen alone.", names),
@@ -245,6 +255,10 @@ impl Together {
             false => t!("Listen on your own").into(),
             true if self.is_recording() => t!("Play together after this recording").into(),
             true if self.others.is_empty() => t!("Wait for the others").into(),
+            true if self.others_in_main == 0 => self.status(),
+            true if together.is_empty() && self.others_in_main < self.others.len() => {
+                t!("Play together with others in Main").into()
+            }
             true if together.is_empty() => t!("Bring the others in").into(),
             true => t!("Play together with {names}", names = names(together)),
         }
@@ -693,6 +707,7 @@ impl Together {
             waits: false,
             myself: crate::project_window::people_panel::person(0),
             others: others.iter().enumerate().map(person).collect(),
+            others_in_main: others.len(),
         }
     }
 
@@ -956,6 +971,23 @@ mod tests {
             };
             let status = "You are not connected to the others right now.";
             assert_eq!(offline.tip(offline.is_on()), status);
+        }
+    }
+
+    #[test]
+    fn the_tip_only_offers_to_play_with_people_in_main() {
+        let nobody = "Nobody else is in Main right now.";
+        let anna = &["Anna"][..];
+        let both = &["Cleo", "Anna"][..];
+        for (me, others, in_main, following, tip) in [
+            (Me::Alone, anna, 0, 0, nobody),
+            (Me::Here, anna, 0, 0, nobody),
+            (Me::Alone, both, 1, 0, "Play together with others in Main"),
+            (Me::Alone, both, 1, 1, "Play together with Cleo"),
+        ] {
+            let mut it = Together::pretend(me, others, following);
+            it.others_in_main = in_main;
+            assert_eq!(it.tip(true), tip, "{me:?}");
         }
     }
 }

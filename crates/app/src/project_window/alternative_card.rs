@@ -31,7 +31,7 @@ const DISTANCE: f32 = 6.0;
 pub enum Card {
     /// It comes if the pointer stays there.
     Waiting { _rest: Task<()> },
-    /// With the last change when it came.
+    /// With the last change to show before the first read.
     Shown(ChangeId),
     /// A button was pressed. The next one comes when the pointer has left the tab.
     Gone,
@@ -150,13 +150,17 @@ impl ProjectWindow {
     fn show_card(&mut self, id: ChangeId, cx: &mut Context<Self>) {
         let last = (self.document.read(cx).session().editor()).last_change(id);
         self.title_row.card = Some((id, Card::Shown(last)));
-        self.alternatives.update(cx, |it, _| it.want());
         cx.notify();
+    }
+
+    pub(super) fn shows_card(&self, cx: &Context<Self>) -> bool {
+        matches!(self.title_row.card, Some((_, Card::Shown(_)))) && !self.has_dialog(cx)
     }
 
     pub(super) fn render_card(
         &self,
         it: &Alternative,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let (_, Card::Shown(last)) = self
@@ -167,7 +171,7 @@ impl ProjectWindow {
         else {
             return None;
         };
-        if self.has_dialog(cx) {
+        if self.has_dialog(cx) || widgets::menu_strip_is_open(window, cx) || self.shows_menu(cx) {
             return None;
         }
         let pictures = self.alternatives.read(cx);
@@ -175,8 +179,8 @@ impl ProjectWindow {
         let difference = known
             .zip(main)
             .and_then(|(it, main)| difference(&it.picture, &main.picture));
-        // So the time belongs to the picture. A new one comes in a moment.
-        let when = date(known.map_or(*last, |it| it.last_change()));
+        // The date comes from the same read as the picture.
+        let when = date(pictures.last_change(it.id).unwrap_or(*last));
         let time = small(when.clone())
             .debug_selector(move || format!("alternative-card-date-{when}"))
             .flex_none()
@@ -216,6 +220,16 @@ impl ProjectWindow {
                     .flex_col()
                     .gap(px(2.0))
                     .child(name.font_weight(FontWeight::SEMIBOLD))
+                    .when(it.is_gone, |card| {
+                        card.child(
+                            widgets::text(
+                                "alternative-card-deleted",
+                                t!("This alternative was deleted. You can keep working in it."),
+                            )
+                            .text_size(px(12.0))
+                            .text_color(theme::text_dim()),
+                        )
+                    })
                     .children(difference.map(|text| {
                         widgets::text("alternative-difference", text).text_size(px(12.0))
                     })),

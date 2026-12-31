@@ -117,9 +117,8 @@ impl Settling {
             };
         }
         let is_time = self.pace.is_due() || is_moving && !self.pace.is_done();
-        // Not in a gesture either, and never in a project that is only to be read.
-        if is_time && !is_recording && core.editor.is_settled() {
-            self.begin(core, is_moving);
+        if is_time && !is_recording && core.editor.can_settle_elsewhere() {
+            self.begin(core, is_moving && core.editor.is_settled());
         }
         told
     }
@@ -130,7 +129,7 @@ impl Settling {
         // This one has not begun with what is here now.
         self.running = None;
         let mut told = Vec::new();
-        if !core.editor.is_settled() {
+        if !core.editor.can_settle_elsewhere() {
             return told;
         }
         for id in self.left(core, false) {

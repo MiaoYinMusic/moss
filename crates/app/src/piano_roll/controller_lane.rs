@@ -195,12 +195,14 @@ pub(super) enum StripDrag {
         /// As a part of the travel.
         up: f32,
         is_vertical: Option<bool>,
+        was_aside: bool,
         copy: bool,
     },
     /// An event that is not there yet.
     New {
         from: Control,
         now: Control,
+        was_aside: bool,
     },
     /// What the pencil has gone over: where each step begins and ends, and its value.
     Course(BTreeMap<Ticks, (Ticks, f32)>),
@@ -535,6 +537,7 @@ impl PianoRoll {
                         later: 0,
                         up: 0.0,
                         is_vertical: None,
+                        was_aside: false,
                         copy: false,
                     },
                 ))
@@ -574,7 +577,11 @@ impl PianoRoll {
                     bend: Default::default(),
                 };
                 self.strip.selected.clear();
-                return Some(StripDrag::New { from, now: from });
+                return Some(StripDrag::New {
+                    from,
+                    now: from,
+                    was_aside: false,
+                });
             }
             _ => None,
         };
@@ -603,7 +610,6 @@ impl PianoRoll {
         } = way;
         let delta = to - pressed;
         let region = self.region();
-        let goes_aside = delta.x.abs() >= px(SIDEWAYS);
         // Of something that was at `tick` when the button went down.
         let later = |roll: &Self, tick: Ticks| {
             let at = (tick + roll.offset()) as f64 + roll.tick(to.x) - roll.tick(pressed.x);
@@ -617,6 +623,7 @@ impl PianoRoll {
                 later: by,
                 up: raised,
                 is_vertical,
+                was_aside,
                 copy,
             } => {
                 let is_vertical = *is_vertical.get_or_insert(delta.y.abs() > delta.x.abs());
@@ -625,6 +632,7 @@ impl PianoRoll {
                     return;
                 };
                 *copy = m.alt;
+                let goes_aside = self.grid.goes_aside(delta.x.into(), m, was_aside);
                 *by = match goes_aside && !(m.shift && is_vertical) {
                     true => later(self, anchor.tick).clamp(
                         (region.start - first.tick).min(0),
@@ -642,9 +650,13 @@ impl PianoRoll {
                     false => (self.detent(kind, was + up, m) - was).clamp(-low, 1.0 - high),
                 };
             }
-            StripDrag::New { from, now } => {
+            StripDrag::New {
+                from,
+                now,
+                was_aside,
+            } => {
                 *now = *from;
-                if goes_aside {
+                if self.grid.goes_aside(delta.x.into(), m, was_aside) {
                     now.tick = (from.tick + later(self, from.tick))
                         .clamp(region.start, region.end - TICKS_PER_SHOWN_TICK);
                 }
@@ -668,7 +680,7 @@ impl PianoRoll {
                     true => (region.start - first.start, region.end - last.end),
                     false => self.room_for_presses(),
                 };
-                *by = match goes_aside {
+                *by = match delta.x.abs() >= px(SIDEWAYS) {
                     true => later(self, *anchor).clamp(left.min(0), right.max(0)),
                     false => 0,
                 };
