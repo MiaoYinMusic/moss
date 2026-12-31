@@ -8,6 +8,7 @@ use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{
     Handle, Lines, List, Parameters, around, centered, circle, name_of,
 };
+use crate::widgets::tip;
 use crate::widgets::words::Text;
 use gpui::{
     AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, Pixels,
@@ -43,6 +44,9 @@ pub(in crate::effect_panel) const GREEN: u32 = 0x8cc860; // Rings and pictures.
 pub(in crate::effect_panel) const GOLD: u32 = 0xe6b840; // Automation dots and preset stars.
 const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
 const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+const NOTICE: u32 = 0xedc456; // Behind the words that one hears something else than the sound.
+const NOTICE_HOVER: u32 = 0xf3d07a; // The same under the pointer.
+const NOTICE_INK: u32 = 0x171510; // These words.
 const SEAM: u32 = 0xffffff12; // Dividers and the lip below the stage.
 const UPPER_LIGHT: u32 = 0xffffff09; // Light on the top of a card or field.
 const FRAME_SHADOW: [u32; 2] = [0x00000055, 0x00000033]; // Near and far frame shadows.
@@ -779,19 +783,74 @@ pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
     })
 }
 
-fn button(is_lit: bool, quiet: bool) -> Div {
-    let (ink, background) = if is_lit {
-        (LIT, LIT_FIELD)
-    } else {
-        (INK, FIELD)
+/// The same for a switch that lets one hear something else than the sound, such as the detector:
+/// gold while it is on, as its notice.
+pub(in crate::effect_panel) fn monitor(
+    params: &Parameters,
+    id: u16,
+    shape: Option<Icon>,
+    name: Text,
+) -> Stateful<Div> {
+    let quiet = is_quiet(params, id);
+    let (face, ink) = match params.value(id) != 0. {
+        true => (gold(quiet), NOTICE_INK),
+        false => (button(false, quiet), INK),
     };
-    let hover = if is_lit { LIT_FIELD } else { HOVER };
+    let face = face
+        .gap(px(6.))
+        .children(params.place(id))
+        .children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
+        .child(name.look_up())
+        .children(automation(params, id, true))
+        .children(hand_tag(params, id));
+    params.knob(face, id)
+}
+
+/// Says in the preset row that one hears something else than the sound. All of it, not only its
+/// cross, calls `end`. As the first in the stage it is the first stop behind the presets.
+pub(in crate::effect_panel) fn notice(
+    panel: &Panel,
+    key: &'static str,
+    says: SharedString,
+    end: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let ink: Hsla = rgb(NOTICE_INK).into();
+    let face = gold(false)
+        .gap(px(6.))
+        .child(icon(Icon::Headphones, 14., ink))
+        .child(div().whitespace_nowrap().child(says.clone()))
+        .child(icon(Icon::Close, 14., ink));
+    let face = named(face, key.into(), says)
+        .w_auto()
+        .h(px(24.))
+        .tooltip(tip(t!("Click to end")));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
+}
+
+fn button(is_lit: bool, quiet: bool) -> Div {
+    let ink = match (quiet, is_lit) {
+        (true, _) => DIM,
+        (_, true) => LIT,
+        (_, false) => INK,
+    };
+    match is_lit {
+        true => push_button(ink, LIT_FIELD, LIT_FIELD, quiet),
+        false => push_button(ink, FIELD, HOVER, quiet),
+    }
+}
+
+fn gold(quiet: bool) -> Div {
+    push_button(NOTICE_INK, NOTICE, NOTICE_HOVER, quiet)
+}
+
+fn push_button(ink: u32, background: u32, hover: u32, quiet: bool) -> Div {
     field(background, 10., quiet)
         .h(px(24.))
         .w_auto()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(if quiet { DIM } else { ink }))
+        .text_color(rgb(ink))
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .hover(move |s| s.bg(field_color(hover, quiet)))
 }
