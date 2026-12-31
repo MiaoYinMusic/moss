@@ -106,7 +106,7 @@ Keys named in the Result column are Mac keys. The Windows and Linux column cover
 | New Track, instrument list | Type / ← / → / ↑ / ↓ / ⌘D | Type / Left / Right / Up / Down / Ctrl+D | Search / go through All, Favorites and your groups / highlight another instrument / star it. Return takes the highlighted one. Esc closes only the list |
 | New Track | Return / Esc in Name or Number of Tracks | Enter / Esc in Name or Number of Tracks | Create the tracks / close the dialog. See [Add tracks](../features/mixing.md#add-tracks) |
 | Tracks | ⌘D / ⌘⌫ | Ctrl+D / Ctrl+Backspace or Ctrl+Del | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
-| Tracks | ⇧Return | Shift+Enter, or F2 with no region selected | Rename selected tracks, as with a double-click on the name |
+| Tracks | ⇧Return | Shift+Enter, or F2 with no region selected or in the Mixer | Rename selected tracks, as with a double-click on the name |
 | Tracks | Menu | Same | [Freeze Track / Unfreeze Track](../features/mixing.md#freeze-tracks) for the selected tracks and those in selected stacks. A right-click on a track header offers the same. Track → Freeze Changed Tracks freezes again every frozen track that has changed |
 | Tracks | ↑ / ↓, M / S | Up / Down, M / S | Select previous / next track, mute / solo |
 | Tracks area | ⇧↑ / ⇧↓ | Shift+Up / Shift+Down | Anchor the selection at the focused track and move its other end. ↑ or ↓ alone returns to one track |
@@ -211,7 +211,7 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Musical Typing | A W S E D F T G Y H U J K O L P ; ' | Same | Play 18 consecutive semitones from left to right. You can also click the keys |
 | Musical Typing | Z / X, C / V, Tab, 1 / 2 | Same | Lower / raise octave, decrease / increase velocity, hold for sustain, bend down / up |
 | MIDI keyboards and Musical Typing | Record → Keyboard Transpose +1 Semitone / Keyboard Transpose −1 Semitone / Reset Keyboard Transpose | Same | Play C and hear D. Also − and + in the Musical Typing panel and in Settings → MIDI. Double-click the value to reset it. These commands have no keys. See [Play in another key](../features/instruments-and-routing.md#play-in-another-key) |
-| Plug-ins | V | Not on Windows and Linux yet | Hide or restore plug-in windows. If there is no previous set, open the selected track’s plug-ins |
+| Plug-ins | V | V, for the instruments and effects of Moss | Hide or restore plug-in windows. If there is no previous set, open the selected track’s plug-ins |
 
 ## Recording and take folders
 

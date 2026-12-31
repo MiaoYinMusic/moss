@@ -12,7 +12,7 @@ Moss writes audio files on Windows but cannot read them yet. Recordings and samp
 
 The menus are in a row at the top of the window. Click one, or press Alt or F10 and use the arrow keys, Enter and Esc. Alt with the underlined letter opens a menu at once, such as Alt+F for File. What a Mac shows in a submenu stands in the menu itself, with the name of the submenu in front, such as **Takes > Show/Hide Takes**.
 
-Most keys are those of a Mac with Ctrl for Command and Alt for Option. Some are the usual ones of Windows: Ctrl+Y also redoes, F2 renames, F11 turns full screen on and off, the Menu key opens the shortcut menu of the selection, Alt+F4 closes the window, and Alt+Space opens the system menu of the window. The menus show the key of each command, and [Key commands](key-commands.md) lists them all with the mouse gestures.
+Most keys are those of a Mac with Ctrl for Command and Alt for Option. Some are the usual ones of Windows: Ctrl+Y also redoes, F2 renames, F11 turns full screen on and off, the Menu key opens the shortcut menu of the selection, Alt+F4 closes the window, and Alt+Space opens the system menu of the window. In a text field, Ctrl+Left and Ctrl+Right go by words, and Ctrl+Backspace and Ctrl+Del delete one. The menus show the key of each command, and [Key commands](key-commands.md) lists them all with the mouse gestures.
 
 If a key does nothing, another program may hold it for the whole computer, as AMD Software does with Ctrl+Shift+I and Ctrl+Shift+E. The command is in the menus, too.
 

@@ -12,7 +12,7 @@ Moss 在 Windows 上能写音频文件，但还不能读。来自 Mac 的歌曲�
 
 菜单排在窗口顶部。用鼠标点，或者按 Alt 或 F10，再用方向键、Enter 和 Esc。Alt 加带下划线的字母直接打开一个菜单，比如 Alt+F 打开“文件”。Mac 上子菜单里的命令在这里直接列在菜单里，前面带子菜单的名字，比如**分段 > 显示/隐藏分段**。
 
-大多数键和 Mac 上一样，只是用 Ctrl 代替 Command，用 Alt 代替 Option。也有 Windows 上常用的键：Ctrl+Y 也能重做，F2 改名，F11 打开或关闭全屏，菜单键打开所选内容的右键菜单，Alt+F4 关闭窗口，Alt+Space 打开窗口的系统菜单。菜单里写着每条命令的键，[键盘命令和鼠标](key-commands.md)列出了所有的键和鼠标操作。
+大多数键和 Mac 上一样，只是用 Ctrl 代替 Command，用 Alt 代替 Option。也有 Windows 上常用的键：Ctrl+Y 也能重做，F2 改名，F11 打开或关闭全屏，菜单键打开所选内容的右键菜单，Alt+F4 关闭窗口，Alt+Space 打开窗口的系统菜单。在文字框里，Ctrl+Left 和 Ctrl+Right 按词移动，Ctrl+Backspace 和 Ctrl+Del 删掉一个词。菜单里写着每条命令的键，[键盘命令和鼠标](key-commands.md)列出了所有的键和鼠标操作。
 
 按了某个键没有反应时，可能是别的程序在整台电脑上占用了它，比如 AMD Software 占用 Ctrl+Shift+I 和 Ctrl+Shift+E。这些命令在菜单里也有。
 

@@ -2432,6 +2432,20 @@ fn f2_renames_the_regions_or_the_track_when_no_region_is_selected(cx: &mut TestA
     r.enter_text("Lead");
     assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Lead");
     assert_eq!(r.project(|p| p.clip(region).unwrap().name.clone()), "Verse");
+
+    // In the mixer one sees tracks, whatever is selected above it.
+    r.click(at);
+    assert_eq!(r.selected(), [region]);
+    r.press("x", false);
+    r.frames();
+    r.press("f2", false);
+    r.frames();
+    r.enter_text("Melody");
+    assert_eq!(
+        r.project(|p| p.track(track).unwrap().name.clone()),
+        "Melody"
+    );
+    assert_eq!(r.project(|p| p.clip(region).unwrap().name.clone()), "Verse");
 }
 
 /// The commands that are Shift with a letter on a PC: a new audio track, Input Monitoring, takes.
