@@ -5,8 +5,8 @@
 //! at the microphone, and the [`Playhead`] knows what was heard at that time, the
 //! recording can be put exactly where the musician played.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
@@ -790,6 +790,17 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
     (input, capture)
 }
 
+static ONLY_INPUTS: OnceLock<&str> = OnceLock::new();
+
+/// From now on, no input can be opened whose ID does not begin like this.
+pub fn open_only_inputs(prefix: &'static str) {
+    let _ = ONLY_INPUTS.set(prefix);
+}
+
+fn may_open(id: &str, only: Option<&&str>) -> bool {
+    only.is_none_or(|prefix| id.starts_with(prefix))
+}
+
 /// `buffer_frames` should be that of the output. If both are the same device, it has
 /// only one buffer size in this process, and the last one to ask for it wins. It has
 /// no influence on where a recording is put.
@@ -800,6 +811,10 @@ pub(crate) fn open(
     realtime_denied: Arc<AtomicBool>,
 ) -> Result<AudioInput, EngineError> {
     let device = find(id, Direction::Input)?;
+    let id_found = id_of(&device).unwrap_or_default();
+    if !may_open(&id_found, ONLY_INPUTS.get()) {
+        return Err(EngineError::NotConnected);
+    }
     // The device's own rate, as for the output.
     let supported = device.default_input_config()?;
     let mut config = supported.config();
@@ -808,7 +823,7 @@ pub(crate) fn open(
 
     let info = InputInfo {
         device: name_of(&device).unwrap_or_else(|| "Unknown input".to_owned()),
-        id: id_of(&device).unwrap_or_default(),
+        id: id_found,
         sample_rate,
         channels: config.channels,
         latency: latency::of_device(id, Direction::Input)

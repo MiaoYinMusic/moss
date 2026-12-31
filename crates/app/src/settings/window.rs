@@ -1060,9 +1060,14 @@ impl SettingsWindow {
         {
             details.push(format!("{ms:.1} ms"));
         }
-        row(label)
-            .child(div().w(px(320.0)).child(menu))
-            .child(hint(details.join(" · ")))
+        let details = gpui::SharedString::from(details.join(" · "));
+        let hint = hint(details.clone());
+        #[cfg(feature = "drive")]
+        let hint = match output {
+            true => hint,
+            false => widgets::findable(hint.relative(), "input-details", details),
+        };
+        row(label).child(div().w(px(320.0)).child(menu)).child(hint)
     }
 
     fn input_test(&self, cx: &Context<Self>) -> Div {
@@ -1128,6 +1133,8 @@ impl SettingsWindow {
                         .h(relative(level.sqrt()))
                         .bg(color),
                 );
+            #[cfg(feature = "drive")]
+            let bar = widgets::findable(bar, format!("input-meter-{index}"), format!("{level:.2}"));
             div()
                 .debug_selector(|| format!("input-meter-{index}"))
                 .w(px(18.0))

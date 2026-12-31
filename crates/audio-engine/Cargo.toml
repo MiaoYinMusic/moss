@@ -22,3 +22,8 @@ cpal = { workspace = true, features = ["custom"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+# Behind scripts/virtual-interface/check.py. Its own tests run with all others.
+[[example]]
+name = "hear_inputs"
+test = true
