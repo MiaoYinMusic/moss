@@ -4,7 +4,7 @@
 use super::parameters::PADS;
 use crate::wave::Numbers;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU8, AtomicU32,
     Ordering::{Acquire, Relaxed, Release},
 };
 
@@ -14,6 +14,8 @@ const PAD: usize = PADS.len();
 pub struct View {
     /// How often each pad was hit.
     pub hits: [u32; PAD],
+    /// How hard the last of these hits was, as MIDI counts it. 0 before the first one.
+    pub velocities: [u8; PAD],
     /// The seconds since the last of these hits, for a line that moves over the picture.
     pub ages: [f32; PAD],
     /// How loud each pad is now, where 1 is full scale.
@@ -32,6 +34,7 @@ pub struct Shown {
     /// Whether the rest is new.
     is_there: AtomicBool,
     hits: [AtomicU32; PAD],
+    velocities: [AtomicU8; PAD],
     ages: Numbers<PAD>,
     levels: Numbers<PAD>,
     /// Both sides, the gate and Glue.
@@ -49,6 +52,7 @@ impl Shown {
         let [left, right, room, reduction] = self.kit.read();
         Some(View {
             hits: self.hits.each_ref().map(|hits| hits.load(Relaxed)),
+            velocities: self.velocities.each_ref().map(|it| it.load(Relaxed)),
             ages: self.ages.read(),
             levels: self.levels.read(),
             output: [left, right],
@@ -65,6 +69,9 @@ impl Shown {
     pub fn write(&self, view: &View) {
         for (cell, hits) in self.hits.iter().zip(view.hits) {
             cell.store(hits, Relaxed);
+        }
+        for (cell, velocity) in self.velocities.iter().zip(view.velocities) {
+            cell.store(velocity, Relaxed);
         }
         self.ages.write(&view.ages);
         self.levels.write(&view.levels);

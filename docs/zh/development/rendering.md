@@ -124,6 +124,8 @@
 
 **Drums 按小节里的位置变化。**每次击打的音高、电平和噪声随“变化”略有不同。用来变化的数只取决于鼓垫和音符在小节里的位置（以 1/64 拍计），不看时钟，也不随机。所以每台电脑、每次播放和并轨都一致，片段按整小节移动时可以继续用原来的渲染文件。
 
+窗口用 `project-session/src/drums.rs` 的 `pad_wave` 画一次击打：它就用发声的声部来算，不带 Vary 和 Pan。长的镲要算几毫秒，不要放在主线程。`velocity_gain`、`velocity_tone` 和 `pad_filter` 给出 Vel Range、Vel Tone 和 Filter 的曲线，声部自己也用这几个函数。
+
 ## MIDI 效果
 
 - `Device::MidiFx(MidiEffect)` 追加在已有设备之后。`Project::midi_slots` 单独排序，原来音频机架的第一个插槽仍是乐器。参数从 3000 开始，复用 `Automated::Knob`。没有所有者，编辑权跟音符走。

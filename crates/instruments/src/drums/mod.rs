@@ -19,10 +19,13 @@ mod voice;
 
 pub(crate) use kits::{good_for as kit_good_for, names as kit_names, values as kit};
 pub(crate) use parameters::{KNOBS, pad_of, place};
-pub use parameters::{PADS, is_newer, knobs_of_pad};
-pub use picture::{BANDS, PadPicture, pad_picture, pitch, uses};
+pub use parameters::{Of, PADS, is_newer, knobs_of_pad};
+pub use picture::{
+    BANDS, PadPicture, PadWave, front, pad_corner, pad_filter, pad_picture, pad_wave, pitch, uses,
+};
 pub use shown::View;
 pub use sounds::NAMES;
+pub use voice::{velocity_gain, velocity_tone};
 
 use crate::{Controls, plain};
 use chance::Chance;
@@ -30,7 +33,7 @@ use kit::Kit;
 use lines::Metal;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, sample_rate_or_default};
-use parameters::{All, COUNT, Knobs, Of, of};
+use parameters::{All, COUNT, Knobs, of};
 use shown::Shown;
 use sounds::{SOUNDS, Sound, sound};
 use std::{
@@ -191,6 +194,7 @@ impl Player {
         self.kit.room().hit(voice.sent, gate);
         self.voices.push(voice);
         self.view.hits[pad] = self.view.hits[pad].wrapping_add(1);
+        self.view.velocities[pad] = (velocity * 127.).round() as u8;
         // The whole block is added at its end.
         self.view.ages[pad] = -(offset as f32) / self.rate as f32;
     }

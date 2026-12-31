@@ -125,6 +125,8 @@ Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pe
 
 **Drums vary with the place in the bar.** Pitch, level and noise of a hit differ a little by Vary. The numbers come from the pad and the place of the note in its bar, counted in 1/64 of a beat, and not from the clock or chance. So all computers, playback and each bounce agree, and a region that moves by whole bars keeps its print.
 
+A window draws a hit with `pad_wave` in `project-session/src/drums.rs`, which strikes the voice itself without Vary and Pan. Do not call it on the main thread, because a long cymbal takes some milliseconds. `velocity_gain`, `velocity_tone` and `pad_filter` give the curves of Vel Range, Vel Tone and Filter, and the voice uses the same functions.
+
 ## MIDI effects
 
 - `Device::MidiFx(MidiEffect)` follows the existing device variants. `Project::midi_slots` sorts MIDI slots separately, keeping the instrument first in the audio rack. Parameter IDs start at 3000 and reuse `Automated::Knob`. MIDI effects have no owner. Editing rights follow the notes.

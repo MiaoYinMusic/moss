@@ -102,6 +102,7 @@ fn a_window_sees_which_pads_are_hit() {
     rig.play_for(Duration::from_millis(400));
     let view = rig.drums_shown(slot).unwrap();
     assert_eq!((view.hits[0], view.hits[1]), (1, 0));
+    assert_eq!((view.velocities[0], view.velocities[1]), (127, 0));
     assert!((0.2..0.6).contains(&view.ages[0]), "{}", view.ages[0]);
     assert!(view.levels[0] > view.levels[1]);
     // Only the Drums have pads.
