@@ -5138,7 +5138,7 @@ mod tests {
         wait_for_files(cx);
 
         assert!(template(&rig, "Rock").exists());
-        assert!(start_error(cx).is_empty());
+        assert_eq!(start_error(cx), "");
         assert_eq!(
             start_note(cx).as_deref(),
             Some(
