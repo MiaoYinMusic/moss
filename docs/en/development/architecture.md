@@ -137,7 +137,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 
 ### A window for one of our own devices
 
-Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, and the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys.
+Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys, and the large [Drums](../../../crates/app/src/effect_panel/family/example/tiles.rs) with tiles.
 Give the device one `Family` with its supported sizes in largest-first order for each page.
 Use `EFFECT` or `PLAIN` at 820 × 480, and `NARROW` or `NARROW_PLAIN` at 560 × 480. The plain sizes have two rows.
 Use `LARGE` (900 × 672) and `LOW` (900 × 480) for a stage with a browser on its right.
@@ -155,7 +155,11 @@ All else the window asks through `News::ask`: samples, what an effect has done o
 What only this window needs, such as a zoom or the lane that is open, is a field of its `Alive`. Read it with `Panel::own` and change it with `Panel::tell`. It stays after Escape and while the window is closed.
 For a gesture that turns no number, such as a stroke or a move of a zone, call `Panel::take_hold` at the press. Say what the hand holds, and give one function that hears of each movement and once of the end. The gesture is kept when the person closes the window, shows another page or goes to another app. It is given up at Escape, when the slot or the song goes, or when somebody else changes what the hand holds.
 Name the scales of the pictures in `Alive::scales`. They keep still while a hand is on a grip and glide afterwards.
-`History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a keyboard and a strip of all keys.
+For a sound with more knobs than fit, name four parts in `Alive::tiles`, draw the picture of each in `Alive::part`, and put `tiles::controls` in the cards. A tile opens the row with the knobs of its part, and `Open::part` says which one. The tiles go before the row comes, in 0.35 seconds together. Escape and the cross bring them back.
+A picture that takes longer than a frame is a `Job` from `Alive::ahead`, and its result comes to `Alive::arrive`. One job runs at a time and only the newest numbers wait for it. A result for another preset or another thing is dropped, so draw what came last until then.
+`Panel::toggle_card` opens a `Card` with things to choose from over the right half of the stage. It has the keys until it closes. `Panel::with_menu` gives a thing in a picture a menu, with a right click or Control-Return, which closes when the thing goes.
+A pad (`parts::notes::pad`) and a drawn key (`Touch`) sound as loud as the place where they are struck. `Light` is the light of something that was struck. It goes out in 0.28 seconds and has no timer, because it follows from the time of the news.
+`History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a small keyboard, a wide one with light keys and a strip of all keys, `parts/arcs.rs` what moves a knob around its ring, and `parts/shapes.rs` the shape of an LFO.
 Use the shared signal colors for bypass.
 For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
 The browser below starts 216 points above the bottom. It leaves the stage above it usable and clips what it covers. On the right it takes the height of the stage.
@@ -164,7 +168,7 @@ The factory category shelves appear when presets use them. Save As… offers cat
 Choosing a preset in the shared browser starts a local trial. Escape and Undo can give it up without a history step. An edit to the sound keeps it first. The arrows beside the name load one preset per step when the browser is closed. Revert needs a changed preset that Moss can read, and Save also requires a preset of your own. The window gives the result of saving to the browser. If saving fails, the browser shows why and keeps the form and its name available for another try.
 Register the device in `Family::of` when its window is ready.
 The hidden example opens with `--mute --show effect-family --capture PATH 0`.
-Use `effect-family-presets` for the browser below the stage and `effect-family-drums` for the browser on the right. Use `effect-family-narrow` for the narrow window. `effect-family-dynamics` and `effect-family-notes` show the other two examples.
+Use `effect-family-presets` for the browser below the stage and `effect-family-drums` for the browser on the right. Use `effect-family-narrow` for the narrow window. `effect-family-dynamics` and `effect-family-notes` show two other examples. `effect-family-tiles`, `-tile`, `-card`, `-thing` and `-keyboard` show the [Drums](../../../crates/app/src/effect_panel/family/example/tiles.rs) with four tiles, with a row open, with a card, with the menu of a pad and with the wide keyboard. All but `-thing` also end in `-low`.
 `effect-family-focus`, `-hand`, `-others`, `-automation`, `-quiet`, `-bus` and `-off` show the Reverb after Tab, with a grip in the hand, with a control in the hand of somebody else, under a curve, without effect, on a bus and bypassed.
 
 ### Selection and linked controls

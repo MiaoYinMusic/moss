@@ -38,6 +38,19 @@ impl FamilyCapture {
 const REVERB: FamilyCapture =
     FamilyCapture::new(Face::Fx(Effect::Reverb), Layout::EFFECT, &examples::REVERB);
 
+const TILES: FamilyCapture = FamilyCapture {
+    prepare: Some(strike),
+    ..FamilyCapture::new(
+        Face::Instrument(Instrument::Drums),
+        Layout::LARGE,
+        &examples::tiles::TILES,
+    )
+};
+const LOW_TILES: FamilyCapture = FamilyCapture {
+    layout: Layout::LOW,
+    ..TILES
+};
+
 const FAMILIES: &[(&str, FamilyCapture)] = &[
     ("effect-family", REVERB),
     (
@@ -85,6 +98,64 @@ const FAMILIES: &[(&str, FamilyCapture)] = &[
                 Layout::NARROW,
                 &examples::notes::NOTES,
             )
+        },
+    ),
+    ("effect-family-tiles", TILES),
+    ("effect-family-tiles-low", LOW_TILES),
+    (
+        "effect-family-tile",
+        FamilyCapture {
+            prepare: Some(|panels, _, cx| tile_open(panels, 0, cx)),
+            ..TILES
+        },
+    ),
+    (
+        "effect-family-tile-low",
+        FamilyCapture {
+            prepare: Some(|panels, _, cx| tile_open(panels, 0, cx)),
+            ..LOW_TILES
+        },
+    ),
+    (
+        "effect-family-tile-room-low",
+        FamilyCapture {
+            prepare: Some(|panels, _, cx| tile_open(panels, 2, cx)),
+            ..LOW_TILES
+        },
+    ),
+    (
+        "effect-family-card",
+        FamilyCapture {
+            input: Some(open_card),
+            ..TILES
+        },
+    ),
+    (
+        "effect-family-card-low",
+        FamilyCapture {
+            input: Some(open_card),
+            ..LOW_TILES
+        },
+    ),
+    (
+        "effect-family-thing",
+        FamilyCapture {
+            input: Some(open_menu),
+            ..TILES
+        },
+    ),
+    (
+        "effect-family-keyboard",
+        FamilyCapture {
+            prepare: Some(keyboard),
+            ..TILES
+        },
+    ),
+    (
+        "effect-family-keyboard-low",
+        FamilyCapture {
+            prepare: Some(keyboard),
+            ..LOW_TILES
         },
     ),
     (
@@ -344,6 +415,57 @@ fn swell(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
         };
         panels.hear(data.slot, &news, cx);
     }
+}
+
+/// Three pads light up, each struck a little later than the one before.
+fn strike(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    struct Struck(u32);
+    impl family::live::Ask for Struck {
+        fn drums(&self) -> Option<moss_project_session::drums::View> {
+            let mut view = moss_project_session::drums::View::default();
+            for (pad, age) in [(1, 0.2), (4, 0.1), (13, 0.)] {
+                view.hits[pad] = self.0;
+                view.velocities[pad] = 127;
+                view.ages[pad] = age;
+            }
+            Some(view)
+        }
+    }
+    let heard = BTreeMap::new();
+    for hits in 0..2 {
+        let ask = &Struck(hits);
+        let news = News {
+            ask,
+            ..News::quiet(&heard)
+        };
+        panels.hear(data.slot, &news, cx);
+    }
+}
+
+fn tile_open(panels: &mut Panels, part: u8, cx: &mut Context<Panels>) {
+    let open = family::Open {
+        part: Some(part),
+        ..family::Open::default()
+    };
+    examples::tiles::show(panels, open, cx);
+}
+
+fn keyboard(panels: &mut Panels, _: PanelData, cx: &mut Context<Panels>) {
+    let open = family::Open {
+        page: 1,
+        ..family::Open::default()
+    };
+    examples::tiles::show(panels, open, cx);
+}
+
+fn open_card(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let panel = panels.read(cx).get(1).expect("the window").panel.clone();
+    panel.update(cx, |panel, cx| examples::tiles::open_card(panel, w, cx));
+}
+
+fn open_menu(panels: &Entity<Panels>, _: &mut Window, cx: &mut App) {
+    let panel = panels.read(cx).get(1).expect("the window").panel.clone();
+    panel.update(cx, |panel, cx| examples::tiles::open_menu(panel, cx));
 }
 
 fn velocity(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
