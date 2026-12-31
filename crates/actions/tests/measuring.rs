@@ -959,3 +959,104 @@ fn unattended_import_finishes_once_and_is_replayable_after_reconnect() {
         .unwrap();
     assert_eq!(s.project().clips().len(), 0);
 }
+
+fn cancel_measurements(d: &mut ActionRunner, s: &mut Rig, count: usize) {
+    for _ in 0..count {
+        let n = start(d, s, json!({"do":"measure","region":"r1"}));
+        assert!(d.cancel(s, n));
+        assert!(finish(d, s, n)["error"].is_string());
+    }
+}
+
+#[test]
+fn an_import_id_returns_its_step_after_the_job_result_expires() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let path = clicks(&s, "Bridge.wav");
+    let request = Request::parse(json!({
+        "id":"import", "label":"Import",
+        "actions":[{"do":"import_audio","path":path,"at":"1"}]
+    }))
+    .unwrap();
+    let p = Pointing::default();
+    let Outcome::Done(start) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a job")
+    };
+    let n = start["job"].as_u64().unwrap();
+    let imported = finish(&mut d, &mut s, n);
+    assert!(imported["error"].is_null(), "{imported}");
+    let step = imported["result"]["step"].as_u64().unwrap();
+    assert_eq!(s.project().clips().len(), 1);
+
+    let shared = d.shared();
+    let mut meter = ActionRunner::with_shared("Meter", shared.clone());
+    cancel_measurements(&mut meter, &mut s, 99);
+    let Outcome::Done(retained) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected the retained result")
+    };
+    assert_eq!(retained["job"], n);
+    assert_eq!(retained["finished"], true);
+    assert_eq!(retained["result"], imported["result"]);
+
+    cancel_measurements(&mut meter, &mut s, 1);
+    assert!(d.job(&mut s, n).is_err());
+    drop(d);
+    let mut next = ActionRunner::with_shared("Band", shared);
+    let Outcome::Done(replay) = next.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a reply for the same id")
+    };
+    assert!(replay["repeated"].is_string(), "{replay}");
+    assert!(replay.get("job").is_none(), "{replay}");
+    assert!(replay["done"][0].get("queued").is_none(), "{replay}");
+    assert_eq!(replay["step"], step);
+    assert_eq!(s.project().clips().len(), 1);
+    let undone = next.undo(&mut s, step).unwrap();
+    let undo = undone["step"].as_u64().unwrap();
+    let why = next.perform(&mut s, &p, &request).unwrap_err();
+    assert!(why.text.contains("undone"), "{why}");
+    assert_eq!(s.project().clips().len(), 0);
+
+    next.undo(&mut s, undo).unwrap();
+    let Outcome::Done(redone) = next.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a reply for the redone step")
+    };
+    assert_eq!(redone["repeated"], replay["repeated"]);
+    assert_eq!(redone["step"], step);
+    assert!(redone.get("job").is_none(), "{redone}");
+    assert_eq!(s.project().clips().len(), 1);
+}
+
+#[test]
+fn a_cancelled_import_id_points_to_history_after_the_job_result_expires() {
+    let (mut d, mut s) = audio();
+    let path = clicks(&s, "Bridge.wav");
+    let request = Request::parse(json!({
+        "id":"import", "label":"Import",
+        "actions":[{"do":"import_audio","path":path,"at":"1"}]
+    }))
+    .unwrap();
+    let p = Pointing::default();
+    let Outcome::Done(start) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a job")
+    };
+    let n = start["job"].as_u64().unwrap();
+    assert!(d.cancel(&mut s, n));
+    assert_eq!(finish(&mut d, &mut s, n)["error"], "Cancelled");
+
+    let Outcome::Done(retained) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected the retained result")
+    };
+    assert_eq!(retained["job"], n);
+    assert_eq!(retained["finished"], true);
+    assert_eq!(retained["error"], "Cancelled");
+
+    cancel_measurements(&mut d, &mut s, 100);
+    assert!(d.job(&mut s, n).is_err());
+    let Outcome::Done(replay) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a reply for the same id")
+    };
+    assert!(replay.get("job").is_none(), "{replay}");
+    assert!(replay.get("step").is_none(), "{replay}");
+    let repeated = replay["repeated"].as_str().unwrap();
+    assert!(repeated.contains("no longer kept") && repeated.contains("history"));
+    assert_eq!(s.project().clips().len(), 1);
+}

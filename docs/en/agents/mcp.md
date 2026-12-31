@@ -129,6 +129,8 @@ Use the usual `do` actions to insert the plug-in on a track and adjust its knobs
 
 Send `{"job":1}` to `job`. It returns as soon as the result is ready. If the job is still running, wait again with the same number. Add `"cancel":true` to cancel. Job numbers stay unique while the project is open. All connections share a limit of 32 active jobs and the last 100 completed results.
 
+After 100 more jobs finish, Moss drops the old job result. If Moss still remembers the request ID, resending the same request returns `repeated` without a job number. If the edit is in history, `step` gives its undo number. Resending an undone edit gives an error until it is redone. Without a `step`, use `read` with `{"kind":"history"}` to look for project edits. Jobs such as export can succeed without a history entry.
+
 Clients often time out after about a minute (60 seconds by default in Codex). Both `job` and `measure` wait up to 25 seconds before returning progress or a job number. While waiting for analysis, `do` retries for up to 2 minutes. If the client times out sooner, retry with the same `id`.
 
 Jobs continue after an ordinary connection loss. An authorized agent with the same name working for the same person can check or cancel them. Disconnecting a client in Settings cancels jobs for that name. Closing the project or turning off agent access cancels all agent jobs. Queued jobs return `queued:true`. A failed job gives a tool error. For an unknown number, Moss lists only your own active job numbers.

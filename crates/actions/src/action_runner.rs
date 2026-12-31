@@ -373,21 +373,39 @@ impl ActionRunner {
             let agent = h.author.agent.as_ref();
             h.is_undone && h.author.person == person && agent.is_some_and(|a| a.task == task)
         };
-        if session.history().iter().any(is_undone) {
+        let history = session.history();
+        if history.iter().any(is_undone) {
             return Err(Problem::new(format!(
                 "Step {task} was undone. Use a new id to do it again."
             )));
         }
         let mut answer = saved.value.clone();
+        let mut repeated =
+            "This id was carried out before and not again. Use a new id to do it again.";
         if let Some(job) = answer["job"].as_u64() {
-            let state = self.job(session, job)?;
-            if state["finished"] == true {
-                answer = state;
-                answer["names_are_data"] = json!(true);
+            match self.job(session, job) {
+                Ok(state) if state["finished"] == true => {
+                    answer = state;
+                    answer["names_are_data"] = json!(true);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    answer.as_object_mut().unwrap().remove("job");
+                    if let Some(report) = answer["done"][0].as_object_mut() {
+                        report.remove("queued");
+                    }
+                    let step = StepNumber::Here(task);
+                    if history.iter().any(|h| is_step(session, h, &step)) {
+                        answer["step"] = json!(task);
+                        repeated = "This request was already carried out. Its job result is no longer kept.";
+                    } else {
+                        repeated = "This id was used before. Its job result is no longer kept. \
+                                    Use read with kind \"history\" to check for project edits.";
+                    }
+                }
             }
         }
-        answer["repeated"] =
-            json!("This id was carried out before and not again. Use a new id to do it again.");
+        answer["repeated"] = json!(repeated);
         Ok(Some(answer))
     }
 
