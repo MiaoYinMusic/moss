@@ -1,6 +1,7 @@
 //! Test stack selection and reordering.
 
 use super::*;
+use crate::widgets::theme;
 use moss_project_model::StackKind;
 
 #[gpui::test]
@@ -102,6 +103,86 @@ pub(super) fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
     }
     r.press("shift-cmd-g", false);
     r.selected_track()
+}
+
+/// How much in the row of a track has a color, beside the buttons that are on.
+fn colored(r: &mut Rig, row: usize) -> usize {
+    let bounds = r.cx.read(|cx| {
+        let t = r.timeline.read(cx);
+        let lane = t.lane_bounds(row);
+        gpui::Bounds::from_corners(
+            point(t.areas.headers.left(), lane.top()),
+            lane.bottom_right(),
+        )
+    });
+    r.cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let quads = window.painted_quads();
+        let of_row = quads.iter().filter(|quad| {
+            let at = quad.bounds.map(|v| px(v.0 / scale));
+            bounds.contains(&at.origin) && bounds.contains(&at.center())
+        });
+        let colors = of_row.filter_map(|quad| quad.background.as_solid());
+        colors
+            .filter(|color| color.s > 0.15 && color.a > 0. && *color != theme::mute())
+            .count()
+    })
+}
+
+#[gpui::test]
+fn a_muted_folder_is_gray_with_everything_in_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.pick(0, Modifiers::default());
+    r.pick(1, shift());
+    r.press("shift-cmd-h", false);
+    let main = r.selected_track();
+    assert_eq!(r.project(|p| p.stack_kind(main)), Some(StackKind::Folder));
+    let rows = |r: &mut Rig| [0, 1, 2, 3].map(|row| colored(r, row));
+    let before = rows(&mut r);
+    assert!(before.iter().all(|&count| count > 0), "{before:?}");
+
+    let mute = r.header(0, 78., 52.);
+    r.click(mute);
+    assert_eq!(rows(&mut r), [0, 0, 0, before[3]]);
+    r.click(mute);
+    assert_eq!(rows(&mut r), before);
+
+    let own = r.header(1, 78., 52.);
+    r.click(own);
+    let [folder, muted, other, outside] = rows(&mut r);
+    assert_eq!([other, outside], before[2..]);
+    assert!(folder > 0 && muted < before[1], "{muted}");
+    r.click(own);
+
+    let triangle = r.header(0, 15., 39.);
+    r.click(triangle);
+    let closed = [0, 1].map(|row| colored(&mut r, row));
+    assert!(closed[0] > 0);
+    r.click(mute);
+    assert_eq!([0, 1].map(|row| colored(&mut r, row)), [0, closed[1]]);
+}
+
+#[gpui::test]
+fn a_track_heard_past_its_muted_stack_keeps_its_color(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = stack(&mut r, 0, 1);
+    let inside = r.project(|p| p.subtracks(main).to_vec());
+    let before = [0, 1, 2].map(|row| colored(&mut r, row));
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.set_output(&inside[1..], Some(TrackId::OUTPUT))?;
+            e.mute_tracks(&[main], true)
+        })
+        .unwrap();
+    });
+    let [_, silent, heard] = [0, 1, 2].map(|row| colored(&mut r, row));
+    // The bar of the stack beside it is gray.
+    assert_eq!((silent, heard), (0, before[2] - 1));
+
+    let triangle = r.header(0, 15., 39.);
+    r.click(triangle);
+    assert!(colored(&mut r, 0) > 0, "also in the overview");
 }
 
 pub(super) fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_project_model::Editor)) {

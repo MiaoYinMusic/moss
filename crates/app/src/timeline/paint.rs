@@ -283,10 +283,16 @@ impl Painter<'_> {
     }
 
     /// The volume of a track with its level, and the handle at `knob`.
-    pub fn level_groove(&mut self, groove: Bounds<Pixels>, levels: [f32; 2], knob: Pixels) {
+    pub fn level_groove(
+        &mut self,
+        groove: Bounds<Pixels>,
+        levels: [f32; 2],
+        knob: Pixels,
+        color: Hsla,
+    ) {
         self.quads += 5;
         let knob = point(knob, groove.center().y);
-        widgets::paint_level_groove(groove, levels, knob, self.window);
+        widgets::paint_level_groove(groove, levels, knob, color, self.window);
     }
 
     /// A shape whose corners are not all as round.
@@ -538,7 +544,8 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             if !lane.intersects(&lanes) {
                 continue;
             }
-            rows.insert(track.id, row);
+            let is_silent = w.session().silence(track.id).is_some();
+            rows.insert(track.id, (row, is_silent));
             if w.session().closed(track.id, false) {
                 let shadows = shadows.get_or_insert_with(|| shadows_in_stacks(timeline, w));
                 paint_overview(timeline, w, row, track, shadows, painter);
@@ -548,7 +555,16 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 if !copying && timeline.preview.get(clip.id).is_some() {
                     continue;
                 }
-                paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter, cx);
+                let is_selected = w.is_selected(clip.id);
+                paint_clip(
+                    timeline,
+                    w,
+                    clip,
+                    (row, is_silent),
+                    is_selected,
+                    painter,
+                    cx,
+                );
             }
         }
         painter.first_label = 0;
@@ -635,8 +651,9 @@ fn lines_on_screen(timeline: &Timeline, cx: &Context<Timeline>, draw: impl FnMut
     (timeline.grid).lines(bars, viewport.ticks_per_px(), left, right, draw);
 }
 
-pub fn colors(created: usize, colour: Option<u32>, muted: bool) -> TrackColors {
-    if muted {
+/// Of a track, or of a region on it. What nobody hears is gray.
+pub fn colors(created: usize, colour: Option<u32>, is_silent: bool) -> TrackColors {
+    if is_silent {
         return TrackColors {
             body: theme::control(),
             title: theme::control_hover(),
@@ -726,7 +743,7 @@ fn paint_clip(
     t: &Timeline,
     w: &Workspace,
     c: &Clip,
-    row: usize,
+    (row, is_silent): (usize, bool),
     selected: bool,
     p: &mut Painter,
     cx: &App,
@@ -738,8 +755,11 @@ fn paint_clip(
     let Some(track) = project.track(c.track) else {
         return;
     };
-    let muted = c.muted || track.muted || w.track_state(track.id).silenced;
-    let palette = colors(track.created, c.colour.or(track.colour), muted);
+    let palette = colors(
+        track.created,
+        c.colour.or(track.colour),
+        c.muted || is_silent,
+    );
     let recording = project.recording(c.source);
     let peaks = recording.and_then(|r| w.peaks(r.file));
     let flex = track.flex.map(|_| project.flex(c.source));
@@ -867,7 +887,10 @@ fn paint_overview(
     p: &mut Painter,
 ) {
     let lane = t.lane_bounds(row);
-    let palette = colors(main.created, main.colour, false);
+    let is_silent = |id| w.session().silence(id).is_some();
+    let palette = colors(main.created, main.colour, is_silent(main.id));
+    // Something in it can be heard although the stack is muted.
+    let heard = colors(main.created, main.colour, false).wave;
     let x = |tick: Ticks| lane.left() + px(t.viewport.x_of(tick as f64));
     let bounds = |start, end| {
         Bounds::from_corners(
@@ -877,6 +900,7 @@ fn paint_overview(
     };
     let overview = w.overview(main.id);
     let children = &overview.children;
+    let silent: Vec<_> = children.iter().map(|&id| is_silent(id)).collect();
     let project = w.project();
     let (from, to) = range_of_blocks(t);
     let mut shown = Vec::new();
@@ -926,12 +950,12 @@ fn paint_overview(
             )
             .intersect(&rect);
             if !bar.is_empty() {
-                let ink = if clip.muted {
+                let ink = if clip.muted || silent[i] {
                     theme::text_dim()
                 } else if selected {
                     theme::text()
                 } else {
-                    palette.wave
+                    heard
                 };
                 if h < px(4.) || clip.looped != Loop::Off {
                     p.rounded(bar, 2., ink);
@@ -1037,7 +1061,8 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         let (start, end) = (previous.start, previous.end);
         let track = w.project().track(preview.track);
         let (created, colour) = track.map_or((0, None), |t| (t.created, t.colour));
-        let palette = colors(created, colour, false);
+        let is_silent = w.session().silence(preview.track).is_some();
+        let palette = colors(created, colour, is_silent);
         if let Some(body) = region(t, lane, start, end, palette, false, p) {
             let frames = previous.first_frame..previous.first_frame + previous.frames;
             let wave = Waveform::preview(

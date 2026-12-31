@@ -13,12 +13,13 @@ use gpui::{
 };
 
 use moss_project_model::{InputChannels, MIN_VOLUME_DB, Tap, fader_decibels, fader_position};
-use moss_project_session::AutomationMode;
+use moss_project_session::{AutomationMode, Silence};
 
 use crate::commands::{ArmTrack, Command, MonitorTrack, held};
 pub use crate::mixer::plugin_menu::PluginChoice;
 use crate::mixer::plugin_menu::{Dismiss, PluginCatalog, PluginMenu, Target};
 use crate::settings::input_name;
+use crate::timeline::track_header::ink;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -48,9 +49,9 @@ pub struct StripData {
     /// Where the fader is now, which a curve or a hand may have moved.
     pub volume_db: f32,
     pub pan: f32,
-    pub muted: bool,
+    /// Also changes with a curve or a hand, perhaps on a stack around it.
+    pub silence: Option<Silence>,
     pub soloed: bool,
-    pub silenced_by_solo: bool,
     pub armed: Option<bool>,
     pub monitoring: bool,
     /// What an audio track records from.
@@ -88,7 +89,7 @@ pub struct SendData {
 pub struct Positions {
     pub volume_db: f32,
     pub pan: f32,
-    pub muted: bool,
+    pub silence: Option<Silence>,
     /// The levels of the sends, in their order.
     pub sends: Vec<f32>,
 }
@@ -266,7 +267,7 @@ impl StripData {
         Positions {
             volume_db: self.volume_db,
             pan: self.pan,
-            muted: self.muted,
+            silence: self.silence,
             sends: self.sends.iter().map(|send| send.level_db).collect(),
         }
     }
@@ -277,8 +278,8 @@ impl StripData {
     }
 
     fn follow(&mut self, new: &Positions, held: Option<Field>) -> bool {
-        let mut changed = self.muted != new.muted;
-        self.muted = new.muted;
+        let mut changed = self.silence != new.silence;
+        self.silence = new.silence;
         let mut apply = |field, value: &mut f32, next| {
             if Some(field) != held && *value != next {
                 *value = next;
@@ -593,6 +594,10 @@ struct Controls {
 }
 
 impl Controls {
+    fn ink(&self) -> Hsla {
+        ink(self.data.silence)
+    }
+
     fn field(&self, field: Field) -> Option<Entity<crate::widgets::text_field::TextField>> {
         self.edit
             .as_ref()
@@ -778,6 +783,11 @@ impl Controls {
 
     fn pan(&self, cx: &Context<Self>) -> Div {
         let pan = self.data.pan;
+        let ink = self.ink();
+        let arc = match self.data.silence {
+            Some(_) => theme::text_dim(),
+            None => theme::accent(),
+        };
         let value = pan_number(pan);
         let number = if value == 0 {
             "0".into()
@@ -805,7 +815,7 @@ impl Controls {
                     let a = i as f32 / 16.;
                     let angle = a * 2.35;
                     let lit = a >= pan.min(0.) && a <= pan.max(0.);
-                    let color = if lit { theme::accent() } else { theme::lcd() };
+                    let color = if lit { arc } else { theme::lcd() };
                     let at = middle + point(px(17. * angle.sin()), px(-17. * angle.cos()));
                     let dot = fill(Bounds::centered_at(at, size(px(2.), px(2.))), color);
                     window.paint_quad(dot.corner_radii(px(1.)));
@@ -814,10 +824,7 @@ impl Controls {
                 for i in 5..=11 {
                     let at =
                         middle + point(px(i as f32 * angle.sin()), px(-i as f32 * angle.cos()));
-                    window.paint_quad(fill(
-                        Bounds::centered_at(at, size(px(2.), px(2.))),
-                        theme::text(),
-                    ));
+                    window.paint_quad(fill(Bounds::centered_at(at, size(px(2.), px(2.))), ink));
                 }
             },
         )
@@ -834,7 +841,7 @@ impl Controls {
                     cx.listener(|this, e, w, cx| this.press(Field::Pan, e, 80., w, cx)),
                 )
                 .child(knob)
-                .child(div().w(px(28.)).text_center().child(number)),
+                .child(div().w(px(28.)).text_center().text_color(ink).child(number)),
         );
         row
     }
@@ -842,6 +849,10 @@ impl Controls {
     fn fader(&self, cx: &Context<Self>) -> Stateful<Div> {
         let view = cx.weak_entity();
         let value = fraction(self.data.volume_db);
+        let handle = match self.data.silence {
+            Some(_) => theme::handle_silent(),
+            None => theme::handle(),
+        };
         let drawing = canvas(
             |bounds, w, _| w.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
@@ -862,7 +873,7 @@ impl Controls {
                     }
                 }
                 window.paint_quad(fill(rect(value, 24., 24.), theme::lcd()).corner_radii(px(6.)));
-                window.paint_quad(fill(rect(value, 22., 22.), rgb(0xc9cdcf)).corner_radii(px(5.)));
+                window.paint_quad(fill(rect(value, 22., 22.), handle).corner_radii(px(5.)));
                 window.paint_quad(fill(rect(value, 14., 2.), theme::window()));
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
                     if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(w) {
@@ -927,8 +938,9 @@ impl Controls {
                 .px_0()
                 .rounded_full()
                 .when(d.selected && !on, |d| d.bg(theme::panel()))
+                .when(!on, |d| d.text_color(self.ink()))
         };
-        let muted = d.muted;
+        let muted = d.silence == Some(Silence::Muted);
         let is_output = d.kind == StripKind::Output;
         let mut switches = div()
             .flex()
@@ -939,7 +951,7 @@ impl Controls {
             .child(
                 button("M", muted, theme::mute())
                     .when(!is_output, |d| d.rounded_r_none())
-                    .when(d.silenced_by_solo && !muted, |d| {
+                    .when(d.silence.is_some() && !muted, |d| {
                         d.text_color(theme::mute())
                             .border_1()
                             .border_color(theme::mute())
@@ -1027,6 +1039,7 @@ impl Controls {
             .justify_center()
             .rounded(px(5.))
             .bg(theme::lcd())
+            .text_color(self.ink())
             .cursor_row_resize()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1035,16 +1048,21 @@ impl Controls {
             .on_scroll(cx.listener(|this, e, _, cx| this.wheel(Field::Volume, e, cx)))
             .child(db_text(d.volume_db));
         let name = d.name.clone();
+        let is_selected = self.group.selected == Some(true);
+        // The gray of a silent track is hard to read on the green of a selected one.
+        let ink = match is_selected {
+            true => theme::text(),
+            false => self.ink(),
+        };
         let label = div()
             .id("strip-name")
             .debug_selector(|| "strip-name".into())
-            .when(self.group.selected == Some(true), |label| {
-                label.bg(theme::accent_soft())
-            })
+            .when(is_selected, |label| label.bg(theme::accent_soft()))
             .w_full()
             .px_1()
             .h(px(25.))
             .line_height(px(25.))
+            .text_color(ink)
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| widgets::Tip(name.clone())).into())
             .on_mouse_down(
@@ -1089,7 +1107,7 @@ impl Controls {
                                 Icon::TriangleDown
                             },
                             16.,
-                            theme::text(),
+                            ink,
                         ))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1132,7 +1150,10 @@ impl Controls {
                 Some(field) => field.into_any_element(),
                 None => label.into_any_element(),
             })
-            .child(div().mt_auto().h(px(4.)).bg(d.color))
+            .child(div().mt_auto().h(px(4.)).bg(match d.silence {
+                Some(_) => theme::text_dim(),
+                None => d.color,
+            }))
     }
 
     fn add_to_selected(&self, event: &StripEvent, cx: &mut Context<Self>) -> bool {
@@ -2427,7 +2448,7 @@ mod tests {
             let mut next = Positions {
                 volume_db: -20.,
                 pan: 1.,
-                muted: true,
+                silence: Some(Silence::Muted),
                 sends: vec![-30.],
             };
             view.update(cx, |v, cx| v.follow(&next, cx));

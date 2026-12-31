@@ -32,7 +32,6 @@ pub struct Selection {
 pub struct TrackState {
     pub soloed: bool,
     pub armed: bool,
-    pub silenced: bool,
 }
 
 /// What new tracks get on this computer only.
@@ -642,7 +641,6 @@ impl Workspace {
         let state = self.session().track_state(track);
         TrackState {
             soloed: state.soloed,
-            silenced: state.silenced_by_solo,
             armed: state.armed,
         }
     }

@@ -69,6 +69,8 @@ Moss saves each person’s expanded and collapsed stacks in local window setting
 
 If one Folder Stack controls both a source track and a downstream bus, its volume applies once at the last strip it controls, even with other buses between them. Post-fader sends depend on their destination. Sends outside the stack still follow the folder volume. Pre-fader sends ignore it. Mute affects every strip, including pre-fader sends and side chains. Individual mute settings stay intact.
 
+**What nobody hears is gray.** A muted track turns gray, and a muted stack turns gray with everything in it, in the Tracks area and in the mixer. A bright blue M shows where the mute is. A blue letter M marks a track that is silent for another reason, such as the stack around it or a solo elsewhere. In a muted Summing Stack, a track that can still be heard through another output or a send keeps its color.
+
 **Solo** on a Folder Stack’s main track solos every track it controls. Solo on a Summing Stack’s main track solos the bus. Each person has independent solo settings.
 
 ## Flatten and bounce

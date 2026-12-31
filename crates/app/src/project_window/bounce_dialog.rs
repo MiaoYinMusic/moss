@@ -13,7 +13,7 @@ use gpui::{
 use moss_project_model::{ClipId, SAMPLE_RATE, Ticks};
 use moss_project_session::{
     BounceRange, ExportOptions, FileFormat, Format, NamedRange, NamedRanges, Normalize,
-    RenderOptions,
+    RenderOptions, Silence,
 };
 use moss_ui_kit::words;
 
@@ -145,7 +145,9 @@ impl BounceDialog {
         let w = self.document.read(cx);
         let draw = || {
             Rc::new(Lines::of(w.project(), |track| {
-                w.track_state(track).silenced
+                // Its own mute is known, and it can have a curve.
+                let silence = w.session().silence(track);
+                matches!(silence, Some(Silence::Stack(_) | Silence::Solo))
             }))
         };
         self.lines.get_or_insert_with(draw).clone()
