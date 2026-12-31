@@ -49,7 +49,7 @@ pub struct InputInfo {
     pub id: String,
     /// The rate of the recorded samples: that of the device.
     pub sample_rate: f64,
-    /// The number of channels opened.
+    /// As many as could be opened: all that the device has, or those of its first stream.
     pub channels: u16,
     /// From the microphone to the computer, as the device reports it. It is taken
     /// into account.
@@ -130,7 +130,7 @@ impl AudioInput {
         !self.shared.failed.load(Relaxed)
     }
 
-    /// How many buffers have arrived since opening the input, including silence.
+    /// How many buffers have arrived since the input was opened, silence too.
     pub fn buffers(&self) -> u64 {
         self.shared.buffers.load(Relaxed)
     }
@@ -846,10 +846,9 @@ pub(crate) fn open(
         input.stream = Some(stream);
         Ok(input)
     };
-    // The default can describe only the first stream of a device.
+    // The default format describes only the first Core Audio stream of a device.
     if let Ok((channels, _)) = supported_channels(&device, Direction::Input)
-        && channels > 0
-        && channels != config.channels
+        && channels > config.channels
         && let Ok(input) = start(channels)
     {
         return Ok(input);

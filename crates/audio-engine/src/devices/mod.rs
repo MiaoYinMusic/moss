@@ -91,6 +91,7 @@ pub fn input_devices() -> Vec<DeviceInfo> {
     list(Direction::Input)
 }
 
+/// How many channels a device has in all its streams, and its formats.
 fn supported_channels(
     device: &Device,
     direction: Direction,
