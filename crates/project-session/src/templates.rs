@@ -25,7 +25,7 @@ use moss_project_model::file_name;
 use moss_project_model::project_file::{FileId, id_at, rename_folder};
 
 use crate::session::{check_media_folder, settings_lost};
-use crate::sounds::Task;
+use crate::sounds::{SettingsWait, Task};
 use crate::state::media_hash;
 use crate::{Session, SessionError, SharingStatus};
 
@@ -404,16 +404,37 @@ impl Session {
         Template::named(self.core.profile.folder(), name)
     }
 
-    /// Takes the project as it is now for a template. Nothing in the project changes, except
-    /// that it gets the last settings of its plug-ins, which can take a moment.
-    ///
-    /// Refuses during a recording, and while Moss still writes one.
-    pub fn copy_for(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+    fn check_copy(&self) -> Result<(), SessionError> {
         self.check_recordings()?;
         if self.recording.is_finishing() {
             return Err(SessionError::say(crate::session::STILL_WRITING));
         }
+        Ok(())
+    }
+
+    /// Asks the plug-ins for settings that the project does not have yet. Go on with the ticks
+    /// while [`awaits_settings`](Self::awaits_settings), and then call
+    /// [`copy_now`](Self::copy_now). There is nothing to wait for without a `SettingsWait`.
+    ///
+    /// Refuses what `copy_now` refuses.
+    pub fn ask_for_settings(&mut self) -> Result<Option<SettingsWait>, SessionError> {
+        self.check_copy()?;
+        Ok(self.request_settings())
+    }
+
+    /// Like [`copy_now`](Self::copy_now), but it stands still until the plug-ins have given
+    /// their last settings, for 10 seconds at most.
+    pub fn copy_for(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+        self.check_copy()?;
         self.finish_settings(false);
+        self.copy_now(template)
+    }
+
+    /// Takes the project as it is now for a template. Nothing in the project changes.
+    ///
+    /// Refuses during a recording, and while Moss still writes one.
+    pub fn copy_now(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+        self.check_copy()?;
         let lost = self.sounds.unsaved_plugins();
         let lost: Vec<_> = lost
             .map(|(plugin, track)| settings_lost(plugin, track))

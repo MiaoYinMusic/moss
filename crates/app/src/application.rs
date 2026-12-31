@@ -4260,7 +4260,19 @@ mod tests {
             cx.run_until_parked();
         }
         assert!(!cx.has_pending_prompt());
-        assert!(window.debug_bounds("template").is_none());
+        template_dialog_closes(cx);
+    }
+
+    /// It can wait for a plug-in, by the real clock.
+    fn template_dialog_closes(cx: &mut TestAppContext) {
+        let mut window = in_project_window(cx);
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while window.debug_bounds("template").is_some() {
+            assert!(std::time::Instant::now() < until, "the dialog stays");
+            std::thread::sleep(Duration::from_millis(1));
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
     }
 
     fn gain_settings(project: &moss_project_model::Project) -> moss_project_model::FileHash {
@@ -4297,6 +4309,52 @@ mod tests {
             "Saved the template “Rock”. Moss did not get the last settings of “Fake Gain” on \
              “Voice”."
         );
+    }
+
+    #[gpui::test]
+    fn the_window_goes_on_while_a_template_waits_for_a_plugin(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        add_ready_gain(&open, cx);
+        let before = cx.update(|cx| gain_settings(open.read(cx).project()));
+        let plugin = rig.plugin();
+        plugin.keeps_settings.set(true);
+        plugin.turn_knob(99);
+        let saved = || -> Vec<_> {
+            let all = Template::all(rig.profile.folder()).into_iter();
+            all.map(|template| template.name).collect()
+        };
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+        window.simulate_input("Rock");
+        window.simulate_keystrokes("enter");
+        assert!(window.debug_bounds("template").is_some(), "it waits");
+
+        // Another name takes the order back.
+        window.simulate_input("s");
+        plugin.keeps_settings.set(false);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(saved().is_empty());
+
+        plugin.keeps_settings.set(true);
+        plugin.turn_knob(98);
+        window.simulate_keystrokes("enter");
+        assert!(window.debug_bounds("template").is_some(), "it waits again");
+        plugin.keeps_settings.set(false);
+        template_dialog_closes(cx);
+        cx.run_until_parked();
+        assert_eq!(saved(), ["Rocks"]);
+        let next = template(&rig, "Rocks")
+            .begin(&rig.folder().join("Next.moss"), rig.profile.me().clone())
+            .unwrap();
+        let now = cx.update(|cx| gain_settings(open.read(cx).project()));
+        assert_ne!(now, before);
+        assert_eq!(gain_settings(next.project()), now);
+        assert_eq!(newest_notice(cx), "Saved the template “Rocks”.");
     }
 
     #[gpui::test]

@@ -166,6 +166,10 @@ impl Patience {
     }
 }
 
+/// The wait for the last settings of the plug-ins, see
+/// [`ask_for_settings`](crate::Session::ask_for_settings).
+pub struct SettingsWait(Patience);
+
 impl Sounds {
     /// Once, when the project is there.
     pub fn open(&mut self, core: &mut Core) {
@@ -638,12 +642,28 @@ impl crate::Session {
         self.finish_settings(closing)
     }
 
-    /// Wait for pending settings and, when closing, imports.
-    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
+    /// The ticks bring the answers. `None` if the project has all of them already.
+    pub(crate) fn request_settings(&mut self) -> Option<SettingsWait> {
+        let patience = self.hurry_settings();
+        (!self.sounds.slots.is_saved()).then_some(SettingsWait(patience))
+    }
+
+    /// Whether a plug-in can still answer, see [`ask_for_settings`](Self::ask_for_settings).
+    pub fn awaits_settings(&self, wait: &mut SettingsWait) -> bool {
+        let slots = &self.sounds.slots;
+        !slots.is_saved() && wait.0.lasts(slots.unsaved(), Instant::now())
+    }
+
+    fn hurry_settings(&mut self) -> Patience {
         self.sounds.slots.discard_superseded_saves(&self.core);
         self.sounds.slots.hurry();
+        Patience::new(self.sounds.slots.unsaved(), Instant::now())
+    }
+
+    /// Wait for pending settings and, when closing, imports.
+    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
         let mut changed = false;
-        let mut patience = Patience::new(self.sounds.slots.unsaved(), Instant::now());
+        let mut patience = self.hurry_settings();
         while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
             && patience.lasts(self.sounds.slots.unsaved(), Instant::now())
         {

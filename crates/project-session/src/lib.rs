@@ -70,9 +70,9 @@ pub use sounds::{
     FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
     Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, NO_BOUNCE_IN_PLACE,
     NameTemplate, NamedRange, NamedRanges, Normalize, Pitches, PluginHost, RegionLevels,
-    RenderOptions, Reply, SampleSearch, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus,
-    SourceAction, SystemPlugins, UnavailableAudio, has_regions, range_of_regions, recorded_tempos,
-    slice_tempo,
+    RenderOptions, Reply, SampleSearch, SampleTarget, SettingsWait, SliceAt, SliceBy, SlotState,
+    SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions, range_of_regions,
+    recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,

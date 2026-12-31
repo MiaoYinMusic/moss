@@ -2977,6 +2977,9 @@ msgctxt "preset"
 msgid "Gentle Top"
 msgstr "柔和上限"
 
+msgid "Getting the last settings of the plug-ins…"
+msgstr "正在获取插件的最后设置…"
+
 msgid "GitHub could not find the latest Moss release. Check https://github.com/{repository}/releases."
 msgstr "GitHub 找不到最新的 Moss 版本。请查看 https://github.com/{repository}/releases。"
 
