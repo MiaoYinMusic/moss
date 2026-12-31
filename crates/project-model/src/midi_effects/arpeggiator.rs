@@ -203,7 +203,7 @@ impl MidiChain {
         let first = self.lines(0, from, from).before(from);
         let after = |line: &(Ticks, i64)| Some(self.line_from(0, line.0 + 1));
         let lines = std::iter::successors(Some(first), after).take(count);
-        let (ticks, numbers) = lines.map(|(tick, number)| (tick, number as usize)).unzip();
+        let (ticks, numbers) = lines.unzip();
         Some(MidiLines {
             ticks,
             numbers,
@@ -216,10 +216,10 @@ impl MidiChain {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MidiLines {
     pub ticks: Vec<Ticks>,
-    /// How many steps each of them is behind the place where the pattern begins anew. The step of
-    /// a lane is this number modulo its length. With Restart at Chord the player counts from the
-    /// chord instead.
-    pub numbers: Vec<usize>,
+    /// How many steps each of them is behind the place where the pattern begins anew, below 0 in
+    /// front of the song. The step of a lane is the `rem_euclid` of this number by its length.
+    /// With Restart at Chord the player counts from the chord instead.
+    pub numbers: Vec<i64>,
     /// How long a step is without Swing.
     pub step: Ticks,
 }

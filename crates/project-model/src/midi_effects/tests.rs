@@ -856,13 +856,18 @@ fn a_line_says_which_step_of_the_pattern_begins_there() {
             });
         }
         let lines = chain.lines_from(0, shown.len()).unwrap();
-        let steps = lines.numbers.iter().map(|number| number % 11);
+        let steps = lines.numbers.iter().map(|number| *number as usize % 11);
         let told: Vec<_> = lines.ticks.iter().copied().zip(steps).collect();
         assert_eq!(told, shown, "{values:?}");
         // In the middle of a pattern it goes on counting.
         let middle = chain.lines_from(shown[9].0, 5).unwrap();
         assert_eq!(middle.numbers, lines.numbers[9..14], "{values:?}");
     }
+    // With Restart at Song, a count-in comes to the first step from the end of the pattern.
+    let chain = chain(vec![stage(Arpeggiator, &[(4001, 4), (4005, 11)])]);
+    let lines = chain.lines_from(-3 * Q / 4, 4).unwrap();
+    let steps: Vec<_> = lines.numbers.iter().map(|n| n.rem_euclid(11)).collect();
+    assert_eq!(steps, [8, 9, 10, 0]);
 }
 
 #[test]
