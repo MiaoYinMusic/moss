@@ -58,7 +58,8 @@ pub(super) fn ruler(start: f64, speed: f64) -> impl Iterator<Item = (f32, String
 }
 
 /// The floor: a line for 100 Hz, 1 kHz and 10 kHz, and one into the depth for each mark.
-pub(super) fn ground(b: Rect, start: f64, speed: f64) -> Vec<Shape> {
+pub(super) fn ground(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
+    let (start, speed) = (room.start, with.speed);
     let grid = gpui::white().opacity(0.075);
     let lean = |depth: f64| (start + 31. * depth) as f32;
     let across = [100., 1000., 10_000.].map(|hz| {
@@ -79,7 +80,7 @@ pub(super) fn ground(b: Rect, start: f64, speed: f64) -> Vec<Shape> {
 }
 
 /// The dry sound, the time before the space answers, and the single reflections of both ears.
-pub(super) fn first(b: Rect, room: &Room, dry: f64, on: bool) -> Vec<Shape> {
+pub(super) fn first(b: Rect, room: &Room, &With { dry, on, .. }: &With) -> Vec<Shape> {
     let silver = signal(on, SILVER);
     let bar = DRY_X as f32;
     let tall = lift(decibels(dry / 100.));
@@ -102,7 +103,7 @@ pub(super) fn first(b: Rect, room: &Room, dry: f64, on: bool) -> Vec<Shape> {
 }
 
 /// How each frequency falls, from behind to the front, and the surface where all of them begin.
-pub(super) fn tail(b: Rect, room: &Room, speed: f64, on: bool) -> Vec<Shape> {
+pub(super) fn tail(b: Rect, room: &Room, &With { speed, on, .. }: &With) -> Vec<Shape> {
     let mut all = Vec::new();
     for (n, ridge) in room.ridges.iter().enumerate().rev() {
         let End { depth, seconds } = ridge.end;
@@ -166,9 +167,10 @@ pub(super) fn tail(b: Rect, room: &Room, speed: f64, on: bool) -> Vec<Shape> {
     all
 }
 
-/// Where each frequency has lost 60 dB. `other` is another end of the tail that one compares it
-/// with: that of the press, or the one that is set while a curve lets one hear this one.
-pub(super) fn rim(b: Rect, room: &Room, other: Option<&Room>, speed: f64, on: bool) -> Vec<Shape> {
+/// Where each frequency has lost 60 dB. `With::other` is another end of the tail that one compares
+/// it with: that of the press, or the one that is set while a curve lets one hear this one.
+pub(super) fn rim(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
+    let &With { speed, on, .. } = with;
     let places = |room: &Room| -> Vec<_> {
         let place = |end: &End| {
             let (x, y) = room.end(*end, speed);
@@ -177,7 +179,7 @@ pub(super) fn rim(b: Rect, room: &Room, other: Option<&Room>, speed: f64, on: bo
         };
         room.rim.iter().map(place).collect()
     };
-    let old = other.map(|room| {
+    let old = with.other.as_ref().map(|room| {
         let color = signal(on, OLD_RIM).opacity(0.88);
         line(b, &places(room), 1.35, color)
     });
@@ -191,7 +193,7 @@ pub(super) fn rim(b: Rect, room: &Room, other: Option<&Room>, speed: f64, on: bo
 
 /// The small picture of Tone: the length of the tail in silver, longest at the top, and what the
 /// cuts leave, down to −36 dB, both from 50 Hz to 16 kHz.
-pub(super) fn tone(b: Rect, room: &Room, on: bool) -> Vec<Shape> {
+pub(super) fn tone(b: Rect, room: &Room, &With { on, .. }: &With) -> Vec<Shape> {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let y = |unit: f64| h - 3. - (h - 7.) * unit as f32;
     let longest = room.rim.iter().map(|end| end.seconds).fold(0., f64::max);
@@ -249,7 +251,7 @@ pub(super) fn dense(room: &Room) -> [f64; 20] {
 
 /// The small picture of Texture: the first 200 ms behind the Pre-Delay, the left ear up and the
 /// right one down. The loudest is as high as the picture.
-pub(super) fn texture(b: Rect, room: &Room, on: bool) -> Vec<Shape> {
+pub(super) fn texture(b: Rect, room: &Room, &With { on, .. }: &With) -> Vec<Shape> {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let middle = h / 2.;
     let x = |ms: f64| 1. + (w - 2.) * (ms / 200.) as f32;
@@ -296,4 +298,9 @@ pub(super) fn texture(b: Rect, room: &Room, on: bool) -> Vec<Shape> {
             .chain(wash)
             .chain(single),
     )
+}
+
+/// Where the reduction of the last seconds runs, while it can be there.
+pub(super) fn strip(b: Rect, _: &Room, with: &With) -> Vec<Shape> {
+    shapes([with.is_ducking.then(|| look::ground(b)).flatten()])
 }

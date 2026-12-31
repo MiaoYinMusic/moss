@@ -297,6 +297,16 @@ struct Scene {
     speed: f64,
 }
 
+/// What the pictures need besides the landscape that one hears.
+#[derive(Clone)]
+struct With {
+    other: Option<Rc<Room>>,
+    speed: f64,
+    dry: f64,
+    is_ducking: bool,
+    on: bool,
+}
+
 impl Reverb {
     fn room(&self, values: &BTreeMap<u16, f64>, song: Song) -> Rc<Room> {
         let numbers = Numbers::of(values, song);
@@ -335,7 +345,6 @@ impl Alive for Reverb {
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
-        let on = shown.is_on;
         let stage = layout.stage();
         let Scene {
             heard: room,
@@ -343,81 +352,64 @@ impl Alive for Reverb {
             speed,
             ..
         } = self.scene(shown);
-        let picture = |at, of, draw: Box<dyn Fn(&Room, Rect) -> Vec<Shape>>| {
-            let room = room.clone();
-            let draw = Box::new(move |b| draw(&room, b));
-            Picture { at, of, draw }
+        let with = With {
+            other,
+            speed,
+            dry: shown.heard[&DRY],
+            is_ducking: shown.heard[&DUCKING] != 0.,
+            on: shown.is_on,
         };
+        let picture = |at, of: Vec<&[f64]>, draw: fn(Rect, &Room, &With) -> Vec<Shape>| {
+            let (room, with) = (room.clone(), with.clone());
+            Picture {
+                at,
+                of: of.concat(),
+                draw: Box::new(move |b| draw(b, &room, &with)),
+            }
+        };
+        let Echoes {
+            pre_ms,
+            tail_from_ms,
+            early_db,
+            late_db,
+            ..
+        } = room.echoes;
         let values = room.numbers.value();
-        let of = |ids: &[u16]| ids.iter().map(|&id| values(id)).collect::<Vec<_>>();
-        let whole = || [room.numbers.all(), vec![speed]].concat();
-        let start = room.start;
-        let dry = shown.heard[&DRY];
-        let early = [
-            of(&[TYPE, SIZE, DISTANCE, WET]),
-            vec![room.echoes.pre_ms, dry],
-        ];
-        let lengths = [
-            TYPE,
-            SIZE,
-            DECAY,
-            DAMPING,
-            LOW_CUT,
-            HIGH_CUT,
-            MODULATION,
-            LOW_DECAY,
-            LOW_DECAY_HZ,
-            DAMPING_HZ,
-            SHIMMER,
-        ];
-        let ends = [
-            whole(),
-            other.iter().flat_map(|it| it.numbers.all()).collect(),
-        ];
+        let some = |ids: &[u16]| ids.iter().map(|&id| values(id)).collect::<Vec<_>>();
+        let first = room.echoes.first.iter().flatten();
+        let first: Vec<_> = first.flat_map(|&(ms, gain)| [ms, gain]).collect();
+        let early = [&first[..], &[pre_ms, early_db]].concat();
+        // The gains of what is too dense for single lines, and the length of the tail behind it.
+        let dense = some(&[TYPE, SIZE, DIFFUSION]);
+        let late = [tail_from_ms, late_db, room.corners[1].seconds];
+        let rim = room.rim.iter();
+        let rim: Vec<_> = rim.flat_map(|end| [end.depth, end.seconds]).collect();
+        let whole = [&room.numbers.all()[..], &[with.speed]].concat();
+        let other = with
+            .other
+            .as_ref()
+            .map_or(Vec::new(), |it| it.numbers.all());
         let [tone, texture] = small_pictures(layout);
-        let is_ducking = shown.heard[&DUCKING] != 0.;
         vec![
-            space::CutAxis::picture(stage, on),
+            space::CutAxis::picture(stage, with.on),
+            picture(stage, vec![&[room.start, with.speed]], pictures::ground),
             picture(
                 stage,
-                vec![start, speed],
-                Box::new(move |_, b| pictures::ground(b, start, speed)),
+                vec![&early, &some(&[DISTANCE, WET]), &[with.dry]],
+                pictures::first,
             ),
-            picture(
-                stage,
-                early.concat(),
-                Box::new(move |room, b| pictures::first(b, room, dry, on)),
-            ),
-            picture(
-                stage,
-                whole(),
-                Box::new(move |room, b| pictures::tail(b, room, speed, on)),
-            ),
-            picture(
-                stage,
-                ends.concat(),
-                Box::new(move |room, b| pictures::rim(b, room, other.as_deref(), speed, on)),
-            ),
+            picture(stage, vec![&whole], pictures::tail),
+            picture(stage, vec![&whole, &other], pictures::rim),
             picture(
                 tone,
-                [of(&lengths), vec![room.numbers.rate]].concat(),
-                Box::new(move |room, b| pictures::tone(b, room, on)),
+                vec![&rim, &some(&[LOW_CUT, HIGH_CUT]), &[room.numbers.rate]],
+                pictures::tone,
             ),
-            picture(
-                texture,
-                [
-                    of(&[TYPE, SIZE, DIFFUSION, DISTANCE, DECAY]),
-                    vec![room.corners[1].seconds],
-                ]
-                .concat(),
-                Box::new(move |room, b| pictures::texture(b, room, on)),
-            ),
+            picture(texture, vec![&early, &dense, &late], pictures::texture),
             picture(
                 strip(layout),
-                vec![f64::from(u8::from(is_ducking))],
-                Box::new(move |_, b| {
-                    space::shapes([is_ducking.then(|| look::ground(b)).flatten()])
-                }),
+                vec![&[f64::from(u8::from(with.is_ducking))]],
+                pictures::strip,
             ),
         ]
     }

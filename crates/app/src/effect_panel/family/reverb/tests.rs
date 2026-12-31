@@ -398,6 +398,36 @@ fn a_level_redraws_no_landscape(cx: &mut TestAppContext) {
     assert_eq!(made(&panel, cx), first);
 }
 
+/// A picture is made again only when its numbers change, so they have to have all that is in it.
+#[gpui::test]
+fn what_one_turns_is_drawn_again(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx, &[(SYNC, 1.)]);
+    let mut draw = |own: &[(u16, f64)]| {
+        panels.update(cx, |panels, cx| panels.set_values(7, &values(own), cx));
+        paint(cx);
+        let pictures = cx.read(|cx| {
+            let (_, live) = panel.read(cx).family.as_ref().unwrap();
+            Reverb::default().pictures(&live.read(cx).shown(), Layout::EFFECT)
+        });
+        let drawn = pictures.into_iter().map(|picture| {
+            let shapes = (picture.draw)(live::bounds(picture.at));
+            (picture.of, format!("{shapes:?}"))
+        });
+        drawn.collect::<Vec<_>>()
+    };
+    let start = [(SYNC, 1.), (DUCKING, 6.), (SHIMMER, 20.)];
+    let before = draw(&start);
+    for p in Effect::Reverb.parameters() {
+        let now = values(&start)[&p.id];
+        let far = if now < p.from_unit(0.6) { 0.9 } else { 0.2 };
+        let turned = [&start[..], &[(p.id, p.from_unit(far))]].concat();
+        for (n, (old, new)) in before.iter().zip(draw(&turned)).enumerate() {
+            let is_same = old.1 == new.1;
+            assert!(is_same || old.0 != new.0, "{} and picture {n}", p.name);
+        }
+    }
+}
+
 /// While a hand pulls, the grip and with it the picture are exactly below it.
 #[gpui::test]
 fn each_grip_stays_under_the_hand(cx: &mut TestAppContext) {
