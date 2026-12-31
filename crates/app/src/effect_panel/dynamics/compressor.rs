@@ -353,11 +353,11 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .text_center()
         .text_color(rgb(look::INK));
     div()
-        .child(status(panel, layout, clear, cx))
         .children(level_words(plots.history, SEEN, STEPS))
         .children(inputs)
         .child(placed((x, y + h + 7., w, 16.)).child(example))
         .child(grips(params, layout))
+        .child(status(panel, layout, clear, cx))
 }
 
 fn grips(params: &Parameters, layout: Layout) -> Div {
@@ -467,8 +467,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let beside = |width: f32, button: Stateful<Div>| div().w(px(width)).child(button.w_full());
     let auto_release = look::switch(params, AUTO_RELEASE, n!("Auto Release"));
     let auto_gain = look::switch(params, AUTO_GAIN, n!("Auto Gain"));
-    // Nothing listens to the song yet.
-    let matching = look::action(panel, "match", n!("Match Loudness"), true, |_, _| {}, cx);
+    let matching = match_loudness(panel, cx);
     let dials = [
         Slot::new(THRESHOLD, Ring::Large).wide(100.),
         Slot::new(RATIO, Ring::Large).wide(97.),
@@ -508,6 +507,27 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .child(button(340., 84., listen))
         .child(button(428., 72., delta));
     div().child(row).child(character).child(detector)
+}
+
+/// Listens to the song for Makeup Gain. How far that is stands beside Max, but while the notice of
+/// Listen or Delta has that place, it stands here.
+fn match_loudness(panel: &Panel, cx: &Context<Panel>) -> Stateful<Div> {
+    let (key, name) = ("match", n!("Match Loudness"));
+    let slot = panel.data.slot;
+    let Some(Listening::Heard(n, all)) = panel.listening else {
+        let start = move |_: &mut Panel, cx: &mut Context<Panel>| {
+            cx.emit(PanelEvent::MatchLoudness { slot });
+        };
+        return look::action(panel, key, name, false, start, cx);
+    };
+    let says = match panel.own::<Compressor>(cx).monitors.contains(&true) {
+        true => format!("{n} / {all} s"),
+        false => name.look_up().into(),
+    };
+    let end = move |_: &mut Panel, cx: &mut Context<Panel>| {
+        cx.emit(PanelEvent::StopListening { slot });
+    };
+    look::running(panel, key, name, says.into(), end, cx)
 }
 
 // What moves.
@@ -898,6 +918,49 @@ pub(in crate::effect_panel) mod captures {
                 ..PLAIN
             },
         ),
+        (
+            "effect-compressor-matching",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let slot = data.slot;
+                    drum_bus(panels, data, &[], cx);
+                    panels.set_listening(slot, Some(Listening::Heard(3, 5)), cx);
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-compressor-failed",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let slot = data.slot;
+                    drum_bus(panels, data, &[], cx);
+                    let why = crate::widgets::words::say(
+                        "The Compressor has heard nothing. Play a part with sound, while it is on and its track is not frozen.",
+                    );
+                    panels.set_listening(slot, Some(Listening::Failed(why)), cx);
+                }),
+                ..PLAIN
+            },
+        ),
+        // Somebody else holds what the design shows, and everything at once.
+        (
+            "effect-compressor-hand",
+            FamilyCapture {
+                family: &OTHERS,
+                ..DRUMS
+            },
+        ),
+        (
+            "effect-compressor-hands",
+            FamilyCapture {
+                family: &ALL_OTHERS,
+                prepare: Some(|panels, data, cx| {
+                    drum_bus(panels, data, &[(FILTER, 1.), (LISTEN, 1.)], cx);
+                }),
+                ..PLAIN
+            },
+        ),
         // Two bars, and then the song has stopped.
         (
             "effect-compressor-rest",
@@ -929,6 +992,26 @@ pub(in crate::effect_panel) mod captures {
             },
         ),
     ];
+
+    const OTHERS: Family = Family {
+        notes: |shown| held_by_anna(shown, &[THRESHOLD, RANGE, AUTO_RELEASE]),
+        ..COMPRESSOR
+    };
+    pub(super) const ALL_OTHERS: Family = Family {
+        notes: |shown| {
+            let all = Effect::Compressor.parameters().iter();
+            held_by_anna(shown, &all.map(|knob| knob.id).collect::<Vec<_>>())
+        },
+        ..COMPRESSOR
+    };
+
+    fn held_by_anna(shown: &Shown, ids: &[u16]) -> BTreeMap<u16, Note> {
+        let mut notes = notes(shown);
+        for id in ids {
+            notes.entry(*id).or_default().hand = Some("Anna".into());
+        }
+        notes
+    }
 
     /// A hand has the line of the threshold.
     fn hold_threshold(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
@@ -1412,6 +1495,7 @@ mod tests {
             ("knob-5", t!("Auto Release"), 0.),
             ("knob-7", t!("Auto Gain"), 0.),
             ("match", t!("Match Loudness"), 0.),
+            ("match", "5 / 5 s", 0.),
             ("knob-23", t!("Listen"), 20.),
             ("knob-28", t!("Delta"), 0.),
         ] {
@@ -1426,6 +1510,11 @@ mod tests {
         ] {
             fits(name, width(name, size), room);
         }
+        // With its cross, up to the reduction.
+        let all = moss_project_session::MatchLoudness::SECONDS;
+        let listening = width(&t!("Listening {n} / {all} s", n = all, all), 11.);
+        let row = reduction_frame(LAYOUT).0 - 8. - LAYOUT.stage_end().0;
+        fits("how far it is", listening + 40., row);
         let max = width(t!("Max"), 12.) + width("−60.0 dB", 12.);
         fits("Max with its number", max + 12., 101.);
         // The words below the history stand a quarter apart.
@@ -1460,6 +1549,64 @@ mod tests {
         assert!(cx.debug_bounds("knob-22").is_none());
         set(&panels, &[(FILTER, 1.)], cx);
         assert!(cx.debug_bounds("knob-22").is_some());
+    }
+
+    /// At each number, also of those on buttons and tabs. Its grip is violet by the same note.
+    #[cfg(feature = "capture")]
+    #[gpui::test]
+    fn the_hand_of_somebody_else_stands_at_every_number(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, DEVICE, &captures::ALL_OTHERS);
+        set(&panels, &[(FILTER, 1.)], cx);
+        for knob in Effect::Compressor.parameters() {
+            let hand = format!("hand-{}", knob.id).leak();
+            assert!(cx.debug_bounds(hand).is_some(), "{} has none", knob.name);
+        }
+    }
+
+    #[gpui::test]
+    fn who_matches_the_loudness_sees_how_far_it_is_and_why_it_fails(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[]);
+        let mut events = cx.events(&panels);
+        let mut click = |key: &'static str, cx: &mut VisualTestContext| {
+            click(cx, key);
+            events.try_recv().ok()
+        };
+        let say = |listening: Option<Listening>, cx: &mut VisualTestContext| {
+            panels.update(cx, |panels, cx| panels.set_listening(7, listening, cx));
+            paint(cx);
+        };
+        let has = |key: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(key).is_some();
+        let (starts, ends) = (
+            Some(PanelEvent::MatchLoudness { slot: 7 }),
+            Some(PanelEvent::StopListening { slot: 7 }),
+        );
+        assert_eq!(click("match", cx), starts);
+        say(Some(Listening::Heard(3, 5)), cx);
+        assert_eq!(click("match", cx), ends);
+        assert_eq!(click("listening", cx), ends);
+        // What everybody hears is more important, and then the button says how far it is.
+        set(&panels, &[(DELTA, 1.)], cx);
+        assert!(has("monitor-notice", cx) && !has("listening", cx));
+        // Why it has failed stands nowhere else.
+        say(Some(Listening::Failed("Play the part first.".into())), cx);
+        assert!(has("listening", cx) && !has("monitor-notice", cx));
+        assert_eq!(click("match", cx), starts);
+        assert_eq!(click("listening", cx), ends);
+        say(None, cx);
+        assert!(has("monitor-notice", cx));
+    }
+
+    /// Here every text has one line, so only a real picture shows that it lies over the grips.
+    #[gpui::test]
+    fn a_long_reason_leaves_the_reduction_free(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[]);
+        let why = "The Compressor has heard nothing. Play a part with sound, while it is on and its track is not frozen.";
+        panels.update(cx, |panels, cx| {
+            panels.set_listening(7, Some(Listening::Failed(why.into())), cx);
+        });
+        paint(cx);
+        let reduction = cx.debug_bounds("max").unwrap().left() - px(129.);
+        assert!(cx.debug_bounds("listening").unwrap().right() <= reduction);
     }
 
     #[gpui::test]

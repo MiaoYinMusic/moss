@@ -500,7 +500,9 @@ fn reduction_frame(layout: Layout) -> Frame {
 }
 
 /// The words of the preset row, whose numbers are [`Pass::status_words`]. `clear` begins Max anew.
-/// While one hears something else than the sound, the notice of that has the place of a name.
+/// While one hears something else than the sound, the notice of that has the place of a name, and
+/// so has a device that listens to the song. Why that has failed goes first and can be long: draw
+/// this as the last in the stage.
 fn status(
     panel: &Panel,
     layout: Layout,
@@ -511,9 +513,14 @@ fn status(
     let (number, ..) = reduction_frame(layout);
     let row = placed((start, y, number - 8. - start, h));
     let row = row.flex().items_center().justify_end();
-    let row = match notice(panel, cx) {
-        Some(notice) => row.child(notice),
-        None => row
+    let row = match (&panel.listening, notice(panel, cx)) {
+        (Some(why @ Listening::Failed(_)), _) => {
+            let below = row.items_start().pt(px(3.));
+            below.child(look::message(panel, why, cx))
+        }
+        (_, Some(notice)) => row.child(notice),
+        (Some(listening), None) => row.child(look::message(panel, listening, cx)),
+        (None, None) => row
             .text_color(theme::text_dim())
             .child(div().whitespace_nowrap().child(t!("Reduction"))),
     };
