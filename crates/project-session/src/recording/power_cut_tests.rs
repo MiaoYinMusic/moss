@@ -1089,6 +1089,27 @@ fn a_cut_costs_a_recording_only_its_end() {
     }
 }
 
+/// The system can also keep in memory for long that another alternative was opened.
+#[test]
+fn an_interrupted_recording_comes_back_in_the_alternative_where_it_was_played() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let main = player.rig.editor().alternative();
+    let slow = player.rig.new_alternative("Slow").unwrap();
+    player.rig.open_alternative(main).unwrap();
+    player.rig.save().unwrap();
+    player.rig.open_alternative(slow).unwrap();
+    player.record();
+    player.until("the disk has it", |s| !s.recording.copies.is_syncing());
+
+    let mut next = after_a_cut(&player.rig, confirmed(&player.rig));
+    assert_eq!(next.editor().alternative(), slow);
+    let path = next.interrupted_recordings()[0].path.clone();
+    next.recover_recording(&path).unwrap();
+    assert_ne!(music(next.project()), player.before);
+    next.open_alternative(main).unwrap();
+    assert_eq!(music(next.project()), player.before);
+}
+
 /// Nobody finds a file whose name is gone, whatever is in it.
 #[test]
 fn a_disk_that_refuses_the_names_once_is_asked_again() {
