@@ -117,7 +117,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
           Each view knows only its own data.
 ```
 
-- **`application`** opens one project at a time. It closes the old project first because only one project can hold the keyboard, audio device and folder lock. A project given at launch, the `File` menu and double-clicks in Finder all go through `application::perform`. A launch without one uses `projects::startup`, which opens the last project or the start window.
+- **`application`** runs one project session at a time. When File > Open switches projects, Moss loads and locks the chosen folder before closing the current session. The new session starts after the old one releases the keyboard and audio device. A project given at launch, the `File` menu and double-clicks in Finder all go through `application::perform`. A launch without one uses `projects::startup`, which opens the last project or the start window.
 
   Check for failures before closing the current project. Open the keyboard before any plug-in (see `midi-input`). Moss exits without running Rust destructors (`Drop`), so call cleanup code from `on_app_quit`.
 - **`ProjectWindow::tick`** calls `Session::tick` every 10 ms. The returned `Changed` tells presenters which views to update.
