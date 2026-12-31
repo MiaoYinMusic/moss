@@ -19,7 +19,7 @@ use gpui::{
 use moss_media_files::Peaks;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Placed,
-    Project, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
+    Project, TICKS_PER_SHOWN_TICK, Ticks, Track, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::Joined;
 use moss_ui_kit::words::Text;
@@ -155,17 +155,26 @@ impl Workspace {
     }
 }
 
+/// The fraction down either part of the row. The lanes below keep their height on zoom.
+#[derive(Clone, Copy, Debug)]
+enum BandOffset {
+    Track(f32),
+    Lanes(f32),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
     pressed: Pt,
-    /// The same as a time and as a way from the top of the first track. The view can scroll and
-    /// zoom while the button is down.
-    corner: (f64, f32),
+    tick: f64,
+    track: Option<TrackId>,
+    /// The fallback when the starting row has no visible track by that ID.
+    row: usize,
+    offset: BandOffset,
     now: Pt,
-    has_moved: bool,
     extend: bool,
-    /// The one in which it has caught something last.
+    /// The view and corner at the last selection, if it has moved.
     view: Viewport,
+    last_corner: Option<(Pt, Option<TrackId>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -310,6 +319,10 @@ impl Timeline {
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.gesture, Some(Gesture::Band(_))) {
+            self.gesture = None;
+            cx.notify();
+        }
         let w = self.document.read(cx);
         if self.globals.has_chords_selected() {
             let ids = w.project().chords().iter().map(|c| c.id).collect();
@@ -857,7 +870,8 @@ impl Timeline {
         }
         let w = self.document.read(cx);
         self.before_drag = w.selection().clone();
-        let track = self.track_under(p, cx).or(w.selection().track);
+        let under_track = self.track_under(p, cx);
+        let track = under_track.or(w.selection().track);
         self.globals.selected = Selected::Nothing;
         if self.press_curve(event, cx) || self.press_takes(event, under, cx) {
             return;
@@ -926,13 +940,25 @@ impl Timeline {
                 self.select(track, vec![], cx);
             }
             let y = f32::from(self.lane_position(p).y);
+            let row = self.row_at(y).unwrap_or(0);
+            let y = y - self.y_of_row(row);
+            let height = self.viewport.track_height();
+            let below = self.lanes_below(row);
+            let offset = if y >= height && below > 0. {
+                BandOffset::Lanes((y - height) / below)
+            } else {
+                BandOffset::Track(y / height)
+            };
             self.gesture = Some(Gesture::Band(Band {
                 pressed: p,
-                corner: (self.tick_under(p), y - self.viewport.y_of_track(0)),
+                tick: self.tick_under(p),
+                track: under_track,
+                row,
+                offset,
                 now: p,
-                has_moved: false,
                 extend: m.shift,
                 view: self.viewport,
+                last_corner: None,
             }));
         }
     }
@@ -999,20 +1025,29 @@ impl Timeline {
     }
 
     /// Where it is on the screen now, also outside of the lanes.
-    fn corner_of(&self, band: Band) -> Pt {
-        let (tick, y) = band.corner;
-        let y = px(y + self.viewport.y_of_track(0));
-        self.areas.lanes.origin + point(px(self.viewport.x_of(tick)), y)
+    fn corner_of(&self, band: Band, tracks: &[&Track]) -> (Pt, Option<TrackId>) {
+        let row = band
+            .track
+            .and_then(|id| tracks.iter().position(|t| t.id == id))
+            .unwrap_or(band.row);
+        let height = self.viewport.track_height();
+        let offset = match band.offset {
+            BandOffset::Track(fraction) => fraction * height,
+            BandOffset::Lanes(fraction) => height + fraction * self.lanes_below(row),
+        };
+        let y = self.y_of_row(row) + offset;
+        let at = self.areas.lanes.origin + point(px(self.viewport.x_of(band.tick)), px(y));
+        (at, tracks.get(row).map(|t| t.id))
     }
 
     /// Nothing for a click.
-    pub fn band_bounds(&self, band: Band) -> Option<Bounds<Pixels>> {
-        (band.has_moved).then(|| widgets::area_between(self.corner_of(band), band.now))
+    pub(super) fn band_bounds(&self, band: Band, tracks: &[&Track]) -> Option<Bounds<Pixels>> {
+        band.last_corner
+            .map(|_| widgets::area_between(self.corner_of(band, tracks).0, band.now))
     }
 
     pub fn move_band(&mut self, mut band: Band, now: Pt, cx: &mut Context<Self>) -> Band {
-        band.has_moved |= passed_threshold(band.pressed, now);
-        if !band.has_moved {
+        if band.last_corner.is_none() && !passed_threshold(band.pressed, now) {
             return band;
         }
         band.now = now;
@@ -1021,14 +1056,16 @@ impl Timeline {
         // caught with it.
         let lanes = self.areas.lanes;
         let now = now.clamp(&lanes.origin, &lanes.bottom_right());
-        let corner = self.corner_of(band);
-        let (tick, under) = (band.corner.0, self.tick_under(now));
+        let w = self.document.read(cx);
+        let tracks = w.session().visible_tracks(false);
+        let (corner, track) = self.corner_of(band, &tracks);
+        band.last_corner = Some((corner, track));
+        let (tick, under) = (band.tick, self.tick_under(now));
         let from = tick.min(under).floor() as Ticks;
         let to = tick.max(under).ceil() as Ticks;
         let (top, bottom) = (corner.y.min(now.y), corner.y.max(now.y));
         let mut ids = vec![];
-        let w = self.document.read(cx);
-        for (row, t) in w.session().visible_tracks(false).iter().enumerate() {
+        for (row, t) in tracks.iter().enumerate() {
             let lane = self.lane_bounds(row);
             if lane.top() < bottom && lane.bottom() > top {
                 if w.session().closed(t.id, false) {
@@ -1044,7 +1081,7 @@ impl Timeline {
                 }
             }
         }
-        let track = self.track_under(corner, cx).or_else(|| {
+        let track = track.or_else(|| {
             ids.first()
                 .and_then(|id| w.project().clip(*id))
                 .map(|c| w.session().visible_parent(c.track, false))
@@ -1058,11 +1095,15 @@ impl Timeline {
     }
 
     pub fn release_band(&mut self, band: Band, cx: &mut Context<Self>) {
-        // It can have scrolled under a still pointer.
-        if band.view != self.viewport {
-            self.move_band(band, band.now, cx);
-        }
-        if band.extend && !band.has_moved {
+        if let Some(last_corner) = band.last_corner {
+            let changed = band.view != self.viewport || {
+                let tracks = self.document.read(cx).session().visible_tracks(false);
+                self.corner_of(band, &tracks) != last_corner
+            };
+            if changed {
+                self.move_band(band, band.now, cx);
+            }
+        } else if band.extend {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),
                 cx,

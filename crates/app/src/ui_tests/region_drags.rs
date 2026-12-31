@@ -3,7 +3,7 @@
 
 use super::stacks::ben_edits;
 use super::*;
-use moss_project_model::{Automated, Clip, DragMode, FadeType, Loop};
+use moss_project_model::{Automated, Clip, DragMode, FadeType, Loop, NewMidiTake, NewNote};
 
 const NONE: Modifiers = Modifiers {
     alt: false,
@@ -50,6 +50,13 @@ fn region(r: &mut Rig, id: ClipId) -> Clip {
 
 fn regions(r: &mut Rig) -> Vec<Clip> {
     r.project(|p| p.clips().cloned().collect())
+}
+
+fn visible_tracks(r: &Rig) -> Vec<TrackId> {
+    r.cx.read(|cx| {
+        let tracks = r.document.read(cx).session().visible_tracks(false);
+        tracks.iter().map(|t| t.id).collect()
+    })
 }
 
 fn steps(r: &mut Rig) -> usize {
@@ -331,6 +338,203 @@ fn a_marquee_keeps_what_it_caught_when_the_view_scrolls(cx: &mut TestAppContext)
     }
 }
 
+#[gpui::test]
+fn a_marquee_keeps_its_first_track_when_tracks_zoom(cx: &mut TestAppContext) {
+    for key in ["cmd-down", "cmd-up"] {
+        for moved in [false, true] {
+            let mut cx = cx.clone();
+            let mut r = Rig::new(&mut cx);
+            leave_no_region_on_row(&mut r, 4);
+            if key == "cmd-down" && moved {
+                let stack = super::stacks::stack(&mut r, 3, 3);
+                r.document
+                    .update(r.cx, |w, cx| w.toggle_stack(stack, false, false, cx));
+                r.frames();
+            }
+            let tracks = visible_tracks(&r);
+            let end_row = if key == "cmd-down" { 5 } else { 3 };
+            let (from, mut to) = (r.at(64 * T, 4), r.at(BAR, end_row));
+            r.drag_moves(from, to, NONE);
+            assert!(!r.selected().is_empty());
+            assert_eq!(r.selected_track(), tracks[4]);
+            let before = r.view();
+            r.press(key, false);
+            r.frames();
+            assert_ne!(r.view().track_height(), before.track_height(), "{key}");
+            if moved {
+                to.x += px(1.);
+                move_to(&mut r, to, NONE);
+            }
+            let end_row = r
+                .timeline(|t| t.row_at((to.y - t.areas.lanes.top()).into()))
+                .unwrap();
+            let end = r.tick_at(to).ceil() as Ticks;
+            let mut wanted = r.project(|p| {
+                tracks[4.min(end_row)..=4.max(end_row)]
+                    .iter()
+                    .flat_map(|&id| p.clips_on(id))
+                    .filter(|c| c.start < end && c.repeats_until > 64 * T)
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>()
+            });
+            let_go(&mut r, to, NONE);
+            let mut caught = r.selected();
+            wanted.sort_unstable();
+            caught.sort_unstable();
+            assert_eq!(caught, wanted, "{key}, pointer moved: {moved}");
+            assert_eq!(
+                r.selected_track(),
+                tracks[4],
+                "{key}, pointer moved: {moved}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_marquee_stays_on_its_side_of_the_take_lanes_when_tracks_zoom(cx: &mut TestAppContext) {
+    for (key, offset, caught) in [("cmd-up", -2., true), ("cmd-down", 2., false)] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        let track = r.clip(MIDI).0;
+        leave_no_region_on_row(&mut r, 0);
+        let (region, folder) = r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| {
+                let region = e.add_midi_clip(track, 2 * BEAT, 2 * BEAT, "")?;
+                let takes = [60, 62].map(|key| NewMidiTake {
+                    start: 2 * BAR,
+                    end: 3 * BAR,
+                    notes: vec![NewNote {
+                        hold: Default::default(),
+                        start: 2 * BAR,
+                        length: BEAT,
+                        key,
+                        velocity: 100,
+                    }],
+                    ..Default::default()
+                });
+                let folder = e.record_midi_takes(track, None, &takes, Some(1))?;
+                Ok((region, folder))
+            })
+            .unwrap()
+        });
+        r.timeline
+            .update(r.cx, |t, cx| t.show_takes(&[folder], true, cx));
+        r.frames();
+        assert!(r.timeline(|t| t.takes_height(0)) > 0.);
+        let from = point(
+            r.at(64 * T, 0).x,
+            r.timeline(|t| t.lane_bounds(0).bottom()) + px(offset),
+        );
+        let to = r.at(BAR, 1);
+        r.drag_moves(from, to, NONE);
+        assert!(r.selected().contains(&DRUMS));
+        assert_eq!(r.selected().contains(&region), caught);
+
+        let before = r.view().track_height();
+        r.press(key, false);
+        r.frames();
+        assert_ne!(r.view().track_height(), before);
+        let_go(&mut r, to, NONE);
+        assert!(r.selected().contains(&DRUMS), "{key}");
+        assert_eq!(r.selected().contains(&region), caught, "{key}");
+    }
+}
+
+#[gpui::test]
+fn a_marquee_follows_its_first_track_when_rows_above_it_change(cx: &mut TestAppContext) {
+    for change in ["insert a track", "delete a track", "open a stack"] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        leave_no_region_on_row(&mut r, 4);
+        let (above, first, below) = r.project(|p| {
+            let tracks = p.tracks_in_order();
+            (tracks[0].id, tracks[4].id, tracks[5].id)
+        });
+        let stack = (change == "open a stack").then(|| {
+            let stack = super::stacks::stack(&mut r, 1, 1);
+            r.document
+                .update(r.cx, |w, cx| w.toggle_stack(stack, false, false, cx));
+            stack
+        });
+        r.frames();
+        let row_of_first = |r: &Rig| {
+            visible_tracks(r)
+                .iter()
+                .position(|&id| id == first)
+                .unwrap()
+        };
+        let row = row_of_first(&r);
+        let (from, to) = (r.at(64 * T, row), r.at(BAR, row + 2));
+        r.drag_moves(from, to, NONE);
+        let before = r.view();
+        let caught = r.selected().len();
+        assert_eq!(r.selected_track(), first);
+        match change {
+            "insert a track" => ben_edits(&mut r, |e| {
+                e.add_track(TrackKind::Audio, "New", Some(above)).unwrap();
+            }),
+            "delete a track" => ben_edits(&mut r, |e| e.delete_tracks(&[above]).unwrap()),
+            _ => r.document.update(r.cx, |w, cx| {
+                w.toggle_stack(stack.unwrap(), false, false, cx);
+            }),
+        }
+        r.frames();
+        assert_eq!(r.view(), before, "{change}");
+        assert_ne!(row_of_first(&r), row, "{change}");
+        let_go(&mut r, to, NONE);
+        assert_eq!(r.selected_track(), first, "{change}");
+        assert_ne!(r.selected().len(), caught, "{change}");
+        assert!(
+            r.selected().iter().any(|&id| r.clip(id).0 == below),
+            "{change}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_marquee_keeps_its_row_when_its_first_track_is_missing(cx: &mut TestAppContext) {
+    for change in [
+        "start below the tracks",
+        "delete the track",
+        "hide the track",
+    ] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        let tracks = visible_tracks(&r);
+        if change == "start below the tracks" {
+            r.edit(|e| e.delete_tracks(&tracks[4..]).unwrap());
+        } else {
+            leave_no_region_on_row(&mut r, 4);
+        }
+        let stack = (change == "hide the track").then(|| super::stacks::stack(&mut r, 4, 4));
+        r.frames();
+        let row = if stack.is_some() { 5 } else { 4 };
+        let (from, to) = (r.at(64 * T, row), r.at(BAR, 2));
+        r.drag_moves(from, to, NONE);
+        let before = r.view();
+        let mut fallback = tracks[5];
+        match change {
+            "start below the tracks" => ben_edits(&mut r, |e| {
+                fallback = e.add_track(TrackKind::Instrument, "New", None).unwrap();
+                e.add_midi_clip(fallback, 0, BAR, "").unwrap();
+            }),
+            "delete the track" => ben_edits(&mut r, |e| e.delete_tracks(&[tracks[4]]).unwrap()),
+            _ => r.document.update(r.cx, |w, cx| {
+                w.toggle_stack(stack.unwrap(), false, false, cx);
+            }),
+        }
+        r.frames();
+        assert_eq!(r.view(), before, "{change}");
+        let_go(&mut r, to, NONE);
+        assert_eq!(r.selected_track(), fallback, "{change}");
+        assert!(
+            r.selected().iter().any(|&id| r.clip(id).0 == fallback),
+            "{change}"
+        );
+    }
+}
+
 /// Only what one sees is caught by going there, not what lies behind the edge.
 #[gpui::test]
 fn a_marquee_ends_at_the_edge_of_the_lanes(cx: &mut TestAppContext) {
@@ -364,17 +568,35 @@ fn a_marquee_ends_at_the_edge_of_the_lanes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_a_key_selects_during_a_marquee_stays_selected(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    leave_no_region_on_row(&mut r, 1);
-    let (from, to) = (r.at(64 * T, 1), r.at(BAR, 3));
-    r.drag_moves(from, to, NONE);
-    let caught = r.selected().len();
-    r.press("cmd-a", false);
-    r.frames();
-    let all = r.selected().len();
-    assert!(all > caught, "{all} and {caught}");
-    let_go(&mut r, to, NONE);
-    assert_eq!(r.selected().len(), all);
+    for (scroll, moved) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        leave_no_region_on_row(&mut r, 1);
+        let (from, mut to) = (r.at(64 * T, 1), r.at(BAR, 3));
+        r.drag_moves(from, to, NONE);
+        let caught = r.selected().len();
+        r.press("cmd-a", false);
+        r.frames();
+        let all = r.selected();
+        assert_eq!(all.len(), r.project(|p| p.clips().len()));
+        assert!(all.len() > caught);
+        if scroll {
+            let before = r.view();
+            scroll_bars(&mut r, to, 1);
+            assert_ne!(r.view(), before);
+        }
+        if moved {
+            to.x += px(1.);
+            move_to(&mut r, to, NONE);
+        }
+        assert_eq!(r.selected(), all, "before release, scrolled: {scroll}");
+        let_go(&mut r, to, NONE);
+        assert_eq!(
+            r.selected(),
+            all,
+            "scrolled: {scroll}, pointer moved: {moved}"
+        );
+    }
 }
 
 /// A click with ⇧ sets the playhead.
