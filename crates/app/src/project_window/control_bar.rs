@@ -885,7 +885,7 @@ impl ProjectWindow {
         let tip = match finer(division, signature).filter(|_| !is_used) {
             None => t!("The length of a division").to_owned(),
             Some(finer) => t!(
-                "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and has every place of /{division}.",
+                "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and covers every position of /{division}.",
                 division,
                 signature,
                 finer
