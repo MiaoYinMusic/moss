@@ -273,6 +273,8 @@ impl Draft {
 #[derive(Clone, Debug)]
 pub struct Clock {
     last: u64,
+    /// Times that it has seen and does not follow, see [`Self::see`].
+    too_far: BTreeSet<u64>,
     /// Server time minus the time of this computer.
     correction_ms: i64,
     /// For tests and synthetic projects.
@@ -280,9 +282,15 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// The latest time that a clock shows, in the year 3084. Behind it, changes are only counted.
+    pub(crate) const END: u64 = 1 << 61;
+    /// More changes than anybody makes before the others have them.
+    pub(crate) const MOST_AHEAD: u64 = 1 << 32;
+
     pub fn system() -> Self {
         Self {
             last: 0,
+            too_far: BTreeSet::new(),
             correction_ms: 0,
             fixed_ms: None,
         }
@@ -305,12 +313,31 @@ impl Clock {
         let now = now.saturating_add_signed(self.correction_ms);
         // The lower 16 bits count changes within a millisecond. They may overflow
         // into the milliseconds, which does no harm.
-        self.last = (now.min(1 << 45) << 16).max(self.last + 1);
-        self.last
+        let next = (now.min(Self::END >> 16) << 16).max(self.last + 1);
+        self.see(next);
+        next
     }
 
+    /// Follows the time of a change that is here. But no clock shows a time far behind
+    /// [`Self::END`], and nobody can have counted to there. After that there would be no later
+    /// time for anything that somebody still does in the song. The clock follows such a change
+    /// only once it has come close by itself, so the order in which changes come does not matter.
     fn see(&mut self, time: u64) {
+        if time > self.reach() {
+            self.too_far.insert(time);
+            return;
+        }
         self.last = self.last.max(time);
+        while let Some(&time) = self.too_far.first()
+            && time <= self.reach()
+        {
+            self.too_far.pop_first();
+            self.last = time;
+        }
+    }
+
+    fn reach(&self) -> u64 {
+        self.last.max(Self::END) + Self::MOST_AHEAD
     }
 }
 
@@ -785,7 +812,7 @@ impl Editor {
     ) -> Result<(Project, Dirty), EditError> {
         self.settle();
         let marked = self.draft.as_ref().map(|draft| draft.dirty.clone());
-        let before = (self.clock.last, self.objects, self.next_number);
+        let before = (self.clock.clone(), self.objects, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
             editor.keep_project();
@@ -796,7 +823,7 @@ impl Editor {
             // This takes all of it back, as if it had failed.
             Err::<(), _>(EditError::Impossible("this was only tried"))
         });
-        (self.clock.last, self.objects, self.next_number) = before;
+        (self.clock, self.objects, self.next_number) = before;
         // An edit around this says only what it has changed itself.
         if let (Some(draft), Some(marked)) = (&mut self.draft, marked) {
             draft.dirty = marked;
@@ -1443,7 +1470,12 @@ impl Editor {
             origin: origin.unwrap_or(draft.change.id),
         };
         let won = self.document.write(object, field, entry);
-        debug_assert!(won, "the clock is never behind what was seen");
+        // What a change has written that the clock does not follow stays for good.
+        let is_beaten = || before.as_ref().is_some_and(|it| it.stamp.time > Clock::END);
+        debug_assert!(
+            won || is_beaten(),
+            "the clock is never behind what was seen"
+        );
         draft.repeats.remove(&(object, field));
         draft.before.push(before);
         draft.stale.push(object);
