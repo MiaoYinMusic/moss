@@ -177,7 +177,7 @@ impl Renders {
             if !project
                 .slots(strip.id)
                 .iter()
-                .any(|s| s.side_chain.is_some())
+                .any(|s| project.heard_side_chain(s).is_some())
             {
                 continue;
             }
@@ -199,7 +199,7 @@ impl Renders {
                 }
                 for source in segment.through[segment.before..]
                     .iter()
-                    .filter_map(|id| project.slot(*id)?.side_chain)
+                    .filter_map(|id| project.heard_side_chain(project.slot(*id)?))
                 {
                     for id in project.upstream([source]) {
                         let Some(track) = project.track(id) else {

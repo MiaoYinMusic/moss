@@ -129,7 +129,7 @@ A preset of the Sampler turns knobs and leaves your samples alone, so any preset
 The Sampler has 79 knobs. The panel shows mode, filter, two envelopes, velocity, level and voices. The others follow a preset, [automation](../agents/editing.md#automation) or an agent:
 
 - **Playing.** Play Mode chooses Poly, Mono or Legato. Glide slides from note to note. Bend Range, Tune and Fixed Pitch set the pitch. Gate lets One Shot and Slice stop when the key goes up. Start Offset begins later in the sample. Layer Fade blends neighbouring velocity zones.
-- **Sound.** Slope makes the filter 12 or 24 dB steep. Drive warms and distorts. Sample Rate and Bits sound like an old sampler.
+- **Sound.** Slope makes the filter 12 or 24 dB steep. Drive warms and distorts, and a sample stays about as loud. Sample Rate and Bits sound like an old sampler.
 - **Movement.** Two LFOs and a random value for each note go to pitch, cutoff, level, pan and Start Offset. Mod Env, velocity, key, modulation wheel and pressure go to some of them, such as Velocity to Cutoff. An agent sees all 32 with `read knobs`. LFOs run in Hz or in note values. What goes to the level only takes away, so Level stays the loudest place.
 
 ### Several recordings of one sound
@@ -231,7 +231,7 @@ Moving or copying an effect carries its side chain along. Replacing it with Comp
 
 A VST3 plug-in has to start again for a new side chain or a new output, which takes a moment. Moss first saves what you have turned in it. If you are still turning a knob, it waits up to 10 seconds for you to let go. If the plug-in does not let Moss save its settings, it goes on as before, the side chain or output has no effect yet, and a message says so.
 
-A side chain after a third-party instrument separates the following effects from the instrument render. A trigger change requires a new render. Exporting only the receiving track or bouncing it in place leaves the trigger out of the file. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
+A side chain after a third-party instrument separates the following effects from the instrument render. A trigger change requires a new render, except for an EQ whose bands cannot move. Exporting only the receiving track or bouncing it in place leaves the trigger out of the file. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
 
 ## Multiple outputs from one instrument
 

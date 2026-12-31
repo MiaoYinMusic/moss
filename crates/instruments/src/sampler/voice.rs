@@ -420,7 +420,7 @@ impl Voice {
         voice.sides = aim.sides.map(|side| Ramp::still(side as f32));
         if Tone::is_wanted(&patch.knobs) {
             let up = voice.up(patch, &sources);
-            let tone = Tone::new(&patch.knobs, up, patch.rate);
+            let tone = Tone::new(patch, up, voice.zone_gain.now(), &take.losses);
             voice.tone = Some((tone, usize::MAX));
         }
         voice
@@ -541,9 +541,10 @@ impl Voice {
         }
         let up = self.up(patch, &sources);
         match &mut self.tone {
-            Some((tone, _)) => tone.next(&patch.knobs, up, patch.rate),
+            Some((tone, _)) => tone.next(patch, up, self.zone_gain.now(), &take.losses),
             None if Tone::is_wanted(&patch.knobs) => {
-                self.tone = Some((Tone::new(&patch.knobs, up, patch.rate), 0));
+                let tone = Tone::new(patch, up, self.zone_gain.now(), &take.losses);
+                self.tone = Some((tone, 0));
             }
             None => {}
         }

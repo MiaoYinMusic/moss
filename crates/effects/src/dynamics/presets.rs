@@ -94,7 +94,7 @@ pub const COMPRESSOR: &[Preset] = {
                 (RELEASE, 100.),
                 (AUTO_RELEASE, 1.),
                 (DETECTOR_LOW_CUT, 60.),
-                (MAKEUP, 3.),
+                (MAKEUP, 3.2),
             ],
         },
         Preset {
@@ -107,7 +107,7 @@ pub const COMPRESSOR: &[Preset] = {
                 (KNEE, 2.),
                 (ATTACK, 25.),
                 (RELEASE, 80.),
-                (MAKEUP, 3.9),
+                (MAKEUP, 3.5),
             ],
         },
         Preset {
@@ -162,7 +162,7 @@ pub const COMPRESSOR: &[Preset] = {
                 (KNEE, 4.),
                 (ATTACK, 15.),
                 (RELEASE, 90.),
-                (MAKEUP, 5.8),
+                (MAKEUP, 5.4),
             ],
         },
         Preset {

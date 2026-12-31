@@ -11,13 +11,13 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
     Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, MidiEffect, NewNote, NewRecording, Point,
-    TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
+    SlotId, TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
     fader_position, gain_of,
 };
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
     AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqCurve, EqType, ExportOptions,
-    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, presets,
+    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, preset_there, presets,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -1059,6 +1059,113 @@ fn a_preset_of_any_device_is_one_step() {
         let undone = rig.undo(UndoScope::Edits).unwrap();
         assert!(undone.starts_with("Load ") && undone.ends_with("Preset"));
         assert_eq!(knobs(&rig), before, "{name}");
+    }
+}
+
+fn preset_of(rig: &Rig, slot: SlotId) -> Option<(usize, bool)> {
+    preset_there(rig.project(), rig.project().slot(slot).unwrap())
+}
+
+#[test]
+fn the_stored_knobs_say_which_preset_is_there() {
+    let mut rig = Rig::new("Anna");
+    let mut new = vec![];
+    for slot in rig.every_device() {
+        let device = rig.project().slot(slot).unwrap().device.clone();
+        let (name, all) = (device.name(), presets(&device));
+        if let Some((index, is_edited)) = preset_of(&rig, slot) {
+            assert!(!is_edited, "a new {name}");
+            new.push((name.to_string(), all[index].name));
+        }
+        for (index, preset) in all.iter().enumerate() {
+            rig.load_preset(slot, index).unwrap();
+            let there = preset_of(&rig, slot);
+            assert_eq!(there, Some((index, false)), "{name}: {}", preset.name);
+        }
+    }
+    // Some new devices are a preset.
+    let is = |device: &str, preset| (device.to_string(), preset);
+    let wanted = [
+        is("Synth", "Soft Saw Keys"),
+        is("Drums", "Studio"),
+        is("Sampler", "Classic"),
+        is("Arpeggiator", "Ascending"),
+        is("Chord", "Major"),
+    ];
+    assert_eq!(new, wanted);
+}
+
+#[test]
+fn a_preset_with_a_turned_knob_keeps_its_name_unless_a_new_device_is_as_close() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = track.unwrap();
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(0, Some(-21.5))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), None);
+    rig.load_preset(slot, 0).unwrap();
+    rig.turn_knobs(slot, &[(0, Some(-21.5))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), Some((0, true)));
+
+    // Headroom only sets Gain to -6 dB. So -7 dB is one knob away from it, and from a new Gain.
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    rig.load_preset(slot, 0).unwrap();
+    assert_eq!(preset_of(&rig, slot), Some((0, false)));
+    rig.turn_knobs(slot, &[(0, Some(-7.))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), None);
+}
+
+/// Many presets of the MIDI effects differ in one or two knobs. So one that is turned can be as
+/// close to another preset, and nobody has loaded that one.
+#[test]
+fn one_turned_knob_never_gives_a_preset_the_name_of_another_one() {
+    let mut rig = Rig::new("Anna");
+    let mut wrong = vec![];
+    for slot in rig.every_device() {
+        let mut slot = rig.project().slot(slot).unwrap().clone();
+        let all = presets(&slot.device);
+        for (index, preset) in all.iter().enumerate() {
+            slot.knobs = preset_knobs(&slot.device, index)
+                .unwrap()
+                .into_iter()
+                .collect();
+            for (id, value) in slot.knobs.clone() {
+                slot.knobs.insert(id, value + 1.);
+                let there = preset_there(rig.project(), &slot);
+                if let Some((other, true)) = there.filter(|there| there.0 != index) {
+                    let (device, other) = (slot.device.name(), all[other].name);
+                    wrong.push(format!("{device}: {}, {id}: {other}", preset.name));
+                }
+                slot.knobs.insert(id, value);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// On a bus that only gets sends, a preset puts Dry and Wet elsewhere.
+#[test]
+fn a_preset_on_a_bus_keeps_its_name_also_when_a_track_plays_into_it_later() {
+    for effect in [Effect::Delay, Effect::Reverb] {
+        let mut rig = Rig::new("Anna");
+        let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let voice = voice.unwrap();
+        let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
+        let slot = rig.insert_effect(room, effect, None).unwrap();
+        assert_eq!(preset_of(&rig, slot), None, "a new {}", effect.name());
+        for index in 0..effect.presets().len() {
+            rig.load_preset(slot, index).unwrap();
+            assert_eq!(preset_of(&rig, slot), Some((index, false)));
+        }
+        rig.load_preset(slot, 1).unwrap();
+        rig.edit(|e| e.set_output(&[voice], room)).unwrap();
+        assert_eq!(preset_of(&rig, slot), Some((1, false)));
+        // Now it puts them elsewhere, and one of them alone where they were is an edit.
+        rig.load_preset(slot, 1).unwrap();
+        assert_ne!(rig.knob(slot, 11), Some(100.));
+        assert_eq!(preset_of(&rig, slot), Some((1, false)));
+        rig.turn_knobs(slot, &[(11, Some(100.))]).unwrap();
+        assert_eq!(preset_of(&rig, slot), Some((1, true)));
     }
 }
 

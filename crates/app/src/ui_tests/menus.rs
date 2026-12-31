@@ -266,6 +266,75 @@ fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_preset_button_follows_the_stored_knobs_of_drums_and_compressor(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    let track = r.project(|p| p.tracks_in_order()[1].id);
+    for (drums, row, before, loaded, other_index, other, turn) in [
+        (
+            true,
+            "preset-1",
+            "Studio",
+            "Dry Pocket",
+            2,
+            "Deep Room",
+            (2180, Some(38.)),
+        ),
+        (
+            false,
+            "preset-0",
+            "Presets",
+            "Vocal Level",
+            1,
+            "Vocal Peaks",
+            (0, Some(-21.5)),
+        ),
+    ] {
+        let slot = r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| {
+                if drums {
+                    s.insert_instrument(track, Instrument::Drums).unwrap()
+                } else {
+                    s.insert_effect(track, Effect::Compressor, None).unwrap()
+                }
+            })
+        });
+        r.shell.update(r.cx, |s, cx| s.open_plugin(slot, cx));
+        r.frames();
+        let shows = |r: &mut Rig, label: &str| {
+            r.tick();
+            let said = super::wave_synth::said(r);
+            let tree: serde_json::Value = serde_json::from_str(&said).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().values();
+            let labels = nodes.filter_map(|node| node["aria"]["label"].as_str());
+            let is_name = |label: &&str| {
+                [before, loaded, other]
+                    .iter()
+                    .any(|it| label.starts_with(it))
+            };
+            assert_eq!(labels.filter(is_name).collect::<Vec<_>>(), [label]);
+        };
+
+        r.click_and_draw("instrument-presets");
+        r.click_and_draw(row);
+        shows(&mut r, loaded);
+        r.press("cmd-z", false);
+        shows(&mut r, before);
+        r.press("cmd-shift-z", false);
+        shows(&mut r, loaded);
+
+        super::stacks::ben_edits(&mut r, |e| {
+            Session::load_preset_in(e, slot, other_index).unwrap();
+        });
+        shows(&mut r, other);
+        r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.turn_knobs(slot, &[turn]).unwrap());
+        });
+        shows(&mut r, &format!("{other} (Edited)"));
+        r.shell.update(r.cx, |s, cx| s.effects.close(slot, cx));
+    }
+}
+
+#[gpui::test]
 fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let mut r = file_drag::project(cx);
     let track = r.project(|p| p.tracks_in_order()[1].id);

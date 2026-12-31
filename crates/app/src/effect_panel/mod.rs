@@ -130,6 +130,8 @@ pub struct PanelData {
     pub track: String,
     pub side_chain: Option<String>,
     pub bypassed: bool,
+    /// The preset that fits the stored values, and whether any of its knobs differ.
+    pub preset: Option<(usize, bool)>,
     /// Plain values, keyed by parameter number. Missing values use the factory setting.
     pub values: BTreeMap<u16, f64>,
     /// Parameters with project automation curves.

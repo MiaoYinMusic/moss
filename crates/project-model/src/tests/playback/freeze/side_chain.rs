@@ -663,6 +663,173 @@ fn a_chain_of_tracks_belongs_to_the_last_one() {
     e.group("Mute", |e| mute(e, kick)).unwrap();
 }
 
+/// The kick is the side chain of an EQ on the bass, in front of somebody's plug-in.
+#[test]
+fn an_equalizer_depends_on_its_side_chain_only_if_a_band_can_move() {
+    type Knobs = &'static [(u16, f64)];
+    type Lines = &'static [(u16, [f64; 2])];
+    let rows: &[(&str, Knobs, Lines, bool)] = &[
+        ("as it comes", &[], &[], false),
+        ("a gain", &[(302, 6.0)], &[], false),
+        ("a Range", &[(308, -6.0)], &[], true),
+        ("a Range upwards", &[(708, 3.0)], &[], true),
+        ("a Range at 0", &[(308, 0.0)], &[], false),
+        ("off", &[(308, -6.0), (300, 0.0)], &[], false),
+        (
+            "the first band is off",
+            &[(108, -6.0), (105, 0.0)],
+            &[],
+            false,
+        ),
+        (
+            "the last one is on",
+            &[(808, -6.0), (805, 2.0), (800, 1.0)],
+            &[],
+            true,
+        ),
+        ("a low cut", &[(108, -6.0), (100, 1.0)], &[], false),
+        ("a notch", &[(308, -6.0), (305, 5.0)], &[], false),
+        ("a tilt", &[(308, -6.0), (305, 6.0)], &[], false),
+        (
+            "the Range of another band",
+            &[(308, -6.0), (300, 0.0), (408, 2.0)],
+            &[],
+            true,
+        ),
+        ("a curve on Range", &[], &[(308, [0.0, -6.0])], true),
+        (
+            "on a band that is off",
+            &[(300, 0.0)],
+            &[(308, [0.0, -6.0])],
+            false,
+        ),
+        (
+            "a curve on On",
+            &[(300, 0.0), (308, -6.0)],
+            &[(300, [0.0, 1.0])],
+            true,
+        ),
+        (
+            "a curve on Type",
+            &[(305, 5.0), (308, -6.0)],
+            &[(305, [5.0, 0.0])],
+            true,
+        ),
+        ("a curve on Gain", &[], &[(302, [0.0, -6.0])], false),
+        ("Amount at 0", &[(308, -6.0), (2, 0.0)], &[], false),
+        (
+            "a curve on Amount",
+            &[(308, -6.0), (2, 0.0)],
+            &[(2, [0.0, 100.0])],
+            true,
+        ),
+    ];
+    for &(what, knobs, lines, listens) in rows {
+        let mut e = editor(0);
+        let [kick, bass] = [1, 2].map(|file| {
+            let track = e.audio_track();
+            e.add_recording(track, two_bars(file), 0, 0, "").unwrap();
+            track
+        });
+        let eq = e.add_slot(bass, equalizer(), None, None).unwrap();
+        e.add_slot(bass, plugin("Amp", false), None, None).unwrap();
+        for (knob, value) in knobs {
+            e.turn_knobs(eq, &[(*knob, Some(*value))]).unwrap();
+        }
+        for (knob, [from, to]) in lines {
+            let line = [(0, *from), (BAR, *to)];
+            e.add_points(Automated::Knob(eq, *knob), &line).unwrap();
+        }
+        let recipe = |e: &Editor| {
+            let p = e.project();
+            p.print_recipe(&p.passages(bass)[0], &p.segments(bass)[0])
+                .unwrap()
+        };
+        let key = |e: &Editor| e.project().freeze_key(bass);
+        let alone = (key(&e), recipe(&e));
+        e.set_side_chain(&[eq], Some(kick)).unwrap();
+        let before = (key(&e), recipe(&e));
+        assert_eq!(before != alone, listens, "{what}");
+        assert_eq!(
+            e.project().steering(bass).contains(&kick),
+            listens,
+            "{what}"
+        );
+        let behind = e.project().freeze_end(bass).unwrap() - 1;
+        assert_eq!(e.project().moves_after(bass, behind), listens, "{what}");
+
+        // Another sound, and what waits for a file of somebody else.
+        e.add_slot(kick, plugin("Click", false), None, None)
+            .unwrap();
+        assert_eq!(key(&e) != before.0, listens, "{what}");
+        let p = e.project();
+        let found = p.print_recipe(&p.passages(bass)[0], &p.segments(bass)[0]);
+        assert_eq!(found, (!listens).then_some(before.1), "{what}");
+        assert_eq!(
+            p.detector_tracks(&p.segments(bass)[0]).is_empty(),
+            !listens,
+            "{what}"
+        );
+        // An export waits for the kick only if something hears it.
+        e.set_output(&[kick], None).unwrap();
+        let is_needed = e.project().needed_in_mix(kick, (0, BAR));
+        assert_eq!(is_needed, listens, "{what}");
+        // Without its curves it is as its knobs are.
+        if !lines.is_empty() {
+            let on_its_own = e.project().slot(eq).unwrap().clone();
+            e.ignore_automation(&[bass], true).unwrap();
+            assert_eq!(e.project().heard_side_chain(&on_its_own), None, "{what}");
+        }
+    }
+}
+
+/// The snare steers the bass. The kick is the side chain of an EQ on one of them.
+#[test]
+fn nothing_behind_an_equalizer_depends_on_a_side_chain_that_it_ignores() {
+    let reverb = Device::BuiltIn(BuiltIn {
+        effect: 3,
+        name: "Reverb".into(),
+    });
+    for (on, range) in [(1, 0.), (1, -6.), (2, 0.), (2, -6.)] {
+        let listens = range != 0.;
+        let what = format!("Range {range} on track {on}");
+        let mut e = editor(0);
+        let tracks @ [kick, snare, bass] = [1, 2, 3].map(|file| {
+            let track = e.audio_track();
+            e.add_recording(track, two_bars(file), 0, 0, "").unwrap();
+            track
+        });
+        let eq = e.add_slot(tracks[on], equalizer(), None, None).unwrap();
+        let duck = e.add_slot(bass, plugin("Duck", false), None, None).unwrap();
+        e.turn_knobs(eq, &[(308, Some(range))]).unwrap();
+        e.set_side_chain(&[duck], Some(snare)).unwrap();
+        let found = |e: &Editor| {
+            let p = e.project();
+            let (passage, segment) = (&p.passages(bass)[0], &p.segments(bass)[0]);
+            let recipe = p.print_recipe(passage, segment).unwrap();
+            let holds_on = p.print_end(passage, segment) > passage.end;
+            (p.freeze_key(bass), recipe, holds_on)
+        };
+        let alone = found(&e);
+        e.set_side_chain(&[eq], Some(kick)).unwrap();
+        let steered = found(&e);
+        assert_eq!(steered != alone, listens, "{what}");
+        assert_eq!(
+            e.project().steering(bass).contains(&kick),
+            listens,
+            "{what}"
+        );
+
+        // Another sound, which still holds behind the end of the regions.
+        let reverb = e.add_slot(kick, reverb.clone(), None, None).unwrap();
+        let hold = [(0, 0.), (BAR, 1.)];
+        e.add_points(Automated::Knob(reverb, 20), &hold).unwrap();
+        let after = found(&e);
+        assert_eq!(after != steered, listens, "{what}");
+        assert_eq!(after.2, listens, "{what}");
+    }
+}
+
 #[test]
 fn a_side_chain_that_closes_a_loop_is_refused_and_changes_nothing() {
     let mut s = Chain::new(editor(0));
@@ -686,7 +853,12 @@ fn a_loop_that_two_people_close_gives_both_the_same_key() {
         track
     });
     // Everybody can edit an effect of Moss.
-    let [on_a, on_b] = [a, b].map(|track| e.add_slot(track, equalizer(), None, None).unwrap());
+    let [on_a, on_b] = [a, b].map(|track| {
+        let slot = e.add_slot(track, equalizer(), None, None).unwrap();
+        // With a Range it listens.
+        e.turn_knobs(slot, &[(308, Some(-6.0))]).unwrap();
+        slot
+    });
     band.sync_all();
     let alone = band.editors[0].project().freeze_key(a);
     band.editors[0].set_side_chain(&[on_a], Some(b)).unwrap();

@@ -2,7 +2,8 @@
 //! backwards. Places are counted in frames of the file from the first that is heard.
 
 use super::banks::{Bank, LONGEST};
-use super::map::Likenesses;
+use super::losses::Losses;
+use super::map::Known;
 use crate::Sample;
 use moss_project_model::ZoneId;
 
@@ -17,6 +18,8 @@ pub struct Take {
     /// A short loop without a fade as a note hears it that has been around, in one piece: from
     /// [`BESIDE`] frames before its start to as many behind its end.
     round: Box<[f32]>,
+    /// What Drive has to give back.
+    pub losses: Losses,
     /// It takes turns with the others that have the same one here: that of the first of them.
     pub first: ZoneId,
     /// Which of them it is, and how many there are.
@@ -55,7 +58,7 @@ pub fn room_for_fade(file_frames: u64, (start, end): (u64, u64)) -> u64 {
 
 impl Take {
     /// `last` has what the last map knew, and `known` gets what this one does.
-    pub fn new(sample: Sample, last: &Likenesses, known: &mut Likenesses) -> Self {
+    pub fn new(sample: Sample, last: &Known, known: &mut Known) -> Self {
         let (sound, data) = &sample;
         let zone = &sound.zone;
         let file = data.len() as i64 / 2;
@@ -71,12 +74,21 @@ impl Take {
             behind,
             lap: None,
             round: Box::default(),
+            losses: Losses::default(),
             first: sound.turn_of.unwrap_or(sound.id),
             turn: (0, 1),
             sample,
         };
         take.lap = take.find_lap(last, known);
         take.round = take.unroll();
+        let (sound, data) = &take.sample;
+        let of = (sound.zone.file, sound.zone.start, sound.zone.end);
+        // Many zones can play the same of one file.
+        let losses = last.losses.get(&of).or_else(|| known.losses.get(&of));
+        take.losses = losses
+            .copied()
+            .unwrap_or_else(|| Losses::new(&data[2 * start as usize..2 * end as usize]));
+        known.losses.insert(of, take.losses);
         take
     }
 
@@ -97,7 +109,7 @@ impl Take {
         places.flat_map(|place| self.frame(place)).collect()
     }
 
-    fn find_lap(&self, last: &Likenesses, known: &mut Likenesses) -> Option<Lap> {
+    fn find_lap(&self, last: &Known, known: &mut Known) -> Option<Lap> {
         /// So many frames before a turn, a tone of 60 Hz turns at -69 dB of clicks.
         const CORNER: f64 = 48.;
         let (sound, _) = &self.sample;
@@ -124,9 +136,9 @@ impl Take {
         // In frames of the file, because the zone can begin elsewhere now.
         let places = [a - fade, b - fade].map(|place| self.in_file(place));
         let of = (zone.file, zone.reverse, [places[0], places[1], fade]);
-        let likeness = last.get(&of).copied();
+        let likeness = last.likenesses.get(&of).copied();
         let likeness = likeness.unwrap_or_else(|| self.likeness(a - fade, b - fade, fade));
-        known.insert(of, likeness);
+        known.likenesses.insert(of, likeness);
         Some(Lap {
             start: a as f64,
             end: b as f64,

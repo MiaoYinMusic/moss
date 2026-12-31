@@ -3,6 +3,7 @@
 
 mod banks;
 mod find_loop;
+mod losses;
 mod map;
 mod moves;
 mod parameters;

@@ -814,6 +814,39 @@ fn the_first_sound_arrives_later_in_a_larger_space() {
     assert!(at(ROOM, 100.) < at(PLATE, 100.) && at(PLATE, 100.) < at(HALL, 100.));
 }
 
+/// Bloom showed it 51 ms late, 191 ms after the sound.
+#[test]
+fn the_picture_shows_the_tail_where_its_first_sound_is_heard() {
+    let mut wrong = vec![];
+    for space in ALL {
+        for diffusion in [0., 5., 20., 50., 100.] {
+            for (size, pre) in [(100., 0.), (40., 0.), (175., 30.)] {
+                // At this Distance only the tail is heard.
+                let set = [(DISTANCE, 100.), (SIZE, size), (3, pre), (8, diffusion)];
+                let all = [&set[..], &[(TYPE, space as f64)]].concat();
+                let shown = reverb_echoes(&knobs(&all), 120.).tail_from_ms;
+                let [l, r] = impulse(space, &set, [1.; 2], 1.);
+                let both: Vec<_> = l
+                    .iter()
+                    .zip(&r)
+                    .map(|(l, r)| l.abs().max(r.abs()))
+                    .collect();
+                let most = both.iter().copied().fold(0., f64::max);
+                let first = both.iter().position(|x| *x > 0.01 * most).unwrap();
+                let heard = first as f64 / 48.;
+                println!(
+                    "{}, Size {size}, Diffusion {diffusion}: shown at {shown:.1} ms, heard at {heard:.1}",
+                    NAMES[space]
+                );
+                if (shown - heard).abs() > 5. {
+                    wrong.push((NAMES[space], size, diffusion, shown, heard));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:.1?}");
+}
+
 /// Four seconds of a voice, then the gap after it with the noise of the track.
 fn sung(ducking: f64, gain: f32, gap: f32) -> (Vec<f64>, f32) {
     let set = [(DECAY, 4.), (DISTANCE, 100.), (18, ducking)];

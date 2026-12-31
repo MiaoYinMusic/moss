@@ -7,7 +7,7 @@ pub mod takes;
 
 use super::RATE;
 pub use ensembles::{choir, lead_guitar, percussion, strings};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 pub type Sound = Vec<[f64; 2]>;
 
@@ -45,6 +45,12 @@ impl Filter {
         (*a, *b) = (2. * middle - *a, 2. * low - *b);
         [low, self.k * middle, x - self.k * middle - low]
     }
+}
+
+/// What is below this frequency.
+pub fn low(hz: f64) -> impl FnMut(f64) -> f64 {
+    let mut filter = Filter::new(hz, FRAC_1_SQRT_2);
+    move |x| filter.tick(x)[0]
 }
 
 /// Takes the edge from a jump of the height 2 at phase 0, so that it has few aliases.

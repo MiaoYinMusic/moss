@@ -12,6 +12,9 @@ pub(super) enum Algorithms {
     LeftOut,
 }
 
+/// The types of the bands of a new EQ: low cut, low shelf, bells, high shelf and high cut.
+pub(super) const EQ_TYPES: [f64; 8] = [3., 1., 0., 0., 0., 0., 2., 4.];
+
 /// Goes up whenever the same knobs sound different, or two people would take each other's
 /// files for their own sound. `None` as long as an effect plays what 0.2.13 has played with
 /// these settings: then no recipe changes. `knob` gives what is stored, `curved` says whether a
@@ -46,8 +49,7 @@ fn is_new_eq(knob: impl Fn(u16) -> Option<f64>, curved: impl Fn(u16) -> bool) ->
     let is_new = !is_at(1, 0.) || !is_at(2, 100.) || curved(1) || curved(2);
     let is_new_band = |band: u16| {
         let base = band * 100;
-        // Low cut, low shelf, bells, high shelf and high cut among the types.
-        let role = [3., 1., 0., 0., 0., 0., 2., 4.][usize::from(band) - 1];
+        let role = EQ_TYPES[usize::from(band) - 1];
         let is_cut = band == 1 || band == 8;
         let is_shelf = band == 2 || band == 7;
         !is_at(base + 5, role)

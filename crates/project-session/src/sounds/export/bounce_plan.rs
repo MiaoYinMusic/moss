@@ -470,7 +470,9 @@ impl Snapshot {
             let tracks = piece.tracks.iter();
             let live = tracks.filter(|id| !inputs[0].files.contains_key(id));
             let slots = live.flat_map(|id| self.project.slots(*id));
-            let keys = slots.filter(|s| !s.bypassed).filter_map(|s| s.side_chain);
+            let keys = slots
+                .filter(|s| !s.bypassed)
+                .filter_map(|s| self.project.heard_side_chain(s));
             let keys: Vec<_> = keys.collect();
             if !keys.is_empty() {
                 inputs.push(upstream(keys, Role::Key));

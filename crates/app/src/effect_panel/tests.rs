@@ -13,6 +13,7 @@ fn data(effect: Effect) -> PanelData {
         track: "Vocal".into(),
         side_chain: None,
         bypassed: false,
+        preset: None,
         values: BTreeMap::new(),
         automated: BTreeSet::new(),
         wave: WaveView::default(),

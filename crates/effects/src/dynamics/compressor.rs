@@ -7,6 +7,7 @@ use super::side_filter::{Shape, SideFilter};
 use super::{LOOKAHEAD_MS, PERIOD_MS, speed};
 use crate::{Dsp, Effect, Frame, Ramp, Seen, Settings, db, millis};
 use moss_sound_kit::level::{Quadrature, SlidingMax, db_gain, power_db};
+use std::f64::consts::LN_10;
 use std::sync::Arc;
 
 /// The places of the numbers in the table, which only grows at its end.
@@ -126,9 +127,10 @@ impl Law {
         let fall = whole - wait;
         let law = Self {
             is_vca: character == Character::Vca,
-            // Both make the knobs true at 10 dB over the threshold.
+            // At 10 dB over the threshold this takes the time of Attack.
             rise: speed(1.8 * attack),
-            fall: speed(0.69 * fall),
+            // The level falls by 10 dB in the time of Release, however far it has to go.
+            fall: speed(fall / LN_10),
             attack: speed(attack),
             release: speed(fall),
             memory,
@@ -264,7 +266,7 @@ impl Follower {
             if power > self.level {
                 self.level += law.rise * (power - self.level);
             } else if kept < self.level {
-                self.level += law.fall * (kept - self.level);
+                self.level = (self.level - law.fall * self.level).max(kept);
                 if self.level < SILENCE {
                     self.level = 0.;
                 }

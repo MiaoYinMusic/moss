@@ -17,7 +17,7 @@ pub struct Echoes {
     /// Milliseconds and gain of each single reflection, for the left and for the right ear.
     /// All gains are 0 in a space that has none.
     pub first: [[(f64, f64); 2 * TAPS]; 2],
-    /// Where the tail begins.
+    /// Where the first sound of the tail comes.
     pub tail_from_ms: f64,
     /// The energy of the first sound and of the tail before Wet, against the energy that
     /// goes in.
@@ -109,6 +109,39 @@ pub fn reverb_cuts(values: &dyn Fn(u16) -> f64, sample_rate: f64, hertz: f64) ->
     10. * (low / (1. + low) / (1. + high)).max(1e-30).log10()
 }
 
+/// The milliseconds of the shortest way through the diffusion and a line of the tail that one can
+/// hear. In each of the three mixes a sound can change its line in four steps. The less Diffusion,
+/// the quieter is what does, and what is 40 dB below the sound that never does is left out.
+fn shortest_way(space: &Space, size: f64, diffusion: f64) -> f64 {
+    const STEPS: i32 = 12;
+    let [stays, changes] = mixes(diffusion).map(|x| x * x);
+    let quieter = changes / stays;
+    let most = (0..=STEPS).rev().find(|n| quieter.powi(*n) > 1e-4);
+    let most = most.unwrap_or(0) as u32;
+    let rate = 48000.;
+    let lines = space.lines(size, rate).map(|it| it as f64 * 1000. / rate);
+    let [first, second, third] = space.stages.map(|stage| stage.map(|ms| ms * size));
+    // By the number of changes and the line where a sound is.
+    let mut ways = [[f64::INFINITY; LINES]; STEPS as usize + 1];
+    ways[0] = first;
+    for next in [second, third, lines] {
+        let mut longer = [[f64::INFINITY; LINES]; STEPS as usize + 1];
+        for (n, ways) in (0..).zip(&ways) {
+            for (from, way) in ways.iter().enumerate() {
+                for (to, next) in next.iter().enumerate() {
+                    let n = n + (from ^ to).count_ones();
+                    if n <= most {
+                        let shortest = &mut longer[n as usize][to];
+                        *shortest = shortest.min(way + next);
+                    }
+                }
+            }
+        }
+        ways = longer;
+    }
+    ways.into_iter().flatten().fold(f64::INFINITY, f64::min)
+}
+
 pub fn reverb_echoes(values: &dyn Fn(u16) -> f64, bpm: f64) -> Echoes {
     let (v, space, size) = all(values);
     let pre_ms = 1000. * pre_delay(&v, bpm.clamp(20., 400.));
@@ -120,15 +153,13 @@ pub fn reverb_echoes(values: &dyn Fn(u16) -> f64, bpm: f64) -> Echoes {
             })
         })
     });
-    let stages: f64 = space.stages.as_flattened().iter().sum();
-    let stages = stages / space.stages[0].len() as f64;
     let [near, far] = near_and_far(space, v[knob::DISTANCE] * 0.01);
     let decibels = |power: f64| 10. * power.max(1e-30).log10();
     Echoes {
         pre_ms,
         arrives_ms: pre_ms + space.arrives * size,
         first,
-        tail_from_ms: pre_ms + (stages + space.lines[0]) * size,
+        tail_from_ms: pre_ms + shortest_way(space, size, v[knob::DIFFUSION] * 0.01),
         early_db: decibels(near * near * space.first_energy()),
         late_db: decibels(far * far * half_energy(v[knob::DECAY])),
     }

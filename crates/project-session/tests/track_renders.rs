@@ -16,7 +16,7 @@ use moss_project_model::{
     Project, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    BounceRange, BounceResult, BounceSource, Destination, Effect, ExportOptions, FileState,
+    BounceRange, BounceResult, BounceSource, Destination, Effect, EqBand, ExportOptions, FileState,
     FilesPerBounce, Format, InPlaceOptions, JobId, JobKind, Joined, Late, LevelMeter, NameTemplate,
     Normalize, RegionSound, Session, SharingStatus, SlotStatus, SourceAction,
 };
@@ -3930,6 +3930,57 @@ fn a_print_refuses_an_unknown_drums_sound_in_its_side_chain() {
     set_sound(&mut anna, 1.);
     anna.render_track(main).unwrap();
     anna.until("the known detector is printed", has_print);
+}
+
+/// The bass steers the pad. The kick has an effect without a print, and nobody has the recordings.
+#[test]
+fn nothing_waits_for_the_side_chain_of_an_eq_that_cannot_move() {
+    let mut rig = Rig::new("Anna");
+    let [pad, bass, kick] = [("Pad", 1), ("Bass", 2), ("Kick", 3)].map(|(name, file)| {
+        let recording = NewRecording {
+            file: FileHash([file; 32]),
+            frames: 96_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let track = rig.edit(|e| {
+            let track = e.add_track(TrackKind::Audio, name, None)?;
+            e.add_recording(track, recording, 0, 0, name)?;
+            Ok(track)
+        });
+        track.unwrap()
+    });
+    let eq = rig.insert_effect(bass, Effect::Eq, None).unwrap();
+    let gate = rig.insert_effect(pad, Effect::Gate, None).unwrap();
+    rig.edit(|e| {
+        e.set_side_chain(&[eq], Some(kick))?;
+        e.set_side_chain(&[gate], Some(bass))
+    })
+    .unwrap();
+    for track in [bass, kick] {
+        add_effect(&mut rig, track, effect(), 0);
+    }
+    let range = EqBand::of(3).range;
+    for value in [0., -6.] {
+        rig.turn_knobs(eq, &[(range, Some(value))]).unwrap();
+        let listens = value != 0.;
+        for tracks in [&[bass, kick][..], &[pad, bass, kick]] {
+            let source = BounceSource::Tracks(vec![tracks[0]]);
+            let found = rig.unavailable_for_render(Some(&source), BounceRange::Song, None);
+            let found = found.unwrap().into_iter().map(|(track, _)| track);
+            let missing = &tracks[..tracks.len() - usize::from(!listens)];
+            assert_eq!(found.collect::<Vec<_>>(), missing, "Range {value}");
+        }
+
+        rig.render_track(bass).unwrap();
+        for _ in 0..3 {
+            rig.tick();
+        }
+        let told = rig.notices();
+        let waits = told.iter().any(|it| it.contains("with its side chain"));
+        assert_eq!(waits, listens, "Range {value}: {told:?}");
+    }
 }
 
 #[test]

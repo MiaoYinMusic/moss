@@ -8,7 +8,7 @@ use moss_project_session::instrument_presets::Sound;
 use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations, move_inside, reassign, unassign,
 };
-use moss_project_session::{Changed, Session, SessionError};
+use moss_project_session::{Changed, Session, SessionError, preset_there};
 
 use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
 
@@ -270,6 +270,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
             .and_then(|id| project.track(id))
             .map(|t| t.name.clone()),
         bypassed: found.bypassed,
+        preset: preset_there(project, found),
         values: values(session, slot),
         automated,
         wave: WaveView {

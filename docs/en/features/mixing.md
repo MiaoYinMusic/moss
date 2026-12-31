@@ -54,7 +54,9 @@ Choose **Presets** in the panel header of an EQ to set all of its knobs for a pu
 
 On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 
-**Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.13 and older, EQ and Gain only if they do something that it cannot do. The files that Moss renders for others then do not fit both versions. Whoever still has the older one hears the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
+The **Presets** button in the panel header of an instrument or effect of Moss names the preset that is there, also after Undo or when somebody else has loaded another one. It adds “(Edited)” if some knobs are elsewhere, and says Presets if no preset is close or two are equally close.
+
+**Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.14 and older, EQ and Gain only if they do something that it cannot do. The files that Moss renders for others then do not fit both versions. Whoever still has the older one hears the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
 
 ### Compressor, Limiter, Gate and Gain
 
@@ -66,7 +68,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 | --- | --- |
 | Digital | Does what the knobs say. The gain stands still between the crests of a bass note, so low notes stay clean |
 | Opto | Soft, and slower to let go after a long loud part. For voices and bass |
-| VCA | The louder the hit, the faster it grips. For drums and buses. Between the hits it is the same as Digital, so on even sounds you hear no difference |
+| VCA | The louder the hit, the faster it grips. Behind it, the level that it measures falls at an even pace, by 10 dB in the time of Release. So it lets go sooner than Digital after most hits. For drums, buses and picked bass |
 
 - **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
 - **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
@@ -243,7 +245,7 @@ A frozen track plays an audio file of its sound in front of the fader. Its plug-
 
 - Fader, pan, mute, solo and sends stay live, with their automation. So do groups and buses.
 - Moss refuses changes to the regions, notes, plug-ins and plug-in automation of a frozen track. The message offers Unfreeze. In the mixer the plug-ins look bypassed and don’t open. You can still copy regions from a frozen track with ⌥-drag, and edit muted regions.
-- What its [side chains](instruments-and-routing.md#side-chains) hear is in the file, so a kick still ducks a frozen bass. You can go on editing the kick.
+- What its [side chains](instruments-and-routing.md#side-chains) hear is in the file, so a kick still ducks a frozen bass. You can go on editing the kick. An EQ listens only with a bell or shelf that has a Range, also one from a curve. Without it, such an edit leaves the bass frozen.
 - When a collaborator, an undo, a new tempo or an edit of the kick changes the sound of the track, it plays live again and Moss tells you. Click Freeze Again in the message or choose Track → Freeze Changed Tracks. Both take every track that has changed. Moss never freezes by itself.
 - Freezing applies only to your copy of the project. The others don’t notice it. The file stays in the project folder until you unfreeze the track, or edit it after it plays live again.
 - Moss can’t freeze a track without unmuted regions or longer than an hour, with more than one instrument output in use or with a plug-in that is missing here. Turn off Record Enable and Input Monitoring first.

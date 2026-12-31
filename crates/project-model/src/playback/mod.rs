@@ -6,6 +6,7 @@ pub(super) mod freeze_key;
 pub(crate) mod heard;
 mod holds;
 pub(super) mod instrument_renders;
+mod side_chains;
 pub(super) mod track_renders;
 
 use std::cmp::Reverse;

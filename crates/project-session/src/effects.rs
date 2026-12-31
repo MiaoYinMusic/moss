@@ -36,10 +36,16 @@ fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Optio
     if !is_bus_without_input || has_tracks {
         return Vec::new();
     }
+    let knobs = only_its_own_sound(effect).into_iter();
+    knobs.map(|(id, value)| (id, Some(value))).collect()
+}
+
+/// Where the knobs of a reverb or a delay stand that gives nothing but its own sound.
+pub(crate) fn only_its_own_sound(effect: Effect) -> Vec<(u16, f64)> {
     let knobs = effect.parameters().iter();
     let knobs = knobs.filter_map(|knob| match knob.name {
-        "Dry" => Some((knob.id, Some(0.0))),
-        "Wet" => Some((knob.id, Some(100.0))),
+        "Dry" => Some((knob.id, 0.0)),
+        "Wet" => Some((knob.id, 100.0)),
         _ => None,
     });
     knobs.collect()
