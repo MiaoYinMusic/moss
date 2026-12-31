@@ -9,6 +9,7 @@ use super::{GlobalTrack, Pt, Selected};
 use crate::menus::Popup;
 use crate::project_window::control_bar_input::Subject;
 use crate::timeline::{Gesture, Timeline, Tool};
+use crate::widgets;
 
 #[derive(Clone, Copy, Debug)]
 enum Part {
@@ -201,7 +202,7 @@ impl Timeline {
         let Some((grabbed, part)) = self.chord_under(p, cx) else {
             return self.select_global(Selected::Nothing, cx);
         };
-        let extend = modifiers.shift && !modifiers.alt;
+        let extend = widgets::adds_to_selection(modifiers) && !modifiers.alt;
         let deselects = extend && self.chord_selected(grabbed.id);
         if !self.chord_selected(grabbed.id) {
             self.select_chord(grabbed.id, extend, cx);
@@ -375,7 +376,7 @@ impl Timeline {
         let Some(by) = d.by else {
             if d.modifiers.alt {
                 self.go_to(d.grabbed.start, cx);
-            } else if d.deselects || !d.modifiers.shift {
+            } else if d.deselects || !widgets::adds_to_selection(d.modifiers) {
                 self.select_chord(d.grabbed.id, d.deselects, cx);
             }
             return;

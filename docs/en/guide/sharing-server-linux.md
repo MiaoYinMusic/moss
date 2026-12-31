@@ -56,6 +56,8 @@ If the script reports missing cache entries, try again on a Mac with a complete 
 
 `moss-server` reads the key for creating projects with `--key-file <file>`. By default, the service limits the data directory to 50 GB (`--max-gb`) and each project to 10 GB (`--project-gb`). It reserves 5 GB of free disk space (`--reserve-gb`).
 
+Files leave the last part of each limit to edits: a twentieth, but at most 200 MB per project and 1 GB for the whole server. So people can still edit together when there is no room for another recording.
+
 Each project can store 1,000,000 changes by default (`--project-changes <n>`). To change a limit, append the option and an integer, such as `--project-gb 15`, to the `ExecStart` line in `scripts/relay/moss-relay.service`. Run the installer again.
 
 By default, each project accepts 8 simultaneous connections (`--project-connections <n>`) and the server accepts 32 in all. Voice calls count separately with the same limits of 8 per project and 32 per server.
@@ -209,6 +211,30 @@ With `--direct`, one systemd service runs two `moss-server` processes. One store
 **Moss does not support restoring `~/moss-relay/data` from an old backup.** Rolling back can split a project’s history. Moss might even show sync as complete without detecting recordings the server lost. The only exception is the file `key` of a project.
 
 If the server loses data, stop using the old invitations. Each Mac keeps its local project data. Compare everyone’s edits and recordings first. On a Mac with a complete copy, choose **File → Save As…**. Share the copy as a new project and send a new invitation.
+
+### If nobody can read a change
+
+Everybody’s Moss stops at the same place, and every new try stops there again. It says `A change of somebody else is damaged, …`, or it asks for a newer version although everybody already has the latest one. The server refuses damaged changes, but one from before Moss 0.2.15 may have stored one.
+
+You can end the history of the project before that change. Edits that came after it are still in the copies of their authors, and their Moss sends them again.
+
+1. Close the public entry point and stop the service, as in [Update, pause and uninstall](#update-pause-and-uninstall). Back up `~/moss-relay/data`.
+2. Ask for the first change that this version cannot read. `1a2b3c4d` is how the name of the project’s folder begins. The service log names it whenever somebody joins.
+
+   ```sh
+   ssh '<ssh-host>' '~/moss-relay/bin/moss-server --history ~/moss-relay/data 1a2b3c4d'
+   ```
+
+   If somebody uses a newer Moss than the server, update the server first and ask again. An older server cannot read what a newer Moss writes, but the others can.
+3. Keep only what comes before that change. If it has the number 57, this keeps 56 changes. The others go into the file `changes.cut-1` beside the history.
+
+   ```sh
+   ssh '<ssh-host>' '~/moss-relay/bin/moss-server --history ~/moss-relay/data 1a2b3c4d --cut-before 57'
+   ```
+
+4. Run the install command again with `--funnel`. Then everybody clicks **Try Again** in **Share**.
+
+If somebody’s Moss could read that change, it has more than the server now, and the server refuses it. That person chooses **File → Save As…** and adds what is missing by hand.
 
 ## Update, pause and uninstall
 

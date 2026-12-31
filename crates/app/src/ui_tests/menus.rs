@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi};
+use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, TimeSignature};
 use moss_project_session::{Effect, Instrument, built_in_parameters, preset_knobs, presets};
 
 use super::*;
@@ -15,6 +15,8 @@ use crate::commands::{
 use crate::effect_panel::Face;
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
+#[cfg(not(target_os = "macos"))]
+use crate::timeline::global_tracks::Selected;
 
 /// Each does something in at least one of the views behind a menu.
 const COMMANDS: [&str; 12] = [
@@ -94,6 +96,164 @@ impl Rig<'_> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_opens_the_selected_region_or_the_selected_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    // Regions come first, and a click on a track selects its own.
+    r.pick(0, Modifiers::default());
+    r.press("backspace", false);
+    let focus = r.cx.update(|window, cx| window.focused(cx));
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Track));
+    r.press("escape", false);
+    assert_eq!(r.cx.update(|window, cx| window.focused(cx)), focus);
+
+    r.press("cmd-z", false);
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert_eq!(r.selected(), [MIDI]);
+    r.press("shift-f10", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+    assert_eq!(r.selected(), [MIDI]);
+    r.press("down", false);
+    assert_eq!(r.selected(), [MIDI]);
+    r.press("escape", false);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    r.timeline.update(r.cx, |t, cx| {
+        let marker = t.new_marker(None, cx).unwrap();
+        t.select_global(Selected::Markers([marker].into()), cx);
+    });
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None, "not that of the track");
+}
+
+/// Windows closes the window with one and opens its menu with the other.
+#[cfg(windows)]
+#[gpui::test]
+fn windows_receives_its_system_keys_even_with_a_dialog_open(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.pick(0, Modifiers::default());
+    for dialog in ["alt-cmd-n", "shift-cmd-d", "cmd-e", "cmd-b"] {
+        r.press(dialog, false);
+        r.frames();
+        for key in ["alt-f4", "alt-space"] {
+            let event = gpui::PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            let result = r.cx.update(|w, cx| w.dispatch_event(event, cx));
+            assert!(result.propagate, "{key} in the dialog of {dialog}");
+        }
+        assert!(
+            r.shell.update(r.cx, |s, cx| s.has_dialog(cx)),
+            "no dialog of {dialog}"
+        );
+        r.press("escape", false);
+        r.frames();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn an_offscreen_region_gets_its_menu_at_the_visible_edge(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert_eq!(r.selected(), [MIDI]);
+    let end = r.project(|p| p.clip(MIDI).unwrap().end());
+    r.timeline.update(r.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.fit_time((end + BAR)..(end + 2 * BAR), extent);
+        cx.notify();
+    });
+    r.frames();
+    assert!(r.timeline(|t| t.viewport.x_of(end as f64)) < 0.0);
+    let edge = r.timeline(|t| t.areas.lanes.left());
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.selected(), [MIDI]);
+    let (popup, at) = r.shell(|s| (s.open_popup, s.popup_at));
+    assert_eq!(popup, Some(Popup::Region));
+    assert_eq!(at.x, edge);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_in_the_piano_roll_opens_the_notes_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.double_click(at);
+    r.tick();
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Notes));
+    let middle = r.shell(|s| s.popup_at);
+    r.press("escape", false);
+    r.press("cmd-a", false);
+    r.press("shift-f10", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Notes));
+    assert_ne!(r.shell(|s| s.popup_at), middle);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_in_the_active_controller_lane_opens_its_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.double_click(at);
+    r.tick();
+    r.click_widget("roll-strip");
+    r.frames();
+    r.click_widget("roll-show-sustain");
+    r.frames();
+    let at = r.center("roll-strip") + point(px(300.0), px(10.0));
+    r.click(at);
+    r.press("menu", false);
+    r.frames();
+    assert!(r.is_shown("roll-delete-all"));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.press("escape", false);
+    r.frames();
+    assert!(!r.is_shown("roll-delete-all"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_in_the_audio_editor_opens_its_region_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, start) = r.clip(DRUMS);
+    let row =
+        r.cx.read(|cx| {
+            r.document
+                .read(cx)
+                .session()
+                .visible_tracks(false)
+                .iter()
+                .position(|t| t.id == track)
+        })
+        .unwrap();
+    let at = r.at(start + BAR / 4, row);
+    r.double_click(at);
+    r.tick();
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(
+        r.shell(|s| s.open_popup),
+        Some(Popup::Audio {
+            marker: None,
+            hit: None
+        }),
+    );
+    assert_eq!(r.selected(), [DRUMS]);
+}
+
 #[gpui::test]
 fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -104,7 +264,7 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
     assert!(!r.is_shown(tip));
 
     r.shell.update(r.cx, |shell, cx| {
-        shell.open_popup = Some(Popup::Division);
+        shell.open_popup = Some(Popup::Division(TimeSignature::default()));
         cx.notify();
     });
     r.frames();

@@ -40,6 +40,7 @@ pub fn paint_lines(
                 }
                 (16.0, theme::control_hover())
             }
+            Line::Group => (10.0, theme::control_hover().opacity(0.7)),
             Line::Beat => (6.0, theme::grid_bar()),
             Line::Division => (3.0, theme::grid_bar().opacity(0.42)),
         };

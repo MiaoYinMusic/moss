@@ -13,7 +13,7 @@ use moss_project_model::{
 use moss_project_session::{Session, SlotStatus};
 use support::{Rig, peak};
 
-fn old_loop() -> (Rig, ClipId, Change) {
+fn old_loop() -> (Rig, ClipId) {
     let rig = Rig::without_project("Anna");
     let mut e = Editor::with_session(rig.profile.me().clone(), 123, Clock::fixed(1234));
     let track = e.add_track(TrackKind::Instrument, "Piano", None).unwrap();
@@ -25,16 +25,16 @@ fn old_loop() -> (Rig, ClipId, Change) {
     ];
     let change = Change::from_bytes(&bytes).unwrap();
     assert_eq!(change.to_bytes(), bytes);
-    e.receive([(1, change.clone())]).unwrap();
+    e.receive([(1, change)]).unwrap();
     e.add_midi_clip(track, 4 * TICKS_PER_WHOLE, TICKS_PER_WHOLE, "End")
         .unwrap();
     e.save_as(&rig.song()).unwrap();
-    (rig, id, change)
+    (rig, id)
 }
 
 #[test]
 fn the_first_quiet_tick_fixes_an_old_loop_once_without_changing_its_passes() {
-    let (mut rig, id, _) = old_loop();
+    let (mut rig, id) = old_loop();
     let log = rig.song().join("changes.log");
     let original = fs::read(&log).unwrap();
     rig.open();
@@ -61,25 +61,24 @@ fn the_first_quiet_tick_fixes_an_old_loop_once_without_changing_its_passes() {
 
 #[test]
 fn a_failed_loop_conversion_warns_once_before_any_notes_are_edited() {
-    let (mut rig, id, mut change) = old_loop();
+    let (mut rig, id) = old_loop();
     rig.open();
-    // The last legal timestamp forces the next write to fail.
-    let mut stamp = change.id.to_bytes();
-    stamp[..8].copy_from_slice(&(1_u64 << 62).to_be_bytes());
-    change.id = moss_project_model::ChangeId::from_bytes(stamp);
-    rig.edit(|e| e.receive([(2, change)])).unwrap();
+    rig.edit(|e| {
+        e.folder_mut().unwrap().break_log();
+        Ok(())
+    })
+    .unwrap();
     let before = rig.editor().unsent().count();
-    rig.tick();
-    // It says how far it has looked, but the second one has nothing to write.
     let log = rig.song().join("changes.log");
-    let looked = fs::read(&log).unwrap();
+    let original = fs::read(&log).unwrap();
+    rig.tick();
     rig.tick();
     assert!(rig.project().clip(id).unwrap().is_open_ended);
     assert_eq!(rig.editor().unsent().count(), before);
-    assert_eq!(fs::read(log).unwrap(), looked);
+    assert_eq!(fs::read(log).unwrap(), original);
     let notices = rig.notices().join("\n");
     assert_eq!(notices.matches("MIDI loop").count(), 1, "{notices}");
-    assert!(notices.contains("clock"));
+    assert!(notices.contains("disk"), "{notices}");
 }
 
 #[test]

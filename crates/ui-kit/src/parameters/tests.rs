@@ -104,6 +104,27 @@ fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppConte
     assert!(events.try_recv().is_err());
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn shift_wheel_turns_a_knob_in_finer_steps(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let position = center(cx, "knob-2008");
+    let unit = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let p = view.read(cx);
+            p.parameter(2008).to_unit(p.value(2008))
+        })
+    };
+    let before = unit(cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        modifiers: Modifiers::shift(),
+        delta: gpui::ScrollDelta::Lines(point(-1., 0.)),
+        ..Default::default()
+    });
+    assert!((before - unit(cx) - 0.002).abs() < 1e-6);
+}
+
 #[gpui::test]
 fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
     const NOTES: &[Parameter] = &[choice(

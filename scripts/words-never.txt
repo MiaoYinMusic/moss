@@ -82,6 +82,9 @@ crates/app/src/audio_editor/paint.rs "AudioEditor TextField"
 crates/app/src/piano_roll/paint.rs "PianoRoll TextField"
 crates/ui-kit/src/icons.rs
 crates/ui-kit/src/text_field/mod.rs "Composing"
+crates/app/src/commands/mod.rs "(Daw && !TextField) || StartSelection"
+crates/app/src/start_window.rs "TextField StartSelection"
+crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing DeadKey"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText"
 
@@ -199,13 +202,13 @@ crates/app/src/timeline/track_header.rs "Touch"
 crates/app/src/timeline/track_header.rs "Write"
 
 # What stands on the keys of a computer keyboard in every language.
-crates/app/src/commands/keys_linux.rs "Alt"
-crates/app/src/commands/keys_linux.rs "Backspace"
-crates/app/src/commands/keys_linux.rs "Ctrl"
-crates/app/src/commands/keys_linux.rs "Delete"
-crates/app/src/commands/keys_linux.rs "Enter"
-crates/app/src/commands/keys_linux.rs "Shift"
-crates/app/src/piano_roll/paint.rs "Super"
+crates/app/src/commands/keys_pc.rs "Alt"
+crates/app/src/commands/keys_pc.rs "Backspace"
+crates/app/src/commands/keys_pc.rs "Ctrl"
+crates/app/src/commands/keys_pc.rs "Del"
+crates/app/src/commands/keys_pc.rs "Enter"
+crates/app/src/commands/keys_pc.rs "Shift"
+crates/app/src/piano_roll/paint.rs "Ctrl"
 crates/project-session/src/wording.rs "Shift+R"
 
 # The keys of a computer keyboard that play notes.
@@ -390,7 +393,9 @@ crates/project-session/src/voice_chat/mod.rs "moss call"
 
 # Only the log and the terminal of the server program say these, and what a server tells another
 # program. People on a server see why it refuses something, and that has entries.
+crates/sharing/src/change_check.rs "the time is too late"
 crates/sharing/src/change_log.rs "put {bytes} bytes of an unfinished change into {name}"
+crates/sharing/src/history_cut.rs
 crates/sharing/src/server.rs "All connections of this server are in use."
 crates/sharing/src/server.rs "Check the server folder and its permissions."
 crates/sharing/src/server.rs "Choose between 1 and {} connections per project."

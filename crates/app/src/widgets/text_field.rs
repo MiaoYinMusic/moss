@@ -186,11 +186,14 @@ mod tests {
             is_held: false,
         });
         cx.simulate_keystrokes(&crate::commands::pressed("space c cmd-right cmd-g cmd-z"));
-        check(cx, &field, "你 ", 4..4);
+        // On Windows, only a dead key comes like this, and the space ends it.
+        let typed = if cfg!(windows) { "你" } else { "你 " };
+        check(cx, &field, typed, typed.len()..typed.len());
         field.update_in(cx, |f, w, cx| {
             f.replace_and_mark_text_in_range(None, "ni", None, w, cx)
         });
         cx.simulate_keystrokes("escape enter");
-        check(cx, &field, "你 ni", 6..6);
+        let typed = format!("{typed}ni");
+        check(cx, &field, &typed, typed.len()..typed.len());
     }
 }

@@ -170,7 +170,7 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.stop_propagation();
+        widgets::keep_key(&event.keystroke, cx);
         let modifiers = event.keystroke.modifiers;
         if widgets::is_held(event, cx) || modifiers.platform || modifiers.alt || modifiers.control {
             return;

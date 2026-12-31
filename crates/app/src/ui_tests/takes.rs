@@ -801,6 +801,22 @@ fn a_recording_neither_selects_nor_opens_what_it_did_not_change(cx: &mut TestApp
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_records_without_opening_the_record_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.tick();
+    let record = r.center("record");
+    r.cx.simulate_click(record, Modifiers::control());
+    assert!(r.transport().recording);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.press("cmd-.", false);
+}
+
 #[gpui::test]
 fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut TestAppContext) {
     use OverlappingAudio::{NewRegion, TakeFolder};
@@ -841,8 +857,7 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
     assert_eq!(r.shell(|s| s.open_popup), None);
     assert_eq!(chosen(&mut r), NewRegion);
 
-    // A click with Control is the same as the right button, and records nothing.
-    r.cx.simulate_click(button, Modifiers::control());
+    context_click(r.cx, button);
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
     // The group for notes has an item with the same name. This one is above New Region.
@@ -887,10 +902,10 @@ fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext)
         matches!(&record.items[1], gpui::MenuItem::Action { name, action, .. }
             if name.as_ref() == "Capture as Recording" && action.partial_eq(&CaptureRecording))
     );
-    let key = if cfg!(target_os = "linux") {
-        "Shift+R"
-    } else {
+    let key = if cfg!(target_os = "macos") {
         "⇧R"
+    } else {
+        "Shift+R"
     };
     assert_eq!(Command::of::<CaptureRecording>().key_hint(), key);
     let button = r.center("record");

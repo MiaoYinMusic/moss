@@ -26,12 +26,15 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
-msgid "/{division} triplet"
-msgstr "/{division} 三连音"
+msgid "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and covers every position of /{division}."
+msgstr "/{division} 不适合 {signature}，所以只在每一拍画线。\n/{finer} 适合，并且包含 /{division} 的每一个位置。"
 
 msgid "1 file of this song has not come. Perhaps nobody who is here has it."
 msgid_plural "{n} files of this song have not come. Perhaps nobody who is here has them."
 msgstr[0] "这首歌还有 {n} 个文件没有传到，可能在线的人都没有。"
+
+msgid "1/128 Triplet"
+msgstr "1/128 三连音"
 
 msgid "1/16 Triplet"
 msgstr "1/16 三连音"
@@ -41,6 +44,9 @@ msgstr "1/32 三连音"
 
 msgid "1/4 Triplet"
 msgstr "1/4 三连音"
+
+msgid "1/64 Triplet"
+msgstr "1/64 三连音"
 
 msgid "1/8 Triplet"
 msgstr "1/8 三连音"
@@ -2173,6 +2179,9 @@ msgstr "等份"
 msgid "Division"
 msgstr "等份"
 
+msgid "Do not fit {signature}"
+msgstr "不适合 {signature}"
+
 msgid "Do not hear {who}"
 msgstr "不听 {who} 说话"
 
@@ -2584,6 +2593,9 @@ msgstr "现在所有人都能编辑这个轨道的音符和乐器设置。"
 msgid "Everyone who has joined the server can open this project."
 msgstr "加入了服务器的人都能打开这个项目。"
 
+msgid "Exit"
+msgstr "退出"
+
 msgid "Expected a Moss sharing server. Check the address and port."
 msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 
@@ -2922,6 +2934,9 @@ msgstr "频率"
 msgid "Frozen"
 msgstr "已冻结"
 
+msgid "Full Screen"
+msgstr "全屏"
+
 msgid "Functions"
 msgstr "功能"
 
@@ -3173,6 +3188,9 @@ msgstr "听 {who} 说话"
 msgctxt "preset"
 msgid "Held Pulse"
 msgstr "持续脉动"
+
+msgid "Help"
+msgstr "帮助"
 
 msgctxt "preset"
 msgid "Hi-Hat"
@@ -4789,6 +4807,9 @@ msgstr "移动自动化"
 msgid "Move Automation Point"
 msgstr "移动自动化点"
 
+msgid "Move Bundle to Recycle Bin"
+msgstr "将插件包移到回收站"
+
 msgid "Move Bundle to Trash"
 msgstr "将插件包移到废纸篓"
 
@@ -5569,6 +5590,9 @@ msgstr "每个键一样响"
 
 msgid "One of its audio files is damaged."
 msgstr "它的一个音频文件已损坏。"
+
+msgid "One of your changes has a time that no clock shows. Choose File → Save As… and share the new project. Send a new invitation."
+msgstr "你有一项更改的时间不可能存在。请选取“文件 > 保存为…”，共享新的项目，并发送新的邀请。"
 
 msgid "One of {who}’s steps hasn’t been taken back yet. It does not fit together with a step of somebody else. {who}’s Moss takes it back as soon as it is connected and not recording. Until then, regions can be in the wrong place or play twice."
 msgstr "{who} 有一个步骤尚未收回。它与别人的步骤无法合在一起。{who} 的 Moss 连接上并且没有在录音时，会自动收回它。在那之前，片段的位置可能不对，或者会重复播放。"
@@ -8599,6 +8623,9 @@ msgstr "所选片段已静音。请先取消静音。"
 msgid "The selected tracks or regions are gone. Choose others."
 msgstr "所选的轨道或片段已经不在了。请选取其他的。"
 
+msgid "The server cannot read one of your changes. Update Moss, and then connect again."
+msgstr "服务器无法读取你的一项更改。请更新 Moss，然后重新连接。"
+
 msgid "The server file is damaged. Ask a collaborator to upload it again."
 msgstr "服务器上的文件已损坏。请让其他成员重新上传。"
 
@@ -8682,6 +8709,9 @@ msgstr "无法给模板重新命名"
 
 msgid "The template “{name}” comes from a newer version of Moss. Update Moss and try again."
 msgstr "模板“{name}”来自更高版本的 Moss。请更新 Moss，然后再试一次。"
+
+msgid "The template “{name}” is damaged. Move it to the Recycle Bin and save a new one."
+msgstr "模板“{name}”已损坏。请将它移到回收站，然后保存一个新的。"
 
 msgid "The template “{name}” is damaged. Move it to the Trash and save a new one."
 msgstr "模板“{name}”已损坏。请将它移到废纸篓，然后保存一个新的。"
@@ -9815,6 +9845,9 @@ msgstr "宽度"
 msgid "Window"
 msgstr "窗口"
 
+msgid "Windows could not open its file dialog. {error}"
+msgstr "Windows 无法打开文件对话框。{error}"
+
 msgid "Windows keeps this name for itself. Enter another one."
 msgstr "Windows 保留了这个名称。请输入其他名称。"
 
@@ -10886,6 +10919,9 @@ msgstr "这个片段的内容缺失"
 msgid "the destination is full. Remove an audio effect first or choose another strip"
 msgstr "目标通道条已满。请先移除一个音频效果，或选择其他通道条"
 
+msgid "the file is larger than 2 GB"
+msgstr "这个文件超过 2 GB"
+
 msgctxt "lost"
 msgid "the file “{name}”"
 msgstr "文件“{name}”"
@@ -11164,6 +11200,9 @@ msgstr "这些分段是以不同速度录制的，只有片段打开“跟随速
 msgctxt "apart"
 msgid "they are stretched, reversed or follow the tempo differently"
 msgstr "它们的伸展、倒转或跟随速度的设置不同"
+
+msgid "this alternative has a time that no clock shows. Open another alternative first"
+msgstr "这个备选的时间不可能存在。请先打开另一个备选"
 
 msgid "this alternative is not in the project"
 msgstr "项目中没有这个备选"
@@ -12013,6 +12052,9 @@ msgstr "“{name}”已损坏"
 
 msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
 msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is damaged. Move it to the Recycle Bin."
+msgstr "“{name}”已损坏。请将它移到回收站。"
 
 msgid "“{name}” is damaged. Move it to the Trash."
 msgstr "“{name}”已损坏。请将它移到废纸篓。"

@@ -76,7 +76,7 @@ pub use sounds::{
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,
-    Output, Preferences, Setup, TrackState, transposed,
+    Output, Preferences, Setup, Silence, TrackState, transposed,
 };
 pub use take_audition::AuditionedTake;
 pub use templates::{SavingTemplate, Template, TemplateCopy};

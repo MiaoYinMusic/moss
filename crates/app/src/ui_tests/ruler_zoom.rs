@@ -203,6 +203,26 @@ fn escape_brings_the_view_back_and_ends_the_drag(cx: &mut TestAppContext) {
     assert_eq!(r.playhead(), (7 * BAR) as f64);
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_alt_shows_the_zoom_pointer_only_in_the_lanes(cx: &mut TestAppContext) {
+    use gpui::CursorStyle;
+
+    let mut r = Rig::with_punch((BAR, 2 * BAR), cx);
+    let edge = r.in_punch_strip(BAR + T);
+    let lane = r.at(BAR, 1);
+    r.timeline.update(r.cx, |t, cx| {
+        assert_eq!(
+            t.cursor_over(edge, NONE, cx),
+            Some(CursorStyle::ResizeLeftRight)
+        );
+        assert_eq!(t.cursor_over(edge, ZOOM, cx), None);
+        assert_eq!(t.cursor_over(lane, ZOOM, cx), Some(CursorStyle::Crosshair));
+    });
+    r.cx.simulate_click(edge, ZOOM);
+    assert!(!r.transport().punch_is_on);
+}
+
 #[gpui::test]
 fn the_strips_above_the_bar_numbers_do_what_they_did(cx: &mut TestAppContext) {
     let mut r = Rig::with_punch((BAR, 2 * BAR), cx);
@@ -221,8 +241,8 @@ fn the_strips_above_the_bar_numbers_do_what_they_did(cx: &mut TestAppContext) {
 
     let at = r.in_seek_strip(4 * BAR);
     let alt_cmd = Modifiers {
-        platform: true,
-        ..ALT
+        alt: true,
+        ..MOUSE_COMMAND
     };
     r.hold(at, alt_cmd);
     r.move_to(at + way(0.0, 50.0), alt_cmd);

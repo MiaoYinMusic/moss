@@ -4,7 +4,11 @@ use std::fs;
 
 use super::project_folder::Scratch;
 use super::*;
-use crate::{ChangeId, ChangeKind, EditError};
+use crate::change::{LATEST, Write};
+use crate::{ChangeId, ChangeKind, EditError, Field, Loop, UndoScope, Value};
+
+const END: u64 = Clock::END;
+const MOST_AHEAD: u64 = Clock::MOST_AHEAD;
 
 #[test]
 fn an_existing_large_local_step_can_still_be_undone() {
@@ -225,4 +229,212 @@ fn the_combined_undo_limit_counts_which_actions_went() {
         ));
         assert_eq!(undo(size, together).unwrap(), size);
     }
+}
+
+/// A change with any time that a Moss reads.
+fn change_at(time: u64) -> Change {
+    let mut dan = editor(3);
+    dan.rename_project("Song").unwrap();
+    let mut change = dan.unsent().last().unwrap().clone();
+    change.id.time = time;
+    Change::from_bytes(&change.to_bytes()).unwrap()
+}
+
+/// Also after each start, because the change is in the log from then on.
+#[test]
+fn a_change_from_the_end_of_time_leaves_the_song_editable() {
+    for time in [LATEST, LATEST - 1] {
+        let scratch = Scratch::new("end-of-time");
+        let path = scratch.project();
+        let mut anna = Editor::create(&path, person(0)).unwrap();
+        anna.receive([(1, change_at(time))]).unwrap();
+        for name in ["Guitar", "Voice"] {
+            anna.add_track(TrackKind::Audio, name, None).unwrap();
+        }
+        // The same in another alternative, which is not open.
+        let elsewhere = ChangeId::from_bytes([1; 16]);
+        let mut there = change_at(time);
+        there.id.session += 1;
+        anna.receive([(2, there.pack(elsewhere))]).unwrap();
+        drop(anna);
+
+        let (mut anna, repair) = Editor::open(&path, person(0)).unwrap();
+        assert!(repair.is_none());
+        anna.add_track(TrackKind::Audio, "Bass", None).unwrap();
+        assert_eq!(anna.project().track_count(), 3);
+        assert_eq!(anna.project().name, "Song");
+    }
+}
+
+/// Whether the clocks follow such a change or not, whoever knows an edit wins over it.
+#[test]
+fn the_later_edit_wins_after_a_change_from_any_time() {
+    let far = [
+        LATEST,
+        LATEST - 2,
+        END + 2 * MOST_AHEAD,
+        END + MOST_AHEAD + 1,
+    ];
+    let near = [END + MOST_AHEAD, END + MOST_AHEAD - 1, END + 1, END];
+    for time in far.into_iter().chain(near) {
+        let mut band = Band::new(2);
+        let track = band.editors[0].audio_track();
+        band.sync_all();
+        band.server.push(change_at(time));
+        band.sync_all();
+        for round in 0..4 {
+            for index in [0, 1, 1] {
+                let name = format!("{} {round}", NAMES[index]);
+                let e = &mut band.editors[index];
+                e.rename_track(track, &name).unwrap();
+                e.rename_track(track, &format!("{name} again")).unwrap();
+                band.sync_all();
+                let now = &band.editors[0].project().track(track).unwrap().name;
+                assert_eq!(*now, format!("{name} again"), "after {time}");
+            }
+        }
+    }
+}
+
+/// Ben is some edits ahead, and only his clock reaches the change when it comes.
+#[test]
+fn the_clock_follows_the_same_changes_in_any_order() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.server.push(change_at(END));
+    band.sync_all();
+    for _ in 0..5 {
+        band.editors[1].audio_track();
+    }
+    band.sync(0);
+    let mut change = change_at(END + MOST_AHEAD + 4);
+    change.id.session += 1;
+    change.writes = vec![Write {
+        object: track.0,
+        field: Field::NAME,
+        value: "Zero".into(),
+        origin: None,
+    }];
+    band.server.push(change);
+    band.sync(0);
+    // Now Anna gets the edits of Ben, and then she is as far as he is.
+    band.sync(1);
+    band.sync(0);
+    band.editors[0].rename_track(track, "Half").unwrap();
+    band.sync_all();
+    let now = &band.editors[1].project().track(track).unwrap().name;
+    assert_eq!(now, "Half");
+    for name in ["One", "Two", "Three"] {
+        band.editors[1].rename_track(track, name).unwrap();
+    }
+    band.sync_all();
+    band.editors[0].rename_track(track, "Four").unwrap();
+    band.sync_all();
+    let now = &band.editors[1].project().track(track).unwrap().name;
+    assert_eq!(now, "Four");
+}
+
+#[test]
+fn only_what_a_change_from_the_end_of_time_has_written_stays() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.editors[0].rename_track(track, "Bass").unwrap();
+    band.sync_all();
+    let mut change = change_at(LATEST);
+    let all = band.editors[0].document().objects();
+    let all = all.flat_map(|(object, record)| {
+        record.entries().map(move |(field, entry)| Write {
+            object,
+            field,
+            value: entry.value.clone(),
+            origin: None,
+        })
+    });
+    change.writes = all.collect();
+    band.server.push(change);
+    // One of them has not heard of it yet.
+    band.editors[1].rename_track(track, "Kick").unwrap();
+    band.sync_all();
+    for index in [0, 1] {
+        let e = &mut band.editors[index];
+        e.rename_track(track, "Snare").unwrap();
+        // Nothing came of that, and what is there now is not from this person.
+        assert!(e.undo(UndoScope::Edits).is_err());
+        let new = e.audio_track();
+        e.rename_track(new, "Hat").unwrap();
+        e.undo(UndoScope::Edits).unwrap();
+        e.redo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        let project = band.editors[index].project();
+        assert_eq!(project.track(track).unwrap().name, "Bass");
+        assert_eq!(project.track(new).unwrap().name, "Hat");
+    }
+}
+
+/// Moss does some things by itself until they are done, and looks in each moment. What cannot be
+/// done must not fill the history of everybody.
+#[test]
+fn nothing_is_written_that_a_change_from_the_end_of_time_keeps_as_it_is() {
+    let mut e = editor(0);
+    let track = e.synth_track("Piano");
+    let clip = e.chords(track, 0, BAR);
+    let slot = e.project().slots(track)[0].id;
+    e.loop_clips(&[clip], Loop::UntilNext).unwrap();
+    let mut change = change_at(LATEST);
+    let write = |object, field, value| Write {
+        object,
+        field,
+        value,
+        origin: None,
+    };
+    change.writes = vec![
+        write(clip.0, Field::RIGHT, Value::Unset),
+        write(slot.0, Field::OUTPUT_NAMES, "Room".into()),
+        write(track.0, Field::NAME, "Bass".into()),
+    ];
+    e.receive([(1, change)]).unwrap();
+    assert!(!e.project().open_loops.is_empty());
+    let count = e.unsent().count();
+    for _ in 0..3 {
+        e.save_loop_edges().unwrap();
+        e.set_output_names(slot, &["Main".into()]).unwrap();
+        e.rename_track(track, "Snare").unwrap();
+    }
+    assert_eq!(e.unsent().count(), count);
+    assert_eq!(e.project().track(track).unwrap().name, "Bass");
+    // What else belongs to the same edit goes on.
+    e.group("Both", |e| {
+        e.rename_track(track, "Snare")?;
+        e.set_volume(track, -3.0)
+    })
+    .unwrap();
+    assert_eq!(e.unsent().count(), count + 1);
+    e.undo(UndoScope::Edits).unwrap();
+    check(&e);
+}
+
+/// Each alternative is later than the one in which it begins, or nobody finds it again.
+#[test]
+fn no_alternative_begins_in_one_from_the_end_of_time() {
+    let scratch = Scratch::new("end-of-time-alternative");
+    let mut ben = Editor::create(&scratch.0.join("Ben.moss"), person(1)).unwrap();
+    let slow = ben.new_alternative("Slow").unwrap();
+    let mut late = ben.unsent().find(|it| it.id == slow).unwrap().clone();
+    late.id.time = LATEST;
+    let slow = late.id;
+
+    let path = scratch.project();
+    let mut anna = Editor::create(&path, person(0)).unwrap();
+    anna.receive([(1, late)]).unwrap();
+    anna.open_alternative(slow).unwrap();
+    let error = anna.new_alternative("Slower").unwrap_err();
+    assert!(error.to_string().contains("no clock shows"), "{error}");
+    // What she does goes on in there, also after a new start.
+    let track = anna.audio_track();
+    drop(anna);
+    let (mut anna, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert_eq!((repaired, anna.alternative()), (None, slow));
+    assert!(anna.project().track(track).is_some());
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    anna.new_alternative("Slower").unwrap();
 }

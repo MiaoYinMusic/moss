@@ -76,11 +76,15 @@ pub(super) fn events(project: &Project, source: SourceId) -> (Vec<NewNote>, Vec<
 }
 
 pub(super) fn nothing(rig: &mut Rig) {
+    let key = if cfg!(target_os = "macos") {
+        "⇧R"
+    } else {
+        "Shift+R"
+    };
     assert_eq!(
         rig.capture_midi().unwrap_err().to_string(),
         format!(
-            "Nothing to capture. Play a software instrument while the song plays, then press {}.",
-            crate::wording::CAPTURE_KEY
+            "Nothing to capture. Play a software instrument while the song plays, then press {key}."
         )
     );
 }

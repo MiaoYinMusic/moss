@@ -861,7 +861,7 @@ impl Render for BounceDialog {
                 }
             }))
             // Musical Typing would play the others.
-            .on_key_down(|_, _, cx| cx.stop_propagation());
+            .on_key_down(|event, _, cx| widgets::keep_key(&event.keystroke, cx));
         div()
             .absolute()
             .inset_0()

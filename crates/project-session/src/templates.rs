@@ -179,6 +179,12 @@ impl Template {
             FolderError::InUse(_) => {
                 format!("The template “{name}” is open as a project. Close it and try again.")
             }
+            FolderError::Damaged(_) | FolderError::NotAProject(_) if cfg!(windows) => {
+                format!(
+                    "The template “{name}” is damaged. Move it to the Recycle Bin \
+                     and save a new one."
+                )
+            }
             FolderError::Damaged(_) | FolderError::NotAProject(_) => format!(
                 "The template “{name}” is damaged. Move it to the Trash and save a new one."
             ),

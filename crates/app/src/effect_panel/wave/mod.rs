@@ -589,8 +589,11 @@ impl Panel {
             let is_free = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
             return is_free && self.browser.has_focus(w, cx) && self.preset_key(event, w, cx);
         }
-        // As the tabs in other windows of the Mac.
-        if key.key == "tab" && key.modifiers.control && self.is_wave() {
+        if key.key == "tab"
+            && key.modifiers.control
+            && (cfg!(target_os = "macos") || !key.modifiers.alt && !key.modifiers.platform)
+            && self.is_wave()
+        {
             let pages = [Page::Sound, Page::Effects, Page::Matrix];
             let now = pages.iter().position(|page| *page == self.wave.page);
             let on = if key.modifiers.shift { 2 } else { 1 };

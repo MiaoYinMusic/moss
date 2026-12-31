@@ -122,9 +122,7 @@ fn new_track_keys(cx: &mut TestAppContext) {
         // Only plain keys count: ⌘S saves, and is off in a dialog.
         r.open_cards(place);
         let keys = ["cmd-s", "ctrl-s", "alt-s", "cmd-a", "cmd-b"];
-        // On Linux, Ctrl+Alt+S stands for ⌥⌘S as well, which makes a track in an empty song.
-        let is_other = |key: &str| cfg!(target_os = "linux") && key == "ctrl-s";
-        for key in keys.into_iter().filter(|key| !is_other(key)) {
+        for key in keys {
             r.makes_none(|r| r.press(key, false));
         }
         assert_eq!(r.chosen_card(), Some(0));
@@ -163,6 +161,22 @@ fn new_track_keys(cx: &mut TestAppContext) {
         let input = (r.document).read_with(r.cx, |w, _| w.session().track_input(new));
         assert_eq!(input.to_string(), "Input 2", "{place:?}");
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn shift_a_makes_one_audio_track_and_does_not_choose_a_card(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_cards(Place::Dialog);
+    r.makes_none(|r| r.press("alt-cmd-a", false));
+    assert_eq!(r.chosen_card(), Some(0));
+    r.press("escape", false);
+    r.frames();
+
+    r.open_cards(Place::EmptySong);
+    let audio = r.makes_one(|r| r.press("alt-cmd-a", false));
+    assert_eq!(r.kind(audio), TrackKind::Audio);
+    r.makes_none(|r| r.press("alt-cmd-a", true));
 }
 
 /// Nobody needs the pointer for the setting of a card or for the details.

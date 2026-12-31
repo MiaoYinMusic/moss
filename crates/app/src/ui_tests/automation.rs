@@ -132,6 +132,12 @@ impl Rig<'_> {
             .update(|window, cx| shell.update(cx, |shell, cx| shell.labels(popup, window, cx)))
     }
 
+    pub(super) fn keys_in_menu(&mut self, popup: Popup) -> Vec<String> {
+        let shell = self.shell.clone();
+        self.cx
+            .update(|window, cx| shell.update(cx, |shell, cx| shell.keys(popup, window, cx)))
+    }
+
     pub(super) fn choose(&mut self, popup: Popup, label: &'static str) {
         self.open_menu(popup);
         self.click_widget(label);
@@ -169,12 +175,20 @@ impl Rig<'_> {
     }
 }
 
-/// Runs a test of the window again in a process for each language, where the Wave Synth is
-/// offered: the other tests must not see it. Returns whether this is such a process.
+/// The same with the Wave Synth, which the other tests must not see.
 pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
-    const CHILD: &str = "MOSS_TEST_WAVE_SYNTH";
-    if let Ok(language) = std::env::var(CHILD) {
+    let is_child = speaks(test, languages);
+    if is_child {
         moss_project_session::offer_wave_synth();
+    }
+    is_child
+}
+
+/// Runs a test of the window again in a process for each language. Returns whether this is
+/// such a process.
+pub(super) fn speaks(test: &str, languages: &[&str]) -> bool {
+    const CHILD: &str = "MOSS_TEST_LANGUAGE";
+    if let Ok(language) = std::env::var(CHILD) {
         assert!(words::start(&language));
         return true;
     }
@@ -736,8 +750,8 @@ fn a_key_for_the_menus_does_not_answer_the_question(cx: &mut TestAppContext) {
         cx.set_menus(menus);
     });
     r.ride();
-    // Moss, File, Edit: Undo, Undo History, Cut.
-    r.cx.simulate_keystrokes("f10 right right down down enter");
+    // File, Edit: Undo, Undo History, Cut.
+    r.cx.simulate_keystrokes("f10 right down down enter");
     assert!(r.asks());
     r.cx.simulate_keystrokes("enter enter");
     assert!(r.asks());
@@ -1022,6 +1036,59 @@ fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppCo
     let point = r.on_curve(lane, 2 * BEAT, value);
     r.double_click(point);
     assert_eq!(r.ticks(VOLUME), [0, 6 * BEAT]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_point_without_changing_other_points(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, 0.), (2 * BEAT, 0.)]);
+    let a = r.on_curve(lane, BEAT, 0.);
+    let b = r.on_curve(lane, 2 * BEAT, 0.);
+    r.click(a);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 2 * BEAT]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(b, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    // Twice in quick succession selects it and takes it out again. It is no double-click.
+    r.cx.simulate_click(b, Modifiers::control());
+    r.second_click_with(b, Modifiers::control());
+    assert_eq!(r.ticks(PAN), [BEAT, 2 * BEAT]);
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    r.right_click(b);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
+/// The Menu key does not know that of a point yet, and that of the track would be the wrong one.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_does_not_open_the_menu_of_the_track_for_a_point(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, 0.)]);
+    let point = r.on_curve(lane, BEAT, 0.);
+    r.click(point);
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_dragging_a_range_keeps_the_points_already_selected(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.25), (2 * BEAT, 0.25), (4 * BEAT, 0.5)]);
+    let a = r.on_curve(lane, BEAT, -0.25);
+    let from = r.on_curve(lane, 5 * BEAT, -0.9);
+    let to = r.on_curve(lane, 3 * BEAT, -0.9);
+    r.click(a);
+    r.modified_drag(from, to, Modifiers::control());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 4 * BEAT]);
+    assert_eq!(r.shell(|s| s.open_popup), None);
 }
 
 #[gpui::test]
@@ -1413,6 +1480,28 @@ fn a_fast_option_pencil_stroke_holds_each_grid_step(cx: &mut TestAppContext) {
     }
 }
 
+/// As long as a beat, and not as a triplet that has no lines there.
+#[gpui::test]
+fn the_steps_of_the_option_pencil_are_beats_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.edit(|e| e.set_signature(0, TimeSignature::new(6, 8)).unwrap());
+    r.timeline.update(r.cx, |t, _| t.grid.division = 12);
+    let lane = r.pan_lane();
+    r.click_widget("tool-pencil");
+    let eighth = BEAT / 2;
+    let at = r.on_curve(lane, eighth + eighth / 4, 0.75);
+    r.modified_drag(at, at + point(px(1.), px(0.)), Modifiers::alt());
+    let curve = r.project(|p| p.curve(PAN).unwrap().clone());
+    for (tick, value) in [
+        (eighth - 1, 0.),
+        (eighth, 0.75),
+        (2 * eighth - 1, 0.75),
+        (2 * eighth, 0.),
+    ] {
+        close(curve.at(tick as f64), value);
+    }
+}
+
 #[gpui::test]
 fn cut_after_pasting_automation_leaves_chords_and_tempo_alone(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -1586,7 +1675,8 @@ fn take_lanes_come_before_automation_and_both_work(cx: &mut TestAppContext) {
     });
     r.cx.run_until_parked();
     let below = r.at(BEAT, 2);
-    r.cx.simulate_keystrokes("alt-f a");
+    r.press("alt-f", false);
+    r.press("a", false);
     r.triangle(1);
     let lane = r.lanes(1)[1];
     // The drums already there become the first of three takes.

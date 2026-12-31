@@ -134,19 +134,22 @@ impl PianoRoll {
         &mut self,
         kind: ControlKind,
         at: Pt,
+        pick: bool,
         cx: &mut Context<Self>,
     ) {
         self.cancel(cx);
         self.selected.clear();
         self.strip.is_active = true;
         // Beside the events, the selection stays: they are easy to miss.
-        let events = match self.under_strip(kind, at) {
-            Under::Event(event) => vec![event],
-            Under::Press(press, _) => press.events,
-            Under::Line | Under::Nothing => Vec::new(),
-        };
-        if !events.is_empty() && !events.iter().any(|c| self.strip.selected.contains(&c.id)) {
-            self.strip.selected = events.iter().map(|c| c.id).collect();
+        if pick {
+            let events = match self.under_strip(kind, at) {
+                Under::Event(event) => vec![event],
+                Under::Press(press, _) => press.events,
+                Under::Line | Under::Nothing => Vec::new(),
+            };
+            if !events.is_empty() && !events.iter().any(|c| self.strip.selected.contains(&c.id)) {
+                self.strip.selected = events.iter().map(|c| c.id).collect();
+            }
         }
         self.strip.menu = Some(Menu::Commands(at));
         cx.notify();
@@ -298,6 +301,7 @@ impl PianoRoll {
         kind: ControlKind,
         p: Pt,
         m: Modifiers,
+        cx: &App,
     ) -> Option<CursorStyle> {
         let drag = match self.gesture.as_ref().map(|g| &g.drag) {
             Some(Drag::Strip(drag)) => Some(drag),
@@ -317,12 +321,14 @@ impl PianoRoll {
         if !self.editable() {
             return None;
         }
-        match self.under_strip(kind, p) {
-            _ if kind != PEDAL && self.draws(m) => Some(CursorStyle::Crosshair),
+        let under = self.under_strip(kind, p);
+        let draws = self.draws_in_strip(&under, m, cx);
+        match under {
+            _ if kind != PEDAL && draws => Some(CursorStyle::Crosshair),
             Under::Press(_, Some(_)) => Some(CursorStyle::ResizeLeftRight),
             Under::Press(_, None) | Under::Event(_) => Some(CursorStyle::OpenHand),
             Under::Line => Some(CursorStyle::PointingHand),
-            Under::Nothing if self.draws(m) => Some(CursorStyle::Crosshair),
+            Under::Nothing if draws => Some(CursorStyle::Crosshair),
             Under::Nothing => None,
         }
     }

@@ -91,6 +91,9 @@ impl InstrumentPreset {
                 Unreadable::Newer => format!(
                     "“{name}” comes from a newer version of Moss. Update Moss and try again."
                 ),
+                Unreadable::Damaged if cfg!(windows) => {
+                    format!("“{name}” is damaged. Move it to the Recycle Bin.")
+                }
                 Unreadable::Damaged => format!("“{name}” is damaged. Move it to the Trash."),
                 Unreadable::Closed => {
                     format!("Moss couldn’t read “{name}”. Check the permissions of its file.")

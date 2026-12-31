@@ -114,8 +114,7 @@ pub fn star(
         .tooltip(widgets::tip(tip))
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            // With this key it is the click of the right button.
-            if !event.modifiers().control {
+            if widgets::is_primary_click(event.modifiers()) {
                 toggle(event, window, cx);
             }
         })
@@ -407,7 +406,7 @@ impl Render for FavoritesMenu {
             .key_context("TextField")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.menu_key(event, window, cx);
-                cx.stop_propagation();
+                widgets::keep_key(&event.keystroke, cx);
             }))
             .child(body)
             .when_some(self.error.clone(), |menu, error| {

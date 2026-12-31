@@ -61,7 +61,8 @@ pub use parameters::gestures::{ParameterEdit, TimedEdit};
 pub use parameters::{MAX_PARAMETERS, ParameterInfo};
 pub use plugin_info::{AudioConfig, Format, PluginId, PluginInfo, PluginKind};
 pub use process::{
-    Health, KeyPress, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
+    Health, KeyPress, MAX_STATE, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime,
+    wait_for,
 };
 
 /// Loads a plug-in into this process, which it can take down. Moss never does that. The

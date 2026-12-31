@@ -666,6 +666,41 @@ impl AudioEditor {
 
     // ---- the pointer -------------------------------------------------------
 
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gesture.is_some() || self.pitch.drag.is_some() {
+            return;
+        }
+        let lane = self.areas.lane;
+        if let Some(region) = self.pitch_region().filter(|_| self.pitch_mode()) {
+            let x = self.x((region.clip.start as f64 + region.clip.end() as f64) / 2.0);
+            let note = region
+                .notes()
+                .find(|note| self.pitch.selected.contains(&note.from));
+            let at = note.map_or(point(x, lane.center().y), |note| {
+                self.bar(region, note, 0).center()
+            });
+            let at = crate::app_menu::menu_position(at, self.waves());
+            cx.emit(OpenMenu {
+                popup: Popup::Pitch,
+                at,
+            });
+            return;
+        }
+        let marker = self.marker.filter(|(clip, _)| self.is_selected(*clip));
+        let region = marker
+            .and_then(|(clip, _)| self.region(clip))
+            .or_else(|| self.selected_regions().next())
+            .or_else(|| self.regions().first());
+        let Some(region) = region else { return };
+        let x = match marker {
+            Some((_, frame)) => self.x(region.tick_of(&region.flex, frame)),
+            None => self.x((region.clip.start as f64 + region.clip.end() as f64) / 2.0),
+        };
+        let at = crate::app_menu::menu_position(point(x, lane.center().y), lane);
+        self.show_region_menu(region.clip.id, marker, None, at, window, cx);
+    }
+
     /// As in the tracks area.
     pub fn press_for_menu(
         &mut self,
@@ -687,6 +722,19 @@ impl AudioEditor {
         let clip = region.clip.id;
         let marker = self.marker_at(region, at).map(|frame| (clip, frame));
         let hit = self.hit_at(region, at).map(|frame| (clip, frame));
+        self.show_region_menu(clip, marker, hit, at, window, cx);
+        true
+    }
+
+    fn show_region_menu(
+        &mut self,
+        clip: ClipId,
+        marker: Option<(ClipId, i64)>,
+        hit: Option<(ClipId, i64)>,
+        at: Pt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus.focus(window, cx);
         self.marker = marker;
         if !self.is_selected(clip) {
@@ -698,7 +746,6 @@ impl AudioEditor {
         let popup = Popup::Audio { marker, hit };
         cx.emit(OpenMenu { popup, at });
         cx.notify();
-        true
     }
 
     fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
@@ -736,10 +783,10 @@ impl AudioEditor {
             if is_first {
                 self.first_click = marker;
             }
-            if m.shift || !self.is_selected(clip) {
+            let extend = widgets::adds_to_selection(m);
+            if extend || !self.is_selected(clip) {
                 // The first press only says which region is meant.
                 self.marker = None;
-                let extend = m.shift;
                 return cx.emit(AudioEvent::Select { clip, extend });
             }
             if let (Some((clip, frame)), false) = (marker, is_first)
@@ -914,13 +961,14 @@ impl AudioEditor {
 
     // ---- the keyboard and the view -----------------------------------------
 
-    /// To the grid that was chosen here, and to the finest lines if none was.
+    /// To the grid that was chosen here, and to the division if none was. A division counts
+    /// even where it has no lines, as with Q in the Tracks area.
     fn quantize(&mut self, cx: &mut Context<Self>) {
         let Some(c) = &self.content else { return };
         let start = self.selected_regions().next().map(|r| r.clip.start);
         let signature = c.bars.at(start.unwrap_or(0).max(0)).signature;
         let grid = match self.grid.snap {
-            Snap::Smart => self.grid.division_length(),
+            Snap::Smart | Snap::Division => self.grid.division_length(),
             _ => self.grid.step(signature, self.viewport.ticks_per_px()),
         };
         cx.emit(AudioEvent::Quantize(grid));
@@ -954,13 +1002,15 @@ impl AudioEditor {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
         let key = event.keystroke.key.as_str();
         let modifiers = as_mac(event.keystroke.modifiers);
-        // A Mac has always let Control pass here. On Linux it stands for keys of other commands.
-        let is_for_others = cfg!(target_os = "linux") && modifiers.control;
+        let is_for_others = !cfg!(target_os = "macos") && modifiers.control;
         if self.pitch_mode() && !is_for_others && self.pitch_key(key, modifiers, cx) {
             cx.stop_propagation();
             return;
@@ -1004,14 +1054,15 @@ impl AudioEditor {
             .scrolled_at
             .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
         if paused || event.touch_phase == TouchPhase::Started {
-            self.scroll_zoom = event.modifiers.control && event.modifiers.alt;
+            self.scroll_zoom = widgets::wheel_zooms(event.modifiers);
         }
         self.scrolled_at = Some(Instant::now());
         let delta = event.delta.pixel_delta(px(20.0));
         let extent = self.extent();
         if self.scroll_zoom {
             let x = (event.position.x - self.areas.lane.left()).into();
-            self.viewport.zoom_by_way(x, delta.y.into(), extent);
+            self.viewport
+                .zoom_by_way(x, widgets::wheel_zoom(event), extent);
         } else {
             if self.pitch_mode() {
                 self.pitch.centre =

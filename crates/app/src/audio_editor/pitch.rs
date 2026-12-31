@@ -302,7 +302,7 @@ impl AudioEditor {
                 });
                 return true;
             }
-            if m.shift && !m.alt && !menu {
+            if widgets::adds_to_selection(m) && !m.alt && !menu {
                 if !self.pitch.selected.insert(n.from) {
                     self.pitch.selected.remove(&n.from);
                 }
@@ -311,7 +311,7 @@ impl AudioEditor {
             if !self.pitch.selected.contains(&n.from) {
                 self.pitch.selected = BTreeSet::from([n.from]);
             }
-        } else if !m.shift && !menu {
+        } else if !widgets::adds_to_selection(m) && !menu {
             self.pitch.selected.clear();
         }
         if menu {
@@ -483,7 +483,10 @@ impl AudioEditor {
                 self.pitch.scissors = false;
                 self.cancel(cx)
             }
-            (false, false, "i") => self.pitch.scissors = !self.pitch.scissors,
+            // On a PC, Shift+I is Input Monitoring.
+            (false, false, "i") if cfg!(target_os = "macos") || !m.shift => {
+                self.pitch.scissors = !self.pitch.scissors;
+            }
             (false, true, "up" | "down") => self.pitch_command(
                 PitchAction::Shift(
                     if key == "up" { 1 } else { -1 } * if m.shift { 1200 } else { 100 },
@@ -493,8 +496,10 @@ impl AudioEditor {
             (false, true, "left" | "right") => {
                 if let Some(n) = self.chosen_notes(false).first() {
                     let at = r.tick_of(&r.flex, n.from as i64);
-                    let dt =
-                        self.grid.division_length() as f64 * if key == "right" { 1. } else { -1. };
+                    let signature =
+                        (self.content.as_ref()).map(|c| c.bars.at(at as Ticks).signature);
+                    let division = self.grid.division_in(signature.unwrap_or_default());
+                    let dt = division as f64 * if key == "right" { 1. } else { -1. };
                     let d = (r.heard_at(at + dt) - r.heard_at(at)).round() as i64;
                     self.pitch_command(PitchAction::Move(d, d, all), cx);
                 }

@@ -747,39 +747,41 @@ impl From<Automated> for ObjectId {
     }
 }
 
-/// Whether a control stays down during all of this time.
-fn stays(p: &Project, of: Automated, fixed: bool, time: (Ticks, Ticks), down: f64) -> bool {
-    let is_down = |v: f64| match of {
-        Automated::Mute(_) => v >= down,
-        _ => v <= down,
-    };
+impl Automated {
+    /// Whether nothing passes a mute, a fader or a send that stands there.
+    pub fn is_shut_at(self, value: f64) -> bool {
+        match self {
+            Automated::Mute(_) => value >= 0.5,
+            _ => value <= MIN_VOLUME_DB,
+        }
+    }
+}
+
+/// Whether a mute, a fader or a send is shut during all of this time.
+fn stays_shut(p: &Project, of: Automated, (from, to): (Ticks, Ticks)) -> bool {
+    let is_shut = |value| of.is_shut_at(value);
     let Some(curve) = p.heard_curve(of) else {
-        return fixed;
+        return p.fixed_value(of).is_some_and(is_shut);
     };
-    let (from, to) = time;
-    is_down(curve.at(from as f64))
-        && is_down(curve.at((to - 1) as f64))
+    is_shut(curve.at(from as f64))
+        && is_shut(curve.at((to - 1) as f64))
         && (curve.points().iter())
             .filter(|p| (from + 1..to).contains(&p.0))
-            .all(|p| is_down(p.1))
+            .all(|p| is_shut(p.1))
+}
+
+fn why_muted(p: &Project, id: TrackId) -> &'static str {
+    match p.heard_curve(Automated::Mute(id)) {
+        Some(_) => "muted by automation",
+        None => "muted",
+    }
 }
 
 impl Project {
     /// Why nothing leaves a strip, not even to a pre-fader send.
     pub fn muted_during(&self, id: TrackId, time: (Ticks, Ticks)) -> Option<&'static str> {
-        let p = self;
-        let of = Automated::Mute(id);
-        let muted = p.track(id).is_some_and(|t| t.muted);
-        stays(p, of, muted, time, 0.5).then(|| match p.heard_curve(of) {
-            Some(_) => "muted by automation",
-            None => "muted",
-        })
+        stays_shut(self, Automated::Mute(id), time).then(|| why_muted(self, id))
     }
-}
-
-fn is_down(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> bool {
-    let down = p.track(id).is_some_and(|t| t.volume_db <= MIN_VOLUME_DB);
-    stays(p, Automated::Volume(id), down, time, MIN_VOLUME_DB)
 }
 
 type Why = (TrackId, &'static str);
@@ -788,20 +790,39 @@ impl Project {
     /// Why nothing of a region reaches Stereo Out, and at which strip.
     pub fn silent_path(&self, track: TrackId, time: (Ticks, Ticks)) -> Option<Why> {
         let mut why = None;
-        let heard = arrives(self, track, time, false, &mut BTreeSet::new(), &mut why);
+        let is_shut = |of| stays_shut(self, of, time);
+        let heard = arrives(self, track, &is_shut, false, &mut BTreeSet::new(), &mut why);
         (!heard).then_some(why).flatten()
+    }
+
+    /// The muted stack around a track that keeps it from being heard. A Folder Stack shuts all
+    /// strips in it. What is in a Summing Stack can also go somewhere else, and is heard there.
+    /// `is_shut` says it of mutes and sends as they are now. Faders do not count.
+    pub fn silencing_stack(
+        &self,
+        track: TrackId,
+        is_shut: impl Fn(Automated) -> bool,
+    ) -> Option<TrackId> {
+        let is_muted = |id: &TrackId| is_shut(Automated::Mute(*id));
+        let stack = self.ancestors(track).find(is_muted)?;
+        let is_shut = |of| !matches!(of, Automated::Volume(_)) && is_shut(of);
+        let is_heard = |id| arrives(self, id, &is_shut, false, &mut BTreeSet::new(), &mut None);
+        let is_silent = self.remote_faders(track).any(|id| is_muted(&id))
+            || !self.controlled_strips(track).into_iter().any(is_heard);
+        is_silent.then_some(stack)
     }
 
     /// An export also needs the sound that drives an effect in the mix.
     pub fn needed_in_mix(&self, track: TrackId, time: (Ticks, Ticks)) -> bool {
-        arrives(self, track, time, true, &mut BTreeSet::new(), &mut None)
+        let is_shut = |of| stays_shut(self, of, time);
+        arrives(self, track, &is_shut, true, &mut BTreeSet::new(), &mut None)
     }
 }
 
 fn arrives(
     p: &Project,
     id: TrackId,
-    time: (Ticks, Ticks),
+    is_shut: &dyn Fn(Automated) -> bool,
     detectors: bool,
     seen: &mut BTreeSet<TrackId>,
     why: &mut Option<Why>,
@@ -815,13 +836,13 @@ fn arrives(
     }
     // These take their part of the instrument in front of this strip.
     for (_, bus) in p.output_buses(id) {
-        if arrives(p, bus, time, detectors, seen, why) {
+        if arrives(p, bus, is_shut, detectors, seen, why) {
             return true;
         }
     }
     let strips = || std::iter::once(id).chain(p.remote_faders(id));
-    if let Some(found) = strips().find_map(|f| Some((f, p.muted_during(f, time)?))) {
-        why.get_or_insert(found);
+    if let Some(f) = strips().find(|&f| is_shut(Automated::Mute(f))) {
+        why.get_or_insert((f, why_muted(p, f)));
         return false;
     }
     // The detector hears the mute, but taps the signal before the fader.
@@ -830,24 +851,23 @@ fn arrives(
             !slot.bypassed
                 && slot.side_chain == Some(id)
                 && p.heard_side_chain(slot).is_some()
-                && arrives(p, slot.track, time, detectors, seen, why)
+                && arrives(p, slot.track, is_shut, detectors, seen, why)
         })
     {
         return true;
     }
-    let down = strips().find(|&f| is_down(p, f, time));
+    let down = strips().find(|&f| is_shut(Automated::Volume(f)));
     if let Some(f) = down {
         why.get_or_insert((f, "fader at −∞"));
     }
     let output = p.track(id).and_then(|t| t.output);
     let sends = p.sends(id).iter().filter(|send| {
-        let silent = send.level_db <= MIN_VOLUME_DB;
         !send.bypassed
             && (down.is_none() || send.tap == Tap::PreFader)
-            && !stays(p, Automated::Level(send.id), silent, time, MIN_VOLUME_DB)
+            && !is_shut(Automated::Level(send.id))
     });
     for to in (output.filter(|_| down.is_none()).into_iter()).chain(sends.map(|s| s.to)) {
-        if arrives(p, to, time, detectors, seen, why) {
+        if arrives(p, to, is_shut, detectors, seen, why) {
             return true;
         }
     }
