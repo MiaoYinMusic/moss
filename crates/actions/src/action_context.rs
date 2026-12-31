@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use moss_project_model::{
-    Bars, ChordId, Clip, ClipId, Editor, FileHash, MarkerId, Project, Retiming, SongSectionId,
-    Ticks, Track, TrackId, TrackKind,
+    Bars, ChordId, Clip, ClipId, EditError, Editor, FileHash, MarkerId, Project, Retiming,
+    SongSectionId, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::{Analysis, FileState, instrument_presets::InstrumentPresets};
 use schemars::JsonSchema;
@@ -219,6 +219,11 @@ impl ActionContext<'_> {
     }
 
     pub fn regions(&mut self, wanted: &Regions) -> Result<Chosen, Problem> {
+        if matches!(wanted, Regions::Word(word) if word == "selected") {
+            for &id in &self.pointing.regions {
+                self.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
+            }
+        }
         let track = wanted
             .track()
             .map(|t| self.track(t).map(|v| v.id))

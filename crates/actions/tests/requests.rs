@@ -327,6 +327,93 @@ fn problems_tell_what_to_do() {
     }
 }
 
+fn two_selected_regions() -> (ActionRunner, Rig, Pointing) {
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("Band");
+    let setup = request(json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar"},
+        {"do":"add_region","track":"Keys","at":"2","length":"1 bar"}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let pointing = Pointing {
+        regions: rig.project().clips().map(|clip| clip.id).collect(),
+        ..Default::default()
+    };
+    (desk, rig, pointing)
+}
+
+#[test]
+fn deleting_a_selected_region_rolls_back_the_request() {
+    let (mut desk, mut rig, pointing) = two_selected_regions();
+    let first = desk.look(&rig, &pointing)["tracks"][0]["regions"][0]["id"].clone();
+    let steps = rig.history().len();
+    let edit = request(json!([
+        {"do":"delete_regions","regions":first},
+        {"do":"set_region","regions":"selected","mute":true}
+    ]));
+    let error = desk.perform(&mut rig, &pointing, &edit).unwrap_err();
+    assert_eq!(
+        error.text,
+        "action 2: set_region: this region has been deleted"
+    );
+    for id in pointing.regions {
+        assert!(!rig.project().clip(id).unwrap().muted);
+    }
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn an_edit_refuses_regions_missing_from_the_saved_selection() {
+    let (mut desk, mut rig, pointing) = two_selected_regions();
+    let set_mute = |mute| request(json!([{"do":"set_region","regions":"selected","mute":mute}]));
+    let answer = desk.perform(&mut rig, &pointing, &set_mute(true)).unwrap();
+    assert!(matches!(answer, Outcome::Done(_)));
+    assert!(rig.project().clips().all(|clip| clip.muted));
+
+    let unmute = set_mute(false);
+    for &id in &pointing.regions {
+        rig.edit(|e| e.delete_clips(&[id])).unwrap();
+        let steps = rig.history().len();
+        let error = desk.perform(&mut rig, &pointing, &unmute).unwrap_err();
+        assert_eq!(
+            error.text,
+            "action 1: set_region: this region has been deleted"
+        );
+        assert!(rig.project().clips().all(|clip| clip.muted));
+        assert_eq!(rig.history().len(), steps);
+    }
+}
+
+#[test]
+fn reads_and_broad_edits_use_the_regions_that_remain() {
+    let (mut desk, mut rig, pointing) = two_selected_regions();
+    let [removed, remaining] = pointing.regions.as_slice() else {
+        panic!("expected two selected regions");
+    };
+    rig.edit(|e| e.delete_clips(&[*removed])).unwrap();
+    let survivor = desk.look(&rig, &pointing)["tracks"][0]["regions"][0]["id"].clone();
+    let read = json!({"kind":"details","regions":"selected"});
+    let answer = desk.read(&mut rig, &pointing, read.clone()).unwrap();
+    let items = answer["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], survivor);
+
+    for (regions, mute) in [
+        (json!("all"), true),
+        (json!({"track":"Keys","from":"1","to":"3"}), false),
+    ] {
+        let edit = request(json!([{"do":"set_region","regions":regions,"mute":mute}]));
+        let answer = desk.perform(&mut rig, &pointing, &edit).unwrap();
+        assert!(matches!(answer, Outcome::Done(_)));
+        assert_eq!(rig.project().clip(*remaining).unwrap().muted, mute);
+    }
+
+    rig.edit(|e| e.delete_clips(&[*remaining])).unwrap();
+    let answer = desk.read(&mut rig, &pointing, read).unwrap();
+    assert_eq!(answer["items"], json!([]));
+}
+
 #[test]
 fn every_action_is_described_and_can_be_found() {
     for action in all() {
