@@ -19,6 +19,7 @@ const WET: u16 = 11;
 pub(in crate::effect_panel) const REVERB: Family = Family {
     sizes: |_| &[Layout::EFFECT],
     title: |_, _, _| Vec::new(),
+    aside: |panel| is_on_a_bus(&panel.data).then_some(FROM_THE_TRACK),
     stage,
     cards,
     notes,
@@ -47,17 +48,23 @@ pub(in crate::effect_panel) const OTHERS: Family = Family {
     ..REVERB
 };
 
-/// Without reverb in the sound, what shapes it has no effect. Dry has none on a bus that only
-/// gets sends, where the tracks are heard already.
+// The words of the examples are not in the language files, because no released Moss has them.
+const FROM_THE_TRACK: &str = "Dry comes from the track";
+
+/// A bus that only gets sends plays no dry sound, because the tracks are heard already.
+fn is_on_a_bus(data: &PanelData) -> bool {
+    data.fitted.contains(&(DRY, Some(0.)))
+}
+
+/// Without reverb in the sound, what shapes it has no effect, and Dry has none on such a bus.
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let is_zero = |id| shown.heard.get(&id) == Some(&0.);
-    // Not in the language files, because no released Moss has this window.
     let mut quiet = BTreeMap::new();
     if is_zero(WET) {
         quiet.extend((0..DRY).map(|id| (id, "Wet is at 0 %")));
     }
-    if is_zero(DRY) && shown.data.fitted.contains(&(DRY, Some(0.))) {
-        quiet.insert(DRY, "Dry comes from the track");
+    if is_zero(DRY) && is_on_a_bus(shown.data) {
+        quiet.insert(DRY, FROM_THE_TRACK);
     }
     let note = |(id, quiet)| {
         let note = Note {

@@ -22,6 +22,7 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
     title: |panel, layout, cx| vec![panel.title_side_chain(layout, cx)],
     stage,
     cards,
+    aside: |_| None,
     notes: |_| BTreeMap::new(),
     live: || Box::new(Dynamics::default()),
     sketch,

@@ -27,6 +27,7 @@ const LIT: [u8; 2] = [55, 69];
 pub(in crate::effect_panel) const NOTES: Family = Family {
     sizes: |_| &[Layout::NARROW],
     title: |_, _, _| Vec::new(),
+    aside: |_| None,
     stage,
     cards,
     notes,

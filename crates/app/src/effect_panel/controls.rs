@@ -163,6 +163,10 @@ impl Panel {
     fn title(&self, more: family::Placed, cx: &Context<Self>) -> Div {
         let slot = self.data.slot;
         let on = !self.data.bypassed;
+        let aside = self
+            .family
+            .as_ref()
+            .and_then(|(family, _)| (family.aside)(self));
         let family = self.family.is_some();
         let button = |id: &'static str, name: &'static str, shape, color| {
             centered()
@@ -249,7 +253,27 @@ impl Panel {
                             .debug_selector(|| "title-track".into())
                             .text_color(theme::text_dim())
                             .child(self.data.track.clone()),
-                    ),
+                    )
+                    .children(aside.map(|words| {
+                        // The name of the strip has what it needs first.
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(13.))
+                            .debug_selector(|| "title-aside".into())
+                            .child(div().flex_none().w(px(1.)).h(px(16.)).bg(theme::outline()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_dim())
+                                    .child(words),
+                            )
+                    })),
             )
             .when(!family, |header| header.children(self.preset_button(cx)))
             .children(self.wave_header(cx).into_iter().flatten())

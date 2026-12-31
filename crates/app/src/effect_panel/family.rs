@@ -38,6 +38,9 @@ pub(super) struct Family {
     pub(super) sizes: fn(Open) -> &'static [Layout],
     /// The controls in the title. A press in their frames does not move the window.
     pub(super) title: fn(&Panel, Layout, &Context<Panel>) -> Placed,
+    /// Dim words behind the name of the strip, such as where the dry sound comes from. A press
+    /// there moves the window.
+    pub(super) aside: fn(&Panel) -> Option<&'static str>,
     /// Controls in the stage, where the pictures and their grips go.
     pub(super) stage: fn(&Panel, Layout, &Context<Panel>) -> Div,
     /// The knobs and cards below the stage.
