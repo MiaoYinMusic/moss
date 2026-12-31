@@ -66,8 +66,10 @@ pub struct Application {
     saving: Vec<String>,
     project: Option<(WindowHandle<ProjectWindow>, Entity<Workspace>)>,
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
-    /// A window is being opened, or a project. Nothing else may be meanwhile.
+    /// A project or window is being opened.
     is_busy: bool,
+    /// Closing drops the continuation, even if the disk call has yet to return.
+    checking: Option<Task<()>>,
     /// The latest menu request made during an open.
     pending_open: Option<PendingOpen>,
     /// The window with the question whether to leave, see [`is_asking`].
@@ -222,6 +224,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         project: None,
         start: None,
         is_busy: false,
+        checking: None,
         pending_open: None,
         asking: None,
     });
@@ -288,7 +291,7 @@ pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
         loop {
             cx.background_executor().timer(REQUESTS_INTERVAL).await;
             cx.update(|cx| {
-                if cx.global::<Application>().is_busy || is_asking(cx) {
+                if cx.global::<Application>().is_opening() || is_asking(cx) {
                     return;
                 }
                 match cx.global_mut::<Application>().pending_open.take() {
@@ -308,6 +311,10 @@ pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
 }
 
 impl Application {
+    fn is_opening(&self) -> bool {
+        self.is_busy || self.checking.is_some()
+    }
+
     fn setup(&self, cx: &App) -> Setup {
         let mut preferences = self.settings.read(cx).preferences();
         if let Some(frames) = self.args.buffer_frames {
@@ -452,7 +459,7 @@ fn show_chooser(data: Option<StartData>, problem: Option<String>, to_join: bool,
         return;
     }
     let program = cx.global_mut::<Application>();
-    if program.is_busy {
+    if program.is_opening() {
         if data.is_none() && problem.is_none() {
             program.pending_open = Some(PendingOpen::Chooser { to_join });
         }
@@ -575,7 +582,7 @@ pub fn perform(event: StartEvent, cx: &mut App) {
 }
 
 fn perform_event(event: StartEvent, queue_if_busy: bool, cx: &mut App) {
-    if cx.global::<Application>().is_busy
+    if cx.global::<Application>().is_opening()
         && matches!(
             event,
             StartEvent::OpenPanel
@@ -596,7 +603,8 @@ fn perform_event(event: StartEvent, queue_if_busy: bool, cx: &mut App) {
     }
     match event {
         StartEvent::Close => {
-            let program = cx.global::<Application>();
+            let program = cx.global_mut::<Application>();
+            program.checking = None;
             if program.project.is_none() && !program.is_busy {
                 return ask_to_end(Leaving::Quit, cx, end);
             }
@@ -620,13 +628,20 @@ fn perform_event(event: StartEvent, queue_if_busy: bool, cx: &mut App) {
         StartEvent::New { .. }
         | StartEvent::FromTemplate { .. }
         | StartEvent::Open { .. }
-        | StartEvent::Join { .. }
-        | StartEvent::OpenSession { .. } => {
-            if let Err(problem) = check(&event) {
-                return tell(problem, cx);
-            }
-            open_project(event, cx);
+        | StartEvent::Join { .. } => {
+            check_on_worker(
+                move || {
+                    check(&event)?;
+                    Ok(event)
+                },
+                |checked, cx| match checked {
+                    Ok(event) => open_project(event, cx),
+                    Err(problem) => tell(problem, cx),
+                },
+                cx,
+            );
         }
+        StartEvent::OpenSession { .. } => open_project(event, cx),
         StartEvent::TrashTemplate(ref template) => {
             let name = &template.name;
             let question = t!("Move the template “{name}” to the Trash?", name);
@@ -751,6 +766,26 @@ fn note(text: String, cx: &mut App) {
             cx.notify();
         });
     }
+}
+
+fn check_on_worker<T: Send + 'static>(
+    check: impl FnOnce() -> T + Send + 'static,
+    then: impl FnOnce(T, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let task = cx.spawn(async move |cx| {
+        let result = cx.background_spawn(async move { check() }).await;
+        // Give a question about the open project time to be answered. A question in the
+        // chooser alone goes away when the new project opens.
+        while cx.update(|cx| project(cx).is_some() && is_asking(cx)) {
+            cx.background_executor().timer(REQUESTS_INTERVAL).await;
+        }
+        cx.update(|cx| {
+            cx.global_mut::<Application>().checking = None;
+            then(result, cx);
+        });
+    });
+    cx.global_mut::<Application>().checking = Some(task);
 }
 
 /// Finds the usual mistakes before the open project is closed for nothing.
@@ -911,25 +946,29 @@ pub const FILES_EVERY: Duration = Duration::from_millis(500);
 /// File > New from Template: where New… would make a project, and with the same name.
 pub fn new_from_template(template: Template, cx: &mut App) {
     let program = cx.global_mut::<Application>();
-    if program.is_busy {
+    if program.is_opening() {
         program.pending_open = Some(PendingOpen::Template(template));
         return;
     }
     let folder = program.store.projects.clone();
-    match StartData::in_folder(Vec::new(), folder) {
-        Ok(place) => {
-            let event = StartEvent::FromTemplate {
-                template,
-                folder: place.default_folder,
-                name: place.suggested_name,
-            };
-            perform(event, cx);
-        }
-        Err(error) => {
-            let error = words::say(&error.to_string());
-            tell(t!("Choose another project folder. {error}", error), cx);
-        }
-    }
+    check_on_worker(
+        move || StartData::in_folder(Vec::new(), folder),
+        move |place, cx| match place {
+            Ok(place) => {
+                let event = StartEvent::FromTemplate {
+                    template,
+                    folder: place.default_folder,
+                    name: place.suggested_name,
+                };
+                perform(event, cx);
+            }
+            Err(error) => {
+                let error = words::say(&error.to_string());
+                tell(t!("Choose another project folder. {error}", error), cx);
+            }
+        },
+        cx,
+    );
 }
 
 /// Opens their folder, also before there is one of them.
@@ -1065,8 +1104,10 @@ fn open_project(event: StartEvent, cx: &mut App) {
             close_start(cx);
             return activate_project(cx);
         }
+        ask_to_leave(Leaving::Close, cx, |cx| replace_project(event, cx));
+    } else {
+        replace_project(event, cx);
     }
-    ask_to_leave(Leaving::Close, cx, |cx| replace_project(event, cx));
 }
 
 fn replace_project(event: StartEvent, cx: &mut App) {
@@ -1270,8 +1311,9 @@ fn centered(size: Size<Pixels>, cx: &App) -> WindowBounds {
 /// File > Close, and the red button. Shows the start window instead.
 pub fn close_project(cx: &mut App) {
     ask_to_leave(Leaving::Close, cx, |cx| {
-        let program = cx.global::<Application>();
+        let program = cx.global_mut::<Application>();
         if program.project.is_some() && !program.is_busy {
+            program.checking = None;
             let told = close_window(cx).unwrap_or_else(Some);
             show_start(told, cx);
         }
@@ -1488,6 +1530,9 @@ fn restart_as(is_update: bool, cx: &mut App) {
 }
 
 pub fn quit_now(cx: &mut App) {
+    let program = cx.global_mut::<Application>();
+    program.checking = None;
+    program.pending_open = None;
     let (Ok(Some(problem)) | Err(problem)) = close_session(cx) else {
         return end(cx);
     };
@@ -2932,6 +2977,158 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_open_reports_a_missing_project_after_the_check(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        let before = newest_notice(cx);
+
+        let path = rig.folder().join("Gone.moss");
+        cx.update(|cx| {
+            perform(StartEvent::Open { path }, cx);
+            let workspace = project(cx).unwrap().read(cx);
+            let notice = workspace.notices.newest_first().next();
+            assert_eq!(
+                notice.map(|n| n.text.as_ref()).unwrap_or_default(),
+                before.as_str()
+            );
+        });
+
+        cx.run_until_parked();
+        assert!(newest_notice(cx).contains("“Gone.moss” is not a Moss project"));
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        assert!(start_window(cx).is_none());
+    }
+
+    #[gpui::test]
+    fn create_reports_a_taken_name_after_the_check(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+
+        let event = StartEvent::New {
+            folder: rig.folder().to_owned(),
+            name: "One".into(),
+        };
+        let window = start_window(cx).unwrap();
+        cx.update(|cx| {
+            perform_event(event, false, cx);
+            assert!(window.read(cx).unwrap().error().is_none());
+        });
+
+        cx.run_until_parked();
+        assert!(start_error(cx).contains("“One” already exists here"));
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+    }
+
+    #[gpui::test]
+    fn an_open_from_the_menu_waits_for_the_previous_check(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        cx.update(|cx| {
+            let path = rig.folder().join("First.moss");
+            perform(StartEvent::Open { path }, cx);
+            let path = rig.folder().join("Second.moss");
+            cx.dispatch_action(&commands::OpenRecent { path });
+        });
+        cx.run_until_parked();
+        assert!(newest_notice(cx).contains("“First.moss” is not a Moss project"));
+
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert!(newest_notice(cx).contains("“Second.moss” is not a Moss project"));
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+    }
+
+    #[gpui::test]
+    fn closing_the_chooser_cancels_a_create_that_is_still_being_checked(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let event = StartEvent::New {
+                folder: rig.folder().to_owned(),
+                name: "Two".into(),
+            };
+            perform_event(event, false, cx);
+            perform_event(StartEvent::Close, false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        assert!(start_window(cx).is_none());
+        assert!(!rig.folder().join("Two.moss").exists());
+    }
+
+    #[gpui::test]
+    fn closing_the_project_cancels_an_open_that_is_still_being_checked(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Two", cx);
+        new_project(&rig, "One", cx);
+
+        cx.update(|cx| {
+            let path = rig.folder().join("Two.moss");
+            perform(StartEvent::Open { path }, cx);
+            close_project(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        assert!(start_window(cx).is_some());
+    }
+
+    #[gpui::test]
+    fn closing_the_only_chooser_can_ask_to_quit_during_a_check(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+
+        cx.update(|cx| {
+            cx.global_mut::<Application>().saving.push("Rock".into());
+            let event = StartEvent::New {
+                folder: rig.folder().to_owned(),
+                name: "One".into(),
+            };
+            perform_event(event, false, cx);
+            perform_event(StartEvent::Close, false, cx);
+        });
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        assert!(start_window(cx).is_some());
+        assert!(!rig.folder().join("One.moss").exists());
+    }
+
+    #[gpui::test]
+    fn cancelling_quit_lets_an_open_that_was_being_checked_finish(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Two", cx);
+        new_project(&rig, "One", cx);
+
+        cx.update(|cx| {
+            let path = rig.folder().join("Two.moss");
+            perform(StartEvent::Open { path }, cx);
+            cx.global_mut::<Application>().saving.push("Rock".into());
+            quit(cx);
+        });
+        assert!(cx.has_pending_prompt());
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Two"));
+    }
+
+    #[gpui::test]
     fn what_cannot_be_opened_does_not_close_the_open_project(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         begin(&rig, &[], cx);
@@ -3776,36 +3973,43 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_project_closes_at_once_for_one_from_a_template(cx: &mut TestAppContext) {
+    fn a_project_stays_open_while_a_template_is_checked(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         begin(&rig, &[], cx);
         new_project(&rig, "Song", cx);
         save_as_template("Rock", &[], cx);
         let rock = template(&rig, "Rock");
-        // Nothing has run yet, as if the template was large. Nobody can change the old project
-        // any more, or go back to it.
         cx.update(|cx| {
             new_from_template(rock.clone(), cx);
-            assert!(project(cx).is_none());
+            assert!(project(cx).is_some());
+            std::fs::create_dir(rig.folder().join("Untitled 1.moss")).unwrap();
         });
         cx.run_until_parked();
-        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 1"));
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 2"));
 
-        // The start window stays until then, and says what happens.
         cx.update(|cx| show_start(None, cx));
         cx.run_until_parked();
+        let making = Rc::new(Cell::new(false));
+        let heard = making.clone();
         cx.update(|cx| {
+            let view = cx.global::<Application>().start.as_ref().unwrap().1.clone();
+            cx.observe(&view, move |view, cx| {
+                if view.read(cx).note() == Some("Making “Two” from the template “Rock”…")
+                {
+                    heard.set(true);
+                }
+            })
+            .detach();
             let event = StartEvent::FromTemplate {
                 template: rock,
                 folder: rig.folder().to_owned(),
                 name: "Two".into(),
             };
-            perform(event, cx);
-            assert!(project(cx).is_none());
+            perform_event(event, false, cx);
+            assert!(project(cx).is_some());
         });
-        let told = "Making “Two” from the template “Rock”…";
-        assert_eq!(start_note(cx).as_deref(), Some(told));
         cx.run_until_parked();
+        assert!(making.get());
         assert_eq!(open_project_name(cx).as_deref(), Some("Two"));
         assert!(start_window(cx).is_none());
 
