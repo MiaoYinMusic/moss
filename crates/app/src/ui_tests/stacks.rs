@@ -185,6 +185,26 @@ fn a_track_heard_past_its_muted_stack_keeps_its_color(cx: &mut TestAppContext) {
     assert!(colored(&mut r, 0) > 0, "also in the overview");
 }
 
+/// It shows the same until it is told of a change, and a solo changes nothing in the song.
+#[gpui::test]
+fn the_audio_editor_is_gray_while_its_track_is_silent(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.header(1, 40., 20.);
+    r.click(lane);
+    r.press("e", false);
+    let editor = r.shell(|s| s.audio.clone());
+    let wave = |r: &mut Rig| {
+        r.tick();
+        (r.cx).read(|cx| editor.read(cx).regions()[0].colors.wave)
+    };
+    let before = wave(&mut r);
+    let solo = r.header(2, 103., 52.);
+    r.click(solo);
+    assert_eq!(wave(&mut r), theme::text_dim());
+    r.click(solo);
+    assert_eq!(wave(&mut r), before);
+}
+
 pub(super) fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_project_model::Editor)) {
     use moss_project_model::{Clock, Editor, Person, PersonId};
     let (here, count) = r.document.read_with(r.cx, |w, _| {
