@@ -9,6 +9,7 @@ use pull::Pull;
 
 pub(in crate::effect_panel) mod dynamics;
 pub(in crate::effect_panel) mod notes;
+pub(in crate::effect_panel) mod random;
 
 const DECAY: u16 = 2;
 const SIZE: u16 = 1;

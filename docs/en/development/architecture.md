@@ -137,7 +137,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 
 ### A window for one of our own devices
 
-Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, and the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys.
+Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys, and [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs) with pages and the notes that are played.
 Give the device one `Family` with its supported sizes in largest-first order for each page.
 Use `EFFECT` or `PLAIN` at 820 × 480, and `NARROW` or `NARROW_PLAIN` at 560 × 480. The plain sizes have two rows.
 Use `LARGE` (900 × 672) and `LOW` (900 × 480) for a stage with a browser on its right.
@@ -145,8 +145,10 @@ Return the title controls with their frames so a press there goes to the control
 Use `Layout` to place the controls in `stage` and the knob row and cards in `cards`.
 Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`. Both use the preset width of the layout. Set it with `with_preset_width` when the device needs a different width.
 Build the knob row with `knob_row` and the cards from the fields in `parts/look.rs`, all with the panel's `Parameters`. An arc begins at zero if the range goes through zero. For an amount such as the level of a drum, `Slot::level` fills it from the left. For a grip use `grip_at` with a `Pull`. `names` puts its name and value where there is room.
+Lay a second row of knobs on a card with `knobs`. `pages` in `parts/pages.rs` is a row of buttons for the pages of a window. It is one stop for Tab, and the light behind the open page slides. `die` gives a Seed another number. `range_card` in `parts/notes.rs` has Low Key and High Key on the strip of all keys.
 `Parameters` has the keys for all of them. Tab goes to the next knob or field, the arrows, Page Up and Page Down turn it, Return does what a click does, ⌥⌫ brings back the usual value, and Space always plays the song. The ring around the control appears only after a key. Use `stop_button` for a button of your own. While Musical Typing is open, Tab is its pedal.
-Say in `notes` why a control has no effect now, and which words stand for its value. `fitted` in `Shown::data` is what the place of the device asks of a preset, such as no Dry on a bus that only gets sends.
+Say in `notes` why a control has no effect now, which words stand for its value and what its tip adds. `ticks_note` says a time in ticks as milliseconds and reads both.
+For numbers that are no knobs of the device, such as the voices of one key of a Chord, give the family an `own`. They get the hand, the keys and the typed values of all others, and its `turn` says what a change means for the song. `fitted` in `Shown::data` is what the place of the device asks of a preset, such as no Dry on a bus that only gets sends.
 In `Alive::pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
 Put the levels in their own picture so a meter can move without rebuilding the plot. Return numbers that run with the sound from `Alive::words` with their frames. The open browser hides only what it covers.
 The pictures lie below the controls. For a picture in a card, name the card in `Alive::grounds` and put its controls in an `open_card`.
@@ -154,8 +156,10 @@ The controls show the settings. `Alive::hear` gets the heard values, the meters,
 All else the window asks through `News::ask`: samples, what an effect has done over time and where in the song, the loudness, the bars, the pads of the Drums, the notes of the Sampler or the `MidiChain` of a MIDI effect. `Ask` lists the questions. Nothing is worked out that no window asks.
 What only this window needs, such as a zoom or the lane that is open, is a field of its `Alive`. Read it with `Panel::own` and change it with `Panel::tell`. It stays after Escape and while the window is closed.
 For a gesture that turns no number, such as a stroke or a move of a zone, call `Panel::take_hold` at the press. Say what the hand holds, and give one function that hears of each movement and once of the end. The gesture is kept when the person closes the window, shows another page or goes to another app. It is given up at Escape, when the slot or the song goes, or when somebody else changes what the hand holds.
+While a hand draws steps of an Arpeggiator, send `PanelEvent::Draw` with each movement. Only this computer plays them until `finished`. Send `Undraw` when the gesture is given up.
+`Strikes` in `parts/strikes.rs` follows the notes of a MIDI effect as they are heard: which are held, which sound, and what the player makes of each of the last 16. It also says whether the picture shows an example.
 Name the scales of the pictures in `Alive::scales`. They keep still while a hand is on a grip and glide afterwards.
-`History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a keyboard and a strip of all keys.
+`History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a keyboard and a strip of all keys. A key can be pressed, sound, belong to the scale or be silent.
 Use the shared signal colors for bypass.
 For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
 The browser below starts 216 points above the bottom. It leaves the stage above it usable and clips what it covers. On the right it takes the height of the stage.

@@ -32,6 +32,7 @@ pub(in crate::effect_panel) const NOTES: Family = Family {
 pub(in crate::effect_panel) const KNOBS: [(u16, Option<f64>); 2] =
     [(LIMITS[0], Some(40.)), (LIMITS[1], Some(89.))];
 
+#[cfg(test)]
 pub(in crate::effect_panel) fn set_limits(data: &mut PanelData) {
     let knobs = KNOBS.into_iter();
     (data.values).extend(knobs.filter_map(|(id, value)| Some((id, value?))));

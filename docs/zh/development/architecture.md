@@ -135,7 +135,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 
 ### Moss 自带设备的窗口
 
-从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)。
+从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)。
 给设备写一个 `Family`，把各页支持的尺寸从大到小列出来。
 820 × 480 用 `EFFECT` 或 `PLAIN`，560 × 480 用 `NARROW` 或 `NARROW_PLAIN`。带 `PLAIN` 的尺寸有两行。
 主显示区右侧有浏览器时，用 `LARGE`（900 × 672）和 `LOW`（900 × 480）。
@@ -143,8 +143,10 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 用 `Layout` 排好 `stage` 中的主显示区控件，以及 `cards` 中的旋钮行和卡片。
 把 `Layout::preset_row` 留给预置浏览器，主显示区的选项放进 `stage_end`。两处共用布局里的预置行宽度。设备需要不同宽度时，用 `with_preset_width` 设置。
 用 `knob_row` 排旋钮行，用 `parts/look.rs` 里的字段填卡片，它们都用面板的 `Parameters`。范围跨过零时，弧线从零开始。鼓的电平这类表示多少的数值用 `Slot::level`，弧线从左端填起。图上的手柄用 `grip_at` 加 `Pull`。`names` 会把它的名称和数值放在有空位的地方。
+卡片里要再放一排旋钮，用 `knobs`。`parts/pages.rs` 里的 `pages` 是一排切换页面的按钮，按 Tab 时只停一次，当前页后面的亮块会滑动。`die` 给 Seed 换一个数。`parts/notes.rs` 里的 `range_card` 把 Low Key 和 High Key 放在包含所有琴键的长条上。
 `Parameters` 统一处理按键。Tab 移到下一个旋钮或字段，方向键、Page Up 和 Page Down 调节数值，Return 与点按相同，⌥⌫ 恢复默认值，空格键始终播放歌曲。只有用过键盘后才显示焦点环。自己的按钮用 `stop_button`。音乐键入打开时，Tab 是它的延音键。
-在 `notes` 里写明控件此刻为什么不起作用，以及用什么文字代替数值。`Shown::data` 里的 `fitted` 是设备所在位置对预置的要求，例如只接收发送的总线上不需要 Dry。
+在 `notes` 里写明控件此刻为什么不起作用、用什么文字代替数值，以及提示里还要补充什么。`ticks_note` 把以音位计的时间显示成毫秒，两种写法都能输入。
+如果数值不是设备的旋钮，例如 Chord 某个琴键的各个声部，就写进 `Family` 的 `own`。它们同样可以拖动、用按键调节和直接输入，`turn` 说明改动对歌曲意味着什么。`Shown::data` 里的 `fitted` 是设备所在位置对预置的要求，例如只接收发送的总线上不需要 Dry。
 在 `Alive::pictures` 中固定每张图在列表中的顺序，给出它的位置和所依赖的数值。
 单独画电平，这样电平变化时可以沿用主图。随声音变化的数字由 `Alive::words` 连同位置一起返回，打开的浏览器只隐藏被它遮住的内容。
 图画在控件下面。要在卡片里放会动的图，就在 `Alive::grounds` 里列出这张卡片，并把它的控件放进 `open_card`。
@@ -152,8 +154,10 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 其余的内容由窗口通过 `News::ask` 询问：采样、效果在歌曲各处做了什么、响度、小节、Drums 的鼓垫、Sampler 的音符，或 MIDI 效果的 `MidiChain`。`Ask` 列出所有问题，没有窗口问的就不会计算。
 只属于这个窗口的内容，例如缩放或打开的是哪一行，写成它的 `Alive` 的字段。用 `Panel::own` 读取，用 `Panel::tell` 修改。按 Esc 或关闭窗口后都会保留。
 不调节数值的手势，例如画一笔或移动音区，在按下时调用 `Panel::take_hold`。写明手里拿的是什么，再给一个函数，每次移动调用一次，结束时调用一次。关闭窗口、换页或切到别的应用时保留结果。按 Esc、插槽或歌曲不在了、或者手里的内容被别人改动时放弃。
+用手画 Arpeggiator 的步骤时，每次移动都发送 `PanelEvent::Draw`，`finished` 之前只有这台电脑会播放。放弃手势时发送 `Undraw`。
+`parts/strikes.rs` 里的 `Strikes` 跟随听到的声音，记下 MIDI 效果的音符：哪些正按着，哪些正在响，以及播放器怎样处理最近 16 个音符中的每一个。它还说明图上显示的是不是示例。
 在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。
-`History` 保存八拍电平，只重画当前这一拍。`parts/reduction.rs` 画出压缩器减去的部分，`parts/notes.rs` 提供小键盘和包含所有琴键的长条。
+`History` 保存八拍电平，只重画当前这一拍。`parts/reduction.rs` 画出压缩器减去的部分，`parts/notes.rs` 提供小键盘和包含所有琴键的长条。琴键可以是按下、发声、属于音阶或不发声。
 使用共用的信号颜色处理旁通。
 为预置列表提供小图 `sketch`，它读取已补齐默认值的参数。为每个 `Layout` 选定浏览器的位置。
 下方的浏览器从离窗口底边 216 点处开始。上方的主显示区仍可操作，遮住的部分会被裁去。右侧的浏览器与主显示区等高。
