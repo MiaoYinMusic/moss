@@ -64,7 +64,10 @@ fn install_commands(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", ConsumeKey, composing),
         KeyBinding::new("enter", ConsumeKey, composing),
+        // Only Windows leaves the accents to the field. Their tests run everywhere.
+        #[cfg(any(test, windows))]
         KeyBinding::new("enter", EndComposition, Some("DeadKey")),
+        #[cfg(any(test, windows))]
         KeyBinding::new("escape", EndComposition, Some("DeadKey")),
         KeyBinding::new("up", ConsumeKey, composing),
         KeyBinding::new("down", ConsumeKey, composing),
@@ -489,7 +492,11 @@ impl TextField {
                 "backspace" => self.replace_text_in_range(None, "", window, cx),
                 "enter" => self.unmark_text(window, cx),
                 _ => {
-                    let Some(text) = typed else { return true };
+                    let Some(text) = typed else {
+                        // An arrow and the like: the sign stays, and the key does what it does.
+                        self.unmark_text(window, cx);
+                        return false;
+                    };
                     let sign = &self.text()[self.marked.clone().expect("a marked dead key")];
                     if text == " " {
                         self.unmark_text(window, cx);

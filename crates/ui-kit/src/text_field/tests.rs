@@ -227,6 +227,28 @@ fn space_commits_a_dead_key_and_backspace_erases_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_arrow_commits_a_dead_key_and_moves(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    for sign in ["o", "n", "e"] {
+        windows_key(cx, sign, sign, false);
+    }
+    windows_key(cx, "'", "´", true);
+    cx.simulate_keystrokes("left");
+    check(cx, &field, "one´", 3..3);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+    windows_key(cx, "'", "´", true);
+    cx.simulate_keystrokes("home");
+    check(cx, &field, "one´´", 0..0);
+    windows_key(cx, "'", "´", true);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "alt-right"
+    } else {
+        "ctrl-right"
+    });
+    check(cx, &field, "´one´´", 5..5);
+}
+
+#[gpui::test]
 fn enter_and_escape_end_a_dead_key_before_they_end_the_field(cx: &mut TestAppContext) {
     for (key, end) in [
         ("enter", TextFieldEvent::Confirmed),
