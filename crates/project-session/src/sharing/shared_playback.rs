@@ -27,6 +27,8 @@ const DRIFT: f64 = 10_000.0;
 /// With more than this, people talk about different places. That cannot wait for a
 /// good moment.
 const FAR: f64 = 250_000.0;
+/// A gap has to last so long. One measurement can be wrong.
+const PATIENCE: Duration = Duration::from_millis(200);
 /// Where somebody plays is known so late at most: they tell it every 0.25 s, and then it is on
 /// its way to the server and here.
 const TOLD: f64 = 2_000_000.0;
@@ -519,6 +521,11 @@ impl SharedPlayback {
             && has_tempo
         {
             if heard < start.at - NOW {
+                // The room has set the time of its own commands. Only the wait for a good moment
+                // can end early.
+                if start.is_correction && start.at != command.server_time_us {
+                    self.catch_up_early(core, &command, now);
+                }
                 return;
             }
             self.start = None;
@@ -576,7 +583,7 @@ impl SharedPlayback {
                 self.wrong_since = None;
                 self.go_on(core, client);
             }
-        } else if since > Duration::from_millis(200) {
+        } else if since > PATIENCE {
             if error > FAR {
                 core.correct_playback(
                     position(&command, heard, core.editor.project().tempo()).round() as Ticks,
@@ -586,6 +593,22 @@ impl SharedPlayback {
             }
             // The wait for a bar line is not the patience with the leader.
             self.wrong_since = None;
+        }
+    }
+
+    /// A small gap waits for a moment where the correction is not heard, which can take a whole
+    /// cycle. Meanwhile the sound device can fall far behind, and that cannot wait.
+    fn catch_up_early(&mut self, core: &mut Core, command: &Command, now: i64) {
+        let is_settled = self.pending.is_none() && self.waits_for.is_none() && !self.is_undecided;
+        let tempo = core.editor.project().tempo();
+        if !is_settled || ahead(command, core.engine.playhead(), now, tempo).abs() <= FAR {
+            self.wrong_since = None;
+            return;
+        }
+        if self.wrong_since.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
+            let tick = position(command, now + lead(core), tempo).round() as Ticks;
+            (self.start, self.wrong_since) = (None, None);
+            core.correct_playback(tick);
         }
     }
 
@@ -2143,6 +2166,70 @@ mod tests {
         room.tick_at(&mut rig.core, at, None);
         let gap = ahead(&command, rig.playhead(), heard, &TempoMap::default());
         assert!(gap.abs() < 1_000.0, "{gap} us");
+    }
+
+    /// 25 ms ahead of the room, in a cycle of half a minute.
+    fn waits_for_the_cycle_to_wrap() -> (crate::support::Rig, SharedPlayback, Command) {
+        let mut rig = crate::support::Rig::new("Ben");
+        let command = playing(Some((4.0, 68.0)));
+        let mut room = SharedPlayback {
+            command: Some(command),
+            ..SharedPlayback::default()
+        };
+        rig.core.play_from(ticks(4.05));
+        room.obey(&mut rig.core, command.server_time_us, None);
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        room.tick_at(&mut rig.core, command.server_time_us, None);
+        assert!(room.start.unwrap().is_correction);
+        assert_eq!(room.wrong_since, None);
+        (rig, room, command)
+    }
+
+    /// The room has gone on for five seconds and this computer has not. `last` is what happens
+    /// while the gap lasts. Returns how far this computer is ahead then.
+    fn after_a_long_dropout(last: impl FnOnce(&mut SharedPlayback)) -> (SharedPlayback, f64) {
+        let (mut rig, mut room, command) = waits_for_the_cycle_to_wrap();
+        let (start, now) = (room.start, command.server_time_us + 5 * SECOND);
+        room.tick_at(&mut rig.core, now, None);
+        // One measurement is not enough.
+        assert_eq!((room.start, rig.playhead()), (start, ticks(4.05) as f64));
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        last(&mut room);
+        room.tick_at(&mut rig.core, now, None);
+        let heard = now + lead(&rig.core);
+        let gap = ahead(&command, rig.playhead(), heard, &TempoMap::default());
+        (room, gap)
+    }
+
+    #[test]
+    fn who_falls_far_behind_catches_up_before_the_cycle_wraps() {
+        let (room, gap) = after_a_long_dropout(|_| {});
+        assert!(gap.abs() < 1_000.0, "{gap} us");
+        assert_eq!(room.start, None);
+    }
+
+    #[test]
+    fn a_play_on_its_way_to_the_room_comes_before_catching_up() {
+        let (room, gap) = after_a_long_dropout(|room| {
+            room.pending = Some(Pending {
+                server_time_us: 0,
+                until: Instant::now() + NO_ANSWER,
+                play: Some(ticks(8.0)),
+            });
+        });
+        assert!(gap < -4_000_000.0, "{gap} us");
+        assert!(room.start.is_some());
+    }
+
+    #[test]
+    fn a_small_gap_still_waits_for_the_cycle_to_wrap() {
+        let (mut rig, mut room, _) = waits_for_the_cycle_to_wrap();
+        let seam = room.start.unwrap();
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        let here = ticks(67.75) as f64;
+        rig.core.correct_playback(here as Ticks);
+        room.tick_at(&mut rig.core, seam.at - 100_000, None);
+        assert_eq!((room.start, rig.playhead()), (Some(seam), here));
     }
 
     #[test]
