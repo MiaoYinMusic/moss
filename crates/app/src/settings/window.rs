@@ -53,9 +53,9 @@ const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?P
 #[derive(Default)]
 struct InputTest {
     buffers: u64,
+    /// In a row.
     without_buffer: u32,
-    /// From the first buffer on.
-    silent: u32,
+    with_buffer: u32,
     was_heard: bool,
 }
 
@@ -65,17 +65,13 @@ impl InputTest {
         if buffers < self.buffers {
             *self = Self::default();
         }
-        self.without_buffer = match buffers == self.buffers {
-            true => self.without_buffer + 1,
-            false => 0,
-        };
+        if buffers == self.buffers {
+            self.without_buffer += 1;
+        } else {
+            self.without_buffer = 0;
+            self.with_buffer += 1;
+        }
         self.buffers = buffers;
-        self.silent = match self.without_buffer {
-            0 => self.silent + 1,
-            // A large buffer lasts for several polls.
-            1..QUIET if self.silent > 0 => self.silent + 1,
-            _ => 0,
-        };
         self.was_heard |= is_heard;
     }
 
@@ -87,7 +83,7 @@ impl InputTest {
             ));
         }
         // Who has been heard may pause.
-        (self.silent >= QUIET && !self.was_heard).then(|| {
+        (self.with_buffer >= QUIET && !self.was_heard).then(|| {
             t!(
                 "The device sends no sound, or too little to see. Check the socket and the gain, \
                  and the phantom power (48 V) if the microphone needs it, also in the mixer app of \
