@@ -1,0 +1,47 @@
+# scripts/ui-tests/run-one-window.sh target/interface-size scripts/ui-tests/interface-size.txt --demo --clips 8
+# Make everything larger in the settings while a song is open, use it like that, and go back.
+window main
+size 1440,888
+wait-idle
+shot usual.png
+
+key cmd-,
+window settings
+wait-for #interface-size "100%"
+click #text-field
+key cmd-a
+type Anna
+wait-for "Anna"
+click #interface-size
+wait-for #interface-size-3 "150%"
+shot choices.png
+click #interface-size-3
+wait-for #interface-size "150%"
+# 200% would have no room for a song on this screen.
+wait-for "Larger sizes need a larger screen."
+click #text-field
+key cmd-a
+type Anna Berg
+wait-for "Anna Berg"
+wait-idle
+shot settings.png
+
+# Both windows are larger. Two thirds of 1440 are too little for a song, so its window grows.
+window main
+wait-state "window 1120x"
+wait-idle
+shot larger.png
+# The first region of Drums, then the empty place behind the last one.
+click 700,218
+wait-state 0 "regions []"
+key cmd-,
+window settings
+click #interface-size
+click #interface-size-0
+wait-for #interface-size "100%"
+key cmd-w
+window main
+wait-state "window 1680x"
+wait-idle
+shot usual-again.png
+quit

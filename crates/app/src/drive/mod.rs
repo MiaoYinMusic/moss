@@ -28,7 +28,9 @@ use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
 use crate::drive::plugins::WithoutWindows;
-use crate::{Args, settings, widgets};
+use crate::interface_size::{self, InterfaceSize};
+use crate::settings::{self, Settings};
+use crate::{Args, widgets};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
@@ -45,6 +47,8 @@ pub struct Options {
     path: PathBuf,
     hidden: bool,
     strict: bool,
+    /// What the settings say then. A hidden Moss gets a screen with room for each size.
+    interface_size: Option<u16>,
 }
 
 pub fn options(
@@ -67,12 +71,22 @@ pub fn options(
             }
             Some("--drive-hidden") => options.hidden = true,
             Some("--drive-strict") => options.strict = true,
+            Some("--interface-size") => {
+                let percent = args
+                    .next()
+                    .context("--interface-size needs a percentage.")?;
+                let percent = percent.to_str().and_then(|it| it.parse().ok());
+                let known = percent.filter(|it| interface_size::SIZES.contains(it));
+                options.interface_size = Some(
+                    known.with_context(|| format!("Use one of {:?}.", interface_size::SIZES))?,
+                );
+            }
             _ => rest.push(arg),
         }
     }
     let driving = !options.path.as_os_str().is_empty();
     ensure!(
-        driving || !(options.hidden || options.strict),
+        driving || !(options.hidden || options.strict || options.interface_size.is_some()),
         "Supply --drive SCRIPT with the drive flags."
     );
     Ok((rest.into_iter(), driving.then_some(options)))
@@ -193,6 +207,11 @@ fn advance_audio(step: Duration, cx: &mut App) {
     }
 }
 
+/// Of each hidden window at the usual size of the interface. TestPlatform says so.
+const SCALE: f32 = 2.0;
+/// Of a screen on which people want a larger interface.
+const SCREEN: gpui::Size<Pixels> = gpui::size(px(3840.0), px(2160.0));
+
 /// Moves a hidden window on after so much real time: its song, its timers and its picture,
 /// which was drawn `unseen` ago. TestPlatform has a manual clock and no display link.
 ///
@@ -203,6 +222,7 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
     let mut left = passed.min(4 * FRAME);
     while !left.is_zero() {
         let step = left.min(FRAME);
+        scale(cx);
         cx.update(|cx| advance_audio(step, cx));
         cx.advance_clock(step);
         left -= step;
@@ -218,6 +238,19 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
             });
         }
         cx.update(|cx| marks::note_names(cx));
+    }
+}
+
+/// What the wrapper around the window system does in a visible Moss. Before each step of the clock,
+/// so that no command that waits at all sees a window with the scale from before.
+fn scale(cx: &mut HeadlessAppContext) {
+    let (handles, factor) = cx.update(|cx| (cx.windows(), interface_size::of(cx).factor()));
+    let wanted = SCALE * factor;
+    for handle in handles {
+        let now = cx.update_window(handle, |_, window, _| window.scale_factor());
+        if now.is_ok_and(|now| now != wanted) {
+            cx.simulate_window_scale_factor_change(handle, wanted);
+        }
     }
 }
 
@@ -306,6 +339,16 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Not before the profile is ours.
+    if let Some(percent) = options.interface_size
+        && let Err(error) = Settings::load(&folder).and_then(|(mut settings, _)| {
+            settings.interface_size = percent;
+            settings.save(&folder)
+        })
+    {
+        eprintln!("Cannot write the settings. {error}");
+        return ExitCode::FAILURE;
+    }
     // Not among the projects of the user, and not in their Trash.
     parts.store.projects = folder.join("Projects");
     parts.store.trash = Some(folder.join("Trash"));
@@ -344,9 +387,13 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             last = now;
         }
     }
-    gpui_platform::application()
+    let size = InterfaceSize::default();
+    interface_size::application(&size)
         .with_quit_mode(QuitMode::Explicit)
-        .run(open);
+        .run(move |cx| {
+            cx.set_global(size);
+            open(cx);
+        });
     outcome.get().unwrap_or(ExitCode::SUCCESS)
 }
 
@@ -357,6 +404,9 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
         // The name of its audio device.
         marks::never_translated("Offline");
         cx.set_global(Hidden);
+    }
+    if script.options.hidden && script.options.interface_size.is_some() {
+        cx.set_global(interface_size::Screen(SCREEN));
     }
     cx.set_global(widgets::Still);
     cx.set_reduce_motion(true);
@@ -1476,10 +1526,12 @@ fn note_fields(window: &mut Window, cx: &mut App, controls: &mut Vec<widgets::Co
             .map(|quad| quad.bounds.map(|p| px(p.0 / window.scale_factor())))
             .collect();
         borders.dedup();
+        let size = interface_size::of(cx);
         field.update(cx, |field, cx| {
             if let Some(bounds) = borders.into_iter().rev().find(|b| {
+                let of_system = b.center().map(|v| size.to_system(v));
                 field
-                    .character_index_for_point(b.center(), window, cx)
+                    .character_index_for_point(of_system, window, cx)
                     .is_some()
             }) {
                 controls.push(widgets::Control {
@@ -1914,6 +1966,7 @@ mod tests {
                 path,
                 hidden: true,
                 strict: true,
+                interface_size: None,
             },
             outcome: outcome.clone(),
         };
@@ -1998,6 +2051,32 @@ mod tests {
     fn a_hidden_window_drops_pictures_before_it_plays_slowly() {
         let (turns, _) = wait_and_drag("slow", |_| 3 * FRAME);
         assert!(turns < 60, "{turns} turns of 48 ms for two seconds");
+    }
+
+    /// Otherwise `wait-idle` and `shot` after a new size can show the window with the old one.
+    #[test]
+    fn a_late_hidden_window_has_its_scale_before_a_command_goes_on() {
+        let folder = script_folder("scale");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let seen = Rc::new(Cell::new(0.0));
+        let now = seen.clone();
+        cx.update(|cx| {
+            interface_size::of(cx).set(1.5);
+            let window = cx.windows()[0];
+            cx.spawn(async move |cx| {
+                pause(FRAME, cx).await;
+                let scale = window.update(cx, |_, window, _| window.scale_factor());
+                now.set(scale.unwrap());
+            })
+            .detach();
+        });
+        let mut unseen = Duration::ZERO;
+        turn(&mut cx, 4 * FRAME, &mut unseen);
+        assert_eq!(seen.get(), 1.5 * SCALE);
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
