@@ -295,8 +295,10 @@ mod tests {
             assert_eq!(name_in_focus(cx), name_of(page), "{press}");
         }
         // These are commands of the app.
-        cx.simulate_keystrokes("alt-right shift-left");
-        assert_eq!(name_in_focus(cx), name_of(PITCH));
+        for press in ["alt-right", "shift-right"] {
+            cx.simulate_keystrokes(press);
+            assert_eq!(name_in_focus(cx), name_of(PITCH), "{press}");
+        }
         assert!(page_key(cx, &panels, &key("tab")));
         assert_ne!(name_in_focus(cx), name_of(VELOCITY), "the row is one stop");
     }
