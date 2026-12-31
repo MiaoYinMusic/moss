@@ -22,7 +22,7 @@ use std::time::SystemTime;
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
 pub(in crate::effect_panel) const INK: u32 = 0xe8eaea; // Values and pointers.
-pub(super) const DIM: u32 = 0xb6bcbd; // Secondary labels.
+pub(in crate::effect_panel) const DIM: u32 = 0xb6bcbd; // Secondary labels.
 const LEAD: u32 = 0xd4d8d9; // The names of large knobs.
 const FIELD: u32 = 0x363a3c; // Stage choices and the off button.
 const DATUM: u32 = 0x343839; // Compact fields.
