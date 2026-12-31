@@ -1088,7 +1088,7 @@ fn the_stored_knobs_say_which_preset_is_there() {
     let wanted = [
         is("Synth", "Soft Saw Keys"),
         is("Drums", "Studio"),
-        is("Sampler", "Classic"),
+        is("Sampler", "Plain Notes"),
         is("Arpeggiator", "Ascending"),
         is("Chord", "Major"),
     ];
