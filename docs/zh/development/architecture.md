@@ -135,7 +135,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 
 ### Moss 自带设备的窗口
 
-从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)，以及带四块的大窗口[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)。
+从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)，以及带四块的大窗口[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)。[Compressor 的窗口](../../../crates/app/src/effect_panel/dynamics/compressor.rs)是真正在用的一个。
 给设备写一个 `Family`，把各页支持的尺寸从大到小列出来。
 820 × 480 用 `EFFECT` 或 `PLAIN`，560 × 480 用 `NARROW` 或 `NARROW_PLAIN`。带 `PLAIN` 的尺寸有两行。
 主显示区右侧有浏览器时，用 `LARGE`（900 × 672）和 `LOW`（900 × 480）。

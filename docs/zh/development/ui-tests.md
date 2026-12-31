@@ -270,7 +270,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `bounce-m4a` | 在 Mac 上并轨成 M4A，在通知里看响度 | m4a.png、done.png |
 | `bounce-range` | 选择并轨的范围：按名称、拖移两端和中间、用按键、输入位置。位置写错时不并轨。两端滑动过去，打开“减弱动态效果”时立刻到达 | whole.png、selected.png、cycle.png、dragging.png、dragged.png、wrong.png、typed.png、keys.png、motion-0.png 到 motion-4.png、reduced.png、lowest.png |
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
-| `chain` | 导入合成底鼓和贝斯，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
+| `chain` | 导入合成底鼓和贝斯，在 Compressor 的窗口和 Gate 的面板里接上底鼓，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |

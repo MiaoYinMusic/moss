@@ -137,7 +137,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 
 ### A window for one of our own devices
 
-Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys, [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs) with pages and the notes that are played, and the large [Drums](../../../crates/app/src/effect_panel/family/example/tiles.rs) with tiles.
+Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys, [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs) with pages and the notes that are played, and the large [Drums](../../../crates/app/src/effect_panel/family/example/tiles.rs) with tiles. The [window of the Compressor](../../../crates/app/src/effect_panel/dynamics/compressor.rs) is a real one.
 Give the device one `Family` with its supported sizes in largest-first order for each page.
 Use `EFFECT` or `PLAIN` at 820 × 480, and `NARROW` or `NARROW_PLAIN` at 560 × 480. The plain sizes have two rows.
 Use `LARGE` (900 × 672) and `LOW` (900 × 480) for a stage with a browser on its right.
