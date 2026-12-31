@@ -10,7 +10,7 @@ use moss_project_model::{
 };
 use moss_sharing::MAX_CHANGE;
 
-use crate::{Session, SessionError};
+use crate::{Notice, Session, SessionError};
 
 const DIVISION: u16 = 960;
 const STEP: &str = "Import MIDI File";
@@ -55,15 +55,31 @@ fn check_tracks(song: &mut Song) -> Result<(), SessionError> {
     Ok(())
 }
 
+/// A file read for placement at a particular tick.
+pub struct MidiImport {
+    at: Ticks,
+    song: Song,
+}
+
+impl MidiImport {
+    pub fn read(path: &Path, at: Ticks) -> Result<Self, SessionError> {
+        check_start(at)?;
+        Ok(Self {
+            at,
+            song: midi_file::read(path)?,
+        })
+    }
+}
+
 impl Session {
     /// File tick zero lands at `at`, even between bar lines. One undo per file.
-    pub fn import_midi_file(
-        &mut self,
-        path: &Path,
-        at: Ticks,
-    ) -> Result<Vec<ClipId>, SessionError> {
-        check_start(at)?;
-        self.place_midi(path, at, midi_file::read(path)?, None, &mut Vec::new())
+    pub fn import_midi_file(&mut self, path: &Path, at: Ticks) -> Result<Vec<ClipId>, SessionError> {
+        self.import_midi(path, MidiImport::read(path, at)?)
+    }
+
+    /// Places a prepared MIDI file in one undo step.
+    pub fn import_midi(&mut self, path: &Path, midi: MidiImport) -> Result<Vec<ClipId>, SessionError> {
+        self.place_midi(path, midi.at, midi.song, None, &mut Vec::new())
     }
 
     pub(crate) fn place_midi(
@@ -148,23 +164,37 @@ impl Session {
         Ok(())
     }
 
-    /// The window also posts omissions in the next tick's notices.
+    /// Queues an omission notice on a successful write.
     pub fn export_midi_file_with_notice(
         &mut self,
         clips: &[ClipId],
         path: &Path,
     ) -> Result<(), SessionError> {
-        self.export_midi_file(clips, path)?;
+        let (song, notice) = self.prepare_midi_export(clips)?;
+        midi_file::write(path, &song)?;
+        if let Some(notice) = notice {
+            self.core.notice(notice);
+        }
+        Ok(())
+    }
+
+    /// Captures the requested regions and any omission to report after a successful write.
+    pub fn prepare_midi_export(
+        &self,
+        clips: &[ClipId],
+    ) -> Result<(Song, Option<Notice>), SessionError> {
         let project = self.project();
-        if clips.iter().filter_map(|id| project.clip(*id)).any(|c| {
+        let song = export(project, clips)?;
+        let omits_parameters = clips.iter().filter_map(|id| project.clip(*id)).any(|c| {
             project
                 .controls(c.source)
                 .iter()
                 .any(|p| p.kind.is_parameter())
-        }) {
-            self.core.notice("The MIDI file leaves out plug-in parameter automation. Bounce to audio to keep its sound.");
-        }
-        Ok(())
+        });
+        let notice = omits_parameters.then(|| {
+            Notice::from("The MIDI file leaves out plug-in parameter automation. Bounce to audio to keep its sound.")
+        });
+        Ok((song, notice))
     }
 }
 

@@ -34,7 +34,7 @@ mod error;
 mod match_loudness;
 pub use match_loudness::MatchLoudness;
 mod midi_files;
-pub use midi_files::MidiPreview;
+pub use midi_files::{MidiImport, MidiPreview};
 mod playback_plan;
 mod plugin_favorites;
 mod plugin_ownership;
