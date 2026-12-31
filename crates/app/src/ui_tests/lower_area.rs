@@ -20,7 +20,8 @@ use View::{Audio, Mixer, Roll, Tracks};
 
 fn drawn(r: &mut Rig, view: View) {
     r.frames();
-    assert_eq!(r.is_shown("mixer"), view == Mixer, "{view:?}");
+    // The inspector has a small mixer, too. This edge is only there above an open area.
+    assert_eq!(r.is_shown("splitter"), view != Tracks, "{view:?}");
     assert_eq!(
         r.is_shown("region-editor"),
         matches!(view, Roll | Audio),
@@ -300,6 +301,7 @@ fn a_mixer_strip_menu_stays_closed_when_the_mixer_returns(cx: &mut TestAppContex
     let mut r = Rig::new(cx);
     r.press("i", false);
     r.press("x", false);
+    r.tick();
     shows(&mut r, Mixer);
     r.click_and_draw("group-slot");
     assert!(r.is_shown("new-group"));
