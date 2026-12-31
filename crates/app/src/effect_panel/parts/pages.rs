@@ -2,11 +2,12 @@
 //! is open slides to the next.
 
 use super::{Frame, look, placed};
-use crate::effect_panel::{Panel, instrument::named};
-use crate::widgets::{glide_to, parameters::centered, words::Text};
+use crate::effect_panel::family::live::bounds;
+use crate::effect_panel::{Panel, Rect, instrument::named};
+use crate::widgets::{glide, light_at, parameters::centered, words::Text};
 use gpui::{
-    App, Context, Div, MouseButton, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb,
-    rgba,
+    App, Context, Div, Hsla, MouseButton, Role, SharedString, Stateful, Window, div, prelude::*,
+    px, rgb, rgba,
 };
 use std::rc::Rc;
 
@@ -34,6 +35,7 @@ pub(in crate::effect_panel) fn pages(
     let chosen = row.chosen;
     let count = row.names.len();
     let width = frame.2 / count as f32;
+    let place = |n: usize| (n as f32 * width, 0., width, frame.3);
     let view = cx.weak_entity();
     let choose = Rc::new(move |page, cx: &mut App| {
         view.update(cx, |panel, cx| choose(panel, page, cx)).ok();
@@ -43,16 +45,11 @@ pub(in crate::effect_panel) fn pages(
         let is_open = n == chosen;
         let dot = div().flex_none().size(px(4.)).rounded_full();
         let dot = dot.bg(look::signal(on, look::GREEN));
-        let ink = if is_open {
-            look::signal(on, look::LIT)
-        } else {
-            rgb(look::INK).into()
-        };
         let face = centered()
             .rounded(px(5.))
             .gap(px(5.))
             .cursor_pointer()
-            .text_color(ink)
+            .text_color(name_color(is_open, on))
             .child(div().min_w_0().truncate().child(name.clone()))
             .children(row.dots.contains(&n).then_some(dot));
         let open = choose.clone();
@@ -79,12 +76,13 @@ pub(in crate::effect_panel) fn pages(
         } else {
             page.hover(|s| s.bg(rgba(0xffffff06)))
         };
-        placed((n as f32 * width, 0., width, frame.3)).child(page)
+        placed(place(n)).child(page)
     });
-    let light = Light {
-        page: chosen,
-        size: (width, frame.3),
-        color: if on { look::LIT_FIELD } else { 0x494e50 },
+    let light = OpenLight {
+        id: "page-light",
+        places: (0..count).map(place).collect(),
+        open: chosen,
+        on,
     };
     placed(frame)
         .id(key)
@@ -97,20 +95,53 @@ pub(in crate::effect_panel) fn pages(
         .children(pages)
 }
 
-#[derive(IntoElement)]
-struct Light {
-    page: usize,
-    size: (f32, f32),
-    color: u32,
+/// The name of a page or a part, on its light or without it.
+pub(super) fn name_color(is_open: bool, on: bool) -> Hsla {
+    match is_open {
+        true => look::signal(on, 0xc3f69c),
+        false => rgb(look::INK).into(),
+    }
 }
 
-impl RenderOnce for Light {
+/// The light behind the name that is open. It slides to the next one. With Reduce Motion it comes
+/// and goes where it is.
+#[derive(IntoElement)]
+pub(super) struct OpenLight {
+    pub id: &'static str,
+    /// Of all names.
+    pub places: Vec<Frame>,
+    pub open: usize,
+    pub on: bool,
+}
+
+impl RenderOnce for OpenLight {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (width, height) = self.size;
-        let page = glide_to("light", self.page as f32, 0.1 / width, false, w, cx);
-        placed((page * width, 0., width, height))
-            .debug_selector(|| "page-light".into())
-            .rounded(px(5.))
-            .bg(rgb(self.color))
+        let id = self.id;
+        let places: Vec<_> = self.places.into_iter().map(bounds).collect();
+        let parts = (0..places.len()).map(|n| glide((id, n), n == self.open, w, cx));
+        let parts: Vec<_> = parts.collect();
+        let lights: Vec<_> = if cx.reduce_motion() {
+            let lights = places.into_iter().zip(parts);
+            lights.filter(|(_, part)| *part > 0.).collect()
+        } else {
+            light_at(&places, &parts).into_iter().collect()
+        };
+        let color = if self.on { look::LIT_FIELD } else { 0x494e50 };
+        let light = |(at, part): (Rect, f32)| {
+            let at = placed((
+                at.left().into(),
+                at.top().into(),
+                at.size.width.into(),
+                at.size.height.into(),
+            ));
+            at.debug_selector(|| id.into())
+                .rounded(px(5.))
+                .bg(rgb(color))
+                .opacity(part)
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .children(lights.into_iter().map(light))
     }
 }

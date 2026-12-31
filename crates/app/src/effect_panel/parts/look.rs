@@ -467,7 +467,7 @@ pub(in crate::effect_panel) struct Slot {
     pub(super) id: u16,
     ring: Ring,
     is_level: bool,
-    pub(super) width: Option<f32>,
+    width: Option<f32>,
     beside: Vec<AnyElement>,
 }
 
@@ -562,35 +562,39 @@ pub(in crate::effect_panel) fn knobs(
         .items_center()
         .children(slots.into_iter().map(|slot| {
             let slot = slot.into();
-            let dial = knob(params, &slot, on);
-            let Slot {
-                ring,
-                width,
-                beside,
-                ..
-            } = slot;
+            let ring = slot.ring;
             let divider_before = previous
                 .replace(ring)
                 .is_some_and(|prior| !(prior.large() && ring.large()));
-            let cell = centered().relative().min_w_0().h_full();
-            let cell = match width {
-                Some(w) => cell.w(px(w)).flex_none(),
-                None => cell.flex_1(),
-            };
-            let cell = if beside.is_empty() {
-                cell.child(dial)
-            } else {
-                // The dial keeps room for its name. What the eye sees is centered: the ring, the
-                // gap and the buttons.
-                let edge = (DIAL - ring.diameter()) * 0.5;
-                let gap = if ring.large() { 18. } else { 9. };
-                let dial = div().flex_none().w(px(DIAL)).h_full().child(dial);
-                let buttons = div().flex_none().flex().flex_col().gap(px(4.));
-                cell.child(dial.ml(px(-edge)).mr(px(gap - edge)))
-                    .child(buttons.occlude().children(beside))
-            };
-            cell.when(divider_before, |d| d.child(line_before()))
+            let dial = knob(params, &slot, on);
+            cell(slot, dial).when(divider_before, |d| d.child(line_before()))
         }))
+}
+
+/// The share of a knob in a row, with what stands beside its ring.
+pub(super) fn cell(slot: Slot, dial: Div) -> Div {
+    let Slot {
+        ring,
+        width,
+        beside,
+        ..
+    } = slot;
+    let cell = centered().relative().min_w_0().h_full();
+    let cell = match width {
+        Some(w) => cell.w(px(w)).flex_none(),
+        None => cell.flex_1(),
+    };
+    if beside.is_empty() {
+        return cell.child(dial);
+    }
+    // The dial keeps room for its name. What the eye sees is centered: the ring, the gap and the
+    // buttons.
+    let edge = (DIAL - ring.diameter()) * 0.5;
+    let gap = if ring.large() { 18. } else { 9. };
+    let dial = div().flex_none().w(px(DIAL)).h_full().child(dial);
+    let buttons = div().flex_none().flex().flex_col().gap(px(4.));
+    cell.child(dial.ml(px(-edge)).mr(px(gap - edge)))
+        .child(buttons.occlude().children(beside))
 }
 
 pub(in crate::effect_panel) fn detail_card(

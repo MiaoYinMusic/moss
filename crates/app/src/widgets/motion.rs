@@ -1,7 +1,10 @@
 //! What moves in a window. Few things do: a light that goes to another half, so that the eye can
 //! follow it, and a part that opens.
 
-use gpui::{AnimationPhase, App, ElementId, Global, Rgba, SpringConfig, SpringState, Window};
+use gpui::{
+    AnimationPhase, App, Bounds, ElementId, Global, Pixels, Rgba, SpringConfig, SpringState,
+    Window, point, px,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -94,6 +97,24 @@ pub fn glide_if(
             *glide = Glide::new(SPRING, goal, cx);
         }
         glide.way(is_on, window, cx)
+    })
+}
+
+/// Where the light behind one of some buttons is, and how bright, if each of them has so much of it
+/// from [`glide`]. All parts have the same spring, so between two of them it goes straight from one
+/// to the other, and it can turn round to a third one. If none of them is open any more, it goes
+/// out where it is.
+pub fn light_at(places: &[Bounds<Pixels>], parts: &[f32]) -> Option<(Bounds<Pixels>, f32)> {
+    let all: f32 = parts.iter().sum();
+    let mean = |of: fn(&Bounds<Pixels>) -> Pixels| {
+        let sum = places.iter().zip(parts).map(|(b, part)| of(b) * *part);
+        sum.fold(px(0.), |all, one| all + one) / all
+    };
+    (all > 0.01).then(|| {
+        let (left, right) = (mean(Bounds::left), mean(Bounds::right));
+        let (top, bottom) = (mean(Bounds::top), mean(Bounds::bottom));
+        let place = Bounds::from_corners(point(left, top), point(right, bottom));
+        (place, all.min(1.))
     })
 }
 

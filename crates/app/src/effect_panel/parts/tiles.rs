@@ -2,13 +2,14 @@
 //! have room at once, and the row with the knobs of one of them, which takes their place.
 
 use super::look::{self, DIM, INK, Slot, lit};
+use super::pages::{OpenLight, name_color};
 use super::{Frame, heading, over, placed};
 use crate::effect_panel::family::{Layout, Open};
 use crate::effect_panel::{Panel, instrument::named};
+use crate::widgets::Opening;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{Parameters, centered};
 use crate::widgets::words::Text;
-use crate::widgets::{Opening, glide_if};
 use gpui::{App, Context, CursorStyle, Div, Role, Stateful, Window, div, prelude::*, px, rgb};
 use gpui::{FontWeight, rgba};
 use std::cell::Cell;
@@ -18,8 +19,6 @@ use std::rc::Rc;
 const FIELD: u32 = 0x111213;
 /// A tile under the pointer.
 const HOVER: u32 = 0x393d3e;
-/// The name of the part whose row is open.
-const LIT: u32 = 0xc3f69c;
 
 /// A part of the sound.
 #[derive(Clone, Copy)]
@@ -276,7 +275,7 @@ fn button(
         .cursor_pointer()
         .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(if is_open { LIT } else { INK }))
+        .text_color(name_color(is_open, !panel.data.bypassed))
         .when(!is_open, |face| face.hover(|s| s.bg(rgba(0xffffff0a))))
         .child(div().max_w_full().px(px(2.)).truncate().child(name));
     let face = named(face, key_of(part), name);
@@ -284,8 +283,8 @@ fn button(
     opens(panel, face, part, cx)
 }
 
-/// Knobs beside each other in this frame of a row. In a low window the name and the value of each
-/// stand at the right of its ring.
+/// Knobs beside each other in this frame of a row, without the lines of `look::knobs`. In a low
+/// window the name and the value of each stand at the right of its ring.
 pub(in crate::effect_panel) fn knobs(
     params: &Parameters,
     at: Frame,
@@ -295,15 +294,11 @@ pub(in crate::effect_panel) fn knobs(
     let low = is_low(at);
     placed(at).flex().children(slots.into_iter().map(|slot| {
         let slot = slot.into();
-        let cell = div().h_full().min_w_0();
-        let cell = match slot.width {
-            Some(wide) => cell.w(px(wide)).flex_none(),
-            None => cell.flex_1(),
-        };
-        cell.child(match low {
+        let dial = match low {
             true => flat_knob(params, &slot, on),
             false => look::knob(params, &slot, on),
-        })
+        };
+        look::cell(slot, dial)
     }))
 }
 
@@ -355,11 +350,9 @@ pub(in crate::effect_panel) fn faces(
     layout: Layout,
     change: &Rc<Change>,
     picture: impl Fn(u8, Frame, bool) -> Div,
-    w: &mut Window,
-    cx: &mut App,
+    on: bool,
 ) -> Div {
     let (part, seen) = change.seen();
-    let light = light(part, layout, w, cx);
     let shown = |part: u8, at: Frame, is_row: bool| {
         let field = placed(at).rounded(px(5.)).bg(rgb(FIELD));
         [field, picture(part, at, is_row)]
@@ -375,40 +368,14 @@ pub(in crate::effect_panel) fn faces(
         }));
     };
     let row = Row::new(part, &tiles[usize::from(part)], layout);
+    let light = OpenLight {
+        id: "part-light",
+        places: [0, 1, 2, 3].map(|n| tab(layout, n)).into(),
+        open: part.into(),
+        on,
+    };
     layer
         .child(lit(placed(layout.cards())))
-        .children(light)
+        .child(light)
         .children(shown(part, row.picture, true))
-}
-
-/// Behind the name of the open part. It slides to the next one, and with Reduce Motion it comes
-/// and goes where it is.
-fn light(part: Option<u8>, layout: Layout, w: &mut Window, cx: &mut App) -> Vec<Div> {
-    let parts = [0, 1, 2, 3].map(|n: u8| {
-        let is_open = part == Some(n);
-        let way = glide_if(part.is_some(), ("part-light", n as usize), is_open, w, cx);
-        (tab(layout, n), way)
-    });
-    let face = |at: Frame| {
-        placed(at)
-            .rounded(px(5.))
-            .bg(look::power(true).1)
-            .debug_selector(|| "part-light".into())
-    };
-    if cx.reduce_motion() {
-        return parts.map(|(at, way)| face(at).opacity(way)).into();
-    }
-    let all: f32 = parts.iter().map(|(_, way)| way).sum();
-    if all < 0.01 {
-        return Vec::new();
-    }
-    let mean =
-        |of: fn(&Frame) -> f32| parts.iter().map(|(at, way)| of(at) * way).sum::<f32>() / all;
-    let at = (
-        mean(|at| at.0),
-        mean(|at| at.1),
-        mean(|at| at.2),
-        mean(|at| at.3),
-    );
-    vec![face(at)]
 }

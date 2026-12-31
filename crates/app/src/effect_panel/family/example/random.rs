@@ -255,13 +255,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn with_reduce_motion_the_light_is_there_at_once(cx: &mut TestAppContext) {
+    fn with_reduce_motion_the_light_comes_and_goes_where_it_is(cx: &mut TestAppContext) {
         let (_, cx) = open(cx);
         cx.update(|_, cx| cx.set_reduce_motion(true));
-        click(cx, "Page-1");
-        cx.run_until_parked();
-        let page = cx.debug_bounds("Page-1").unwrap();
-        assert_eq!(cx.debug_bounds("page-light").unwrap(), page);
+        let pages = ["Page-0", "Page-1"].map(|id| cx.debug_bounds(id).unwrap());
+        let mut way_to = |page: &'static str| {
+            click(cx, page);
+            let mut places = Vec::new();
+            loop {
+                let (light, wanted) = later(cx, 16);
+                places.push(pages.iter().position(|page| *page == light).unwrap());
+                if wanted == 0 {
+                    return places;
+                }
+            }
+        };
+        // Of two, the one of the last page is drawn above the other.
+        assert!(way_to("Page-1").iter().all(|&page| page == 1));
+        let back = way_to("Page-0");
+        assert!(back.starts_with(&[1]) && back.ends_with(&[0]), "{back:?}");
     }
 
     #[gpui::test]

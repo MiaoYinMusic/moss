@@ -503,7 +503,7 @@ impl Render for Live {
                 let id = if is_row { 4 } else { usize::from(part) };
                 paint(OF_TILES + id, picture)
             };
-            faces(&tiles, layout, &self.change, picture, w, cx)
+            faces(&tiles, layout, &self.change, picture, is_on)
         });
         div()
             .relative()

@@ -16,7 +16,7 @@ pub use moss_ui_kit::*;
 pub use motion::Scales;
 #[cfg(any(test, feature = "drive"))]
 pub use motion::Still;
-pub use motion::{Opening, glide, glide_if, glide_to, mix};
+pub use motion::{Opening, glide, glide_if, glide_to, light_at, mix};
 
 /// Keep the top left in reach even if the panel no longer fits, and leave the title bar alone.
 pub fn inside(at: Point<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> Point<Pixels> {
