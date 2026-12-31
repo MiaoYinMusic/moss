@@ -42,6 +42,8 @@ pub(in crate::effect_panel) struct Name {
     pub side: Side,
     /// Nothing lies on the place of one, but another name can lie where a layer of sound ends.
     pub has_grip: bool,
+    /// If there is no other room, it lies over what is taken.
+    pub is_needed: bool,
     /// The color of the values, such as that of the layer that they belong to.
     pub ink: u32,
     /// What a hand pulls, if that is the name itself. It lies below the words and is as large.
@@ -59,6 +61,11 @@ impl Name {
 
     pub fn without_grip(mut self) -> Self {
         self.has_grip = false;
+        self
+    }
+
+    pub fn needed(mut self) -> Self {
+        self.is_needed = true;
         self
     }
 
@@ -122,7 +129,7 @@ struct Placed {
 }
 
 /// The names that have room, and always that of a grip in a hand, here or that of somebody else.
-/// `taken` is what they must not cover, inside this canvas.
+/// `taken` is what they must not cover, inside this canvas. Only one that is needed can.
 pub(in crate::effect_panel) fn names(
     names: Vec<Name>,
     taken: Vec<Rect>,
@@ -133,6 +140,7 @@ pub(in crate::effect_panel) fn names(
             at: name.at,
             name: size(line.width + px(2. * INSET), px(LINE)),
             has_grip: name.has_grip,
+            is_needed: name.is_needed,
             is_held: name.is_held,
             is_of_others: name.hand.is_some() && !name.is_held,
             side: name.side,
@@ -206,6 +214,7 @@ struct Grip {
     at: Pos,
     name: Size<Pixels>,
     has_grip: bool,
+    is_needed: bool,
     is_held: bool,
     /// Somebody else holds it, and one's own hand does not.
     is_of_others: bool,
@@ -215,16 +224,18 @@ struct Grip {
 
 /// Names clear the grips, each other and what is `taken`. That of a grip in the hand comes first,
 /// and then those that somebody else holds.
-fn name_places(grips: &[Grip], mut taken: Vec<Rect>, within: Rect) -> Vec<(usize, Rect)> {
+fn name_places(grips: &[Grip], taken: Vec<Rect>, within: Rect) -> Vec<(usize, Rect)> {
     // Even a grip later in the list needs its whole target free.
     let real = grips.iter().filter(|grip| grip.has_grip);
-    taken.extend(real.map(|grip| target(grip.at)));
+    let mut others: Vec<_> = real.map(|grip| target(grip.at)).collect();
     let mut order: Vec<_> = grips.iter().enumerate().collect();
     order.sort_by_key(|(_, grip)| (!grip.is_held, !grip.is_of_others));
     let mut placed = Vec::new();
     for (index, grip) in order {
-        if let Some(place) = place(grip, &taken, within) {
-            taken.push(place);
+        let free = place(grip, &[&taken[..], &others].concat(), within);
+        let over = || place(grip, &others, within).filter(|_| grip.is_needed);
+        if let Some(place) = free.or_else(over) {
+            others.push(place);
             placed.push((index, place));
         }
     }
@@ -343,6 +354,7 @@ mod tests {
             at: point(px(x), px(y)),
             name: size(px(width), px(height)),
             has_grip: true,
+            is_needed: false,
             is_held: false,
             is_of_others: false,
             side: Side::Right,
@@ -378,6 +390,24 @@ mod tests {
             let order: Vec<_> = order.into_iter().map(|(index, _)| index).collect();
             assert_eq!(order, [2, 0]);
         }
+    }
+
+    #[test]
+    fn a_name_that_is_needed_lies_over_the_drawing_only_if_there_is_no_other_room() {
+        let needed = |x| Grip {
+            is_needed: true,
+            ..grip(x, 15., 40., 10.)
+        };
+        let one = needed(20.);
+        let drawing = [rect(30., 0., 70., 22.)];
+        let with_room = rect(0., 0., 100., 50.);
+        let below = Some(rect(0., 29., 40., 10.));
+        assert_eq!(places(&[one], &drawing, with_room), [below]);
+        let low = rect(0., 0., 100., 30.);
+        let beside = Some(rect(34., 10., 40., 10.));
+        assert_eq!(places(&[one], &drawing, low), [beside]);
+        // But never over another grip.
+        assert_eq!(places(&[one, needed(54.)], &drawing, low), [None; 2]);
     }
 
     #[test]

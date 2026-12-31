@@ -224,5 +224,6 @@ fn beside(params: &Parameters, at: Pos, ids: &[u16], taken: &[Rect]) -> Name {
     let right = taken.iter().filter(is_level).map(Rect::right);
     let x = right.fold(at.x + px(9.), Pixels::max) + px(5.);
     let room = live::bounds((DRY_X as f32, 60., 791. - DRY_X as f32, 122.));
-    name.side(Side::At(point(x, at.y))).within(room)
+    // A curve can make the tail as long as the whole picture.
+    name.side(Side::At(point(x, at.y))).within(room).needed()
 }

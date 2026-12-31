@@ -202,6 +202,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
         side: Side::Right,
         has_grip: true,
+        is_needed: false,
         ink: INK,
         handle: None,
         bounds: None,
