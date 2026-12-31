@@ -126,6 +126,14 @@ impl<const N: usize> History<N> {
         }
     }
 
+    /// The next levels were not heard behind the last ones, because the song has jumped. No line
+    /// joins them, however near they are.
+    pub fn leave(&mut self) {
+        if self.beat.take().is_some() {
+            self.pass += 1;
+        }
+    }
+
     /// The song stands still. The picture stays, quieter.
     /// Returns true the first time the song comes to rest.
     pub fn rest(&mut self) -> bool {
@@ -333,6 +341,21 @@ mod tests {
         assert!(!runs[0].is_now);
         assert!(runs[1].is_now);
         assert_eq!(runs[1].columns, [(0.60, [0.2])]);
+    }
+
+    #[test]
+    fn no_line_joins_levels_on_both_sides_of_a_short_jump() {
+        let mut history = History::default();
+        history.add(0.25, [0.9]);
+        history.leave();
+        // Nothing was heard since, so this is no other jump.
+        history.leave();
+        history.add(0.35, [0.3]);
+        let (_, runs) = read(&history, 0);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].columns, [(0.25, [0.9])]);
+        assert_eq!(runs[1].columns, [(0.35, [0.3])]);
+        assert!(!runs[0].is_now && runs[1].is_now);
     }
 
     #[test]
