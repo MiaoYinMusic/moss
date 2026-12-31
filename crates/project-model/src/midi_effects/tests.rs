@@ -814,6 +814,26 @@ fn the_lines_are_where_the_player_strikes() {
 }
 
 #[test]
+fn the_lines_go_with_a_curve_as_the_player_does() {
+    let end = 8 * BAR;
+    for (knob, from, to) in [
+        (arp::SWING, 0., 1.),
+        (arp::SWING, 1., 0.),
+        (arp::RATE, 0.2, 0.9),
+        (arp::RATE, 0.9, 0.2),
+        (arp::RESTART, 0., 0.8),
+    ] {
+        let mut chain = chain(vec![stage(Arpeggiator, &[(3001, 3), (3004, 60)])]);
+        let curve = Curve::new(crate::Motion::Straight, [(0, from), (end, to)]).unwrap();
+        chain.stages[0].curves.push((knob, curve));
+        let played = chain.clone().plays(&[note(0, end, 60, 100)], end);
+        let struck: Vec<_> = played.iter().map(|n| n.start).collect();
+        let lines = chain.lines_from(0, struck.len()).unwrap();
+        assert_eq!(lines.ticks, struck, "{knob} from {from} to {to}");
+    }
+}
+
+#[test]
 fn a_preview_of_all_keeps_the_grid_of_a_drawn_chance_lane() {
     // Sixteen steps of a dotted 1/8 are three bars long, and only the chances are drawn. A
     // chain without them would begin anew in each bar.

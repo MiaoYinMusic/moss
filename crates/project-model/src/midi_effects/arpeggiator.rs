@@ -182,20 +182,26 @@ impl MidiChain {
         (self.tempo.bpm_at(place as f64).get() * GATHER).round() as Ticks
     }
 
-    /// The line behind the one at `line`.
-    pub(super) fn line_after(&self, i: usize, line: Ticks) -> Ticks {
-        let lines = self.lines(i, line, line);
-        lines.after(lines.before(line).1).0
+    /// The first line from `at` on. Where a curve moves the lines, it looks again at each place
+    /// that it comes to, as [`MidiPlayer::step`] does.
+    pub(super) fn line_from(&self, i: usize, mut at: Ticks) -> Ticks {
+        loop {
+            let lines = self.lines(i, at, at);
+            let (line, number) = lines.before(at);
+            if line == at {
+                return at;
+            }
+            at = lines.after(number).0;
+        }
     }
 
     /// The lines on which its first effect strikes, from the last one at or before `from` on.
     /// `None` if that is no arpeggiator. With Restart at Chord these are the lines that a chord
-    /// waits for. Catch can strike a little behind a line, and where a curve moves Rate, the
-    /// player goes over to the new steps before the next line that is given here.
+    /// waits for. Catch can strike a little behind a line.
     pub fn lines_from(&self, from: Ticks, count: usize) -> Option<MidiLines> {
         let stage = self.stages.first().filter(|stage| stage.is_arp())?;
         let first = self.lines(0, from, from).before(from).0;
-        let after = |line: &Ticks| Some(self.line_after(0, *line));
+        let after = |line: &Ticks| Some(self.line_from(0, line + 1));
         Some(MidiLines {
             ticks: std::iter::successors(Some(first), after)
                 .take(count)
