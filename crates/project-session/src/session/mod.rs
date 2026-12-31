@@ -832,7 +832,7 @@ impl Session {
             self.cancel_recording();
             return Ok("Record".into());
         }
-        if self.recording.undo(&mut self.core) {
+        if self.recording.undo(&mut self.core)? {
             return Ok("Record".into());
         }
         let (label, reasons) = self.core.editor.undo_with_reasons(scope)?;

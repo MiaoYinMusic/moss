@@ -2451,21 +2451,25 @@ fn a_take_that_is_undone_at_once_can_be_done_again() {
     singer.wait();
     assert_eq!(singer.clips().len(), 1);
 
-    // The second step back is the one before. It can be done again as well, so the
-    // take does not come into the project any more.
+    // The second step back is the one before. The take has to be in the project first, so that
+    // both can be done again.
     singer.rig.seek(0);
     record(&mut singer, 0.3);
-    let before = singer.rig.history().len();
-    for _ in 0..2 {
-        assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
-    }
-    assert!(singer.clips().is_empty());
-    singer.wait();
-    let discarded = singer.rig.song().join("unfinished/discarded");
-    (singer.rig).until("it is put away", |_| discarded.exists());
-    assert_eq!(singer.rig.history().len(), before + 1);
-    singer.rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    let early = singer.rig.undo(UndoScope::Edits).unwrap_err().to_string();
+    assert!(early.contains("still being written"), "{early}");
     assert_eq!(singer.clips().len(), 1);
+    singer.wait();
+    (singer.rig).until("it is there, and undone", |s| {
+        s.editor().redo_label(UndoScope::Edits).is_some()
+    });
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert!(singer.clips().is_empty());
+    for _ in 0..2 {
+        assert_eq!(singer.rig.redo(UndoScope::Edits).unwrap(), "Record");
+    }
+    let discarded = singer.rig.song().join("unfinished/discarded");
+    assert!(!discarded.exists(), "a take was put away");
 
     // Recording does not wait for what is undone.
     singer.rig.seek(0);

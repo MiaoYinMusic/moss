@@ -1155,6 +1155,7 @@ fn refused() -> (Rig, TrackId, TrackId, OfflineInput) {
     let (mut rig, voice, mut mic) = singer();
     let (keys, _) = rig.add_instrument("Keys");
     rig.arm_track(keys, true);
+    rig.edit(|e| e.rename_track(voice, "Lead")).unwrap();
     rig.record().unwrap();
     sing(&mut rig, &mut mic, BAR_TIME);
     rig.play_live(LiveEvent::NoteOn {
@@ -1167,6 +1168,32 @@ fn refused() -> (Rig, TrackId, TrackId, OfflineInput) {
     sing(&mut rig, &mut mic, 4 * TICK);
     rig.until("disk refused the edit", |s| s.recording.is_refused());
     (rig, voice, keys, mic)
+}
+
+#[test]
+fn redo_brings_back_a_rename_and_then_a_refused_take() {
+    let (mut rig, voice, keys, _mic) = refused();
+    let scope = UndoScope::Edits;
+    let name = |rig: &Rig| rig.project().track(voice).unwrap().name.clone();
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+
+    // The step before it has to wait. The take could not come back after that one.
+    let refused = rig.undo(scope).unwrap_err().to_string();
+    assert!(refused.contains("The disk is full"), "{refused}");
+    assert_eq!(name(&rig), "Lead");
+    assert_eq!(rig.redo(scope).unwrap(), "Record");
+    assert_eq!(rig.recording().len(), 2);
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+
+    rig.recording.disk_is_full = false;
+    assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
+    assert_eq!(name(&rig), "Voice");
+    assert_eq!(rig.project().clips().len(), 0);
+    assert_eq!(rig.redo(scope).unwrap(), "Rename Track");
+    assert_eq!(name(&rig), "Lead");
+    assert_eq!(rig.redo(scope).unwrap(), "Record");
+    assert_eq!(rig.project().clips_on(voice).count(), 1);
+    assert_eq!(rig.project().performance(keys).notes.len(), 1);
 }
 
 #[test]

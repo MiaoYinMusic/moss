@@ -55,6 +55,7 @@ pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPrevi
 pub use keyboards::Keyboards;
 
 use crate::playback_plan::{Overlay, plan_control};
+use crate::session::{DISK_FULL, STILL_WRITING};
 use crate::state::{Core, key_of};
 use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::{AudioTake, note_of};
@@ -809,14 +810,23 @@ impl Recording {
 
     /// Undoes a recording that was stopped, but is not in the project yet: it gets
     /// there, and is undone then. So it can be done again. `false` if there is none.
-    pub fn undo(&mut self, core: &mut Core) -> bool {
-        // The step before it is meant now. If this one came later, that one could
-        // not be done again.
-        self.forget_undone();
+    pub fn undo(&mut self, core: &mut Core) -> Result<bool, EditError> {
+        if self.is_undone {
+            // The step before it is meant now. Redo needs the recording behind that one, so it
+            // has to be in the project first.
+            if !wait_for(&mut self.finishing.audio, LAST_SAMPLES) {
+                return Err(EditError::Impossible(STILL_WRITING));
+            }
+            self.complete(core);
+            return match self.is_finishing() {
+                true => Err(EditError::Impossible(DISK_FULL)),
+                false => Ok(false),
+            };
+        }
         self.is_undone = self.is_finishing();
         self.update_overlay();
         self.update_previews(core);
-        self.is_undone
+        Ok(self.is_undone)
     }
 
     /// Takes the last [`undo`](Self::undo) back, as long as that has not happened.
