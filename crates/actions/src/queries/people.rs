@@ -1,7 +1,7 @@
 //! Who works on the project, and in which alternative.
 
 use moss_project_model::{Alternative, TrackId};
-use moss_project_session::{FactoryDevice, Hand, PersonState, Session};
+use moss_project_session::{Hand, PersonState, Session, built_in_parameter};
 use serde_json::{Value, json};
 
 use super::{page, person};
@@ -52,14 +52,12 @@ fn row(s: &Session, names: &mut ShortIds, all: &[Alternative], state: &PersonSta
     row
 }
 
-/// The device whose knobs somebody holds, and which. The knobs of a plug-in have no name here.
+/// The device whose knobs somebody holds, and which, also the amount of a modulation. The knobs of
+/// a plug-in have no name here.
 fn turning(s: &Session, names: &mut ShortIds, hand: Hand) -> Option<Value> {
     let slot = s.project().slot(hand.device)?;
-    let device = FactoryDevice::of(&slot.device)?;
-    let known = hand.numbers.into_iter().flatten().filter_map(|number| {
-        let id = u16::try_from(number).ok()?;
-        device.parameters().iter().find(|knob| knob.id == id)
-    });
+    let numbers = hand.numbers.into_iter().flatten();
+    let known = numbers.filter_map(|id| built_in_parameter(slot, id.try_into().ok()?));
     let knobs: Vec<_> = known.map(title).collect();
     let id = names.of(Thing::Slot(slot.id));
     (!knobs.is_empty()).then(|| json!({"slot": id, "name": slot.device.name(), "knobs": knobs}))

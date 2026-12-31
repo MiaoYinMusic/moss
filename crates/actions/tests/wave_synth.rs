@@ -764,3 +764,18 @@ fn a_new_name_and_a_star_come_together_or_not_at_all() {
     assert_eq!(row(&mut d, &mut s), ("Qualm".into(), false));
     assert!(!std::fs::read_to_string(&list).unwrap().contains("Qualm"));
 }
+
+/// The amount of a modulation is no knob of its own, and still a number that a hand can hold.
+#[test]
+fn people_tells_which_modulation_somebody_turns() {
+    use moss_project_session::Hand;
+    use moss_project_session::wave_synth::{Part, pair};
+    let (mut d, mut s) = start();
+    act(&mut d, &mut s, add()).unwrap();
+    let device = s.project().slots_in_use().next().unwrap().id;
+    let numbers = [Some(pair(3, 0, Part::Amount).into()), None];
+    s.show_hand(Hand { device, numbers });
+    let me = read(&mut d, &mut s, json!({"kind":"people"}))["items"][0].take();
+    assert_eq!(me["turning"]["name"], "Wave Synth");
+    assert_eq!(me["turning"]["knobs"], json!(["LFO 1 to Level"]));
+}
