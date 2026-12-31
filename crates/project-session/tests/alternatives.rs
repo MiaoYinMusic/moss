@@ -17,8 +17,8 @@ use moss_project_model::{
     TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AutomationMode, BounceRange, FinishedRecording, Format, GainMethod, GainProcess, GainTarget,
-    MidiEvent, Preferences, SAMPLE_RATE, Session, SlotStatus,
+    AutomationMode, BounceRange, Effect, FactoryDevice, FinishedRecording, Format, GainMethod,
+    GainProcess, GainTarget, MidiEvent, Preferences, SAMPLE_RATE, Session, SlotStatus,
 };
 use support::{FakePlugin, Rig, difference, effect, peak};
 
@@ -1142,6 +1142,12 @@ fn closing_says_that_a_full_disk_refused_the_level_in_a_hand() {
 }
 
 #[cfg(unix)]
+#[test]
+fn closing_says_that_a_full_disk_refused_the_preset_on_trial() {
+    run_with_small_files(&["on_a_disk_without_room_for_a_preset"]);
+}
+
+#[cfg(unix)]
 fn run_with_small_files(tests: &[&str]) {
     // To a process, a disk is full as well when no file may get any larger. Shells count in
     // other units, so it finds out the size by itself.
@@ -1211,6 +1217,33 @@ fn on_a_disk_without_room_for_a_level() {
     assert!(why.starts_with("The change could not be saved"), "{why}");
     rig.open();
     assert_eq!(rig.project().fixed_value(of), Some(0.0));
+}
+
+#[test]
+#[ignore = "runs in a process that can only write small files"]
+fn on_a_disk_without_room_for_a_preset() {
+    if std::env::var_os("MOSS_FULL_DISK").is_none() {
+        return;
+    }
+    let (mut rig, keys, _) = song();
+    let slot = rig.insert_effect(keys, Effect::Gain, None).unwrap();
+    rig.turn_knobs(slot, &[(0, Some(-24.0))]).unwrap();
+    rig.save_instrument_preset(slot, "Quiet", "", None, false)
+        .unwrap();
+    rig.turn_knobs(slot, &[(0, None)]).unwrap();
+    let presets = rig.instrument_presets();
+    let quiet = presets.named(FactoryDevice::Fx(Effect::Gain), "Quiet");
+    fill_disk(&mut rig, 2 * 1024);
+    let mut level = 0.0;
+    while rig.edit(|e| e.set_volume(TrackId::OUTPUT, level)).is_ok() {
+        level -= 0.01;
+    }
+    rig.try_preset(slot, Some(&quiet.unwrap())).unwrap();
+    assert_eq!(rig.knob(slot, 0), Some(-24.0));
+    let why = rig.try_to_close().unwrap_err().to_string();
+    assert!(why.starts_with("The change could not be saved"), "{why}");
+    rig.open();
+    assert_eq!(rig.knob(slot, 0), Some(0.0));
 }
 
 /// Leaves room for so many bytes in the log.

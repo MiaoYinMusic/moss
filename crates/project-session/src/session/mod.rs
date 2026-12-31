@@ -640,9 +640,7 @@ impl Session {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(None);
         }
-        if let Err(error) = self.keep_tried() {
-            self.core.notice(error.to_string());
-        }
+        let mut refused = Vec::from_iter(self.keep_tried().err());
         // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
         self.call.close(&mut self.core, &mut self.recording);
@@ -655,7 +653,7 @@ impl Session {
         if self.recording.interrupted().len() > offered {
             told.extend(self.core.changed.notices.drain(known..).map(|it| it.text));
         }
-        let mut refused = Vec::from_iter(self.automation.close(&mut self.core).err());
+        refused.extend(self.automation.close(&mut self.core).err());
         refused.extend(self.keep_region_gains().err());
         let mut lost = self.recording.lost();
         let (files, unsaved) = self.close_sounds(tell_unsaved);
