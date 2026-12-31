@@ -456,7 +456,7 @@ impl SharedPlayback {
 
     /// In every tick, also without a connection: the clock goes on, and nobody has
     /// pressed stop.
-    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, is_connected: bool) {
+    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, can_tell_tempo: bool) {
         if self
             .pending
             .as_ref()
@@ -475,11 +475,11 @@ impl SharedPlayback {
         self.tick_at(
             core,
             client.server_time_us(),
-            is_connected.then_some(client),
+            can_tell_tempo.then_some(client),
         );
     }
 
-    fn tick_at(&mut self, core: &mut Core, now: i64, connected: Option<&Client>) {
+    fn tick_at(&mut self, core: &mut Core, now: i64, tempo_client: Option<&Client>) {
         // After Stop, correcting against the old Play would start us again. Wait for the
         // answer, also if I have pressed Play since.
         if self.pending.is_some() && !core.transport.playing {
@@ -545,7 +545,7 @@ impl SharedPlayback {
             let is_mine = self.leader() == Some(core.editor.me());
             let patience = if is_mine { 500 } else { 1_500 };
             // Far from the server, its answer to that takes longer.
-            if let Some(client) = connected
+            if let Some(client) = tempo_client
                 && self.pending.is_none()
                 && since > Duration::from_millis(patience)
             {
@@ -802,7 +802,8 @@ mod tests {
         let mut rig = crate::support::Rig::new("Ben");
         rig.share().unwrap();
         rig.until("the server has answered", |session| {
-            session.sharing.others_play(&session.core).is_some()
+            // Before it has joined, a copy takes the tempo of others without telling the room.
+            session.sharing.others_play(&session.core).is_some() && session.editor().has_joined()
         });
         rig
     }

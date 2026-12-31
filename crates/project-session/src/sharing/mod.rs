@@ -462,8 +462,8 @@ impl Sharing {
         if let (Some(client), Some(others)) = (&self.client, self.others_play(core)) {
             self.room.decide(core, client, others);
         }
-        let is_connected = self.is_connected();
-        self.room.tick(core, self.client.as_ref(), is_connected);
+        let can_tell_tempo = self.is_connected() && core.editor.has_joined();
+        self.room.tick(core, self.client.as_ref(), can_tell_tempo);
     }
 
     /// Dates edits by the client's last measurement, which follows changes to the clock.
@@ -742,6 +742,7 @@ impl Sharing {
         let could_go_on = core.editor.check_alternative().is_ok();
         let open = core.editor.alternative();
         let was_deleted = core.editor.alternative_deleted_by(open).is_some();
+        let had_joined = core.editor.has_joined();
         let received = core.editor.receive(readable);
         core.changed.project.other |= core.editor.alternatives() != alternatives;
         core.changed.alternatives |= core.editor.closed_changes() > closed;
@@ -761,7 +762,12 @@ impl Sharing {
         let new_tempo = core.editor.project().tempo();
         // The room plays Main. Another alternative has a tempo of its own.
         if *new_tempo != tempo && core.editor.alternative() == ChangeId::MAIN {
-            let now = self.client.as_ref().map(Client::server_time_us);
+            // A tempo point from initial replay is part of the room's tempo map.
+            let now = self
+                .client
+                .as_ref()
+                .filter(|_| had_joined)
+                .map(Client::server_time_us);
             self.room.others_have_set(&tempo, new_tempo.clone(), now);
         }
         self.files.project_changed();

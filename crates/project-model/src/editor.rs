@@ -1070,11 +1070,15 @@ impl Editor {
     }
 
     /// Whether this copy has the whole song as it was on the server when somebody joined with it.
-    /// Its first change introduces them, and is sent before anything comes. So its number is
-    /// behind all that was there.
+    /// The server numbers its introduction after all the changes that were there before it.
     pub fn has_joined(&self) -> bool {
         let first = self.alternatives.with(&self.history.steps).next();
-        first.is_some_and(|it| it.number.or(it.former_number).is_some())
+        first.is_some_and(|it| {
+            it.number.is_some_and(|number| number <= self.seen)
+                || it
+                    .former_number
+                    .is_some_and(|number| number <= self.former_seen)
+        })
     }
 
     /// What somebody who edits now has seen: what was here on the server before, too, even if
