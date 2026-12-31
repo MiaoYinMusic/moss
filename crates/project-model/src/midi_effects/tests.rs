@@ -1353,6 +1353,9 @@ fn the_scale_is_the_set_of_tones_that_pass() {
     }
     let minor = chain(vec![stage(Transposer, &[(3021, 2), (3022, 9)])]);
     assert_eq!(minor.scale(0), Some((9, 0b0101_1010_1101)));
+    // Own Notes are counted from C, whatever Root says.
+    let own = chain(vec![stage(Transposer, &[(4289, 2), (3022, 9)])]);
+    assert_eq!(own.scale(0), Some((0, 0b1010_1011_0101)));
     assert_eq!(chain(vec![stage(Transposer, &[])]).scale(0), Some((0, 0)));
     assert_eq!(chain(vec![stage(Chord, &[])]).scale(0), None);
 }

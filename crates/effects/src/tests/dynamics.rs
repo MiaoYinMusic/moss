@@ -1140,6 +1140,21 @@ fn what_sounds_while_the_song_stands_is_not_measured() {
     near(play(true, 1, -30.).integrated, -30., 0.1, "a new bar");
 }
 
+/// It counts in blocks of 0.4 seconds.
+#[test]
+fn a_loud_sound_just_before_play_is_not_in_the_song() {
+    let (mut p, c) = create(Limiter, RATE, &[]);
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    let mut tried = tone(SECOND, 1000., 0.);
+    tried.extend(vec![0.; SECOND / 20]);
+    process(&mut *p, &stopped, &mut tried.clone(), &mut tried);
+    render(&mut *p, &tone(2 * SECOND, 1000., -30.));
+    near(c.loudness().unwrap().integrated, -30., 0.1, "the song");
+}
+
 /// It is shorter than the pieces in which a Limiter counts.
 #[test]
 fn a_peak_just_before_stop_is_there_at_once() {
