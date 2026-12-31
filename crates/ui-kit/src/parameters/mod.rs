@@ -754,7 +754,9 @@ impl Parameters {
     /// The field for this number, while somebody types there. Whoever draws the number asks in each
     /// picture, because that says where the field can be.
     pub fn editor(&self, id: u16) -> Option<Div> {
-        self.stops.fields.borrow_mut().insert(id);
+        if !self.is_asked() {
+            self.stops.fields.borrow_mut().insert(id);
+        }
         let e = self.edit.as_ref()?;
         (e.id == id && e.at.is_none()).then(|| self.editor_of(e))
     }

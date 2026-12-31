@@ -655,7 +655,9 @@ impl Parameters {
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
-        self.stops.rows.borrow_mut().insert(id);
+        if !self.is_asked() {
+            self.stops.rows.borrow_mut().insert(id);
+        }
         let p = self.parameter(id);
         let open = p.item(self.value(id));
         frame.children(items.iter().enumerate().map(|(i, &label)| {

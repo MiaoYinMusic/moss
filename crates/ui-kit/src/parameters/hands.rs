@@ -54,11 +54,8 @@ impl Parameters {
 
     /// The numbers that `draw` has a control for. Nothing of it is seen.
     pub fn drawn_by(&self, draw: impl FnOnce()) -> BTreeSet<u16> {
-        // Where a field can be is said by what one sees.
-        let fields = self.stops.fields.take();
         self.asked.replace(Some(BTreeSet::new()));
         draw();
-        self.stops.fields.replace(fields);
         self.asked.take().unwrap_or_default()
     }
 

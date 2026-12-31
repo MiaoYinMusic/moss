@@ -85,11 +85,16 @@ fn what_would_be_drawn_is_known_without_drawing_it(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let p = view.read(cx);
         let row = || p.tabs(div(), 2040);
+        // Return opens the list of a choice, but not where it is a row.
+        p.stops.rows.take();
         assert_eq!(p.drawn_by(|| drop(row())), [2040].into());
         assert_eq!(p.drawn_by(|| ()), [].into());
         let knob = || p.control(2009, false);
         let fields = p.stops.fields.borrow().clone();
         assert_eq!(p.drawn_by(|| drop((row(), knob()))), [2009, 2040].into());
         assert_eq!(*p.stops.fields.borrow(), fields);
+        assert!(p.stops.rows.borrow().is_empty());
+        drop(row());
+        assert_eq!(*p.stops.rows.borrow(), [2040].into());
     });
 }
