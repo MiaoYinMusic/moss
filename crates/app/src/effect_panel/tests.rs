@@ -78,7 +78,7 @@ pub(super) fn tap(cx: &mut VisualTestContext, position: Pos) {
 }
 
 /// The name of what has the keys, as a screen reader says it.
-pub(super) fn name_in_focus(cx: &mut VisualTestContext) -> String {
+pub(crate) fn name_in_focus(cx: &mut VisualTestContext) -> String {
     name_of(cx, "gpui_focus")
 }
 

@@ -6,6 +6,7 @@ pub(crate) mod alternatives;
 mod audio;
 pub(crate) mod automation;
 mod calls;
+mod drums;
 mod favorites;
 mod fields;
 mod file_drag;

@@ -76,7 +76,7 @@ mod capture;
 #[cfg(feature = "capture")]
 pub(crate) use capture::capture;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
