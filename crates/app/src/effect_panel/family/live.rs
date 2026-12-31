@@ -300,7 +300,7 @@ pub(in crate::effect_panel) struct Live {
     before: Option<BTreeMap<u16, f64>>,
     held: Option<u16>,
     is_still: bool,
-    pub(super) kept: Kept<usize>,
+    pub(in crate::effect_panel) kept: Kept<usize>,
     /// The job that runs now, and what the last one was made of.
     pub(super) job: Option<Task<()>>,
     last_job: Option<(Subject, Vec<f64>)>,
