@@ -173,27 +173,19 @@ mod macos {
 
     const POLL: Duration = Duration::from_micros(250);
     const WARMUP: Duration = Duration::from_millis(200);
+    const MEASUREMENT: Duration = Duration::from_secs(2);
     const DRAIN_AND_METER_NS: u64 = 10_000_000;
 
     pub fn run() -> u8 {
-        let mut args = std::env::args().skip(1);
-        let Some(id) = args.next() else {
-            for device in input_devices() {
-                let rates: Vec<_> = device.sample_rates.iter().map(f64::to_string).collect();
-                println!(
-                    "{}\t{}\t{}\t{}\t{}",
-                    device.id,
-                    device.name.escape_debug(),
-                    device.channels,
-                    device.sample_rate,
-                    rates.join(",")
-                );
-            }
-            return 0;
+        let mut args = std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.into_string().unwrap_or_default());
+        let Some(id) = args.next().filter(|id| id.starts_with("moss-test:")) else {
+            eprintln!("The input ID must begin with \"moss-test:\".");
+            return 2;
         };
 
         let mut buffer = 256;
-        let mut seconds = 2.0;
         let mut output = None;
         while let Some(flag) = args.next() {
             let value = args.next().unwrap_or_default();
@@ -203,21 +195,8 @@ mod macos {
                     _ => return usage(),
                 },
                 "--output" if !value.is_empty() => output = Some(value),
-                "--seconds" => match value.parse::<f64>() {
-                    Ok(s) => seconds = s,
-                    _ => return usage(),
-                },
                 _ => return usage(),
             }
-        }
-        let Ok(duration) = Duration::try_from_secs_f64(seconds) else {
-            return usage();
-        };
-        let Ok(duration_ns) = u64::try_from(duration.as_nanos()) else {
-            return usage();
-        };
-        if duration_ns == 0 {
-            return usage();
         }
 
         let shown = input_devices()
@@ -250,12 +229,12 @@ mod macos {
         }
 
         let rate = info.sample_rate;
-        let limit = (duration.as_secs_f64() * rate).ceil() as usize;
+        let limit = (MEASUREMENT.as_secs_f64() * rate).ceil() as usize;
         let mut samples = Vec::with_capacity(usize::from(info.channels));
         for _ in 0..info.channels {
             let mut channel = Vec::new();
             if channel.try_reserve_exact(limit).is_err() {
-                eprintln!("Cannot hold {seconds} seconds of input samples.");
+                eprintln!("Cannot hold two seconds of input samples.");
                 return 1;
             }
             samples.push(channel);
@@ -304,7 +283,7 @@ mod macos {
                 arrivals += 1;
             }
             let elapsed = now.saturating_sub(start);
-            if elapsed >= duration_ns {
+            if elapsed >= MEASUREMENT.as_nanos() as u64 {
                 longest_pause = longest_pause.max(now.saturating_sub(last_arrival));
                 break elapsed;
             }
@@ -347,13 +326,12 @@ mod macos {
             ("lost_frames", lost_frames.to_string()),
             ("connected", connected.to_string()),
         ];
-        let mut json = Vec::new();
-        for (key, value) in summary {
-            println!("{key:<20} {value}");
-            json.push(format!("\"{key}\":{value}"));
-        }
+        let mut json: Vec<_> = summary
+            .into_iter()
+            .map(|(key, value)| format!("\"{key}\":{value}"))
+            .collect();
 
-        let window = (duration.as_secs() as f64 * rate).round() as usize;
+        let window = (MEASUREMENT.as_secs_f64() * rate).round() as usize;
         let mut right = shown == info.channels;
         let mut channels = Vec::new();
         for channel in 0..usize::from(shown) {
@@ -380,11 +358,6 @@ mod macos {
                     )
                 },
             );
-            println!(
-                "channel {channel:>2}  meter {meter:>12}  peak {peak:>12}  tone_hz {tone_hz:>4}  \
-                 energy_share {share:>10}  tone_channel {tone_channel:>4}  tears {tears:>2}  \
-                 {verdict}"
-            );
             channels.push(format!(
                 "{{\"channel\":{channel},\"meter\":{meter},\"peak\":{peak},\"tone_hz\":{tone_hz},\
                  \"energy_share\":{share},\"tone_channel\":{tone_channel},\"tears\":{tears},\
@@ -392,7 +365,7 @@ mod macos {
             ));
         }
         json.push(format!("\"channels\":[{}]", channels.join(",")));
-        println!("JSON {{{}}}", json.join(","));
+        println!("{{{}}}", json.join(","));
         u8::from(!right)
     }
 
@@ -418,7 +391,7 @@ mod macos {
     }
 
     fn usage() -> u8 {
-        eprintln!("Usage: hear_inputs [ID [--buffer N] [--seconds S] [--output ID]]");
+        eprintln!("Usage: hear_inputs ID [--buffer N] [--output ID]");
         1
     }
 }

@@ -68,16 +68,6 @@ static OSStatus find_plugin(AudioObjectID *plugin)
     return status == 0 && size != sizeof(*plugin) ? kAudioHardwareBadPropertySizeError : status;
 }
 
-static size_t shape_index(const char *name)
-{
-    for (size_t i = 0; i < COUNT(shapes); ++i) {
-        if (strcmp(shapes[i].name, name) == 0) {
-            return i;
-        }
-    }
-    return COUNT(shapes);
-}
-
 static OSStatus read_devices(Devices *devices)
 {
     *devices = (Devices){0};
@@ -95,11 +85,10 @@ static OSStatus read_devices(Devices *devices)
     const AudioObjectID *ids = data;
     for (size_t i = 0; i < size / sizeof(ids[0]); ++i) {
         CFStringRef uid = NULL;
-        status = read_value(ids[i], kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
-                            sizeof(uid), &uid);
-        if (status != 0 || !uid) {
-            status = status ? status : kAudioHardwareUnspecifiedError;
-            break;
+        if (read_value(ids[i], kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
+                       sizeof(uid), &uid) != 0 || !uid) {
+            // A device can disappear after Core Audio lists it.
+            continue;
         }
         if (CFStringHasPrefix(uid, CFSTR(TEST_UID_PREFIX))) {
             size_t index = 0;
@@ -110,18 +99,16 @@ static OSStatus read_devices(Devices *devices)
                 char name[128] = "(unreadable UID)";
                 CFStringGetCString(uid, name, sizeof(name), kCFStringEncodingUTF8);
                 fprintf(stderr, "Unexpected or duplicate device %s.\n", name);
-                status = kAudioHardwareIllegalOperationError;
-            } else {
-                devices->id[index] = ids[i];
+                CFRelease(uid);
+                free(data);
+                return kAudioHardwareIllegalOperationError;
             }
+            devices->id[index] = ids[i];
         }
         CFRelease(uid);
-        if (status != 0) {
-            break;
-        }
     }
     free(data);
-    return status;
+    return kAudioHardwareNoError;
 }
 
 static void print_shapes(void)
@@ -376,8 +363,7 @@ static bool check_buffer_list(AudioObjectID id, AudioObjectPropertyScope scope,
     }
     const AudioBufferList *buffers = data;
     const size_t header = offsetof(AudioBufferList, mBuffers);
-    bool right = size >= header && buffers->mNumberBuffers == count &&
-                 (size - header) / sizeof(AudioBuffer) >= count;
+    bool right = size == header + count * sizeof(AudioBuffer) && buffers->mNumberBuffers == count;
     if (!right) {
         printf(" %s buffer list differs (expected %u buffers)", direction, count);
     } else {
@@ -448,25 +434,29 @@ static bool check_direction(AudioObjectID id, const Shape *shape, unsigned rate,
 
 static int check_device(AudioObjectID id, const Shape *shape)
 {
+    Float64 original_rate;
+    OSStatus status = device_rate(id, &original_rate);
+    if (status != 0) {
+        return audio_error("Could not read the original nominal rate", status);
+    }
     bool right = true;
     for (unsigned rate = 0; rate < COUNT(rates); ++rate) {
         printf("%s %u", shape->name, rates[rate]);
-        OSStatus status = change_rate(id, rates[rate]);
+        status = change_rate(id, rates[rate]);
         if (status != 0) {
             printf(" nominal rate failed (%d)\n", (int)status);
             right = false;
             continue;
         }
-        bool input_right = check_direction(id, shape, rate, true);
-        bool output_right = check_direction(id, shape, rate, false);
-        bool good = input_right && output_right;
+        bool good = check_direction(id, shape, rate, true);
+        good &= check_direction(id, shape, rate, false);
         puts(good ? " ok" : " failed");
         right &= good;
     }
 
-    OSStatus status = change_rate(id, rates[start_rate_index]);
+    status = change_rate(id, original_rate);
     if (status != 0) {
-        return audio_error("Could not restore 48000 Hz", status);
+        return audio_error("Could not restore the original nominal rate", status);
     }
     return right ? 0 : 1;
 }

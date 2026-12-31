@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 
 #include "shapes.h"
 
@@ -28,19 +29,9 @@ _Static_assert(COUNT(rates) <= alive_bit, "The rate index must fit in the device
 
 typedef struct Client {
     struct Client *next;
-    AudioServerPlugInClientInfo info;
+    UInt32 id;
     UInt32 starts;
 } Client;
-
-static void free_client(Client *client)
-{
-    if (client) {
-        if (client->info.mBundleID) {
-            CFRelease(client->info.mBundleID);
-        }
-        free(client);
-    }
-}
 
 typedef struct {
     // IO reads the ID, rate and alive flag together.
@@ -113,7 +104,7 @@ static const Shape *shape_of(Device view)
 
 static Device find_device(AudioObjectID id)
 {
-    if (id >= first_device_id && (id - first_device_id) % objects_per_device == 0) {
+    if (id >= first_device_id) {
         for (size_t i = 0; i < COUNT(devices); ++i) {
             Device view = {&devices[i], atomic_load(&devices[i].state)};
             if (device_id(view) == id) {
@@ -130,7 +121,7 @@ static bool find_stream(const Shape *shape, unsigned rate, unsigned member, Stre
         *result = (Stream){false, output_channels, 1};
         return true;
     }
-    if (member == 0 || member > input_slots) {
+    if (member > input_slots) {
         return false;
     }
     const UInt32 *channels = input_layout(shape, rate);
@@ -279,8 +270,8 @@ enum {
 };
 
 typedef enum {
-    integer_value, string_value, base_class, object_class, owner, owned, published,
-    translated, related, streams, empty_list, device_name, device_uid, model_uid,
+    integer_value, string_value, object_class, owner, object_list,
+    translated, related, empty_list, device_name, device_uid, model_uid,
     alive, running, nominal_rate, available_rates, stereo_channels, direction, starting_channel,
     current_format, available_formats, custom_info, device_command,
 } ValueKind;
@@ -304,17 +295,17 @@ typedef struct {
     {.selector = selector_, .scopes = global_scope, .value = string_value, .text = CFSTR(text_)}
 
 static const Property object_properties[] = {
-    VALUE(kAudioObjectPropertyBaseClass, global_scope, base_class),
+    INTEGER(kAudioObjectPropertyBaseClass, global_scope, kAudioObjectClassID),
     VALUE(kAudioObjectPropertyClass, global_scope, object_class),
     VALUE(kAudioObjectPropertyOwner, global_scope, owner),
     STRING(kAudioObjectPropertyManufacturer, "Moss Test"),
 };
 
 static const Property plugin_properties[] = {
-    VALUE(kAudioObjectPropertyOwnedObjects, global_scope, owned),
+    VALUE(kAudioObjectPropertyOwnedObjects, global_scope, object_list),
     STRING(kAudioPlugInPropertyBundleID, TEST_BUNDLE_ID),
     STRING(kAudioPlugInPropertyResourceBundle, ""),
-    VALUE(kAudioPlugInPropertyDeviceList, global_scope, published),
+    VALUE(kAudioPlugInPropertyDeviceList, global_scope, object_list),
     VALUE(kAudioPlugInPropertyTranslateUIDToDevice, global_scope, translated),
     VALUE(kAudioPlugInPropertyBoxList, global_scope, empty_list),
     VALUE(kAudioPlugInPropertyClockDeviceList, global_scope, empty_list),
@@ -323,7 +314,7 @@ static const Property plugin_properties[] = {
 };
 
 static const Property device_properties[] = {
-    VALUE(kAudioObjectPropertyOwnedObjects, all_stream_scopes, owned),
+    VALUE(kAudioObjectPropertyOwnedObjects, all_stream_scopes, object_list),
     VALUE(kAudioObjectPropertyName, global_scope, device_name),
     VALUE(kAudioObjectPropertyModelName, global_scope, device_name),
     VALUE(kAudioDevicePropertyDeviceUID, global_scope, device_uid),
@@ -336,7 +327,7 @@ static const Property device_properties[] = {
     INTEGER(kAudioDevicePropertyDeviceCanBeDefaultDevice, direction_scopes, 1),
     INTEGER(kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, output_scope, 1),
     INTEGER(kAudioDevicePropertyLatency, direction_scopes, 0),
-    VALUE(kAudioDevicePropertyStreams, all_stream_scopes, streams),
+    VALUE(kAudioDevicePropertyStreams, all_stream_scopes, object_list),
     VALUE(kAudioObjectPropertyControlList, global_scope, empty_list),
     INTEGER(kAudioDevicePropertySafetyOffset, direction_scopes, 0),
     {kAudioDevicePropertyNominalSampleRate, global_scope, nominal_rate, set_rate, 0, NULL},
@@ -349,7 +340,7 @@ static const Property device_properties[] = {
 };
 
 static const Property stream_properties[] = {
-    VALUE(kAudioObjectPropertyOwnedObjects, global_scope, owned),
+    VALUE(kAudioObjectPropertyOwnedObjects, global_scope, empty_list),
     INTEGER(kAudioStreamPropertyIsActive, global_scope, 1),
     VALUE(kAudioStreamPropertyDirection, global_scope, direction),
     INTEGER(kAudioStreamPropertyTerminalType, global_scope, kAudioStreamTerminalTypeUnknown),
@@ -447,18 +438,18 @@ typedef struct {
     const void *data;
 } Qualifier;
 
-static OSStatus check_qualifier(ValueKind value, Qualifier qualifier)
+static OSStatus check_qualifier(AudioObjectPropertySelector selector, Qualifier qualifier)
 {
     if (qualifier.size != 0 && !qualifier.data) {
         return kAudioHardwareBadPropertySizeError;
     }
-    switch (value) {
-    case owned:
+    switch (selector) {
+    case kAudioObjectPropertyOwnedObjects:
         if (qualifier.size % sizeof(AudioClassID) != 0) {
             return kAudioHardwareBadPropertySizeError;
         }
         break;
-    case translated: {
+    case kAudioPlugInPropertyTranslateUIDToDevice: {
         if (qualifier.size != sizeof(CFStringRef)) {
             return kAudioHardwareBadPropertySizeError;
         }
@@ -536,20 +527,6 @@ static OSStatus copy_string(PropertyBuffer buffer, CFStringRef text)
     return status;
 }
 
-static AudioObjectID owner_id(Object object)
-{
-    switch (object.kind) {
-    case plug_in:
-        // The system object is outside the driver's object IDs.
-        return kAudioObjectUnknown;
-    case device:
-        return kAudioObjectPlugInObject;
-    case stream:
-        return device_id(object.device);
-    }
-    return kAudioObjectUnknown;
-}
-
 static OSStatus read_device_ids(PropertyBuffer buffer, Qualifier qualifier)
 {
     AudioObjectID ids[COUNT(devices)];
@@ -592,15 +569,6 @@ static OSStatus read_stream_ids(PropertyBuffer buffer, Device view, unsigned sco
         }
     }
     return copy_items(buffer, ids, count, sizeof(ids[0]));
-}
-
-static OSStatus read_rates(PropertyBuffer buffer)
-{
-    AudioValueRange ranges[COUNT(rates)];
-    for (size_t i = 0; i < COUNT(rates); ++i) {
-        ranges[i] = (AudioValueRange){rates[i], rates[i]};
-    }
-    return copy_items(buffer, ranges, COUNT(ranges), sizeof(ranges[0]));
 }
 
 static OSStatus read_formats(PropertyBuffer buffer, Object object, bool int24)
@@ -650,30 +618,26 @@ static OSStatus read_property_value(PropertyBuffer buffer, Object object, const 
         return copy_uint(buffer, property->number);
     case string_value:
         return copy_string(buffer, property->text);
-    case base_class:
-        return copy_uint(buffer, kAudioObjectClassID);
     case object_class:
         return copy_uint(buffer, classes[object.kind]);
     case owner:
-        return copy_uint(buffer, owner_id(object));
-    case owned:
+        if (object.kind == stream) {
+            return copy_uint(buffer, device_id(object.device));
+        }
+        // The system object is outside the driver's object IDs.
+        return copy_uint(buffer, object.kind == device ? kAudioObjectPlugInObject :
+                                                        kAudioObjectUnknown);
+    case object_list:
         if (object.kind == plug_in) {
             return read_device_ids(buffer, qualifier);
         }
-        if (object.kind == stream) {
-            return copy_items(buffer, NULL, 0, sizeof(AudioObjectID));
-        }
         return read_stream_ids(buffer, object.device, scope, qualifier);
-    case published:
-        return read_device_ids(buffer, qualifier);
     case translated:
         return translate_uid(buffer, qualifier);
     case related: {
         AudioObjectID id = device_id(object.device);
         return copy_items(buffer, &id, 1, sizeof(id));
     }
-    case streams:
-        return read_stream_ids(buffer, object.device, scope, qualifier);
     case empty_list:
         return copy_items(buffer, NULL, 0, sizeof(AudioObjectID));
     case device_name:
@@ -690,8 +654,13 @@ static OSStatus read_property_value(PropertyBuffer buffer, Object object, const 
         Float64 rate = rates[rate_index(object.device)];
         return copy_scalar(buffer, &rate, sizeof(rate));
     }
-    case available_rates:
-        return read_rates(buffer);
+    case available_rates: {
+        AudioValueRange ranges[COUNT(rates)];
+        for (size_t i = 0; i < COUNT(rates); ++i) {
+            ranges[i] = (AudioValueRange){rates[i], rates[i]};
+        }
+        return copy_items(buffer, ranges, COUNT(ranges), sizeof(ranges[0]));
+    }
     case stereo_channels: {
         const UInt32 channels[] = {1, 2};
         return copy_scalar(buffer, channels, sizeof(channels));
@@ -734,7 +703,7 @@ static OSStatus read_property(AudioServerPlugInDriverRef driver, AudioObjectID i
     pthread_mutex_lock(&state_lock);
     OSStatus status = find_property(driver, id, address, &object, &property);
     if (status == kAudioHardwareNoError) {
-        status = check_qualifier(property->value, qualifier);
+        status = check_qualifier(property->selector, qualifier);
     }
     if (status == kAudioHardwareNoError) {
         status = read_property_value(buffer, object, property, scope_bit(address->mScope), qualifier);
@@ -822,7 +791,7 @@ static bool unpublish_device(DeviceSlot *slot)
     pthread_mutex_unlock(&state_lock);
     while (client) {
         Client *next = client->next;
-        free_client(client);
+        free(client);
         client = next;
     }
     return true;
@@ -867,16 +836,12 @@ static OSStatus set_device_command(UInt32 size, const void *data)
     }
 
     bool add = strncmp(line, "add ", 4) == 0;
-    bool remove = strncmp(line, "remove ", 7) == 0;
-    if (!add && !remove) {
+    if (!add && strncmp(line, "remove ", 7) != 0) {
         return kAudioHardwareIllegalOperationError;
     }
     const char *name = line + (add ? 4 : 7);
-    size_t index = 0;
-    while (index < COUNT(shapes) && strcmp(name, shapes[index].name) != 0) {
-        ++index;
-    }
-    if (index == COUNT(shapes) && !(remove && strcmp(name, "all") == 0)) {
+    size_t index = shape_index(name);
+    if (index == COUNT(shapes) && (add || strcmp(name, "all") != 0)) {
         return kAudioHardwareIllegalOperationError;
     }
     Command *command = malloc(sizeof(*command));
@@ -954,7 +919,7 @@ static OSStatus STDMETHODCALLTYPE set_property(AudioServerPlugInDriverRef driver
     }
     pthread_mutex_unlock(&state_lock);
 
-    if (status == kAudioHardwareNoError && action != 0) {
+    if (action != 0) {
         // The host can call back before the request returns.
         AudioObjectID target = device_id(object.device);
         status = host->RequestDeviceConfigurationChange(host, target, action, NULL);
@@ -1015,6 +980,13 @@ static OSStatus STDMETHODCALLTYPE initialize(AudioServerPlugInDriverRef driver,
     if (!valid_driver(driver)) {
         return kAudioHardwareBadObjectError;
     }
+    // A copied bundle must still refuse to run on a physical Mac.
+    int virtual_machine = 0;
+    size_t size = sizeof(virtual_machine);
+    if (sysctlbyname("kern.hv_vmm_present", &virtual_machine, &size, NULL, 0) != 0 ||
+        size != sizeof(virtual_machine) || virtual_machine != 1) {
+        return kAudioHardwareUnspecifiedError;
+    }
     if (mach_timebase_info(&timebase) != 0 || timebase.numer == 0 || timebase.denom == 0) {
         return kAudioHardwareUnspecifiedError;
     }
@@ -1046,7 +1018,7 @@ static OSStatus STDMETHODCALLTYPE destroy_device(AudioServerPlugInDriverRef driv
 static Client **client_link(DeviceSlot *slot, UInt32 client_id)
 {
     Client **link = &slot->clients;
-    while (*link && (*link)->info.mClientID != client_id) {
+    while (*link && (*link)->id != client_id) {
         link = &(*link)->next;
     }
     return link;
@@ -1066,10 +1038,7 @@ static OSStatus STDMETHODCALLTYPE add_client(AudioServerPlugInDriverRef driver, 
             Client *client = malloc(sizeof(*client));
             status = kAudioHardwareUnspecifiedError;
             if (client) {
-                *client = (Client){.info = *info};
-                if (client->info.mBundleID) {
-                    CFRetain(client->info.mBundleID);
-                }
+                *client = (Client){.id = info->mClientID};
                 *link = client;
                 status = kAudioHardwareNoError;
             }
@@ -1113,7 +1082,7 @@ static OSStatus STDMETHODCALLTYPE remove_client(AudioServerPlugInDriverRef drive
         stopped = client->starts != 0 && end_client_io(view.slot);
     }
     pthread_mutex_unlock(&state_lock);
-    free_client(client);
+    free(client);
     if (stopped) {
         dispatch_async_f(changes, (void *)(uintptr_t)id, notify_running);
     }
@@ -1247,11 +1216,45 @@ static void fill_input(unsigned char *bytes, UInt32 frames, Stream stream_info,
     }
 }
 
-static OSStatus read_input(Device view, Stream layout, unsigned member, UInt32 frames,
-                           const AudioServerPlugInIOCycleInfo *cycle,
-                           void *main_buffer, void *secondary_buffer)
+static OSStatus STDMETHODCALLTYPE will_do_io(AudioServerPlugInDriverRef driver, AudioObjectID id,
+                                              UInt32 client_id, UInt32 operation, Boolean *will_do,
+                                              Boolean *in_place)
 {
+    (void)client_id;
+    if (!live_device(driver, id).slot) {
+        return kAudioHardwareBadObjectError;
+    }
+    // The host handles conversion between the native and canonical formats.
+    *will_do = operation == kAudioServerPlugInIOOperationReadInput ||
+               operation == kAudioServerPlugInIOOperationWriteMix;
+    *in_place = *will_do;
+    return kAudioHardwareNoError;
+}
+
+static OSStatus STDMETHODCALLTYPE do_io(AudioServerPlugInDriverRef driver, AudioObjectID id,
+                                         AudioObjectID stream_object_id, UInt32 client_id,
+                                         UInt32 operation, UInt32 frames,
+                                         const AudioServerPlugInIOCycleInfo *cycle,
+                                         void *main_buffer, void *secondary_buffer)
+{
+    (void)client_id;
     (void)secondary_buffer;
+    Device view = live_device(driver, id);
+    if (!view.slot || stream_object_id <= id) {
+        return kAudioHardwareBadObjectError;
+    }
+    unsigned member = stream_object_id - id;
+    Stream layout;
+    if (!find_stream(shape_of(view), rate_index(view), member, &layout)) {
+        return kAudioHardwareBadObjectError;
+    }
+    if (operation != (layout.input ? kAudioServerPlugInIOOperationReadInput :
+                                     kAudioServerPlugInIOOperationWriteMix)) {
+        return kAudioHardwareUnsupportedOperationError;
+    }
+    if (!layout.input) {
+        return kAudioHardwareNoError;
+    }
     if (frames != 0 && (!main_buffer || !isfinite(cycle->mInputTime.mSampleTime))) {
         return kAudioHardwareIllegalOperationError;
     }
@@ -1263,71 +1266,6 @@ static OSStatus read_input(Device view, Stream layout, unsigned member, UInt32 f
                    rates[rate_index(view)], shape_of(view)->packed_int24);
     }
     return kAudioHardwareNoError;
-}
-
-typedef struct {
-    UInt32 id;
-    bool input;
-    bool in_place;
-    OSStatus (*run)(Device, Stream, unsigned, UInt32, const AudioServerPlugInIOCycleInfo *,
-                    void *, void *);
-} IOOperation;
-
-// The host handles conversion between the native and canonical formats.
-static const IOOperation io_operations[] = {
-    {kAudioServerPlugInIOOperationReadInput, true, true, read_input},
-    {kAudioServerPlugInIOOperationWriteMix, false, true, NULL},
-};
-
-static const IOOperation *find_operation(UInt32 operation)
-{
-    for (size_t i = 0; i < COUNT(io_operations); ++i) {
-        if (io_operations[i].id == operation) {
-            return &io_operations[i];
-        }
-    }
-    return NULL;
-}
-
-static OSStatus STDMETHODCALLTYPE will_do_io(AudioServerPlugInDriverRef driver, AudioObjectID id,
-                                              UInt32 client_id, UInt32 operation, Boolean *will_do,
-                                              Boolean *in_place)
-{
-    (void)client_id;
-    Device view = live_device(driver, id);
-    if (!view.slot) {
-        return kAudioHardwareBadObjectError;
-    }
-    const IOOperation *entry = find_operation(operation);
-    Stream layout;
-    *will_do = entry && find_stream(shape_of(view), rate_index(view),
-                                    entry->input ? 1 : input_slots + 1, &layout);
-    *in_place = *will_do && entry->in_place;
-    return kAudioHardwareNoError;
-}
-
-static OSStatus STDMETHODCALLTYPE do_io(AudioServerPlugInDriverRef driver, AudioObjectID id,
-                                         AudioObjectID stream_object_id, UInt32 client_id,
-                                         UInt32 operation, UInt32 frames,
-                                         const AudioServerPlugInIOCycleInfo *cycle,
-                                         void *main_buffer, void *secondary_buffer)
-{
-    (void)client_id;
-    Device view = live_device(driver, id);
-    if (!view.slot || stream_object_id <= id) {
-        return kAudioHardwareBadObjectError;
-    }
-    unsigned member = stream_object_id - id;
-    Stream layout;
-    if (!find_stream(shape_of(view), rate_index(view), member, &layout)) {
-        return kAudioHardwareBadObjectError;
-    }
-    const IOOperation *entry = find_operation(operation);
-    if (!entry || entry->input != layout.input) {
-        return kAudioHardwareUnsupportedOperationError;
-    }
-    return entry->run ? entry->run(view, layout, member, frames, cycle, main_buffer, secondary_buffer) :
-                        kAudioHardwareNoError;
 }
 
 static AudioServerPlugInDriverInterface driver_interface = {

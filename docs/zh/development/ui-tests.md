@@ -49,9 +49,9 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 用启动脚本或直接运行都用 GPUI 分发输入、绘制截图，无需辅助功能或录屏权限。
 
-脚本里的 Moss 从不打开麦克风，只有下面一个例外。它有 8 个输入，录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，后一个输入总比前一个轻一点，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。
+脚本里的 Moss 从不打开麦克风。它有 8 个输入，录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，后一个输入总比前一个轻一点，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。
 
-设了 `MOSS_DRIVE_REAL_INPUT=1`，Moss 就用设置里选的输入，供[虚拟声卡](virtual-interface.md)使用。这只在虚拟 Mac 里、窗口可见时有效，在别处 Moss 不开窗口就退出。这时 `microphone` 命令会失败。
+设了 `MOSS_DRIVE_VIRTUAL_INTERFACE=1`，Moss 就打开脚本在设置里选的[虚拟声卡](virtual-interface.md)，别的输入都打不开。窗口必须可见，这时 `microphone` 命令会失败。
 
 隐藏时不用声卡，Moss 离线渲染。歌曲、麦克风、脚本里的等待和画面共用一个时钟。电脑慢的时候，Moss 先丢画面，最多连丢三帧，再慢就整个窗口一起变慢：`wait 3.6` 仍然正好是歌里的 3.6 秒，一遍录音也不会被切成几段。等待某样东西出现的命令，时限按真实时间算。设了 `MOSS_DRIVE_VISIBLE=1` 就用真实的声卡，这时卡顿可能打断录音。
 

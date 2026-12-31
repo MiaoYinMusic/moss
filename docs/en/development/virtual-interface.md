@@ -2,9 +2,9 @@
 
 [中文](../../zh/development/virtual-interface.md)
 
-Use this when you change how Moss opens, tests or records an input. `scripts/virtual-interface/` holds a small Core Audio driver that gives a virtual Mac an audio interface with any arrangement of channels. Each input channel plays a tone of its own, so a check can tell which channel arrived where. Nobody has to own the hardware.
+Use this when you change how Moss opens, tests or records an input. `scripts/virtual-interface/` holds a small Core Audio driver that gives a virtual Mac an audio interface. It comes in the shapes below, and you can add others. Each input channel plays a tone of its own, so a check can tell which channel arrived where. Nobody has to own the hardware.
 
-**Only a virtual Mac for tests gets this driver.** `install.sh` refuses on any other computer, and so does a driven Moss. It has an ad hoc signature. We have seen macOS 15.7 load it in a virtual Mac with System Integrity Protection off. Nobody has tried it with the protection on. Do not turn the protection off for it.
+**Only a virtual Mac for tests gets this driver.** `install.sh` refuses on any other computer, and the driver itself does not start there. It has an ad hoc signature. We have seen macOS 15.7 load it in a virtual Mac with System Integrity Protection off. Nobody has tried it with the protection on. Do not turn the protection off for it.
 
 ## Shapes
 
@@ -25,7 +25,7 @@ To add a shape, add a row to `shapes.h`. The driver, the command and the check a
 
 ## Install, use, remove
 
-Build on a Mac, then run the rest in the virtual Mac. It needs `sudo` without a password there.
+Build on a Mac with Apple silicon, then run the rest in a virtual Mac with macOS 14 or later. It needs `sudo` without a password there. Installing and removing restart the audio server, which interrupts all sound in the virtual Mac.
 
 ```sh
 scripts/virtual-interface/build.sh target/virtual-interface
@@ -34,38 +34,39 @@ target/virtual-interface/interface add six-pairs
 target/virtual-interface/interface rate six-pairs 96000
 target/virtual-interface/interface list
 target/virtual-interface/interface remove all
-scripts/virtual-interface/install.sh --remove
 ```
 
-`build.sh` wants a new folder each time. `add` plugs an interface in and `remove` pulls it out, also while a program records from it. `check` compares what Core Audio reports at every sample rate with the table. After a restart of the audio server no interface is there. macOS remembers the sample rate of an interface and sets it again after `add`.
+When you are done, `scripts/virtual-interface/install.sh --remove` takes the driver out again.
 
-macOS asks for permission before a program may hear an input, and until somebody answers, opening the input waits. A program inherits the permission of the one that started it. In our virtual Mac, the agent that starts commands has it already. Never answer that question in a script.
+`build.sh` does not replace a driver that it has built, so give it a new folder each time. `add` plugs an interface in and `remove` pulls it out, also while a program records from it. `check` compares what Core Audio reports at every sample rate with the table. After a restart of the audio server no interface is there. We have seen macOS set the last sample rate of an interface again after `add`, so set the rate that you need.
+
+macOS asks for permission before a program may hear an input, and until somebody answers, opening the input can wait. If the question appears, stop the check. A script never answers it.
 
 ## The check
 
 ```sh
-cargo build --release --example hear_inputs -p moss-audio-engine
+cargo build --locked --release --example hear_inputs -p moss-audio-engine
 python3 -I scripts/virtual-interface/check.py --tools target/virtual-interface \
-    --hear target/release/examples/hear_inputs --table inputs.md
+    --hear target/release/examples/hear_inputs --table target/inputs.md
 ```
 
-`check.py` plugs in every shape and opens it as Moss does, at 44.1, 48, 96 and 192 kHz and with 32, 64, 256 and 1024 frames. It passes only if every channel is shown, opened and carries its own tone. It ends with status 3 if the driver is not loaded.
+`check.py` plugs in every shape and opens it as Moss does, at 44.1, 48, 96 and 192 kHz with 256 frames, and at 48 kHz also with 32, 64 and 1024. It passes only if every channel is shown, opened and carries its own tone without a gap for two seconds. It ends with status 3 if the driver is not loaded.
 
-A busy computer can leave out a buffer, and then the tone has a gap. macOS writes that into its log. The check reads it, tries such a run up to three times and shows how many buffers were left out. A gap that macOS does not explain fails the check.
+A busy computer can leave out a buffer, and then the tone has a gap. macOS writes that into its log. The check reads it and repeats such a run, up to five times in all. The column “Tries” shows it. A gap that macOS does not explain fails at once.
 
 ## The whole app
 
 ```sh
-cargo build --release -p moss --features drive
+cargo build --locked --release -p moss --features drive
 python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, and changes the sample rate and the buffer size. It listens to the bounce of each recording. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
+`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, and changes the sample rate and the buffer size. It looks for the right tone in the bounce of each recording. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
 
 `--only buffer-size-while-open` is not part of the whole run, because Moss can still stop answering there.
 
-A driven Moss otherwise never opens a real input. `app.py` sets `MOSS_DRIVE_REAL_INPUT=1`, see [UI tests](ui-tests.md#run-one-story).
+A driven Moss opens no other input than this interface. `app.py` sets `MOSS_DRIVE_VIRTUAL_INTERFACE=1`, see [UI tests](ui-tests.md#run-one-story).
 
 ## Limits
 

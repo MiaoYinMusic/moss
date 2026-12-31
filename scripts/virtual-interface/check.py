@@ -18,9 +18,10 @@ RUNS = (
 
 HEADERS = (
     "Shape", "Rate (Hz)", "Frames requested", "Channels shown", "Channels opened",
-    "Own tone", "Silent", "Another sound", "Torn", "Left out by macOS", "Buffers per second",
+    "Own tone", "Silent", "Another sound", "Torn", "Tries", "Buffers per second",
     "Frames per buffer", "Longest pause (ms)",
 )
+TRIES = 5
 MISSING = "—"
 
 
@@ -77,95 +78,81 @@ def read_shapes(result):
     return layouts
 
 
-def count_overloads(hear, pid, started):
-    """How many buffers macOS says it left out of this run. Its log needs a moment."""
-    count = 0
+def was_overloaded(hear, pid, started):
+    """Whether macOS says that it left out a buffer of this run. Its log needs a moment."""
     for _ in range(10):
         result = run(
             "/usr/bin/log", "show", "--start", started, "--style", "compact", "--predicate",
             'eventMessage CONTAINS "skipping cycle due to overload"',
         )
         if not succeeded(result, "Read the log of macOS"):
-            break
-        found = result.stdout.count(f" {hear.name}[{pid}:")
-        if found and found == count:
-            break
-        count = found
+            return False
+        if f" {hear.name}[{pid}:" in result.stdout:
+            return True
         time.sleep(0.5)
-    return count
+    return False
 
 
-def measure(*args):
-    """The first run that is right, or the third: a busy computer can tear any of them."""
-    for _ in range(3):
-        row, right, all_silent, left_out = hear_once(*args)
-        if not left_out:
+def measure(interface, hear, name, rate, frames, expected):
+    """A busy computer can tear any run. Only then is it repeated, and only a whole one is right."""
+    row = (name, rate, frames, *([MISSING] * (len(HEADERS) - 3)))
+    if not succeeded(run(interface, "rate", name, rate), f"Set {name} to {rate} Hz"):
+        return row, False, False
+    for tries in range(1, TRIES + 1):
+        started = datetime.now().isoformat(" ", timespec="seconds")
+        result = run(hear, f"moss-test:{name}", "--buffer", frames)
+        if result is None:
+            return row, False, False
+        try:
+            report = json.loads(result.stdout)
+            row, right, all_silent, is_torn = judge(name, rate, frames, expected, tries, report)
+        except (KeyError, TypeError, ValueError) as error:
+            if succeeded(result, f"Read input from {name}"):
+                print(f"Invalid report for {name} at {rate} Hz ({error!r}).", file=sys.stderr)
+            return row, False, False
+        right = right and result.returncode == 0
+        if right or not is_torn or not was_overloaded(hear, result.pid, started):
             break
+    if not right:
+        why = " macOS was overloaded in each try." if is_torn and tries == TRIES else ""
+        print(
+            f"Input check failed for {name} at {rate} Hz with {frames} frames.{why} "
+            f"Opened at {report['rate']} Hz, {report['frames_per_second']:.0f} frames per second, "
+            f"connected={report['connected']}, lost frames={report['lost_frames']}, "
+            f"exit={result.returncode}.",
+            file=sys.stderr,
+        )
     return row, right, all_silent
 
 
-def hear_once(interface, hear, name, rate, frames, expected):
-    blank = (name, rate, frames, *([MISSING] * (len(HEADERS) - 3)))
-    if not succeeded(run(interface, "rate", name, rate), f"Set {name} to {rate} Hz"):
-        return blank, False, False, 0
-    started = datetime.now().isoformat(" ", timespec="seconds")
-    result = run(hear, f"moss-test:{name}", "--buffer", frames)
-    if result is None:
-        return blank, False, False, 0
-    try:
-        line = next(line[5:] for line in result.stdout.splitlines() if line.startswith("JSON "))
-        report = json.loads(line)
-        shown, opened = report["shown"], report["opened"]
-        readings = report["channels"]
-        own = sum(
-            channel["verdict"] in {"right", "torn"}
-            and channel["tone_channel"] == channel["channel"]
-            for channel in readings
-        )
-        silent = sum(channel["verdict"] == "silent" for channel in readings)
-        wrong = sum(channel["verdict"] == "wrong" for channel in readings)
-        torn = sum(channel["verdict"] == "torn" for channel in readings)
-        buffers = report["buffers_per_second"]
-        frame_count = report["frames_per_buffer"]
-        pause = report["longest_pause_ms"]
-        lost = report["lost_frames"]
-        left_out = 0
-        if torn or wrong or lost:
-            left_out = count_overloads(hear, result.pid, started)
-        row = (name, rate, frames, shown, opened, own, silent, wrong, torn, left_out,
-               f"{buffers:.3f}", f"{frame_count:.1f}", f"{pause:.3f}")
-        right = (
-            report["rate"] == rate and report["connected"] and shown == opened == own == expected
-            and sorted(channel["channel"] for channel in readings) == list(range(expected))
-            and lost >= 0 and (left_out > 0 or (torn == 0 and lost == 0))
-            and buffers > 0 and frame_count > 0 and pause >= 0
-            and all(math.isfinite(value) for value in (buffers, frame_count, pause))
-        )
-        all_silent = opened > 0 and silent == opened
-    except (KeyError, TypeError, ValueError, StopIteration) as error:
-        if not succeeded(result, f"Read input from {name}"):
-            return blank, False, False, 0
-        print(f"Invalid or missing JSON for {name} at {rate} Hz ({error}).", file=sys.stderr)
-        return blank, False, False, 0
-    if not right:
-        print(
-            f"Input check failed for {name} at {rate} Hz with {frames} frames. "
-            f"Opened at {report['rate']} Hz, connected={report['connected']}, "
-            f"lost frames={report['lost_frames']}, exit={result.returncode}.",
-            file=sys.stderr,
-        )
-    return row, right, all_silent, left_out
+def judge(name, rate, frames, expected, tries, report):
+    readings = report["channels"]
+    verdicts = [channel["verdict"] for channel in readings]
+    silent, wrong, torn = map(verdicts.count, ("silent", "wrong", "torn"))
+    own = verdicts.count("right") + torn
+    shown, opened = report["shown"], report["opened"]
+    buffers, frame_count = report["buffers_per_second"], report["frames_per_buffer"]
+    row = (name, rate, frames, shown, opened, own, silent, wrong, torn, tries,
+           f"{buffers:.3f}", f"{frame_count:.1f}", f"{report['longest_pause_ms']:.3f}")
+    right = (
+        report["rate"] == rate and report["connected"] and report["lost_frames"] == 0
+        and shown == opened == expected and verdicts == ["right"] * expected
+        # All of the two seconds, in the buffers that were asked for.
+        and math.isclose(report["frames_per_second"], rate, rel_tol=0.02)
+        and math.isclose(frame_count, frames, rel_tol=0.02)
+    )
+    is_torn = bool(torn or wrong or report["lost_frames"])
+    return row, right, opened > 0 and silent == opened, is_torn
 
 
-def empty_list(interface):
-    result = run(interface, "list")
-    if not succeeded(result, "List devices"):
-        return False
-    if result.stdout.strip():
-        print("Expected an empty test interface list.", file=sys.stderr)
-        print(result.stdout.strip(), file=sys.stderr)
-        return False
-    return True
+def pull_out_all(interface):
+    for _ in range(2):
+        run(interface, "remove", "all")
+        result = run(interface, "list")
+        if succeeded(result, "List devices") and not result.stdout.strip():
+            return True
+    print("A test device could not be removed.", file=sys.stderr)
+    return False
 
 
 def markdown(rows, right, total):
@@ -212,7 +199,6 @@ def main():
     explained_silence = False
     interrupted = 0
     cleaning = False
-    active = None
 
     def interrupt(number, _frame):
         nonlocal interrupted
@@ -221,27 +207,17 @@ def main():
             if not cleaning:
                 raise KeyboardInterrupt
 
-    def remove_active():
-        nonlocal active, cleaning, commands_ok
-        if active is None:
-            return
+    def clean_up():
+        nonlocal cleaning, commands_ok
         cleaning = True
-        try:
-            removed = succeeded(run(interface, "remove", active), f"Remove {active}")
-            if not removed:
-                removed = succeeded(run(interface, "remove", active), f"Retry removal of {active}")
-            empty = empty_list(interface)
-            commands_ok &= removed and empty
-            active = None
-        finally:
-            cleaning = False
+        commands_ok &= pull_out_all(interface)
+        cleaning = False
 
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, interrupt)
 
     try:
         for name in names:
-            active = name
             try:
                 added = succeeded(run(interface, "add", name), f"Add {name}")
                 commands_ok &= added
@@ -253,7 +229,8 @@ def main():
                             interface, hear, name, rate, frames, layouts[name][rate],
                         )
                         if all_silent and not explained_silence:
-                            print("macOS gives zeros when the program may not use the microphone.",
+                            print("All opened channels were silent. That is a fault of the input, "
+                                  "or macOS does not let the program use the microphone.",
                                   file=sys.stderr)
                             explained_silence = True
                         right += good
@@ -261,13 +238,11 @@ def main():
                         row = (name, rate, frames, *([MISSING] * (len(HEADERS) - 3)))
                     rows.append(row)
             finally:
-                remove_active()
+                clean_up()
             if interrupted:
                 break
     except KeyboardInterrupt:
         pass
-    finally:
-        remove_active()
 
     total = len(names) * len(RUNS)
     report = markdown(rows, right, total)

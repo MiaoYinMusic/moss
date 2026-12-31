@@ -45,35 +45,11 @@ pub struct Options {
     path: PathBuf,
     hidden: bool,
     strict: bool,
-    real_input: bool,
+    virtual_interface: bool,
 }
 
-fn real_input(
-    requested: bool,
-    visible: bool,
-    is_virtual_mac: impl FnOnce() -> bool,
-) -> Result<bool> {
-    if !requested {
-        return Ok(false);
-    }
-    ensure!(
-        visible,
-        "MOSS_DRIVE_REAL_INPUT=1 needs a visible drive window."
-    );
-    ensure!(
-        is_virtual_mac(),
-        "MOSS_DRIVE_REAL_INPUT=1 needs a virtual Mac (kern.hv_vmm_present = 1)."
-    );
-    Ok(true)
-}
-
-fn is_virtual_mac() -> bool {
-    cfg!(target_os = "macos")
-        && std::process::Command::new("/usr/sbin/sysctl")
-            .args(["-n", "kern.hv_vmm_present"])
-            .output()
-            .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"1")
-}
+/// What the IDs of its inputs begin with, see scripts/virtual-interface.
+const VIRTUAL_INTERFACE: &str = "moss-test:";
 
 pub fn options(
     mut args: impl Iterator<Item = OsString>,
@@ -103,16 +79,13 @@ pub fn options(
         driving || !(options.hidden || options.strict),
         "Supply --drive SCRIPT with the drive flags."
     );
-    let requested = std::env::var_os("MOSS_DRIVE_REAL_INPUT");
-    ensure!(
-        requested.as_ref().is_none_or(|value| value == "1"),
-        "Set MOSS_DRIVE_REAL_INPUT to 1 or leave it unset."
-    );
-    options.real_input = real_input(
-        requested.is_some(),
-        driving && !options.hidden,
-        is_virtual_mac,
-    )?;
+    if driving && std::env::var("MOSS_DRIVE_VIRTUAL_INTERFACE").as_deref() == Ok("1") {
+        ensure!(
+            !options.hidden,
+            "MOSS_DRIVE_VIRTUAL_INTERFACE=1 needs a visible window. Leave out --drive-hidden."
+        );
+        options.virtual_interface = true;
+    }
     Ok((rest.into_iter(), driving.then_some(options)))
 }
 
@@ -176,7 +149,7 @@ struct Device {
 }
 impl Global for Device {}
 
-/// Before a project is shown, so ordinary scripts use only the input they feed.
+/// Before a project is shown, so that a script hears only what it plays itself.
 pub fn without_microphone(mut session: Session, cx: &App) -> Session {
     if let Some(device) = cx.try_global::<Device>() {
         *device.microphone.borrow_mut() = Some(Microphone::new(&mut session));
@@ -391,8 +364,12 @@ pub fn run(options: Options, args: Args) -> ExitCode {
 fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx: &mut App) {
     cx.set_global(Ending(script.outcome.clone()));
     let Options {
-        hidden, real_input, ..
+        hidden,
+        virtual_interface,
+        ..
     } = script.options;
+    // Whatever a script chooses in the settings, it never hears a person.
+    moss_audio_engine::open_only_inputs(VIRTUAL_INTERFACE);
     if hidden {
         parts.output = moss_project_session::Output::Offline;
         // The name of its audio device.
@@ -404,7 +381,7 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
-    if !real_input {
+    if !virtual_interface {
         cx.set_global(Device {
             pitch: Cell::new(Some(0.0)),
             microphone: RefCell::default(),
@@ -1070,7 +1047,7 @@ impl Driver {
                 cx.update(|cx| {
                     let device = cx
                         .try_global::<Device>()
-                        .context("microphone is unavailable with MOSS_DRIVE_REAL_INPUT=1.")?;
+                        .context("The virtual interface has replaced the pretended microphone.")?;
                     device.pitch.set(pitch);
                     Ok::<_, anyhow::Error>(())
                 })?;
@@ -1929,15 +1906,6 @@ mod tests {
     }
 
     #[test]
-    fn real_input_needs_an_opt_in_and_a_visible_virtual_mac() {
-        assert!(!real_input(false, false, || panic!("no VM check needed")).unwrap());
-        assert!(!real_input(false, true, || panic!("no VM check needed")).unwrap());
-        assert!(real_input(true, false, || panic!("no VM check needed")).is_err());
-        assert!(real_input(true, true, || false).is_err());
-        assert!(real_input(true, true, || true).unwrap());
-    }
-
-    #[test]
     fn arrow_clips_to_the_bitmap_at_retina_scale() {
         let mut image = image::RgbaImage::new(10, 10);
         arrow(&mut image, point(px(3.), px(4.)), 2.);
@@ -1972,7 +1940,7 @@ mod tests {
                 path,
                 hidden: true,
                 strict: true,
-                real_input: false,
+                virtual_interface: false,
             },
             outcome: outcome.clone(),
         };

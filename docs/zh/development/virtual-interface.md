@@ -2,9 +2,9 @@
 
 [English](../../en/development/virtual-interface.md)
 
-改动 Moss 打开、测试或录制输入的方式时，看这一页。`scripts/virtual-interface/` 里有一个小的 Core Audio 驱动，它给虚拟 Mac 一块声卡，通道怎么排列都行。每个输入通道放一个自己的音，检查时就知道哪个通道到了哪里，谁也不必真有那块声卡。
+改动 Moss 打开、测试或录制输入的方式时，看这一页。`scripts/virtual-interface/` 里有一个小的 Core Audio 驱动，它给虚拟 Mac 一块声卡，通道的排列见下表，也可以自己加。每个输入通道放一个自己的音，检查时就知道哪个通道到了哪里，谁也不必真有那块声卡。
 
-**这个驱动只装在测试用的虚拟 Mac 上。** 在别的电脑上，`install.sh` 会拒绝，由脚本操作的 Moss 也会拒绝。它只有临时（ad hoc）签名。我们看到 macOS 15.7 在关闭了系统完整性保护的虚拟 Mac 里加载了它，保护开着时没有人试过。不要为了它去关保护。
+**这个驱动只装在测试用的虚拟 Mac 上。** 在别的电脑上，`install.sh` 会拒绝，驱动自己也不启动。它只有临时（ad hoc）签名。我们看到 macOS 15.7 在关闭了系统完整性保护的虚拟 Mac 里加载了它，保护开着时没有人试过。不要为了它去关保护。
 
 ## 排列方式
 
@@ -25,7 +25,7 @@
 
 ## 安装、使用、卸载
 
-在 Mac 上构建，其余的在虚拟 Mac 里运行。那里的 `sudo` 不能要密码。
+在 Apple 芯片的 Mac 上构建，其余的在装有 macOS 14 或更新版本的虚拟 Mac 里运行。那里的 `sudo` 不能要密码。安装和卸载都会重启音频服务，虚拟 Mac 里的声音会断一下。
 
 ```sh
 scripts/virtual-interface/build.sh target/virtual-interface
@@ -34,38 +34,39 @@ target/virtual-interface/interface add six-pairs
 target/virtual-interface/interface rate six-pairs 96000
 target/virtual-interface/interface list
 target/virtual-interface/interface remove all
-scripts/virtual-interface/install.sh --remove
 ```
 
-`build.sh` 每次都要一个新文件夹。`add` 插上一块声卡，`remove` 拔掉它，有程序正在录音时也可以拔。`check` 在每个采样率下比较 Core Audio 报告的内容和表格。音频服务重启之后，一块声卡都不在。macOS 会记住声卡的采样率，`add` 之后又设回去。
+用完之后，用 `scripts/virtual-interface/install.sh --remove` 卸载驱动。
 
-程序要听输入，macOS 会先问可不可以，在有人回答之前，打开输入的调用一直等着。程序沿用启动它的那个程序的权限。在我们的虚拟 Mac 里，用来启动命令的代理程序已经有这个权限。不要用脚本回答这个问题。
+`build.sh` 不覆盖已经构建好的驱动，所以每次给它一个新文件夹。`add` 插上一块声卡，`remove` 拔掉它，有程序正在录音时也可以拔。`check` 在每个采样率下比较 Core Audio 报告的内容和表格。音频服务重启之后，一块声卡都不在。我们看到 macOS 在 `add` 之后又设回声卡上次的采样率，所以需要哪个采样率，就自己设一下。
+
+程序要听输入，macOS 会先问可不可以，在有人回答之前，打开输入的调用可能一直等着。看到这个问题就停下检查，不要用脚本回答。
 
 ## 检查
 
 ```sh
-cargo build --release --example hear_inputs -p moss-audio-engine
+cargo build --locked --release --example hear_inputs -p moss-audio-engine
 python3 -I scripts/virtual-interface/check.py --tools target/virtual-interface \
-    --hear target/release/examples/hear_inputs --table inputs.md
+    --hear target/release/examples/hear_inputs --table target/inputs.md
 ```
 
-`check.py` 依次插上每种排列，用 Moss 的方式打开，采样率是 44.1、48、96 和 192 kHz，缓冲区是 32、64、256 和 1024 帧。所有通道都显示出来、都打开了、放的都是自己的音，才算通过。驱动没有加载时，它以状态 3 结束。
+`check.py` 依次插上每种排列，用 Moss 的方式打开，44.1、48、96 和 192 kHz 时缓冲区是 256 帧，48 kHz 时还试 32、64 和 1024 帧。所有通道都显示出来、都打开了，两秒里放的都是自己的音，中间没有断，才算通过。驱动没有加载时，它以状态 3 结束。
 
-电脑忙的时候可能漏掉一个缓冲区，音就断一下。macOS 会把这件事写进日志。检查会读日志，这样的一轮最多试三次，并写出漏了几个缓冲区。macOS 没有解释的断点，算检查失败。
+电脑忙的时候可能漏掉一个缓冲区，音就断一下。macOS 会把这件事写进日志。检查会读日志，重做这样的一轮，总共最多五次，次数写在表格的 Tries 一列。macOS 没有解释的断点，立刻算检查失败。
 
-## 整个 app
+## 检查 Moss 的界面
 
 ```sh
-cargo build --release -p moss --features drive
+cargo build --locked --release -p moss --features drive
 python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡，改采样率和缓冲区大小。每段录音并轨之后，它都会听一遍。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
+`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡，改采样率和缓冲区大小。每段录音并轨之后，它会检查里面是不是该有的那个音。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
 
 `--only buffer-size-while-open` 不在整轮里，因为 Moss 在那里仍可能停止响应。
 
-除此之外，由脚本操作的 Moss 从不打开真的输入。`app.py` 为此设置了 `MOSS_DRIVE_REAL_INPUT=1`，见[界面测试](ui-tests.md#单独跑一个)。
+由脚本操作的 Moss 只能打开这块声卡，别的输入都打不开。`app.py` 设置了 `MOSS_DRIVE_VIRTUAL_INTERFACE=1`，见[界面测试](ui-tests.md#单独跑一个)。
 
 ## 测不到什么
 

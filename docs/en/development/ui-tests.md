@@ -49,9 +49,9 @@ By default no plug-ins appear. List plug-in folders in `MOSS_DRIVE_PLUGINS`, sep
 
 Both the launcher and direct runs use GPUI to dispatch input and draw screenshots. Neither needs Accessibility or Screen Recording permission.
 
-Scripted Moss never opens the microphone, with the exception below. Its 8 inputs record silence until `microphone 440` supplies a 440 Hz sine wave. Each successive input is a little quieter. `microphone 0` restores silence. `microphone off` stops the signal entirely, as if the device were closed.
+Scripted Moss never opens the microphone. Its 8 inputs record silence until `microphone 440` supplies a 440 Hz sine wave. Each successive input is a little quieter. `microphone 0` restores silence. `microphone off` stops the signal entirely, as if the device were closed.
 
-With `MOSS_DRIVE_REAL_INPUT=1`, Moss uses the input chosen in Settings, for the [virtual audio interface](virtual-interface.md). It works only with a visible window in a virtual Mac. Anywhere else Moss ends before it opens a window. `microphone` fails in this mode.
+With `MOSS_DRIVE_VIRTUAL_INTERFACE=1`, Moss opens the [virtual audio interface](virtual-interface.md) that the script chooses in Settings. Every other input stays closed. It needs a visible window, and `microphone` fails in this mode.
 
 Hidden mode uses no audio device. Moss renders offline. The song, the microphone, the waits of the script and the picture share one clock. If the computer is slow, Moss first drops up to three pictures in a row, and beyond that the whole window slows down: `wait 3.6` still lasts 3.6 seconds of the song, and a recording is not split. The limits of the commands that wait for something count real time. With `MOSS_DRIVE_VISIBLE=1` Moss plays through the real device and a stall can interrupt the recording.
 

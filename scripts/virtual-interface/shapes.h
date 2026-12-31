@@ -4,6 +4,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdbool.h>
+#include <string.h>
 
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
 #define TEST_BUNDLE_ID "audio.moss.test-interface"
@@ -54,6 +55,16 @@ static const Shape shapes[] = {
 #undef FOUR_MONO
 
 static const UInt32 rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
+
+static inline size_t shape_index(const char *name)
+{
+    for (size_t i = 0; i < COUNT(shapes); ++i) {
+        if (strcmp(shapes[i].name, name) == 0) {
+            return i;
+        }
+    }
+    return COUNT(shapes);
+}
 
 static inline const UInt32 *input_layout(const Shape *shape, unsigned rate_index)
 {

@@ -17,7 +17,7 @@ import wave
 
 STOPPED = "transport playing false recording false"
 RECORDING = "transport playing true recording true"
-CONTROL = re.compile(r'^#(\S+)\s+"((?:[^"\\]|\\.)*)" (.*)$', re.M)
+CONTROL = re.compile(r'^#(\S+)\s+"((?:[^"\\]|\\.)*)" ', re.M)
 INTERRUPTED = 0
 
 
@@ -81,7 +81,7 @@ class Moss:
         self.pending = b""
         self.reading = True
         env = dict(os.environ, HOME=str(self.folder), TMPDIR=str(self.folder),
-                   MOSS_DRIVE_SETTINGS=str(settings), MOSS_DRIVE_REAL_INPUT="1",
+                   MOSS_DRIVE_SETTINGS=str(settings), MOSS_DRIVE_VIRTUAL_INTERFACE="1",
                    MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0", MOSS_DRIVE_INCLUDE_INVITE="0")
         with (self.folder / "stderr.log").open("wb") as err:
             self.child = subprocess.Popen(
@@ -108,7 +108,6 @@ class Moss:
                             break
                         self.pending += chunk
             except TimeoutError:
-                # What it is doing instead.
                 subprocess.run(["/usr/bin/sample", str(self.child.pid), "2", "-mayDie", "-file",
                                 self.folder / "sample.txt"], capture_output=True, timeout=60)
                 raise TimeoutError(f"expected a reply to {command!r}, saw none. "
@@ -154,18 +153,13 @@ class Moss:
 
     def controls(self, name, deadline=None):
         dump = self.save("text", name, deadline).read_text(encoding="utf8")
-        return [(id_, label, tuple(map(float, bounds.split())))
-                for id_, label, bounds in CONTROL.findall(dump)]
+        return dict(CONTROL.findall(dump))
 
     def device(self, *args, deadline=None):
         return device(self.program, *args, deadline=deadline)
 
     def note(self, text):
         self.findings.append(f"- **{self.name}**. {text}")
-
-
-def label(controls, id_):
-    return next((text for id_found, text, _ in controls if id_found == id_), "")
 
 
 def notices(state):
@@ -179,16 +173,14 @@ def audio_settings(moss):
 
 def choose_device(moss, shape):
     name = f"Test Interface {shape}"
-    moss.device("remove", "all")
     moss.device("add", shape)
     # macOS remembers the rate that a device had before it was unplugged.
     moss.device("rate", shape, 48000)
     audio_settings(moss)
     moss.do("click #input", f'click "{name}"', f'wait-for #input "{name}"')
     settings = moss.controls(moss.name + "-device")
-    require(label(settings, "input") == name and label(settings, "input-details") == "48 kHz",
-            f"{name} at 48 kHz",
-            f"{label(settings, 'input')!r} at {label(settings, 'input-rate')!r}")
+    found = settings.get("input"), settings.get("input-details")
+    require(found == (name, "48 kHz"), f"{name} at 48 kHz", found)
 
 
 def close_settings(moss):
@@ -201,20 +193,20 @@ def input_track(moss, channel):
             "click #input-slot", f'click "Input {channel}"',
             f'wait-for #input-slot "Input {channel}"', "key ctrl-r")
     controls = moss.controls(moss.name + "-track")
-    require(label(controls, "input-slot") == f"Input {channel}", f"mono input {channel}",
-            repr(label(controls, "input-slot")))
+    require(controls.get("input-slot") == f"Input {channel}", f"mono input {channel}",
+            controls.get("input-slot"))
     moss.do('wait-state "R true" 5')
 
 
-def meters(moss, name, count, rate, deadline):
-    """Waits until so many meters show the tones, whose peak is 0.25, and no other ones."""
+def wait_for_lit_meters(moss, name, count, rate, deadline):
+    """Whether each one shows its own channel is up to check.py: all tones are equally loud."""
     levels, test, hz = {}, "", ""
     with suppress(TimeoutError):
         for _ in poll(deadline):
             controls = moss.controls(name, deadline)
-            levels = {id_: float(level) for id_, level, _ in controls
+            levels = {id_: float(level) for id_, level in controls.items()
                       if id_.startswith("input-meter-")}
-            test, hz = label(controls, "test-input"), label(controls, "input-details")
+            test, hz = controls.get("test-input"), controls.get("input-details")
             if len(levels) == count and min(levels.values()) > 0.1 and test == "Stop Test" \
                     and hz == f"{rate // 1000} kHz":
                 moss.save("shot", name)
@@ -228,7 +220,7 @@ def meters(moss, name, count, rate, deadline):
 
 def start_test(moss, name, count):
     moss.do("click #test-input")
-    meters(moss, name, count, 48000, time.monotonic() + 10)
+    wait_for_lit_meters(moss, name, count, 48000, time.monotonic() + 10)
     moss.state(name)
 
 
@@ -241,20 +233,22 @@ def share(values, hz, rate):
 
 
 def check_tone(path, channel, seconds):
+    """Both sides of the bounce have the tone of this channel from the beginning to the end."""
     with wave.open(str(path), "rb") as sound:
         rate, frames, width = sound.getframerate(), sound.getnframes(), sound.getsampwidth()
-        step = width * sound.getnchannels()
-        sound.setpos(max(0, frames - rate) // 2)
-        raw = sound.readframes(rate)
-    # The left side of a second in the middle.
+        sides, raw = sound.getnchannels(), sound.readframes(frames)
+    require(frames > (seconds - 0.35) * rate, f"{seconds} s", f"{frames / rate:.2f} s")
     values = [int.from_bytes(raw[i:i + width], "little", signed=True) / (1 << (8 * width - 1))
-              for i in range(0, len(raw), step)]
-    hz = 400 + 50 * (channel - 1)
-    peak = max(map(abs, values), default=0)
-    if peak < 0.01 or frames < (seconds - 0.35) * rate or share(values, hz, rate) < 0.95:
-        tone = max(range(400, 1500, 50), key=lambda hz: share(values, hz, rate)) if values else 0
-        raise RuntimeError(f"expected {hz} Hz for {seconds} s, saw {frames / rate:.2f} s with the "
-                           f"peak {peak:.3f}, the strongest tone {tone} Hz")
+              for i in range(0, len(raw), width)]
+    hz, tenth = 400 + 50 * (channel - 1), rate // 10
+    for side in range(sides):
+        heard = values[side::sides]
+        # Without the short fades at both ends.
+        tenths = [heard[i:i + tenth] for i in range(tenth, frames - 2 * tenth, tenth)]
+        good = sum(max(map(abs, part)) > 0.01 and share(part, hz, rate) > 0.95 for part in tenths)
+        # A virtual Mac that is busy leaves out a buffer now and then.
+        require(good >= 0.8 * len(tenths), f"{hz} Hz on side {side + 1} in all tenths of a second",
+                f"it in {good} of {len(tenths)}")
 
 
 def record(moss, seconds):
@@ -295,7 +289,7 @@ def record_last(moss, shape, channel):
     close_settings(moss)
     input_track(moss, channel)
     record_take(moss, moss.name, channel, 3)
-    # Once the input was open, 0.2.14 offered only the channels of the first stream.
+    # An open input still offers the channels of the later streams.
     moss.do("click #input-slot", f'wait-for "Input {channel}"', "key escape")
 
 
@@ -304,17 +298,19 @@ def pull_out_test(moss, count):
     start_test(moss, moss.name + "-before", count)
     moss.device("remove", "six-pairs")
     name = moss.name + "-without"
-    for _ in poll(time.monotonic() + 5):
+    for _ in poll(time.monotonic() + 10):
         settings = moss.controls(name)
-        if not label(settings, "input-details"):
+        if not settings.get("input-details"):
             break
+    else:
+        raise RuntimeError("expected Settings to lose the device, saw it for 10 s")
     moss.save("shot", name)
     state = moss.state(name)
-    settings = [(id_, text) for id_, text, _ in settings if text]
+    settings = {id_: text for id_, text in settings.items() if text}
     moss.note(f"Without the device, Settings showed {settings!r}. Notices: {notices(state)!r}.")
     deadline = time.monotonic() + 10
     moss.device("add", "six-pairs", deadline=deadline)
-    meters(moss, moss.name + "-after", count, 48000, deadline)
+    wait_for_lit_meters(moss, moss.name + "-after", count, 48000, deadline)
     moss.state(moss.name + "-after")
 
 
@@ -325,9 +321,8 @@ def pull_out_recording(moss, channel):
     record(moss, 2)
     moss.device("remove", "six-pairs")
     name = moss.name + "-without"
-    for _ in poll(time.monotonic() + 5):
-        if STOPPED in moss.state(name):
-            break
+    # Moss ends it by itself.
+    moss.do('wait-state "recording false" 10')
     stop_recording(moss, name)
     state = moss.state(name)
     require(any("The input was disconnected" in message for message in notices(state)),
@@ -361,39 +356,28 @@ def rate_during_test(moss, count):
     moss.device("rate", "six-pairs", 96000, deadline=deadline)
     buffers, _ = input_buffers(moss, 96000, deadline)
     wait_for_input(moss, 96000, deadline, after=buffers)
-    meters(moss, moss.name + "-after", count, 96000, deadline)
+    wait_for_lit_meters(moss, moss.name + "-after", count, 96000, deadline)
     moss.state(moss.name + "-after")
     close_settings(moss)
     input_track(moss, count)
     record_take(moss, moss.name + "-recorded", count, 3)
 
 
-def fewer_channels(moss, channel):
+def fewer_channels(moss, channel, fewer):
     choose_device(moss, "fewer-pairs")
     close_settings(moss)
     input_track(moss, channel)
     moss.device("rate", "fewer-pairs", 192000)
-    # Otherwise the recording still begins with the old channels.
+    # Moss opens the input again. Nothing shows when it has, and until then it still records.
     moss.do("wait 3")
-    if any(id_ == "dismiss-notice" for id_, _, _ in moss.controls(moss.name + "-before")):
-        moss.do("click #dismiss-notice")
-    moss.do("key r")
     name = moss.name
-    controls = []
-    deadline = time.monotonic() + 10
-    for _ in poll(deadline):
-        controls = moss.controls(name, deadline)
-        if label(controls, "notice-text"):
-            break
-    state = moss.state(name)
+    if "dismiss-notice" in moss.controls(name + "-before"):
+        moss.do("click #dismiss-notice")
+    moss.do("key r", f'wait-for "has only {fewer} inputs" 10')
     moss.save("shot", name)
-    shown = label(controls, "input-slot")
-    message = label(controls, "notice-text")
-    text = f"Track input {shown!r}. Notice {message or 'none'}. State notices {notices(state)!r}."
-    moss.note(text)
-    print(f"{name}: {text}", file=sys.stderr, flush=True)
-    require(message, "a notice after pressing Record", "none")
-    stop_recording(moss, name)
+    state = moss.state(name)
+    require(STOPPED in state and "\n  region " not in state, "no recording", state)
+    moss.note(f"After Record, Moss said {notices(state)!r}.")
 
 
 def clear_take(moss):
@@ -402,7 +386,7 @@ def clear_take(moss):
 
 def choose_buffer(moss, number):
     moss.do("click #buffer", f"click #buffer-{number}", "wait-idle")
-    return label(moss.controls(f"{moss.name}-{number}"), "buffer")
+    return moss.controls(f"{moss.name}-{number}")["buffer"]
 
 
 def buffer_sizes(moss, channel):
@@ -430,7 +414,7 @@ def buffer_size_while_open(moss, count):
     for _ in range(10):
         for number in (0, 5, 2):
             choose_buffer(moss, number)
-    meters(moss, moss.name, count, 48000, time.monotonic() + 10)
+    wait_for_lit_meters(moss, moss.name, count, 48000, time.monotonic() + 10)
 
 
 def steps(layouts):
@@ -443,7 +427,8 @@ def steps(layouts):
         "pull-out-during-test": (pull_out_test, six_pairs),
         "pull-out-during-recording": (pull_out_recording, six_pairs),
         "rate-during-test": (rate_during_test, six_pairs),
-        "fewer-channels-at-a-high-rate": (fewer_channels, layouts["fewer-pairs"][48000]),
+        "fewer-channels-at-a-high-rate": (
+            fewer_channels, layouts["fewer-pairs"][48000], layouts["fewer-pairs"][192000]),
         "buffer-sizes": (buffer_sizes, six_pairs),
         "buffer-size-while-open": (buffer_size_while_open, six_pairs),
     }

@@ -12,18 +12,20 @@ if [[ $# -ne 1 || -z $1 ]]; then
 fi
 
 bundle=/Library/Audio/Plug-Ins/HAL/MossTestInterface.driver
-remove=false
-interface=
 if [[ $1 == --remove ]]; then
-    remove=true
-    if [[ -x $bundle/Contents/Helpers/interface ]]; then
-        # The command has to survive deletion of the bundle it came with.
-        work=$(/usr/bin/mktemp -d)
-        trap '/bin/rm -rf -- "$work"' EXIT
-        /bin/cp -- "$bundle/Contents/Helpers/interface" "$work/interface"
-        interface=$work/interface
+    if [[ ! -e $bundle ]]; then
+        printf 'The test interface driver is not installed.\n'
+        exit 0
     fi
+    # What "interface list" gives back without the driver.
+    wanted=3 done='The test interface driver is gone.'
+    # The command has to survive deletion of the bundle it came with.
+    work=$(/usr/bin/mktemp -d)
+    trap '/bin/rm -rf -- "$work"' EXIT
+    interface=$work/interface
+    /bin/cp -- "$bundle/Contents/Helpers/interface" "$interface"
 else
+    wanted=0 done='The test interface driver is loaded.'
     out_dir=$(cd -- "$1" && pwd -P)
     source_bundle=$out_dir/MossTestInterface.driver
     interface=$out_dir/interface
@@ -41,9 +43,9 @@ if ! /usr/bin/sudo -n /usr/bin/true; then
 fi
 
 /usr/bin/sudo -n /bin/rm -rf -- /Library/Audio/Plug-Ins/HAL/MossTestInterface.driver
-if ! $remove; then
+if [[ $1 != --remove ]]; then
     /usr/bin/sudo -n /usr/bin/ditto "$source_bundle" "$bundle"
-    /usr/bin/sudo -n /usr/sbin/chown -R root:wheel /Library/Audio/Plug-Ins/HAL/MossTestInterface.driver
+    /usr/bin/sudo -n /usr/sbin/chown -R root:wheel "$bundle"
 fi
 
 old=$(/usr/bin/pgrep -x coreaudiod || true)
@@ -53,38 +55,12 @@ fi
 
 deadline=$((SECONDS + 20))
 while (( SECONDS < deadline )); do
-    limit=$((deadline - SECONDS))
-    if (( limit > 3 )); then
-        limit=3
-    fi
-    if (( limit <= 0 )); then
-        break
-    fi
-
     status=0
-    if [[ -n $interface ]]; then
-        /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 1' "$limit" "$interface" list \
-            >/dev/null 2>&1 || status=$?
-    else
-        # Older bundles lack the helper. A fresh server has no bundle to load.
-        /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 1' "$limit" \
-            /usr/sbin/system_profiler -detailLevel mini SPAudioDataType \
-            >/dev/null 2>&1 || status=$?
-        if [[ $status == 0 && ! -e $bundle && ! -L $bundle ]]; then
-            status=3
-        fi
-    fi
-
+    /usr/bin/perl -e 'alarm 3; exec @ARGV or exit 1' "$interface" list >/dev/null 2>&1 || status=$?
     current=$(/usr/bin/pgrep -x coreaudiod || true)
-    if [[ -n $current && $current != "$old" ]]; then
-        if $remove && [[ $status == 3 ]]; then
-            printf 'The test interface driver is gone.\n'
-            exit 0
-        fi
-        if ! $remove && [[ $status == 0 ]]; then
-            printf 'The test interface driver is loaded.\n'
-            exit 0
-        fi
+    if [[ -n $current && $current != "$old" && $status == "$wanted" ]]; then
+        printf '%s\n' "$done"
+        exit 0
     fi
     /bin/sleep 0.2
 done
