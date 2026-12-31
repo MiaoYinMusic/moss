@@ -3035,6 +3035,90 @@ fn the_hits_of_a_recording_that_was_just_added_are_waited_for() {
 }
 
 #[test]
+fn a_waiting_request_refuses_a_number_that_means_another_note_by_now() {
+    use moss_actions::Waiting;
+    use moss_project_model::{FileHash, Zone};
+    let mut rig = Rig::new("Anna");
+    let mut d = ActionRunner::new("Band");
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar",
+             "notes":[["1.2","1/8","C3",80],["1.3","1/8","E3",80]]}
+        ])),
+    )
+    .unwrap();
+    let path = rig.folder().join("Bell.wav");
+    moss_media_files::write_wav(&path, &[0.; 48_000], 48_000., 1, Format::Pcm24).unwrap();
+    let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(&path).unwrap().0);
+    let keys = rig.project().tracks_in_order()[0].id;
+    let slot = rig.project().instrument(keys).unwrap().id;
+    rig.edit(|e| {
+        let zone = e.add_zone(slot, Zone::new(file, 48_000))?;
+        e.remove_zone(zone)
+    })
+    .unwrap();
+    rig.open();
+    // No region or zone tells the length of this file, and nobody has read it.
+    let audio = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let bell = audio["items"][0]["recording"].clone();
+    let region = json!({"kind":"region","region":"r1"});
+    let keys = |answer: &Value| -> Vec<Value> {
+        let rows = answer["events"].as_array().unwrap();
+        rows.iter().map(|row| row[2].clone()).collect()
+    };
+    assert_eq!(keys(&read(&mut d, &mut rig, region.clone())), ["C3", "E3"]);
+
+    let change = |n: usize| {
+        request(json!([
+            {"do":"change_notes","regions":"r1","choose":{"numbers":[n]},"pitch":"G3"},
+            {"do":"add_audio","recording":bell,"at":"1"}
+        ]))
+    };
+    let requests = [change(1), change(2)];
+    let mut waiting = [Waiting::default(), Waiting::default()];
+    let mut again = |d: &mut ActionRunner, rig: &mut Rig, i: usize| {
+        d.perform_waiting(rig, &Pointing::default(), &requests[i], &mut waiting[i])
+    };
+    for i in [0, 1] {
+        let answer = again(&mut d, &mut rig, i).unwrap();
+        assert!(matches!(answer, Outcome::NotYet(_)));
+    }
+    // The same list again changes nothing.
+    read(&mut d, &mut rig, region.clone());
+    let answer = again(&mut d, &mut rig, 0).unwrap();
+    assert!(matches!(answer, Outcome::NotYet(_)));
+
+    // Now the first note is another one, and the second is the one that was the first.
+    let insert = json!({"do":"add_notes","region":"r1","notes":[["1","1/8","D3",80]]});
+    perform(&mut d, &mut rig, &request(json!([insert]))).unwrap();
+    assert_eq!(
+        keys(&read(&mut d, &mut rig, region.clone())),
+        ["D3", "C3", "E3"]
+    );
+    let before = rig.editor().document().clone();
+    for i in [0, 1] {
+        let error = again(&mut d, &mut rig, i).unwrap_err().text;
+        let n = i + 1;
+        assert_eq!(
+            error,
+            format!(
+                "action 1: change_notes: The numbers of r1 have changed while this request waited, \
+                 so note {n} is not certain. Read r1 again."
+            )
+        );
+        assert_eq!(rig.editor().document(), &before);
+    }
+    // Whoever asks from now on means the new ones.
+    let louder = json!({"do":"change_notes","regions":"r1","choose":{"numbers":[1]},"pitch":"A3"});
+    perform(&mut d, &mut rig, &request(json!([louder]))).unwrap();
+    assert_eq!(keys(&read(&mut d, &mut rig, region)), ["A3", "C3", "E3"]);
+}
+
+#[test]
 fn audio_reads_the_whole_sample_after_its_trimmed_zone_is_gone() {
     let mut rig = Rig::new("Test");
     let mut d = ActionRunner::new("Band");

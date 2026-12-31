@@ -41,6 +41,8 @@ pub(crate) struct ActionContext<'a> {
     pub editor: &'a mut Editor,
     pub names: &'a mut ShortIds,
     pub known: &'a ListNumbers,
+    /// What was known when the request had to wait for the first time.
+    pub sent_with: Option<&'a ListNumbers>,
     pub numbers: &'a mut Numbering,
     pub pointing: &'a Pointing,
     pub pitches:

@@ -184,7 +184,7 @@ Asynchronous file imports, sample slicing and plug-in state saves retain the ini
 
 [Measurement and analysis](rendering.md#bounce-export-and-measurement) run outside the audio thread. See [Actions](../agents/actions.md) for the interface and known limits.
 
-If `ActionRunner::perform` returns `NotYet`, retry the original request after Session advances. On `Done`, `done` contains individual results. Only actual edits get an undo ID (`step`).
+If `ActionRunner::perform` returns `NotYet`, retry the original request after Session advances. Use `perform_waiting` for that: it keeps the numbers of lists that the request began with, so a retry cannot reach another note. On `Done`, `done` contains individual results. Only actual edits get an undo ID (`step`).
 
 Send each bounce, import, sample file import, slice to Sampler, search in samples, normalization, export or measurement on its own. The same goes for `flatten_takes` with `merge:true` and for `join_regions` when it needs a new recording. Joins have their own queue. `Session::join_progress` reports progress and `take_finished_job` returns the same result type as a bounce.
 

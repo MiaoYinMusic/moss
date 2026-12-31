@@ -182,7 +182,7 @@ cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 10
 
 音频线程不参与[测量分析](rendering.md#并轨导出和测量)。接口和已知限制见[操作说明](../agents/actions.md)。
 
-`ActionRunner::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。
+`ActionRunner::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。重发要用 `perform_waiting`：它记住请求开始时的列表编号，重试不会改到别的音符。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。
 
 并轨、导入、采样文件导入、切片到 Sampler、在采样里查找、正常化、导出和测量各自单独发。`flatten_takes` 带 `merge:true` 时和 `join_regions` 需要新录音时也单独发。接合有自己的队列。`Session::join_progress` 给出进度，`take_finished_job` 返回的结果类型与并轨相同。
 

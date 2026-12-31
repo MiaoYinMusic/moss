@@ -106,9 +106,14 @@ pub enum Outcome {
     /// Renders include a "job" for [`ActionRunner::job`].
     Done(Value),
     /// Something is still being loaded or looked at. Nothing has changed. Call
-    /// [`ActionRunner::perform`] again with the same request after the next ticks.
+    /// [`ActionRunner::perform_waiting`] with the same request after the next ticks.
     NotYet(String),
 }
+
+/// One for each request that may have to wait. The connection can read a list again
+/// meanwhile, and whoever sent the request did not know the new numbers.
+#[derive(Default)]
+pub struct Waiting(Option<ListNumbers>);
 
 /// Which step to take back. A number stands for a whole step.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
@@ -417,6 +422,31 @@ impl ActionRunner {
         pointing: &Pointing,
         request: &Request,
     ) -> Result<Outcome, Problem> {
+        self.perform_waiting(session, pointing, request, &mut Waiting::default())
+    }
+
+    /// Like [`Self::perform`], again and again until the request does not have to wait.
+    pub fn perform_waiting(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        request: &Request,
+        waiting: &mut Waiting,
+    ) -> Result<Outcome, Problem> {
+        let outcome = self.attempt(session, pointing, request, waiting.0.as_ref());
+        if matches!(outcome, Ok(Outcome::NotYet(_))) {
+            waiting.0.get_or_insert_with(|| self.numbers.clone());
+        }
+        outcome
+    }
+
+    fn attempt(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        request: &Request,
+        sent_with: Option<&ListNumbers>,
+    ) -> Result<Outcome, Problem> {
         if let Some(answer) = self.repeated(session, request)? {
             return Ok(Outcome::Done(with_sharing(session, answer)));
         }
@@ -543,6 +573,7 @@ impl ActionRunner {
                         editor,
                         names: &mut names,
                         known: &self.numbers,
+                        sent_with,
                         numbers: &mut numbers,
                         pointing,
                         hits,

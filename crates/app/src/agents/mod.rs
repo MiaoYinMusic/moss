@@ -11,7 +11,7 @@ use crate::{
     timeline::global_tracks::Selected,
 };
 use gpui::{App, Entity, Global, WeakEntity};
-use moss_actions::{ActionRunner, Pointing, SharedRunnerState};
+use moss_actions::{ActionRunner, Pointing, SharedRunnerState, Waiting};
 use moss_project_model::{ChangeId, ClipId, NoteId};
 use moss_project_session::Session;
 use serde_json::Value;
@@ -69,6 +69,7 @@ struct Call {
     /// What the agent knew when it sent this, or else what was open. It can read another one
     /// while this waits.
     alternative: ChangeId,
+    waiting: Waiting,
     measurement: Option<Value>,
     received: Instant,
     progress: u64,
@@ -407,6 +408,7 @@ impl Client {
                         pointing: None,
                         alternative: (self.desk.alternative())
                             .unwrap_or_else(|| s.editor().alternative()),
+                        waiting: Waiting::default(),
                         measurement: None,
                         received: now.checked_sub(waited).unwrap_or(now),
                         progress: 0,
@@ -444,7 +446,8 @@ impl Client {
             true => self.desk.check_alternative(s, Some(call.alternative)),
             false => Ok(()),
         };
-        match result.and_then(|()| self.execute(s, p, &call.tool, &call.args)) {
+        let waiting = &mut call.waiting;
+        match result.and_then(|()| self.execute_waiting(s, p, &call.tool, &call.args, waiting)) {
             Ok(result) => {
                 if let Some(id) = result["job"].as_u64()
                     && result["finished"] != true
@@ -685,6 +688,7 @@ mod tests {
             args,
             pointing: None,
             alternative: s.editor().alternative(),
+            waiting: Waiting::default(),
             measurement: None,
             received: Instant::now(),
             progress: 1,
@@ -974,6 +978,7 @@ mod tests {
                 args: json!({"job":id}),
                 pointing: None,
                 alternative: ChangeId::MAIN,
+                waiting: Waiting::default(),
                 measurement: None,
                 received: Instant::now(),
                 progress: 1,
@@ -1370,6 +1375,7 @@ mod tests {
             args,
             pointing: None,
             alternative: ChangeId::MAIN,
+            waiting: Waiting::default(),
             measurement: None,
             received: Instant::now().checked_sub(waited).unwrap(),
             progress: 0,
@@ -1419,6 +1425,7 @@ mod tests {
             args: json!({"from":"1","to":"2"}),
             pointing: None,
             alternative: ChangeId::MAIN,
+            waiting: Waiting::default(),
             measurement: None,
             received: Instant::now(),
             progress: 1,
