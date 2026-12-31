@@ -1257,6 +1257,96 @@ fn the_song_key_is_that_of_the_strike() {
     assert_eq!(moved(&[(4289, 1)], [63]), [Some(62)]);
 }
 
+#[test]
+fn the_scale_is_the_set_of_tones_that_pass() {
+    let scales = (0..7).map(|scale| (3021, scale));
+    let more = (1..16).map(|more| (4289, more));
+    for choice in scales.chain(more) {
+        for root in 0..12 {
+            // Own Notes begin at C whatever Root says, and Song Key where the song says.
+            let mut values = vec![choice, (3022, root), (4288, 1)];
+            values.extend(
+                (0..12).map(|tone| (4291 + tone, i32::from((tone as i32 * 5 + root) % 3 == 0))),
+            );
+            let mut chain = chain(vec![stage(Transposer, &values)]);
+            for key in ["C", "F# minor"] {
+                chain.keys.set(0, Some(crate::KeySignature::parse(key)));
+                let (from, tones) = chain.scale(0).unwrap();
+                let passes =
+                    |tone: u8| chain.plays(&[note(0, Q, tone + 60, 100)], Q)[0].key == tone + 60;
+                for tone in 0..12 {
+                    let is_in = tones >> ((tone + 12 - from) % 12) & 1 != 0;
+                    assert_eq!(
+                        passes(tone),
+                        is_in || tones == 0,
+                        "{values:?} {tone} in {key}"
+                    );
+                }
+            }
+        }
+    }
+    let minor = chain(vec![stage(Transposer, &[(3021, 2), (3022, 9)])]);
+    assert_eq!(minor.scale(0), Some((9, 0b0101_1010_1101)));
+    assert_eq!(chain(vec![stage(Transposer, &[])]).scale(0), Some((0, 0)));
+    assert_eq!(chain(vec![stage(Chord, &[])]).scale(0), None);
+}
+
+#[test]
+fn touch_says_what_the_player_does() {
+    for index in 0..Velocity.presets().len() {
+        for track in [None, Some(-60.), Some(90.)] {
+            let mut knobs: BTreeMap<_, _> = Velocity.preset(index).unwrap().into_iter().collect();
+            knobs.extend(track.map(|track| (3034, track)));
+            let chain = MidiChain::alone(Velocity, &knobs);
+            for key in [0, 40, 60, 96, 127] {
+                for velocity in 1..128 {
+                    let heard = chain.plays(&[note(0, Q, key, velocity)], Q)[0].velocity;
+                    assert_eq!(
+                        touch(&knobs, key, velocity),
+                        heard,
+                        "{index}, {track:?}, {key}"
+                    );
+                }
+            }
+        }
+    }
+    let above = [(3031, 90.), (4323, 60.)].into();
+    assert_eq!([59, 60].map(|key| touch(&above, key, 20)), [20, 90]);
+}
+
+#[test]
+fn an_echo_row_ends_where_the_player_ends() {
+    let presets = 0..NoteRepeater.presets().len();
+    let of = |i| NoteRepeater.preset(i).unwrap().into_iter().collect();
+    let mut rows: Vec<BTreeMap<u16, f64>> = presets.map(of).collect();
+    rows.push([(3040, 16.), (3041, 11.), (4353, 50.)].into());
+    rows.push([(3040, 16.), (3042, 0.), (4352, 40.)].into());
+    for mut knobs in rows {
+        knobs.insert(3043, 0.);
+        let chain = MidiChain::alone(NoteRepeater, &knobs).letting_all();
+        let key = knobs.get(&4357).map_or(60, |high| *high as u8);
+        for velocity in [1, 30, 64, 100, 127] {
+            let row = echo_row(&knobs, velocity);
+            let played = chain.plays(&[note(0, 100, key, velocity)], 64 * BAR);
+            let echoes: Vec<_> = played.iter().skip(1).map(|n| n.start).collect();
+            assert_eq!(row.at[..row.count.into()], echoes, "{knobs:?} {velocity}");
+            let repeats = knobs.get(&3040).map_or(3, |repeats| *repeats as u8);
+            assert_eq!(
+                row.end.is_none(),
+                row.count == repeats,
+                "{knobs:?} {velocity}"
+            );
+            assert!(row.at.is_sorted());
+        }
+    }
+    let row = echo_row(&[(3040, 16.), (3041, 11.), (4353, 50.)].into(), 127);
+    assert_eq!((row.count, row.end), (4, Some(EchoEnd::TooClose)));
+    assert_eq!(row.at[..5], [1280, 1920, 2240, 2400, 2480]);
+    let row = echo_row(&[(3040, 16.), (3042, 0.), (4352, 40.)].into(), 100);
+    assert_eq!((row.count, row.end), (5, Some(EchoEnd::Silent)));
+    assert_eq!(row.at[15], 16 * STEPS[4]);
+}
+
 /// The velocity behind the effect.
 fn touched(values: &[(u16, i32)], velocity: u8) -> u8 {
     keyed(vec![stage(Velocity, values)], 60, velocity)[0].velocity

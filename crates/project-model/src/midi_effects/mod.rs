@@ -8,6 +8,7 @@ mod playback;
 mod presets;
 pub use arpeggiator::MidiLines;
 pub use lights::{MidiLight, MidiLightKind, MidiLights};
+pub use mapping::{EchoEnd, EchoRow, echo_row, touch};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
 pub use presets::MidiPreset;
 

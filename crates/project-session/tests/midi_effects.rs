@@ -173,6 +173,25 @@ fn the_grid_of_a_window_is_that_of_the_song_and_of_the_hand() {
 }
 
 #[test]
+fn a_window_knows_the_scale_of_a_transposer_in_the_song_and_in_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let slot = rig.insert_midi_effect(track.unwrap(), Transposer, None);
+    let slot = slot.unwrap();
+    let minor = KeySignature::parse("A minor");
+    rig.edit(|e| e.set_key(BAR, minor, false)).unwrap();
+    // Nothing is corrected until somebody has Song Key in the hand.
+    assert_eq!(rig.midi_scale(slot, 0), Some((0, 0)));
+    rig.hold(Automated::Knob(slot, 4289), 1. / 15.);
+    let tones = |tones: &[u16]| tones.iter().fold(0, |all, tone| all | 1 << tone);
+    let major = tones(&[0, 2, 4, 5, 7, 9, 11]);
+    assert_eq!(rig.midi_scale(slot, BAR - 1), Some((0, major)));
+    let minor = tones(&[0, 2, 3, 5, 7, 8, 10]);
+    assert_eq!(rig.midi_scale(slot, BAR), Some((9, minor)));
+    rig.release(Automated::Knob(slot, 4289)).unwrap();
+}
+
+#[test]
 fn undoing_a_slot_removal_does_not_restore_its_unfinished_drawing() {
     let mut rig = Rig::new("Anna");
     let track = rig

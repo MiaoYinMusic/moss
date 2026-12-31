@@ -29,6 +29,12 @@ impl Session {
         self.midi_chain_of(slot)?.lines_from(from, count)
     }
 
+    /// The root and the tones of the scale that a Transposer has at `at`, with the key of the
+    /// song there. See [`MidiChain::scale`].
+    pub fn midi_scale(&self, slot: SlotId, at: Ticks) -> Option<(u8, u16)> {
+        self.midi_chain_of(slot)?.scale(at)
+    }
+
     fn midi_chain_of(&self, slot: SlotId) -> Option<MidiChain> {
         let (project, mix) = (self.project(), &self.core.mix);
         let held = |of| mix.held.get(&of).copied();
