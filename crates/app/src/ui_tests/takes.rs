@@ -2668,6 +2668,50 @@ fn an_alias_that_plays_another_take_is_still_one(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn copies_of_a_take_folder_stop_being_aliases_when_their_windows_only_touch(
+    cx: &mut TestAppContext,
+) {
+    let f = Folder::of_notes(cx);
+    let (clip, start) = (f.clip, f.start);
+    let copy_start = start + 4 * BAR;
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        let copy = w
+            .edit(cx, |e| {
+                let track = e.project().clip(clip).unwrap().track;
+                let target = ClipTarget {
+                    clip,
+                    track,
+                    start: copy_start,
+                };
+                let copy = e.copy_clips(&[target], true)?[0];
+                let folder = e.project().takes_of(e.project().clip(copy).unwrap());
+                let first = Choice::Take(folder.unwrap().takes[0].id);
+                e.choose_take(copy, first)?;
+                Ok(copy)
+            })
+            .unwrap();
+        let original = w.project().clip(clip).unwrap();
+        let alias = w.project().clip(copy).unwrap();
+        assert_ne!(original.source, alias.source);
+        assert!(w.is_alias(clip) && w.is_alias(copy));
+
+        let cut = original.source_start + BAR;
+        let right = original.to_timeline(cut);
+        let left = alias.to_timeline(cut);
+        w.edit(cx, |e| {
+            e.trim_right(&[(clip, right)])?;
+            e.trim_left(&[(copy, left)])
+        })
+        .unwrap();
+        assert_eq!(
+            w.project().clip(clip).unwrap().source_end,
+            w.project().clip(copy).unwrap().source_start
+        );
+        assert!(!w.is_alias(clip) && !w.is_alias(copy));
+    });
+}
+
+#[gpui::test]
 fn pasting_takes_of_notes_restores_what_was_copied_before_the_edits(cx: &mut TestAppContext) {
     let mut f = Folder::of_notes(cx);
     let old = f.clip;
