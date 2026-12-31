@@ -845,6 +845,133 @@ fn a_slip_on_a_loop_or_a_fade_changes_nothing(cx: &mut TestAppContext) {
     }
 }
 
+fn check_right_edge_preview(cx: &mut TestAppContext, modifiers: Modifiers) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(MIDI).0;
+    let end = 5 * BAR;
+    let (anchor, looped, next) = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let clips: Vec<_> = e.project().clips().map(|c| c.id).collect();
+            e.delete_clips(&clips)?;
+            let anchor = e.add_midi_clip(track, BAR, 2 * BAR, "Beat")?;
+            let looped = e.add_midi_clip(track, 4 * BAR, 2 * BAR, "Fill")?;
+            let next = e.add_midi_clip(track, end + BEAT, BEAT, "Next")?;
+            Ok((anchor, looped, next))
+        })
+        .unwrap()
+    });
+    for (mode, expected) in [
+        (Loop::Off, end),
+        (Loop::Until(end - BEAT), end),
+        (Loop::Until(end), end),
+        (Loop::Until(end + BEAT), end + BEAT),
+        (Loop::Until(7 * BAR), 7 * BAR),
+        (Loop::UntilNext, end + BEAT),
+        (Loop::UntilNext, end),
+    ] {
+        r.edit(|e| {
+            if mode == Loop::UntilNext && expected == end {
+                e.delete_clips(&[next]).unwrap();
+            }
+            e.loop_clips(&[looped], mode).unwrap();
+        });
+        r.document.update(r.cx, |w, cx| {
+            w.select(Some(track), vec![anchor, looped], cx)
+        });
+        r.frames();
+        let from = r.at(3 * BAR - 32 * T, 0) + LOW;
+        let to = r.at(2 * BAR - 32 * T, 0) + LOW;
+        r.drag_moves(from, to, modifiers);
+        let ids = [anchor, looped];
+        let edges = |c: &Clip| (c.end(), c.repeats_until);
+        let shown = r.timeline(|t| ids.map(|id| edges(t.preview.get(id).unwrap())));
+        let_go(&mut r, to, modifiers);
+        let landed = ids.map(|id| edges(&region(&mut r, id)));
+        assert_eq!(landed, [(2 * BAR, 2 * BAR), (end, expected)]);
+        assert_eq!(shown, landed, "{mode:?}, expected end {expected}");
+        r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
+fn the_loop_preview_matches_the_region_after_stretching(cx: &mut TestAppContext) {
+    check_right_edge_preview(cx, ALT);
+}
+
+#[gpui::test]
+fn the_loop_preview_matches_the_region_after_trimming(cx: &mut TestAppContext) {
+    check_right_edge_preview(cx, NONE);
+}
+
+#[gpui::test]
+fn a_loop_preview_follows_the_left_edge_of_the_next_selected_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(MIDI).0;
+    leave_no_region_on_row(&mut r, 0);
+    let (looped, next) = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let looped = e.add_midi_clip(track, BAR, 2 * BAR, "Beat")?;
+            let next = e.add_midi_clip(track, 4 * BAR, 2 * BAR, "Next")?;
+            e.loop_clips(&[looped], Loop::UntilNext)?;
+            Ok((looped, next))
+        })
+        .unwrap()
+    });
+    r.document
+        .update(r.cx, |w, cx| w.select(Some(track), vec![looped, next], cx));
+    r.frames();
+    let from = r.at(4 * BAR + 32 * T, 0) + LOW;
+    let to = r.at(5 * BAR + 32 * T, 0) + LOW;
+    r.drag_moves(from, to, NONE);
+    let shown = r.timeline(|t| t.preview.get(looped).unwrap().repeats_until);
+    let_go(&mut r, to, NONE);
+    assert_eq!(region(&mut r, next).start, 5 * BAR);
+    assert_eq!(region(&mut r, looped).repeats_until, 5 * BAR);
+    assert_eq!(shown, 5 * BAR);
+    r.press("cmd-z", false);
+    assert_eq!(region(&mut r, looped).repeats_until, 4 * BAR);
+    r.press("cmd-shift-z", false);
+    assert_eq!(region(&mut r, looped).repeats_until, 5 * BAR);
+}
+
+#[gpui::test]
+fn a_loop_preview_follows_the_end_of_the_song_when_somebody_moves_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(MIDI).0;
+    let (looped, tail, other) = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let clips: Vec<_> = e.project().clips().map(|c| c.id).collect();
+            e.delete_clips(&clips)?;
+            let other = e.add_track(TrackKind::Instrument, "Other", None)?;
+            let tail = e.add_midi_clip(other, 0, BEAT, "Tail")?;
+            let looped = e.add_midi_clip(track, BAR, 2 * BAR, "Beat")?;
+            e.loop_clips(&[looped], Loop::UntilNext)?;
+            Ok((looped, tail, other))
+        })
+        .unwrap()
+    });
+    r.frames();
+    let from = r.at(3 * BAR - 32 * T, 0) + LOW;
+    let to = r.at(2 * BAR - 32 * T, 0) + LOW;
+    r.drag_moves(from, to, NONE);
+    let shown = |r: &mut Rig| r.timeline(|t| t.preview.get(looped).unwrap().repeats_until);
+    let before = shown(&mut r);
+    ben_edits(&mut r, |e| {
+        e.move_clips(&[ClipTarget {
+            clip: tail,
+            track: other,
+            start: 2 * BAR,
+        }])
+        .unwrap();
+    });
+    let after = shown(&mut r);
+    let_go(&mut r, to, NONE);
+    assert_eq!(region(&mut r, looped).end(), 2 * BAR);
+    assert_eq!(region(&mut r, looped).repeats_until, 2 * BAR + BEAT);
+    assert_eq!(before, 2 * BAR);
+    assert_eq!(after, 2 * BAR + BEAT);
+}
+
 /// The mouse does not move after that, so only the change of the song can have an effect.
 #[gpui::test]
 fn a_trim_stays_at_its_place_in_the_music_when_somebody_moves_the_region(cx: &mut TestAppContext) {

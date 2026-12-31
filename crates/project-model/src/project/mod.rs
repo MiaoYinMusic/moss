@@ -24,9 +24,9 @@ use crate::project::mixing::{MainOutput, Points};
 use crate::project::takes::Members;
 use crate::{
     Automated, Bars, Bend, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
-    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, PointId,
-    SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
-    VersionId,
+    Device, FileHash, FlexMap, FlexMode, Loop, MAX_TIME, NoteId, ObjectId, PersonId, Placement,
+    PointId, SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId,
+    TrackKind, VersionId,
 };
 
 /// The loudest setting of a track, as in Logic Pro.
@@ -320,6 +320,14 @@ impl Clip {
 
     pub fn end(&self) -> Ticks {
         self.start + self.length
+    }
+
+    /// The region end including any loop with a fixed stop.
+    pub fn end_with_fixed_loop(&self) -> Ticks {
+        match self.looped {
+            Loop::Until(tick) => tick.min(MAX_TIME).max(self.end()),
+            Loop::Off | Loop::UntilNext => self.end(),
+        }
     }
 
     /// Whether it loops and has room for that. The last repeat can be cut off.

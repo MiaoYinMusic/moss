@@ -88,6 +88,64 @@ impl Preview {
         }
     }
 
+    fn resize_open_loops(&mut self, project: &Project, other_end: &mut Option<Ticks>) {
+        if !self.clips.iter().any(|c| c.looped == Loop::UntilNext) {
+            return;
+        }
+        let resized_end = self
+            .clips
+            .iter()
+            .map(|c| c.repeats_until)
+            .max()
+            .unwrap_or(0);
+        let mut song_end = || {
+            if resized_end >= project.end() {
+                return resized_end;
+            }
+            let unchanged_end = other_end.get_or_insert_with(|| {
+                project
+                    .clips()
+                    .filter(|c| !self.by_id.contains_key(&c.id))
+                    .map(Clip::end_with_fixed_loop)
+                    .max()
+                    .unwrap_or(0)
+            });
+            resized_end.max(*unchanged_end)
+        };
+
+        // The left edges can have moved. Take resized starts from the preview.
+        for (&track, lane) in &mut self.by_track {
+            let mut unchanged = project.placed_on(track);
+            let mut through = 0;
+            for i in 0..lane.len() {
+                let clip = &mut self.clips[self.by_id[&lane[i].id]];
+                if clip.looped == Loop::UntilNext {
+                    let start = clip.start;
+                    unchanged = &unchanged[unchanged.partition_point(|c| c.start <= start)..];
+                    while let Some((first, rest)) = unchanged.split_first() {
+                        if !self.by_id.contains_key(&first.id) {
+                            break;
+                        }
+                        unchanged = rest;
+                    }
+                    let later = &lane[i + 1..];
+                    let next_resized = later.get(later.partition_point(|c| c.start <= start));
+                    let stop = unchanged
+                        .first()
+                        .map(|c| c.start)
+                        .into_iter()
+                        .chain(next_resized.map(|c| c.start))
+                        .min()
+                        .unwrap_or_else(&mut song_end);
+                    clip.repeats_until = clip.end().max(stop);
+                    lane[i].end = clip.repeats_until;
+                }
+                through = through.max(lane[i].end);
+                lane[i].through = through;
+            }
+        }
+    }
+
     pub fn get(&self, id: ClipId) -> Option<&Clip> {
         #[cfg(test)]
         PREVIEW_LOOKS.set(PREVIEW_LOOKS.get() + 1);
@@ -209,6 +267,8 @@ pub struct RegionDrag {
     pub copy: bool,
     pub alias: bool,
     stretch: Option<f64>,
+    /// The last end outside the selection, for a loop that reaches the end of the song.
+    pub(super) other_regions_end: Option<Ticks>,
     /// See [`Grid::goes_aside`](crate::timeline::grid::Grid::goes_aside).
     was_aside: bool,
     /// At the last movement.
@@ -1008,6 +1068,7 @@ impl Timeline {
             copy: false,
             alias: false,
             stretch: None,
+            other_regions_end: None,
             was_aside: false,
             modifiers: event.modifiers,
             view: self.viewport,
@@ -1257,14 +1318,10 @@ impl Timeline {
                         if c.kind == TrackKind::Audio {
                             shown.stretch *= ratio;
                         }
-                        shown.repeats_until = if c.looped == Loop::Off {
-                            shown.end()
-                        } else {
-                            shown.end().max(c.repeats_until)
-                        };
                     } else {
-                        trim(&mut shown, project, delta, drag.part == Part::Left)
+                        trim(&mut shown, project, delta, drag.part == Part::Left);
                     }
+                    shown.repeats_until = shown.end_with_fixed_loop();
                 }
                 Part::Loop => {
                     // It stops at the next region, and does not play over it.
@@ -1315,6 +1372,10 @@ impl Timeline {
             preview.push(shown);
         }
         self.preview = Preview::new(preview);
+        if matches!(drag.part, Part::Left | Part::Right) {
+            self.preview
+                .resize_open_loops(project, &mut drag.other_regions_end);
+        }
         drag
     }
 
@@ -1558,11 +1619,6 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
         c.length = (c.to_timeline(end) - c.start).max(1);
         c.source_end = end;
     }
-    c.repeats_until = if c.looped == Loop::Off {
-        c.end()
-    } else {
-        c.repeats_until.max(c.end())
-    };
 }
 
 /// The lowest and the highest sample in each of `count` parts of a region. `None` if one of

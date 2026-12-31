@@ -435,7 +435,8 @@ impl Timeline {
         }
         // The rows can have moved under a still pointer, and those of the lanes are only laid out
         // after this if the same change also selected something.
-        if matches!(self.gesture, Some(Gesture::Region(_))) {
+        if let Some(Gesture::Region(drag)) = &mut self.gesture {
+            drag.other_regions_end = None;
             self.layout_lanes(cx);
             self.follow_pointer(cx);
         }
