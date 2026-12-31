@@ -52,7 +52,7 @@ const NO_RANGE: f64 = 60.;
 const STEEPEST: f64 = 1. - 1. / 30.;
 
 /// The name of a preset has all the room that the longest notice beside it leaves. Only "Duck to
-/// Side Chain" needs more: it ends in dots, and its tip has all of it.
+/// Side Chain" needs more, so it is a little smaller.
 const LAYOUT: Layout = Layout::EFFECT.with_preset_width(302.);
 
 pub(in crate::effect_panel) const COMPRESSOR: Family = Family {

@@ -1422,3 +1422,13 @@ fn tab_comes_back_to_the_search(cx: &mut TestAppContext) {
     back.reverse();
     assert_eq!(back, names);
 }
+
+#[test]
+fn a_long_name_of_a_preset_is_smaller_before_it_ends_in_dots() {
+    let size = |whole| super::presets::name_size(px(whole), px(173.));
+    assert_eq!(size(90.), px(23.));
+    assert_eq!(size(173.), px(23.));
+    // "Duck to Side Chain" of the Compressor.
+    assert_eq!(size(197.), px(20.));
+    assert_eq!(size(400.), px(18.));
+}

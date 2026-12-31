@@ -349,7 +349,7 @@ impl Render for Panel {
                 .inset_0()
                 .child(last(stage))
                 .children(cards.map(last))
-                .child(self.family_preset_row(layout, cx));
+                .child(self.family_preset_row(layout, w, cx));
             if browsing {
                 self.preset_page(body, places, (layout.width, layout.height), cx)
             } else {
