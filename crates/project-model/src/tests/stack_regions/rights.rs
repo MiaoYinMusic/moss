@@ -127,6 +127,15 @@ fn a_frozen_track_cannot_leave_with_its_folder() {
                 e.set_clip_gain(&[clip], -3.0).unwrap();
                 assert_eq!(e.project().freeze_key_of(strings), Some(key));
 
+                // A resting plug-in curve resumes once the region lies on the instrument.
+                if nesting != Some(StackKind::Summing) {
+                    frozen_edit(&mut e, |e| e.flatten_track_stack(main));
+                } else {
+                    assert_eq!(e.flatten_track_stack(main).unwrap(), [branch, other]);
+                    assert_eq!(e.project().freeze_key_of(strings), Some(key));
+                    e.undo(UndoScope::Edits).unwrap();
+                }
+
                 e.set_frozen(Default::default());
                 e.move_tracks_to(&[branch], None, None).unwrap();
                 e.set_frozen([strings].into());

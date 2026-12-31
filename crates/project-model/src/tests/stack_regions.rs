@@ -1,5 +1,6 @@
 //! Editing regions on the main track of a Summing Stack and reading their changes.
 
+mod flatten;
 mod rights;
 
 use super::{BAR, BEAT, Band, editor, note, plugin, two_bars};

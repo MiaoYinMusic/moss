@@ -349,6 +349,8 @@ pub enum EditError {
         track: String,
         stack: String,
     },
+    /// Nobody could take the regions from this main track.
+    NoStackPlayer(String),
     /// Recordings of one performance that could not stay together.
     NotTogether {
         clips: [ClipId; 2],
@@ -413,6 +415,10 @@ impl fmt::Display for EditError {
                 f,
                 "“{track}” also plays regions of “{stack}”, and this would switch its MIDI \
                  effects off for them. Drag them down first."
+            ),
+            Self::NoStackPlayer(name) => write!(
+                f,
+                "No instrument in “{name}” plays its regions. Delete them, or add an instrument first."
             ),
             Self::NotTogether {
                 names: [a, b], why, ..
