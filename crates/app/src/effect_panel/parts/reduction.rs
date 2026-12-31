@@ -22,7 +22,8 @@ pub(in crate::effect_panel) fn strip(
         .collect()
 }
 
-fn text(reduction: Option<f32>, on: bool) -> String {
+/// What was taken away, below zero, or a dash.
+pub(in crate::effect_panel) fn text(reduction: Option<f32>, on: bool) -> String {
     let Some(reduction) = reduction.filter(|r| on && r.is_finite()) else {
         return "—".into();
     };
