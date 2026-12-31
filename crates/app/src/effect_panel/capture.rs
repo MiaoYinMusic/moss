@@ -465,7 +465,7 @@ fn open_card(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
 
 fn open_menu(panels: &Entity<Panels>, _: &mut Window, cx: &mut App) {
     let panel = panels.read(cx).get(1).expect("the window").panel.clone();
-    panel.update(cx, |panel, cx| examples::tiles::open_menu(panel, cx));
+    panel.update(cx, examples::tiles::open_menu);
 }
 
 fn velocity(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {

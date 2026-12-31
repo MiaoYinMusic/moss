@@ -52,10 +52,12 @@ pub(in crate::effect_panel) enum Line {
 /// A line in the menu of a thing.
 pub(in crate::effect_panel) struct Command {
     pub name: SharedString,
-    pub run: Rc<dyn Fn(&mut Panel, &mut Context<Panel>)>,
+    pub run: Rc<Run>,
 }
 
+type Run = dyn Fn(&mut Panel, &mut Context<Panel>);
 type Commands = dyn Fn(&Panel, &App) -> Vec<Command>;
+type Choose = dyn Fn(usize, &mut App);
 
 struct Thing {
     /// In the main window.
@@ -72,7 +74,7 @@ struct OpenCard {
 /// The menu of a thing. It has closed when nobody holds its list any more.
 struct OpenMenu {
     of: String,
-    list: Weak<dyn Fn(usize, &mut App)>,
+    list: Weak<Choose>,
 }
 
 pub(in crate::effect_panel) struct Layers {
@@ -407,7 +409,7 @@ impl Panel {
         let items = commands.iter().map(|command| command.name.clone());
         let items = items.collect();
         let view = cx.weak_entity();
-        let choose: Rc<dyn Fn(usize, &mut App)> = Rc::new(move |item, cx| {
+        let choose: Rc<Choose> = Rc::new(move |item, cx| {
             let run = commands[item].run.clone();
             view.update(cx, |p, cx| run(p, cx)).ok();
         });
