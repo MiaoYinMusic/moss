@@ -7,6 +7,7 @@ use std::thread::{self, ThreadId};
 use super::*;
 use crate::engine::playback_plan::{PlanAutomation, PlanParameter, PlanSend, Tap};
 use crate::engine::realtime::{AudioThreadGuard, violations_on_this_thread};
+use crate::renderer::track::cost_for_renderer;
 
 /// What the devices of a song have seen of its threads.
 #[derive(Default)]
@@ -293,6 +294,15 @@ fn a_track_knows_how_long_it_takes_up_to_each_plugin() {
     assert!(least < 100_000, "{least} ns");
 }
 
+#[test]
+fn a_track_that_gets_dear_on_a_helper_is_soon_known_as_dear() {
+    // Four times as long can be a slow core, more cannot.
+    assert_eq!(cost_for_renderer(100, 400, true), 100);
+    assert_eq!(cost_for_renderer(100, 4_000, true), 1_000);
+    assert_eq!(cost_for_renderer(100, 50, true), 50);
+    assert_eq!(cost_for_renderer(100, 400, false), 400);
+}
+
 /// As on a slow core. Else the same work would wake more and more helpers.
 #[test]
 fn a_slow_helper_does_not_make_a_track_dearer() {
@@ -307,7 +317,7 @@ fn a_slow_helper_does_not_make_a_track_dearer() {
             _: &mut [f32],
         ) {
             let is_helper = thread::current().id() != self.0;
-            let millis = if is_helper { 20 } else { 1 };
+            let millis = if is_helper { 20 } else { 5 };
             thread::sleep(Duration::from_millis(millis));
         }
     }

@@ -119,33 +119,38 @@ fn rest() {
 #[derive(Default)]
 struct Trial {
     waves: u32,
-    /// So many nanoseconds in these waves.
+    /// How long the renderer would take alone for these waves, and how much helpers have saved of
+    /// that, in nanoseconds.
+    work: u64,
     saved: i64,
-    /// How many waves the renderer does alone from now on, and how many it did last time.
-    alone: u32,
+    /// So much work the renderer does alone from now on.
+    alone: u64,
+    /// How many times as much as in the trial before.
     pause: u32,
 }
 
 impl Trial {
     /// Whether helpers get a part of the next wave.
-    fn goes_on(&mut self) -> bool {
+    fn goes_on(&mut self, nanos: u64) -> bool {
         let goes_on = self.alone == 0;
-        self.alone = self.alone.saturating_sub(1);
+        self.alone = self.alone.saturating_sub(nanos);
         goes_on
     }
 
     /// After a wave with helpers. As long as they save nothing, each pause is twice as long as the
-    /// one before, so in a whole song they cost next to nothing.
-    fn learn(&mut self, saved: i64) {
+    /// one before, up to 64 trials. It is measured in work, so it soon ends when the song gets
+    /// dearer.
+    fn learn(&mut self, nanos: u64, took: Duration) {
         self.waves += 1;
-        self.saved += saved;
+        self.work += nanos;
+        self.saved += nanos as i64 - took.as_nanos() as i64;
         if self.waves == TRIAL {
             let pause = match self.saved > 0 {
                 true => 0,
-                false => (2 * self.pause).clamp(TRIAL, 64 * TRIAL),
+                false => (2 * self.pause).clamp(1, 64),
             };
             *self = Self {
-                alone: pause,
+                alone: u64::from(pause) * self.work,
                 pause,
                 ..Self::default()
             };
@@ -193,7 +198,7 @@ impl Helpers {
     pub fn share(&mut self, count: usize, nanos: u64, work: &Work) {
         // One of the pieces is for this thread.
         let wanted = (count.saturating_sub(1)).min((nanos / WORTH_A_THREAD) as usize);
-        if wanted == 0 || !self.trial.goes_on() {
+        if wanted == 0 || !self.trial.goes_on(nanos) {
             return (0..count).for_each(work);
         }
         let began = Instant::now();
@@ -219,8 +224,7 @@ impl Helpers {
                 false => thread::yield_now(),
             }
         }
-        let took = began.elapsed().as_nanos() as i64;
-        self.trial.learn(nanos as i64 - took);
+        self.trial.learn(nanos, began.elapsed());
         if shared.has_panicked.swap(false, Relaxed) {
             // Its message is out already.
             resume_unwind(Box::new(()));
@@ -341,6 +345,21 @@ mod tests {
         assert!(!share(1, MUCH), "nobody can help with a single piece");
     }
 
+    #[test]
+    fn a_pause_soon_ends_when_the_song_gets_dearer() {
+        let mut trial = Trial::default();
+        let mut waves_alone = |cheap: u64, later: u64| {
+            for _ in 0..TRIAL {
+                assert!(trial.goes_on(cheap));
+                trial.learn(cheap, Duration::from_nanos(cheap));
+            }
+            (0..).take_while(|_| !trial.goes_on(later)).count() as u32
+        };
+        assert_eq!(waves_alone(100_000, 100_000), TRIAL);
+        assert_eq!(waves_alone(100_000, 100_000), 2 * TRIAL);
+        assert_eq!(waves_alone(100_000, 1_600_000), 4 * TRIAL / 16);
+    }
+
     /// As on slow cores, when other programs need the fast ones.
     #[test]
     fn helpers_that_only_hold_up_the_renderer_are_left_alone() {
@@ -358,8 +377,9 @@ mod tests {
             helped.into_inner()
         };
         // A trial, a pause of the same length, a trial, a pause twice as long, and a trial.
+        // Now and then a helper gets both pieces.
         let held_up = helped(2 * WORTH_A_THREAD);
-        assert!(held_up <= 3 * TRIAL, "{held_up} times");
+        assert!(held_up < 5 * TRIAL, "{held_up} times");
         // They are asked again.
         assert!(helped(MUCH) > 0);
     }

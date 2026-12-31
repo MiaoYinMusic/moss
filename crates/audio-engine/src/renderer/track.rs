@@ -362,6 +362,16 @@ pub(crate) struct Track {
     pub costs: [u32; MAX_SLOTS],
 }
 
+/// How many nanoseconds a stretch takes on the thread that renders, after it has just taken `took`.
+/// On a slow core a helper needs up to four times as long. If that counted, the same work would wake
+/// more and more helpers.
+pub fn cost_for_renderer(before: u32, took: u32, is_helper: bool) -> u32 {
+    match is_helper {
+        true => before.clamp(took / 4, took),
+        false => took,
+    }
+}
+
 impl Track {
     pub fn new(key: TrackKey, sample_rate: f64, meter: Arc<PeakMeter>) -> Box<Self> {
         let silence = || Box::new([[0.0; MAX_BLOCK]; 2]);
@@ -913,10 +923,8 @@ impl Track {
     pub fn play_own_timed(&mut self, block: &Block, automation: &mut Automation, is_helper: bool) {
         let (first, began) = (self.stage, Instant::now());
         self.play_own(block, automation);
-        let (cost, now) = (&mut self.costs[first], began.elapsed().as_nanos() as u32);
-        // On a slow core it takes up to four times as long. If that counted, the same work would
-        // wake more and more helpers.
-        *cost = if is_helper { now.min(*cost) } else { now };
+        let took = began.elapsed().as_nanos() as u32;
+        self.costs[first] = cost_for_renderer(self.costs[first], took, is_helper);
     }
 
     /// Goes on with the block, and waits for processors until `until` at most.
