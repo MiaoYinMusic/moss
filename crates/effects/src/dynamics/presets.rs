@@ -2,6 +2,7 @@
 //! `tests/music.rs`, with peaks of -6 dBFS, and a Threshold suits a part that is as loud.
 
 use crate::Preset;
+use crate::presets::{BASS, DRUMS, GUITAR, KEYS, VOCALS, WHOLE_MIX};
 
 /// These mean the same in more than one of them.
 const DETECTOR_LOW_CUT: u16 = 12;
@@ -35,11 +36,13 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Vocal Level",
             good_for: "Lead voice, steady and soft",
+            category: VOCALS,
             knobs: &[(CHARACTER, OPTO), (RATIO, 3.), (KNEE, 10.), (MAKEUP, 3.9)],
         },
         Preset {
             name: "Vocal Peaks",
             good_for: "Catches the loudest words",
+            category: VOCALS,
             knobs: &[
                 (THRESHOLD, -13.),
                 (KNEE, 4.),
@@ -52,6 +55,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Speech",
             good_for: "Podcast and narration",
+            category: VOCALS,
             knobs: &[
                 (THRESHOLD, -20.),
                 (RATIO, 3.),
@@ -65,6 +69,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "De-Ess",
             good_for: "Sharp S sounds in a voice",
+            category: VOCALS,
             knobs: &[
                 (THRESHOLD, -19.),
                 (RATIO, 6.),
@@ -79,6 +84,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Drum Bus",
             good_for: "All drums together, still punchy",
+            category: DRUMS,
             knobs: &[
                 (CHARACTER, VCA),
                 (THRESHOLD, -23.),
@@ -88,24 +94,26 @@ pub const COMPRESSOR: &[Preset] = {
                 (RELEASE, 100.),
                 (AUTO_RELEASE, 1.),
                 (DETECTOR_LOW_CUT, 60.),
-                (MAKEUP, 3.),
+                (MAKEUP, 3.2),
             ],
         },
         Preset {
             name: "Kick Punch",
             good_for: "More hit, less boom",
+            category: DRUMS,
             knobs: &[
                 (CHARACTER, VCA),
                 (THRESHOLD, -19.),
                 (KNEE, 2.),
                 (ATTACK, 25.),
                 (RELEASE, 80.),
-                (MAKEUP, 3.9),
+                (MAKEUP, 3.5),
             ],
         },
         Preset {
             name: "Snare Snap",
             good_for: "Lets the stick through and lifts the ring",
+            category: DRUMS,
             knobs: &[
                 (THRESHOLD, -21.),
                 (RATIO, 6.),
@@ -119,6 +127,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Parallel Drums",
             good_for: "Crushed drums under the real ones",
+            category: DRUMS,
             knobs: &[
                 (THRESHOLD, -26.),
                 (RATIO, 12.),
@@ -133,6 +142,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Bass Even",
             good_for: "Every note as loud as the last",
+            category: BASS,
             knobs: &[
                 (THRESHOLD, -15.),
                 (KNEE, 8.),
@@ -144,6 +154,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Bass Grip",
             good_for: "Firm hold on a picked or slapped bass",
+            category: BASS,
             knobs: &[
                 (CHARACTER, VCA),
                 (THRESHOLD, -17.),
@@ -151,12 +162,13 @@ pub const COMPRESSOR: &[Preset] = {
                 (KNEE, 4.),
                 (ATTACK, 15.),
                 (RELEASE, 90.),
-                (MAKEUP, 5.8),
+                (MAKEUP, 5.4),
             ],
         },
         Preset {
             name: "Acoustic Guitar",
             good_for: "Strumming and picking, gently",
+            category: GUITAR,
             knobs: &[
                 (CHARACTER, OPTO),
                 (THRESHOLD, -20.),
@@ -169,6 +181,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Electric Guitar",
             good_for: "Clean or driven rhythm",
+            category: GUITAR,
             knobs: &[
                 (THRESHOLD, -12.),
                 (ATTACK, 12.),
@@ -180,6 +193,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Piano",
             good_for: "Evens it out and keeps the touch",
+            category: KEYS,
             knobs: &[
                 (THRESHOLD, -14.),
                 (RATIO, 2.),
@@ -193,6 +207,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Duck to Side Chain",
             good_for: "Steps back for the kick or voice in Side Chain",
+            category: WHOLE_MIX,
             knobs: &[
                 (THRESHOLD, -24.),
                 (RATIO, 8.),
@@ -206,6 +221,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Mix Glue",
             good_for: "Holds a whole mix together",
+            category: WHOLE_MIX,
             knobs: &[
                 (THRESHOLD, -15.),
                 (RATIO, 2.),
@@ -219,6 +235,7 @@ pub const COMPRESSOR: &[Preset] = {
         Preset {
             name: "Master Gentle",
             good_for: "The last decibel of a finished song",
+            category: WHOLE_MIX,
             knobs: &[
                 (THRESHOLD, -14.),
                 (RATIO, 1.3),
@@ -245,61 +262,73 @@ pub const LIMITER: &[Preset] = {
         Preset {
             name: "Streaming",
             good_for: "Songs for streaming services",
+            category: WHOLE_MIX,
             knobs: &[(LOOKAHEAD, MS_6)],
         },
         Preset {
             name: "Lossy Safe",
             good_for: "Room for the peaks that MP3 and AAC add",
+            category: WHOLE_MIX,
             knobs: &[(CEILING, -2.), (LOOKAHEAD, MS_6)],
         },
         Preset {
             name: "Pop",
             good_for: "Loud and lively",
+            category: WHOLE_MIX,
             knobs: &[(RELEASE, 60.), (LOOKAHEAD, MS_6)],
         },
         Preset {
             name: "Club Loud",
             good_for: "Fastest, so the loudest at the same Input Gain",
+            category: WHOLE_MIX,
             knobs: &[(RELEASE, 10.)],
         },
         Preset {
             name: "Acoustic",
             good_for: "Nobody shall hear that it works",
+            category: WHOLE_MIX,
             knobs: &[(RELEASE, 300.), (LOOKAHEAD, MS_6)],
         },
         Preset {
             name: "Electronic",
             good_for: "Deep bass and hard hits",
+            category: WHOLE_MIX,
             knobs: &[(RELEASE, 20.), (LOOKAHEAD, MS_6)],
         },
         Preset {
             name: "Speech",
             good_for: "Podcast and narration",
+            category: VOCALS,
             knobs: &[(CEILING, -1.5), (RELEASE, 200.)],
         },
         Preset {
             name: "Drum Bus",
             good_for: "Cuts the tips of the hits",
+            category: DRUMS,
             knobs: &[(CEILING, -3.), (RELEASE, 20.)],
         },
         Preset {
             name: "Vocal Peaks",
             good_for: "Single words that jump out",
+            category: VOCALS,
             knobs: &[(CEILING, -3.), (RELEASE, 60.)],
         },
         Preset {
             name: "Bass Steady",
             good_for: "Holds a bass without a buzz",
+            category: BASS,
             knobs: &[(CEILING, -3.), (RELEASE, 250.), (AUTO, 0.)],
         },
         Preset {
             name: "Mix Bus",
             good_for: "While you mix, so that nothing clips",
+            category: WHOLE_MIX,
             knobs: &[(CEILING, -1.5), (RELEASE, 150.)],
         },
         Preset {
             name: "Safety Net",
             good_for: "Only for accidents, just below full scale",
+            category: WHOLE_MIX,
             knobs: &[(CEILING, -0.3)],
         },
     ]
@@ -318,6 +347,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Kick",
             good_for: "Kick drum without the rest of the kit",
+            category: DRUMS,
             knobs: &[
                 (THRESHOLD, -24.),
                 (ATTACK, 0.5),
@@ -332,6 +362,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Snare",
             good_for: "Snare without the hi-hat",
+            category: DRUMS,
             knobs: &[
                 (THRESHOLD, -20.),
                 (ATTACK, 0.5),
@@ -346,6 +377,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Toms",
             good_for: "Lets a tom ring and closes behind it",
+            category: DRUMS,
             knobs: &[
                 (THRESHOLD, -30.),
                 (HOLD, 120.),
@@ -360,6 +392,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Hi-Hat",
             good_for: "Hi-hat without snare and kick",
+            category: DRUMS,
             knobs: &[
                 (THRESHOLD, -28.),
                 (ATTACK, 0.2),
@@ -373,6 +406,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Tight Room",
             good_for: "Shortens the room around drums",
+            category: DRUMS,
             knobs: &[
                 (THRESHOLD, -28.),
                 (ATTACK, 0.5),
@@ -385,6 +419,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Vocal Spill",
             good_for: "Headphones that leak into a voice",
+            category: VOCALS,
             knobs: &[
                 (THRESHOLD, -42.),
                 (ATTACK, 2.),
@@ -396,6 +431,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Speech",
             good_for: "Fans and traffic between sentences",
+            category: VOCALS,
             knobs: &[
                 (THRESHOLD, -42.),
                 (ATTACK, 3.),
@@ -408,6 +444,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Amp Hum",
             good_for: "Hum and hiss of an amplifier",
+            category: GUITAR,
             knobs: &[
                 (THRESHOLD, -44.),
                 (ATTACK, 2.),
@@ -419,6 +456,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Breaths",
             good_for: "Softens breaths and does not cut them",
+            category: VOCALS,
             knobs: &[
                 (THRESHOLD, -38.),
                 (ATTACK, 5.),
@@ -430,6 +468,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Kick Ducks Bass",
             good_for: "Bass steps back for the kick in Side Chain",
+            category: WHOLE_MIX,
             knobs: &[
                 (MODE, DUCK),
                 (THRESHOLD, -16.),
@@ -443,6 +482,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Kick Ducks Pads",
             good_for: "Pads that pump with the kick in Side Chain",
+            category: WHOLE_MIX,
             knobs: &[
                 (MODE, DUCK),
                 (THRESHOLD, -16.),
@@ -456,6 +496,7 @@ pub const GATE: &[Preset] = {
         Preset {
             name: "Voice Ducks Music",
             good_for: "Music under the speaker in Side Chain",
+            category: WHOLE_MIX,
             knobs: &[
                 (MODE, DUCK),
                 (THRESHOLD, -36.),

@@ -10,14 +10,14 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
-    TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
+    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, MidiEffect, NewNote, NewRecording, Point,
+    SlotId, TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
     fader_position, gain_of,
 };
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
     AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqCurve, EqType, ExportOptions,
-    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, presets,
+    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, preset_there, presets,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -649,6 +649,122 @@ fn a_mute_is_written_until_the_next_click() {
     assert_heard(&mut rig, 0.0);
 }
 
+/// A knob that is written until playback stops, as after a click, hid where a preset puts it.
+#[test]
+fn a_preset_ends_what_goes_on_as_a_hand_has_left_it() {
+    let (threshold, preset, by_hand) = (0, 1, -50.);
+    let put = Effect::Compressor.preset(preset).unwrap();
+    let put = put.iter().find(|knob| knob.0 == threshold).unwrap().1;
+    for mode in [AutomationMode::Touch, AutomationMode::Latch] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+        let of = Automated::Knob(slot, threshold);
+        let (volume, fader) = (Automated::Volume(track), -6.);
+        let usual = rig.knob(slot, threshold);
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.turn_by_hand(slot, &[(threshold, by_hand)], true)
+            .unwrap();
+        rig.set_value(volume, fader).unwrap();
+        rig.play_for(BAR_TIME);
+
+        assert!(rig.load_preset(slot, usize::MAX).is_err());
+        assert_eq!(rig.knob(slot, threshold), Some(by_hand), "{mode:?}");
+        rig.load_preset(slot, preset).unwrap();
+        rig.play_for(BAR_TIME);
+        let heard = rig.knob(slot, threshold).unwrap();
+        assert!((heard - put).abs() < 1e-6, "{mode:?}: {heard}, not {put}");
+        // What the hand has written stays, and what it has done elsewhere goes on.
+        let knob = Effect::Compressor.parameter(threshold).unwrap();
+        for (tick, value) in [(BAR / 2, put), (BAR * 3 / 2, by_hand), (BAR * 5 / 2, put)] {
+            let there = knob.from_unit(at(&rig, of, tick));
+            assert!((there - value).abs() < 1e-6, "{mode:?}, {tick}: {there}");
+        }
+        assert_eq!(rig.value_of(volume), Some(fader), "{mode:?}");
+
+        // One step for Cmd-Z.
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        assert!(rig.project().points(of).is_empty(), "{mode:?}");
+        assert_eq!(rig.knob(slot, threshold), usual, "{mode:?}");
+    }
+}
+
+/// Write goes on over a curve with what the preset has, and not with what the hand had.
+#[test]
+fn a_preset_moves_the_knobs_that_write_writes() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(BAR_TIME);
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
+    rig.stop();
+    rig.tick();
+    for (tick, value) in [(BAR / 2, -30.), (BAR * 3 / 2, -50.), (BAR * 5 / 2, put)] {
+        let there = knob.from_unit(at(&rig, of, tick));
+        assert!((there - value).abs() < 1e-6, "{tick}: {there}");
+    }
+}
+
+/// Somebody who still holds the knob hears what the hand does, and the preset after that.
+#[test]
+fn a_hand_that_holds_a_knob_goes_on_over_a_preset() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], false).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    assert_eq!(rig.knob(slot, 0), Some(-50.));
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME);
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
+}
+
+/// No preset has the Root of a Transposer, so none changes what is written there.
+#[test]
+fn a_preset_leaves_a_knob_alone_that_it_does_not_have() {
+    let transposer = MidiEffect::Transposer;
+    let index = transposer.knobs().iter().position(|it| it.name == "Root");
+    let id = transposer.knobs()[index.unwrap()].id;
+    for mode in [AutomationMode::Latch, AutomationMode::Write] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_midi_effect(track, transposer, None).unwrap();
+        let (root, by_hand) = (Automated::Knob(slot, id), 7. / 11.);
+        rig.edit(|e| e.add_points(root, &[(0, 1.)])).unwrap();
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.set_value(root, by_hand).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.load_preset(slot, 1).unwrap();
+        rig.play_for(BAR_TIME);
+        assert_eq!(rig.value_of(root), Some(by_hand), "{mode:?}");
+        rig.stop();
+        rig.tick();
+        let there = at(&rig, root, BAR * 5 / 2);
+        assert!((there - by_hand).abs() < 1e-6, "{mode:?}: {there}");
+    }
+}
+
 // ---- ways --------------------------------------------------------------------------
 
 #[test]
@@ -906,6 +1022,17 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
     assert_eq!(rig.project().slots(room)[0].id, first);
 }
 
+#[test]
+fn only_the_presets_of_an_effect_have_a_category() {
+    let mut rig = Rig::new("Anna");
+    for slot in rig.every_device() {
+        let has_one = rig.effect(slot).is_some_and(|it| it != Effect::Gain);
+        for preset in presets(&rig.project().slot(slot).unwrap().device) {
+            assert_eq!(preset.category.is_some(), has_one, "{}", preset.name);
+        }
+    }
+}
+
 /// Cmd-Z after a preset brings back every number, and a preset that is there already is no step.
 #[test]
 fn a_preset_of_any_device_is_one_step() {
@@ -932,6 +1059,113 @@ fn a_preset_of_any_device_is_one_step() {
         let undone = rig.undo(UndoScope::Edits).unwrap();
         assert!(undone.starts_with("Load ") && undone.ends_with("Preset"));
         assert_eq!(knobs(&rig), before, "{name}");
+    }
+}
+
+fn preset_of(rig: &Rig, slot: SlotId) -> Option<(usize, bool)> {
+    preset_there(rig.project(), rig.project().slot(slot).unwrap())
+}
+
+#[test]
+fn the_stored_knobs_say_which_preset_is_there() {
+    let mut rig = Rig::new("Anna");
+    let mut new = vec![];
+    for slot in rig.every_device() {
+        let device = rig.project().slot(slot).unwrap().device.clone();
+        let (name, all) = (device.name(), presets(&device));
+        if let Some((index, is_edited)) = preset_of(&rig, slot) {
+            assert!(!is_edited, "a new {name}");
+            new.push((name.to_string(), all[index].name));
+        }
+        for (index, preset) in all.iter().enumerate() {
+            rig.load_preset(slot, index).unwrap();
+            let there = preset_of(&rig, slot);
+            assert_eq!(there, Some((index, false)), "{name}: {}", preset.name);
+        }
+    }
+    // Some new devices are a preset.
+    let is = |device: &str, preset| (device.to_string(), preset);
+    let wanted = [
+        is("Synth", "Soft Saw Keys"),
+        is("Drums", "Studio"),
+        is("Sampler", "Plain Notes"),
+        is("Arpeggiator", "Ascending"),
+        is("Chord", "Major"),
+    ];
+    assert_eq!(new, wanted);
+}
+
+#[test]
+fn a_preset_with_a_turned_knob_keeps_its_name_unless_a_new_device_is_as_close() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = track.unwrap();
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(0, Some(-21.5))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), None);
+    rig.load_preset(slot, 0).unwrap();
+    rig.turn_knobs(slot, &[(0, Some(-21.5))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), Some((0, true)));
+
+    // Headroom only sets Gain to -6 dB. So -7 dB is one knob away from it, and from a new Gain.
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    rig.load_preset(slot, 0).unwrap();
+    assert_eq!(preset_of(&rig, slot), Some((0, false)));
+    rig.turn_knobs(slot, &[(0, Some(-7.))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), None);
+}
+
+/// Many presets of the MIDI effects differ in one or two knobs. So one that is turned can be as
+/// close to another preset, and nobody has loaded that one.
+#[test]
+fn one_turned_knob_never_gives_a_preset_the_name_of_another_one() {
+    let mut rig = Rig::new("Anna");
+    let mut wrong = vec![];
+    for slot in rig.every_device() {
+        let mut slot = rig.project().slot(slot).unwrap().clone();
+        let all = presets(&slot.device);
+        for (index, preset) in all.iter().enumerate() {
+            slot.knobs = preset_knobs(&slot.device, index)
+                .unwrap()
+                .into_iter()
+                .collect();
+            for (id, value) in slot.knobs.clone() {
+                slot.knobs.insert(id, value + 1.);
+                let there = preset_there(rig.project(), &slot);
+                if let Some((other, true)) = there.filter(|there| there.0 != index) {
+                    let (device, other) = (slot.device.name(), all[other].name);
+                    wrong.push(format!("{device}: {}, {id}: {other}", preset.name));
+                }
+                slot.knobs.insert(id, value);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// On a bus that only gets sends, a preset puts Dry and Wet elsewhere.
+#[test]
+fn a_preset_on_a_bus_keeps_its_name_also_when_a_track_plays_into_it_later() {
+    for effect in [Effect::Delay, Effect::Reverb] {
+        let mut rig = Rig::new("Anna");
+        let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let voice = voice.unwrap();
+        let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
+        let slot = rig.insert_effect(room, effect, None).unwrap();
+        assert_eq!(preset_of(&rig, slot), None, "a new {}", effect.name());
+        for index in 0..effect.presets().len() {
+            rig.load_preset(slot, index).unwrap();
+            assert_eq!(preset_of(&rig, slot), Some((index, false)));
+        }
+        rig.load_preset(slot, 1).unwrap();
+        rig.edit(|e| e.set_output(&[voice], room)).unwrap();
+        assert_eq!(preset_of(&rig, slot), Some((1, false)));
+        // Now it puts them elsewhere, and one of them alone where they were is an edit.
+        rig.load_preset(slot, 1).unwrap();
+        assert_ne!(rig.knob(slot, 11), Some(100.));
+        assert_eq!(preset_of(&rig, slot), Some((1, false)));
+        rig.turn_knobs(slot, &[(11, Some(100.))]).unwrap();
+        assert_eq!(preset_of(&rig, slot), Some((1, true)));
     }
 }
 

@@ -159,6 +159,8 @@ The service log says why the server refuses someone or loses a connection becaus
 
 The log has such a line, too, when the server cannot read one file of a project, or cannot write it although there is space. Everyone stays connected, and Moss tries that file again by itself.
 
+When the server may not read the folder of a project, for example after a copy with `sudo`, only this project cannot be opened. The log says so once: `1a2b3c4d cannot be read, so its space cannot be counted: Permission denied (os error 13)`. Put the owner and the permissions of the folder and its files in order. You need no restart: Moss gets back in by itself, and about a minute later the space counts again. If the server started in the meantime, it can let this project exceed `--project-gb` until then, and all projects together `--max-gb`, at most by the size of the folders that it could not read. `--reserve-gb` still applies.
+
 After a crash or a power failure, the log can say `1a2b3c4d put 40 bytes of an unfinished change into changes.damaged-1` when someone opens the project. Normally nothing is lost: the server had not confirmed this change to anyone, and Moss sends it again. If the server had not crashed, its disk may have damaged confirmed changes. Then follow [these steps](#if-the-server-loses-data).
 
 The first time you open a project folder from someone else, Moss asks before connecting if the folder contains a remote invitation. Choose **Stay Offline** to work offline and confirm later in **Share**. Moss saves your choice locally by project ID and server address.

@@ -1,8 +1,10 @@
 //! Check the numbers of Compressor, Limiter and Gate with sounds, not with constants: a detector
 //! that follows a wave shows its faults only there.
 
+mod answer;
 mod presets;
 
+use super::music;
 use super::*;
 use Effect::{Compressor, Gate, Limiter};
 
@@ -249,11 +251,36 @@ fn attack_and_release_take_the_time_of_their_knobs() {
         let found = when(&found[SECOND..], |v| v <= end);
         near(found, release, f64::max(1.2, 0.03 * release), "release");
     }
-    // A VCA lets go on a straight line in dB.
-    let (_, found) = follow(Compressor, &[&HARD[..], &[(20, VCA)]].concat(), &x);
-    let at = |ms: usize| found[SECOND + 48 * ms];
-    near(at(50) - at(100), at(100) - at(150), 0.2, "line");
-    assert!(at(50) - at(100) > 1.5);
+    // A VCA lets go on a straight line in dB: 10 dB of the level in the time of Release, of which
+    // three quarters are heard at this Ratio. It does not slow down in front of what comes next.
+    for floor in [-90., -27.] {
+        let x = burst(2 * SECOND, 0..SECOND, -10., floor);
+        let (_, found) = follow(Compressor, &[&HARD[..], &[(20, VCA)]].concat(), &x);
+        let at = |ms: usize| found[SECOND + 48 * ms];
+        near(at(0) - at(150), 7.5, 0.3, "10 dB of a VCA");
+        near(at(50) - at(100), at(100) - at(150), 0.1, "line");
+        near(at(150) - at(200), at(100) - at(150), 0.1, "end of the line");
+    }
+}
+
+/// Two characters that do the same within 0.2 dB would be one too many.
+#[test]
+fn the_gain_of_a_vca_is_half_a_decibel_from_that_of_a_digital_one() {
+    for (name, part) in [
+        ("drums", music::drums()),
+        ("voice", music::voice()),
+        ("bass", music::bass()),
+    ] {
+        let x: Vec<f32> = part.iter().map(|[l, r]| (0.5 * (l + r)) as f32).collect();
+        let [digital, vca] = [0., VCA].map(|character| {
+            let knobs = [(0, -20.), (1, 4.), (3, 10.), (4, 150.), (20, character)];
+            follow(Compressor, &knobs, &x).1
+        });
+        let apart = digital.iter().zip(&vca).map(|(a, b)| (a - b).abs());
+        let apart = apart.sum::<f64>() / digital.len() as f64;
+        println!("{name}: {apart:.2} dB on average");
+        assert!(apart >= 0.5, "{name}: {apart:.2} dB");
+    }
 }
 
 #[test]
@@ -899,7 +926,7 @@ fn a_limiter_tells_how_loud_the_song_is() {
     let shown = 20. * f64::from(found.true_peak).log10();
     near(shown, -1., 0.001, "true peak at the ceiling");
     near(found.reduction.into(), 4.2, 0.4, "reduction");
-    // By hand, and when the song begins to play. What is heard now goes on.
+    // What is heard now goes on.
     render(&mut *p, &parts(&[(2., -30.)]));
     c.restart_loudness();
     render(&mut *p, &parts(&[(0.5, -30.)]));
@@ -912,25 +939,10 @@ fn a_limiter_tells_how_loud_the_song_is() {
         0.1,
         "after the restart",
     );
-    let stopped = Transport {
-        playing: false,
-        ..TRANSPORT
-    };
-    let mut x = parts(&[(4., -14.)]);
-    process(&mut *p, &stopped, &mut x.clone(), &mut x);
-    let after = c.loudness().unwrap().integrated;
-    assert!(after > -20., "{after}");
-    render(&mut *p, &parts(&[(4., -30.)]));
-    near(
-        c.loudness().unwrap().integrated,
-        -30.,
-        0.3,
-        "after the start",
-    );
     render(&mut *p, &vec![0.; 4 * SECOND]);
     let found = c.loudness().unwrap();
     assert_eq!([found.momentary, found.short_term], [f64::NEG_INFINITY; 2]);
-    near(found.integrated, -30., 0.3, "after silence");
+    near(found.integrated, -30., 0.1, "after silence");
 }
 
 #[test]
@@ -962,20 +974,22 @@ fn a_restarted_limiter_counts_the_first_burst_after_it_wakes() {
 }
 
 #[test]
-fn a_limiter_counts_loudness_anew_after_silence() {
+fn stop_and_play_do_not_end_what_a_limiter_counts() {
     let (mut p, c) = create(Limiter, RATE, &[]);
-    render(&mut *p, &tone(SECOND, 1000., -10.));
-    near(
-        c.loudness().unwrap().integrated,
-        -10.,
-        0.1,
-        "before silence",
-    );
+    render(&mut *p, &tone(6 * SECOND, 1000., -10.));
+    let before = c.loudness().unwrap();
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    process(&mut *p, &stopped, &mut [0.; 512], &mut [0.; 512]);
+    render(&mut *p, &tone(SECOND, 1000., -30.));
+    // The same after a jump, where the engine forgets what rings.
     p.silence();
     render(&mut *p, &tone(SECOND, 1000., -30.));
-    let heard = c.loudness().unwrap();
-    near(heard.integrated, -30., 0.1, "after silence");
-    assert!(heard.true_peak < 0.1, "{heard:?}");
+    let after = c.loudness().unwrap();
+    near(after.integrated, before.integrated, 0.2, "integrated");
+    assert_eq!(after.true_peak, before.true_peak);
 }
 
 #[test]

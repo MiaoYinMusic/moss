@@ -32,9 +32,11 @@ import re
 import runpy
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 
@@ -294,6 +296,48 @@ class Player:
         raise AssertionError(f"{self.name} never reported {name}, but this:\n{local(state)}")
 
 
+class Way:
+    """Ben's way to the server, which is in Anna's Moss. While it is held, neither hears from the
+    other. What they send meanwhile arrives afterward."""
+
+    def __init__(self, server):
+        self.server = server
+        self.door = socket.create_server(("127.0.0.1", 0))
+        self.port = self.door.getsockname()[1]
+        self.is_free = threading.Event()
+        self.is_free.set()
+        threading.Thread(target=self.let_in, daemon=True).start()
+
+    def let_in(self):
+        while True:
+            guest, _ = self.door.accept()
+            try:
+                host = socket.create_connection(("127.0.0.1", self.server))
+            except OSError:
+                # Her Moss is closed. His tries again.
+                guest.close()
+                continue
+            for ends in (guest, host), (host, guest):
+                ends[0].setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                threading.Thread(target=self.carry, args=ends, daemon=True).start()
+
+    def carry(self, source, target):
+        with suppress(OSError):
+            while data := source.recv(65536):
+                self.is_free.wait()
+                target.sendall(data)
+        with suppress(OSError):
+            target.shutdown(socket.SHUT_WR)
+
+    @contextmanager
+    def held(self):
+        self.is_free.clear()
+        try:
+            yield
+        finally:
+            self.is_free.set()
+
+
 def together(first, second):
     anna.send(first)
     ben.send(second)
@@ -361,7 +405,8 @@ def compare(name, may_ring=False, remark=""):
     return x[::2], x[1::2], peak, db
 
 
-def join():
+def join(can_be_held):
+    """Anna shares her song, and Ben comes in. Returns his way to her if a story can hold it."""
     anna.do("choose Song.moss", "key cmd-shift-s")
     anna.until('project "Song"')
     # Without a server, the settings open in front of the dialog.
@@ -369,8 +414,13 @@ def join():
             "key cmd-w", "window main", "click #share")
     anna.until("sharing Connected host true unsent 0")
     invite = anna._invite
-    if not re.fullmatch(r"moss://127\.0\.0\.1:\d+/\S+", invite):
+    local = re.fullmatch(r"moss://127\.0\.0\.1:(\d+)(/\S+)", invite)
+    if not local:
         raise RuntimeError("Expected a local invitation.")
+    way = None
+    if can_be_held:
+        way = Way(int(local[1]))
+        invite = f"moss://127.0.0.1:{way.port}{local[2]}"
     anna.do("click #share-close")
     ben.do("window start", "click #join-invite", "click #text-field")
     # Overwrite just the secret in place. Moss is still reading at EOF.
@@ -385,6 +435,7 @@ def join():
     ben.until("sharing Connected host false")
     ben.do("window main")
     agree()
+    return way
 
 
 try:
@@ -393,10 +444,11 @@ try:
     # one of them wait until the other quits. Once Anna has a window, she has opened it.
     anna.do("window start" if server_story else "window main")
     ben = Player("ben")
+    way = None
     if not server_story:
-        join()
+        way = join(can_be_held=Path(story).name == "pending-take-back.py")
     runpy.run_path(story, dict(anna=anna, ben=ben, agree=agree, compare=compare, expect=expect,
-                               together=together, mcp=mcp, reply_line=reply_line),
+                               together=together, way=way, mcp=mcp, reply_line=reply_line),
                    run_name="__main__")
     together("quit", "quit")
     for child in children:

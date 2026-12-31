@@ -16,7 +16,7 @@ use moss_project_model::{
     Project, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    BounceRange, BounceResult, BounceSource, Destination, Effect, ExportOptions, FileState,
+    BounceRange, BounceResult, BounceSource, Destination, Effect, EqBand, ExportOptions, FileState,
     FilesPerBounce, Format, InPlaceOptions, JobId, JobKind, Joined, Late, LevelMeter, NameTemplate,
     Normalize, RegionSound, Session, SharingStatus, SlotStatus, SourceAction,
 };
@@ -3932,6 +3932,57 @@ fn a_print_refuses_an_unknown_drums_sound_in_its_side_chain() {
     anna.until("the known detector is printed", has_print);
 }
 
+/// The bass steers the pad. The kick has an effect without a print, and nobody has the recordings.
+#[test]
+fn nothing_waits_for_the_side_chain_of_an_eq_that_cannot_move() {
+    let mut rig = Rig::new("Anna");
+    let [pad, bass, kick] = [("Pad", 1), ("Bass", 2), ("Kick", 3)].map(|(name, file)| {
+        let recording = NewRecording {
+            file: FileHash([file; 32]),
+            frames: 96_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let track = rig.edit(|e| {
+            let track = e.add_track(TrackKind::Audio, name, None)?;
+            e.add_recording(track, recording, 0, 0, name)?;
+            Ok(track)
+        });
+        track.unwrap()
+    });
+    let eq = rig.insert_effect(bass, Effect::Eq, None).unwrap();
+    let gate = rig.insert_effect(pad, Effect::Gate, None).unwrap();
+    rig.edit(|e| {
+        e.set_side_chain(&[eq], Some(kick))?;
+        e.set_side_chain(&[gate], Some(bass))
+    })
+    .unwrap();
+    for track in [bass, kick] {
+        add_effect(&mut rig, track, effect(), 0);
+    }
+    let range = EqBand::of(3).range;
+    for value in [0., -6.] {
+        rig.turn_knobs(eq, &[(range, Some(value))]).unwrap();
+        let listens = value != 0.;
+        for tracks in [&[bass, kick][..], &[pad, bass, kick]] {
+            let source = BounceSource::Tracks(vec![tracks[0]]);
+            let found = rig.unavailable_for_render(Some(&source), BounceRange::Song, None);
+            let found = found.unwrap().into_iter().map(|(track, _)| track);
+            let missing = &tracks[..tracks.len() - usize::from(!listens)];
+            assert_eq!(found.collect::<Vec<_>>(), missing, "Range {value}");
+        }
+
+        rig.render_track(bass).unwrap();
+        for _ in 0..3 {
+            rig.tick();
+        }
+        let told = rig.notices();
+        let waits = told.iter().any(|it| it.contains("with its side chain"));
+        assert_eq!(waits, listens, "Range {value}: {told:?}");
+    }
+}
+
 #[test]
 fn side_chain_solo_export_and_bounce_in_place_keep_the_detector_private() {
     let mut rig = Rig::new("Anna");
@@ -4146,6 +4197,60 @@ fn a_built_in_instrument_goes_through_a_steered_effect() {
     let sound = hear_the_same(&mut anna, &mut ben);
     assert!(loudness(&sound, 0, 2) < 1e-4);
     assert!(loudness(&sound, 2, 4) > 0.01);
+}
+
+#[test]
+fn a_synths_release_is_printed_again_with_its_changed_curve() {
+    use moss_project_session::Instrument;
+
+    let scenario = |value, move_point| {
+        let mut anna = Rig::new("Anna");
+        let track = anna
+            .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+            .unwrap();
+        let slot = anna.insert_instrument(track, Instrument::Synth).unwrap();
+        let clip = play_notes(&mut anna, track, 0, &[60, 62, 64, 65]);
+        play_notes(&mut anna, track, 4 * BAR, &[60]);
+        anna.edit(|e| e.turn_knobs(slot, &[(2009, Some(1000.))]))
+            .unwrap();
+        add_effect(&mut anna, track, effect(), 128);
+        let level = Automated::Knob(slot, 2014);
+        let points = [(0, 0.7), (BAR + BEAT / 40, 0.7), (BAR + BEAT / 20, value)];
+        anna.edit(|e| e.add_points(level, &points)).unwrap();
+        let mut ben = share(&mut anna);
+        let ready = |anna: &mut Rig, ben: &mut Rig| {
+            until([anna, ben], "Ben has the prints", |[anna, ben]| {
+                have_the_same(anna, ben) && is_complete(anna) && is_complete(ben)
+            });
+        };
+        ready(&mut anna, &mut ben);
+        let exact = |rig: &Rig| {
+            let p = rig.project();
+            p.exact_print(&p.passages(track)[0], &p.segments(track)[0])
+                .unwrap()
+                .file
+        };
+        let first = exact(&ben);
+        if move_point {
+            let mut point = anna.project().points(level)[2];
+            point.value = 0.;
+            anna.edit(|e| e.change_points(level, &[point], "Change Point"))
+                .unwrap();
+            anna.until("Anna has sent the point", |anna| anna.sharing().unsent == 0);
+            ben.until("Ben hears the older print", |ben| {
+                ben.region_sound(clip) == Some(RegionSound::Older)
+            });
+            ready(&mut anna, &mut ben);
+            assert_ne!(exact(&ben), first);
+        }
+        // The first release, up to half a bar after the region.
+        bounce(&mut ben)[192_000..288_000].to_vec()
+    };
+    let edited = scenario(0.7, true);
+    let fresh = scenario(0., false);
+    let old = scenario(0.7, false);
+    assert_same_sound(&edited, &fresh);
+    assert!(difference(&edited, &old) > 0.005);
 }
 
 #[test]

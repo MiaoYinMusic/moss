@@ -23,6 +23,7 @@ const ONLY_WET: [(u16, f64); 2] = [(10, 0.), (11, 100.)];
 impl Borrowed {
     fn new(kind: Kind, rate: f64, values: &[(u16, f64)], knobs: &'static [(u16, u16)]) -> Self {
         let (processor, controls) = create(kind, rate, values);
+        controls.only_move();
         Self {
             processor,
             controls,

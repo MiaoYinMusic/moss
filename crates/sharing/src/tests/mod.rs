@@ -1,5 +1,7 @@
 //! Exercise sharing protocol and failure cases.
 
+#[cfg(unix)]
+pub(crate) mod closed_folder;
 #[path = "../../../test-support/timing.rs"]
 pub(crate) mod timing;
 

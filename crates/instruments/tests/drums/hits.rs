@@ -228,7 +228,7 @@ fn a_level_that_jumps_up_from_silence_does_not_click() {
     for (name, id, end) in [
         ("Level", 2103, 1.),
         ("Body", 2202, 5. / 6.),
-        ("Level of the kit", 2187, 1.),
+        ("Kit Level", 2187, 1.),
     ] {
         let events: Vec<_> = [on(0, 36, 127)]
             .into_iter()

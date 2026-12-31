@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
 use moss_instruments::wave::preset::{Preset, Unreadable, factory};
 use moss_project_model::project_file::{self, id_at};
-use moss_project_model::{Editor, Slot, SlotId, file_name};
+use moss_project_model::{EditError, Editor, Slot, SlotId, file_name};
 
 use crate::plugin_favorites::{FavoritesFile, write_safely};
 use crate::templates::sorting_key;
@@ -151,11 +151,11 @@ pub fn load(
     slot: SlotId,
     preset: &InstrumentPreset,
 ) -> Result<(), SessionError> {
-    put(editor, slot, &preset.to_sound()?)
+    Ok(put(editor, slot, &preset.to_sound()?)?)
 }
 
 /// The same with a sound that a slot had.
-pub fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), SessionError> {
+pub fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), EditError> {
     let old = wave_synth::synth(editor.project(), slot)?;
     let mut knobs: BTreeMap<_, _> = old.knobs.keys().map(|id| (*id, None)).collect();
     knobs.extend(sound.knobs.iter().map(|(id, value)| (*id, Some(*value))));
@@ -166,8 +166,7 @@ pub fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), Sessi
             editor.name_macro(slot, number, name)?;
         }
         editor.name_preset(slot, &sound.name)
-    })?;
-    Ok(())
+    })
 }
 
 /// Those of a profile. Each call reads or writes the disk.
@@ -509,7 +508,7 @@ impl Session {
         slot: SlotId,
         preset: &InstrumentPreset,
     ) -> Result<(), SessionError> {
-        load(&mut self.core.editor, slot, preset)
+        self.put_instrument_sound(slot, &preset.to_sound()?)
     }
 
     /// See [`put`].
@@ -518,6 +517,6 @@ impl Session {
         slot: SlotId,
         sound: &Sound,
     ) -> Result<(), SessionError> {
-        put(&mut self.core.editor, slot, sound)
+        Ok(self.load_over_rides(slot, |_| true, |editor| put(editor, slot, sound))?)
     }
 }

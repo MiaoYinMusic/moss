@@ -61,7 +61,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Settings → Sharing lets you share locally or through a server | No equivalent setting | Existing shares keep their original server |
 | Track selection and focus stay local. Other selections survive a collaborator moving, hiding or deleting a track, even during a drag | One editor | Each person can work on a different selection |
 | Groups share names, colors, members and switches. Solo, record enable, automation mode and ⇧G stay local | One editor | One person can write automation while the other listens in Read |
-| ⌘Z undoes only your own work and stops if someone else has changed it | Undo the last step | Undo must never silently remove another person’s work |
+| ⌘Z undoes your own work. If the same step is still blocked in this alternative on the next press, Moss leaves it in place and tries the step before it | Undo the last step | Undo must never silently remove another person’s work |
 | The owner edits a third-party instrument’s notes and settings | One editor | Others may lack the instrument |
 | Anyone with the matching plug-in can use Take Over from the plug-in slot, Piano Roll, shortcut menu or Track menu. ⌘Z reverses it | No other member | Work can continue while the owner is away |
 | A region moved to someone else’s instrument track uses that instrument. On an empty track it can keep its borrowed instrument | The track determines the sound | The person moving it may lack the original plug-in |
@@ -172,7 +172,7 @@ As in Logic, ⌃⌥⌘P or ⌥⌘-click in the ruler toggles [Autopunch](../guid
 | Outside sends from Summing Stack subtracks block muting or deleting sources during bounce in place. Keeping sources mutes new regions | Bounce in place can mute original tracks | The file excludes outside reverb. Muting loses it and playing both doubles the dry signal |
 | Combining regions across tracks into one file always includes each track’s volume, pan, mute and curves. The new track starts centered at 0 dB with the first track’s output and sends | The guide offers volume and pan automation in the file or copied to the track. It does not specify the combined case | One new track cannot control the mixed tracks separately |
 | Freezing starts at once and always takes the sound in front of the fader | Starts with the next playback. Freeze Mode offers Pre Fader and Source Only | One command does one thing. The effects need the processor too |
-| Freezing belongs to one copy of the project. A track that others change plays live until you click Freeze Again | Written for one person | Others can edit the track at any time. An old file would play something else |
+| Freezing belongs to one copy of the project. An edit that changes the track’s sound marks it **Changed**. Undo can bring back a retained freeze file once it matches and the track is ready and idle | Written for one person | Others can edit the track at any time. An old file would play something else |
 
 ## Still to check
 

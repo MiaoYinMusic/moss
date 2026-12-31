@@ -162,6 +162,62 @@ fn no_preset_has_a_cut_on_one_channel_in_the_first_or_last_band() {
     }
 }
 
+/// A low cut on the sides also turns them above its corner, and then a sound on the left comes back
+/// on the right: with 12 dB per octave a tone of 180 Hz at -6.4 dB.
+#[test]
+fn mono_bass_brings_the_lows_to_the_middle_and_leaves_a_guitar_at_its_side() {
+    let rms = |x: &[f64]| (x.iter().map(|x| x * x).sum::<f64>() / x.len() as f64).sqrt();
+    let right = |x: &Sound| x.iter().map(|x| x[1]).collect::<Vec<_>>();
+    let sides = |x: &Sound| x.iter().map(|x| 0.5 * (x[0] - x[1])).collect::<Vec<_>>();
+    let ratio = |a: &[f64], b: &[f64]| 20. * (rms(a) / rms(b)).log10();
+    let lows = |x: Vec<f64>| {
+        let mut filters = [music::low(60.), music::low(60.)];
+        let tick = |x| filters.iter_mut().fold(x, |x, filter| filter(x));
+        x.into_iter().map(tick).collect::<Vec<_>>()
+    };
+    let guitar: Sound = (music::electric_guitar().iter())
+        .map(|x| [x[0] + x[1], 0.])
+        .collect();
+    let left: Vec<_> = guitar.iter().map(|x| x[0]).collect();
+    let song = music::song();
+    let measure = |knobs: &[(u16, f64)]| {
+        let tone = |hz: f64, to_right: f64| -> Sound {
+            let x = |i: usize| 0.25 * (TAU * hz * i as f64 / RATE).sin();
+            (0..FRAMES).map(|i| [x(i), to_right * x(i)]).collect()
+        };
+        let of = |sound: &Sound| two_bars(&mut Playing::new(RATE, knobs), sound);
+        let comes_back = [180., 500.].map(|hz| {
+            let tone = tone(hz, 0.);
+            let left: Vec<_> = tone.iter().map(|x| x[0]).collect();
+            ratio(&right(&of(&tone)), &left)
+        });
+        let apart = tone(60., -1.);
+        let deep = ratio(&sides(&of(&apart)), &sides(&apart));
+        let beside = ratio(&right(&of(&guitar)), &left);
+        let in_song = ratio(&lows(sides(&of(&song))), &lows(sides(&song)));
+        (comes_back, deep, beside, in_song)
+    };
+    let mono = preset("Mono Bass");
+    let steeper = [&mono[..], &[(306, 0.)]].concat();
+    let [here, steeper] = [&mono, &steeper].map(|knobs| {
+        let ([at_180, at_500], deep, guitar, song) = measure(knobs);
+        println!(
+            "back on the right {at_180:.1} dB at 180 Hz, {at_500:.1} at 500, guitar {guitar:.1}; \
+             sides at 60 Hz {deep:.1} dB, lows of the song {song:.1}"
+        );
+        (at_180, deep, guitar, song)
+    });
+    assert!(here.0 <= -10., "{:.1} dB on the other side", here.0);
+    assert!(
+        here.1 <= -6.,
+        "{:.1} dB of the lows beside the middle",
+        here.1
+    );
+    // Against 12 dB per octave, the guitar gains more than the lows of a song lose.
+    let (gains, loses) = (steeper.2 - here.2, here.3 - steeper.3);
+    assert!(gains > 3. && loses < 1.5, "{gains:.1} dB, {loses:.1} dB");
+}
+
 fn mix(a: &Sound, b: &Sound) -> Sound {
     let pairs = a.iter().zip(b);
     pairs.map(|(a, b)| [a[0] + b[0], a[1] + b[1]]).collect()

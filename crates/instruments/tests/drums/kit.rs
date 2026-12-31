@@ -47,7 +47,7 @@ fn glue_and_drive_do_not_make_a_beat_louder() {
     let wanted = level(&[]);
     for (id, name, values) in [
         (GLUE, "Glue", [15., 50., 100.]),
-        (DRIVE, "Drive", [6., 12., 24.]),
+        (DRIVE, "Kit Drive", [6., 12., 24.]),
     ] {
         for value in values {
             let change = level(&[(id, value)]) - wanted;

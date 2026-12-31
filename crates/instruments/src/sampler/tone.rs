@@ -2,8 +2,9 @@
 //! that one could hear: a drive, and the filter behind it.
 
 use super::{
-    parameters::Knobs,
-    voice::{Frames, Twice},
+    losses::Losses,
+    parameters::{Knobs, Smooth},
+    voice::{Frames, Patch, Twice},
 };
 use crate::{
     clock::FRAMES,
@@ -136,8 +137,13 @@ const LATEST: usize = 20;
 #[derive(Clone)]
 struct Drive {
     hardness: Ramp,
-    /// So that a sound of usual strength stays as loud.
+    /// So that the sound stays as loud.
     level: Ramp,
+    /// What the zone loses that plays. In the next slice, or when somebody moves the ends of the
+    /// zone, that is another amount at once. The level then begins `far` octaves away from
+    /// where it has to be, and glides there.
+    losses: Losses,
+    far: Smooth,
     /// How much of the clip is heard. All of it from 1.3 dB on.
     way: Ramp,
     /// Of the low pass in front of the clip. What nobody hears up there would mix with the rest.
@@ -159,9 +165,9 @@ struct Drive {
 const LOW: [f64; 2] = [1.848, 0.765];
 
 impl Drive {
-    /// `gain` is the knob as a gain.
-    fn new(gain: f64, rate: f64) -> Self {
-        let [hardness, level, way] = Self::shape(gain).map(Ramp::still);
+    /// `gain` is the knob as a gain, and `zone` how loud the zone is in front of it.
+    fn new(gain: f64, zone: f64, losses: &Losses, rate: f64) -> Self {
+        let [hardness, level, way] = Self::shape(gain, zone, losses, 0.).map(Ramp::still);
         let top = warped(18000., rate);
         // Its two halves at low frequencies, half a sample for the average in the clip, and
         // another half because high ones are later.
@@ -169,6 +175,8 @@ impl Drive {
         Self {
             hardness,
             level,
+            losses: *losses,
+            far: Smooth::default(),
             way,
             top: top as f32,
             state: Default::default(),
@@ -181,20 +189,27 @@ impl Drive {
         }
     }
 
-    /// The level lies between what a quiet sound would need, which the clip does not touch, and
-    /// a sample close to full scale: at 12 dB noise at -18 LUFS is 2.6 LU louder, and a drum loop
-    /// 2.2 quieter.
-    fn shape(gain: f64) -> [f32; 3] {
+    fn shape(gain: f64, zone: f64, losses: &Losses, far: f64) -> [f32; 3] {
         let gain = gain.max(1.);
         let hardness = gain - 1. / gain;
-        let level = octaves(log2(1. + 0.2 * hardness * hardness) / 3.);
+        let level = losses.makeup(hardness * zone) * octaves(far);
         let way = (4. * (1. - 1. / (gain * gain))).min(1.);
         [hardness, level, way].map(|x| x as f32)
     }
 
-    fn next(&mut self, gain: f64) {
+    fn next(&mut self, gain: f64, zone: f64, losses: &Losses, part: f64) {
+        self.far.go(0., part);
+        if self.losses != *losses {
+            let [old, new] = [&self.losses, losses].map(|losses| {
+                let [_, level, _] = Self::shape(gain, zone, losses, 0.);
+                log2(level.into())
+            });
+            self.far = Smooth::at(self.far.now() + old - new);
+            self.losses = *losses;
+        }
         let ramps = [&mut self.hardness, &mut self.level, &mut self.way];
-        for (ramp, to) in ramps.into_iter().zip(Self::shape(gain)) {
+        let shape = Self::shape(gain, zone, losses, self.far.now());
+        for (ramp, to) in ramps.into_iter().zip(shape) {
             *ramp = ramp.to(to);
         }
         settle(self.state.iter_mut().flatten().flatten());
@@ -253,12 +268,13 @@ impl Tone {
         kind(knobs).0 != Pass::Off || knobs.goal(2051) > 1.
     }
 
-    /// `up` is how many semitones the filter is above its knob.
-    pub fn new(knobs: &Knobs, up: f64, rate: f64) -> Self {
+    /// `up` is how many semitones the filter is above its knob, and `zone` how loud the zone is.
+    pub fn new(patch: &Patch, up: f64, zone: f64, losses: &Losses) -> Self {
+        let (knobs, rate) = (&patch.knobs, patch.rate);
         let now = Filter::new(kind(knobs), shape(knobs, up, rate));
         Self {
             up: Default::default(),
-            drive: Drive::new(knobs.now(2051), rate),
+            drive: Drive::new(knobs.now(2051), zone, losses, rate),
             now,
             old: now,
             fading: 0,
@@ -267,7 +283,8 @@ impl Tone {
     }
 
     /// Before each further step.
-    pub fn next(&mut self, knobs: &Knobs, up: f64, rate: f64) {
+    pub fn next(&mut self, patch: &Patch, up: f64, zone: f64, losses: &Losses) {
+        let (knobs, rate) = (&patch.knobs, patch.rate);
         self.fading = self.fading.saturating_sub(1);
         let (kind, shape) = (kind(knobs), shape(knobs, up, rate));
         // Another one waits until this one is there.
@@ -280,7 +297,7 @@ impl Tone {
         if self.fading > 0 {
             self.old.next(shape);
         }
-        self.drive.next(knobs.now(2051));
+        self.drive.next(knobs.now(2051), zone, losses, patch.part);
         self.up.iter_mut().for_each(Half::settle);
     }
 

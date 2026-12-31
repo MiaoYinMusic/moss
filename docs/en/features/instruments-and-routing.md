@@ -77,14 +77,14 @@ In a song with these Drums, use the same version of Moss together. Older version
 | Tin Roof | Chiptune and small sounds | Thin and rough, without lows |
 | Gated Hall | 80s pop | Snare and toms in a hall that stops at once |
 | Zap Electro | Electro | A kick and toms that fall fast from high up |
-| Hand Drums | Percussion beside another kit | Congas, a block and shakers without a deep kick |
+| Hand Drums | Percussion to add | Congas, a block and shakers without a deep kick |
 
 - **Each pad has 20 knobs.** The panel shows Tune, Decay, Tone, Level and Pan of the chosen pad. You find the others in the menu of the automation lane, and an [agent](../agents/editing.md#drums) can turn all of them.
 - Sound chooses one of 32, for example a Deep Kick for the Kick pad or a Conga for a tom. The other knobs count from there.
 - A sound has up to three layers with a level each. Strike is the first contact, Body the skin or shell with its pitch, and Noise the wires, metal or air. Noise Decay changes the length of the noise alone.
 - Sweep starts the pitch that many semitones away and Sweep Time sets how fast it arrives. Attack fades a hit in and Hold keeps it up before it decays. Drive makes a pad denser and rougher. Filter takes highs away below 0 and lows above 0.
-- Room is how much of a pad goes to the room. Velocity is how many decibels a soft hit is quieter, and Vel Tone how much duller it is. Pads with the same Choke number end each other, as the hi-hats do.
-- **Eight knobs are for the whole kit.** Room Decay, Room Level and Room Gate shape the room. Glue holds the kit together like a compressor, Drive saturates it and Lo-Fi makes it sound like an old sampler. Level comes last.
+- Room is how much of a pad goes to the room. Vel Range is how many decibels a soft hit is quieter, and Vel Tone how much duller it is. Pads with the same Choke number end each other, as the hi-hats do.
+- **Eight knobs are for the whole kit.** Room Decay, Room Level and Room Gate shape the room. Glue holds the kit together like a compressor, Kit Drive saturates it and Lo-Fi makes it sound like an old sampler. Kit Level comes last.
 - Vary makes no two hits in a bar quite the same, as with a real drummer. The same bar always sounds the same, for everybody and in each bounce. At 0 all hits are equal.
 
 ### Use Sampler
@@ -108,22 +108,29 @@ A preset of the Sampler turns knobs and leaves your samples alone, so any preset
 
 | Preset | Good for |
 | --- | --- |
-| Classic, One Shot, Slice | Instruments, hits that play to their end, loops cut into pieces |
-| Velocity Piano | Keys with soft and hard recordings. Velocities near a border hear both |
-| Sub Slide | 808 basses that slide from note to note |
-| Legato Bass | Bass lines with one note at a time |
-| Vocal Chop | Singing cut into pieces, held as long as the key |
-| Tight Break, Crate Break | Drum loops with short, clean hits, or like from an old sampler |
-| Living Hits | One drum hit that repeats without sounding like a machine |
-| Worn Keys, Telephone | Lo-fi keys, and voices from a small speaker |
-| Slow Pad, Gated Pad, Moving Start | Wide pads, a rhythm of eighths out of long chords, textures |
-| Glass Pluck, Riser | Short, bright melodies, and the way up to the next part |
+| Plain Notes | Any sample on the keys |
+| Whole Hits | Hits that play to the end |
+| Loop Pieces | Slices on the keys |
+| Velocity Piano | Soft and hard keys. Velocities near a border hear both |
+| Sub Slide | 808s that slide |
+| Legato Bass | One bass note at a time |
+| Vocal Chop | Singing cut into pieces |
+| Tight Break | Short, clean drum loops |
+| Crate Break | Loops from an old sampler |
+| Living Hits | Repeated hits that vary |
+| Worn Keys | Lo-fi keys and melodies |
+| Slow Pad | A wide pad from any sound |
+| Gated Pad | Eighths out of long chords |
+| Glass Pluck | Short, bright melodies |
+| Riser | Leading to the next part |
+| Moving Start | A new place with each note |
+| Telephone | Voices on a small speaker |
 
 The Sampler has 79 knobs. The panel shows mode, filter, two envelopes, velocity, level and voices. The others follow a preset, [automation](../agents/editing.md#automation) or an agent:
 
-- **Playing.** Play Mode chooses Poly, Mono or Legato. Glide slides from note to note. Bend Range, Tune and Fixed Pitch set the pitch. Gate lets One Shot and Slice stop when the key goes up. Start begins later in the sample. Layer Fade blends neighbouring velocity zones.
-- **Sound.** Slope makes the filter 12 or 24 dB steep. Drive warms and distorts. Sample Rate and Bits sound like an old sampler.
-- **Movement.** Two LFOs and a random value for each note go to pitch, cutoff, level, pan and start. Mod Env, velocity, key, modulation wheel and pressure go to some of them, such as Velocity to Cutoff. An agent sees all 32 with `read knobs`. LFOs run in Hz or in note values. What goes to the level only takes away, so Level stays the loudest place.
+- **Playing.** Play Mode chooses Poly, Mono or Legato. Glide slides from note to note. Bend Range, Tune and Fixed Pitch set the pitch. Gate lets One Shot and Slice stop when the key goes up. Start Offset begins later in the sample. Layer Fade blends neighbouring velocity zones.
+- **Sound.** Slope makes the filter 12 or 24 dB steep. Drive warms and distorts, and a sample stays about as loud. Sample Rate and Bits sound like an old sampler.
+- **Movement.** Two LFOs and a random value for each note go to pitch, cutoff, level, pan and Start Offset. Mod Env, velocity, key, modulation wheel and pressure go to some of them, such as Velocity to Cutoff. An agent sees all 32 with `read knobs`. LFOs run in Hz or in note values. What goes to the level only takes away, so Level stays the loudest place.
 
 ### Several recordings of one sound
 
@@ -153,8 +160,8 @@ Only Moss’s built-in MIDI effects can go before an instrument, up to eight of 
 | Chord | Play a chord with one key and transpose it as a unit, or store a different chord for each key. Voicing moves the voices close together or apart. Strum spreads them like a guitar |
 | Transposer | Transpose up to ±24 semitones, then fit notes to the key of the song, one of 19 scales or notes of your own. Scale Steps moves along the scale, for a second voice |
 | Velocity | Curve fits a keyboard that is too hard or too soft. Dynamics brings all notes closer to Center or further away. Also scale, fix or limit velocity, or vary it by pitch |
-| Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes. Velocity Ratio lets them fade evenly. Spacing speeds them up or slows them down. Chance leaves out some, each for the whole chord |
-| Randomizer | Human Timing and Human Velocity vary notes as a player does: errors drift, and a chord stays together. Chance leaves out notes. Pitch, velocity and timing also vary at random, with a seed |
+| Note Repeater | Create echoes with controls for repeat count, interval and successive changes in pitch. Velocity Step sets the velocity change for each repeat. Velocity Ratio lets them fade evenly. Spacing speeds them up or slows them down. Chance leaves out some, each for the whole chord |
+| Randomizer | Human Timing and Human Velocity vary notes as a player does: errors drift, and a chord stays together. Chance leaves out notes. Pitch, Random Velocity and Delay add random variation, with a seed |
 
 Low Key and High Key limit Chord, Velocity, Note Repeater and Randomizer to a part of the keyboard. Notes outside pass unchanged. So the left hand can play chords and the right hand a melody, or only the hi-hat of a kit changes.
 
@@ -164,29 +171,29 @@ A good order is Chord, Arpeggiator, Note Repeater, Transposer, Velocity, Randomi
 
 Every effect has presets, from 12 to 20. Hold the pointer over one in the menu to see what it’s good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.
 
-A pattern of the Arpeggiator has six lanes. Each step plays the next note, a rest, a tie, the whole chord, the lowest or the highest note. The other lanes set its velocity, length, pitch, number of hits and chance. Steps sets the length of the pattern. Velocity Steps and Pitch Steps give these lanes a length of their own, so accents move against the rhythm.
+A pattern of the Arpeggiator has six lanes. Each step plays the next note, a rest, a tie, the whole chord, the lowest or the highest note. The other lanes set its velocity, Step Length, pitch, number of hits and Step Chance. Steps sets the length of the pattern. Velocity Steps and Pitch Steps give these lanes a length of their own, so accents move against the rhythm.
 
 Restart decides when a pattern begins again: at each bar, every 2, 4 or 8 bars, only where a new time signature begins (Song), or with each new chord. If you have drawn a pattern that is longer than that, it first plays to its end, in whole bars.
 
 Catch helps hands that aren’t exactly on the beat. A chord that comes a little after a step still plays this step. A chord that begins a little before one waits up to 8 ms for its other keys, whatever the tempo. It also plays if you let go sooner. Catch 0 turns both off. Latch keeps the notes after you release the keys.
 
-Human Timing can only delay notes, so the whole track plays later: by about twice its value in ticks on average. Two Randomizers with the same Seed on two tracks drift together, like one player. Choose another Seed for a second player. Put a Randomizer after an Arpeggiator, or its delays only change which step a chord reaches.
+Human Timing can only delay notes, so the whole track plays later by about twice its value in ticks on average. Two Randomizers on different tracks drift together when their input, settings and position among Randomizers match. Choose another Seed for a second player. Put a Randomizer after an Arpeggiator, or its delays only change which step a chord reaches.
 
 The echoes of a Note Repeater end with their region, and so does a strum. Make the region longer to hear all of them.
 
 ### Older songs and versions
 
-Songs from version 0.2.13 and earlier sound the same, except here:
+Songs from version 0.2.14 and earlier sound the same, except here:
 
 | What changed | The old way |
 | --- | --- |
-| Transposer with a scale: a key midway between two notes of the scale goes down | Outside Notes: Up |
+| Transposer with a scale: a key midway between two notes of the scale goes down | Outside Notes set to Nearest ↑ |
 | Arpeggiator: a chord that comes slightly late or early plays its step | Catch: 0 |
 | Two Randomizers, or two Arpeggiators in random order, on one track no longer draw the same numbers | None |
 | Octaves above the highest key no longer leave holes, and very many echoes no longer silence a track: some are left out | None |
 | Arpeggiator with automation of Rate or Swing: now and then a note more or less where the steps move | None |
 
-**Update together.** Versions up to 0.2.13 keep the new settings but play without them: a straight arpeggio instead of the pattern, chords without a strum, and notes without the scale if you chose it in More Scales. If someone chooses another Scale there, you hear no difference until More Scales is Off. If someone applies the effects to a region there, the notes in the song lose the pattern for everyone.
+**Update together.** Before using **Apply MIDI Effects to Region** with a drawn pattern, Strum or More Scales, update everyone to Moss 0.2.15 or later. Released versions through 0.2.14 that can open the song keep these settings but ignore them in playback and when writing notes with this command. An older copy can write notes where the pattern has rests and bypass the rack. Those edits reach everyone in a shared project. Updating leaves the written notes in the region. If someone changes Scale in an old version, a newer copy uses that choice when More Scales is Off.
 
 ### Results stay the same
 
@@ -194,7 +201,7 @@ Apply MIDI Effects to Region writes the result as ordinary notes for further edi
 
 Without an active arpeggiator, pedal events stay. Other controllers always stay. One undo restores notes, pedal events and effects. Turn loops into independent regions first. You can apply effects to overlapping regions together.
 
-**The same notes in the same positions always give the same result** so both people hear the same music. Random values depend only on the seed, note position and pitch. Play count makes no difference. Arpeggio steps align with the song’s bar lines. Starting midway through a loop or region lands on the same step.
+Random choices repeat for the same settings, musical input and rack order. Each draw also depends on the effect’s position among slots of its kind, including bypassed slots before it. Play count makes no difference. Arpeggio steps align with the song’s bar lines. Starting midway through a loop or region lands on the same step.
 
 A key plays only once per tick at the last velocity. Region notes and live keys form one arpeggio. A key held by both counts once. Live playing and region playback each have independent key releases and pedal events. The end of a region clears only its notes.
 
@@ -218,13 +225,13 @@ Use the Side Chain menu in the Compressor, Gate or EQ panel header. For VST3 and
 - **Solo leaves the side chain active.** When you solo the bass, the kick still triggers compression on it. You hear only the bass, with the same compression as before.
 - Choose No Output to silence the trigger track while keeping its sends and side chains active.
 - As with sends, routing cannot form a loop. Delay compensation aligns the side chain with the audio entering that slot.
-- The built-in Compressor and Gate both support side chains. Each has Filter for low or high cut and Listen to hear only the filtered trigger. In an EQ, a side chain moves [the bands that have a Range](mixing.md#the-bands-of-an-eq). VST3 and CLAP effects with a side chain input also work.
+- The built-in Compressor and Gate both support side chains. Each has Filter 2 for low or high cut and Listen to hear only the filtered trigger. In an EQ, a side chain moves [the bands that have a Range](mixing.md#the-bands-of-an-eq). VST3 and CLAP effects with a side chain input also work.
 
 Moving or copying an effect carries its side chain along. Replacing it with Compressor, Gate, EQ or a third-party effect keeps the connection. Other built-in replacements disconnect it. Moss can check a third-party effect for a side chain input only after loading it. Deleting the source track disconnects it. Undo restores it.
 
 A VST3 plug-in has to start again for a new side chain or a new output, which takes a moment. Moss first saves what you have turned in it. If you are still turning a knob, it waits up to 10 seconds for you to let go. If the plug-in does not let Moss save its settings, it goes on as before, the side chain or output has no effect yet, and a message says so.
 
-A side chain after a third-party instrument separates the following effects from the instrument render. A trigger change requires a new render. Exporting only the receiving track or bouncing it in place leaves the trigger out of the file. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
+A side chain after a third-party instrument separates the following effects from the instrument render. A trigger change requires a new render, except for an EQ whose bands cannot move. Exporting only the receiving track or bouncing it in place leaves the trigger out of the file. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
 
 ## Multiple outputs from one instrument
 

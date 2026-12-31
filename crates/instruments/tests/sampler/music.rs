@@ -357,12 +357,12 @@ fn organ() -> Vec<Sample> {
 /// one of them.
 pub fn other_piece(preset: &str) -> Piece {
     let samples = match preset {
-        "Velocity Piano" | "Classic" | "Glass Pluck" | "Worn Keys" => plucks(),
+        "Velocity Piano" | "Plain Notes" | "Glass Pluck" | "Worn Keys" => plucks(),
         "Sub Slide" => hard_drum(),
         "Legato Bass" => saw_bass(),
         "Vocal Chop" | "Telephone" => voice(0.8),
-        "Slice" | "Tight Break" | "Crate Break" => drum_loop(94., 0.7),
-        "One Shot" | "Living Hits" => toms(),
+        "Loop Pieces" | "Tight Break" | "Crate Break" => drum_loop(94., 0.7),
+        "Whole Hits" | "Living Hits" => toms(),
         _ => organ(),
     };
     Piece {
@@ -452,7 +452,7 @@ pub fn piece(preset: &str) -> Piece {
             }
             (piano(), notes, 84., 9.)
         }
-        "Classic" | "Glass Pluck" | "Worn Keys" => {
+        "Plain Notes" | "Glass Pluck" | "Worn Keys" => {
             let row = [
                 (0., 72, 96),
                 (0.5, 79, 80),
@@ -525,7 +525,7 @@ pub fn piece(preset: &str) -> Piece {
             ];
             (voice(1.), steps(&row, 0.42), 104., 8.5)
         }
-        "Slice" | "Tight Break" | "Crate Break" => {
+        "Loop Pieces" | "Tight Break" | "Crate Break" => {
             let notes = (0..16).map(|i| {
                 // The last bar goes its own way.
                 let of = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 1, 3, 2, 11, 14, 15][i];
@@ -533,7 +533,7 @@ pub fn piece(preset: &str) -> Piece {
             });
             (drum_loop(94., 1.6), notes.collect(), 94., 8.5)
         }
-        "One Shot" | "Living Hits" => {
+        "Whole Hits" | "Living Hits" => {
             // A roll that becomes louder.
             let notes = (0..24).map(|i| (f64::from(i) * 0.25, 0.2, 60, 60 + 2 * i as u8));
             (snares(4), notes.collect(), 112., 7.)

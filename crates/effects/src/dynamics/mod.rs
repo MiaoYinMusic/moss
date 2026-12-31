@@ -1,5 +1,6 @@
 //! Compressor, Gate and Limiter: devices that change the level by the level.
 
+mod answer;
 mod compressor;
 mod gate;
 mod limiter;
@@ -9,6 +10,7 @@ mod matching;
 pub(crate) mod presets;
 mod side_filter;
 
+pub use answer::answer;
 pub(super) use compressor::Compressor;
 pub use compressor::compressor_curve;
 pub(super) use gate::Gate;

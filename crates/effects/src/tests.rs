@@ -129,9 +129,6 @@ impl<D: Dsp> Dsp for Watched<D> {
     fn wake(&mut self, song: Option<i64>) {
         self.dsp.wake(song);
     }
-    fn starts_playing(&mut self) {
-        self.dsp.starts_playing();
-    }
     fn show(&mut self, frames: usize) {
         self.dsp.show(frames);
     }
@@ -218,6 +215,17 @@ fn an_effect_that_has_slept_beside_its_side_chain_sounds_the_same() {
             has_slept |= some < all;
         }
         assert!(has_slept, "{effect:?}");
+    }
+}
+
+#[test]
+fn a_preset_is_for_one_of_the_categories() {
+    for &effect in Effect::ALL {
+        for preset in effect.presets() {
+            let is_known = preset.category.map(|it| crate::CATEGORIES.contains(&it));
+            let expected = (effect != Effect::Gain).then_some(true);
+            assert_eq!(is_known, expected, "{effect:?}, {}", preset.name);
+        }
     }
 }
 

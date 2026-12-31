@@ -56,5 +56,5 @@ fn a_choice_is_typed_as_the_window_shows_it_or_in_english(cx: &mut TestAppContex
 #[test]
 fn the_latch_of_the_arpeggiator_is_no_automation_mode() {
     words::start("zh-Hans");
-    assert_eq!(name_of(&switch(1, "Latch", false)), "保持");
+    assert_eq!(name_of(&switch(1, "Latch", false)), "闩锁");
 }

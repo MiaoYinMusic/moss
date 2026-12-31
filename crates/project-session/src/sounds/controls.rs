@@ -21,8 +21,15 @@ pub struct SlotState {
     /// those of its track.
     pub takes_notes: bool,
     pub sends_notes: bool,
-    /// In samples.
+    /// In samples. Up to date after each tick, and 0 while it does not run. One that is bypassed
+    /// keeps it, although the song does not wait for it then.
     pub latency: u32,
+}
+
+impl SlotState {
+    pub fn latency_ms(&self) -> f64 {
+        f64::from(self.latency) * 1000.0 / crate::SAMPLE_RATE
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

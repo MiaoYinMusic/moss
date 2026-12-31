@@ -86,6 +86,8 @@ impl Project {
         };
         let effects = slots.filter(|slot| !slot.bypassed);
         let effects = effects.take_while(|slot| {
+            // Also one that an EQ does not listen to. Moss 0.2.13 ends the segment there, too, and
+            // would play what is in the file once more.
             slot.side_chain.is_none()
                 && match &slot.device {
                     Device::Plugin(_) => slot.owner == instrument.owner,
