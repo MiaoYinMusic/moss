@@ -396,18 +396,22 @@ fn trace(piece: &Piece<4>, b: Rect, seen: f32, on: bool, has_key: bool) -> Vec<S
     shapes.collect()
 }
 
+/// How far the top of the legend is above the foot of the history.
+const LEGEND: f32 = 22.;
+
 /// Whose lines these are, at the foot of the history: Input, Output and the side chain.
 fn legend(plot: Frame, shown: &Shown) -> (Frame, Div) {
     let (x, y, _, h) = plot;
     let color = |color| look::signal(shown.is_on, color);
     let key = shown.data.side_chain.clone();
+    let word = |says: String, ink| tag(says, color(ink)).px(px(8.));
     let row = div()
         .flex()
-        .gap(px(10.))
-        .child(tag(t!("Input"), color(0xd8dede)).flex_none())
-        .child(tag(t!("Output"), color(look::HELD_TEXT)).flex_none())
-        .children(key.map(|key| tag(key, color(look::INK)).min_w_0().truncate()));
-    ((x + 6., y + h - 19., 230., 16.), row)
+        .gap(px(6.))
+        .child(word(t!("Input").into(), 0xd8dede).flex_none())
+        .child(word(t!("Output").into(), look::HELD_TEXT).flex_none())
+        .children(key.map(|key| word(key, look::INK).min_w_0().truncate()));
+    ((x + 6., y + h - LEGEND, 230., 16.), row)
 }
 
 /// Marks a place in a picture that moves with the sound: a cross through all of it and a dot.

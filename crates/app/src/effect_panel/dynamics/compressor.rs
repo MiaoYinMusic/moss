@@ -618,18 +618,23 @@ fn range(at: Frame, shown: &Shown) -> Picture {
     }
 }
 
+/// The middle of the word of Range: below its line, but not on the legend.
+fn range_middle(line: f32, foot: f32) -> f32 {
+    let lowest = foot - LEGEND - 9.;
+    if line + 13. <= lowest {
+        line + 13.
+    } else {
+        lowest.min(line - 13.)
+    }
+}
+
 fn range_word((x, y, _, h): Frame, shown: &Shown) -> Option<(Frame, Div)> {
     let range = shown.heard[&RANGE];
     if range >= NO_RANGE {
         return None;
     }
     let line = y + h * down(-range as f32, SEEN);
-    // Below its line, but not on the legend.
-    let middle = if line < y + h - 34. {
-        line + 13.
-    } else {
-        line - 13.
-    };
+    let middle = range_middle(line, y + h);
     let knob = Effect::Compressor.parameter(RANGE)?;
     let says = format!("{} {}", t!("Range"), value_of(knob, range));
     let word = tag(says, look::signal(shown.is_on, look::GOLD));
@@ -1437,6 +1442,16 @@ mod tests {
         assert_eq!(says(LOW_CUT, 60.), "60 Hz");
         assert_eq!(says(FREQUENCY, 12_345.6), "12.3 kHz");
         assert_eq!(says(THRESHOLD, -23.5), "−23.5 dB");
+    }
+
+    #[test]
+    fn the_word_of_range_covers_neither_its_line_nor_the_legend() {
+        for line in 0..=HIGH as i32 {
+            let line = line as f32;
+            let middle = range_middle(line, HIGH);
+            assert!((middle - line).abs() >= 9., "{line}: {middle}");
+            assert!(middle + 8. <= HIGH - LEGEND, "{line}: {middle}");
+        }
     }
 
     #[gpui::test]
