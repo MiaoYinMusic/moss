@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi};
+use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, TimeSignature};
 use moss_project_session::{Effect, Instrument, built_in_parameters, preset_knobs, presets};
 
 use super::*;
@@ -264,7 +264,7 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
     assert!(!r.is_shown(tip));
 
     r.shell.update(r.cx, |shell, cx| {
-        shell.open_popup = Some(Popup::Division);
+        shell.open_popup = Some(Popup::Division(TimeSignature::default()));
         cx.notify();
     });
     r.frames();
