@@ -61,8 +61,9 @@ enum Stop {
 pub(super) struct Stops {
     knobs: BTreeMap<u16, FocusHandle>,
     named: RefCell<BTreeMap<String, FocusHandle>>,
-    drawing: RefCell<BTreeMap<Stop, Rc<Cell<bool>>>>,
-    drawn: RefCell<BTreeMap<Stop, Rc<Cell<bool>>>>,
+    /// At how many places one sees each stop in this picture, and in the last one.
+    drawing: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
+    drawn: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
     pub(super) before: Option<FocusHandle>,
     /// The choices that are drawn as a row, with each item in sight.
     pub(super) rows: RefCell<BTreeSet<u16>>,
@@ -104,13 +105,13 @@ impl Stops {
     }
 
     fn track(&self, element: Stateful<Div>, stop: Stop, focus: &FocusHandle) -> Stateful<Div> {
-        let visible = self.drawing.borrow_mut().entry(stop).or_default().clone();
+        let places = self.drawing.borrow_mut().entry(stop).or_default().clone();
         let mark = canvas(
             |_, _, _| (),
             move |bounds, (), w, _| {
                 // A browser can clip a control that was still made for this frame.
                 if !bounds.intersect(&w.content_mask().bounds).is_empty() {
-                    visible.set(true);
+                    places.set(places.get() + 1);
                 }
             },
         )
@@ -133,7 +134,7 @@ impl Stops {
     /// Whether one would see the field of this number at its place.
     pub(super) fn has_field(&self, id: u16) -> bool {
         let drawn = self.drawn.borrow();
-        let is_seen = drawn.get(&Stop::Knob(id)).is_none_or(|it| it.get());
+        let is_seen = drawn.get(&Stop::Knob(id)).is_none_or(|it| it.get() > 0);
         // Without `panel` around the knobs nobody notes when a picture ends.
         let has_place = |fields: &RefCell<BTreeSet<u16>>| fields.borrow().contains(&id);
         (has_place(&self.had_fields) || has_place(&self.fields)) && is_seen
@@ -144,7 +145,7 @@ impl Stops {
             self.drawn
                 .borrow()
                 .get(&stop)
-                .is_none_or(|visible| visible.get())
+                .is_none_or(|places| places.get() > 0)
         })
     }
 }
@@ -251,6 +252,17 @@ impl Parameters {
         self.stops.knob(w)
     }
 
+    /// How many knobs and fields of each parameter one sees in the last picture, for the tests of
+    /// a window.
+    pub fn homes(&self) -> BTreeMap<u16, usize> {
+        let drawn = self.stops.drawn.borrow();
+        let homes = drawn.iter().filter_map(|(stop, places)| match stop {
+            Stop::Knob(id) if places.get() > 0 => Some((*id, places.get())),
+            _ => None,
+        });
+        homes.collect()
+    }
+
     /// Whether a parameter or a custom stop has the keys.
     pub fn has_focus(&self, w: &Window) -> bool {
         self.focused(w).is_some()
@@ -353,7 +365,7 @@ impl Parameters {
                 // The title can add stops after the panel element is made.
                 let drawn = std::mem::take(&mut *state.stops.drawing.borrow_mut());
                 let stop = state.stops.focused(w);
-                let visible = stop.as_ref().and_then(|stop| drawn.get(stop)).cloned();
+                let places = stop.as_ref().and_then(|stop| drawn.get(stop)).cloned();
                 *state.stops.drawn.borrow_mut() = drawn;
                 state.origin.set(bounds.origin);
                 state.stops.had_fields.take();
@@ -362,13 +374,13 @@ impl Parameters {
                     return;
                 }
                 if stop.is_some()
-                    && visible.as_ref().is_none_or(|visible| !visible.get())
+                    && places.as_ref().is_none_or(|places| places.get() == 0)
                     && let Some(focus) = w.focused(cx)
                 {
                     let before = state.stops.before.clone();
                     w.defer(cx, move |w, cx| {
                         // The window's fallback may already have focused an ancestor.
-                        if visible.map_or_else(|| !focus.is_rendered(w), |visible| !visible.get()) {
+                        if places.map_or_else(|| !focus.is_rendered(w), |it| it.get() == 0) {
                             restore(before.as_ref(), w, cx);
                         }
                     });
