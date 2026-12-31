@@ -5,7 +5,7 @@ use super::super::{Panel, PanelData, Rect, look, parts, room};
 use super::{Family, Layout, Open};
 use crate::widgets::Scales;
 use gpui::{
-    App, Context, Div, Entity, Hsla, Window, canvas, div, point, prelude::*, px, rgb, size,
+    App, Context, Div, Entity, Hsla, Task, Window, canvas, div, point, prelude::*, px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
 use moss_project_model::{Bars, MidiChain, MidiLights};
@@ -150,6 +150,19 @@ pub(in crate::effect_panel) struct Picture {
     pub draw: Box<dyn Fn(Rect) -> Vec<Shape>>,
 }
 
+/// Work for a picture that takes longer than a frame. It is done behind the window.
+pub(in crate::effect_panel) struct Job {
+    /// The thing that it is about, such as a pad or a zone. A result about another one than is
+    /// shown when it comes is let go.
+    pub about: u128,
+    /// All that the result depends on. While this stays, nothing is made again.
+    pub of: Vec<f64>,
+    pub make: Box<dyn FnOnce() -> Made + Send>,
+}
+
+/// What a [`Job`] has made. The `Alive` that gave the job knows its type.
+pub(in crate::effect_panel) type Made = Box<dyn Any + Send>;
+
 pub(in crate::effect_panel) struct Shown<'a> {
     /// Where the knobs are set.
     pub values: &'a BTreeMap<u16, f64>,
@@ -234,6 +247,14 @@ pub(in crate::effect_panel) trait Alive: Any {
         Vec::new()
     }
 
+    /// What has to be made behind the window for these numbers. It is asked before each picture. One
+    /// job runs at a time, and only the newest numbers wait for it, so a pull never makes a queue.
+    /// Until [`Self::arrive`], draw what came last.
+    fn ahead(&self, _: &Shown) -> Option<Job> {
+        None
+    }
+    fn arrive(&mut self, _: Made) {}
+
     /// Numbers that move above the pictures, each with its frame.
     fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
         Vec::new()
@@ -254,7 +275,13 @@ pub(in crate::effect_panel) struct Live {
     /// The settings at the press, while a hand is on a grip.
     before: Option<BTreeMap<u16, f64>>,
     pub(super) kept: Kept<usize>,
+    /// The job that runs now, and what the last one was made of.
+    pub(super) job: Option<Task<()>>,
+    last_job: Option<(Subject, Vec<f64>)>,
 }
+
+/// The preset and the thing in the window that a job is about.
+type Subject = (String, u128);
 
 impl Live {
     /// `alive` is that of the last time, if the window was open before.
@@ -278,11 +305,14 @@ impl Live {
             scales: Scales::default(),
             before: None,
             kept: Kept::default(),
+            job: None,
+            last_job: None,
         }
     }
 
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
+        self.job = None;
         std::mem::replace(&mut self.alive, (self.family.live)())
     }
 
@@ -363,10 +393,44 @@ impl Live {
             scales: &self.scales,
         }
     }
+
+    fn work(&mut self, cx: &mut Context<Self>) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(Job { about, of, make }) = self.alive.ahead(&self.shown()) else {
+            return;
+        };
+        let subject = (self.data.sound.name.clone(), about);
+        let next = Some((subject.clone(), of));
+        if self.last_job == next {
+            return;
+        }
+        self.last_job = next;
+        let made = cx.background_spawn(async move { make() });
+        self.job = Some(cx.spawn(async move |live, cx| {
+            let made = made.await;
+            live.update(cx, |live, cx| live.arrive(&subject, made, cx))
+                .ok();
+        }));
+    }
+
+    fn arrive(&mut self, of: &Subject, made: Made, cx: &mut Context<Self>) {
+        self.job = None;
+        let wish = self.alive.ahead(&self.shown()).map(|job| job.about);
+        if self.data.sound.name == of.0 && wish == Some(of.1) {
+            self.alive.arrive(made);
+        } else {
+            self.last_job = None;
+        }
+        // The next picture begins the job for the numbers that have waited.
+        cx.notify();
+    }
 }
 
 impl Render for Live {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.work(cx);
         self.move_scales(w, cx);
         let shown = self.shown();
         let layout = self.family.layout(shown.open, room(w));

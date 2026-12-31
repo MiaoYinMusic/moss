@@ -9,6 +9,8 @@ pub(super) mod gesture;
 pub(super) mod live;
 
 #[cfg(test)]
+mod ahead_tests;
+#[cfg(test)]
 mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
