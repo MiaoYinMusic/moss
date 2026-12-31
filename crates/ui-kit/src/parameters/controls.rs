@@ -215,7 +215,7 @@ impl Parameters {
         let p = self.parameter(id);
         let label = match (&target, p.items()) {
             (Target::Tab(_, i), Some(items)) => text::item_of(p, items[*i]),
-            _ => name_of(p),
+            _ => self.whole_name(id),
         };
         let pressed = target.clone();
         let value = self.value(id);
@@ -248,8 +248,7 @@ impl Parameters {
                 if let Target::Handle(ref g) = target
                     && let &[_, second] = g.ids()
                 {
-                    let other = self.parameter(second);
-                    let (name, value) = (name_of(other), self.spoken(second));
+                    let (name, value) = (self.whole_name(second), self.spoken(second));
                     text = format!("{text}, {name} {value}");
                 }
                 let button = button.aria_value(text);

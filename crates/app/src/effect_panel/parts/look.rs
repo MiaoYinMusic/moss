@@ -5,9 +5,7 @@ use super::{Frame, card, heading, placed};
 use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{
-    Handle, Lines, List, Parameters, around, centered, circle, name_of,
-};
+use crate::widgets::parameters::{Handle, Lines, List, Parameters, around, centered, circle};
 use crate::widgets::tip;
 use crate::widgets::words::Text;
 use gpui::{
@@ -210,7 +208,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
 
 /// What a grip says under the pointer.
 fn grip_tip(params: &Parameters, pull: &Pull) -> String {
-    let says = |&id: &u16| format!("{} {}", name_of(params.parameter(id)), params.says(id));
+    let says = |&id: &u16| format!("{} {}", params.whole_name(id), params.says(id));
     let said: Vec<_> = pull.ids().iter().map(says).collect();
     said.join(" · ")
 }
@@ -1037,7 +1035,7 @@ pub(in crate::effect_panel) fn list_and_number(
 mod tests {
     use super::*;
     use crate::effect_panel::tests::{center, double as double_click};
-    use crate::widgets::parameters::Note;
+    use crate::widgets::parameters::{Note, name_of};
     use gpui::{
         Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext,
         VisualTestContext,
@@ -1192,6 +1190,38 @@ mod tests {
         let before = cx.read(|cx| p.read(cx).value(2));
         drag_up(cx, "knob-2");
         cx.read(|cx| assert!(p.read(cx).value(2) > before));
+    }
+
+    #[gpui::test]
+    fn a_number_that_says_something_else_has_that_name_for_a_reader_and_in_the_tip(
+        cx: &mut TestAppContext,
+    ) {
+        let (p, cx) = controls(cx);
+        cx.update(|_, cx| {
+            p.update(cx, |p, cx| {
+                let note = Note {
+                    whole_name: Some(t!("High Decay")),
+                    says: Some("1.5 s".into()),
+                    ..Note::default()
+                };
+                p.set_notes([(1, note)].into());
+                cx.notify();
+            });
+        });
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        });
+        let song = name_of(&Effect::Reverb.parameters()[1]);
+        assert!(
+            tree.contains(t!("High Decay")) && !tree.contains(song),
+            "{tree}"
+        );
+        let pull = Pull::new("tail".into(), Some((1, 20.)), None);
+        let tip = cx.read(|cx| grip_tip(p.read(cx), &pull));
+        assert_eq!(tip, format!("{} 1.5 s", t!("High Decay")));
     }
 
     #[gpui::test]
