@@ -299,6 +299,10 @@ enum Kind {
 }
 
 impl CurveDrag {
+    pub fn bends_line(&self) -> bool {
+        matches!(self.kind, Kind::Bend { .. })
+    }
+
     /// The track whose sound in front of the fader it changes.
     pub fn changed_track(&self, project: &Project) -> Option<TrackId> {
         let (Automated::Knob(slot, _) | Automated::Parameter(slot, _)) = self.lane.of else {
@@ -886,7 +890,7 @@ impl Timeline {
                 self.hold_points(of, Some(id))
             }
             _ if event.click_count == 2 => {
-                let tick = self.snapped_tick_under(p, m, cx);
+                let tick = self.snapped_tick_under(p, widgets::without_ctrl_of_press(m), cx);
                 let value = lane.value_at(p.y);
                 Kind::New { tick, value }
             }
@@ -1277,7 +1281,7 @@ impl Timeline {
                 let after = points[from.unwrap_or(points.len())..].iter();
                 self.select_points(of, after.map(|point| point.id));
             }
-            Some(_) if widgets::adds_to_selection(drag.modifiers) => {}
+            Some(_) if self.ctrl.adds_to_selection(drag.modifiers) => {}
             Some(id) => self.select_points(of, [id]),
             None => {
                 self.select_points(of, []);
