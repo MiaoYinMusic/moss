@@ -35,4 +35,24 @@ mod tests {
             }
         });
     }
+
+    #[gpui::test]
+    fn only_a_new_escape_closes_a_menu(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let keys = MenuKeys::at(1);
+            for (is_held, repeats, chosen) in [
+                (true, false, None),
+                (false, true, None),
+                (false, false, Some(MenuKey::Close)),
+            ] {
+                cx.set_global(Repeats(repeats));
+                let event = KeyDownEvent {
+                    keystroke: Keystroke::parse("escape").unwrap(),
+                    is_held,
+                    prefer_character_input: false,
+                };
+                assert_eq!(keys.press(&event, &[true; 3], cx), chosen);
+            }
+        });
+    }
 }

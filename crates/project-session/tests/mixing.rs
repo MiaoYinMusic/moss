@@ -11,13 +11,14 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
     Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, MidiEffect, NewNote, NewRecording, Point,
-    SlotId, TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
-    fader_position, gain_of,
+    SlotId, StackKind, TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope,
+    fader_decibels, fader_position, gain_of,
 };
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
     AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqCurve, EqType, ExportOptions,
-    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, preset_there, presets,
+    FileState, Format, Instrument, Session, SharingStatus, Silence, preset_knobs, preset_there,
+    presets,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -800,6 +801,154 @@ fn buses_and_sends_are_heard() {
     assert_heard(&mut rig, (gain_of(-6.0) + gain_of(-12.0)) * gain_of(-20.0));
     rig.edit(|e| e.delete_tracks(&[group, echo])).unwrap();
     assert_heard(&mut rig, gain_of(-20.0));
+}
+
+// ---- silence -----------------------------------------------------------------------
+
+/// `track` is the only one with a sound, so what is heard is what is heard of it.
+#[track_caller]
+fn assert_silence(rig: &mut Rig, track: TrackId, why: Option<Silence>) {
+    assert_eq!(rig.silence(track), why);
+    let [left, right] = heard(rig, Duration::from_millis(150));
+    assert_eq!(left.max(right) < 0.001, why.is_some(), "{left} {right}");
+}
+
+fn mute(rig: &mut Rig, track: TrackId, on: bool) {
+    rig.edit(|e| e.mute_tracks(&[track], on)).unwrap();
+}
+
+fn stack(rig: &mut Rig, tracks: &[TrackId], kind: StackKind) -> TrackId {
+    rig.edit(|e| e.create_track_stack(tracks, kind, ""))
+        .unwrap()
+}
+
+#[test]
+fn a_track_knows_that_a_folder_around_it_is_muted() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let folder = stack(&mut rig, &[voice], StackKind::Folder);
+    let outer = stack(&mut rig, &[folder], StackKind::Folder);
+    rig.play_from(0);
+    assert_silence(&mut rig, voice, None);
+
+    mute(&mut rig, voice, true);
+    assert_silence(&mut rig, voice, Some(Silence::Muted));
+    assert_eq!([folder, outer].map(|id| rig.silence(id)), [None; 2]);
+    mute(&mut rig, voice, false);
+    assert_silence(&mut rig, voice, None);
+
+    mute(&mut rig, folder, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+    assert_eq!(rig.silence(folder), Some(Silence::Muted));
+    assert_eq!(rig.silence(outer), None);
+    // Its own mute is the first thing to look at.
+    mute(&mut rig, voice, true);
+    assert_silence(&mut rig, voice, Some(Silence::Muted));
+    mute(&mut rig, voice, false);
+    mute(&mut rig, folder, false);
+
+    mute(&mut rig, outer, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(outer)));
+    assert_eq!(rig.silence(folder), Some(Silence::Stack(outer)));
+    mute(&mut rig, outer, false);
+    assert_silence(&mut rig, voice, None);
+
+    // On a curve and in a hand.
+    let of = Automated::Mute(folder);
+    let from = [(0, 0.0), (BAR, 1.0), (2 * BAR, 0.0)];
+    rig.edit(|e| e.add_points(of, &from)).unwrap();
+    for (bar, why) in [(0, None), (1, Some(Silence::Stack(folder))), (2, None)] {
+        rig.play_from(bar * BAR + BEAT);
+        rig.play_for(TICK);
+        assert_silence(&mut rig, voice, why);
+    }
+    rig.set_automation_mode(&[folder], AutomationMode::Touch);
+    rig.hold(of, 1.0);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+}
+
+/// Its mute shuts only the way through its bus.
+#[test]
+fn a_track_in_a_muted_summing_stack_is_silent_unless_it_goes_somewhere_else() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let folder = stack(&mut rig, &[voice], StackKind::Folder);
+    let sum = stack(&mut rig, &[folder], StackKind::Summing);
+    let silent = Some(Silence::Stack(sum));
+    mute(&mut rig, sum, true);
+    rig.play_from(0);
+    assert_silence(&mut rig, voice, silent);
+    assert_eq!(rig.silence(folder), silent);
+
+    let (send, echo) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
+    assert_silence(&mut rig, voice, silent);
+    rig.edit(|e| e.set_send_level(send, -6.0)).unwrap();
+    assert_silence(&mut rig, voice, None);
+    assert_eq!([folder, echo].map(|id| rig.silence(id)), [None; 2]);
+    rig.edit(|e| e.bypass_send(send, true)).unwrap();
+    assert_silence(&mut rig, voice, silent);
+    rig.edit(|e| e.bypass_send(send, false)).unwrap();
+    mute(&mut rig, echo, true);
+    assert_silence(&mut rig, voice, silent);
+    assert_eq!(rig.silence(echo), Some(Silence::Muted));
+
+    rig.edit(|e| e.set_output(&[voice], Some(TrackId::OUTPUT)))
+        .unwrap();
+    assert_silence(&mut rig, voice, None);
+    rig.edit(|e| e.set_output(&[voice], Some(sum))).unwrap();
+    // One sees where the fader is, but not that the stack is muted.
+    rig.edit(|e| e.set_volume(voice, MIN_VOLUME_DB)).unwrap();
+    assert_silence(&mut rig, voice, silent);
+    rig.edit(|e| e.set_volume(voice, 0.0)).unwrap();
+    mute(&mut rig, sum, false);
+    assert_silence(&mut rig, voice, None);
+
+    // This folder shuts the bus, but not what goes past it.
+    let outer = stack(&mut rig, &[sum], StackKind::Folder);
+    mute(&mut rig, outer, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(outer)));
+    mute(&mut rig, echo, false);
+    assert_silence(&mut rig, voice, None);
+    assert_eq!(rig.silence(sum), Some(Silence::Stack(outer)));
+}
+
+#[test]
+fn a_solo_somewhere_else_is_the_last_reason_for_silence() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let folder = stack(&mut rig, &[voice], StackKind::Folder);
+    let (other, _) = rig.add_instrument("Organ");
+    rig.play_from(0);
+    rig.solo_tracks(&[other], true);
+    assert_silence(&mut rig, voice, Some(Silence::Solo));
+    assert_eq!(rig.silence(folder), Some(Silence::Solo));
+    assert_eq!(rig.silence(other), None);
+    mute(&mut rig, folder, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+    // A solo does not open what is muted.
+    rig.solo_nothing();
+    rig.solo_tracks(&[voice], true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+    mute(&mut rig, folder, false);
+    assert_silence(&mut rig, voice, None);
+}
+
+/// Whoever solos a stack does not want the sends of what is in it.
+#[test]
+fn a_solo_of_a_muted_summing_stack_also_shuts_the_ways_past_it() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let sum = stack(&mut rig, &[voice], StackKind::Summing);
+    let (send, _) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
+    rig.edit(|e| e.set_send_level(send, -6.0)).unwrap();
+    mute(&mut rig, sum, true);
+    rig.play_from(0);
+    rig.solo_tracks(&[sum], true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(sum)));
+    // The voice alone takes its echo along.
+    rig.solo_nothing();
+    rig.solo_tracks(&[voice], true);
+    assert_silence(&mut rig, voice, None);
 }
 
 #[test]

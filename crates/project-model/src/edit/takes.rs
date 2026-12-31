@@ -282,7 +282,7 @@ impl Editor {
                 let starts: BTreeSet<_> = starts.filter(|start| *start < until).collect();
                 let mut clips = Vec::new();
                 for clip in editor.add_apart(track, new, name, tempo)? {
-                    clips.extend(editor.bring_to_front(clip, &starts)?);
+                    clips.extend(editor.bring_to_front(clip, &starts, until)?);
                 }
                 return Ok(clips);
             }
@@ -385,17 +385,56 @@ impl Editor {
     }
 
     /// Of regions that overlap, the one that begins last is heard, in every version of Moss.
-    /// So this one begins again wherever one of the others does, and lies over that. Returns
-    /// its parts.
+    /// So this one begins again wherever one of the others does, up to where singing stopped.
     fn bring_to_front(
         &mut self,
         clip: ClipId,
         starts: &BTreeSet<Ticks>,
+        until: Ticks,
     ) -> Result<Vec<ClipId>, EditError> {
         let mut parts = vec![clip];
         let mut rest = self.find_clip(clip)?;
-        for &at in starts.range(rest.start + 1..) {
-            if !rest.can_split_at(at) || rest.end() - at < TICKS_PER_SHOWN_TICK {
+        let start = rest.start;
+        // Rounding the stop to a source tick must not change which starts were sung over.
+        let end = rest.end().min(until);
+        let starts = starts.range(start + 1..);
+        let mut tail = None;
+        let mut trim_tail = None;
+        if rest.end() > end
+            && starts
+                .clone()
+                .next()
+                .is_some_and(|&at| end - at >= TICKS_PER_SHOWN_TICK)
+            && rest.can_split_at(until)
+        {
+            let cut = rest.to_source(until);
+            let at = rest.edge_at(cut);
+            let covered = self.project.clips_on(rest.track).any(|other| {
+                !other.muted
+                    && other.start < until
+                    && other.start <= at
+                    && other.repeats_until > at
+                    && other.height() > rest.height()
+            });
+            if covered {
+                // A new region here would stop a loop that plays until the next region.
+                if rest.end() - at < TICKS_PER_SHOWN_TICK
+                    || self.project.clips_on(rest.track).any(|other| {
+                        other.looped == Loop::UntilNext
+                            && other.start < at
+                            && other.repeats_until > at.max(other.end())
+                    })
+                {
+                    trim_tail = Some(cut);
+                } else {
+                    // Split while the recording still lies underneath, so its tail stays there.
+                    tail = Some(self.split_in_source(vec![(rest, cut)])?[0]);
+                    rest = self.find_clip(clip)?;
+                }
+            }
+        }
+        for &at in starts {
+            if end - at < TICKS_PER_SHOWN_TICK || !rest.can_split_at(at) {
                 continue;
             }
             let mut cut = rest.to_source(at);
@@ -420,6 +459,15 @@ impl Editor {
             self.settle();
             rest = self.find_clip(rest.id)?;
         }
+        if let Some(cut) = trim_tail
+            && rest.start > start
+            && cut > rest.source_start
+        {
+            self.put(rest.id, Field::RIGHT, cut);
+            self.settle();
+            self.put_fallback(rest.id)?;
+        }
+        parts.extend(tail);
         Ok(parts)
     }
 

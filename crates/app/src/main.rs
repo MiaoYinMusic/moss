@@ -8,9 +8,9 @@ extern crate moss_project_session;
 extern crate moss_ui_kit;
 
 pub(crate) mod agents;
-#[cfg(target_os = "linux")]
-#[path = "menus/app_menu_linux.rs"]
-mod app_menu_linux;
+#[cfg(not(target_os = "macos"))]
+#[path = "menus/app_menu.rs"]
+mod app_menu;
 
 mod application;
 mod args;
@@ -22,6 +22,7 @@ mod drive;
 pub mod effect_panel;
 mod favorites;
 mod file_dialogs;
+mod interface_size;
 mod issue_report;
 #[cfg(test)]
 #[path = "../../test-support/links.rs"]
@@ -56,6 +57,7 @@ use gpui::QuitMode;
 
 use crate::application::{OpenRequests, Parts};
 use crate::args::Args;
+use crate::interface_size::InterfaceSize;
 
 /// Reports allocations made on the audio thread. Debug builds only.
 #[cfg(debug_assertions)]
@@ -198,22 +200,25 @@ fn main() -> ExitCode {
     if !is_told {
         settings::start_language(settings::of_computer(), folder.as_deref().ok());
     }
+    let size = folder.as_deref().ok().and_then(settings::interface_size);
     let parts = folder.and_then(|folder| Parts::open(&args, &folder));
     let (parts, notice) = match parts {
         Ok(parts) => parts,
         Err(error) => {
             eprintln!("{error}");
-            application::explain(error);
+            application::explain(error, size.unwrap_or(interface_size::USUAL));
             return ExitCode::FAILURE;
         }
     };
     let requests = OpenRequests::default();
-    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let size = InterfaceSize::default();
+    let app = interface_size::application(&size).with_quit_mode(QuitMode::Explicit);
     app.on_open_urls({
         let requests = requests.clone();
         move |urls| requests.add(urls)
     });
     app.run(move |cx| {
+        cx.set_global(size);
         let profile = parts.store.profile.clone();
         file_dialogs::install(cx);
         application::follow_reduce_motion(macos::reduces_motion, cx);

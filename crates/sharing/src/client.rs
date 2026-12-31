@@ -269,14 +269,27 @@ pub enum Event {
     FileMissing {
         hash: Hash,
     },
+    /// The download remains queued without taking a transfer slot in the session.
+    DownloadDeferred {
+        hash: Hash,
+    },
+    /// The upload remains queued without taking a transfer slot in the session.
+    UploadDeferred {
+        hash: Hash,
+    },
     FileError {
         hash: Hash,
+        uploading: bool,
         reason: String,
     },
     Uploaded {
         hash: Hash,
     },
     Room(PlaybackCommand),
+    /// This connection can restore the last Play if the room is still empty.
+    RoomEmpty {
+        generation: u64,
+    },
     /// One entry per person, using the last connection to join or update status.
     People(Vec<Person>),
     /// Current server state, including the initial snapshot on each connection.
@@ -291,6 +304,12 @@ enum Command {
     Send(Change),
     Status,
     File(Job),
+}
+
+enum RoomRequest {
+    Set(PlaybackCommand),
+    Probe,
+    Restore(PlaybackCommand),
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -406,7 +425,7 @@ const AFTER_TALKING: i64 = 2_000_000;
 pub struct Client {
     remote: bool,
     config: ClientConfig,
-    rooms: mpsc::Sender<(u64, PlaybackCommand)>,
+    rooms: mpsc::Sender<(u64, RoomRequest)>,
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<Event>,
     shared: Arc<Shared>,
@@ -535,6 +554,21 @@ impl Client {
             return Err(invalid("Check the beat, tempo and cycle range."));
         }
         let generation = self.shared.generation.load(Ordering::Acquire);
+        self.send_room(generation, RoomRequest::Set(room))
+    }
+
+    /// Ask whether this server can restore a Play into its empty room.
+    pub fn probe_room(&self) {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        let _ = self.send_room(generation, RoomRequest::Probe);
+    }
+
+    /// Offer the Play still in effect when [`Event::RoomEmpty`] is handled.
+    pub fn restore_room(&self, generation: u64, room: PlaybackCommand) {
+        let _ = self.send_room(generation, RoomRequest::Restore(room));
+    }
+
+    fn send_room(&self, generation: u64, request: RoomRequest) -> io::Result<()> {
         if generation.is_multiple_of(2) {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -542,7 +576,7 @@ impl Client {
             ));
         }
         self.rooms
-            .send((generation, room))
+            .send((generation, request))
             .map_err(|_| io::Error::other("Connection closed. Check the invite and reconnect."))?;
         self.worker.thread().unpark();
         Ok(())
@@ -808,7 +842,7 @@ struct Worker {
     resolver: Resolver,
     config: ClientConfig,
     input: mpsc::Receiver<Command>,
-    room_input: mpsc::Receiver<(u64, PlaybackCommand)>,
+    room_input: mpsc::Receiver<(u64, RoomRequest)>,
     output: mpsc::SyncSender<Event>,
     shared: Arc<Shared>,
     pending: VecDeque<Change>,
@@ -1153,6 +1187,7 @@ impl Worker {
         let remote = matches!(self.config.address, Address::Tls { .. });
         let mut awaiting_room = None;
         let mut room_number = 0;
+        let mut can_restore = false;
         let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.wake();
         self.emit(Event::Connected);
@@ -1216,6 +1251,12 @@ impl Worker {
                         self.emit(Event::Refused { reason });
                         return Ok(());
                     }
+                    Reply::Pong { t0, .. } if t0.saturating_abs() == wire::RESTORE_ROOM_PING => {
+                        if t0 < 0 && room_number == 0 && awaiting_room.is_none() {
+                            can_restore = true;
+                            self.emit(Event::RoomEmpty { generation });
+                        }
+                    }
                     Reply::Pong { t0, time } => {
                         // A relay that repeatedly welcomes and then drops us
                         // must not trigger a tight reconnect loop.
@@ -1266,10 +1307,35 @@ impl Worker {
                 }
             }
             // A transport command can pass the whole backlog of edits and files.
-            if let Ok((when, room)) = self.room_input.try_recv() {
-                if when == generation {
-                    awaiting_room = Some(Instant::now() + Duration::from_secs(2));
-                    wire::write(socket, &Request::Room(room))?;
+            if let Ok((when, request)) = self.room_input.try_recv() {
+                if when != generation {
+                    continue;
+                }
+                match request {
+                    RoomRequest::Set(mut room) => {
+                        can_restore = false;
+                        awaiting_room = Some(Instant::now() + Duration::from_secs(2));
+                        room.number = 0;
+                        wire::write(socket, &Request::Room(room))?;
+                    }
+                    RoomRequest::Probe if room_number == 0 && awaiting_room.is_none() => {
+                        wire::write(
+                            socket,
+                            &Request::Ping {
+                                t0: wire::RESTORE_ROOM_PING,
+                            },
+                        )?;
+                    }
+                    RoomRequest::Restore(mut room)
+                        if can_restore
+                            && room_number == 0
+                            && (1..wire::RESTORE_ROOM).contains(&room.number) =>
+                    {
+                        can_restore = false;
+                        room.number |= wire::RESTORE_ROOM;
+                        wire::write(socket, &Request::Room(room))?;
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -1298,8 +1364,8 @@ impl Worker {
                 awaiting_room = None;
             }
             let in_room = awaiting_room.is_some() || self.shared.in_room.load(Ordering::Relaxed);
-            self.transfers.set_room(in_room);
-            self.transfers.set_call(self.shared.is_talking());
+            self.transfers
+                .set_realtime(in_room || self.shared.is_talking());
             if (!remote || clock.hold_until.is_none_or(|until| Instant::now() >= until))
                 && let Some(request) = self.transfers.request()
             {
@@ -1454,7 +1520,7 @@ mod tests {
         assert!(clock.pong(t0, time, time, &mut transfers, &shared));
         assert!(clock.outstanding.is_empty());
         assert!(clock.probe.is_none());
-        transfers.set_room(true);
+        transfers.set_realtime(true);
         transfers.push(Job {
             hash: [0; 32],
             path: PathBuf::new(),

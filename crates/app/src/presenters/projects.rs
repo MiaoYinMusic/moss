@@ -1,10 +1,10 @@
 //! Profile data and project folders. File panel and chooser glue is below.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_project_model::{
     Editor, FolderError, FolderLock, Person, ProjectFolder, file_name, project_file,
@@ -19,6 +19,19 @@ use crate::file_dialogs::{self, Wanted};
 use crate::project_window::history_panel::local_time;
 use crate::start_window::{Recent, StartData, StartEvent, StartWindow, check_invite};
 
+/// All of them together. A disk that works answers at once, also on a busy computer.
+const RECENT_PATH_WAIT: Duration = Duration::from_secs(1);
+
+struct PathAnswer<T> {
+    value: Mutex<Option<Option<T>>>,
+    ready: Condvar,
+}
+
+type PendingReads<T> = Arc<Mutex<HashMap<PathBuf, Arc<PathAnswer<T>>>>>;
+
+#[cfg(test)]
+type BeforeProbe = dyn Fn(&Path) + Send + Sync;
+
 #[derive(Clone)]
 pub struct ProjectStore {
     pub profile: PathBuf,
@@ -26,6 +39,10 @@ pub struct ProjectStore {
     pub projects: PathBuf,
     /// A folder that a test or a script has instead of the Trash of this Mac.
     pub trash: Option<PathBuf>,
+    recent_reads: PendingReads<RecentDetails>,
+    folder_ids: PendingReads<project_file::FileId>,
+    #[cfg(test)]
+    before_probe: Option<Arc<BeforeProbe>>,
 }
 
 /// Where this is, whatever links lead there, written as everybody writes it. Windows alone would
@@ -50,6 +67,13 @@ struct Entry {
     shared_with: Vec<String>,
 }
 
+#[derive(Clone)]
+struct RecentDetails {
+    id: Option<String>,
+    shared: Option<SharedCopy>,
+    can_trash: bool,
+}
+
 impl Entry {
     fn for_session(session: &Session) -> Option<Self> {
         let path = session.path()?;
@@ -69,8 +93,10 @@ impl Entry {
         })
     }
 
-    fn recent(self, store: &ProjectStore) -> Recent {
-        let missing = !self.path.join("changes.log").is_file();
+    fn recent(self, details: Option<RecentDetails>) -> Recent {
+        let missing = details.is_none();
+        let can_trash = details.as_ref().is_some_and(|it| it.can_trash);
+        let (id, shared) = details.map(|it| (it.id, it.shared)).unwrap_or_default();
         let name = name_of(&self.path);
         let when = UNIX_EPOCH
             .checked_add(Duration::from_secs(self.opened))
@@ -80,13 +106,9 @@ impl Entry {
             })
             .unwrap_or_default();
         Recent {
-            id: ProjectFolder::local_id_at(&self.path).ok(),
-            shared: if missing {
-                None
-            } else {
-                Session::shared_project(&self.path)
-            },
-            can_trash: !missing && store.can_trash(&self.path),
+            id,
+            shared,
+            can_trash,
             path: self.path,
             name,
             when,
@@ -96,15 +118,88 @@ impl Entry {
     }
 }
 
+/// Share a pending disk call across refreshes. A call can outlive any of its callers.
+fn read_path<T: Send + 'static>(
+    pending: &PendingReads<T>,
+    path: PathBuf,
+    read: impl FnOnce(&Path) -> Option<T> + Send + 'static,
+) -> Option<Arc<PathAnswer<T>>> {
+    let mut reads = pending.lock().unwrap();
+    if let Some(answer) = reads.get(&path) {
+        return Some(answer.clone());
+    }
+    let answer = Arc::new(PathAnswer {
+        value: Mutex::new(None),
+        ready: Condvar::new(),
+    });
+    let (pending, requested, result) = (pending.clone(), path.clone(), answer.clone());
+    std::thread::Builder::new()
+        .spawn(move || {
+            let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&requested)))
+                .unwrap_or_default();
+            let mut reads = pending.lock().unwrap();
+            *result.value.lock().unwrap() = Some(value);
+            reads.remove(&requested);
+            result.ready.notify_all();
+        })
+        .ok()?;
+    reads.insert(path, answer.clone());
+    Some(answer)
+}
+
+fn read_paths<T: Clone + Send + 'static>(
+    pending: &PendingReads<T>,
+    paths: impl IntoIterator<Item = PathBuf>,
+    read: impl Fn(&Path) -> Option<T> + Send + Sync + 'static,
+) -> HashMap<PathBuf, T> {
+    let deadline = Instant::now() + RECENT_PATH_WAIT;
+    let read = Arc::new(read);
+    let reads: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let read = read.clone();
+            let answer = read_path(pending, path.clone(), move |path| read(path))?;
+            Some((path, answer))
+        })
+        .collect();
+    reads
+        .into_iter()
+        .filter_map(|(path, answer)| {
+            let (result, _) = answer
+                .ready
+                .wait_timeout_while(
+                    answer.value.lock().unwrap(),
+                    deadline.saturating_duration_since(Instant::now()),
+                    |it| it.is_none(),
+                )
+                .unwrap();
+            Some((path, result.as_ref()?.clone()?))
+        })
+        .collect()
+}
+
 /// These methods do disk I/O. Call on a worker.
 impl ProjectStore {
-    pub fn in_music(profile: PathBuf) -> Self {
-        let home = std::env::home_dir().unwrap_or_default();
+    pub fn new(profile: PathBuf, projects: PathBuf, trash: Option<PathBuf>) -> Self {
         Self {
             profile,
-            projects: home.join("Music/Moss"),
-            trash: None,
+            projects,
+            trash,
+            recent_reads: PendingReads::default(),
+            folder_ids: PendingReads::default(),
+            #[cfg(test)]
+            before_probe: None,
         }
+    }
+
+    pub fn in_music(profile: PathBuf) -> Self {
+        let home = std::env::home_dir().unwrap_or_default();
+        Self::new(profile, home.join("Music/Moss"), None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_probe(&mut self, before: impl Fn(&Path) + Send + Sync + 'static) {
+        self.before_probe = Some(Arc::new(before));
     }
 
     fn list(&self) -> Result<List, String> {
@@ -137,10 +232,6 @@ impl ProjectStore {
             .map_err(|_| t!("Reopen Moss to update recent projects."))?;
         let mut list = self.list()?;
         change(&mut list);
-        // If a new name differs only in upper and lower case, both lead to the same folder.
-        let mut places = HashSet::new();
-        let place = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
-        list.entries.retain(|it| places.insert(place(&it.path)));
         list.entries.truncate(20);
         let bytes = postcard::to_stdvec(&list).map_err(|_| {
             t!("Moss couldn’t remember this folder. Choose a folder with a Unicode name.")
@@ -160,9 +251,44 @@ impl ProjectStore {
     fn remember(&self, mut entry: Entry) -> Result<(), String> {
         entry.path = real_path(&entry.path).unwrap_or(entry.path);
         self.update(|list| {
-            list.entries.retain(|e| e.path != entry.path);
+            let spellings = self.other_spellings(&entry.path, &list.entries);
+            list.entries
+                .retain(|e| e.path != entry.path && !spellings.contains(&e.path));
             list.entries.insert(0, entry);
         })
+    }
+
+    /// A change in spelling can name the same folder on a case-insensitive disk.
+    fn other_spellings(&self, path: &Path, entries: &[Entry]) -> HashSet<PathBuf> {
+        let Some(spelling) = path.to_str().map(str::to_lowercase) else {
+            return HashSet::new();
+        };
+        let variants: HashSet<_> = entries
+            .iter()
+            .filter(|it| {
+                it.path.as_path() != path
+                    && it
+                        .path
+                        .to_str()
+                        .is_some_and(|it| it.to_lowercase() == spelling)
+            })
+            .map(|it| it.path.clone())
+            .collect();
+        if variants.is_empty() {
+            return variants;
+        }
+        let ids = read_paths(
+            &self.folder_ids,
+            variants.into_iter().chain([path.to_owned()]),
+            |path| project_file::id_at(&real_path(path).ok()?).ok(),
+        );
+        let Some(id) = ids.get(path).copied() else {
+            return HashSet::new();
+        };
+        ids.into_iter()
+            .filter(|(candidate, other)| candidate.as_path() != path && *other == id)
+            .map(|(path, _)| path)
+            .collect()
     }
 
     pub fn forget(&self, path: &Path) -> Result<(), String> {
@@ -225,8 +351,16 @@ impl ProjectStore {
 
     pub fn start_data(&self, folder: Option<PathBuf>) -> Result<StartData, String> {
         let list = self.list()?;
-        let recents = list.entries.into_iter().map(|it| it.recent(self));
-        let recents = recents.collect();
+        let paths = list.entries.iter().map(|it| it.path.clone());
+        let details = self.recent_details(paths);
+        let recents = list
+            .entries
+            .into_iter()
+            .map(|it| {
+                let details = details.get(&it.path).cloned();
+                it.recent(details)
+            })
+            .collect();
         let mut data = match folder {
             Some(folder) => StartData::in_folder(recents, folder),
             None => StartData::in_folder(recents, self.projects.clone()),
@@ -240,6 +374,33 @@ impl ProjectStore {
         Ok(data)
     }
 
+    fn recent_details(
+        &self,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) -> HashMap<PathBuf, RecentDetails> {
+        let store = self.clone();
+        read_paths(&self.recent_reads, paths, move |path| {
+            #[cfg(test)]
+            if let Some(before) = &store.before_probe {
+                before(path);
+            }
+            path.join("changes.log").is_file().then(|| RecentDetails {
+                id: ProjectFolder::local_id_at(path).ok(),
+                shared: Session::shared_project(path),
+                can_trash: store.can_trash(path),
+            })
+        })
+    }
+
+    /// Whether a disk has not answered yet about a song of the list.
+    pub fn waits_for_recents(&self) -> bool {
+        !self.recent_reads.lock().unwrap().is_empty()
+    }
+
+    pub fn recent_is_available(&self, path: &Path) -> bool {
+        self.recent_details([path.to_owned()]).contains_key(path)
+    }
+
     /// The shared projects of the usual folder that are not among `recents`.
     fn copies(&self, recents: &[Recent]) -> Vec<(PathBuf, SharedCopy)> {
         // As in the list.
@@ -247,9 +408,9 @@ impl ProjectStore {
         let entries = folder.and_then(fs::read_dir).into_iter().flatten();
         let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
         let others = paths.filter(|path| {
-            let is_project = path.extension().is_some_and(|it| it == "moss")
-                && path.join("changes.log").is_file();
-            is_project && recents.iter().all(|it| it.path != *path)
+            path.extension().is_some_and(|it| it == "moss")
+                && recents.iter().all(|it| it.path != *path)
+                && path.join("changes.log").is_file()
         });
         let copies = others.filter_map(|path| Some((Session::shared_project(&path)?, path)));
         copies.map(|(copy, path)| (path, copy)).collect()
@@ -661,11 +822,11 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext, px, size};
 
     fn store(rig: &Rig) -> ProjectStore {
-        ProjectStore {
-            profile: rig.profile.folder().to_owned(),
-            projects: rig.folder().to_owned(),
-            trash: Some(rig.folder().join("Trash")),
-        }
+        ProjectStore::new(
+            rig.profile.folder().to_owned(),
+            rig.folder().to_owned(),
+            Some(rig.folder().join("Trash")),
+        )
     }
 
     fn click(cx: &mut VisualTestContext, name: &'static str) {
@@ -685,12 +846,8 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         fs::create_dir_all(&profile).unwrap();
         fs::write(path.join("changes.log"), "").unwrap();
-        let store = ProjectStore {
-            profile,
-            projects: elsewhere.path().to_owned(),
-            // The real one. This only asks, and moves nothing.
-            trash: None,
-        };
+        // The real Trash. This only asks, and moves nothing.
+        let store = ProjectStore::new(profile, elsewhere.path().to_owned(), None);
         let entry = Entry {
             path,
             opened: 0,
@@ -824,6 +981,85 @@ mod tests {
         assert!(store.set_reopen_last(true).is_err());
         assert_eq!(fs::read(path).unwrap(), b"bad data");
         assert!(rig.song().join("changes.log").is_file());
+    }
+
+    #[test]
+    fn remembering_a_project_only_merges_its_own_case_variants() {
+        let rig = Rig::without_project("Sam");
+        let store = store(&rig);
+        let folder = real_path(rig.folder()).unwrap();
+        let old = folder.join("SONG.moss");
+        let new = folder.join("Song.moss");
+        let other = folder.join("Other.moss");
+        let other_case = folder.join("OTHER.moss");
+        let entry = |path: &Path| Entry {
+            path: path.to_owned(),
+            opened: 0,
+            shared_with: Vec::new(),
+        };
+        fs::create_dir(&new).unwrap();
+        let same_folder = old.is_dir();
+        if !same_folder {
+            fs::create_dir(&old).unwrap();
+        }
+        fs::create_dir(&other).unwrap();
+        if !other_case.is_dir() && !crate::links::symlink(&other, &other_case) {
+            return;
+        }
+        let list = List {
+            reopen_last: false,
+            entries: vec![entry(&old), entry(&other), entry(&other_case)],
+        };
+        fs::write(
+            store.profile.join("recent-v1"),
+            postcard::to_stdvec(&list).unwrap(),
+        )
+        .unwrap();
+
+        store.remember(entry(&new)).unwrap();
+        store.set_reopen_last(true).unwrap();
+        let listed: Vec<_> = store
+            .list()
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        let new = real_path(&new).unwrap();
+        let expected = if same_folder {
+            vec![new, other, other_case]
+        } else {
+            vec![new, old, other, other_case]
+        };
+        assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn a_second_check_of_a_silent_path_waits_for_the_same_read() {
+        let pending = PendingReads::default();
+        let path = PathBuf::from("Song.moss");
+        let (started, running) = std::sync::mpsc::channel();
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let first = read_path(&pending, path.clone(), move |_| {
+            started.send(()).unwrap();
+            let _ = waiting.recv();
+            Some(1)
+        })
+        .unwrap();
+        running.recv_timeout(Duration::from_secs(30)).unwrap();
+        let second = read_path(&pending, path, |_| Some(2)).unwrap();
+        drop(release);
+        for answer in [first, second] {
+            let (result, _) = answer
+                .ready
+                .wait_timeout_while(
+                    answer.value.lock().unwrap(),
+                    Duration::from_secs(30),
+                    |it| it.is_none(),
+                )
+                .unwrap();
+            assert_eq!(*result, Some(Some(1)));
+        }
     }
 
     #[test]

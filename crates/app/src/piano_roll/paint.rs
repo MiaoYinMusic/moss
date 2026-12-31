@@ -12,16 +12,16 @@ use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{MenuLine, Menus};
 use crate::{widgets, widgets::theme};
 use gpui::{
-    ContentMask, Div, FontWeight, HitboxBehavior, MouseUpEvent, PinchEvent, Render, canvas, div,
-    fill, hsla,
+    ContentMask, Div, FontWeight, HitboxBehavior, ModifiersChangedEvent, MouseUpEvent, PinchEvent,
+    Render, canvas, div, fill, hsla,
 };
 use moss_ui_kit::words;
 
 /// The key that turns the Pointer into the Pencil, and back.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const PENCIL_KEY: &str = "⌘";
-#[cfg(target_os = "linux")]
-const PENCIL_KEY: &str = "Super";
+#[cfg(not(target_os = "macos"))]
+const PENCIL_KEY: &str = "Ctrl";
 
 pub(super) fn pointer_tip() -> String {
     t!("Pointer tool. {key} gives the Pencil", key = PENCIL_KEY)
@@ -92,7 +92,7 @@ impl Render for PianoRoll {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         roll.paint(bounds, window, cx);
                     });
-                    match roll.cursor(window) {
+                    match roll.cursor(window, cx) {
                         // A drag goes on outside of the editor.
                         Some(cursor) if roll.gesture.is_some() => {
                             window.set_window_cursor_style(cursor);
@@ -148,13 +148,25 @@ impl Render for PianoRoll {
             .border_1()
             .border_color(theme::border())
             .focus(|s| s.border_color(theme::focus()))
+            .when(cfg!(not(target_os = "macos")), |view| {
+                view.on_modifiers_changed(cx.listener(
+                    |roll, event: &ModifiersChangedEvent, _, cx| {
+                        if let Some(g) = &mut roll.gesture {
+                            g.ctrl.leave_out(event.modifiers);
+                        }
+                        cx.notify();
+                    },
+                ))
+            })
             .on_key_down(cx.listener(Self::key_down))
-            .map(|view| self.with_note_actions(view, cx))
-            .on_action(note_action::<ToggleSnap>(cx))
-            .on_action(note_action::<ZoomIn>(cx))
-            .on_action(note_action::<ZoomOut>(cx))
-            .on_action(note_action::<ZoomVerticalIn>(cx))
-            .on_action(note_action::<ZoomVerticalOut>(cx))
+            .when(!crate::file_dialogs::is_asking(window, cx), |view| {
+                self.with_note_actions(view, cx)
+                    .on_action(note_action::<ToggleSnap>(cx))
+                    .on_action(note_action::<ZoomIn>(cx))
+                    .on_action(note_action::<ZoomOut>(cx))
+                    .on_action(note_action::<ZoomVerticalIn>(cx))
+                    .on_action(note_action::<ZoomVerticalOut>(cx))
+            })
             .child(self.toolbar(cx))
             .child(
                 div()
@@ -521,7 +533,7 @@ impl PianoRoll {
         }
     }
 
-    fn cursor(&self, window: &Window) -> Option<CursorStyle> {
+    fn cursor(&self, window: &Window, cx: &App) -> Option<CursorStyle> {
         let p = window.mouse_position();
         let m = window.modifiers();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
@@ -542,7 +554,7 @@ impl PianoRoll {
         if let Some(kind) = self.strip.kind
             && (matches!(drag, Some(Drag::Strip(_))) || self.areas.strip.contains(&p))
         {
-            return self.strip_cursor(kind, p, window.modifiers());
+            return self.strip_cursor(kind, p, m, cx);
         }
         if self.areas.keys.contains(&p) {
             return Some(CursorStyle::PointingHand);
@@ -562,7 +574,7 @@ impl PianoRoll {
             _ => match self.hit(p) {
                 Some((_, Part::Body)) => Some(CursorStyle::OpenHand),
                 Some(_) => Some(CursorStyle::ResizeLeftRight),
-                None if self.draws(window.modifiers()) => Some(CursorStyle::Crosshair),
+                None if self.draws(m, cx) => Some(CursorStyle::Crosshair),
                 None => None,
             },
         }

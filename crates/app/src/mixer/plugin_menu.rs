@@ -798,7 +798,7 @@ impl PluginMenu {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // Other rows can be there since this one was drawn.
                 let (row, catalog) = &drawn;
-                if !event.modifiers().control
+                if widgets::is_primary_click(event.modifiers())
                     && let Some(index) = this.find(row, catalog, false)
                 {
                     this.choose(index, window, cx);

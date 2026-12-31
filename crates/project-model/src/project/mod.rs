@@ -24,9 +24,9 @@ use crate::project::mixing::{MainOutput, Points};
 use crate::project::takes::Members;
 use crate::{
     Automated, Bars, Bend, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
-    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, PointId,
-    SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
-    VersionId,
+    Device, FileHash, FlexMap, FlexMode, Loop, MAX_TIME, NoteId, ObjectId, PersonId, Placement,
+    PointId, SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId,
+    TrackKind, VersionId,
 };
 
 /// The loudest setting of a track, as in Logic Pro.
@@ -333,6 +333,14 @@ impl Clip {
 
     pub fn end(&self) -> Ticks {
         self.start + self.length
+    }
+
+    /// The region end including any loop with a fixed stop.
+    pub fn end_with_fixed_loop(&self) -> Ticks {
+        match self.looped {
+            Loop::Until(tick) => tick.min(MAX_TIME).max(self.end()),
+            Loop::Off | Loop::UntilNext => self.end(),
+        }
     }
 
     /// Whether it loops and has room for that. The last repeat can be cut off.
@@ -672,9 +680,10 @@ impl Placed {
     pub fn between(lane: &[Self], from: Ticks, to: Ticks) -> impl Iterator<Item = &Self> {
         let first = lane.partition_point(|placed| placed.through <= from);
         let last = lane.partition_point(|placed| placed.start < to);
-        lane[first.min(last)..last]
-            .iter()
-            .filter(move |placed| placed.end > from)
+        let placed = lane[first.min(last)..last].iter();
+        #[cfg(any(test, feature = "clip-visits"))]
+        let placed = placed.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
+        placed.filter(move |placed| placed.end > from)
     }
 }
 
@@ -706,11 +715,12 @@ impl Dirty {
 thread_local! {
     /// How many regions have been looked at.
     pub static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often the placement and loop indexes have been refreshed.
+    pub static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PASS_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

@@ -7,8 +7,11 @@ import os
 
 # Also with MOSS_DRIVE_LANGUAGE=zh-Hans, for the pictures.
 NEW, DELETE = "File > Project Alternatives > New Alternative…", "Delete"
-if os.getenv("MOSS_DRIVE_LANGUAGE") == "zh-Hans":
+EDIT = "File > Project Alternatives > Edit Alternatives…"
+CHINESE = os.getenv("MOSS_DRIVE_LANGUAGE") == "zh-Hans"
+if CHINESE:
     NEW, DELETE = "文件 > 项目备选 > 新建备选…", "删除"
+    EDIT = "文件 > 项目备选 > 编辑备选…"
 # The names that they have in this story.
 ANNA, BEN = "Demo", "Ben"
 BAR = 61_440
@@ -31,6 +34,11 @@ def sees(player, name, place):
 
 def listens(player, on):
     player.until(f"listening together {str(on).lower()} ")
+
+
+def is_slower(player, bpm):
+    text = f"慢 {bpm} BPM" if CHINESE else f"{bpm} BPM slower"
+    player.do(f'wait-for #alternative-difference "{text}" 30')
 
 
 def playhead(player):
@@ -56,8 +64,13 @@ opens(anna, "#alternative-tab-1", "Slow")
 sees(ben, ANNA, ' in "Slow"')
 anna.do("wait-for #go-there-1", "wait-idle", "shot away.png")
 ben.do("wait-for #go-there-1", "wait-idle", "shot away.png",
-       "move #alternative-tab-1", "wait-for #alternative-card", "wait-idle", "shot card.png",
-       "move 700,560", "wait-gone #alternative-card", "key space")
+       "move #alternative-tab-1", "wait-for #alternative-card 30")
+is_slower(ben, 36)
+for tempo in (90, 84):
+    anna.do("double 621,53", "key cmd-a", f"type {tempo}", "key enter",
+            f'wait-state "tempo {tempo} " 30')
+    is_slower(ben, 120 - tempo)
+ben.do("wait-idle", "shot card.png", "move 700,560", "wait-gone #alternative-card", "key space")
 ben.until("\ntransport playing true ")
 before = playhead(ben)
 opens(ben, "#go-there-1", "Slow")
@@ -81,14 +94,19 @@ listens(anna, False)
 opens(ben, "#go-there-1", "Slow")
 listens(ben, False)
 
-print("4  Anna deletes the one that Ben is in. He hears it and restores it")
+print("4  Anna deletes the one that Ben is in. He restores it in Edit Alternatives")
 opens(anna, "#alternative-tab-0", "Main")
 anna.do("right #alternative-tab-1", f'wait-for "{DELETE}"', "wait-idle", "shot menu.png",
         f'click "{DELETE}"', "wait-gone #alternative-tab-1", "wait-gone #go-there-1",
         "move 700,560", "wait-idle", "shot deleted.png")
 ben.do("wait-for #restore-alternative 30", "wait-idle", "shot deleted.png")
 assert "\nalternative Slow\n" in ben.state()
-ben.do("click #restore-alternative", "wait-gone #restore-alternative", "wait-idle",
+ben.do("wait-gone #restore-alternative 30", "move #alternative-tab-1",
+       "wait-for #alternative-card-deleted 30", "wait-idle", "shot deleted-card.png",
+       f"menu {EDIT}", "wait-for #alternative-deleted-status 30", "wait-idle", "shot deleted-list.png",
+       "size 1120,648", "wait-idle", "shot narrow-deleted-list.png",
+       "click #alternative-restore-1", "wait-gone #alternative-deleted-status 30",
+       "click #alternatives-done", "wait-gone #alternatives-done 30", "wait-idle",
        "shot restored.png")
 anna.do("wait-for #alternative-tab-1 30", "wait-for #go-there-1 30")
 

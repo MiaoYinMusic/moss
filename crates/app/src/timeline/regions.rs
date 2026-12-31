@@ -19,7 +19,7 @@ use gpui::{
 use moss_media_files::Peaks;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Placed,
-    Project, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
+    Project, TICKS_PER_SHOWN_TICK, Ticks, Track, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::Joined;
 use moss_ui_kit::words::Text;
@@ -60,6 +60,8 @@ thread_local! {
     pub(crate) static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many regions of closed stacks have been looked at to paint them.
     pub(crate) static OVERVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often a stack has been asked for the color of its bar.
+    pub(crate) static BARS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The regions as a drag shows them, in the order in which they are painted.
@@ -85,6 +87,64 @@ impl Preview {
             clips,
             by_id,
             by_track,
+        }
+    }
+
+    fn resize_open_loops(&mut self, project: &Project, other_end: &mut Option<Ticks>) {
+        if !self.clips.iter().any(|c| c.looped == Loop::UntilNext) {
+            return;
+        }
+        let resized_end = self
+            .clips
+            .iter()
+            .map(|c| c.repeats_until)
+            .max()
+            .unwrap_or(0);
+        let mut song_end = || {
+            if resized_end >= project.end() {
+                return resized_end;
+            }
+            let unchanged_end = other_end.get_or_insert_with(|| {
+                project
+                    .clips()
+                    .filter(|c| !self.by_id.contains_key(&c.id))
+                    .map(Clip::end_with_fixed_loop)
+                    .max()
+                    .unwrap_or(0)
+            });
+            resized_end.max(*unchanged_end)
+        };
+
+        // The left edges can have moved. Take resized starts from the preview.
+        for (&track, lane) in &mut self.by_track {
+            let mut unchanged = project.placed_on(track);
+            let mut through = 0;
+            for i in 0..lane.len() {
+                let clip = &mut self.clips[self.by_id[&lane[i].id]];
+                if clip.looped == Loop::UntilNext {
+                    let start = clip.start;
+                    unchanged = &unchanged[unchanged.partition_point(|c| c.start <= start)..];
+                    while let Some((first, rest)) = unchanged.split_first() {
+                        if !self.by_id.contains_key(&first.id) {
+                            break;
+                        }
+                        unchanged = rest;
+                    }
+                    let later = &lane[i + 1..];
+                    let next_resized = later.get(later.partition_point(|c| c.start <= start));
+                    let stop = unchanged
+                        .first()
+                        .map(|c| c.start)
+                        .into_iter()
+                        .chain(next_resized.map(|c| c.start))
+                        .min()
+                        .unwrap_or_else(&mut song_end);
+                    clip.repeats_until = clip.end().max(stop);
+                    lane[i].end = clip.repeats_until;
+                }
+                through = through.max(lane[i].end);
+                lane[i].through = through;
+            }
         }
     }
 
@@ -155,17 +215,27 @@ impl Workspace {
     }
 }
 
+/// The fraction down either part of the row. The lanes below keep their height on zoom.
+#[derive(Clone, Copy, Debug)]
+enum BandOffset {
+    Track(f32),
+    Lanes(f32),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
     pressed: Pt,
-    /// The same as a time and as a way from the top of the first track. The view can scroll and
-    /// zoom while the button is down.
-    corner: (f64, f32),
+    tick: f64,
+    track: Option<TrackId>,
+    /// The fallback when the starting row has no visible track by that ID.
+    row: usize,
+    offset: BandOffset,
     now: Pt,
-    has_moved: bool,
     extend: bool,
-    /// The one in which it has caught something last.
+    seeks_on_click: bool,
+    /// The view and corner at the last selection, if it has moved.
     view: Viewport,
+    last_corner: Option<(Pt, Option<TrackId>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,6 +270,8 @@ pub struct RegionDrag {
     pub copy: bool,
     pub alias: bool,
     stretch: Option<f64>,
+    /// The last end outside the selection, for a loop that reaches the end of the song.
+    pub(super) other_regions_end: Option<Ticks>,
     /// See [`Grid::goes_aside`](crate::timeline::grid::Grid::goes_aside).
     was_aside: bool,
     /// At the last movement.
@@ -246,6 +318,10 @@ impl Pasted {
 }
 
 impl RegionDrag {
+    pub(super) fn sets_fade(self) -> bool {
+        matches!(self.part, Part::Fade { .. })
+    }
+
     pub fn moves_pitch(self) -> bool {
         matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
     }
@@ -310,6 +386,10 @@ impl Timeline {
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.gesture, Some(Gesture::Band(_))) {
+            self.gesture = None;
+            cx.notify();
+        }
         let w = self.document.read(cx);
         if self.globals.has_chords_selected() {
             let ids = w.project().chords().iter().map(|c| c.id).collect();
@@ -857,7 +937,8 @@ impl Timeline {
         }
         let w = self.document.read(cx);
         self.before_drag = w.selection().clone();
-        let track = self.track_under(p, cx).or(w.selection().track);
+        let under_track = self.track_under(p, cx);
+        let track = under_track.or(w.selection().track);
         self.globals.selected = Selected::Nothing;
         if self.press_curve(event, cx) || self.press_takes(event, under, cx) {
             return;
@@ -922,17 +1003,31 @@ impl Timeline {
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
         } else {
-            if !m.shift {
+            let extend = widgets::adds_to_selection(m);
+            if !extend {
                 self.select(track, vec![], cx);
             }
             let y = f32::from(self.lane_position(p).y);
+            let row = self.row_at(y).unwrap_or(0);
+            let y = y - self.y_of_row(row);
+            let height = self.viewport.track_height();
+            let below = self.lanes_below(row);
+            let offset = if y >= height && below > 0. {
+                BandOffset::Lanes((y - height) / below)
+            } else {
+                BandOffset::Track(y / height)
+            };
             self.gesture = Some(Gesture::Band(Band {
                 pressed: p,
-                corner: (self.tick_under(p), y - self.viewport.y_of_track(0)),
+                tick: self.tick_under(p),
+                track: under_track,
+                row,
+                offset,
                 now: p,
-                has_moved: false,
-                extend: m.shift,
+                extend,
+                seeks_on_click: m.shift,
                 view: self.viewport,
+                last_corner: None,
             }));
         }
     }
@@ -946,17 +1041,18 @@ impl Timeline {
     ) -> bool {
         let w = self.document.read(cx);
         let selected = clicked.iter().all(|&id| w.is_selected(id));
+        let extend = widgets::adds_to_selection(m);
         let ids = if selected {
             w.selection().regions.clone()
         } else {
             let mut ids = w.with_partners(clicked.iter().copied());
-            if m.shift && !m.alt {
+            if extend && !m.alt {
                 ids.splice(0..0, w.selection().regions.iter().copied());
             }
             ids
         };
         self.select(Some(track), ids, cx);
-        selected && m.shift
+        selected && extend
     }
 
     fn start_region_drag(
@@ -982,6 +1078,7 @@ impl Timeline {
             copy: false,
             alias: false,
             stretch: None,
+            other_regions_end: None,
             was_aside: false,
             modifiers: event.modifiers,
             view: self.viewport,
@@ -999,20 +1096,29 @@ impl Timeline {
     }
 
     /// Where it is on the screen now, also outside of the lanes.
-    fn corner_of(&self, band: Band) -> Pt {
-        let (tick, y) = band.corner;
-        let y = px(y + self.viewport.y_of_track(0));
-        self.areas.lanes.origin + point(px(self.viewport.x_of(tick)), y)
+    fn corner_of(&self, band: Band, tracks: &[&Track]) -> (Pt, Option<TrackId>) {
+        let row = band
+            .track
+            .and_then(|id| tracks.iter().position(|t| t.id == id))
+            .unwrap_or(band.row);
+        let height = self.viewport.track_height();
+        let offset = match band.offset {
+            BandOffset::Track(fraction) => fraction * height,
+            BandOffset::Lanes(fraction) => height + fraction * self.lanes_below(row),
+        };
+        let y = self.y_of_row(row) + offset;
+        let at = self.areas.lanes.origin + point(px(self.viewport.x_of(band.tick)), px(y));
+        (at, tracks.get(row).map(|t| t.id))
     }
 
     /// Nothing for a click.
-    pub fn band_bounds(&self, band: Band) -> Option<Bounds<Pixels>> {
-        (band.has_moved).then(|| widgets::area_between(self.corner_of(band), band.now))
+    pub(super) fn band_bounds(&self, band: Band, tracks: &[&Track]) -> Option<Bounds<Pixels>> {
+        band.last_corner
+            .map(|_| widgets::area_between(self.corner_of(band, tracks).0, band.now))
     }
 
     pub fn move_band(&mut self, mut band: Band, now: Pt, cx: &mut Context<Self>) -> Band {
-        band.has_moved |= passed_threshold(band.pressed, now);
-        if !band.has_moved {
+        if band.last_corner.is_none() && !passed_threshold(band.pressed, now) {
             return band;
         }
         band.now = now;
@@ -1021,14 +1127,16 @@ impl Timeline {
         // caught with it.
         let lanes = self.areas.lanes;
         let now = now.clamp(&lanes.origin, &lanes.bottom_right());
-        let corner = self.corner_of(band);
-        let (tick, under) = (band.corner.0, self.tick_under(now));
+        let w = self.document.read(cx);
+        let tracks = w.session().visible_tracks(false);
+        let (corner, track) = self.corner_of(band, &tracks);
+        band.last_corner = Some((corner, track));
+        let (tick, under) = (band.tick, self.tick_under(now));
         let from = tick.min(under).floor() as Ticks;
         let to = tick.max(under).ceil() as Ticks;
         let (top, bottom) = (corner.y.min(now.y), corner.y.max(now.y));
         let mut ids = vec![];
-        let w = self.document.read(cx);
-        for (row, t) in w.session().visible_tracks(false).iter().enumerate() {
+        for (row, t) in tracks.iter().enumerate() {
             let lane = self.lane_bounds(row);
             if lane.top() < bottom && lane.bottom() > top {
                 if w.session().closed(t.id, false) {
@@ -1044,7 +1152,7 @@ impl Timeline {
                 }
             }
         }
-        let track = self.track_under(corner, cx).or_else(|| {
+        let track = track.or_else(|| {
             ids.first()
                 .and_then(|id| w.project().clip(*id))
                 .map(|c| w.session().visible_parent(c.track, false))
@@ -1058,11 +1166,15 @@ impl Timeline {
     }
 
     pub fn release_band(&mut self, band: Band, cx: &mut Context<Self>) {
-        // It can have scrolled under a still pointer.
-        if band.view != self.viewport {
-            self.move_band(band, band.now, cx);
-        }
-        if band.extend && !band.has_moved {
+        if let Some(last_corner) = band.last_corner {
+            let changed = band.view != self.viewport || {
+                let tracks = self.document.read(cx).session().visible_tracks(false);
+                self.corner_of(band, &tracks) != last_corner
+            };
+            if changed {
+                self.move_band(band, band.now, cx);
+            }
+        } else if band.seeks_on_click {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),
                 cx,
@@ -1216,14 +1328,10 @@ impl Timeline {
                         if c.kind == TrackKind::Audio {
                             shown.stretch *= ratio;
                         }
-                        shown.repeats_until = if c.looped == Loop::Off {
-                            shown.end()
-                        } else {
-                            shown.end().max(c.repeats_until)
-                        };
                     } else {
-                        trim(&mut shown, project, delta, drag.part == Part::Left)
+                        trim(&mut shown, project, delta, drag.part == Part::Left);
                     }
+                    shown.repeats_until = shown.end_with_fixed_loop();
                 }
                 Part::Loop => {
                     // It stops at the next region, and does not play over it.
@@ -1274,6 +1382,10 @@ impl Timeline {
             preview.push(shown);
         }
         self.preview = Preview::new(preview);
+        if matches!(drag.part, Part::Left | Part::Right) {
+            self.preview
+                .resize_open_loops(project, &mut drag.other_regions_end);
+        }
         drag
     }
 
@@ -1517,11 +1629,6 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
         c.length = (c.to_timeline(end) - c.start).max(1);
         c.source_end = end;
     }
-    c.repeats_until = if c.looped == Loop::Off {
-        c.end()
-    } else {
-        c.repeats_until.max(c.end())
-    };
 }
 
 /// The lowest and the highest sample in each of `count` parts of a region. `None` if one of

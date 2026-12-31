@@ -666,6 +666,121 @@ fn a_faster_tempo_does_not_carry_a_punch_past_its_end() {
     }
 }
 
+#[test]
+fn a_new_region_covers_the_next_one_only_until_the_stop_in_the_old_tempo() {
+    use moss_project_model::{OverlappingAudio, UndoScope};
+
+    // Starting at 0.32 bars makes the stop at 8.08 reach 10.67 at 160 bpm.
+    let start = 8 * BAR / 25;
+    let stopped = 8 * BAR + 2 * BAR / 25;
+    let end = 32 * BAR / 3;
+    for bars in [1, 3] {
+        let (mut editor, track) = editor();
+        let old = add_old(&mut editor, track, 8 * BAR, bars);
+        let frames = ((stopped - start) as u64 * BAR_FRAMES).div_ceil(BAR as u64);
+        let mut take = written(track, start, frames);
+        take.facts.until = Some((stopped as f64, 0));
+        take.facts.overlapping = OverlappingAudio::NewRegion;
+        editor.set_bpm(Bpm::new(160.).unwrap()).unwrap();
+        let old_before = clip(&editor, old);
+        let before = heard(&editor, track);
+        land(&mut editor, &take).unwrap();
+
+        let old_end = old_before.end();
+        let mut expected = vec![(start, stopped, true), (stopped, old_end, false)];
+        if old_end < end {
+            expected.push((old_end, end, true));
+        }
+        assert_eq!(heard(&editor, track), expected);
+        assert_eq!(clip(&editor, old), old_before);
+        editor.undo(UndoScope::Edits).unwrap();
+        assert_eq!(heard(&editor, track), before);
+        editor.redo(UndoScope::Edits).unwrap();
+        assert_eq!(heard(&editor, track), expected);
+        editor.mute_clips(&[old], true).unwrap();
+        assert_eq!(heard(&editor, track), [(start, end, true)]);
+    }
+}
+
+#[test]
+fn a_new_region_needs_a_displayed_tick_of_singing_to_cover_the_next_one() {
+    use moss_project_model::OverlappingAudio;
+
+    let stopped = 8 * BAR;
+    let barely_faster = 120. * (stopped + TICKS_PER_SHOWN_TICK / 2) as f64 / stopped as f64;
+    for bpm in [barely_faster, 160.] {
+        for overlap in [0, TICKS_PER_SHOWN_TICK - 1, TICKS_PER_SHOWN_TICK] {
+            let (mut editor, track) = editor();
+            let begins = stopped - overlap;
+            let old = add_old(&mut editor, track, begins, 3);
+            let mut take = written(track, 0, 8 * BAR_FRAMES);
+            take.facts.overlapping = OverlappingAudio::NewRegion;
+            editor.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+            let old_end = clip(&editor, old).end();
+            land(&mut editor, &take).unwrap();
+
+            let resumes = if overlap < TICKS_PER_SHOWN_TICK {
+                begins
+            } else {
+                stopped
+            };
+            assert_eq!(
+                heard(&editor, track),
+                [(0, resumes, true), (resumes, old_end, false)],
+                "{bpm} bpm, overlap of {overlap} ticks"
+            );
+        }
+    }
+}
+
+#[test]
+fn rounding_the_stop_does_not_drop_a_displayed_tick_of_overlap() {
+    use moss_project_model::OverlappingAudio;
+
+    let (mut editor, track) = editor();
+    let stopped = 8 * BAR + 1;
+    let starts = stopped - TICKS_PER_SHOWN_TICK;
+    let old = add_old(&mut editor, track, starts, 8);
+    let frames = (stopped as u64 * BAR_FRAMES).div_ceil(BAR as u64);
+    let mut take = written(track, 0, frames);
+    take.facts.until = Some((stopped as f64, 0));
+    take.facts.overlapping = OverlappingAudio::NewRegion;
+    editor.set_bpm(Bpm::new(360.).unwrap()).unwrap();
+    let old_end = clip(&editor, old).end();
+    land(&mut editor, &take).unwrap();
+
+    // The cut has to fall on a source tick, three song ticks apart at this tempo.
+    let cut = stopped - 1;
+    assert_eq!(
+        heard(&editor, track),
+        [(0, cut, true), (cut, old_end, false)]
+    );
+}
+
+#[test]
+fn a_new_region_leaves_the_repeats_after_the_stop_in_the_old_tempo() {
+    use moss_project_model::{Loop, OverlappingAudio};
+
+    let (mut editor, track) = editor();
+    let old = add_old(&mut editor, track, 8 * BAR, 1);
+    add_old(&mut editor, track, 12 * BAR, 1);
+    editor.loop_clips(&[old], Loop::UntilNext).unwrap();
+    let start = 8 * BAR / 25;
+    let stopped = 8 * BAR + 2 * BAR / 25;
+    let frames = ((stopped - start) as u64 * BAR_FRAMES).div_ceil(BAR as u64);
+    let mut take = written(track, start, frames);
+    take.facts.until = Some((stopped as f64, 0));
+    take.facts.overlapping = OverlappingAudio::NewRegion;
+    editor.set_bpm(Bpm::new(160.).unwrap()).unwrap();
+    land(&mut editor, &take).unwrap();
+
+    assert_eq!(clip(&editor, old).repeats_until, 12 * BAR);
+    let spans = heard(&editor, track);
+    assert_eq!(spans[0], (start, stopped, true));
+    assert_eq!(spans[1].0, stopped);
+    assert!(spans[1..].iter().all(|span| !span.2));
+}
+
 /// Eight bars were sung at 120, and somebody else changes the tempo shortly before they land or
 /// shortly after it. An older region of three bars begins at `begins`. Returns what is heard, the
 /// older region, how many takes it has, and where the recording ends.

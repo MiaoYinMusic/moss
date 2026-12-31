@@ -4,7 +4,6 @@
 use super::library::{self, Listed};
 use super::stage::sketch;
 use super::*;
-use crate::commands::as_mac;
 use crate::file_dialogs::ask;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use gpui::{Focusable, ScrollStrategy, Subscription, UniformListScrollHandle, uniform_list};
@@ -396,9 +395,12 @@ impl Panel {
     ) -> bool {
         let key = &event.keystroke;
         let is_typing = self.browser.field(w, cx).is_some();
-        // On Linux, Alt belongs to a Control key.
-        let held = as_mac(key.modifiers);
-        if key.key == "enter" && held.control && !held.platform && !held.shift {
+        if cfg!(target_os = "macos")
+            && key.key == "enter"
+            && key.modifiers.control
+            && !key.modifiers.platform
+            && !key.modifiers.shift
+        {
             // As in lists of the Mac, the menu of what is chosen.
             let all = library::list(cx);
             if let Some(n) = self.loaded(&all) {
@@ -639,6 +641,32 @@ impl Panel {
             form.category = category;
             cx.notify();
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(in crate::effect_panel) fn preset_selection_menu(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.wave.page != Page::Presets {
+            return false;
+        }
+        let all = library::list(cx);
+        if let Some(n) = self.loaded(&all) {
+            let place = self.shown(&all, cx).iter().position(|it| *it == n);
+            let at = self.below(place.unwrap_or(0), &all, cx);
+            let list = self.browser.scroll.0.borrow().base_handle.bounds();
+            let origin = self
+                .rings
+                .as_ref()
+                .map_or(Pos::default(), |rings| rings.read(cx).origin.get());
+            let viewport = gpui::Bounds::new(Pos::default(), window.viewport_size());
+            let at = crate::app_menu::menu_position(at + origin, list.intersect(&viewport));
+            self.open_preset_menu(&all[n].preset, at - origin, cx);
+            self.show_mark();
+        }
+        true
     }
 
     fn open_preset_menu(&mut self, preset: &InstrumentPreset, at: Pos, cx: &mut Context<Self>) {
@@ -1081,8 +1109,7 @@ impl Panel {
                     .tooltip(widgets::tip(why))
             })
             .on_click(cx.listener(move |p, event: &gpui::ClickEvent, w, cx| {
-                // With this key it is the click of the right button.
-                if !event.modifiers().control {
+                if widgets::is_primary_click(event.modifiers()) {
                     p.load_preset(&wanted, w, cx);
                 }
             }))

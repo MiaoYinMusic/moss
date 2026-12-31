@@ -35,7 +35,7 @@ To try Moss without touching your usual settings, give it a separate profile fol
 
 Copies of Moss built from different versions may refuse to work together. Ask your collaborator which version they run. Moss shows it in **Settings → General**, as in "This is Moss 0.2.14". `moss --version` prints the version and the commit. Then check out that release before you build, for example `git checkout v0.2.14`.
 
-Releases up to and including 0.2.6 do not build on Linux. The menus in the window and the Linux keys came with 0.2.14. Sharing a project with a Mac is not available on Linux yet.
+Releases up to and including 0.2.6 do not build on Linux. The menus in the window came with 0.2.14. Sharing a project with a Mac is not available on Linux yet.
 
 ## Real-time audio priority
 
@@ -68,18 +68,9 @@ Some setups have WirePlumber create a placeholder output called **Dummy Output**
 
 ## Menus
 
-The menus are in a row at the top of the window. Click one, or press F10 and use the arrow keys, Enter and Esc. What a Mac shows in a submenu stands in the menu itself, with the name of the submenu in front, such as **Takes > Show/Hide Takes**. The other keys are in [Key commands](key-commands.md).
+The menus are in a row at the top of the window. Click one, or press F10 and use the arrow keys, Enter and Esc. Alt with the underlined letter opens a menu, too, such as Alt+F for File. Alt alone does not, because many desktops move windows with it. What a Mac shows in a submenu stands in the menu itself, with the name of the submenu in front, such as **Takes > Show/Hide Takes**. The other keys and the mouse gestures are in [Key commands](key-commands.md). They are the same on Windows and Linux.
 
 Where these pages quote “this Mac”, Moss on Linux says “this computer”.
-
-## Command-click is Super-click
-
-Mouse gestures that use Command on a Mac use the Super key (the Windows or logo key) on Linux. Moss does not move them to Ctrl, because Ctrl-click already means something else in Moss.
-
-- Super-click a track header or a channel strip name to add it to the selection or remove it.
-- In the Piano Roll, Super-click empty space to draw a note. Hold Super to switch between Pencil and Pointer.
-
-Many desktops reserve Super for their own shortcuts, so these gestures may not reach Moss. Use Shift-click to select a range, and choose Pencil in the Piano Roll toolbar to draw.
 
 ## Check by hand
 

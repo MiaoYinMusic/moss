@@ -60,7 +60,9 @@ pub use edit::{
 pub use editor::{
     Clock, EditError, Editor, Kept, Landed, Look, ReadAlternative, Settled, ToSettle,
 };
-pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
+pub use history::{
+    HistoryEntry, HistoryObject, HistorySlot, HistoryWrites, LeftOut, StepAction, UndoScope,
+};
 pub use playback::freeze_key::{FreezeKey, LONGEST_TAIL_SECONDS};
 pub use playback::instrument_renders::{Fit, RenderJob};
 pub use playback::print_until::{PRINT_RINGS_ON, PrintUntil};
@@ -68,8 +70,6 @@ pub use playback::track_renders::{
     NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
 };
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
-#[cfg(any(test, feature = "clip-visits"))]
-pub use project::CLIP_VISITS;
 pub use project::arrangement::{Marker, SongSection};
 pub use project::audio_files::AudioFile;
 pub use project::automation_curve::{
@@ -88,6 +88,8 @@ pub use project::value::{
     Automated, BuiltIn, ControlKind, Device, Field, Loop, Plugin, PluginFormat, PluginKey, Tap,
     TrackKind, Value,
 };
+#[cfg(any(test, feature = "clip-visits"))]
+pub use project::{CLIP_VISITS, LOOP_REFRESHES};
 pub use project::{
     Clip, Control, Dirty, DragMode, FadeType, Hold, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB,
     MIN_VOLUME_DB, Note, Person, Placed, Project, Recording, RenderFingerprint, Slot, Source,
@@ -104,7 +106,7 @@ pub use time::key::{KeySignature, Keys, NoteName};
 pub use time::tempo::TempoMap;
 pub use time::{
     Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
-    TimeSignature,
+    TimeSignature, Weight,
 };
 
 #[cfg(test)]

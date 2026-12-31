@@ -1954,6 +1954,86 @@ fn the_metronome_marks_bars_and_follows_a_new_signature() {
     );
 }
 
+/// The frame and the level of every click, and whether it has the pitch of a bar.
+fn accents(audio: &[f32]) -> Vec<(usize, f32, bool)> {
+    let of_bar = crossings(audio, clicks(audio)[0]);
+    (clicks(audio).into_iter())
+        .map(|frame| {
+            let is_bar = crossings(audio, frame) == of_bar;
+            // A click begins at its full level.
+            (frame, audio[frame * 2], is_bar)
+        })
+        .collect()
+}
+
+#[test]
+fn the_metronome_accents_the_groups_of_six_eight_and_twelve_eight() {
+    let half = FRAMES_PER_BEAT / 2;
+    let (strong, medium, weak) = ((0.25, true), (0.25, false), (0.125, false));
+    for beats in [6, 9, 12] {
+        let mut rig = metronome_rig(RATE, 125.0, (beats, 8));
+        let heard = accents(&rig.run(2 * usize::from(beats) * half, 333));
+        let due = (0..2 * usize::from(beats)).map(|n| {
+            let (level, is_bar) = match n % usize::from(beats) {
+                0 => strong,
+                3 | 6 | 9 => medium,
+                _ => weak,
+            };
+            (n * half, level, is_bar)
+        });
+        assert_eq!(heard, due.collect::<Vec<_>>(), "{beats}/8");
+    }
+    // All others have two kinds of clicks, and the same level for both.
+    for (beats, unit) in [(4, 4), (3, 4), (3, 8), (5, 8), (7, 8)] {
+        let per_beat = FRAMES_PER_BEAT * 4 / usize::from(unit);
+        let mut rig = metronome_rig(RATE, 125.0, (beats, unit));
+        let heard = accents(&rig.run(2 * usize::from(beats) * per_beat, 333));
+        let due = (0..2 * usize::from(beats))
+            .map(|n| (n * per_beat, 0.25, n.is_multiple_of(beats.into())));
+        assert_eq!(heard, due.collect::<Vec<_>>(), "{beats}/{unit}");
+    }
+}
+
+#[test]
+fn a_cycle_and_a_count_in_from_the_middle_of_a_bar_keep_the_accents_of_six_eight() {
+    let eighth = BEAT / 2;
+    let levels = |audio: &[f32]| -> Vec<f32> {
+        let heard = clicks(audio);
+        let due: Vec<_> = (0..heard.len()).map(|n| n * FRAMES_PER_BEAT / 2).collect();
+        assert_eq!(heard, due);
+        heard.iter().map(|frame| audio[frame * 2]).collect()
+    };
+    // From the third eighth of a bar to the third one of the next.
+    let mut rig = metronome_rig(RATE, 125.0, (6, 8));
+    rig.send(Message::Loop(Some((2 * eighth, 8 * eighth))));
+    rig.send(Message::Seek(2 * eighth));
+    let lap = [0.125, 0.25, 0.125, 0.125, 0.25, 0.125];
+    let audio = rig.run(6 * FRAMES_PER_BEAT, 512);
+    assert_eq!(levels(&audio), [lap, lap].concat());
+
+    // One bar before the fifth eighth of the second bar, and on into the song.
+    let mut song = notes_plan(&[]);
+    song.bars.set(0, signature(6, 8));
+    let mut rig = Rig::new(song);
+    rig.send(Message::Metronome(true));
+    rig.send(Message::Record(10 * eighth, 1));
+    let audio = rig.run(4 * FRAMES_PER_BEAT, 512);
+    assert_eq!(
+        levels(&audio),
+        [0.125, 0.125, 0.25, 0.125, 0.125, 0.25, 0.125, 0.125]
+    );
+
+    // After a bar of 4/4, it counts in as the 6/8 that is recorded.
+    let mut song = notes_plan(&[]);
+    song.bars.set(4 * BEAT, signature(6, 8));
+    let mut rig = Rig::new(song);
+    rig.send(Message::Record(4 * BEAT, 1));
+    let audio = rig.run(3 * FRAMES_PER_BEAT, 512);
+    assert_eq!(levels(&audio), [0.25, 0.125, 0.125, 0.25, 0.125, 0.125]);
+    let is_bar: Vec<_> = accents(&audio).iter().map(|click| click.2).collect();
+    assert_eq!(is_bar, [true, false, false, false, false, false]);
+}
+
 #[test]
 fn the_metronome_is_silent_when_off_or_stopped() {
     let mut rig = metronome_rig(RATE, 125.0, (4, 4));
@@ -2389,6 +2469,7 @@ fn bus_cost() {
     }
 }
 
+mod helpers;
 mod note_path;
 mod punch;
 mod routing;

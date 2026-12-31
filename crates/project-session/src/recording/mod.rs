@@ -200,14 +200,20 @@ impl Recording {
         self.live = Some(live);
         (core.keyboards).set_transpose(core.preferences.keyboard_transpose);
         if let Some(folder) = core.unfinished_folder() {
-            let landed;
-            (self.interrupted, landed) = recovery::find(&folder, &core.editor);
-            if !landed.is_empty()
+            let scan = recovery::find(&folder, &core.editor);
+            self.interrupted = scan.recordings;
+            if scan.unreadable {
+                core.notice(
+                    "Moss could not read all interrupted recordings. The files stay in the project. \
+                     Reopen the project to try again.",
+                );
+            }
+            if !scan.landed.is_empty()
                 && let Some(folder) = core.editor.folder()
             {
                 folder.doubt_the_disk();
             }
-            for (path, take) in landed {
+            for (path, take) in scan.landed {
                 self.copies.landed(core, Some(&path), take.file);
             }
         }
@@ -1097,7 +1103,9 @@ impl Recording {
     }
 
     fn keep(&mut self, core: &mut Core, path: &Path, mut text: String) {
-        if let Some(kept) = recovery::look_at(path, &core.editor) {
+        // It is offered although its note cannot be read now. To recover it, that has to work.
+        let look = |read| recovery::look_at(path, &core.editor, read);
+        if let Ok(Some(kept)) = look(Unfinished::read).or_else(|_| look(Unfinished::without_note)) {
             text = format!("{text} {KEPT}");
             self.interrupted.push(kept);
             core.changed.recording = true;
@@ -1334,6 +1342,8 @@ impl Recording {
         if on {
             // It can have gone since the last tick.
             self.look_at_input(core);
+            // An armed track has used it until now.
+            self.tested.get_mut().fill(0.0);
         }
         self.is_testing = on;
         if !on {
@@ -1372,6 +1382,11 @@ impl Recording {
         let mut tested = self.tested.borrow_mut();
         let silence = vec![0.0; tested.len()];
         std::mem::replace(&mut tested, silence)
+    }
+
+    pub fn tested_buffers(&self) -> Option<u64> {
+        let buffers = self.input.as_ref().map_or(0, AudioInput::buffers);
+        self.is_testing.then_some(buffers)
     }
 
     /// The highest level that an armed track got from its input since the last call, left
@@ -1525,7 +1540,6 @@ impl Recording {
         core.changed.devices = true;
         let is_recording = !self.running.audio.is_empty() || !self.finishing.audio.is_empty();
         let is_needed = self.is_testing || self.has_monitors() || !core.mix.armed.is_empty();
-        self.is_testing = false;
         // With another sample rate, a device is lost for a moment only. The call says by
         // itself when it has ended.
         let is_wanted = is_needed || self.talking.is_some();
@@ -1582,7 +1596,11 @@ impl Recording {
                 device,
                 voice: None,
             });
-            if let Err(error) = self.fit_input(core) {
+            // A test that waits for a lost input does not keep the call from another one.
+            let is_testing = std::mem::take(&mut self.is_testing);
+            let result = self.fit_input(core);
+            self.is_testing = is_testing;
+            if let Err(error) = result {
                 self.talking = None;
                 return Err(error);
             }

@@ -7,7 +7,7 @@
 **Click + above the track headers or press ⌥⌘N, choose a card and click Create.** The new tracks go below the selected track. One ⌘Z removes all of them, with their instruments. A song without tracks shows the same cards in the Tracks area. The [key commands](../guide/key-commands.md) choose and create without the mouse.
 
 - **Instrument** lists Moss’s own instruments and your plug-ins, with the same [stars and groups](instruments-and-routing.md#favorites-and-plug-in-groups) as the slot menu. Type to search. Leave it at Empty to choose later. A single new instrument opens its window.
-- **Input** shows what the input device in Settings offers. If you leave it alone, the track follows Settings. If the input that you chose is gone when you click Create, Moss makes no track and says so.
+- **Input** shows what the input device in Settings offers. Settings → Audio → Test Input shows the level of each one, and says what to check if none of them moves. If you leave it alone, the track follows Settings. If the input that you chose is gone when you click Create, Moss makes no track and says so.
 - **Details** has the name, color, output, number of tracks, Input Monitoring and Record Enable. Moss remembers on this Mac whether it is unfolded. An output that you chose there, Input Monitoring and Record Enable do not count while Details is folded. The output of a bus is on its card.
 - **Several tracks at once** can be up to 64. Tracks called Vocal become Vocal 1, Vocal 2 and so on. Audio tracks get inputs side by side. If there are too few, Moss says so. The other tracks then follow the input in Settings, and Input Monitoring and Record Enable stay off for them.
 
@@ -39,7 +39,7 @@
 - Stereo Out always exists. You cannot delete it. Tracks without an explicit output feed the nearest enclosing Summing Stack or, outside one, Stereo Out.
 - Mute silences all three kinds of send.
 - Each track has up to 8 sends. As in Logic, new sends start at −∞.
-- **Routing cannot form a loop.** Moss rejects the edit. If simultaneous edits complete a loop, Moss breaks it at one point by a fixed rule. Once the server order arrives, Moss rolls back the later step and tells its author.
+- **Routing cannot form a loop.** When you add a send or change its destination in the Mixer, Moss skips other linked strips that would form a loop. Moss rejects the edit if the strip you click would form a loop. If simultaneous edits complete a loop, Moss breaks it at one point by a fixed rule. Once the server order arrives, Moss rolls back the later step and tells its author.
 - Delete a bus and the tracks feeding it switch to the nearest enclosing Summing Stack or to Stereo Out. Sends to the bus fall silent. Undo restores both.
 - **Solo** affects only you. Moss keeps paths downstream from the soloed track and upstream paths that feed it. Solo a vocal and you still hear its reverb. Solo the reverb and you hear only the reverb.
 - Delay compensation follows each path. Where signals meet, earlier arrivals wait for later ones.

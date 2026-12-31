@@ -143,6 +143,31 @@ fn a_slice_that_begins_quietly_does_not_cut_the_one_before() {
 }
 
 #[test]
+fn a_slice_can_take_over_before_another_note_steals_it() {
+    let file = sample(1, 96000, |i| if i < 100 { 0. } else { 0.5 });
+    for moves_start in [false, true] {
+        let mut kit = slices(&file);
+        let mut quiet = sample(2, 48000, |_| 0.);
+        quiet.0.zone.keys = (60, 60);
+        kit.push(quiet);
+        let mut knobs = vec![(2040, 2.), (2015, 1.)];
+        let next = if moves_start {
+            let zone = &mut kit[1].0.zone;
+            zone.start = 0;
+            // Half velocity adds 50% to Start, which puts it back at the seam.
+            knobs.push((7044, -100.));
+            event(6000, 37, On { velocity: 0.5 })
+        } else {
+            on(6000, 37)
+        };
+        let notes = [on(0, 36), next, on(6000, 60)];
+        let x = play(&knobs, kit, 6400, &notes);
+        assert_eq!(x[5999], 0.5, "{moves_start}");
+        assert!(x[6000..].iter().all(|x| *x == 0.), "{moves_start}");
+    }
+}
+
+#[test]
 fn a_slice_alone_does_not_play_the_next_hit() {
     let file = hits();
     for n in 0..15 {
@@ -164,6 +189,39 @@ fn layers_of_one_note_spare_each_other() {
     let both = vec![layer(1, 0.25), layer(2, 0.5)];
     let x = play(&[], both, 4000, &[on(0, 60), on(2000, 60)]);
     assert_eq!((x[1000], x[3000]), (0.75, 0.75));
+}
+
+#[test]
+fn a_same_frame_release_loses_its_place_before_a_held_key() {
+    let layer = |key, level| {
+        let mut zone = sample(key, 48000, |_| level);
+        zone.0.zone.keys = (key, key);
+        zone.0.zone.root = key;
+        zone
+    };
+    let kit = vec![layer(60, 0.25), layer(62, 0.5), layer(64, 1.)];
+    let notes = [on(0, 60), on(0, 62), off(0, 62), on(0, 64)];
+    let x = play(&[(2015, 2.)], kit, 512, &notes);
+    assert_eq!(x[511], 1.25);
+}
+
+#[test]
+fn a_later_key_chokes_only_its_group_in_the_same_frame() {
+    let layer = |id, key, group, level| {
+        let mut zone = sample(id, 48000, |_| level);
+        zone.0.zone.keys = (key, key);
+        zone.0.zone.root = key;
+        zone.0.zone.choke = group;
+        zone
+    };
+    let kit = vec![
+        layer(1, 60, 1, 0.25),
+        layer(2, 60, 0, 0.5),
+        layer(3, 62, 1, 1.),
+        layer(4, 62, 1, 2.),
+    ];
+    let x = play(&[], kit, 512, &[on(0, 60), on(0, 62)]);
+    assert_eq!(x[511], 3.5);
 }
 
 #[test]

@@ -111,15 +111,31 @@ fn command_plus_and_minus_zoom_sideways_but_not_while_typing(cx: &mut TestAppCon
     assert_eq!(r.view(), before);
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_wheel_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let p = r.at(2 * BAR, 1);
+    let tick = r.tick_at(p);
+    let before = r.view().ticks_per_px();
+    r.scroll(p, point(px(0.), px(30.)), Modifiers::control());
+    let after = r.view().ticks_per_px();
+    assert!(after < before);
+    assert!((r.tick_at(p) - tick).abs() < 0.01);
+    r.scroll(p, point(px(0.), px(-30.)), ZOOM);
+    assert!((r.view().ticks_per_px() - before).abs() < 0.001);
+}
+
 #[gpui::test]
 fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let [horizontal, vertical] = match cfg!(target_os = "linux") {
-        true => [
+    let [horizontal, vertical] = if cfg!(target_os = "macos") {
+        ["⌘← ⌘→ or ⌘− ⌘+. Hold ⌃⌥", "⌘↑ ⌘↓"]
+    } else {
+        [
             "Ctrl+Left Ctrl+Right or Ctrl+− Ctrl++. Hold Ctrl+Alt",
             "Ctrl+Up Ctrl+Down",
-        ],
-        false => ["⌘← ⌘→ or ⌘− ⌘+. Hold ⌃⌥", "⌘↑ ⌘↓"],
+        ]
     };
     let horizontal: &str =
         format!("Zoom Horizontal   {horizontal} and drag around an area, or click to go back")

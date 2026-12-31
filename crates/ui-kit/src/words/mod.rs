@@ -66,7 +66,7 @@ const CLOSED: [&str; 12] = [
     "place",
 ];
 
-/// What this computer is called: “Mac”, or “computer” on Linux.
+/// What this computer is called: “Mac”, or “computer” elsewhere.
 const THIS_COMPUTER: &str = "computer";
 
 /// Among how many texts of a message stay English: so many that it is another message.
@@ -1432,6 +1432,26 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             let said = table.say("", english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn why_a_move_waits_names_main_in_chinese_and_keeps_given_names() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "Ben is recording, and has made an edit in Main that does not fit together \
+                 with another one. Wait until they stop, and try again.",
+                "Ben 正在录音，对方在主版本中的一项编辑和另一项编辑有冲突。请等对方录完再试。",
+            ),
+            (
+                "Ben is recording, and has made an edit in “Main” that does not fit together \
+                 with another one. Wait until they stop, and try again.",
+                "Ben 正在录音，对方在“Main”中的一项编辑和另一项编辑有冲突。请等对方录完再试。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
         }
     }
 

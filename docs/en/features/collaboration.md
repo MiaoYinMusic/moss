@@ -85,11 +85,15 @@ If somebody deletes the alternative that you have open, Moss tells you who it wa
 
 A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time. It works only in Main, not in another [alternative](../guide/key-commands.md#project-alternatives). There, both halves are gray and say why when you rest the pointer on them.
 
-When somebody chooses Together, idle collaborators join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
+When somebody chooses Together, idle collaborators in Main join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If everyone else online is outside Main, you can still turn on Together. Its tip says that nobody else is in Main. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
 
 You can choose Together at the same moment as your collaborator, or one after the other: a click on the half that is lit changes nothing, so you both end up together. Others join automatically only when someone chooses Together. If you choose Alone, you stay out until somebody chooses Together again.
 
 While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. Ending a recording with R never starts the others. If they play, you join them. If they stand still, you play on alone, and nobody else hears it. Together stays lit meanwhile, and you are back in it as soon as you stop or somebody else in Together plays. If you stop while the others are already playing, you join them at the next start.
+
+While you wait for the next start, a jump moves only your playhead. Once everyone in Together has stopped, a jump moves all their playheads.
+
+If you were alone in Together, your playback goes with you when you return after recording. The next person to join hears it. If another listener drops out, Moss gives them six seconds to return. If you lose your connection while others are in Together or still coming back, you keep listening alone after you reconnect. You return to Together when you stop or someone else plays there.
 
 The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. In a narrow window, a number can stand for the faces. People has the same two halves.
 

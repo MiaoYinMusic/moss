@@ -102,9 +102,10 @@
 - `write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。
 - 用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），插件用 0 到 1。
 - 选项全是数字时，旋钮和自动化都只收文字，如 Octave B 的 `"+1"` 或 Unison 的 `"2"`。`read knobs` 的 `value` 和 `fixed` 是从 0 起的序号，写回时用选项文字。
-- `read automation` 和 `returns_to` 的 `value` 可直接写回。个别位置无法用旋钮读数或声像百分比写回，复制时用该点的 `exact` 代替 `value`。
+- 复制时用 `read automation` 或 `returns_to` 的 `value`。有 `exact` 时，用它复制旋钮或声像的精确位置。
+- 列表中的选项如果需要较新版本的 Moss，回复会给出 `unknown`，并用 `exact` 给出原始位置。原始位置超出最后一个已知选项时，整次写入会被拒绝。请用较新版本的 Moss 复制。
 - 各点之间按控件行程连直线。要让通往下一点的线弯曲，在第三项给出 −1 到 1 的弯曲度，如 `["5", -60, 0.5]`。大于 0 时先快后慢，小于 0 时先慢后快。线弯曲的点在 `read automation` 里带 `bend`。静音在各点直接切换，不接受弯曲度。
-- 同一位置的两个值表示跳变。静音从该点起用 4 毫秒渐弱，音量到 −96 dB 就无声。写在 `to` 的点落在它前面 1/16 tick。到 `to` 默认回到原曲线，`keep_last:true` 则保持末值，直到后面已有的下一个点。若到 `to` 时的值不同于末值，答复的 `returns_to` 给出 `at` 和 `value`。
+- 同一位置的两个值表示跳变。静音从该点起用 4 毫秒渐弱，音量到 −96 dB 就无声。写在 `to` 的点落在它前面 1/16 tick。到 `to` 默认回到原曲线或固定设置，`keep_last:true` 则保持末值，直到后面已有的下一个点。若到 `to` 时的值不同于末值，答复的 `returns_to` 会说明回到什么值，并用 `at` 给出位置。
 - 按范围删除保留范围外的曲线，不含 `to`。若只剩这次删除或原来写这一段时补的边界点且值相同，推子或旋钮改用该固定值，释放曲线。
 - 删掉一条曲线用 `delete_automation`，只给 `target`，其余曲线继续走。返回剩余点数 `points_on_curve`。`thin_automation` 的 `tolerance` 是全程的百分比（0 到 100）。选项和开关用零容差。
 - 乐器轨上的插件参数曲线随片段保存，归乐器所有者。循环的各遍共用曲线。要写入或按范围删除，先关循环，用 `copy_regions` 做出独立的各遍。删除自动化时被锁的点原样保留，`left_out` 列出片段和所有者。
@@ -231,6 +232,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 
 - `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。即使已有其他区域，`add_zone` 仍覆盖 C-2 到 G8（MIDI 0–127）。根音为 C3（60），导入的文件用听到的音高。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。`loop_in_release` 让循环在松键后继续，`back_and_forth` 让循环来回播放，这时没有渐变。`crossfade_seconds` 需要文件在循环以外有这么长。播放头处听到的是“切片”模式时，移动共享边缘也会修剪相邻采样区域。
 - `add_round_robin` 给一个 `zone` 再加一份轮流播放的录音，来源给 `region`、`recording` 或 `path`。音分、增益和声像先和这个区域相同。`read zones` 里它排在这个区域后面，带 `round_robin_of`。用 `set_zone` 改它的修剪、循环、音分、增益和声像。根音、键位、力度、专用组和切片属于第一份录音，对它用 `remove_zone` 会一起移除，并列在 `round_robins` 里。
+- 给 `path` 时，单独发 `add_zone` 或 `add_round_robin`，用 `job` 查询。文件不存在时，任务会报出路径，不添加采样。
 - `find_loop` 听一个 `zone`，在平稳的部分设好循环和渐变。设好循环时会关闭来回播放。`map_by_pitch` 听一个 `slot` 的全部采样，设好根音和音分，键位分界放在正中间。轮流播放的录音用音分和它的区域对准音高。两个都单独发，用 `job` 查询。找不到时说明原因，不做任何更改。
 - `slice_zone` 给 `zone` 和切法。用 `by:"equal"` 加 `count`，`by:"transients"` 加 `sensitivity`（0–100），`by:"beats"` 加 `division` 和可选的 `tempo`，或 `by:"frames"` 加 `frames` 列表。帧数从文件开头算，采样率 48 kHz。省略 `first` 时，Moss 从 C1 起找能放下所有切片的最低空闲位置。找不到就不做任何更改。若要共用琴键，请指定 `first`，否则请重新分配其他采样的琴键或移除其他采样。`mapping` 选 `chromatic`、`white` 或 `black`。返回每片的 ID、琴键和起止帧。键位与别的采样重叠时会有 `shares_keys_with_other_samples`。范围改变的区域会失去循环。
 - 单独改一处用 `set_zone`，给 `key`、`insert_frame`、`border_frame` 或 `join_left:true`。移动或删除切口时指定右边的切片。键已占用时两片交换。
@@ -333,7 +335,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 
 ### 模板
 
-- `save_template` 把项目现在的样子存成[模板](../guide/key-commands.md#模板)。只给 `name`，不能给路径。项目不变，`result.template` 是模板名。已有哪些模板，用 `{"kind":"templates"}` 读。
+- `save_template` 把项目现在的样子存成[模板](../guide/key-commands.md#模板)。只给 `name`，不能给路径。项目不变，`result.template` 是模板名。有插件没有交出最后的设置时，`remarks` 会写明是哪些。已有哪些模板，用 `{"kind":"templates"}` 读。
 - 已有同名模板时会拒绝。先问过用户，再给 `"replace":true`。替换不能撤销。
 - 录音时、别人的文件还在路上时，或这个模板正作为项目打开时，也会拒绝。
 - 智能体只在打开的项目里工作，不能从模板开始新项目，要由人在**文件 → 从模板新建**里选。
@@ -343,4 +345,5 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 - `import_audio` 和 `import_midi` 给 `path` 和歌曲位置 `at`，音频还可给已有的 `track`。若导入期间该轨被删，`remarks` 说明录音现在在哪条新轨。
 - 音频也可用 `paths` 代替 `path`，给 1 到 64 个文件，不给 `track`。按顺序各建一轨，同时起始。一次任务，一步撤销，有一个失败就全部不导入。`tracks` 和 `regions` 按文件顺序返回。
 - 导入 MIDI 在 `remarks` 列出略过的内容，始终在最外层末尾新建轨道，窗口里选了哪条都一样。
+- `do` 检查路径是不是绝对路径，有没有隐藏的部分。用 `job` 查询文件错误。文件不存在时，任务会报出路径，不做任何更改。
 - 只用人提供的绝对路径，文件只读，拒绝目录，原路径和解析链接后的路径里都不能有点开头的文件名或目录名。注意导入文件也会共享。

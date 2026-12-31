@@ -208,15 +208,22 @@ impl Mixing {
     fn follow(&mut self, session: &Session, cx: &mut App) {
         let held = session.held_tracks();
         let left = std::mem::replace(&mut self.held, held.clone());
-        for strip in 0..self.strips.len() {
-            let StripData {
-                track, automation, ..
-            } = self.strips[strip];
-            let track = TrackId::from_raw(track);
-            let has_curves = automation.has_curves && !automation.is_ignored;
-            if has_curves || held.contains(&track) || left.contains(&track) {
-                self.show(session, track, cx);
-            }
+        let moves = |strip: &StripData| {
+            let track = TrackId::from_raw(strip.track);
+            let has_curves = strip.automation.has_curves && !strip.automation.is_ignored;
+            has_curves || held.contains(&track) || left.contains(&track)
+        };
+        if !self.strips.iter().any(moves) {
+            return;
+        }
+        // The mute of a stack can move, and what is in it has no curve of its own.
+        let all = self.strips.iter();
+        let shown = all.filter(|strip| {
+            moves(strip) || session.silence(TrackId::from_raw(strip.track)) != strip.silence
+        });
+        let shown: Vec<_> = shown.map(|it| TrackId::from_raw(it.track)).collect();
+        for track in shown {
+            self.show(session, track, cx);
         }
     }
 
@@ -583,7 +590,7 @@ fn positions(session: &Session, track: &Track) -> Positions {
     Positions {
         volume_db: volume(value(Automated::Volume(track.id))),
         pan: value(Automated::Pan(track.id)) as f32,
-        muted: value(Automated::Mute(track.id)) >= 0.5,
+        silence: session.silence(track.id),
         sends: sends
             .map(|send| volume(value(Automated::Level(send.id))))
             .collect(),
@@ -652,9 +659,8 @@ fn strip(session: &Session, track: &Track) -> StripData {
         },
         volume_db: 0.,
         pan: 0.,
-        muted: false,
+        silence: None,
         soloed: state.soloed,
-        silenced_by_solo: state.silenced_by_solo,
         monitoring: state.monitoring,
         armed: track
             .kind
@@ -947,8 +953,10 @@ mod tests {
     use gpui::{
         Context, Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, point, px, size,
     };
-    use moss_project_model::{Device, FileHash, NewNote, NewRecording, NewVersion, UndoScope};
-    use moss_project_session::{PluginHost, SystemPlugins};
+    use moss_project_model::{
+        Device, FileHash, NewNote, NewRecording, NewVersion, StackKind, UndoScope,
+    };
+    use moss_project_session::{PluginHost, Silence, SystemPlugins};
 
     struct Panel {
         session: Rig,
@@ -1207,6 +1215,34 @@ mod tests {
                 p.mixing.levels()[0],
                 (track.raw(), [0.; 2], f32::NEG_INFINITY)
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_strip_follows_the_mute_of_the_stack_around_it(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sam");
+        let voice = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let folder = rig
+            .edit(|e| e.create_track_stack(&[voice], StackKind::Folder, ""))
+            .unwrap();
+        let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(rig, vec![], false, cx));
+        panel.update(cx, |p, cx| {
+            let silence = |p: &Panel| {
+                let mut strips = p.mixing.strips.iter();
+                let strip = strips.find(|strip| strip.track == voice.raw());
+                strip.unwrap().silence
+            };
+            assert_eq!(silence(p), None);
+            // Nothing in the song changes, and the voice has neither a curve nor a hand on it.
+            let of = Automated::Mute(folder);
+            p.session.hold(of, 1.);
+            p.mixing.frame(&p.session, cx);
+            assert_eq!(silence(p), Some(Silence::Stack(folder)));
+            p.session.hold(of, 0.);
+            p.mixing.frame(&p.session, cx);
+            assert_eq!(silence(p), None);
         });
     }
 
@@ -1502,7 +1538,8 @@ mod tests {
             // For everybody, unlike the volume of this computer in the control bar.
             assert!(p.session.project().track(TrackId::OUTPUT).unwrap().muted);
             assert_eq!(p.session.master_volume(), -6.);
-            assert!(p.mixing.strips.last().unwrap().muted);
+            let output = p.mixing.strips.last().unwrap();
+            assert_eq!(output.silence, Some(Silence::Muted));
             p.strip(
                 &StripEvent::SetMute {
                     track: TrackId::OUTPUT.raw(),

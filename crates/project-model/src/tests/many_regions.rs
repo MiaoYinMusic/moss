@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{BAR, BEAT, Band, Editor, check, editor, two_bars};
+use super::{BAR, BEAT, Band, Editor, check, editor, note, two_bars};
 use crate::demo::SplitMix64;
 use crate::playback::Halves;
 use crate::project::{CLIP_VISITS, LOOP_REFRESHES, PASS_VISITS};
 use crate::{
-    Clip, ClipTarget, ControlKind, EditError, Field, Loop, NewControl, Placed, Project, Ticks,
-    TrackKind, UndoScope, Value,
+    Clip, ClipTarget, ControlKind, DragMode, EditError, Field, Loop, MidiEffect, NewControl,
+    Placed, Project, Ticks, TrackKind, UndoScope, Value,
 };
 
 fn check_placement(project: &Project) {
@@ -141,6 +141,83 @@ fn held_pedals_do_not_look_for_halves_once_per_region() {
     e.copy_clips(&targets, true).unwrap();
     assert!(e.project().clips().all(|c| c.passes().count() == 4));
     check_looks(&e, "loops", 16 * REGIONS);
+}
+
+#[test]
+fn midi_effects_do_not_look_at_the_track_once_per_region() {
+    const REGIONS: usize = 256;
+    let mut e = editor(0);
+    let track = e.synth_track("Synth");
+    e.insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    for n in 0..REGIONS {
+        let clip = e.add_midi_clip(track, n as Ticks * BAR, BAR, "").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(source, &[note(n as Ticks, BEAT, 60)]).unwrap();
+    }
+
+    for _ in 0..2 {
+        CLIP_VISITS.set(0);
+        let jobs = e.project().render_jobs(e.me(), |_| true, |_| true);
+        let looks = CLIP_VISITS.get();
+        assert_eq!(jobs.len(), REGIONS);
+        assert!(looks < 4 * REGIONS, "{looks} looks");
+    }
+}
+
+#[test]
+fn dropping_into_gaps_only_looks_at_nearby_regions() {
+    const EXISTING: Ticks = 1024;
+    const MOVED: Ticks = 256;
+    let copies = |clip, track, count, step| {
+        (1..count)
+            .map(|n| ClipTarget {
+                clip,
+                track,
+                start: n * step,
+            })
+            .collect::<Vec<_>>()
+    };
+    for step in [2 * BAR, 0] {
+        let mut e = editor(0);
+        let from = e.audio_track();
+        let to = e.audio_track();
+        let bed = e.add_recording(to, two_bars(1), 0, 0, "").unwrap();
+        let first = e.add_recording(from, two_bars(2), 0, 0, "").unwrap();
+        e.copy_clips(&copies(bed, to, EXISTING, 4 * BAR), false)
+            .unwrap();
+        let rest = e
+            .copy_clips(&copies(first, from, MOVED, step), false)
+            .unwrap();
+        let before = e.project().clone();
+        let targets: Vec<_> = std::iter::once(first)
+            .chain(rest)
+            .zip(0..MOVED)
+            .map(|(clip, n)| ClipTarget {
+                clip,
+                track: to,
+                start: 2 * BAR + 2 * n * step,
+            })
+            .collect();
+        let (overlap, _) = e
+            .preview(|e| {
+                e.drag_regions(&targets, false, false, DragMode::Overlap)
+                    .map(drop)
+            })
+            .unwrap();
+        for mode in [DragMode::NoOverlap, DragMode::XFade] {
+            CLIP_VISITS.set(0);
+            e.drag_regions(&targets, false, false, mode).unwrap();
+            let looks = CLIP_VISITS.get();
+            assert!(
+                looks < 8 * (EXISTING + MOVED) as usize,
+                "{mode:?}, source spacing {step}: {looks} looks"
+            );
+            assert_eq!(e.project(), &overlap);
+            e.undo(UndoScope::Edits).unwrap();
+            assert_eq!(e.project(), &before);
+        }
+    }
 }
 
 #[test]

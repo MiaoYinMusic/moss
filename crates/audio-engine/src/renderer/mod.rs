@@ -19,6 +19,12 @@
 //! The renderer knows nothing about the sound card, so tests drive it offline, and
 //! so does [`render_offline`](crate::render_offline).
 //!
+//! # Files on several cores
+//!
+//! For a file, [`helpers`] can play our own devices of several tracks at once. Everything that
+//! touches more than one track stays with the thread that renders, in the order of the tracks. So
+//! the number of threads changes no sample. The sound card has no helpers.
+//!
 //! # Latency
 //!
 //! Each input waits for its slowest source. The final mix does the same,
@@ -29,6 +35,7 @@
 pub(super) mod automation;
 pub(super) mod clips;
 pub(super) mod graph;
+mod helpers;
 pub(super) mod live_input;
 pub(super) mod metronome;
 pub(super) mod midi_performance;
@@ -37,9 +44,11 @@ pub(super) mod note_path;
 pub(super) mod routing;
 pub(super) mod track;
 
+use std::cmp::Reverse;
+use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks};
+use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks, Weight};
 use rtrb::{Consumer, Producer};
 
 use crate::engine::playback_plan::{Compiled, Facts, MAX_TRACKS, PlanTrack, TrackKey};
@@ -47,6 +56,7 @@ use crate::engine::playhead::{Anchor, Playhead, Run};
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, Transport};
 use crate::renderer::automation::{Automation, TrackState};
 use crate::renderer::clips::{FRAME_EPSILON, Fades, Stretch};
+use crate::renderer::helpers::{Helpers, Items};
 use crate::renderer::live_input::{Destinations, LiveReader};
 use crate::renderer::metronome::Metronome;
 use crate::renderer::midi_performance::{Scratch, Window};
@@ -174,6 +184,10 @@ pub(crate) struct Renderer {
     inputs: Vec<Inputs>,
     ready: Vec<usize>,
     waiting: Vec<usize>,
+    /// Only for a file.
+    helpers: Option<Helpers>,
+    /// The tracks that they share.
+    wave: Vec<usize>,
     empty: TrackState,
     scratch: Scratch,
     /// What a track plays that is no longer in the plan.
@@ -293,6 +307,8 @@ impl Renderer {
             inputs: vec![Inputs::default(); 2 * MAX_TRACKS + 1],
             ready: Vec::with_capacity(2 * MAX_TRACKS),
             waiting: Vec::with_capacity(2 * MAX_TRACKS),
+            helpers: None,
+            wave: Vec::new(),
             empty: TrackState::default(),
             scratch: Scratch::new(),
             nothing: PlanTrack::default(),
@@ -349,6 +365,15 @@ impl Renderer {
     /// are told so as well.
     pub fn with_lead_in(mut self) -> Self {
         self.leads_in = true;
+        self
+    }
+
+    /// For a file: so many more threads play our own devices. The sound stays the same.
+    pub fn with_helpers(mut self, count: usize) -> Self {
+        if count > 0 {
+            self.helpers = Some(Helpers::new(count));
+            self.wave.reserve(self.waiting.capacity());
+        }
         self
     }
 
@@ -1259,6 +1284,39 @@ impl Renderer {
                 self.waiting.push(i);
             }
 
+            if let Some(helpers) = &mut self.helpers {
+                let (tracks, indices) = (&self.tracks, &self.indices);
+                // One that leaves can be without a state of its own. It is left for below.
+                let has_state = |i: usize| tracks[i].place.is_some_and(|place| indices[place] == i);
+                let is_next = |&i: &usize| tracks[i].is_next_own() && has_state(i);
+                self.wave.clear();
+                self.wave
+                    .extend(self.waiting.iter().copied().filter(is_next));
+                // The dearest first. If one began last, all others would wait for it.
+                self.wave
+                    .sort_unstable_by_key(|i| Reverse(tracks[*i].cost()));
+                let nanos = self.wave.iter().map(|i| u64::from(tracks[*i].cost()));
+                let nanos = nanos.sum();
+                let tracks = Items::new(&mut self.tracks);
+                let states = Items::new(&mut self.plan.states);
+                let (plan, timeline) = (&self.plan.plan, &self.plan.timeline);
+                let renderer = thread::current().id();
+                helpers.share(self.wave.len(), nanos, &|piece| {
+                    // SAFETY: each track is in the wave once, and nobody else touches it.
+                    let track = unsafe { &mut *tracks.at(self.wave[piece]) };
+                    let place = track.place.expect("it has a state of its own");
+                    let mut automation = Automation {
+                        track: &plan.tracks[place],
+                        timeline,
+                        // SAFETY: only this track of the wave has this place.
+                        state: unsafe { &mut *states.at(place) },
+                        frames,
+                    };
+                    let is_helper = thread::current().id() != renderer;
+                    track.play_own_timed(&block, &mut automation, is_helper);
+                });
+            }
+
             let mut n = 0;
             while n < self.waiting.len() {
                 let i = self.waiting[n];
@@ -1273,7 +1331,7 @@ impl Renderer {
                     state,
                     frames,
                 };
-                if !track.go_on(&block, patience, &mut automation) {
+                if !track.go_on(&block, patience, &mut automation, self.helpers.is_some()) {
                     n += 1;
                     continue;
                 }
@@ -1316,7 +1374,10 @@ impl Renderer {
                     break;
                 }
             }
-            patience = if !self.ready.is_empty() {
+            let is_next = |i: &usize| self.tracks[*i].is_next_own();
+            patience = if !self.ready.is_empty()
+                || self.helpers.is_some() && self.waiting.iter().any(is_next)
+            {
                 now().min(deadline)
             } else {
                 match self.waiting.len() {
@@ -1338,19 +1399,19 @@ impl Renderer {
         let next_beat = |tick: f64| match self.state {
             State::Playing if self.metronome_on => {
                 let beat = bars.next_beat(tick);
-                Some((beat.start, beat.opens_bar))
+                Some((beat.start, beat.weight))
             }
             State::CountIn(start) => Some(next_count(bars, start, tick)),
             _ => None,
         };
         let mut done = 0;
         let mut from = self.notes_from;
-        while let Some((tick, opens_bar)) = next_beat(from)
+        while let Some((tick, weight)) = next_beat(from)
             && (tick as f64) < until
         {
             let frame = frame_in_block(&self.stretch, tick, self.frame as i64, frames).max(done);
             (self.metronome).add_to(&mut left[done..frame], &mut right[done..frame]);
-            self.metronome.strike(opens_bar);
+            self.metronome.strike(weight);
             done = frame;
             from = (tick + 1) as f64;
         }
@@ -1459,14 +1520,13 @@ pub(crate) fn count_in_start(bars: &Bars, tick: Ticks, count: u32) -> Ticks {
     tick - Ticks::from(count) * bars.at(tick).signature.bar_length()
 }
 
-/// The first beat at or after `from` while counting in to `start`, and whether it
-/// opens a bar. The beats are those of the bar at `start`, continued backwards.
-fn next_count(bars: &Bars, start: Ticks, from: f64) -> (Ticks, bool) {
+/// The first beat at or after `from` while counting in to `start`. The beats are those of
+/// the bar at `start`, continued backwards.
+fn next_count(bars: &Bars, start: Ticks, from: f64) -> (Ticks, Weight) {
     let bar = bars.at(start);
     let length = bar.signature.beat_length();
     let beat = ((from - bar.start as f64) / length as f64).ceil() as Ticks;
-    let opens_bar = beat.rem_euclid(bar.signature.beats().into()) == 0;
-    (bar.start + beat * length, opens_bar)
+    (bar.start + beat * length, bar.signature.weight(beat))
 }
 
 #[cfg(test)]

@@ -417,16 +417,20 @@ fn rounds_cover_each_other() {
     let a = ride(&mut e, track);
     let old = e.project().clone();
     let saved = old.region_automation(&[a]);
-    e.group("Repeat", |e| {
-        let mut rounds = Vec::new();
-        for start in [3000, 3400] {
-            rounds.push(e.copy_clips(&[to(a, track, start)], false)?);
-        }
-        let placed = rounds.iter().map(|ids| (a, ids[0])).collect::<Vec<_>>();
-        e.carry_automation(&saved, &placed, false, &|_, _| None)?;
-        e.drop_rounds(&rounds, DragMode::NoOverlap)
-    })
-    .unwrap();
+    let rounds = e
+        .group("Repeat", |e| {
+            let mut rounds = Vec::new();
+            for start in [3000, 3400] {
+                rounds.push(e.copy_clips(&[to(a, track, start)], false)?);
+            }
+            let placed = rounds.iter().map(|ids| (a, ids[0])).collect::<Vec<_>>();
+            e.carry_automation(&saved, &placed, false, &|_, _| None)?;
+            e.drop_rounds(&rounds, DragMode::NoOverlap)?;
+            Ok(rounds)
+        })
+        .unwrap();
+    assert_eq!(e.span(rounds[0][0]), (3000, 3400));
+    assert_eq!(e.span(rounds[1][0]), (3400, 4400));
     let lane = Automated::Volume(track);
     course(
         old.curve(lane).unwrap(),

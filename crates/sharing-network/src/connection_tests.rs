@@ -677,6 +677,7 @@ async fn raw_half_close_drains_while_progress_continues_then_releases_the_handle
 }
 
 async fn drain_half_closed_stream() {
+    use crate::http_handshake::{Checks, Onward};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
@@ -688,16 +689,17 @@ async fn drain_half_closed_stream() {
         .await
         .unwrap();
     let entrance = crate::http_handshake::Entrance {
-        legacy: Some(server.local_addr().unwrap()),
-        relay: server.local_addr().unwrap(),
-        check: std::sync::Arc::new(|_| unreachable!()),
+        legacy: Some(Onward::new(server.local_addr().unwrap(), 1)),
+        relay: Onward::new(server.local_addr().unwrap(), 0),
+        checks: Checks::new(std::sync::Arc::new(|_| unreachable!())),
         offer: Offer {
             endpoint: [0; 32],
             token: String::new(),
         },
     };
     let socket = timeout(LIMIT, listener.accept()).await.unwrap().unwrap().0;
-    let job = tokio::spawn(async move { entrance.handle(socket).await });
+    let greeting = crate::server::greetings::Greetings::default().enter();
+    let job = tokio::spawn(async move { entrance.handle(socket, greeting).await });
     peer.write_all(b"MOSS").await.unwrap();
     let mut backend = timeout(LIMIT, server.accept()).await.unwrap().unwrap().0;
     backend.read_exact(&mut [0; 4]).await.unwrap();

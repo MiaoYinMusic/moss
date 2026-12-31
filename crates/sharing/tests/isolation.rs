@@ -21,6 +21,8 @@ use sha2::{Digest, Sha256};
 mod closed_folder;
 #[path = "../src/bin/moss-server/isolation.rs"]
 mod isolation;
+#[path = "../../test-support/changes.rs"]
+mod valid_changes;
 
 const WAIT: Duration = Duration::from_secs(60);
 const LOCAL: &str = "127.0.0.1:0";
@@ -408,11 +410,7 @@ fn standalone_server_checks_and_syncs() {
         colour: n.into(),
         seen: 0,
     };
-    let change = Change {
-        id: [5; 16],
-        author: [1; 16],
-        bytes: vec![42],
-    };
+    let change = edit(5);
     let audio = b"recording";
     let hash: Hash = Sha256::digest(audio).into();
     let path = root.join("audio");
@@ -505,16 +503,11 @@ fn standalone_server_checks_and_syncs() {
 
     sender.upload([9; 32], source);
     wait_for(&sender, |e| {
-        matches!(e, Event::FileError { hash, reason }
+        matches!(e, Event::FileError { hash, reason, uploading: true }
         if *hash == [9; 32] && reason.contains("checksum"))
     });
     assert!(!folder.join("09".repeat(32)).with_extension("part").exists());
-    sender
-        .send(Change {
-            id: [6; 16],
-            ..change
-        })
-        .unwrap();
+    sender.send(edit(6)).unwrap();
     wait_for(
         &sender,
         |e| matches!(e, Event::ChangesPaused { reason } if reason.contains("change limit")),
@@ -1081,9 +1074,10 @@ fn a_folder_that_the_server_may_not_read_closes_only_its_own_song() {
 }
 
 fn edit(n: u8) -> Change {
+    let id = u128::from(n).to_be_bytes();
     Change {
-        id: [n; 16],
+        id,
         author: [1; 16],
-        bytes: vec![n; 64],
+        bytes: valid_changes::change_bytes(id, n, 64),
     }
 }

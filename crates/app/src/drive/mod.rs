@@ -28,7 +28,9 @@ use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
 use crate::drive::plugins::WithoutWindows;
-use crate::{Args, settings, widgets};
+use crate::interface_size::{self, InterfaceSize};
+use crate::settings::{self, Settings};
+use crate::{Args, widgets};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
@@ -45,7 +47,13 @@ pub struct Options {
     path: PathBuf,
     hidden: bool,
     strict: bool,
+    /// What the settings say then. A hidden Moss gets a screen with room for each size.
+    interface_size: Option<u16>,
+    virtual_interface: bool,
 }
+
+/// What the IDs of its inputs begin with, see scripts/virtual-interface.
+const VIRTUAL_INTERFACE: &str = "moss-test:";
 
 pub fn options(
     mut args: impl Iterator<Item = OsString>,
@@ -67,14 +75,31 @@ pub fn options(
             }
             Some("--drive-hidden") => options.hidden = true,
             Some("--drive-strict") => options.strict = true,
+            Some("--interface-size") => {
+                let percent = args
+                    .next()
+                    .context("--interface-size needs a percentage.")?;
+                let percent = percent.to_str().and_then(|it| it.parse().ok());
+                let known = percent.filter(|it| interface_size::SIZES.contains(it));
+                options.interface_size = Some(
+                    known.with_context(|| format!("Use one of {:?}.", interface_size::SIZES))?,
+                );
+            }
             _ => rest.push(arg),
         }
     }
     let driving = !options.path.as_os_str().is_empty();
     ensure!(
-        driving || !(options.hidden || options.strict),
+        driving || !(options.hidden || options.strict || options.interface_size.is_some()),
         "Supply --drive SCRIPT with the drive flags."
     );
+    if driving && std::env::var("MOSS_DRIVE_VIRTUAL_INTERFACE").as_deref() == Ok("1") {
+        ensure!(
+            !options.hidden,
+            "MOSS_DRIVE_VIRTUAL_INTERFACE=1 needs a visible window. Leave out --drive-hidden."
+        );
+        options.virtual_interface = true;
+    }
     Ok((rest.into_iter(), driving.then_some(options)))
 }
 
@@ -138,7 +163,7 @@ struct Device {
 }
 impl Global for Device {}
 
-/// Before a project is shown, so that a script can never open the real one.
+/// Before a project is shown, so that a script hears only what it plays itself.
 pub fn without_microphone(mut session: Session, cx: &App) -> Session {
     if let Some(device) = cx.try_global::<Device>() {
         *device.microphone.borrow_mut() = Some(Microphone::new(&mut session));
@@ -193,6 +218,11 @@ fn advance_audio(step: Duration, cx: &mut App) {
     }
 }
 
+/// Of each hidden window at the usual size of the interface. TestPlatform says so.
+const SCALE: f32 = 2.0;
+/// Of a screen on which people want a larger interface.
+const SCREEN: gpui::Size<Pixels> = gpui::size(px(3840.0), px(2160.0));
+
 /// Moves a hidden window on after so much real time: its song, its timers and its picture,
 /// which was drawn `unseen` ago. TestPlatform has a manual clock and no display link.
 ///
@@ -203,6 +233,7 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
     let mut left = passed.min(4 * FRAME);
     while !left.is_zero() {
         let step = left.min(FRAME);
+        scale(cx);
         cx.update(|cx| advance_audio(step, cx));
         cx.advance_clock(step);
         left -= step;
@@ -218,6 +249,25 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
             });
         }
         cx.update(|cx| marks::note_names(cx));
+    }
+}
+
+/// What the wrapper around the window system does in a visible Moss, and what the system does after
+/// `Window::resize`, which a hidden window does not notice by itself. Before each step of the clock,
+/// so that no command that waits at all sees a window with the scale or the size from before.
+fn scale(cx: &mut HeadlessAppContext) {
+    let (handles, factor) = cx.update(|cx| (cx.windows(), interface_size::of(cx).factor()));
+    let wanted = SCALE * factor;
+    for handle in handles {
+        let now = cx.update_window(handle, |_, window, _| window.scale_factor());
+        if now.is_ok_and(|now| now != wanted) {
+            cx.simulate_window_scale_factor_change(handle, wanted);
+        }
+        let _ = cx.update_window(handle, |_, window, cx| {
+            if window.bounds().size != window.viewport_size() {
+                window.bounds_changed(cx);
+            }
+        });
     }
 }
 
@@ -306,6 +356,16 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Not before the profile is ours.
+    if let Some(percent) = options.interface_size
+        && let Err(error) = Settings::load(&folder).and_then(|(mut settings, _)| {
+            settings.interface_size = percent;
+            settings.save(&folder)
+        })
+    {
+        eprintln!("Cannot write the settings. {error}");
+        return ExitCode::FAILURE;
+    }
     // Not among the projects of the user, and not in their Trash.
     parts.store.projects = folder.join("Projects");
     parts.store.trash = Some(folder.join("Trash"));
@@ -344,31 +404,47 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             last = now;
         }
     }
-    gpui_platform::application()
+    let size = InterfaceSize::default();
+    interface_size::application(&size)
         .with_quit_mode(QuitMode::Explicit)
-        .run(open);
+        .run(move |cx| {
+            cx.set_global(size);
+            open(cx);
+        });
     outcome.get().unwrap_or(ExitCode::SUCCESS)
 }
 
 fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx: &mut App) {
     cx.set_global(Ending(script.outcome.clone()));
-    if script.options.hidden {
+    let Options {
+        hidden,
+        virtual_interface,
+        ..
+    } = script.options;
+    // Whatever a script chooses in the settings, it never hears a person.
+    moss_audio_engine::open_only_inputs(VIRTUAL_INTERFACE);
+    if hidden {
         parts.output = moss_project_session::Output::Offline;
         // The name of its audio device.
         marks::never_translated("Offline");
         cx.set_global(Hidden);
+    }
+    if script.options.hidden && script.options.interface_size.is_some() {
+        cx.set_global(interface_size::Screen(SCREEN));
     }
     cx.set_global(widgets::Still);
     cx.set_reduce_motion(true);
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
-    cx.set_global(Device {
-        pitch: Cell::new(Some(0.0)),
-        microphone: RefCell::default(),
-    });
-    if !cx.global::<Script>().options.hidden {
-        cx.spawn(async move |cx| feed(cx).await).detach();
+    if !virtual_interface {
+        cx.set_global(Device {
+            pitch: Cell::new(Some(0.0)),
+            microphone: RefCell::default(),
+        });
+        if !hidden {
+            cx.spawn(async move |cx| feed(cx).await).detach();
+        }
     }
     observe_fields(cx);
     application::install(args, parts, cx);
@@ -464,18 +540,15 @@ fn key(text: &str) -> Result<Keystroke> {
     Ok(key)
 }
 
-/// Scripts name Mac keys. This is what the keyboard of a Mac sends for one.
-#[cfg(target_os = "macos")]
+/// Scripts name Mac keys. Find the key held here before Shift folds into a sign.
 fn bound_here(mac: &Keystroke) -> Keystroke {
-    crate::commands::sent(mac.clone())
-}
-/// Scripts name Mac keys. This is the key bound in its place here.
-#[cfg(target_os = "linux")]
-fn bound_here(mac: &Keystroke) -> Keystroke {
-    let linux = crate::commands::bound(&mac.unparse(OperatingSystem::Mac)).into_owned();
-    Keystroke {
-        key_char: mac.key_char.clone(),
-        ..Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+    #[cfg(target_os = "macos")]
+    {
+        mac.clone()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::commands::keys_pc::on_keyboard(mac.clone())
     }
 }
 
@@ -485,6 +558,11 @@ fn modifiers(text: &str) -> Result<Modifiers> {
         stroke.key == "x" && stroke.modifiers.modified(),
         "Use cmd, shift, ctrl, alt or fn."
     );
+    #[cfg(not(target_os = "macos"))]
+    let stroke = Keystroke {
+        modifiers: crate::commands::keys_pc::on_mouse(stroke.modifiers),
+        ..stroke
+    };
     Ok(stroke.modifiers)
 }
 
@@ -884,14 +962,14 @@ impl Driver {
     /// Where the content of the window begins. Scripts give the places and
     /// sizes of a Mac, where the menu bar is not in the window.
     fn top(&self) -> Pixels {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         if let Some(window) = self.window
             && matches!(
                 window.root_entity_type_name().rsplit("::").next(),
                 Some("ProjectWindow" | "StartWindow")
             )
         {
-            return px(crate::app_menu_linux::STRIP_HEIGHT);
+            return px(crate::app_menu::STRIP_HEIGHT);
         }
         px(0.)
     }
@@ -1024,7 +1102,13 @@ impl Driver {
                 cx.update(|cx| choose(answer, cx));
             }
             Action::Microphone(pitch) => {
-                cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
+                cx.update(|cx| {
+                    let device = cx
+                        .try_global::<Device>()
+                        .context("The virtual interface has replaced the pretended microphone.")?;
+                    device.pitch.set(pitch);
+                    Ok::<_, anyhow::Error>(())
+                })?;
             }
             Action::Motion(kind) => cx.update(|cx| {
                 if kind == "off" {
@@ -1205,14 +1289,9 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
-        let shift = stroke.modifiers.shift;
-        #[cfg(not(windows))]
         let stroke = bound_here(&stroke);
-        // Shift is down, although the sign that it makes comes without it.
-        let held = Modifiers {
-            shift: shift || stroke.modifiers.shift,
-            ..stroke.modifiers
-        };
+        let held = stroke.modifiers;
+        let stroke = crate::commands::sent(stroke);
         self.frame(cx)?;
         self.update(cx, |w, cx| {
             change_modifiers(w, cx, held);
@@ -1476,10 +1555,12 @@ fn note_fields(window: &mut Window, cx: &mut App, controls: &mut Vec<widgets::Co
             .map(|quad| quad.bounds.map(|p| px(p.0 / window.scale_factor())))
             .collect();
         borders.dedup();
+        let size = interface_size::of(cx);
         field.update(cx, |field, cx| {
             if let Some(bounds) = borders.into_iter().rev().find(|b| {
+                let of_system = b.center().map(|v| size.to_system(v));
                 field
-                    .character_index_for_point(b.center(), window, cx)
+                    .character_index_for_point(of_system, window, cx)
                     .is_some()
             }) {
                 controls.push(widgets::Control {
@@ -1518,22 +1599,44 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn a_key_of_a_script_keeps_fn_and_what_it_types() {
-        for (named, mac, linux) in [
+        for (named, mac, pc) in [
             ("fn-r", "fn-r", "fn-r"),
             ("cmd-shift-z", "cmd-shift-z", "ctrl-shift-z"),
             ("shift-'", "\"", "\""),
+            ("ctrl-alt-.", "ctrl-alt-.", "alt->"),
+            ("alt-shift-r", "alt-shift-r", "f2"),
+            ("cmd-shift-a", "cmd-shift-a", "ctrl-shift-j"),
+            (
+                "ctrl-cmd-shift-backspace",
+                "ctrl-cmd-shift-backspace",
+                "alt-shift-backspace",
+            ),
+            ("ctrl-tab", "ctrl-tab", "ctrl-tab"),
+            ("ctrl-enter", "ctrl-enter", "shift-f10"),
             ("a->ä", "a->ä", "a->ä"),
         ] {
-            let sent = if cfg!(target_os = "macos") {
-                mac
-            } else {
-                linux
-            };
-            assert_eq!(bound_here(&key(named).unwrap()), key(sent).unwrap());
+            let sent = if cfg!(target_os = "macos") { mac } else { pc };
+            let stroke = bound_here(&key(named).unwrap());
+            assert_eq!(crate::commands::sent(stroke), key(sent).unwrap());
         }
+    }
+
+    #[test]
+    fn a_click_of_a_script_with_command_is_one_with_ctrl_on_a_pc() {
+        let command = if cfg!(target_os = "macos") {
+            Modifiers::command()
+        } else {
+            Modifiers::control()
+        };
+        assert_eq!(modifiers("cmd").unwrap(), command);
+        let both = Modifiers {
+            alt: true,
+            ..command
+        };
+        assert_eq!(modifiers("alt-cmd").unwrap(), both);
+        assert_eq!(modifiers("shift").unwrap(), Modifiers::shift());
     }
 
     #[test]
@@ -1805,7 +1908,7 @@ mod tests {
         assert_eq!((id, text), ("play", "New Track"));
         assert_eq!(a, point(px(-1.), px(2.)));
         assert_eq!(b, point(px(3.), px(-4.)));
-        assert!(mods.platform && mods.shift);
+        assert!(crate::commands::as_mac(mods).platform && mods.shift);
         assert_eq!(duration, Duration::from_millis(75));
         assert!(matches!(
             parse("type 夜曲 #1").unwrap(),
@@ -1914,6 +2017,8 @@ mod tests {
                 path,
                 hidden: true,
                 strict: true,
+                interface_size: None,
+                virtual_interface: false,
             },
             outcome: outcome.clone(),
         };
@@ -1928,11 +2033,11 @@ mod tests {
             plugins: Rc::new(moss_project_session::SystemPlugins::default()),
             system: Rc::default(),
             output: moss_project_session::Output::Offline,
-            store: crate::presenters::projects::ProjectStore {
-                profile: folder.to_owned(),
-                projects: folder.join("Projects"),
-                trash: None,
-            },
+            store: crate::presenters::projects::ProjectStore::new(
+                folder.to_owned(),
+                folder.join("Projects"),
+                None,
+            ),
         };
         cx.update(|cx| open(script, args, parts, None, cx));
         (cx, outcome)
@@ -1998,6 +2103,51 @@ mod tests {
     fn a_hidden_window_drops_pictures_before_it_plays_slowly() {
         let (turns, _) = wait_and_drag("slow", |_| 3 * FRAME);
         assert!(turns < 60, "{turns} turns of 48 ms for two seconds");
+    }
+
+    /// Otherwise `wait-idle` and `shot` after a new size can show the window with the old one.
+    #[test]
+    fn a_late_hidden_window_has_its_scale_before_a_command_goes_on() {
+        let folder = script_folder("scale");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let seen = Rc::new(Cell::new(0.0));
+        let now = seen.clone();
+        cx.update(|cx| {
+            interface_size::of(cx).set(1.5);
+            let window = cx.windows()[0];
+            cx.spawn(async move |cx| {
+                pause(FRAME, cx).await;
+                let scale = window.update(cx, |_, window, _| window.scale_factor());
+                now.set(scale.unwrap());
+            })
+            .detach();
+        });
+        let mut unseen = Duration::ZERO;
+        turn(&mut cx, 4 * FRAME, &mut unseen);
+        assert_eq!(seen.get(), 1.5 * SCALE);
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Otherwise the lower part of a page of the settings stays black if the page before was lower.
+    #[test]
+    fn a_hidden_window_notices_that_moss_has_resized_it() {
+        let folder = script_folder("resized");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let window = cx.update(|cx| cx.windows()[0]);
+        let wanted = gpui::size(gpui::px(1300.0), gpui::px(700.0));
+        cx.update_window(window, |_, window, _| window.resize(wanted))
+            .unwrap();
+        let mut unseen = Duration::ZERO;
+        turn(&mut cx, FRAME, &mut unseen);
+        let seen = cx.update_window(window, |_, window, _| window.viewport_size());
+        assert_eq!(seen.unwrap(), wanted);
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

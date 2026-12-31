@@ -8,7 +8,7 @@ use gpui::{
 };
 use moss_project_model::{
     Automated, ChangeId, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi,
-    PointId, SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
+    PointId, SendId, SlotId, TakeId, Ticks, TimeSignature, TrackId, TrackKind,
 };
 use moss_project_session::FreezeState;
 use moss_ui_kit::words::{self, Text};
@@ -24,7 +24,7 @@ use crate::project_window::workspace::freeze_again;
 use crate::settings::{input_name, inputs_from};
 use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
-use crate::timeline::grid::{DIVISIONS, Snap};
+use crate::timeline::grid::{DIVISIONS, Snap, fits, length, note_value};
 use crate::timeline::track_header::mode_name;
 use crate::timeline::viewport::ZoomLevels;
 use crate::widgets::icons::{Icon, icon};
@@ -71,7 +71,9 @@ pub enum Popup {
     Transpose,
     Fade(ClipId, bool),
     /// The length of a division.
-    Division,
+    /// In this signature, also if the song plays on into another one: the lines of an open
+    /// menu stay where they are.
+    Division(TimeSignature),
     /// What the LCD shows.
     Display,
     /// Below the tab of the open alternative.
@@ -225,7 +227,7 @@ impl Popup {
             Self::Transpose => "menu-transpose",
             Self::Fade(..) => "menu-fade",
             Self::Snap => "menu-snap",
-            Self::Division => "menu-division",
+            Self::Division(_) => "menu-division",
             Self::Display => "menu-display",
             Self::Record => "menu-record",
             Self::Alternative(_) => "menu-alternative",
@@ -788,6 +790,13 @@ impl ProjectWindow {
         items.map(|item| item.label.to_string()).collect()
     }
 
+    /// What stands at the right end of the lines.
+    #[cfg(test)]
+    pub fn keys(&self, popup: Popup, window: &Window, cx: &Context<Self>) -> Vec<String> {
+        let items = self.popup_items(popup, window, cx).into_iter().flatten();
+        items.map(|item| item.key).collect()
+    }
+
     /// The items of a menu, in sections.
     fn popup_items(&self, popup: Popup, window: &Window, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let timeline = self.timeline.read(cx);
@@ -1129,22 +1138,32 @@ impl ProjectWindow {
                 ],
                 vec![command::<ResetKeyboardTranspose>(false)],
             ],
-            Popup::Division => vec![
-                DIVISIONS
-                    .map(|division| {
-                        let label = match division % 3 {
-                            0 => t!("/{division} triplet", division),
-                            _ => format!("/{division}"),
-                        };
-                        choice(label, grid.division == division, move |shell, cx| {
+            Popup::Division(signature) => {
+                let (fitting, others): (Vec<_>, Vec<_>) = DIVISIONS
+                    .into_iter()
+                    .partition(|it| fits(length(*it), signature));
+                let line = |division| Item {
+                    key: note_value(division),
+                    ..choice(
+                        format!("/{division}"),
+                        grid.division == division,
+                        move |shell, cx| {
                             shell.timeline.update(cx, |timeline, cx| {
                                 timeline.grid.division = division;
                                 cx.notify();
                             });
-                        })
-                    })
-                    .into(),
-            ],
+                        },
+                    )
+                };
+                let mut items = vec![fitting.into_iter().map(line).collect()];
+                if !others.is_empty() {
+                    // The song can have other signatures, where they do fit.
+                    let title = heading(t!("Do not fit {signature}", signature));
+                    let others = others.into_iter().map(line);
+                    items.push(std::iter::once(title).chain(others).collect());
+                }
+                items
+            }
             Popup::Display => vec![
                 Display::ALL
                     .map(|display| {

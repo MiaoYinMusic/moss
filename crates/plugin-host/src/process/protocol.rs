@@ -12,7 +12,7 @@ use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginId, Plugin
 const MAX_TEXT: usize = 128 * 3;
 
 // A component and a controller, plus the header and both lengths.
-const MAX_STATE: u64 = 2 * MemoryStream::MAX_SIZE + 8 + 4 + 16 + 2 * 8;
+pub const MAX_STATE: u64 = 2 * MemoryStream::MAX_SIZE + 8 + 4 + 16 + 2 * 8;
 const MAX_ERROR: u64 = 64 * 1024;
 
 #[derive(Debug)]

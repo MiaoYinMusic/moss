@@ -39,6 +39,7 @@ pub struct RemoteProcessor {
     pending: Option<Pending>,
     /// The deadline of the last callback in which the plugin was late.
     late_for: Option<Instant>,
+    track_late: Option<Arc<AtomicU64>>,
     tail: u32,
     silence: bool,
     /// The plugin has something to play, or has shown that it is ready.
@@ -59,6 +60,7 @@ impl RemoteProcessor {
             keyed: false,
             completed: false,
             late_for: None,
+            track_late: None,
             tail: 0,
             silence: false,
             has_begun: false,
@@ -67,6 +69,10 @@ impl RemoteProcessor {
 }
 
 impl AudioProcessor for RemoteProcessor {
+    fn count_late_blocks_in(&mut self, counter: Arc<AtomicU64>) {
+        self.track_late = Some(counter);
+    }
+
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
         if self.completed {
             self.link.process.shared.read_output(pair, l, r);
@@ -339,6 +345,9 @@ impl RemoteProcessor {
     fn count_late(&mut self, deadline: Instant) {
         if self.offline_timeout.is_none() && self.late_for.replace(deadline) != Some(deadline) {
             self.link.process.timing.late.fetch_add(1, Relaxed);
+            if let Some(counter) = &self.track_late {
+                counter.fetch_add(1, Relaxed);
+            }
         }
     }
 }

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::change_log::{self, Log};
-use crate::storage_limits::{self, StorageLimits};
+use crate::storage_limits::{self, Purpose, StorageLimits};
 use crate::voice_chat;
 use crate::wire::{self, BAD_INVITE, Hello, Reply, Request, invalid};
 use crate::{
@@ -55,7 +55,7 @@ impl ProjectLimits {
 }
 
 /// Nobody else can serve the folder until this is dropped.
-struct FolderLock(File);
+pub struct FolderLock(File);
 
 impl Drop for FolderLock {
     fn drop(&mut self) {
@@ -63,6 +63,21 @@ impl Drop for FolderLock {
         // all open files, and with them the lock, until it runs.
         let _ = self.0.unlock();
     }
+}
+
+pub fn lock_folder(root: &Path) -> io::Result<FolderLock> {
+    let guard = FolderLock(File::create(root.join("server.lock"))?);
+    // Another process with a server for this folder may just be ending.
+    let mut tries = 0;
+    while guard.0.try_lock().is_err() {
+        tries += 1;
+        if tries > 20 {
+            let error = "Close the other Moss server using this folder.";
+            return Err(io::Error::other(error));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(guard)
 }
 
 pub struct Server {
@@ -232,17 +247,7 @@ impl Server {
         open_space: impl FnOnce(&Path) -> io::Result<StorageLimits>,
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
-        let guard = FolderLock(File::create(root.join("server.lock"))?);
-        // Another process with a server for this folder may just be ending.
-        let mut tries = 0;
-        while guard.0.try_lock().is_err() {
-            tries += 1;
-            if tries > 20 {
-                let error = "Close the other Moss server using this folder.";
-                return Err(io::Error::other(error));
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        let guard = lock_folder(&root)?;
         let space = open_space(&root)?;
         space.notices().into_iter().for_each(report);
         let listener = listen()?;
@@ -309,14 +314,14 @@ impl Server {
             project,
             changes: 0,
         };
-        for (socket, id) in clients.active.iter().chain(&clients.voices) {
+        for (socket, id) in clients.workers() {
             if *id == project {
                 wire::hang_up(socket);
             }
         }
         // Each worker finishes what it is writing, and leaves the list.
         let until = Instant::now() + CLOSING;
-        while (clients.active.iter().chain(&clients.voices)).any(|(_, id)| *id == project) {
+        while clients.workers().any(|(_, id)| *id == project) {
             drop(clients);
             if Instant::now() >= until {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -403,6 +408,8 @@ const GREETING: Duration = Duration::from_secs(3);
 /// How long the workers of a project have to finish what they are writing.
 const CLOSING: Duration = Duration::from_secs(1);
 const MAX_PENDING: usize = 64;
+/// The next one keeps its place, so that there are never too many threads.
+const MAX_LEAVING: usize = 8;
 
 #[derive(Default)]
 struct Clients {
@@ -411,6 +418,9 @@ struct Clients {
     active: Vec<(Arc<TcpStream>, Id)>,
     /// They take no place away from somebody who wants to open a project.
     voices: Vec<(Arc<TcpStream>, Id)>,
+    /// Their line has ended, but a file that they have sent is still being checked. That can take
+    /// minutes, and they come back at once.
+    leaving: Vec<(Arc<TcpStream>, Id)>,
     /// See [`Server::close_project`].
     closed: HashSet<Id>,
 }
@@ -494,11 +504,29 @@ impl Clients {
         Ok(())
     }
 
+    /// Who is in a project, or can still write into it.
+    fn workers(&self) -> impl Iterator<Item = &(Arc<TcpStream>, Id)> {
+        (self.active.iter())
+            .chain(&self.voices)
+            .chain(&self.leaving)
+    }
+
+    /// Somebody else can have this place now.
+    fn leave(&mut self, socket: &Arc<TcpStream>) {
+        if self.leaving.len() < MAX_LEAVING
+            && let Some(pos) = (self.active.iter()).position(|(s, _)| Arc::ptr_eq(s, socket))
+        {
+            let place = self.active.swap_remove(pos);
+            self.leaving.push(place);
+        }
+    }
+
     fn remove(&mut self, socket: &Arc<TcpStream>) {
         self.pending.retain(|p| !Arc::ptr_eq(&p.socket, socket));
         self.checking.retain(|s| !Arc::ptr_eq(s, socket));
         self.active.retain(|(s, _)| !Arc::ptr_eq(s, socket));
         self.voices.retain(|(s, _)| !Arc::ptr_eq(s, socket));
+        self.leaving.retain(|(s, _)| !Arc::ptr_eq(s, socket));
     }
 }
 
@@ -531,7 +559,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             // Eviction wakes a worker, but it may not have returned yet.
             // Bound the actual thread count even during rapid churn.
             workers.retain(|worker| !worker.is_finished());
-            while workers.len() >= MAX_PENDING + 2 * wire::MAX_CLIENTS
+            while workers.len() >= MAX_PENDING + 2 * wire::MAX_CLIENTS + MAX_LEAVING
                 && !projects.stop.load(Ordering::Acquire)
             {
                 thread::park_timeout(Duration::from_millis(1));
@@ -560,7 +588,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             .iter()
             .map(|p| &p.socket)
             .chain(&clients.checking)
-            .chain(clients.active.iter().chain(&clients.voices).map(|(s, _)| s))
+            .chain(clients.workers().map(|(s, _)| s))
         {
             wire::hang_up(socket);
         }
@@ -660,7 +688,7 @@ impl ProjectSlot {
         // Reserve the connection before creating anything or opening history.
         admit()?;
         if cached.is_none() {
-            space.check(key.len() as u64, false)?;
+            space.check(key.len() as u64, Purpose::Edits)?;
             fs::create_dir_all(folder)?;
             let temp = folder.join("key.tmp");
             let mut file = File::create(&temp)?;
@@ -1066,14 +1094,15 @@ impl Outbox {
         // A burst of cursor or transport updates must not evict a healthy
         // peer. Replace stale snapshots under pressure, never an ack.
         if queue.len() >= QUEUE / 2 {
-            queue.retain(|old| {
-                !matches!(
-                    (&**old, &*message),
-                    (Reply::People(_), Reply::People(_))
-                        | (Reply::Room(_), Reply::Room(_))
-                        | (Reply::Alive, Reply::Alive)
-                        | (Reply::Pong { .. }, Reply::Pong { .. })
-                )
+            queue.retain(|old| match (&**old, &*message) {
+                (Reply::People(_), Reply::People(_))
+                | (Reply::Room(_), Reply::Room(_))
+                | (Reply::Alive, Reply::Alive) => false,
+                (Reply::Pong { t0: old, .. }, Reply::Pong { t0: new, .. }) => {
+                    (old.saturating_abs() == wire::RESTORE_ROOM_PING)
+                        != (new.saturating_abs() == wire::RESTORE_ROOM_PING)
+                }
+                _ => true,
             });
         }
         // Counting the bounded queue here also accounts for replaced snapshots.
@@ -1317,9 +1346,15 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     if hello.seen == wire::VOICE {
         return serve_voice(socket, &project, hello.person.id, &prefix);
     }
-    let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
+    let (offset, is_empty) = {
+        let log = project.log.lock().expect("change log");
+        (log.offset(hello.seen), log.count() == 0)
+    };
+    let Some(offset) = offset else {
         return deny(wire::MISSING_CHANGES);
     };
+    // Who shares a song brings all that is in it.
+    let begins = hello.create && is_empty;
     let mut file = File::open(project.folder.join("changes")).inspect_err(&failed)?;
     file.seek(SeekFrom::Start(offset))?;
     let (wake, rx) = mpsc::sync_channel(1);
@@ -1370,7 +1405,8 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
             }
         });
         if writer.is_ok() && uploader.is_ok() {
-            let _ = read_loop(socket, &hello, &project, &tx, uploads, &projects.refusals);
+            let refusals = &projects.refusals;
+            let _ = read_loop(socket, &hello, begins, &project, &tx, uploads, refusals);
         } else {
             drop(uploads);
         }
@@ -1381,6 +1417,8 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         live.presence();
         let person = hello.person.id;
         project.voice.trim(person, live.connections(person));
+        drop(live);
+        projects.clients.lock().expect("clients").leave(socket);
         drop(tx);
     });
     report(format!("{prefix} left"));
@@ -1473,6 +1511,7 @@ fn write_loop(
 fn read_loop(
     socket: &Arc<TcpStream>,
     hello: &Hello,
+    begins: bool,
     project: &Project,
     tx: &Outbox,
     uploads: mpsc::SyncSender<Request>,
@@ -1495,10 +1534,12 @@ fn read_loop(
         };
         match request {
             Request::Ping { t0 } => {
+                let restores = t0 == wire::RESTORE_ROOM_PING
+                    && project.live.lock().expect("room").room.is_none();
                 enqueue(
                     tx,
                     Reply::Pong {
-                        t0: t0.saturating_abs(),
+                        t0: if restores { -t0 } else { t0.saturating_abs() },
                         time: wire::server_time(),
                     },
                 )?;
@@ -1543,7 +1584,12 @@ fn read_loop(
                 }
                 let numbers = {
                     let mut log = project.log.lock().expect("change log");
-                    let numbers = match log.append(&changes) {
+                    let checked = if begins {
+                        Ok(())
+                    } else {
+                        log.check_new(&changes)
+                    };
+                    let numbers = match checked.and_then(|()| log.append(&changes)) {
                         Ok(numbers) => numbers,
                         Err(e) => {
                             let reason = if storage_limits::full(&e) {
@@ -1586,8 +1632,15 @@ fn read_loop(
             }
             Request::Room(mut room) if room.valid() => {
                 let mut live = project.live.lock().expect("room");
-                room.number = live.room.map_or(1, |last| last.number + 1);
-                room.controller = hello.person.id;
+                if room.number & wire::RESTORE_ROOM != 0 {
+                    room.number &= !wire::RESTORE_ROOM;
+                    if live.room.is_some() || !room.playing || room.number == 0 {
+                        continue;
+                    }
+                } else {
+                    room.controller = hello.person.id;
+                    room.number = live.room.map_or(1, |last| last.number + 1);
+                }
                 live.room = Some(room);
                 live.broadcast(Reply::Room(room));
             }
@@ -1648,7 +1701,7 @@ fn upload_loop(
         let (hash, result) = match request {
             Request::Offer { hash, total } => {
                 refused = None;
-                let reply = project.files.offer(hash, total);
+                let reply = project.files.offer(hash, total, closed);
                 upload = match reply {
                     Ok(Reply::Resume(_, offset)) => Some((hash, total, offset)),
                     _ => None,
@@ -1672,7 +1725,7 @@ fn upload_loop(
                 if upload.take() != Some((hash, total, offset)) {
                     return Err(invalid("Request the current upload offset first."));
                 }
-                let reply = project.files.put(hash, total, offset, bytes);
+                let reply = project.files.put(hash, total, offset, bytes, closed);
                 if let Ok(Reply::Resume(_, next)) = reply {
                     upload = Some((hash, total, next));
                 }
@@ -1705,7 +1758,6 @@ fn upload_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Change;
 
     #[test]
     fn controls_pass_queued_chunks_without_reordering_either() {
@@ -1735,6 +1787,31 @@ mod tests {
         assert!(matches!(*pop(), Reply::Pong { .. }));
         assert!(matches!(*pop(), Reply::Chunk { offset: 0, .. }));
         assert!(matches!(*pop(), Reply::Chunk { offset: 1, .. }));
+    }
+
+    #[test]
+    fn a_clock_reply_and_a_room_probe_reply_survive_a_busy_queue() {
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let tx = Outbox {
+            messages: Messages::default(),
+            wake,
+        };
+        for number in 1..=QUEUE / 2 {
+            enqueue(&tx, Reply::Ack([0; 16], number as u64)).unwrap();
+        }
+        let probe = -wire::RESTORE_ROOM_PING;
+        for t0 in [1, probe, 2] {
+            enqueue(&tx, Reply::Pong { t0, time: 3 }).unwrap();
+        }
+        let messages = tx.messages.lock().unwrap();
+        let replies: Vec<_> = messages
+            .iter()
+            .filter_map(|reply| match **reply {
+                Reply::Pong { t0, .. } => Some(t0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, [probe, 2]);
     }
 
     #[test]
@@ -1925,8 +2002,15 @@ mod tests {
         projects.space.fail_sync = Some(folder.clone());
         let store = files::Store::open(folder, projects.stop.clone(), projects.space);
         let hash = Sha256::digest(b"x").into();
-        assert!(store.put(hash, 1, 0, b"x".to_vec()).is_err());
-        assert!(matches!(store.offer(hash, 1).unwrap(), Reply::Resume(_, 1)));
+        assert!(
+            store
+                .put(hash, 1, 0, b"x".to_vec(), &crate::tests::OPEN)
+                .is_err()
+        );
+        assert!(matches!(
+            store.offer(hash, 1, &crate::tests::OPEN).unwrap(),
+            Reply::Resume(_, 1)
+        ));
     }
 
     #[test]
@@ -2046,6 +2130,7 @@ mod tests {
             let error = read_loop(
                 &socket,
                 &hello(),
+                false,
                 &project,
                 &tx,
                 uploads,
@@ -2198,11 +2283,7 @@ mod tests {
         let folder = temp.0.join(hex(&greeting.project));
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("key"), Sha256::digest(greeting.secret)).unwrap();
-        let change = |n| Change {
-            id: [n; 16],
-            author: [3; 16],
-            bytes: vec![n],
-        };
+        let change = crate::tests::change;
         Log::open(&folder.join("changes"))
             .unwrap()
             .append(&[change(1), change(2)])
@@ -2370,15 +2451,7 @@ mod tests {
         )
         .unwrap();
         let client = Client::create(tests::config(server.address(), 1));
-        let send = |n| {
-            client
-                .send(Change {
-                    id: [n; 16],
-                    author: [1; 16],
-                    bytes: vec![n; 64],
-                })
-                .unwrap()
-        };
+        let send = |n| client.send(crate::tests::change(n)).unwrap();
         let start = Instant::now();
         for n in 1..=8 {
             send(n);
@@ -2397,7 +2470,7 @@ mod tests {
                         space.refresh().unwrap();
                     }
                     Event::Changes(changes) => {
-                        received.extend(changes.into_iter().map(|(_, c)| c.id[0]))
+                        received.extend(changes.into_iter().map(|(_, c)| c.id[15]))
                     }
                     Event::Acknowledged { number: 9, .. } => {
                         assert!(paused);
@@ -2551,13 +2624,157 @@ mod tests {
             assert!(matches!(next(), Reply::Pong { t0: 77, .. }));
             let other = Sha256::digest(b"x").into();
             assert!(matches!(
-                project.files.put(other, 1, 0, b"x".to_vec()).unwrap(),
+                project
+                    .files
+                    .put(other, 1, 0, b"x".to_vec(), &crate::tests::OPEN)
+                    .unwrap(),
                 Reply::Uploaded(_)
             ));
             drop(held);
             assert!(matches!(next(), Reply::Resume(_, 0)));
             socket.shutdown(Shutdown::Both).unwrap();
         });
+    }
+
+    /// A server that lets one connection into each project, and somebody who has begun it.
+    fn server_for_one() -> (crate::tests::Temp, Server, TcpStream, Arc<Project>) {
+        let temp = crate::tests::Temp::new();
+        let server =
+            Server::start_configured(&temp.0, 0, None, 1_000_000, 0, 1_000_000, 1).unwrap();
+        let socket = connect_to(&server, &hello()).expect("the first one");
+        let projects = server.projects.upgrade().unwrap();
+        let project = projects.get(&hello(), || Ok(())).unwrap().unwrap();
+        (temp, server, socket, project)
+    }
+
+    fn connect_to(server: &Server, hello: &Hello) -> Option<TcpStream> {
+        let socket = TcpStream::connect(server.address()).unwrap();
+        let reply = wire::greet(&socket, hello, Instant::now() + GREETING).unwrap();
+        matches!(reply, Reply::Welcome).then_some(socket)
+    }
+
+    /// Whether somebody gets in soon, who tries again and again as Moss does.
+    fn gets_in(server: &Server) -> bool {
+        let again = Hello {
+            create: false,
+            ..hello()
+        };
+        let until = Instant::now() + GREETING;
+        while Instant::now() < until {
+            if connect_to(server, &again).is_some() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The same file is checked for somebody else, or for the connection before.
+    #[test]
+    fn a_lost_line_gives_its_place_back_while_its_file_waits_for_another_check() {
+        let (_temp, server, socket, project) = server_for_one();
+        let hash = [1; 32];
+        let lock = project.files.upload(hash);
+        let held = lock.lock().unwrap();
+        wire::write(&socket, &Request::Offer { hash, total: 1 }).unwrap();
+        let until = Instant::now() + GREETING;
+        while Arc::strong_count(&lock) < 2 {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(socket);
+        let is_free = gets_in(&server);
+        // It does not even wait any more, so the project can move elsewhere.
+        let closed = server.close_project(hello().project);
+        drop(held);
+        assert!(is_free, "the place is still taken");
+        closed.unwrap();
+    }
+
+    /// Otherwise somebody else could take it first, and the wait for them had no end.
+    #[test]
+    fn whoever_has_waited_for_a_file_keeps_it() {
+        let (_temp, _server, _socket, project) = server_for_one();
+        let hash = [1; 32];
+        fs::write(project.folder.join(hex(&hash)), b"x").unwrap();
+        let lock = project.files.upload(hash);
+        let (requests, queue) = mpsc::sync_channel(1);
+        requests.send(Request::Offer { hash, total: 1 }).unwrap();
+        drop(requests);
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let tx = Outbox {
+            messages: Messages::default(),
+            wake,
+        };
+        let closed = AtomicBool::new(false);
+        let until = Instant::now() + GREETING;
+        let wait = || {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        };
+        thread::scope(|scope| {
+            let held = lock.lock().unwrap();
+            // It ends in the check, with the lock.
+            let check = project.files.stop_checks();
+            scope.spawn(|| upload_loop(&project, &tx, queue, &closed, &|_| ()));
+            while Arc::strong_count(&lock) < 2 {
+                wait();
+            }
+            let others = project.files.stop_uploads();
+            drop(held);
+            while Arc::strong_count(&lock) == 2 && lock.try_lock().is_ok() {
+                wait();
+            }
+            let has_it = lock.try_lock().is_err();
+            drop((others, check));
+            assert!(has_it, "somebody else could take it");
+        });
+    }
+
+    #[test]
+    fn only_some_of_those_who_leave_give_their_place_back() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut clients = Clients::default();
+        let mut people = Vec::new();
+        for n in 0..=MAX_LEAVING {
+            let s = Arc::new(socket.try_clone().unwrap());
+            clients.add(s.clone());
+            assert!(clients.complete(&s));
+            clients.admit(&s, [n as u8; 16], None, false).unwrap();
+            people.push(s);
+        }
+        people.iter().for_each(|s| clients.leave(s));
+        assert_eq!(
+            (clients.active.len(), clients.leaving.len()),
+            (1, MAX_LEAVING)
+        );
+        assert_eq!(clients.workers().count(), MAX_LEAVING + 1);
+        people.iter().for_each(|s| clients.remove(s));
+        assert_eq!(clients.workers().count(), 0);
+    }
+
+    #[test]
+    fn a_lost_line_gives_its_place_back_while_its_file_is_checked() {
+        let (_temp, server, socket, project) = server_for_one();
+        let hash = [1; 32];
+        fs::write(project.folder.join(hex(&hash)), b"x").unwrap();
+        let lock = project.files.upload(hash);
+        let check = project.files.stop_checks();
+        wire::write(&socket, &Request::Offer { hash, total: 1 }).unwrap();
+        let until = Instant::now() + GREETING;
+        while lock.try_lock().is_ok() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(socket);
+        let is_free = gets_in(&server);
+        let closed = server.close_project(hello().project);
+        drop(check);
+        assert!(is_free, "the place is still taken");
+        // What is checked can still get its name.
+        assert_eq!(closed.err().unwrap().kind(), io::ErrorKind::TimedOut);
+        server.close_project(hello().project).unwrap();
     }
 
     #[test]
@@ -2569,11 +2786,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let hello = hello();
-        let change = |n: u8| Change {
-            id: [n; 16],
-            author: [3; 16],
-            bytes: vec![n; 64],
-        };
+        let change = crate::tests::change;
         socket.write_all(wire::PREFACE).unwrap();
         wire::write(&socket, &hello).unwrap();
         // The fifth is sent twice, as after a reconnect.
@@ -2600,8 +2813,8 @@ mod tests {
             while acks.len() < 10 || history.len() < 9 {
                 assert!(Instant::now() < deadline);
                 match wire::read(&socket, wire::FRAME_LIMIT, deadline).unwrap() {
-                    Reply::Ack(id, number) => acks.push((id[0], number)),
-                    Reply::Change(number, change) => history.push((change.id[0], number)),
+                    Reply::Ack(id, number) => acks.push((id[15], number)),
+                    Reply::Change(number, change) => history.push((change.id[15], number)),
                     Reply::Pong { t0: 42, .. } => pong_after = Some(acks.len()),
                     _ => {}
                 }

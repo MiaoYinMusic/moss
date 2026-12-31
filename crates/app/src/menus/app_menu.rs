@@ -1,16 +1,17 @@
-//! The menus of the menu bar, as a strip in the window draws them on Linux.
+//! The menu bar drawn inside the window on Windows and Linux.
 //!
-//! They are read back from what was given to `set_menus`, so that they are the
-//! menus that a Mac shows at the top of the screen.
+//! The platform stores the menus given to `set_menus` without drawing them.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, AnchoredPositionMode, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
-    InputHandler, KeyBinding, KeyUpEvent, KeystrokeEvent, MouseButton, OwnedMenu, OwnedMenuItem,
-    Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription, UTF16Selection, WeakEntity,
-    Window, actions, anchored, canvas, deferred, div, prelude::*, px,
+    Action, AnchoredPositionMode, AnyElement, AnyWindowHandle, App, Bounds, Context, Div, Entity,
+    EntityId, FocusHandle, HighlightStyle, InputHandler, KeyBinding, KeyUpEvent, Keystroke,
+    KeystrokeEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    OwnedMenu, OwnedMenuItem, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful,
+    StyledText, Subscription, UTF16Selection, UnderlineStyle, WeakEntity, Window, actions,
+    anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
 use crate::commands::{COMMANDS, Command};
@@ -21,6 +22,7 @@ actions!(
     app_menu,
     [
         ToggleMenus,
+        AltMenus,
         PreviousMenu,
         NextMenu,
         PreviousItem,
@@ -29,6 +31,19 @@ actions!(
         CloseMenu
     ]
 );
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = app_menu, no_json)]
+struct AccessMenu {
+    index: usize,
+    with_alt: bool,
+}
+
+// In the order of `commands::app_menus`. The letters stay the same in every language.
+const ACCESS_LETTERS: [char; 10] = ['f', 'e', 't', 'n', 'c', 'm', 'u', 'v', 'w', 'h'];
+
+// GPUI taps Alt with SendInput to activate a window. A person's tap takes longer.
+const ALT_TAP_MINIMUM: Duration = Duration::from_millis(15);
 
 /// The key context of the root of a window while one of its menus is open. In
 /// a project window it takes the place of the window's own, so that none of
@@ -71,8 +86,24 @@ impl RenderOnce for Above {
 }
 
 const STRIP_KEY: &str = "app-menu-strip";
-/// It opens the menu bar in GNOME and KDE applications.
 const MENU_KEY: &str = "f10";
+
+#[derive(Default)]
+struct Strips(Vec<(AnyWindowHandle, EntityId, WeakEntity<AppMenu>)>);
+impl gpui::Global for Strips {}
+
+pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
+    let Some(strips) = cx.try_global::<Strips>() else {
+        return false;
+    };
+    let window = window.window_handle();
+    strips.0.iter().any(|(owner, _, strip)| {
+        *owner == window
+            && strip
+                .upgrade()
+                .is_some_and(|strip| strip.read(cx).open.is_some())
+    })
+}
 
 fn bind_menu_keys(cx: &mut App) {
     struct Bound;
@@ -82,7 +113,9 @@ fn bind_menu_keys(cx: &mut App) {
     }
     cx.set_global(Bound);
     let is_x11 = cx.compositor_name() == "X11";
-    cx.default_global::<Keys>().is_x11 = is_x11;
+    let keys = cx.default_global::<Keys>();
+    keys.is_x11 = is_x11;
+    keys.alt_opens_menu = cfg!(windows);
     let open = Some(MENU_OPEN);
     cx.bind_keys([
         KeyBinding::new(MENU_KEY, ToggleMenus, None),
@@ -111,6 +144,7 @@ struct Keys {
     /// X11 sends each repeat as a new press. Wayland says what repeats, but an input method there
     /// can send a letter without telling that it comes up.
     is_x11: bool,
+    alt_opens_menu: bool,
 }
 impl gpui::Global for Keys {}
 
@@ -160,11 +194,15 @@ pub fn use_up_key(cx: &mut App) {
     cx.default_global::<Keys>().is_used = true;
 }
 
-/// This key has gone down in a panel, which is another program, so no window has seen it. If it
-/// goes down now, it only repeats.
+/// A panel in another program may have answered with this key. On X11 this lets the window
+/// recognize a repeat of a press it did not see.
+#[cfg(target_os = "linux")]
 pub fn key_is_down(key: &str, cx: &mut App) {
     let now = cx.background_executor().now();
-    cx.default_global::<Keys>().repeats(key, now);
+    let keys = cx.default_global::<Keys>();
+    if keys.is_x11 {
+        keys.repeats(key, now);
+    }
 }
 
 /// Whether the key that goes down is for the strip alone. GPUI asks the first who listens on the
@@ -180,6 +218,13 @@ pub fn pretend_x11(cx: &mut App) {
     cx.default_global::<Keys>().is_x11 = true;
 }
 
+/// Alt alone opens the menus now, as on Windows.
+#[cfg(test)]
+pub fn pretend_alt_opens_menus(cx: &mut App) {
+    bind_menu_keys(cx);
+    cx.default_global::<Keys>().alt_opens_menu = true;
+}
+
 /// See [`widgets::without_menu_key`].
 pub fn without_menu_key(root: Div) -> Div {
     root.capture_key_down(|_, _, cx| {
@@ -190,6 +235,22 @@ pub fn without_menu_key(root: Div) -> Div {
     .capture_key_up(|event, _, cx| {
         Keys::end(&event.keystroke.key, cx);
     })
+}
+
+fn access_key(key: &Keystroke, is_open: bool) -> Option<AccessMenu> {
+    let with_alt = key.modifiers == Modifiers::alt();
+    if !with_alt && !(is_open && !key.modifiers.modified()) {
+        return None;
+    }
+    let mut letters = key.key.chars();
+    let letter = letters.next()?;
+    if letters.next().is_some() {
+        return None;
+    }
+    let index = ACCESS_LETTERS
+        .iter()
+        .position(|it| it.eq_ignore_ascii_case(&letter))?;
+    Some(AccessMenu { index, with_alt })
 }
 
 /// While a menu is open, a key runs nothing but the menu. The bindings of what
@@ -205,19 +266,47 @@ fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let keys = cx.default_global::<Keys>();
     let is_held = keys.repeats(key, now);
     let is_used = is_held && keys.is_used;
-    keys.has_taken = is_open || is_used;
-    let has_taken = keys.has_taken;
+    let system_key = widgets::is_window_system_key(&event.keystroke);
+    keys.has_taken = !system_key && (is_open || is_used);
     let is_unnamed = is_held && keys.is_x11;
     cx.set_global(Repeats(is_unnamed));
-    if !has_taken {
+    if system_key {
+        if is_open && let Some(focus) = window.focused(cx) {
+            focus.dispatch_action(&CloseMenu, window, cx);
+            cx.propagate();
+        }
         return;
+    }
+    if key == "alt"
+        && let Some(focus) = window.focused(cx)
+    {
+        // GPUI dispatches this key before sending the modifier release to the views.
+        focus.dispatch_action(&AltMenus, window, cx);
+        cx.propagate();
+        return;
+    }
+    if let Some(action) = access_key(&event.keystroke, is_open)
+        && window.is_action_available(&action, cx)
+    {
+        cx.default_global::<Keys>().has_taken = true;
+        if !is_used && let Some(focus) = window.focused(cx) {
+            use_up_key(cx);
+            focus.dispatch_action(&action, window, cx);
+        }
+        cx.stop_propagation();
+        return;
+    }
+    if !is_open && !is_used {
+        return;
+    }
+    if is_used || is_held && matches!(key.as_str(), "enter" | "escape") {
+        return cx.stop_propagation();
     }
     let keymap = cx.key_bindings();
     let (bindings, _) =
         (keymap.borrow()).bindings_for_input(std::slice::from_ref(&event.keystroke), stack);
     let menu_action = bindings
         .iter()
-        .filter(|_| !is_used)
         .find(|binding| binding.action().name().starts_with("app_menu::"))
         .map(|binding| binding.action().boxed_clone());
     // The context of the menu is only on the way to what has the keys.
@@ -238,7 +327,36 @@ fn with_keys(root: Div, strip: &Entity<AppMenu>, cx: &App) -> Div {
         false => root,
     };
     let run = strip.clone();
-    root.on_action(on::<ToggleMenus>(strip, AppMenu::toggle))
+    let access = strip.clone();
+    let modifiers = strip.clone();
+    let root = root
+        .on_modifiers_changed(move |event, window, cx| {
+            modifiers.update(cx, |menu, cx| {
+                menu.modifiers_changed(event.modifiers, window, cx)
+            });
+        })
+        .on_action(on::<AltMenus>(strip, AppMenu::alt_released))
+        .on_action(move |action: &AccessMenu, window, cx| {
+            access.update(cx, |menu, cx| menu.access(action, window, cx));
+        })
+        .on_action(|_: &crate::commands::ToggleFullScreen, window, cx| {
+            use_up_key(cx);
+            #[cfg(feature = "drive")]
+            if cx.has_global::<crate::drive::Hidden>() {
+                return;
+            }
+            window.toggle_fullscreen();
+        });
+    let root = if cx.global::<Keys>().alt_opens_menu {
+        let keys = strip.clone();
+        root.child(watch_pointer(strip))
+            .capture_key_down(move |event, _, cx| {
+                keys.update(cx, |menu, _| menu.key_went_down(&event.keystroke.key));
+            })
+    } else {
+        root
+    };
+    root.on_action(on::<ToggleMenus>(strip, AppMenu::f10))
         .on_action(on::<PreviousMenu>(strip, |s, w, cx| s.step_menu(-1, w, cx)))
         .on_action(on::<NextMenu>(strip, |s, w, cx| s.step_menu(1, w, cx)))
         .on_action(on::<PreviousItem>(strip, |s, w, cx| s.step_item(-1, w, cx)))
@@ -248,6 +366,50 @@ fn with_keys(root: Div, strip: &Entity<AppMenu>, cx: &App) -> Div {
         }))
         .on_action(move |_: &RunItem, window, cx| AppMenu::run_selected(&run, window, cx))
         .capture_key_up(key_up_stays(strip))
+}
+
+// GPUI counts a tap of Alt even if the mouse was used. Hear it before the views do.
+fn watch_pointer(strip: &Entity<AppMenu>) -> impl IntoElement {
+    let strip = strip.clone();
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            let down = strip.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                if phase.capture() {
+                    down.update(cx, |menu, _| {
+                        menu.alt_down = None;
+                        if !menu.buttons_down.contains(&event.button) {
+                            menu.buttons_down.push(event.button);
+                        }
+                    });
+                }
+            });
+            let up = strip.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase.capture() {
+                    up.update(cx, |menu, _| {
+                        menu.alt_down = None;
+                        menu.buttons_down.retain(|button| *button != event.button);
+                    });
+                }
+            });
+            let drag = strip.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.capture() && event.pressed_button.is_some() {
+                    drag.update(cx, |menu, _| menu.alt_down = None);
+                }
+            });
+            let wheel = strip;
+            window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                if phase.capture() {
+                    wheel.update(cx, |menu, _| menu.alt_down = None);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size(px(0.0))
 }
 
 fn on<A: Action>(
@@ -264,7 +426,9 @@ fn on<A: Action>(
 fn key_up_stays(strip: &Entity<AppMenu>) -> impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static {
     let strip = strip.clone();
     move |event, _, cx| {
-        let was_for_menu = Keys::end(&event.keystroke.key, cx);
+        let key = &event.keystroke.key;
+        strip.update(cx, |menu, _| menu.key_came_up(key));
+        let was_for_menu = Keys::end(key, cx);
         if was_for_menu || strip.read(cx).open.is_some() {
             cx.stop_propagation();
         }
@@ -294,15 +458,36 @@ pub struct AppMenu {
     /// Runs when a menu opens and none was open.
     opened: Option<Opened>,
     scroll: ScrollHandle,
+    alt_held: bool,
+    alt_down: Option<Instant>,
+    /// With one of them down, Alt is not tapped alone.
+    keys_down: Vec<String>,
+    buttons_down: Vec<MouseButton>,
     _activation: Subscription,
 }
 
 impl AppMenu {
     fn new(opened: Option<Opened>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind_menu_keys(cx);
+        let id = cx.entity().entity_id();
+        let strip = cx.weak_entity();
+        cx.default_global::<Strips>()
+            .0
+            .push((window.window_handle(), id, strip));
+        cx.on_release(move |_, cx| {
+            cx.global_mut::<Strips>()
+                .0
+                .retain(|(_, other, _)| *other != id);
+        })
+        .detach();
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.alt_down = None;
+                this.alt_held = false;
+                this.keys_down.clear();
+                this.buttons_down.clear();
                 this.close(window, cx);
+                cx.notify();
             }
         });
         Self {
@@ -312,6 +497,10 @@ impl AppMenu {
             back: Back::Window,
             opened,
             scroll: ScrollHandle::new(),
+            alt_held: false,
+            alt_down: None,
+            keys_down: Vec::new(),
+            buttons_down: Vec::new(),
             _activation: activation,
         }
     }
@@ -342,9 +531,74 @@ impl AppMenu {
         cx.notify();
     }
 
-    /// F10: opens the first menu with its first row selected, or closes.
-    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn modifiers_changed(&mut self, modifiers: Modifiers, window: &Window, cx: &mut Context<Self>) {
+        let was_held = std::mem::replace(&mut self.alt_held, modifiers.alt);
+        if modifiers.alt != was_held {
+            cx.notify();
+        }
+        if modifiers != Modifiers::alt() {
+            self.alt_down = None;
+        } else if !was_held
+            && cx.global::<Keys>().alt_opens_menu
+            && window.is_window_active()
+            && self.keys_down.is_empty()
+            && self.buttons_down.is_empty()
+            && !cx.has_active_drag()
+        {
+            self.alt_down = Some(cx.background_executor().now());
+        }
+    }
+
+    fn key_went_down(&mut self, key: &str) {
+        if !Keys::MODIFIERS.contains(&key) && !self.keys_down.iter().any(|it| it == key) {
+            self.keys_down.push(key.to_owned());
+        }
+    }
+
+    /// A sign comes up with another name if Shift is let go first. Then none of them counts any
+    /// more, or Alt would stay dead.
+    fn key_came_up(&mut self, key: &str) {
+        match self.keys_down.iter().position(|it| it == key) {
+            Some(place) => {
+                self.keys_down.remove(place);
+            }
+            None => self.keys_down.clear(),
+        }
+    }
+
+    fn alt_released(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.alt_held = false;
+        let down = self.alt_down.take();
+        cx.notify();
+        if down.is_some_and(|at| cx.background_executor().now() - at >= ALT_TAP_MINIMUM)
+            && window.is_window_active()
+            && self.buttons_down.is_empty()
+            && !cx.has_active_drag()
+        {
+            self.toggle(window, cx);
+        }
+    }
+
+    fn access(&mut self, action: &AccessMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open == Some(action.index) {
+            if action.with_alt {
+                self.close(window, cx);
+            }
+            return;
+        }
+        self.open(action.index, window, cx);
+        if self.open == Some(action.index) {
+            self.step_item(1, window, cx);
+        }
+    }
+
+    fn f10(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use_up_key(cx);
+        self.toggle(window, cx);
+    }
+
+    /// Opens the first menu with its first row selected, or closes.
+    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() {
             self.close(window, cx);
             return;
@@ -486,8 +740,26 @@ impl AppMenu {
 
     fn button(&self, index: usize, menu: &StripMenu, cx: &Context<Self>) -> Stateful<Div> {
         let name = menu.name.clone();
-        let button = widgets::menu_button("app-menu", name.clone(), self.open == Some(index))
-            .debug_selector(|| format!("app-menu {name}"));
+        let (label, letter) = ACCESS_LETTERS.get(index).map_or_else(
+            || (name.to_string(), 0..0),
+            |&letter| access_label(&name, letter),
+        );
+        let underline = HighlightStyle {
+            underline: Some(UnderlineStyle {
+                thickness: px(1.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let marks = (self.alt_held || self.open.is_some()).then_some((letter, underline));
+        let text = StyledText::new(label).with_highlights(marks);
+        let button = widgets::menu_button_with_label(
+            "app-menu",
+            name.clone(),
+            text,
+            self.open == Some(index),
+        )
+        .debug_selector(|| format!("app-menu {name}"));
         let button = match menu.disabled {
             true => button.opacity(0.45),
             false => button.on_mouse_down(
@@ -745,6 +1017,27 @@ fn strip_row(
         )
 }
 
+fn access_label(name: &str, letter: char) -> (String, Range<usize>) {
+    if let Some((index, found)) = name
+        .char_indices()
+        .find(|(_, it)| it.eq_ignore_ascii_case(&letter))
+    {
+        return (name.to_owned(), index..index + found.len_utf8());
+    }
+    let index = name.len() + 1;
+    (
+        format!("{name}({})", letter.to_ascii_uppercase()),
+        index..index + 1,
+    )
+}
+
+/// Keeps the menu at the edge when its selected item has scrolled away.
+pub fn menu_position(at: Point<Pixels>, visible: Bounds<Pixels>) -> Point<Pixels> {
+    let edge = px(1.0);
+    let last = visible.bottom_right() - point(edge, edge);
+    at.clamp(&visible.origin, &last.max(&visible.origin))
+}
+
 fn read_menus(cx: &App) -> Vec<StripMenu> {
     cx.get_menus().map(strip_menus).unwrap_or_default()
 }
@@ -984,12 +1277,77 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hints_are_the_linux_keys_of_the_commands(cx: &mut TestAppContext) {
+    fn hints_show_the_pc_keys_of_the_commands(cx: &mut TestAppContext) {
         let (_, strip) = menus(cx);
 
         assert_eq!(find(&strip, "Redo").hint, "Ctrl+Shift+Z");
         assert_eq!(find(&strip, "Open Recent > Song").hint, "");
         assert_eq!(find(&strip, "Update to Moss 9.8.7\u{2026}").hint, "");
+    }
+
+    #[gpui::test]
+    fn the_pc_menus_put_their_commands_in_file_edit_window_and_help(cx: &mut TestAppContext) {
+        let (_, strip) = menus(cx);
+        let names: Vec<_> = strip.iter().map(|menu| menu.name.as_ref()).collect();
+        assert_eq!(
+            names,
+            [
+                "File",
+                "Edit",
+                "Track",
+                "Navigate",
+                "Record",
+                "Mix",
+                "Functions",
+                "View",
+                "Window",
+                "Help",
+            ],
+        );
+        let file = strip[0].sections.last().unwrap();
+        let quit = if cfg!(windows) { "Exit" } else { "Quit Moss" };
+        assert_eq!(file.len(), 1);
+        assert_eq!(file[0].label, quit);
+        assert!(file[0].action.partial_eq(&Quit));
+        let edit = strip[1].sections.last().unwrap();
+        assert_eq!(edit.len(), 1);
+        assert!(edit[0].action.partial_eq(&Settings));
+        let window = strip[8].sections.last().unwrap();
+        assert!(window[0].action.partial_eq(&ToggleFullScreen));
+        assert_eq!(window[0].hint, "F11");
+        assert!(window[1].action.partial_eq(&Minimize));
+        let help = &strip[9].sections;
+        assert_eq!(help.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+        assert!(help[0][0].action.partial_eq(&CheckForUpdates));
+        assert!(help[0][1].action.partial_eq(&WhatsNew));
+        assert!(help[1][0].action.partial_eq(&ReportProblem));
+    }
+
+    #[gpui::test]
+    fn access_letters_are_unique_and_free_of_alt_commands(cx: &mut TestAppContext) {
+        let (_, strip) = menus(cx);
+        assert_eq!(ACCESS_LETTERS.len(), strip.len());
+        assert_eq!(
+            ACCESS_LETTERS,
+            ['f', 'e', 't', 'n', 'c', 'm', 'u', 'v', 'w', 'h']
+        );
+        for letter in ACCESS_LETTERS {
+            let alt = format!("Alt+{}", letter.to_ascii_uppercase());
+            assert!(COMMANDS.iter().all(|it| it.key_hint() != alt), "{alt}");
+        }
+    }
+
+    #[test]
+    fn access_letters_keep_the_case_of_the_label_and_follow_chinese_names() {
+        for (name, letter, shown, underlined) in [
+            ("File", 'f', "File", "F"),
+            ("Record", 'c', "Record", "c"),
+            ("文件", 'f', "文件(F)", "F"),
+        ] {
+            let (label, range) = access_label(name, letter);
+            assert_eq!(label, shown);
+            assert_eq!(&label[range], underlined);
+        }
     }
 
     mod in_windows {
@@ -1005,6 +1363,7 @@ mod tests {
         use moss_project_session::Session;
 
         use super::*;
+        use crate::file_dialogs::{self, Wanted};
         use crate::presenters::devices::SessionDevices;
         use crate::presenters::library::Library;
         use crate::presenters::support;
@@ -1062,6 +1421,22 @@ mod tests {
 
         fn is_open(cx: &mut VisualTestContext) -> bool {
             cx.debug_bounds("app-menu-list").is_some()
+        }
+
+        #[gpui::test]
+        fn the_menu_bar_hides_the_tooltip_of_a_project_button(cx: &mut TestAppContext) {
+            let r = project(cx);
+            let stop = r.cx.debug_bounds("stop").unwrap().center();
+            let tip = "Stop. Again, Go to Beginning";
+            r.cx.simulate_mouse_move(stop, None, Modifiers::default());
+            r.cx.executor().advance_clock(Duration::from_secs(1));
+            r.cx.run_until_parked();
+            assert!(r.cx.debug_bounds(tip).is_some());
+
+            r.cx.dispatch_action(ToggleMenus);
+            r.cx.run_until_parked();
+            assert!(is_open(r.cx));
+            assert!(r.cx.debug_bounds(tip).is_none());
         }
 
         /// Opens a menu of the strip and clicks one of its items.
@@ -1276,8 +1651,8 @@ mod tests {
             r.select_a_region();
             let name = r.project().tracks_in_order()[0].name.clone();
             r.rename_track();
-            // Moss, File, Edit, then down to Copy.
-            let to_copy = "f10 right right down down down";
+            // File, Edit, then down to Copy.
+            let to_copy = "f10 right down down down";
             let clipboard = |r: &mut Rig| r.cx.read_from_clipboard().and_then(|i| i.text());
             r.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
             r.cx.simulate_keystrokes(to_copy);
@@ -1335,8 +1710,8 @@ mod tests {
             let one_bar = r.project().bars().at(0).end as f64;
             assert_eq!(playhead(&r), 0.0);
 
-            // Moss, File, Edit, Track, Navigate.
-            r.cx.simulate_keystrokes("f10 right right right right");
+            // File, Edit, Track, Navigate.
+            r.cx.simulate_keystrokes("f10 right right right");
             assert!(is_open(r.cx));
             assert_eq!(playhead(&r), 0.0, "Right moves through the menus only");
             // Play or Stop, Play from Selection, Go to Beginning, Go to End of
@@ -1367,6 +1742,50 @@ mod tests {
         }
 
         #[gpui::test]
+        fn a_fresh_escape_closes_the_menu_after_a_chooser_cancels_on_wayland(
+            cx: &mut TestAppContext,
+        ) {
+            let (_parts, cx) = start(cx);
+            cx.update(|_, cx| {
+                cx.default_global::<Keys>().is_x11 = false;
+                file_dialogs::open(Wanted::Folder, cx).detach();
+            });
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| None);
+            cx.run_until_parked();
+            click(cx, "app-menu Edit");
+            assert!(is_open(cx));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!is_open(cx));
+        }
+
+        /// Only Linux has file panels in another program.
+        #[cfg(target_os = "linux")]
+        #[gpui::test]
+        fn a_key_already_down_cannot_choose_or_close_a_menu(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            cx.update(|_, cx| pretend_x11(cx));
+            let count = cx.windows().len();
+            for (key, windows) in [("escape", count), ("enter", count + 1)] {
+                // Help: Check for Updates, What's New.
+                cx.simulate_keystrokes("alt-h down");
+                cx.run_until_parked();
+                assert!(is_open(cx));
+                cx.update(|_, cx| key_is_down(key, cx));
+                repeat(cx, key);
+                assert!(is_open(cx), "{key}");
+                assert_eq!(cx.windows().len(), count);
+
+                release(cx, key);
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                assert!(!is_open(cx), "{key}");
+                assert_eq!(cx.windows().len(), windows);
+            }
+        }
+
+        #[gpui::test]
         fn a_key_that_stays_down_after_a_menu_does_nothing_more(cx: &mut TestAppContext) {
             let r = project(cx);
             r.document.update(r.cx, |w, cx| {
@@ -1378,7 +1797,7 @@ mod tests {
             release(r.cx, "f10");
 
             // Navigate > Forward, as above. Enter alone is Go to Beginning.
-            r.cx.simulate_keystrokes("right right right right down down down down down down enter");
+            r.cx.simulate_keystrokes("right right right down down down down down down enter");
             let there = playhead(&r);
             assert!(there > 480.0);
             repeat(r.cx, "enter");
@@ -1388,9 +1807,7 @@ mod tests {
             assert_eq!(playhead(&r), 0.0, "a new press of Enter counts");
 
             // Its key may come up in a window that has no strip.
-            r.cx.simulate_keystrokes(
-                "f10 right right right right down down down down down down enter",
-            );
+            r.cx.simulate_keystrokes("f10 right right right down down down down down down enter");
             assert_ne!(playhead(&r), 0.0);
             r.cx.executor().advance_clock(Duration::from_secs(2));
             r.cx.simulate_keystrokes("enter");
@@ -1404,8 +1821,8 @@ mod tests {
         ) {
             let (_parts, cx) = start(cx);
             let count = cx.windows().len();
-            // Moss: Check for Updates, What's New.
-            cx.simulate_keystrokes("f10 down enter");
+            // Help: Check for Updates, What's New.
+            cx.simulate_keystrokes("alt-h down enter");
             cx.run_until_parked();
             assert_eq!(cx.windows().len(), count + 1);
             let notes = *cx.windows().last().unwrap();
@@ -1419,7 +1836,7 @@ mod tests {
             assert_eq!(cx.windows().len(), count);
 
             // The notes see the key come up, so the next press counts at once.
-            cx.simulate_keystrokes("f10 down enter");
+            cx.simulate_keystrokes("alt-h down enter");
             cx.run_until_parked();
             let notes = *cx.windows().last().unwrap();
             let up = gpui::PlatformInput::KeyUp(KeyUpEvent {
@@ -1453,12 +1870,12 @@ mod tests {
             assert_eq!(notices(&r), 0);
             // Settings is bound in every context, so only a key that never gets
             // to the bindings keeps it shut.
-            let keys = ["r", "space", "secondary-s", "secondary-z", "secondary-,"];
+            let keys = ["r", "space", "cmd-s", "cmd-z", "cmd-,"].map(pressed);
 
             r.cx.simulate_keystrokes("f10");
             assert!(is_open(r.cx));
             for key in keys {
-                r.cx.simulate_keystrokes(key);
+                r.cx.simulate_keystrokes(&key);
                 assert!(is_open(r.cx), "{key}");
                 assert_eq!((r.project(), history(&r)), before, "{key}");
                 let now = transport(&r);
@@ -1470,7 +1887,7 @@ mod tests {
             // With the menu closed, each of them does what it does.
             r.cx.simulate_keystrokes("escape");
             assert!(!is_open(r.cx));
-            r.cx.simulate_keystrokes("secondary-z");
+            r.cx.simulate_keystrokes(&pressed("cmd-z"));
             assert_ne!(r.project(), before.0, "Undo");
             let saves = |r: &Rig| {
                 let history = history(r);
@@ -1480,13 +1897,13 @@ mod tests {
                     .count()
             };
             let saved = saves(&r);
-            r.cx.simulate_keystrokes("secondary-s");
+            r.cx.simulate_keystrokes(&pressed("cmd-s"));
             assert_eq!(saves(&r), saved + 1, "Save");
             r.cx.simulate_keystrokes("space");
             assert!(transport(&r).playing, "Play");
             r.cx.simulate_keystrokes("r");
             assert_eq!(notices(&r), 1, "Record");
-            r.cx.simulate_keystrokes("secondary-,");
+            r.cx.simulate_keystrokes(&pressed("cmd-,"));
             assert!(settings(r.cx).is_some(), "Settings");
         }
 
@@ -1586,20 +2003,20 @@ mod tests {
             let field = cx.update(|window, cx| window.focused(cx)).unwrap();
             assert!(settings(cx).is_none());
 
-            // Moss: Check for Updates, What's New, Report a Problem, Settings. Right
-            // and Left would change the page, and Enter would make the project.
-            cx.simulate_keystrokes("f10 right left down down down enter");
+            // Left and Right would change the page, and Enter would make the project.
+            cx.simulate_keystrokes("alt-e left right up enter");
 
             assert!(settings(cx).is_some());
             assert!(!is_open(cx));
             assert!(cx.update(|window, _| field.is_focused(window)));
             // The name is still all selected, so no arrow got to it.
             cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
-            cx.simulate_keystrokes("secondary-c");
+            cx.simulate_keystrokes(&pressed("cmd-c"));
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
             assert_eq!(copied.as_deref(), Some("Untitled"));
         }
 
+        #[cfg(target_os = "linux")]
         #[gpui::test]
         fn a_question_in_the_start_window_has_the_keys_while_a_menu_is_open(
             cx: &mut TestAppContext,
@@ -1620,23 +2037,273 @@ mod tests {
         #[gpui::test]
         fn the_start_window_has_the_strip_and_it_opens_the_settings(cx: &mut TestAppContext) {
             let (_parts, cx) = start(cx);
-            for menu in ["Moss", "File", "Edit", "Window"] {
-                let selector = match menu {
-                    "Moss" => "app-menu Moss",
-                    "File" => "app-menu File",
-                    "Edit" => "app-menu Edit",
-                    _ => "app-menu Window",
-                };
-                assert!(cx.debug_bounds(selector).is_some(), "{menu}");
+            for menu in [
+                "app-menu File",
+                "app-menu Edit",
+                "app-menu Window",
+                "app-menu Help",
+            ] {
+                assert!(cx.debug_bounds(menu).is_some(), "{menu}");
             }
-            let strip = cx.debug_bounds("app-menu Moss").unwrap();
+            let strip = cx.debug_bounds("app-menu File").unwrap();
             let tab = cx.debug_bounds("open-panel").unwrap();
             assert!(strip.bottom() <= tab.top(), "{strip:?} {tab:?}");
             assert!(settings(cx).is_none());
 
-            choose(cx, "app-menu Moss", "Settings\u{2026}");
+            choose(cx, "app-menu Edit", "Settings\u{2026}");
 
             assert!(settings(cx).is_some());
+        }
+
+        #[gpui::test]
+        fn access_letters_open_and_switch_menus_even_in_a_text_field(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            let field = cx.update(|window, cx| window.focused(cx)).unwrap();
+            let width = cx.debug_bounds("app-menu Edit").unwrap().size.width;
+            cx.simulate_modifiers_change(Modifiers::alt());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("app-menu Edit").unwrap().size.width, width);
+
+            cx.simulate_keystrokes("alt-e");
+            release(cx, "e");
+            assert!(cx.debug_bounds("Copy").is_some());
+            assert_eq!(cx.debug_bounds("app-menu Edit").unwrap().size.width, width);
+            cx.simulate_modifiers_change(Modifiers::default());
+            cx.simulate_keystrokes("h q");
+            assert!(cx.debug_bounds("What's New in Moss").is_some());
+            cx.simulate_keystrokes("alt-e");
+            release(cx, "e");
+            assert!(cx.debug_bounds("Copy").is_some());
+            cx.simulate_keystrokes("alt-e");
+            assert!(!is_open(cx));
+            assert!(cx.update(|window, _| field.is_focused(window)));
+        }
+
+        #[gpui::test]
+        fn an_access_letter_selects_the_first_item_like_f10(cx: &mut TestAppContext) {
+            let r = project(cx);
+            assert!(
+                !r.cx
+                    .read(|cx| r.document.read(cx).session().transport().playing)
+            );
+            r.cx.simulate_keystrokes("alt-n enter");
+            assert!(!is_open(r.cx));
+            assert!(r.cx.read(|cx| r.document.read(cx).session().transport().playing));
+        }
+
+        fn alt_opens_menus(cx: &mut VisualTestContext, yes: bool) {
+            cx.update(|window, cx| {
+                cx.default_global::<Keys>().alt_opens_menu = yes;
+                window.refresh();
+            });
+            cx.run_until_parked();
+        }
+
+        fn alt_down(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::alt());
+            cx.executor().advance_clock(Duration::from_millis(30));
+        }
+
+        fn alt_up(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::default());
+            cx.run_until_parked();
+        }
+
+        #[gpui::test]
+        fn a_tap_of_alt_toggles_menus_only_where_it_is_enabled(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            for use_alt in [false, true] {
+                alt_opens_menus(cx, use_alt);
+                alt_down(cx);
+                assert!(!is_open(cx));
+                alt_up(cx);
+                assert_eq!(is_open(cx), use_alt);
+            }
+            alt_down(cx);
+            alt_up(cx);
+            assert!(!is_open(cx));
+        }
+
+        #[gpui::test]
+        fn a_tap_of_alt_while_a_note_is_held_leaves_menus_closed(cx: &mut TestAppContext) {
+            let mut r = project(cx);
+            alt_opens_menus(r.cx, true);
+            r.shell
+                .update_in(r.cx, |shell, window, cx| shell.toggle_typing(window, cx));
+            r.cx.run_until_parked();
+            note(&mut r, "a", true);
+            note(&mut r, "s", true);
+            note(&mut r, "s", false);
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(!is_open(r.cx));
+            assert_eq!(held(&r).len(), 1, "a still plays");
+            note(&mut r, "a", false);
+            assert!(held(&r).is_empty());
+
+            // On a US keyboard, ! is Shift+1. With Shift let go first, it comes up as 1.
+            note(&mut r, "!", true);
+            note(&mut r, "1", false);
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(is_open(r.cx), "no key is down");
+        }
+
+        /// There Musical Typing takes the key before anything else in the window hears it.
+        #[gpui::test]
+        fn a_tap_of_alt_while_a_note_is_held_over_the_piano_roll_leaves_menus_closed(
+            cx: &mut TestAppContext,
+        ) {
+            use gpui::Focusable;
+
+            let mut r = project(cx);
+            alt_opens_menus(r.cx, true);
+            let project = r.project();
+            let mut clips = project.clips();
+            let clip = clips.find(|clip| !project.notes(clip.source).is_empty());
+            let (track, id) = clip.map(|clip| (clip.track, clip.id)).unwrap();
+            r.document
+                .update(r.cx, |w, cx| w.select(Some(track), vec![id], cx));
+            r.shell
+                .update_in(r.cx, |shell, window, cx| shell.tick(window, cx));
+            r.cx.simulate_keystrokes("p");
+            release(r.cx, "p");
+            assert!(r.cx.debug_bounds("region-editor").is_some());
+            let roll = r.shell.update_in(r.cx, |shell, window, cx| {
+                shell.toggle_typing(window, cx);
+                let roll = shell.roll.focus_handle(cx);
+                roll.focus(window, cx);
+                roll
+            });
+            r.cx.run_until_parked();
+
+            note(&mut r, "a", true);
+            assert!(r.cx.update(|window, _| roll.is_focused(window)));
+            assert_eq!(held(&r).len(), 1, "a plays");
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(!is_open(r.cx));
+            assert_eq!(held(&r).len(), 1, "a still plays");
+            note(&mut r, "a", false);
+            assert!(held(&r).is_empty());
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(is_open(r.cx), "no key is down");
+        }
+
+        #[gpui::test]
+        fn a_tap_of_alt_to_activate_a_window_is_too_short_to_open_menus(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            alt_opens_menus(cx, true);
+            cx.simulate_modifiers_change(Modifiers::alt());
+            alt_up(cx);
+            assert!(!is_open(cx));
+        }
+
+        #[gpui::test]
+        fn alt_tab_and_alt_with_another_modifier_leave_menus_closed(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            alt_opens_menus(cx, true);
+            alt_down(cx);
+            cx.deactivate_window();
+            cx.run_until_parked();
+            cx.update(|w, _| w.activate_window());
+            cx.run_until_parked();
+            alt_up(cx);
+            assert!(!is_open(cx), "Alt+Tab");
+            for mut other in [Modifiers::control(), Modifiers::shift()] {
+                alt_down(cx);
+                other.alt = true;
+                cx.simulate_modifiers_change(other);
+                cx.simulate_modifiers_change(Modifiers::alt());
+                alt_up(cx);
+                assert!(!is_open(cx), "{other:?}");
+            }
+        }
+
+        #[gpui::test]
+        fn alt_does_not_open_menus_after_clicking_dragging_or_scrolling(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            alt_opens_menus(cx, true);
+            let p = point(px(350.0), px(280.0));
+            alt_down(cx);
+            cx.simulate_click(p, Modifiers::alt());
+            alt_up(cx);
+            assert!(!is_open(cx), "click");
+
+            let button = MouseButton::Left;
+            cx.simulate_mouse_down(p, button, Modifiers::default());
+            alt_down(cx);
+            alt_up(cx);
+            assert!(!is_open(cx), "the button was already down");
+            cx.simulate_mouse_up(p, button, Modifiers::default());
+            alt_down(cx);
+            cx.simulate_mouse_down(p, button, Modifiers::alt());
+            cx.simulate_mouse_move(p + point(px(20.0), px(10.0)), button, Modifiers::alt());
+            cx.simulate_mouse_up(p, button, Modifiers::alt());
+            alt_up(cx);
+            assert!(!is_open(cx), "drag");
+
+            alt_down(cx);
+            cx.simulate_event(ScrollEvent {
+                position: p,
+                delta: gpui::ScrollDelta::Lines(point(0.0, 1.0)),
+                modifiers: Modifiers::alt(),
+                ..Default::default()
+            });
+            alt_up(cx);
+            assert!(!is_open(cx), "wheel");
+        }
+
+        #[cfg(windows)]
+        #[gpui::test]
+        fn windows_receives_its_system_keys_even_with_a_menu_open(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            for key in ["alt-f4", "alt-space"] {
+                cx.simulate_keystrokes("alt-e");
+                release(cx, "e");
+                assert!(is_open(cx));
+                let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                assert!(
+                    cx.update(|w, cx| w.dispatch_event(event, cx).propagate),
+                    "{key}"
+                );
+                cx.run_until_parked();
+                assert!(!is_open(cx));
+            }
+        }
+
+        #[gpui::test]
+        fn f11_enters_and_leaves_full_screen_in_the_start_window(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            assert!(!cx.update(|window, _| window.is_fullscreen()));
+            cx.simulate_keystrokes("f11");
+            assert!(cx.update(|window, _| window.is_fullscreen()));
+            release(cx, "f11");
+            cx.simulate_keystrokes("f11");
+            assert!(!cx.update(|window, _| window.is_fullscreen()));
+        }
+
+        #[gpui::test]
+        fn the_window_menu_enters_full_screen_and_f11_leaves_it(cx: &mut TestAppContext) {
+            let r = project(cx);
+            choose(r.cx, "app-menu Window", "Full Screen");
+            assert!(r.cx.update(|window, _| window.is_fullscreen()));
+            r.cx.simulate_keystrokes("f11");
+            assert!(!r.cx.update(|window, _| window.is_fullscreen()));
+        }
+
+        #[cfg(feature = "drive")]
+        #[gpui::test]
+        fn full_screen_leaves_a_hidden_drive_window_alone(cx: &mut TestAppContext) {
+            let (_parts, cx) = start(cx);
+            cx.update(|_, cx| cx.set_global(crate::drive::Hidden));
+            cx.simulate_keystrokes("f11");
+            assert!(!cx.update(|window, _| window.is_fullscreen()));
         }
 
         #[gpui::test]
@@ -1753,9 +2420,8 @@ mod tests {
             assert_eq!(composing, ("ni".to_owned(), Some(0..2)));
             assert!(settings(cx).is_none());
 
-            // Moss: Check for Updates, What's New, Report a Problem, Settings, Quit,
-            // then back up to Settings.
-            cx.simulate_keystrokes("f10 right left down down down down up enter");
+            // Settings is the last row of Edit.
+            cx.simulate_keystrokes("alt-e up down up enter");
 
             assert!(settings(cx).is_some(), "Up, Down and Enter ran the menu");
             assert!(!is_open(cx));

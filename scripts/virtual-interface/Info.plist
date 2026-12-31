@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- //! Registers the test interface with the audio server. -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>audio.moss.test-interface</string>
+    <key>CFBundleExecutable</key>
+    <string>MossTestInterface</string>
+    <key>CFBundlePackageType</key>
+    <string>BNDL</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFPlugInFactories</key>
+    <dict>
+        <key>A40DFB9C-5BBF-4AF8-A6DC-90117497DE39</key>
+        <string>MossTestInterfaceFactory</string>
+    </dict>
+    <key>CFPlugInTypes</key>
+    <dict>
+        <key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+        <array>
+            <string>A40DFB9C-5BBF-4AF8-A6DC-90117497DE39</string>
+        </array>
+    </dict>
+</dict>
+</plist>

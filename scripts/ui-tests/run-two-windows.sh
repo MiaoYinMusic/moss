@@ -145,6 +145,8 @@ class Player:
             language = "zh-Hans"
         if language:
             options += "--language", language
+        if size := os.getenv("MOSS_DRIVE_INTERFACE_SIZE"):
+            options += "--interface-size", size
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
                 "--drive", self.script, *options]
         with (self.folder / "stderr.log").open("ab") as err:

@@ -801,6 +801,22 @@ fn a_recording_neither_selects_nor_opens_what_it_did_not_change(cx: &mut TestApp
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_records_without_opening_the_record_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.tick();
+    let record = r.center("record");
+    r.cx.simulate_click(record, Modifiers::control());
+    assert!(r.transport().recording);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.press("cmd-.", false);
+}
+
 #[gpui::test]
 fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut TestAppContext) {
     use OverlappingAudio::{NewRegion, TakeFolder};
@@ -841,8 +857,7 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
     assert_eq!(r.shell(|s| s.open_popup), None);
     assert_eq!(chosen(&mut r), NewRegion);
 
-    // A click with Control is the same as the right button, and records nothing.
-    r.cx.simulate_click(button, Modifiers::control());
+    context_click(r.cx, button);
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
     // The group for notes has an item with the same name. This one is above New Region.
@@ -887,10 +902,10 @@ fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext)
         matches!(&record.items[1], gpui::MenuItem::Action { name, action, .. }
             if name.as_ref() == "Capture as Recording" && action.partial_eq(&CaptureRecording))
     );
-    let key = if cfg!(target_os = "linux") {
-        "Shift+R"
-    } else {
+    let key = if cfg!(target_os = "macos") {
         "⇧R"
+    } else {
+        "Shift+R"
     };
     assert_eq!(Command::of::<CaptureRecording>().key_hint(), key);
     let button = r.center("record");
@@ -2665,6 +2680,50 @@ fn an_alias_that_plays_another_take_is_still_one(cx: &mut TestAppContext) {
         w.edit(cx, |e| e.make_independent(&[alias]));
     });
     assert!(!is_alias(&f, clip) && !is_alias(&f, alias));
+}
+
+#[gpui::test]
+fn copies_of_a_take_folder_stop_being_aliases_when_their_windows_only_touch(
+    cx: &mut TestAppContext,
+) {
+    let f = Folder::of_notes(cx);
+    let (clip, start) = (f.clip, f.start);
+    let copy_start = start + 4 * BAR;
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        let copy = w
+            .edit(cx, |e| {
+                let track = e.project().clip(clip).unwrap().track;
+                let target = ClipTarget {
+                    clip,
+                    track,
+                    start: copy_start,
+                };
+                let copy = e.copy_clips(&[target], true)?[0];
+                let folder = e.project().takes_of(e.project().clip(copy).unwrap());
+                let first = Choice::Take(folder.unwrap().takes[0].id);
+                e.choose_take(copy, first)?;
+                Ok(copy)
+            })
+            .unwrap();
+        let original = w.project().clip(clip).unwrap();
+        let alias = w.project().clip(copy).unwrap();
+        assert_ne!(original.source, alias.source);
+        assert!(w.is_alias(clip) && w.is_alias(copy));
+
+        let cut = original.source_start + BAR;
+        let right = original.to_timeline(cut);
+        let left = alias.to_timeline(cut);
+        w.edit(cx, |e| {
+            e.trim_right(&[(clip, right)])?;
+            e.trim_left(&[(copy, left)])
+        })
+        .unwrap();
+        assert_eq!(
+            w.project().clip(clip).unwrap().source_end,
+            w.project().clip(copy).unwrap().source_start
+        );
+        assert!(!w.is_alias(clip) && !w.is_alias(copy));
+    });
 }
 
 #[gpui::test]

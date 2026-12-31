@@ -145,7 +145,7 @@ impl BounceDialog {
         let w = self.document.read(cx);
         let draw = || {
             Rc::new(Lines::of(w.project(), |track| {
-                w.track_state(track).silenced
+                w.session().track_state(track).silenced_by_solo
             }))
         };
         self.lines.get_or_insert_with(draw).clone()
@@ -1491,6 +1491,24 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn releasing_a_held_return_does_not_click_a_bounce_button(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let closes = closes(&dialog, cx);
+        for stop in [Stop::Cancel, Stop::Bounce] {
+            enter_stop(&dialog, stop, cx);
+            for is_held in [true, false] {
+                cx.update(|_, cx| cx.set_global(crate::widgets::Repeats(!is_held)));
+                cx.simulate_event(key_event("enter", is_held));
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+                assert_eq!(closes.get(), 0, "{stop:?}");
+                assert!(!cx.did_prompt_for_new_path(), "{stop:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn return_bounces_wherever_the_keys_are_and_only_once(cx: &mut TestAppContext) {
         let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
         let closes = closes(&dialog, cx);
@@ -1506,6 +1524,7 @@ pub(super) mod tests {
         assert_eq!(closes.get(), 0);
         enter_stop(&dialog, Stop::Cancel, cx);
         cx.simulate_event(key_event("enter", false));
+        assert_eq!(closes.get(), 1);
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
@@ -1527,7 +1546,7 @@ pub(super) mod tests {
         let closes = closes(&dialog, cx);
         let taken = parts.folder().join("Song.wav");
         std::fs::write(&taken, "old").unwrap();
-        cx.update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        cx.update(|_, cx| crate::app_menu::pretend_x11(cx));
         // Enter chooses a name that is taken, so this window stays. Escape cancels the panel.
         for (key, chosen) in [("enter", Some(taken.with_extension(""))), ("escape", None)] {
             cx.simulate_keystrokes("enter");

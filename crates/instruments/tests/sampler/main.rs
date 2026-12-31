@@ -166,6 +166,34 @@ fn play(
     Player::new(knobs, samples).left(frames, events)
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[ignore = "measures release performance on an idle machine"]
+fn eight_subnormal_voices_cost_about_as_much_as_normal_voices() {
+    const FRAMES: usize = 65_536;
+    let notes = [53, 57, 60, 64, 67, 71, 74, 77].map(|key| on(0, key));
+    let nanos_per_frame = |level| {
+        let sample = sample(1, 4 * FRAMES, |_| level);
+        let mut player = Player::new(&[], vec![sample]);
+        player.play_anything(4096, &notes);
+
+        let start = Instant::now();
+        let sound = player.play_anything(FRAMES, &[]);
+        std::hint::black_box(&sound);
+        start.elapsed().as_secs_f64() * 1e9 / FRAMES as f64
+    };
+    let subnormal = f64::from(f32::MIN_POSITIVE) * 0.5;
+    let times: [[f64; 2]; 7] =
+        std::array::from_fn(|_| [nanos_per_frame(0.01), nanos_per_frame(subnormal)]);
+    let [normal, subnormal] = [0, 1].map(|i| {
+        let mut samples = times.map(|pair| pair[i]);
+        samples.sort_by(f64::total_cmp);
+        samples[samples.len() / 2]
+    });
+    println!("{subnormal:.1} ns/frame with subnormals, {normal:.1} ns/frame with normal samples");
+    assert!(subnormal <= 1.2 * normal);
+}
+
 fn rms(x: &[f64]) -> f64 {
     (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
 }

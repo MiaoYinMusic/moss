@@ -549,11 +549,8 @@ fn a_server_without_calls_is_asked_once_and_the_project_goes_on() {
 
         voice.set_microphone(true);
         voice.say(1, vec![1]);
-        let bytes = Change {
-            id: [number as u8; 16],
-            ..change(1)
-        };
-        wire::write(&project, &Reply::Change(number, bytes)).unwrap();
+        let change = change(number as u8);
+        wire::write(&project, &Reply::Change(number, change)).unwrap();
         guest.history(number as usize);
         // It asks nothing more on this connection.
         thread::sleep(Duration::from_millis(700));

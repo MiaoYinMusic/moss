@@ -435,6 +435,9 @@ fn what_midi_effects_play_behind_the_notes_is_in_a_file() {
             e.add_controls(source, &[pedal]).unwrap();
         }
         e.trim_right(&[(clip, 4 * BAR)]).unwrap();
+        let p = e.project();
+        let manual: Vec<_> = p.render_jobs_at(p.clip(clip).unwrap(), 0).collect();
+        assert_eq!(p.render_jobs(e.me(), ANYTHING, |_| true), manual, "{name}");
         render(&mut e, 1);
         let live = e.project().performance(track).notes;
         let last = live.iter().map(|note| note.start).max().unwrap();
@@ -782,6 +785,72 @@ fn a_borrowed_instrument_supplies_its_own_lanes_and_invalidates_the_borrower() {
     assert_ne!(job(a).recipe, first.recipe);
     assert!(a.take_dirty().tracks.contains(&other));
     band.sync_all();
+}
+
+#[test]
+fn midi_effect_render_jobs_follow_the_instrument_that_plays_each_region() {
+    use crate::MidiEffect::{Arpeggiator, Chord};
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let keys = a.synth_track("Keys");
+    let organ = a.synth_track("Organ");
+    a.insert_midi_effect(keys, Arpeggiator, None).unwrap();
+    let chord = a.insert_midi_effect(organ, Chord, None).unwrap();
+    a.set_midi_chord(chord, 60, &[36, 72]).unwrap();
+    let on_keys = a.chords(keys, 0, 2 * BAR);
+    let from_keys = a.chords(keys, BAR, BAR);
+    let from_organ = a.chords(organ, BAR, BAR);
+    let b = &mut band.editors[1];
+    let empty = b.add_track(TrackKind::Instrument, "", None).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .move_clips(&[from_keys, from_organ].map(|clip| ClipTarget {
+            clip,
+            track: empty,
+            start: BAR,
+        }))
+        .unwrap();
+    band.sync_all();
+
+    let a = &band.editors[0];
+    let project = a.project();
+    for (id, sound_from) in [(from_keys, keys), (from_organ, organ)] {
+        let clip = project.clip(id).unwrap();
+        assert_eq!((clip.track, clip.sound_from), (empty, sound_from));
+    }
+    let expected: Vec<_> = [on_keys, from_keys, from_organ]
+        .into_iter()
+        .flat_map(|id| {
+            let clip = project.clip(id).unwrap();
+            project.render_jobs_at(clip, clip.start)
+        })
+        .collect();
+    assert_eq!(project.render_jobs(a.me(), ANYTHING, |_| true), expected);
+}
+
+#[test]
+fn muted_and_pinned_regions_do_not_feed_other_regions_midi_effects() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let live = e.chords(track, BAR, BAR);
+    let muted = e.chords(track, 0, 2 * BAR);
+    let pinned = e.chords(track, 0, 3 * BAR);
+    let p = e.project();
+    let job = p.render_job(p.clip(pinned).unwrap()).unwrap();
+    let version = e.publish_version(finished(&e, &job, 1)).unwrap();
+    e.pin_version(pinned, Some(version)).unwrap();
+    e.mute_clips(&[muted], true).unwrap();
+    e.insert_midi_effect(track, crate::MidiEffect::Arpeggiator, None)
+        .unwrap();
+
+    let p = e.project();
+    let expected = [live, muted].map(|id| p.render_job(p.clip(id).unwrap()).unwrap());
+    assert!(expected.iter().all(|job| {
+        job.midi_notes
+            .as_ref()
+            .is_some_and(|notes| !notes.is_empty())
+    }));
+    assert_eq!(p.render_jobs(e.me(), ANYTHING, |_| true), expected);
 }
 
 #[test]

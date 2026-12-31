@@ -30,7 +30,7 @@ use crate::menus::{OpenMenu, Popup};
 use crate::timeline::SIDEWAYS;
 use crate::timeline::grid::Grid;
 use crate::timeline::viewport::{Extent, FormerViews, Viewport};
-use crate::widgets::{self, Menus};
+use crate::widgets::{self, CtrlOfPress, Menus, without_ctrl_of_press};
 use controller_lane::{Strip, StripDrag, Way};
 
 type Pt = Point<Pixels>;
@@ -215,6 +215,7 @@ pub enum RollEvent {
         verb: &'static str,
         kind: ControlKind,
         edit: ControlEdit,
+        cut: Option<Arc<[moss_project_model::NewControl]>>,
     },
     GoTo(Ticks),
     PreviewOn {
@@ -460,7 +461,8 @@ struct Gesture {
     pressed: Pt,
     now: Pt,
     moved: bool,
-    shift_click: bool,
+    adds: bool,
+    ctrl: CtrlOfPress,
     before: Vec<u128>,
     controls_before: BTreeSet<ControlId>,
     drag: Drag,
@@ -942,6 +944,33 @@ impl PianoRoll {
         Some(self.bounds(self.notes.sorted[index].note).center())
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gesture.is_some() || self.content.is_none() {
+            return;
+        }
+        let (at, visible) = match self.strip.active() {
+            Some(kind) => {
+                let area = self.areas.strip;
+                let selected = self.strip.selected_events();
+                let at = selected.first().map_or(area.center(), |event| {
+                    point(self.strip_x(event.tick), self.strip_y(kind, event.amount))
+                });
+                (at, area)
+            }
+            None => {
+                let area = self.areas.lanes;
+                let at = self
+                    .first_selected()
+                    .map_or(area.center(), |note| self.bounds(note).center());
+                (at, area)
+            }
+        };
+        let at = crate::app_menu::menu_position(at, visible);
+        // A menu at the edge must not pick a different note or controller.
+        self.show_context_menu(at, false, window, cx);
+    }
+
     /// As in the tracks area.
     pub fn press_for_menu(
         &mut self,
@@ -954,9 +983,19 @@ impl PianoRoll {
         if !asks || self.gesture.is_some() || self.content.is_none() {
             return false;
         }
+        self.show_context_menu(at, true, window, cx)
+    }
+
+    fn show_context_menu(
+        &mut self,
+        at: Pt,
+        pick: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(kind) = self.strip.kind.filter(|_| self.areas.strip.contains(&at)) {
             self.focus.focus(window, cx);
-            self.open_strip_commands(kind, at, cx);
+            self.open_strip_commands(kind, at, pick, cx);
             return true;
         }
         if !self.areas.lanes.contains(&at) {
@@ -965,7 +1004,8 @@ impl PianoRoll {
         self.focus.focus(window, cx);
         self.leave_strip();
         // Beside the notes, the selection stays: they are easy to miss.
-        if let Some((note, _)) = self.hit(at)
+        if pick
+            && let Some((note, _)) = self.hit(at)
             && !self.selected(note.id)
         {
             self.selected = vec![note.id];
@@ -1034,7 +1074,7 @@ impl PianoRoll {
             if let Some((note, part)) = self.hit(p) {
                 self.draw_like(note.length);
                 if !self.selected(note.id) {
-                    if !m.shift {
+                    if !widgets::adds_to_selection(m) {
                         self.selected.clear();
                     }
                     self.selected.push(note.id);
@@ -1054,9 +1094,9 @@ impl PianoRoll {
                     was_aside: false,
                     limits: self.limits(),
                 })
-            } else if (self.draws(m) || event.click_count == 2) && self.editable() {
+            } else if (self.draws(m, cx) || event.click_count == 2) && self.editable() {
                 let Some(key) = self.key_at(p) else { return };
-                let start = self.snap(self.tick(p.x), m) - self.offset();
+                let start = self.snap(self.tick(p.x), without_ctrl_of_press(m)) - self.offset();
                 if !(0..MAX_TIME).contains(&start) {
                     return;
                 }
@@ -1072,10 +1112,11 @@ impl PianoRoll {
                     velocity,
                 })
             } else {
-                if !m.shift {
+                let extend = widgets::adds_to_selection(m);
+                if !extend {
                     self.selected.clear();
                 }
-                Drag::Band { extend: m.shift }
+                Drag::Band { extend }
             }
         } else {
             return;
@@ -1084,7 +1125,12 @@ impl PianoRoll {
             pressed: p,
             now: p,
             moved: false,
-            shift_click: m.shift,
+            adds: widgets::adds_to_selection(m),
+            ctrl: match drag {
+                // In the ruler it means nothing else.
+                Drag::Seek(_) => CtrlOfPress::default(),
+                _ => CtrlOfPress::new(m),
+            },
             before,
             controls_before,
             drag,
@@ -1188,7 +1234,7 @@ impl PianoRoll {
             return;
         };
         let p = event.position;
-        let m = event.modifiers;
+        let m = g.ctrl.leave_out(event.modifiers);
         let prev = g.now;
         g.now = p;
         // Same three-pixel drag threshold as the tracks area.
@@ -1302,7 +1348,7 @@ impl PianoRoll {
             }
             Drag::Notes(edit) if !g.moved => {
                 let id = edit.anchor.id;
-                if !g.shift_click {
+                if !g.adds {
                     self.selected = vec![id];
                 } else if g.before.binary_search(&id).is_ok() {
                     self.selected.retain(|&n| n != id);
@@ -1510,10 +1556,6 @@ impl PianoRoll {
                     });
                 }
             }
-            (false, false, false, "p" | "e") => {
-                self.cancel(cx);
-                cx.emit(RollEvent::Close);
-            }
             _ => return false,
         }
         cx.notify();
@@ -1521,13 +1563,16 @@ impl PianoRoll {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
         let key = event.keystroke.key.as_str();
         let modifiers = as_mac(event.keystroke.modifiers);
         if (widgets::is_held(event, cx)
-            && matches!(key, "q" | "p" | "e" | ";" | "；")
+            && matches!(key, "q" | ";" | "；")
             && modifiers == Modifiers::default())
             || self.command(key, modifiers, cx)
         {
@@ -1575,7 +1620,7 @@ impl PianoRoll {
             .scrolled_at
             .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
         if paused || event.touch_phase == TouchPhase::Started {
-            self.scroll_zoom = event.modifiers.control && event.modifiers.alt;
+            self.scroll_zoom = widgets::wheel_zooms(event.modifiers);
         }
         self.scrolled_at = Some(Instant::now());
         let delta = event.delta.pixel_delta(px(20.0));
@@ -1583,7 +1628,8 @@ impl PianoRoll {
         let extent = self.extent();
         if self.scroll_zoom {
             let x = (event.position.x - self.areas.lanes.left()).into();
-            self.viewport.zoom_by_way(x, dy, extent);
+            self.viewport
+                .zoom_by_way(x, widgets::wheel_zoom(event), extent);
         } else {
             self.viewport.pan(dx, dy, extent);
         }

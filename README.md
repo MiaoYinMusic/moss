@@ -71,12 +71,16 @@ target/release/moss
 
 ### Build on Windows
 
-Install rustup and run `cargo build --locked -p moss` from the repository root. Check the resulting binary in PowerShell with `.\target\debug\moss.exe --version`. The default profile folder is `%LOCALAPPDATA%\Moss`. Reading audio files and recording audio are unavailable on Windows.
+Windows support is early, too. Moss builds, opens and plays, but the same features are missing as on Linux, and there is no installer yet. The [Windows guide](docs/en/guide/windows.md) says how to build Moss and what works.
 
 ### First launch
 
 - On a Mac, Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open Moss.app for microphone access.** Launching the executable directly can prevent the macOS permission prompt. Expect another prompt after upgrading from 0.2.4 or earlier, and possibly after each local build. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
+
+### Size of the interface
+
+If everything looks too small, for example on a 4K screen, open **Settings → General** and choose up to 200% under **Interface Size**. Letters, buttons, tracks and lines grow together and stay sharp, in every window at once. Moss offers only the sizes with which a song still fits on your screen. The choice belongs to this computer, so nobody you work with sees it. Windows that plug-ins open and dialogs of the system keep their size. Moss on Windows does not have this setting yet.
 
 ### Language
 
@@ -93,7 +97,7 @@ Some texts are English in both languages:
 In the start window, type a name under **New Project** and click **Create**.
 
 - **For keys**, press `⌥⌘S` to add a software instrument track. If the inspector is hidden, press `I`. Click **Instrument** on the channel strip. Choose **Synth**, **Drums**, **Sampler** or an Audio Unit, VST3 or CLAP instrument. The menu adds the format to duplicate names. Play a MIDI keyboard or press `⌘K` to use the computer keyboard. If you played along without pressing `R`, press `⇧R` to keep the part.
-- **For vocals**, press `⌥⌘A` to add an audio track. Pick your interface in **Settings → Audio** and an input in the top slot of the channel strip. Press `⌃R` to enable recording on the selected track. Arm several tracks with different inputs to record together. Press `⌃I` or click **I** on the track header or strip to hear yourself through the effects during playback. Wear headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
+- **For vocals**, press `⌥⌘A` to add an audio track. Pick your interface in **Settings → Audio** and an input in the top slot of the channel strip. **Test Input** in the same settings shows a meter for each input, and says what to check if none of them moves. Press `⌃R` to enable recording on the selected track. Arm several tracks with different inputs to record together. Press `⌃I` or click **I** on the track header or strip to hear yourself through the effects during playback. Wear headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
 

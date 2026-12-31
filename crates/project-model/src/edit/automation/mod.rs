@@ -426,7 +426,8 @@ impl Editor {
                     "there is no time between the two ends",
                 ));
             }
-            let fixed = editor.limit(of, finite(fixed)?);
+            // The standing value can come from a newer Moss.
+            let fixed = of.limit(finite(fixed)?);
             let mut new: Vec<_> = points.to_vec();
             new.sort_by_key(|p| p.0);
             for (tick, value, bend) in &mut new {

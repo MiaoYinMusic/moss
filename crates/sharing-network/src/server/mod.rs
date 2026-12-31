@@ -2,7 +2,7 @@
 
 use super::{
     ALPN, Lookup, NetworkClientOptions, Offer, Stream, TEN, bridge, endpoint,
-    http_handshake::{Check, Entrance, hex},
+    http_handshake::{Check, Checks, Entrance, Onward, hex},
     relays, runtime,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayConfig, SecretKey, endpoint::Connection};
@@ -26,6 +26,10 @@ use tokio::{
     sync::{Semaphore, oneshot},
     time::{sleep, timeout, timeout_at},
 };
+
+pub(super) mod greetings;
+
+use greetings::Greetings;
 
 pub struct NetworkServerOptions {
     pub listener: net::TcpListener,
@@ -238,9 +242,9 @@ async fn serve(
     .await?;
     let probe = endpoint(probe_key, own.clone().into(), &local, false, true).await?;
     let entrance = Arc::new(Entrance {
-        legacy: ip.then_some(options.server),
-        relay: addr,
-        check: options.check.into(),
+        legacy: ip.then(|| Onward::new(options.server, 128)),
+        relay: Onward::new(addr, 96),
+        checks: Checks::new(options.check.into()),
         offer: Offer {
             endpoint: *ep.id().as_bytes(),
             token,
@@ -262,21 +266,19 @@ async fn serve(
 }
 
 async fn accept_tcp(listener: TcpListener, entrance: Arc<Entrance>) -> io::Result<()> {
-    let slots = Arc::new(Semaphore::new(256));
+    let greetings = Greetings::default();
     loop {
-        let permit = slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(io::Error::other)?;
         let Ok((socket, _)) = listener.accept().await else {
             sleep(Duration::from_millis(100)).await;
             continue;
         };
-        let entrance = entrance.clone();
+        let (entrance, greeting) = (entrance.clone(), greetings.enter());
+        let sent_away = greeting.sent_away.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            let _ = entrance.handle(socket).await;
+            tokio::select! {
+                _ = entrance.handle(socket, greeting) => {}
+                () = sent_away.notified() => {}
+            }
         });
     }
 }
@@ -464,6 +466,9 @@ async fn early_connections_wait_for_the_first_health_check() {
     assert!(reply.starts_with("HTTP/1.1 200 OK"));
     worker.abort();
 }
+
+#[cfg(test)]
+mod entrance_tests;
 
 #[cfg(test)]
 mod discovery_tests;

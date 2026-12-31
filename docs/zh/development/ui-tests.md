@@ -22,7 +22,7 @@ scripts/test-all.sh
 
 日志在 `target/test-all/名字.log`，截图和并轨文件在旁边的 `target/test-all/名字/`，再跑同一项时会清空。设了 `CARGO_TARGET_DIR` 就放在那里面。
 
-为了每次测的都一样，它不理会手动试验留下的 `MOSS_*` 环境变量，只认 `MOSS_DRIVE_TIMEOUT`（每个故事最多多少秒，默认 300）和 `MOSS_DRIVE_LANGUAGE`（见[下文](#其他语言的文字)）。故事用的是它先编译好的发布版，编译不过就不跑故事。
+为了每次测的都一样，它不理会手动试验留下的 `MOSS_*` 环境变量，只认 `MOSS_DRIVE_TIMEOUT`（每个故事最多多少秒，默认 300）、`MOSS_DRIVE_LANGUAGE`（见[下文](#其他语言的文字)）和 `MOSS_DRIVE_INTERFACE_SIZE`（见[下文](#更大的界面)）。故事用的是它先编译好的发布版，编译不过就不跑故事。
 
 中途停掉时，正在跑的那一项也会一起结束。每项检查和每次编译最多跑一小时。截图和脚本没检查的状态要自己看。
 
@@ -41,7 +41,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。时限用 `MOSS_DRIVE_TIMEOUT=600` 改。设 `MOSS_DRIVE_BUILD=0` 就不再编译，例如同时启动两个 Moss 时。`run-one-window.sh` 还可设 `MOSS_DRIVE_VISIBLE=1` 和 `MOSS_DRIVE_STRICT=0`。
 
-也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。用脚本操作的 Moss 总是英文，不管电脑和配置文件夹里选的是什么。`--language zh-Hans` 让它以中文启动，`--language settings` 让它用配置文件夹里选的语言。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。正式发布的 Moss 没有这两个选项。
+也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。用脚本操作的 Moss 总是英文，不管电脑和配置文件夹里选的是什么。`--language zh-Hans` 让它以中文启动，`--language settings` 让它用配置文件夹里选的语言。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。`--interface-size 150` 先把这个大小写进配置文件夹里的设置。正式发布的 Moss 没有这些选项。
 
 直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新项目的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。
 
@@ -50,6 +50,8 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 用启动脚本或直接运行都用 GPUI 分发输入、绘制截图，无需辅助功能或录屏权限。
 
 脚本里的 Moss 从不打开麦克风。它有 8 个输入，录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，后一个输入总比前一个轻一点，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。
+
+设了 `MOSS_DRIVE_VIRTUAL_INTERFACE=1`，Moss 就能像用真声卡一样打开[虚拟声卡](virtual-interface.md)，别的输入都打不开。窗口必须可见，这时 `microphone` 命令会失败。
 
 隐藏时不用声卡，Moss 离线渲染。歌曲、麦克风、脚本里的等待和画面共用一个时钟。电脑慢的时候，Moss 先丢画面，最多连丢三帧，再慢就整个窗口一起变慢：`wait 3.6` 仍然正好是歌里的 3.6 秒，一遍录音也不会被切成几段。等待某样东西出现的命令，时限按真实时间算。设了 `MOSS_DRIVE_VISIBLE=1` 就用真实的声卡，这时卡顿可能打断录音。
 
@@ -69,6 +71,16 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 设为 `long` 时，看截图里有没有文字被截断。这时不查别的。
 
 怎样添加文字或语言，见[窗口的语言](../../../crates/ui-kit/languages)（英文）。
+
+## 更大的界面
+
+```sh
+MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh menus zoom gain templates
+```
+
+两个启动器都会用这个 `--interface-size` 启动 Moss，可以是 100、110、125、150、175 或 200。脚本里的坐标不用改，因为它们按 Moss 的点计算。这时隐藏的 Moss 有一块 3840 × 2160 点的屏幕，哪种大小都放得下，截图的像素也更多。`interface-size` 这个故事不要这样跑，它从 100% 开始，自己选择大小。
+
+隐藏的 Moss 用的是 GPUI 自带的测试窗口系统，没法在外面再包一层，所以由驱动程序设成同样的比例和大小。包装层本身的换算由 `interface_size/tests.rs` 里的单元测试检查。用 `MOSS_DRIVE_VISIBLE=1` 时包装层会参与，但脚本的点击不经过它。
 
 ## 示例
 
@@ -108,13 +120,13 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - 脚本里没有动画，免得截到一半的画面：本来会滑动的亮块直接到位。`motion on` 打开动画，`motion reduced` 相当于系统设置里打开了“减弱动态效果”，`motion off` 再关掉。在隐藏的窗口里，截图不占动画的时间，所以轮流写 `shot` 和 `wait 0.016`，就能一帧一帧地看。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
-- `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
+- `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。脚本里写的总是 Mac 的键和修饰键，鼠标操作也一样。在 Windows 和 Linux 上，Moss 会换成那里对应的键。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
 - `midi 60 90` 用一台假想的 MIDI 键盘以力度 90 按下 60 号键，`midi 60 0` 松开。设置 → MIDI 里不会列出这台键盘。
 - `project 文件` 写出完整的项目模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
-- 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
+- 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Windows 和 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
 - `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在项目里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前项目：前半部分是项目名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和主输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、Wave Synth 的声音和宏的名称、片段、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、共享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事（插件列表还没列完、查找也没有暂停时有一行 `looking for plug-ins`）、最近的提示，以及窗口的大小和位置（`window`，大小和 `size` 用的一样）。
 
@@ -282,11 +294,12 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `gain` | 拖片段的增益线：两个片段一起、微调、按 Esc、超过满刻度、循环里，以及矮的和高的轨道 | hover.png、holding.png、together.png、fine.png、pointer.png、loud.png、loop.png、low.png、tall.png |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
 | `instruments` | 甲导入 MIDI，打开三件乐器，拖片段到轨道头。乙改滤音器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Sampler.png、ben/notes.png |
+| `interface-size` | 开着一首歌，在设置里把界面改成 150%。在变大的窗口里打字、点击，再改回 100% | choices.png、settings.png、larger.png |
 | `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。项目音频里新文件显示为已使用，原来的录音归入“未使用”，撤销后两者互换。最后循环这个片段，再从右键菜单把每一遍接成一个 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png、looped.png、loops-joined.png |
 | `language-setting` | 甲在设置里选中文，重新打开，再用同样的办法换回英文。选好以后那一行提示下次启动时生效，由 Moss 写出的共享项目始终不变 | anna/chosen.png、chinese.png、song-chinese.png、chosen-back.png、ben/row.png |
 | `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目完全相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
-| `menus` | 在 Linux 上按 F10 打开窗口里的菜单，走到“文件”和“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
+| `menus` | 在 Linux 上按 F10 打开窗口里的“文件”菜单，走到“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
 | `midi-light` | 歌曲停着时，LCD 里的圆点是暗的，MIDI 键盘按下和松开琴键时各亮一下，然后自己熄灭。鼠标停在上面会说明它的意思 | rest.png、lit.png、after.png、tip.png、narrow.png |
 | `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
 | `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
@@ -309,6 +322,6 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `templates` | 把歌曲存成模板、替换模板、从启动窗口开始项目、在那里改名、移到废纸篓前先问 | dialog.png、begun.png、start.png、menu.png、rename.png |
 | `tracks` | 多选、移动、推子联动、接线、录音启用和导出 | selected.png、moved.png、faders.png、routed.png、armed.png、export.png |
 | `wave-synth` | 尚未完成的 Wave Synth 的窗口，运行器用 `MOSS_WAVE_SYNTH=1` 打开它。甲选波表、转动位置、设滤音器和包络、画一个 LFO、用 Escape 返回，再重新打开歌曲。乙用中文看每一页。然后甲把 LFO 1 拖到位置上，乙同时转动它；甲在播放时换十个预置，把 Reverb 移到 Drive 前面，其余都用键盘：矩阵里加一个调制、搜索、存一个自己的预置。文字都不能被截断，两边都要看到位置旋钮外的弧线 | anna/1-sound.png 到 11-save.png，ben/sound.png、每页一张、tables.png、macro.png、ring.png、small.png |
-| `who-is-where` | A 去另一个备选。B 在“成员”里看到她在哪里，点“前往”就打开它，歌曲继续播放。“一起”在那里是灰色的，回到主版本又能用。A 删除 B 所在的备选，B 从消息里恢复它 | one-song.png、main.png、away.png、ben/card.png、gray.png、help.png、deleted.png、restored.png、narrow.png |
+| `who-is-where` | A 去另一个备选。B 在“成员”里看到她在哪里，A 两次改变速度时，B 看到标签上的卡片跟着更新。点“前往”就打开那个备选，歌曲继续播放。“一起”在那里是灰色的，回到主版本又能用。A 删除 B 打开的备选。提示消失后，B 查看标签上的删除线和卡片说明，再在最窄的窗口里打开“编辑备选”恢复它 | one-song.png、main.png、away.png、ben/card.png、gray.png、help.png、deleted.png、deleted-card.png、deleted-list.png、narrow-deleted-list.png、restored.png、narrow.png |
 | `window-size` | 关闭并重新打开一首歌十次，故事自己检查窗口每次都一样大。改了项目窗口以后，还要在 Mac 上检查可见窗口的标题栏。在 `scripts/ui-tests/window-size.txt` 开头的 `run-one-window.sh` 命令前加 `MOSS_DRIVE_VISIBLE=1` | first.png、last.png |
 | `zoom` | 用 ⌘+、⌘−、在标尺里拖动，以及用缩放工具在轨道区和钢琴卷帘里缩放，再退回来。故事自己按点到了什么检查画面 | hint.png、ruler.png、drag.png、zoomed.png、notes-drag.png、notes.png |

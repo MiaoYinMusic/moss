@@ -957,12 +957,11 @@ fn a_remote_clock_at_the_limit_cannot_make_the_next_edit_unreadable() {
     last.id.time = 1 << 62;
     let incoming = Change::from_bytes(&last.to_bytes()).unwrap();
     e.receive([(1, incoming)]).unwrap();
-    let edited = e.set_pan(TrackId::OUTPUT, 0.5);
+    e.set_pan(TrackId::OUTPUT, 0.5).unwrap();
     let before = e.project().clone();
     drop(e);
     let e = open(&path);
     assert_eq!(e.project(), &before);
-    assert!(edited.is_err());
 }
 
 #[test]

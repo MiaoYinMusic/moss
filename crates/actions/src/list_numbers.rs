@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use moss_project_model::{Clip, ClipId, FileHash, Note, ObjectId, Project, SAME_HIT, TakeId};
 
@@ -253,7 +254,7 @@ impl ListNumbers {
 #[derive(Default)]
 pub(crate) struct Numbering {
     /// The project before the first action, if there is more than one.
-    pub before: Option<Project>,
+    pub before: Option<Arc<Project>>,
     /// Lists as they were then, as soon as one is asked for.
     start: BTreeMap<Key, Vec<Row>>,
     pub told: Told,
@@ -302,7 +303,7 @@ impl ActionContext<'_> {
         let key = (c.id, list);
         let now = self.rows(self.project(), c, list)?;
         if !self.numbers.start.contains_key(&key) {
-            let before = self.numbers.before.as_ref();
+            let before = self.numbers.before.as_deref();
             let there = before.and_then(|p| Some((p, p.clip(c.id)?)));
             let start = there.map(|(p, c)| self.rows(p, c, list)).transpose()?;
             // An earlier action can have made the region or filled it.
