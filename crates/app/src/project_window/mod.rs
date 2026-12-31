@@ -89,7 +89,7 @@ use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
-use crate::{application, file_dialogs, widgets, widgets::theme};
+use crate::{application, file_dialogs, interface_size, widgets, widgets::theme};
 
 /// How often the session is looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
@@ -670,7 +670,9 @@ impl ProjectWindow {
         self.saved_at = Instant::now();
         let w = self.document.read(cx);
         let transport = w.session().transport();
-        let Bounds { origin, size } = window.window_bounds().get_bounds();
+        let factor = interface_size::of(cx);
+        let bounds = window.window_bounds().get_bounds();
+        let Bounds { origin, size } = bounds.map(|v| factor.to_system(v));
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
             playhead: w.session().resting_playhead() as Ticks,

@@ -4407,6 +4407,7 @@ version = "0.2.14"
 dependencies = [
  "anyhow",
  "dunce",
+ "futures-channel",
  "gpui",
  "gpui_platform",
  "image",

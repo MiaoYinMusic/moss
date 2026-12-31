@@ -6,9 +6,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, Focusable, Global, KeyDownEvent, Render,
-    Stateful, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    relative, size,
+    App, Context, Div, Entity, FocusHandle, Focusable, Global, KeyDownEvent, Pixels, Render, Size,
+    Stateful, Task, TitlebarOptions, Window, WindowOptions, div, prelude::*, px, relative, size,
 };
 use moss_midi_input::{InputId, InputInfo, Message};
 use moss_project_model::InputChannels;
@@ -29,6 +28,7 @@ const REALTIME_NOTE: Text = n!(
 );
 
 use crate::commands::{Command, ToggleMusicalTyping, as_mac};
+use crate::interface_size::{self, SIZES};
 use crate::macos::{self, MicrophoneAccess};
 use crate::musical_typing;
 use crate::piano_roll::key_name;
@@ -41,6 +41,7 @@ use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{application, updates, widgets, widgets::theme};
 
 const WIDTH: f32 = 720.0;
+pub const MIN_SIZE: Size<Pixels> = size(px(WIDTH), px(Tab::General.height()));
 /// Two rows. More inputs than that are reached by scrolling.
 const INPUT_METERS: f32 = 72.0;
 
@@ -245,10 +246,9 @@ fn open_tab(cx: &mut App, tab: Option<Tab>) {
         return;
     }
     prefs.opening = true;
-    let bounds = size(px(WIDTH), px(Tab::General.height()));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, bounds, cx))),
-        window_min_size: Some(bounds),
+        window_bounds: Some(interface_size::centered(MIN_SIZE, cx)),
+        window_min_size: Some(MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(t!("Settings").into()),
             ..Default::default()
@@ -287,9 +287,11 @@ enum Tab {
 }
 
 impl Tab {
-    fn height(self) -> f32 {
+    const fn height(self) -> f32 {
         match self {
-            Self::General => 432.0,
+            // Without the row Interface Size.
+            Self::General if SIZES.len() == 1 => 432.0,
+            Self::General => 520.0,
             Self::Automation => 130.0,
             Self::Audio => 600.0,
             Self::Midi => 416.0,
@@ -552,7 +554,11 @@ impl SettingsWindow {
             }
         }
         if self.tab != tab {
-            window.resize(size(window.viewport_size().width, px(tab.height())));
+            let mut wanted = size(window.viewport_size().width, px(tab.height()));
+            if let Some(largest) = interface_size::room(window, cx) {
+                wanted.height = wanted.height.min(largest.height);
+            }
+            window.resize(wanted);
             self.tab = tab;
         }
         self.refresh(true, cx);
@@ -824,12 +830,42 @@ impl SettingsWindow {
             .child(section(t!("Language")))
             .child(self.language(cx))
             .child(div().h_4())
+            .children(self.interface_size(cx))
             .child(section(t!("Updates")))
             .child(row("").child(updates))
             .child(row("").child(hint(t!(
                 "This is Moss {version}. It changes to a new version when you quit.",
                 version = updates::Version::current()
             ))))
+    }
+
+    /// Nothing where there is only one size.
+    fn interface_size(&self, cx: &Context<Self>) -> Option<Div> {
+        let offered = interface_size::offered(cx);
+        let has_all = offered.len() == SIZES.len();
+        let selected = interface_size::running(cx);
+        let choices = offered.iter().map(|it| (*it, format!("{it}%"))).collect();
+        let menu = self.menu(
+            "interface-size",
+            choices,
+            &selected,
+            cx,
+            |this, size, cx| {
+                this.change(cx, |s| s.interface_size = size);
+            },
+        );
+        let row = row("").child(div().w(px(272.0)).child(menu));
+        let hint = widgets::text(
+            "interface-size-hint",
+            t!("Larger sizes need a larger screen."),
+        )
+        .text_xs()
+        .text_color(theme::text_dim());
+        (SIZES.len() > 1).then(|| {
+            section(t!("Interface Size"))
+                .child(row.children((!has_all).then_some(hint)))
+                .child(div().h_4())
+        })
     }
 
     /// The names of the languages stay as they are, so that everybody finds the way back.
