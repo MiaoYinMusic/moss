@@ -4,6 +4,7 @@ pub mod editor_paint;
 pub mod envelope;
 mod held_keys;
 pub mod icons;
+pub mod interface_size;
 mod menu_keys;
 pub mod parameters;
 pub mod text_field;
