@@ -557,10 +557,11 @@ impl SharedPlayback {
                 core.correct_playback(
                     position(&command, heard, core.editor.project().tempo()).round() as Ticks,
                 );
-                self.wrong_since = None;
             } else {
                 self.start = Some(next_seam(&command, core.editor.project(), now));
             }
+            // The wait for a bar line is not the patience with the leader.
+            self.wrong_since = None;
         }
     }
 
@@ -1681,6 +1682,28 @@ mod tests {
             told.push(sharing.room.pending.as_ref().unwrap().server_time_us);
         }
         assert_eq!(told[0], told[1], "he tells it once more");
+    }
+
+    /// Ben is 50 ms away, and waits for the next bar line. Then somebody outside the room sets a tempo.
+    /// He has waited long, but not for whoever leads to tell it.
+    #[test]
+    fn who_waits_for_a_bar_line_still_lets_the_leader_tell_a_tempo() {
+        let (mut rig, _) = far_into_the_song();
+        let _clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        let away = session.playhead() + 0.1 * BEAT;
+        session.core.correct_playback(away as Ticks);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        sharing.room.wrong_since = Some(Instant::now() - Duration::from_millis(300));
+        sharing.room.tick(core, sharing.client.as_ref(), true);
+        assert!(sharing.room.start.is_some());
+        let long = Duration::from_secs(2);
+        sharing.room.wrong_since = sharing.room.wrong_since.map(|since| since - long);
+        hear_a_tempo(session, 200.);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        sharing.room.tick(core, sharing.client.as_ref(), true);
+        assert!(sharing.room.needs_anchor);
+        assert!(sharing.room.pending.is_none(), "he takes the lead at once");
     }
 
     /// Nobody plays, and Ben has chosen another cycle without a line. The next one is for all again.
