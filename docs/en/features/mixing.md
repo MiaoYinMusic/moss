@@ -225,7 +225,7 @@ Moving or copying by whole bars, looping a region or splitting it in place can r
 1. An older file of this region, if the only change lies behind the end of a region, for example in a curve, or if a device of Moss sounds different since then. Otherwise the matching passage from an older file of the same recording with the same effects, adjusted for the current gain. Moss shows Older sound before the region name.
 2. Audio without the missing effects. Later effects still run. Moss shows Without effects before the region name. Hover over the region to identify the missing plug-in. The region keeps playing.
 
-Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when your plug-ins are in it as they are now, their windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.
+Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when your plug-ins are in it as they are now (changes that lie only behind the end of a region do not count), their windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.
 
 A rendered file enters partway down the strip. It skips effects already in the file and passes through later effects as usual. Playback compensates for the earlier latency.
 
