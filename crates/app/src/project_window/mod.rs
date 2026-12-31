@@ -2192,7 +2192,6 @@ impl Render for ProjectWindow {
                 this.roll.update(cx, |_, cx| cx.notify());
                 this.audio.update(cx, |_, cx| cx.notify());
             }))
-            .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down));
         #[cfg(not(target_os = "macos"))]
         let root = {
@@ -2205,10 +2204,12 @@ impl Render for ProjectWindow {
             }));
             crate::app_menu::with_strip(root, opened, window, cx)
         };
-        // The menu row sees each key that comes up before a text field can keep it.
-        let root = root.capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-            this.typing_key(event, cx);
-        }));
+        // The menu row sees each key before Musical Typing or a text field can keep it.
+        let root = root
+            .capture_key_down(cx.listener(Self::capture_key))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.typing_key(event, cx);
+            }));
         let root = self
             .with_actions(root, window, cx)
             .relative()
