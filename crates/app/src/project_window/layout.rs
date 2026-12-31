@@ -70,6 +70,9 @@ impl Side {
 pub struct Layout {
     pub inspector: bool,
     pub lower: Option<Lower>,
+    /// What the key of `lower` brings back. Never saved: it is only known while the window is open.
+    #[serde(skip)]
+    replaced: Option<Lower>,
     /// The same control brings back what was there before.
     pub side: Option<Side>,
     pub last_side: Side,
@@ -83,6 +86,7 @@ impl Default for Layout {
         Self {
             inspector: true,
             lower: None,
+            replaced: None,
             side: None,
             last_side: Side::People,
             roll_height: 340.0,
@@ -93,6 +97,20 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// The same key twice leads back to where it began, so what this replaces comes back.
+    pub fn toggle_lower(&mut self, lower: Lower) {
+        (self.lower, self.replaced) = if self.lower == Some(lower) {
+            (self.replaced, None)
+        } else {
+            (Some(lower), self.lower)
+        };
+    }
+
+    /// Begins afresh: the key of this view closes the area.
+    pub fn show_lower(&mut self, lower: Option<Lower>) {
+        (self.lower, self.replaced) = (lower, None);
+    }
+
     pub fn toggle_side(&mut self) {
         self.side = match self.side {
             Some(_) => None,
@@ -239,6 +257,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pressing_the_same_key_twice_brings_back_what_was_shown() {
+        use Lower::{Editor, Mixer};
+
+        for (keys, shown, replaced) in [
+            (&[][..], None, None),
+            (&[Editor][..], Some(Editor), None),
+            (&[Mixer][..], Some(Mixer), None),
+            (&[Editor, Mixer][..], Some(Mixer), Some(Editor)),
+            (&[Mixer, Editor][..], Some(Editor), Some(Mixer)),
+        ] {
+            let mut layout = Layout::default();
+            for &key in keys {
+                layout.toggle_lower(key);
+            }
+            assert_eq!((layout.lower, layout.replaced), (shown, replaced));
+            for key in [Mixer, Editor] {
+                let mut layout = layout.clone();
+                layout.toggle_lower(key);
+                let after_one = if shown == Some(key) {
+                    replaced
+                } else {
+                    Some(key)
+                };
+                assert_eq!(layout.lower, after_one, "{keys:?}, {key:?}");
+                layout.toggle_lower(key);
+                assert_eq!(layout.lower, shown, "{keys:?}, {key:?} twice");
+            }
+            for _ in 0..2 {
+                if let Some(shown) = layout.lower {
+                    layout.toggle_lower(shown);
+                }
+            }
+            assert_eq!(layout.lower, None, "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_saves_only_the_visible_lower_view() {
+        let mut saved = SavedWindow::default();
+        saved.layout.show_lower(Some(Lower::Mixer));
+        let bytes = saved.write();
+        let extra = saved.write_extra();
+
+        let mut with_replaced = saved.clone();
+        with_replaced.layout.show_lower(Some(Lower::Editor));
+        with_replaced.layout.toggle_lower(Lower::Mixer);
+        assert_eq!(with_replaced.layout.replaced, Some(Lower::Editor));
+        assert_eq!(with_replaced.write(), bytes);
+        assert_eq!(with_replaced.write_extra(), extra);
+        for shown in [None, Some(Lower::Mixer)] {
+            let mut layout = with_replaced.layout.clone();
+            layout.show_lower(shown);
+            assert_eq!((layout.lower, layout.replaced), (shown, None));
+        }
+
+        let mut reopened = SavedWindow::read(&bytes).unwrap().with_extra(&extra);
+        assert_eq!(reopened, saved);
+        reopened.layout.toggle_lower(Lower::Mixer);
+        assert_eq!(reopened.layout.lower, None);
+    }
+
+    #[test]
     fn project_audio_is_only_in_the_tail_of_the_window() {
         #[derive(Deserialize, Serialize, PartialEq, Debug)]
         enum OldSide {
@@ -364,7 +444,7 @@ mod tests {
             bounds: Some([1.0, 2.0, 3.0, 4.0]),
             ..SavedWindow::default()
         };
-        saved.layout.lower = Some(Lower::Mixer);
+        saved.layout.show_lower(Some(Lower::Mixer));
         saved.layout.show_side(Side::History);
         let bytes = saved.write();
         assert_eq!(SavedWindow::read(&bytes), Some(saved));

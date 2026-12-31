@@ -1510,10 +1510,6 @@ impl PianoRoll {
                     });
                 }
             }
-            (false, false, false, "p" | "e") => {
-                self.cancel(cx);
-                cx.emit(RollEvent::Close);
-            }
             _ => return false,
         }
         cx.notify();
@@ -1527,7 +1523,7 @@ impl PianoRoll {
         let key = event.keystroke.key.as_str();
         let modifiers = as_mac(event.keystroke.modifiers);
         if (widgets::is_held(event, cx)
-            && matches!(key, "q" | "p" | "e" | ";" | "；")
+            && matches!(key, "q" | ";" | "；")
             && modifiers == Modifiers::default())
             || self.command(key, modifiers, cx)
         {

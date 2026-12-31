@@ -73,7 +73,7 @@ fn leaving_a_field_opens_no_dialog(cx: &mut TestAppContext) {
     }
 }
 
-fn focused(rig: &mut Rig) -> Option<FocusHandle> {
+pub(super) fn focused(rig: &mut Rig) -> Option<FocusHandle> {
     rig.cx.update(|window, cx| window.focused(cx))
 }
 

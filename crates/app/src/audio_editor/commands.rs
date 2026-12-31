@@ -20,10 +20,7 @@ impl ProjectWindow {
 
     pub fn audio_event(&mut self, event: &AudioEvent, window: &mut Window, cx: &mut Context<Self>) {
         match *event {
-            AudioEvent::Close => {
-                self.layout.lower = None;
-                self.focus_tracks(window, cx);
-            }
+            AudioEvent::Close => return self.close_lower(window, cx),
             AudioEvent::GoTo(tick) => self.document.update(cx, |w, cx| {
                 w.with_session(cx, |session| session.seek(tick));
             }),

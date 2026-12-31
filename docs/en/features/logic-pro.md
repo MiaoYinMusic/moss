@@ -81,6 +81,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Each person expands [track stacks](track-stacks.md) independently and can edit collapsed regions directly. Summing Stacks record MIDI on separate tracks | The main track can hold MIDI regions too | Each instrument’s owner controls its notes |
 | Flattening a Folder Stack merges its fader into the subtracks | Remote control remains if the fader differs from 0 dB | Volume control stays clear after flattening |
 | ⌘+ and ⌘− zoom horizontally, too | The default keys are ⌘→ and ⌘← | Most Mac apps have them |
+| X, P or E pressed twice leads back to where you started. If X has put the mixer in the place of the editor, the second X brings the editor back | The guide does not specify | You can take a look at the mixer without losing the editor |
 | With the Zoom tool (⌃⌥), a click on a region or note also goes back one zoom | The guide says to click the background | Zoomed in, there is often no empty place left |
 | Contents always follow a section you drag | Suspend Content Connection can temporarily disconnect them | Resizing and splitting change only the section outline in this version |
 | Moving and copying insert sections between others or at the end | Drop on a section to swap, or Command-drag to replace | Insertion protects existing material |
