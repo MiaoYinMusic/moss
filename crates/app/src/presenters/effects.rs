@@ -13,12 +13,13 @@ use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
 };
 use moss_project_session::{
-    Changed, Effect, EffectSlice, Instrument, MatchLoudness, Session, SessionError, drums, sampler,
+    Changed, Effect, EffectSlice, Hand, Instrument, MatchLoudness, Session, SessionError, drums,
+    sampler,
 };
 use moss_ui_kit::words;
 
 use crate::effect_panel::{
-    Ask, Face, Listening, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView,
+    Ask, Face, Hands, Listening, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView,
     shows_settings,
 };
 
@@ -165,6 +166,27 @@ impl Effects {
         if let Some(data) = data {
             (self.panels).update(cx, |panels, cx| panels.answered(data, cx));
         }
+    }
+
+    /// Several times a second: tells the others what the person here holds, and shows what they do.
+    pub fn hands(&self, session: &mut Session, cx: &mut App) {
+        let held = self.panels.update(cx, |panels, cx| panels.take_held(cx));
+        if let Some((slot, numbers)) = held {
+            session.show_hand(Hand {
+                device: SlotId::from_raw(slot),
+                numbers: numbers.map(|id| id.map(u32::from)),
+            });
+        }
+        let mut hands = Hands::new();
+        for (Hand { device, numbers }, name) in session.hands() {
+            for id in numbers.into_iter().flatten() {
+                let Ok(id) = u16::try_from(id) else { continue };
+                // Of two at one number, the first one counts.
+                let of = hands.entry((device.raw(), id));
+                of.or_insert_with(|| name.to_owned().into());
+            }
+        }
+        (self.panels).update(cx, |panels, cx| panels.set_hands(hands, cx));
     }
 
     /// Several times a second: what moves by itself.

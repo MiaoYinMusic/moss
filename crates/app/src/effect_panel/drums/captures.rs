@@ -38,13 +38,8 @@ const fn small(capture: FamilyCapture) -> FamilyCapture {
 
 const PLAIN: FamilyCapture =
     large(|panels, data, cx| show(panels, data, "Studio", Open::default(), cx));
-const MIXER: FamilyCapture = large(|panels, data, cx| {
-    let open = Open {
-        page: MIX,
-        ..Open::default()
-    };
-    show(panels, data, "Studio", open, cx)
-});
+const MIXER: FamilyCapture =
+    large(|panels, data, cx| show(panels, data, "Studio", pad_in_mix(0), cx));
 const PRESETS: FamilyCapture = FamilyCapture {
     browse: true,
     ..FamilyCapture::new(FACE, super::LARGE, &DRUMS)
@@ -66,10 +61,10 @@ const KITS: FamilyCapture = FamilyCapture {
     input: Some(|panels, w, cx| open_card(panels, &sounds::KITS, w, cx)),
     ..PLAIN
 };
-const HAND: FamilyCapture = FamilyCapture {
-    family: &HELD,
-    ..PLAIN
-};
+const HAND: FamilyCapture = large(|panels, data, cx| {
+    show(panels, data, "Studio", Open::default(), cx);
+    give_to_anna(panels, cx);
+});
 
 pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-drums", PLAIN),
@@ -90,11 +85,7 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     (
         "effect-drums-mix-playing",
         large(|panels, data, cx| {
-            let mixer = Open {
-                page: MIX,
-                ..pad(1)
-            };
-            show(panels, data, "Studio", mixer, cx);
+            show(panels, data, "Studio", pad_in_mix(1), cx);
             play(panels, cx);
         }),
     ),
@@ -119,10 +110,10 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-drums-small-hand", small(HAND)),
     (
         "effect-drums-mix-hand",
-        FamilyCapture {
-            family: &HELD,
-            ..MIXER
-        },
+        large(|panels, data, cx| {
+            show(panels, data, "Studio", pad_in_mix(0), cx);
+            give_to_anna(panels, cx);
+        }),
     ),
     (
         "effect-drums-off",
@@ -150,6 +141,31 @@ fn pad(pad: u128) -> Open {
         chosen: Some(pad),
         ..Open::default()
     }
+}
+
+fn pad_in_mix(chosen: u128) -> Open {
+    Open {
+        page: MIX,
+        ..pad(chosen)
+    }
+}
+
+/// One hand holds only one or two numbers, but this shows each place where one sees it.
+fn give_to_anna(panels: &mut Panels, cx: &mut Context<Panels>) {
+    let of = |pad: usize, of: Of| knobs_of_pad(pad)[of as usize];
+    let held = [
+        of(0, Of::Decay),
+        of(0, Of::Strike),
+        of(0, Of::Sound),
+        of(5, Of::Tune),
+        of(9, Of::Room),
+        of(10, Of::Level),
+        GLUE,
+        KIT_LEVEL,
+        LO_FI,
+    ];
+    let hands = held.map(|id| ((1, id), "Anna".into()));
+    panels.set_hands(hands.into(), cx);
 }
 
 /// This kit, with this pad and page.

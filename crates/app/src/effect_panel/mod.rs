@@ -58,6 +58,7 @@ mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
+mod hands;
 mod history;
 mod keys;
 mod layout;
@@ -93,6 +94,7 @@ use crate::{widgets, widgets::theme};
 use family::live::{Alive, Dots, Live};
 pub use family::live::{Ask, News, Song};
 use family::{Family, Layout};
+pub use hands::Hands;
 use paint::Monitor;
 use parts::look;
 use spectrum::SpectrumView;
@@ -279,6 +281,8 @@ pub struct Panels {
     moving: Option<(u128, Pos)>,
     /// The one that was opened or touched last, until a press outside.
     in_hand: Option<u128>,
+    /// What the others hold, also in windows that are closed.
+    hands: Hands,
     /// How each panel was left when it closed.
     left: BTreeMap<u128, (Face, Left)>,
 }
@@ -353,13 +357,15 @@ impl Panels {
             cx.emit(event.clone());
         })
         .detach();
-        self.stack.push(Floating {
+        let window = Floating {
             slot,
             effect,
             origin: None,
             extent: Size::default(),
             panel,
-        });
+        };
+        self.show_hands(&window, cx);
+        self.stack.push(window);
         cx.notify();
     }
 
@@ -896,6 +902,8 @@ struct Panel {
     rings: Option<Entity<wave::Rings>>,
     /// How far each source moves each knob.
     amounts: Option<Entity<Parameters>>,
+    /// Whose hand is where.
+    at_numbers: hands::AtNumbers,
     matrix: wave::Matrix,
     moved: Option<wave::Moved>,
     browser: presets::Browser,
@@ -964,6 +972,9 @@ impl Panel {
                 // The song keeps no fractions of them.
                 p.set_whole();
             }
+            if family.is_none() {
+                p.set_framed();
+            }
             data.sync_parameters(&mut p);
             p
         });
@@ -974,12 +985,14 @@ impl Panel {
             }
         })
         .detach();
-        cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
+        cx.subscribe(&parameters, |this, set, edit: &Edit, cx| {
+            this.touch(&set, Some(edit), cx);
             this.changed(cx);
             cx.emit(this.event(edit.clone(), cx));
         })
         .detach();
-        cx.observe(&parameters, |p, _, cx| {
+        cx.observe(&parameters, |p, set, cx| {
+            p.touch(&set, None, cx);
             // Also when a hand takes a grip or lets go of it and turns nothing.
             p.follow_family(cx);
             cx.notify();
@@ -1047,9 +1060,17 @@ impl Panel {
                 p.sync(&wave::amounts_of(&data.wave), &data.automated);
                 p
             });
-            cx.subscribe(&amounts, |p, _, edit: &Edit, cx| p.turned(edit, cx))
-                .detach();
-            cx.observe(&amounts, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&amounts, |p, set, edit: &Edit, cx| {
+                p.touch(&set, Some(edit), cx);
+                p.turned(edit, cx);
+            })
+            .detach();
+            cx.observe(&amounts, |p, set, cx| {
+                p.touch(&set, None, cx);
+                p.follow_notes(cx);
+                cx.notify();
+            })
+            .detach();
             amounts
         });
         let rate = 48000.;
@@ -1082,6 +1103,7 @@ impl Panel {
             rings,
             amounts,
             matrix: wave::Matrix::default(),
+            at_numbers: hands::AtNumbers::default(),
             moved: None,
             browser: presets::Browser::default(),
             shelf,
@@ -1205,9 +1227,13 @@ impl Panel {
     }
 
     fn follow_family(&self, cx: &mut App) {
-        let Some((_, live)) = &self.family else {
-            return;
-        };
+        if let Some((_, live)) = &self.family {
+            self.follow_live(live, cx);
+        }
+        self.follow_notes(cx);
+    }
+
+    fn follow_live(&self, live: &Entity<Live>, cx: &mut App) {
         self.parameters.update(cx, |p, cx| {
             let numbers = self.numbers.as_ref().map(|numbers| numbers.read(cx));
             let is_pulled =
@@ -1224,17 +1250,20 @@ impl Panel {
                 live.hold(p.in_hand(), self.layers.open_card(), cx);
             });
         });
-        self.follow_notes(cx);
     }
 
+    /// What the window says about its numbers, and whose hand they have.
     fn follow_notes(&self, cx: &mut App) {
-        let Some((family, live)) = &self.family else {
-            return;
-        };
-        let notes = (family.notes)(&live.read(cx).shown());
-        for set in self.sets() {
+        let notes = self.family.as_ref();
+        let notes = notes.map(|(family, live)| (family.notes)(&live.read(cx).shown()));
+        let notes = notes.unwrap_or_default();
+        for set in self.all_sets() {
+            let mut notes = notes.clone();
+            for (id, name) in self.hands_of(set, cx) {
+                notes.entry(id).or_default().hand = Some(name);
+            }
             set.update(cx, |p, cx| {
-                if p.set_notes(notes.clone()) {
+                if p.set_notes(notes) {
                     cx.notify();
                 }
             });

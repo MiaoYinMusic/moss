@@ -12,7 +12,7 @@ use moss_project_model::{
     NewNote, SlotId, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackKind, UndoScope,
 };
 use moss_project_session::{Instrument, SlotStatus};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -248,21 +248,15 @@ fn every_layer_at_off_says_off(cx: &mut TestAppContext) {
     }
 }
 
-std::thread_local! {
-    /// The only number that Anna has in the hand.
-    pub(super) static HELD_ALONE: Cell<Option<u16>> = const { Cell::new(None) };
-}
-
 #[gpui::test]
 fn one_sees_which_number_somebody_else_holds(cx: &mut TestAppContext) {
     for layout in SIZES {
-        let (panels, cx) = open_example(cx, FACE, &HELD);
-        cx.update(|_, cx| cx.set_reduce_motion(true));
-        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
+        let (panels, cx) = open(cx, layout);
         let mut hidden = Vec::new();
         for knob in FACE.parameters() {
             let id = knob.id;
-            HELD_ALONE.set(Some(id));
+            let hands = [((7, id), "Anna".into())].into();
+            panels.update(cx, |panels, cx| panels.set_hands(hands, cx));
             let place = (0..PADS.len()).find_map(|pad| {
                 let of = knobs_of_pad(pad).iter().position(|it| *it == id)?;
                 Some((pad, of))
@@ -298,7 +292,12 @@ fn one_sees_which_number_somebody_else_holds(cx: &mut TestAppContext) {
                 );
                 assert!(!there(cx, format!("hand-on-pad-{of_pad}")));
                 let seen = there(cx, format!("hand-{id}"));
-                let part = (0..4).find(|part| there(cx, format!("hand-in-part-{part}")));
+                // The dot of a tile is drawn after that of the page Mix.
+                let dot = cx.debug_bounds("hand-dot").map(|dot| dot.center());
+                let part = (0..4).find(|part| {
+                    let tile = cx.debug_bounds(parts::tiles::key_of(*part).leak()).unwrap();
+                    dot.is_some_and(|dot| tile.contains(&dot))
+                });
                 assert!(seen || part.is_some(), "{id} on page {page}");
                 if let Some(part) = part {
                     let open = Open {
@@ -312,7 +311,6 @@ fn one_sees_which_number_somebody_else_holds(cx: &mut TestAppContext) {
                 }
             }
         }
-        HELD_ALONE.set(None);
         // Those of the tiles, on both pages: 14 of each pad and 4 of the kit.
         assert_eq!(hidden.len(), 2 * (14 * PADS.len() + 4));
     }

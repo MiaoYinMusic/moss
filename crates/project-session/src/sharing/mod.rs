@@ -49,6 +49,7 @@ use crate::state::{Core, media_hash};
 use crate::{FileState, Job, Notice, Offer, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
+pub use presence::Hand;
 use presence::People;
 use settling::{Settling, Told};
 pub(crate) use shared_playback::lead;
@@ -849,6 +850,11 @@ impl Sharing {
         self.people.recording = tracks;
     }
 
+    /// The numbers of a device that I hold, for the others to see.
+    pub fn show_hand(&mut self, core: &Core, hand: Hand) {
+        self.people.show_hand(hand, core.editor.alternative());
+    }
+
     /// Last in each tick: the changes of this computer since the last call, files
     /// that are needed here, and what others can see of me. Without a connection,
     /// the changes wait in the editor.
@@ -1509,6 +1515,10 @@ impl Sharing {
     /// The others who are there now, and where.
     pub fn elsewhere(&self, core: &Core) -> BTreeMap<PersonId, ChangeId> {
         self.people.elsewhere(core.editor.alternative())
+    }
+
+    pub(super) fn hands<'a>(&'a self, core: &'a Core) -> impl Iterator<Item = (Hand, &'a str)> {
+        self.people.hands(core)
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {

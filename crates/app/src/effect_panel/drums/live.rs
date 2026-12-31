@@ -357,13 +357,6 @@ impl Alive for Beat {
         tiles::picture(self, shown, part, at)
     }
 
-    fn part_of(&self, id: u16, open: Open) -> Option<u8> {
-        let parts = [&LAYERS[..], &SHAPE, &RESPONSE];
-        let of_pad = parts.map(|part| part.iter().any(|of| knob(open, *of) == id));
-        let part = of_pad.into_iter().chain([ROOM_AND_VARY.contains(&id)]);
-        part.zip(0..).find_map(|(has, part)| has.then_some(part))
-    }
-
     fn part_says(&self, shown: &Shown, part: u8) -> Option<Div> {
         let reduction = Some(self.heard.reduction).filter(|by| part == 3 && *by > 0.)?;
         let word = dim().absolute().top(px(12.)).right(px(4.));

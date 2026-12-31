@@ -156,7 +156,7 @@ fn layer(seen: f32) -> Div {
 pub(in crate::effect_panel) fn controls(
     panel: &Panel,
     layout: Layout,
-    beside: impl FnOnce(Row) -> Div,
+    beside: impl Fn(Row) -> Div,
     cx: &Context<Panel>,
 ) -> Div {
     let (_, live) = panel.family.as_ref().expect("a family window");
@@ -165,17 +165,40 @@ pub(in crate::effect_panel) fn controls(
         return div();
     };
     let (part, seen) = live.change.seen();
+    // Whoever draws a row knows its numbers. Nobody asks as long as the others hold nothing.
+    let held = |n: usize| panel.hands_in(|| drop(beside(Row::new(n as u8, &tiles[n], layout))), cx);
+    if panel.parameters.read(cx).is_asked() {
+        return div()
+            .children((0..tiles.len()).map(|n| beside(Row::new(n as u8, &tiles[n], layout))));
+    }
+    let held = match panel.has_hands() {
+        true => [0, 1, 2, 3].map(held),
+        false => Default::default(),
+    };
+    let has_dot = |n: u8| {
+        let open = part.map(|part| &held[usize::from(part)]);
+        let is_new = |id| open.is_none_or(|open| !open.contains(id));
+        part != Some(n) && held[usize::from(n)].iter().any(is_new)
+    };
     let layer = match part {
         None => {
             let tiles = tiles.iter().zip(places(layout)).enumerate();
-            layer(seen).children(tiles.map(|(n, (it, at))| tile(panel, n as u8, it, at, cx)))
+            layer(seen).children(tiles.map(|(n, (it, at))| {
+                let n = n as u8;
+                tile(panel, n, it, at, has_dot(n), cx)
+            }))
         }
         Some(part) => {
             let row = Row::new(part, &tiles[usize::from(part)], layout);
             let tabs = tiles.iter().enumerate();
             let tabs = tabs.map(|(n, it)| {
                 let n = n as u8;
-                placed(tab(layout, n)).child(button(panel, n, it, n == part, cx))
+                let at = tab(layout, n);
+                let dot = placed((at.2 - 8., 2., 6., 6.));
+                let dot = dot.child(look::hand_dot());
+                placed(at)
+                    .child(button(panel, n, it, n == part, cx))
+                    .children(has_dot(n).then_some(dot))
             });
             let close = over::cross(panel, "part-close", cx, |p, cx| {
                 p.show(
@@ -211,25 +234,6 @@ fn opens(panel: &Panel, face: Stateful<Div>, part: u8, cx: &Context<Panel>) -> S
     })
 }
 
-/// Behind the name of a part: somebody else holds one of its numbers.
-fn hand_dot(panel: &Panel, part: u8, cx: &App) -> Option<Div> {
-    let (_, live) = panel.family.as_ref()?;
-    let live = live.read(cx);
-    let params = panel.parameters.read(cx);
-    let mut held = params
-        .values()
-        .keys()
-        .filter(|id| look::hand(params, **id).is_some());
-    held.any(|id| live.part_of(*id) == Some(part)).then(|| {
-        div()
-            .debug_selector(move || format!("hand-in-part-{part}"))
-            .flex_none()
-            .size(px(6.))
-            .rounded_full()
-            .bg(look::VIOLET)
-    })
-}
-
 /// What a tile says of a number.
 fn said(params: &Parameters, id: u16) -> String {
     let p = params.parameter(id);
@@ -239,7 +243,14 @@ fn said(params: &Parameters, id: u16) -> String {
     }
 }
 
-fn tile(panel: &Panel, part: u8, tile: &Tile, at: Frame, cx: &Context<Panel>) -> Div {
+fn tile(
+    panel: &Panel,
+    part: u8,
+    tile: &Tile,
+    at: Frame,
+    has_hand: bool,
+    cx: &Context<Panel>,
+) -> Div {
     let params = panel.parameters.read(cx);
     let low = is_low(at);
     let says = tile
@@ -271,9 +282,9 @@ fn tile(panel: &Panel, part: u8, tile: &Tile, at: Frame, cx: &Context<Panel>) ->
             placed((left, top, wide, 16.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(5.))
                 .child(heading(name))
-                .children(hand_dot(panel, part, cx)),
+                .children(has_hand.then(look::hand_dot)),
         )
         .when(!low, |face| {
             face.child(placed((at.2 - 23., 10., 12., 12.)).child(arrow))
@@ -298,16 +309,7 @@ fn button(
         .font_weight(FontWeight::MEDIUM)
         .text_color(name_color(is_open, !panel.data.bypassed))
         .when(!is_open, |face| face.hover(|s| s.bg(rgba(0xffffff0a))))
-        .gap(px(2.))
-        .child(
-            div()
-                .max_w_full()
-                .min_w_0()
-                .px(px(2.))
-                .truncate()
-                .child(name),
-        )
-        .children(hand_dot(panel, part, cx));
+        .child(div().max_w_full().px(px(2.)).truncate().child(name));
     let face = named(face, key_of(part), name);
     let face = face.role(Role::Tab).aria_selected(is_open);
     opens(panel, face, part, cx)

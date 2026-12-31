@@ -562,9 +562,10 @@ impl Panel {
             .inset_0()
             .rounded(px(5.))
             .border_1()
-            .border_color(match is_marked {
-                true => theme::accent(),
-                false => gpui::transparent_black(),
+            .border_color(match (params.hand(id), is_marked) {
+                (Some(_), _) => theme::other_hand(),
+                (None, true) => theme::accent(),
+                (None, false) => gpui::transparent_black(),
             })
             .id(gpui::SharedString::from(id_text.clone()))
             .debug_selector(move || selector.clone())
@@ -598,6 +599,11 @@ impl Panel {
                     .flex()
                     .items_center()
                     .child(number),
+            )
+            .children(
+                params
+                    .hand_tag(id)
+                    .map(|tag| tag.absolute().top(px(-6.)).left(px(0.))),
             )
             .children(params.mark(id))
     }

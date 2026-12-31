@@ -55,6 +55,8 @@ struct Editing {
 pub type Movement = dyn FnMut(&Parameters, Pos, Pos, &[(u16, f64)]) -> Changes;
 struct Drag {
     id: u16,
+    /// The first two that it can turn.
+    both: [Option<u16>; 2],
     key: Option<String>,
     held: Vec<u16>,
     last: Pos,
@@ -125,6 +127,9 @@ pub struct Parameters {
     choice_position: Option<ChoicePosition>,
     own_lists: &'static [u16],
     places: Option<Places>,
+    is_framed: bool,
+    /// Those that get a control, while somebody wants to know it.
+    asked: RefCell<Option<BTreeSet<u16>>>,
     origin: Rc<Cell<Pos>>,
     view: gpui::WeakEntity<Self>,
 }
@@ -202,6 +207,8 @@ impl Parameters {
             choice_position,
             own_lists: &[],
             places: None,
+            is_framed: false,
+            asked: RefCell::default(),
             origin: Rc::default(),
             view: cx.weak_entity(),
         }
@@ -810,6 +817,8 @@ pub use controls::{Handle, area, around, button, centered, circle, ring};
 mod envelope;
 pub use envelope::EnvelopeKnobs;
 pub use moss_sound_kit::envelope_level;
+
+mod hands;
 
 mod keys;
 pub use keys::Press;

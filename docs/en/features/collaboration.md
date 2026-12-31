@@ -81,6 +81,16 @@ If a shared project has [alternatives](../guide/key-commands.md#project-alternat
 
 If somebody deletes the alternative that you have open, Moss tells you who it was. You stay in it and can go on. **Restore** in that message brings it back for all of you.
 
+## See whose hand is on a knob
+
+While somebody else turns a knob of one of Moss's own instruments or effects, the knob is violet in your window of that device, with their name. It stays until they let go, and up to half a second longer. If the knob is on a tile or a page that you have closed, a violet dot says that somebody is in there.
+
+- You see it only if you are both in the same alternative.
+- Nothing is locked. If you take the same knob, your own hand counts in your window, and no name stands there.
+- What an agent turns has no name.
+- Plug-ins from other makers, and the faders and pan knobs of the mixer, do not show it.
+- Both of you need a version of Moss after 0.2.14.
+
 ## Listen together
 
 A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time. It works only in Main, not in another [alternative](../guide/key-commands.md#project-alternatives). There, both halves are gray and say why when you rest the pointer on them.

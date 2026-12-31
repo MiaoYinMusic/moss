@@ -7,12 +7,13 @@ use crate::effect_panel::{Listening, Panel, PanelEvent, Pos, instrument::named, 
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{Handle, Lines, List, Parameters, around, centered, circle};
+use crate::widgets::theme;
 use crate::widgets::tip;
 use crate::widgets::words::Text;
 use gpui::{
     AnyElement, App, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, Pixels,
-    SharedString, Stateful, Svg, Window, canvas, div, fill, hsla, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    SharedString, Stateful, Svg, Window, canvas, div, fill, linear_color_stop, linear_gradient,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
 use std::rc::Rc;
@@ -35,7 +36,7 @@ const GRIP: u32 = 0xeef3ee; // A handle on a picture.
 pub(in crate::effect_panel) const HELD: u32 = 0xc7ff90; // A grip in the hand.
 pub(in crate::effect_panel) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
 const OUTLINE: u32 = 0x0c100f; // Around a grip.
-pub(in crate::effect_panel) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
+pub(in crate::effect_panel) const VIOLET: Hsla = theme::other_hand();
 const WHOLE_RANGE: f32 = 160.; // How far a hand pulls from one end to the other, as at a knob.
 const DISC: u32 = 0x17191a; // The shadow under the knob.
 const MARK: u32 = 0x666b6c; // A short tick around a large knob.
@@ -189,11 +190,6 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
         .children(layer(0., color, HELD))
 }
 
-/// Who else has this number in the hand.
-pub(in crate::effect_panel) fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
-    params.note(id)?.hand.clone()
-}
-
 /// The name of a grip at `at` that turns these numbers, for `tags::names`.
 pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -> Name {
     Name {
@@ -201,7 +197,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         says: (ids.iter())
             .map(|&id| (params.name(id).to_owned(), params.says(id)))
             .collect(),
-        hand: ids.iter().find_map(|&id| hand(params, id)),
+        hand: ids.iter().find_map(|&id| params.hand(id).cloned()),
         is_held: ids.iter().any(|&id| params.holds(id)),
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
         side: Side::Right,
@@ -281,12 +277,16 @@ fn grip(
 ) -> Div {
     let ids = pull.ids();
     let held = ids.iter().any(|&id| params.holds(id));
-    let others = ids.iter().any(|&id| hand(params, id).is_some());
+    let others = ids.iter().any(|&id| params.hand(id).is_some());
     let quiet = ids.iter().all(|&id| is_quiet(params, id));
     let bars = grip_face(way, grip_color(held, others, quiet), held)
         .absolute()
         .left(at.x - px(12.) - x)
         .top(at.y - px(12.) - y);
+    let key = pull.key();
+    let bars = bars.when(others, |bars| {
+        bars.debug_selector(move || format!("hand-on-{key}"))
+    });
     let face = div()
         .relative()
         .size_full()
@@ -412,7 +412,7 @@ pub(super) fn dial(params: &Parameters, slot: &Slot, on: bool) -> Div {
     let &Slot { id, ring, .. } = slot;
     let p = params.parameter(id);
     let unit = params.unit(id);
-    let others = hand(params, id).is_some();
+    let others = params.hand(id).is_some();
     let turned = params.note(id).is_some_and(|note| note.turned);
     let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
     let from = zero.unwrap_or(if turned { 1. } else { 0. });
@@ -771,27 +771,18 @@ pub(super) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> 
 }
 
 pub(in crate::effect_panel) fn hand_tag(params: &Parameters, id: u16) -> Option<Div> {
-    let name = hand(params, id)?;
-    Some(
-        div()
-            .max_w(px(56.))
-            .flex_none()
-            .truncate()
-            .px(px(3.))
-            .rounded(px(5.))
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(0x151219))
-            .bg(VIOLET)
-            .debug_selector(move || format!("hand-{id}"))
-            .child(name),
-    )
+    params.hand_tag(id)
+}
+
+/// On the button of something that is closed: somebody else is in there.
+pub(in crate::effect_panel) fn hand_dot() -> Div {
+    let dot = div().debug_selector(|| "hand-dot".into());
+    dot.flex_none().size(px(6.)).rounded_full().bg(VIOLET)
 }
 
 /// The same for a field or a button, which has no room for one more name: over its upper corner.
 fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
-    hand_tag(params, id).map(|tag| tag.absolute().top(px(-8.)).right(px(-3.)))
+    params.hand_over_corner(id, 8.)
 }
 
 fn field(background: u32, inset: f32, quiet: bool) -> Div {

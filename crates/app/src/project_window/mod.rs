@@ -612,6 +612,7 @@ impl ProjectWindow {
 
     fn read_meters(&mut self, cx: &mut Context<Self>) {
         let new = (self.document).update(cx, |w, cx| {
+            self.effects.hands(w.session_mut(), cx);
             self.effects.frame(w.session(), cx);
             self.mixing.frame(w.session(), cx)
         });
