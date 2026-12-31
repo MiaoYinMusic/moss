@@ -972,6 +972,53 @@ pub(in crate::effect_panel) fn double(
         }))
 }
 
+/// One of the numbers of [`shares`].
+#[derive(Clone, Copy)]
+pub(in crate::effect_panel) struct Share {
+    pub id: u16,
+    /// In points. All of them together are as wide as the field.
+    pub width: f32,
+    /// Its name stands at the left and its value at the right. Else the value stands in the middle.
+    pub has_name: bool,
+}
+
+/// A field whose numbers keep their shares of it, so that the line between them and what stands
+/// beside it stay where they are while a number changes. The name belongs to the first number and
+/// turns it, too.
+pub(in crate::effect_panel) fn shares<const N: usize>(
+    params: &Parameters,
+    shares: [Share; N],
+    inset: f32,
+) -> Div {
+    let quiet = shares.iter().all(|share| is_quiet(params, share.id));
+    let parts = (0..).zip(shares).map(|(n, share)| {
+        let Share {
+            id,
+            width,
+            has_name,
+        } = share;
+        let name = has_name.then(|| {
+            let name = drawn_name(params, id).text_color(rgb(DIM));
+            name.flex_1()
+        });
+        let face = half(params, id)
+            .w_full()
+            .when(has_name, |face| face.px(px(inset)))
+            .children(name)
+            .children(readout(params, id));
+        let line = divider().absolute().left_0().top(gpui::relative(0.22));
+        div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .child(edited_half(params, id, face))
+            .when(n > 0, |part| part.child(line.h(gpui::relative(0.56))))
+    });
+    let parts: Vec<_> = parts.collect();
+    field(DATUM, 0., quiet).h(px(24.)).gap_0().children(parts)
+}
+
 fn half(params: &Parameters, id: u16) -> Div {
     centered()
         .relative()
@@ -1085,6 +1132,48 @@ mod tests {
                 size(px(320.), px(200.)),
             )
         }
+    }
+
+    struct Shared(Entity<Parameters>);
+
+    impl Render for Shared {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let share = |id, width, has_name| Share {
+                id,
+                width,
+                has_name,
+            };
+            let field = shares(p, [share(13, 110., true), share(14, 60., false)], 5.);
+            let field = placed((20., 18., 170., 24.)).child(field);
+            p.panel(div().size_full().child(field), size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn numbers_keep_their_shares_of_a_field_whatever_they_say(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+            cx.observe(&p, |_, _, cx| cx.notify()).detach();
+            Shared(p)
+        });
+        cx.simulate_resize(size(px(320.), px(200.)));
+        let halves = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            ["knob-13", "knob-14"].map(|id| cx.debug_bounds(id).unwrap())
+        };
+        let [amount, hertz] = halves(cx);
+        assert_eq!([amount, hertz].map(|b| b.size.width), [px(110.), px(60.)]);
+        assert_eq!(hertz.left(), amount.right());
+        let p = cx.read(|cx| view.read(cx).0.clone());
+        p.update(cx, |p, cx| p.set(vec![(13, 25.), (14, 1000.)], cx));
+        assert_eq!(halves(cx), [amount, hertz]);
+        // Its name turns the first number.
+        let name = cx.debug_bounds("name-13").unwrap();
+        assert!(amount.contains(&name.center()) && name.left() < amount.center().x);
+        let old = cx.read(|cx| p.read(cx).value(13));
+        drag_up(cx, "name-13");
+        cx.read(|cx| assert!(p.read(cx).value(13) > old));
     }
 
     /// The filter of the side chain in the Compressor: Off, Low Cut or High Cut, and its place.
