@@ -14,9 +14,10 @@ pub(in crate::effect_panel) struct Look {
     pub values: &'static [(u16, f64)],
 }
 
-/// In each language and in each size, each number of the device has a knob, a field or tabs in one
-/// of these looks, and in no look two. Tab reaches all that one sees. `test` is the path of the
-/// test that calls this, and it calls nothing else.
+/// In each language and in each size, each number of the device and of `Family::own` has a knob, a
+/// field or tabs in one of these looks, and in no look two. An own number is also the home of the
+/// knobs that it turns. Tab reaches all that one sees. `test` is the path of the test that calls
+/// this, and it calls nothing else.
 pub(in crate::effect_panel) fn every_number_has_one_home(
     test: &str,
     device: Face,
@@ -42,11 +43,11 @@ fn faults(
         for layout in (family.sizes)(look.open) {
             let size = format!("{} × {}", layout.width, layout.height);
             let shown = Shown::of(device, family, *look, *layout, cx);
-            let known = device.parameters().iter().map(|knob| knob.id);
+            let known = parameters(device, family).map(|knob| knob.id);
             let without = (homeless.entry(size.clone())).or_insert_with(|| known.collect());
             for (id, count) in shown.homes {
                 without.remove(&id);
-                let name = name(device, id);
+                let name = name(device, family, id);
                 let mut say = |what: &str| {
                     let mut fault = format!("{size}: {name} {what}");
                     if looks.len() > 1 {
@@ -64,14 +65,19 @@ fn faults(
         }
     }
     for (size, ids) in homeless {
-        let missing = ids.into_iter().map(|id| name(device, id));
+        let missing = ids.into_iter().map(|id| name(device, family, id));
         faults.extend(missing.map(|name| format!("{size}: {name} has no home")));
     }
     faults
 }
 
-fn name(device: Face, id: u16) -> String {
-    let knob = device.parameters().iter().find(|knob| knob.id == id);
+fn parameters(device: Face, family: &Family) -> impl Iterator<Item = &'static Parameter> {
+    let own = family.own.as_ref().map(|own| (own.parameters)());
+    device.parameters().iter().chain(own.into_iter().flatten())
+}
+
+fn name(device: Face, family: &Family, id: u16) -> String {
+    let knob = parameters(device, family).find(|knob| knob.id == id);
     format!("{id} {}", knob.map_or("of nobody", |knob| knob.name))
 }
 
@@ -109,23 +115,38 @@ impl Shown {
         ));
         let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
         cx.update(|w, cx| assert_eq!(panel.read(cx).layout(w), Some(layout)));
-        let params = cx.read(|cx| panel.read(cx).parameters.clone());
+        let sets: Vec<_> = cx.read(|cx| panel.read(cx).sets().cloned().collect());
+        let sets: Vec<_> = sets.iter().collect();
         paint(cx);
-        let homes = cx.read(|cx| params.read(cx).homes());
+        let homes = sets.iter().map(|set| cx.read(|cx| set.read(cx).homes()));
+        let mut homes: BTreeMap<_, _> = homes.flatten().collect();
 
         let mut tabbed = BTreeSet::new();
         let mut first = None;
         loop {
             let focus = cx.update(|w, cx| {
-                let went = Parameters::tab(&[&params], false, w, cx);
+                let went = Parameters::tab(&sets, false, w, cx);
                 w.focused(cx).filter(|_| went)
             });
             paint(cx);
             if focus.is_none() || focus == first {
                 break;
             }
-            tabbed.extend(cx.update(|w, cx| params.read(cx).focused(w)));
+            let focused = |set: &&Entity<Parameters>| cx.update(|w, cx| set.read(cx).focused(w));
+            tabbed.extend(sets.iter().find_map(focused));
             first = first.or(focus);
+        }
+        let own = cx.read(|cx| {
+            let own = family.own.as_ref()?;
+            let numbers = panel.read(cx).numbers(cx);
+            let is_seen = !numbers.homes().is_empty();
+            is_seen.then(|| (own.turn)(numbers.values(), look.open))
+        });
+        if let Some(own::Turned::Knobs(knobs)) = own {
+            for (id, _) in knobs {
+                *homes.entry(id).or_default() += 1;
+                tabbed.insert(id);
+            }
         }
         Self { homes, tabbed }
     }
@@ -207,6 +228,95 @@ mod tests {
             "900 × 672: 2 Stereo Width has 2 homes",
         ];
         assert_eq!(found, expected);
+    }
+
+    /// A menu that stands for the balance and the width.
+    const PAIR: u16 = 900;
+    static PAIRS: [Parameter; 1] = [Parameter::new(
+        PAIR,
+        "Pair",
+        moss_effects::Kind::Choice(&["Narrow", "Wide"]),
+        0.,
+    )];
+    const OWN: Family = Family {
+        sizes: |_| &[Layout::LARGE],
+        stage: |panel, _, cx| {
+            let menu = look::datum(panel.numbers(cx), PAIR);
+            div().child(area(20., 180., 180., 24.).child(menu))
+        },
+        cards: |panel, _, cx| fields(panel, all().filter(|id| ![1, 2].contains(id)), cx),
+        own: Some(own::Own {
+            parameters: || &PAIRS,
+            values: |_| [(PAIR, 0.)].into(),
+            turn: |numbers, _| {
+                let to = numbers[&PAIR];
+                own::Turned::Knobs(vec![(1, to), (2, to)])
+            },
+        }),
+        ..WHOLE
+    };
+
+    #[gpui::test]
+    fn an_own_number_is_the_home_of_what_it_turns(cx: &mut TestAppContext) {
+        assert_eq!(faults(GAIN, &OWN, &[Look::default()], cx), [""; 0]);
+
+        const FORGETS: Family = Family {
+            stage: |_, _, _| div(),
+            ..OWN
+        };
+        let expected = [
+            "900 × 672: 1 Balance has no home",
+            "900 × 672: 2 Stereo Width has no home",
+            "900 × 672: 900 Pair has no home",
+        ];
+        assert_eq!(faults(GAIN, &FORGETS, &[Look::default()], cx), expected);
+
+        const TWICE: Family = Family {
+            cards: |panel, _, cx| fields(panel, all().filter(|&id| id != 1), cx),
+            ..OWN
+        };
+        let expected = ["900 × 672: 2 Stereo Width has 2 homes"];
+        assert_eq!(faults(GAIN, &TWICE, &[Look::default()], cx), expected);
+    }
+
+    /// The rows of the tiles are there at once, without their motion.
+    #[gpui::test]
+    fn each_tile_is_a_look(cx: &mut TestAppContext) {
+        struct Four;
+        impl Alive for Four {
+            fn hear(&mut self, _: &News, _: Open) -> live::Wants {
+                live::Wants::default()
+            }
+            fn pictures(&self, _: &live::Shown, _: Layout) -> Vec<live::Picture> {
+                Vec::new()
+            }
+            fn tiles(&self, _: &live::Shown) -> Option<[parts::tiles::Tile; 4]> {
+                Some([n!("Gain"); 4].map(|name| parts::tiles::Tile::new(name, [0, 1])))
+            }
+        }
+        const TILES: Family = Family {
+            cards: |panel, layout, cx| {
+                let row = |row: parts::tiles::Row| {
+                    let ids = all().skip(row.part.into()).step_by(4);
+                    let slots = ids.map(|id| (id, look::Ring::Small));
+                    parts::tiles::knobs(panel.parameters.read(cx), row.rest, true, slots)
+                };
+                parts::tiles::controls(panel, layout, row, cx)
+            },
+            live: || Box::new(Four),
+            ..WHOLE
+        };
+        let looks = [0, 1, 2, 3].map(|part| Look {
+            open: Open {
+                part: Some(part),
+                ..Open::default()
+            },
+            ..Look::default()
+        });
+        assert_eq!(faults(GAIN, &TILES, &looks, cx), [""; 0]);
+        let found = faults(GAIN, &TILES, &looks[1..], cx);
+        let missing = "900 × 480: 0 Gain has no home";
+        assert!(found.iter().any(|fault| fault == missing), "{found:?}");
     }
 
     /// The balance shares the place of the width, and the second page has the gain again.
