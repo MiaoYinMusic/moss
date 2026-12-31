@@ -523,6 +523,37 @@ fn ctrl_toggles_controller_events_and_draws_on_the_grid_beside_them(cx: &mut Tes
     );
 }
 
+/// Aside and up, and the start of a press of the pedal.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn events_that_ctrl_adds_keep_to_the_grid(cx: &mut TestAppContext) {
+    for (kind, number, to) in [
+        (BEND, 4_096, (BEAT + PART + PART / 3, 4_096)),
+        (BEND, 4_096, (BEAT, 8_000)),
+        (PEDAL, 127, (BEAT + PART + PART / 3, 127)),
+    ] {
+        let mut cx = cx.clone();
+        let mut r = Rig::strip(&mut cx, kind);
+        let from = r.on(BEAT, number);
+        let to = r.on(to.0, to.1);
+        let mut dragged = |pressed: Modifiers, then: &[Modifiers]| {
+            r.down(from, pressed);
+            for &keys in then {
+                r.cx.simulate_modifiers_change(keys);
+            }
+            r.to(to, then.last().copied().unwrap_or(pressed));
+            r.up(to);
+            r.roll.update(r.cx, |roll, _| roll.strip.selected.clear());
+            r.edit()
+        };
+        let plain = dragged(NONE, &[]);
+        let fine = dragged(NONE, &[CONTROL]);
+        assert_ne!(fine, plain);
+        assert_eq!(dragged(CONTROL, &[]), plain);
+        assert_eq!(dragged(CONTROL, &[NONE, CONTROL]), fine);
+    }
+}
+
 #[gpui::test]
 fn the_pencil_draws_a_course_in_parts_of_the_grid(cx: &mut TestAppContext) {
     let mut r = Rig::strip(cx, BEND);
