@@ -782,6 +782,47 @@ fn a_pull_that_is_given_up_does_not_bring_back_what_a_preset_has_ended() {
     }
 }
 
+/// Escape writes what would be there without the pull: each preset from where it was loaded.
+#[test]
+fn presets_that_are_loaded_in_a_pull_stand_from_their_places_on() {
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    let stands = |rig: &Rig| Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    rig.play_from(0);
+    rig.play_for(BAR_TIME / 2);
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    rig.turn_by_hand(slot, &[(0, -10.)], false).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let first = stands(&rig);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 2).unwrap();
+    let second = stands(&rig);
+    rig.play_for(BAR_TIME);
+    rig.drop_hold(slot, &[0]);
+    rig.play_for(BAR_TIME / 2);
+    rig.stop();
+    rig.tick();
+    assert!(first != second && ![first, second].contains(&-50.));
+    let wanted = [
+        (BAR * 3 / 2, -50.),
+        (BAR * 5 / 2, first),
+        (BAR * 7 / 2, second),
+        (BAR * 17 / 4, second),
+    ];
+    for (tick, value) in wanted {
+        let there = knob.from_unit(at(&rig, of, tick));
+        assert!((there - value).abs() < 1e-6, "{tick}: {there}, not {value}");
+    }
+}
+
 /// No preset has the Root of a Transposer, so none changes what is written there.
 #[test]
 fn a_preset_leaves_a_knob_alone_that_it_does_not_have() {

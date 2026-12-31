@@ -983,13 +983,19 @@ impl Session {
             core.mix.held.remove(&of);
             core.mix.is_new = true;
         }
+        let here = core.engine.playhead() as Ticks;
         for (of, _) in going_on {
             let Some(value) = standing_at(core.editor.project(), of) else {
                 continue;
             };
             match automation.rides.get_mut(&of).filter(|ride| ride.is_held) {
                 Some(ride) => {
-                    if let Some((_, before)) = &mut ride.before_hold {
+                    if let Some((pass, before)) = &mut ride.before_hold {
+                        if here >= pass.last() {
+                            // It stood still until now, although nobody has noted that.
+                            pass.note(here, *before);
+                            pass.note(here, value);
+                        }
                         *before = value;
                     }
                 }
