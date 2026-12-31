@@ -1426,13 +1426,22 @@ impl Editor {
             check(&editor.project)?;
             Ok(notices)
         });
-        // A dependency inside the selected set cannot be resolved by asking
-        // the user to take the same step back first.
         match result {
             Err(EditError::UndoBlocked {
+                label,
+                who,
+                mut what,
                 blocking: Some(other),
-                ..
             }) if ids.contains(&other) => {
+                if matches!(by, UndoBy::Agent(_)) {
+                    what.push_str(". This edit blocks the combined undo.");
+                    return Err(EditError::UndoBlocked {
+                        label,
+                        who,
+                        what,
+                        blocking: Some(other),
+                    });
+                }
                 let why = "The song still uses part of this step. Undo the related edits together.";
                 // The error puts the two together again.
                 let (who, what) = why.split_once(' ').unwrap_or((why, ""));
@@ -2325,6 +2334,7 @@ impl Editor {
         let author = who
             .and_then(|who| self.history.step(who))
             .map(|step| &step.change.author);
+        let selected = self.agent.is_some() && who.is_some_and(|id| self.is_undoing(id));
         let what = match self.agent.is_none() && who.is_some_and(|who| self.is_mine(who)) {
             // "You have", but "Anna has".
             true => what
@@ -2336,10 +2346,12 @@ impl Editor {
             blocking: who,
             label: self.label_of_draft().to_owned(),
             who: match author {
+                Some(Author { agent: Some(a), .. }) if selected => format!("Step {}", a.task),
                 Some(author) => self.author_name(author),
                 None => "Somebody".to_owned(),
             },
             what: match (&self.agent, author) {
+                _ if selected => what,
                 (None, _) => what,
                 // Each person's steps are counted separately.
                 (Some(_), Some(author)) if author.person != self.me => match &author.agent {

@@ -359,7 +359,7 @@ pub enum EditError {
         label: String,
         who: String,
         what: String,
-        /// The write to try undoing first, independent of the wording above.
+        /// The edit in the way, independent of the wording above.
         blocking: Option<ChangeId>,
     },
     /// The change could not be saved, and was not made.
@@ -1462,6 +1462,11 @@ impl Editor {
     pub(crate) fn label_of_draft(&self) -> &str {
         let draft = self.draft.as_ref();
         draft.map_or("", |draft| &draft.change.label)
+    }
+
+    pub(crate) fn is_undoing(&self, id: ChangeId) -> bool {
+        let kind = self.draft.as_ref().map(|draft| &draft.change.kind);
+        matches!(kind, Some(ChangeKind::Undo(ids)) if ids.contains(&id))
     }
 
     pub(crate) fn session(&self) -> u64 {

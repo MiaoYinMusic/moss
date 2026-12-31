@@ -850,6 +850,10 @@ impl ActionRunner {
         let mut needed = BTreeSet::new();
         loop {
             let Some(h) = blocking.and_then(|id| history.iter().find(|h| h.id == id)) else {
+                // Action advice from a trial assumes the later steps have already gone.
+                if blocking.is_none() && !needed.is_empty() && matches!(part, Part::Actions(_)) {
+                    break;
+                }
                 return reason;
             };
             let Some(agent) = &h.author.agent else {

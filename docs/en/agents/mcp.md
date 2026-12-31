@@ -44,9 +44,11 @@ To undo only some actions of a step, add `actions`, as in `{"step":2,"actions":[
 
 Later work must survive and sound the same after undo. This includes curves, every loop repetition, regions covering recordings and routing. Later notes keep their instruments and zones. When a section move, deletion or inserted copy moves music, undo must keep later additions in their sections.
 
+If undoing several edits together still fails, Moss names the blocking edit and says why it is in the way. For an edit included in the undo, Moss gives the step number and the action number if it replayed the step as separate actions.
+
 Adding, resizing or splitting a section leaves music in place, so you can undo that edit separately. If Moss keeps a region long enough for later notes, `kept` gives the `region` and `reason`. If undo would disturb later work, Moss refuses. It identifies whose edit blocks the undo or lists up to 30 steps to undo first, newest first, with a count of the rest.
 
-Moss searches for about a quarter of a second. If time runs out, it warns that earlier steps may also block the undo. During recording, you can’t undo edits to existing notes. The undo belongs to the agent and leaves the person’s redo list alone. The person keeps the same undo permissions in the history window.
+Moss searches for about a quarter of a second. If time runs out, it warns that other edits may also block the undo. During recording, you can’t undo edits to existing notes. The undo belongs to the agent and leaves the person’s redo list alone. The person keeps the same undo permissions in the history window.
 
 ### Measure
 
