@@ -13,6 +13,8 @@ use sketch::{Ink, Sketch};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures;
 mod grips;
 mod pictures;
 mod room;
