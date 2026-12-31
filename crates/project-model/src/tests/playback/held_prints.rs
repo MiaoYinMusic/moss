@@ -306,6 +306,57 @@ fn a_file_of_0_2_13_is_older_until_its_owner_makes_a_new_one() {
     }
 }
 
+/// The kick steers Ben's plug-in, and its file is from 0.2.13. Then Anna gets a new Moss, which makes
+/// that one again, while Ben is away. He has an old Moss or a new one.
+#[test]
+fn an_older_print_stands_in_although_the_strip_that_steers_it_has_a_new_one() {
+    for (is_live, is_from_old_moss) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let what = format!("live {is_live}, from an old Moss {is_from_old_moss}");
+        let mut e = editor(0);
+        let kick = one_bar_of_audio(&mut e, 1);
+        built_in(&mut e, kick, 2, "Compressor");
+        gate(&mut e, kick);
+        let bass = if is_live {
+            let bass = e.add_track(TrackKind::Instrument, "", None).unwrap();
+            let (number, name) = (0, "Synth".to_owned());
+            e.add_slot(bass, Device::Instrument { number, name }, None, None)
+                .unwrap();
+            e.chords(bass, 0, BAR);
+            bass
+        } else {
+            one_bar_of_audio(&mut e, 2)
+        };
+        // It does not listen. An old Moss has the kick in its recipe all the same.
+        let eq = built_in(&mut e, bass, 1, "EQ");
+        let steered = gate(&mut e, bass);
+        e.set_side_chain(&[eq, steered], Some(kick)).unwrap();
+        let kick_now = jobs(&e).remove(0);
+        assert_eq!(kick_now.passage.track, kick);
+        let old = e.project().print_of_0_2_13(&kick_now);
+        publish(&mut e, &old, 1, BAR_FRAMES);
+        let not_the_kick = |device: &Device| device.name() != "Compressor";
+        let p = e.project();
+        let mut job = p.print_jobs(e.me(), not_the_kick, |_| true, |_, _| false);
+        let mut job = job.remove(0);
+        assert_eq!(job.passage.track, bass);
+        if is_from_old_moss {
+            job = p.print_of_0_2_13(&job);
+        }
+        publish(&mut e, &job, 2, BAR_FRAMES);
+        let heard = |e: &Editor| {
+            let p = e.project();
+            let (passage, segment) = (&p.passages(bass)[0], &p.segments(bass)[0]);
+            assert!(p.exact_print(passage, segment).is_none(), "{what}");
+            let older = p.older_print(passage, segment, |_| true, |_| true);
+            older.map(|parts| parts[0].file)
+        };
+        assert_eq!(heard(&e), Some(hash(2)), "{what}");
+        publish(&mut e, &kick_now, 3, BAR_FRAMES);
+        assert_eq!(heard(&e), Some(hash(2)), "{what}, a new kick");
+    }
+}
+
 /// Anna's Gate and her EQ are in one file. Ben has no Gate, but his Moss would play the EQ as it is
 /// set now. So an older file may stand in only if the EQ in it is set like that. Its hash also says
 /// what is heard in front of it and behind the end, but that must not hide this.

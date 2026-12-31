@@ -33,10 +33,19 @@ pub(super) struct Stretch {
     /// How far the song counts behind the end. `None` if only the time up to the end counts, as in
     /// all versions up to 0.2.13.
     behind: Option<PrintUntil>,
-    /// Of a strip that steers, an older print will do. Its owner may have an older Moss, which
-    /// does not make it again.
-    takes_older: bool,
+    older: Older,
     hashed: Hashed,
+}
+
+/// Which print of a strip that steers will do if the one of now is not there.
+#[derive(Clone, Copy, PartialEq)]
+enum Older {
+    None,
+    /// Its owner may have an older Moss, which does not make it again.
+    Newest,
+    /// The one that a Moss up to 0.2.13 has made. The strip can have a new one meanwhile, but not
+    /// yet what it steers.
+    OfOldMoss,
 }
 
 impl Stretch {
@@ -45,7 +54,7 @@ impl Stretch {
             start,
             end,
             behind: None,
-            takes_older: true,
+            older: Older::Newest,
             hashed,
         }
     }
@@ -493,7 +502,8 @@ impl Project {
         known: Option<&Print>,
         logarithms: Logarithms,
     ) -> Option<PrintKey> {
-        let mut effects = self.common_effects(passage, segment, Hashed::Stored, logarithms)?;
+        let (hashed, older) = (Hashed::Stored, Older::Newest);
+        let mut effects = self.common_effects(passage, segment, hashed, older, logarithms)?;
         let recipe = self.recipe_with(passage, &effects, Hashed::Stored)?;
         let slots = segment.through.iter().zip(stretches);
         let heard =
@@ -540,9 +550,13 @@ impl Project {
         passage: &Passage,
         segment: &Segment,
         hashed: Hashed,
+        older: Older,
         logarithms: Logarithms,
     ) -> Option<Vec<EffectHash>> {
-        let stretch = Stretch::to_the_end(passage.start, passage.end, hashed);
+        let stretch = Stretch {
+            older,
+            ..Stretch::to_the_end(passage.start, passage.end, hashed)
+        };
         let hash = |id: &SlotId| {
             let hash = self.effect_hash(self.slot(*id)?, stretch, logarithms)?;
             Some((*id, hash))
@@ -902,15 +916,24 @@ impl Project {
         stretch: Stretch,
         logarithms: Logarithms,
     ) -> Option<[u8; 32]> {
-        let Stretch { start, hashed, .. } = stretch;
+        let Stretch {
+            start,
+            older,
+            hashed,
+            ..
+        } = stretch;
         let end = stretch.behind.map_or(stretch.end, |behind| behind.begins);
         let print_of = |p: &Passage, s: &Segment| {
+            let of_old_moss = (older == Older::OfOldMoss).then(|| self.print_of_old_moss(p, s));
+            if let Some(print) = of_old_moss.flatten() {
+                return Some(print);
+            }
             if hashed == Hashed::Old {
-                return self.print_by(p, s, hashed, |_| true);
+                return self.print_by(p, s, hashed, older, |_| true);
             }
             let exact = stretch.behind.and_then(|_| self.exact_print(p, s));
             let common = || self.common_print(p, s, |_| true);
-            exact.or_else(|| stretch.takes_older.then(common)?)
+            exact.or_else(|| (older != Older::None).then(common)?)
         };
         let mut hash = Sha256::new();
         hash.update(b"side chain 1");
@@ -1123,7 +1146,7 @@ impl Project {
         origin: &Origin,
     ) -> Option<(&Print, PrintKey)> {
         let as_now = |stretch: &Stretch| Stretch {
-            takes_older: false,
+            older: Older::None,
             ..*stretch
         };
         let stretches: Vec<_> = origin.stretches.iter().map(as_now).collect();
@@ -1153,7 +1176,38 @@ impl Project {
         let hashes = self.common_hashes(segment).iter();
         hashes
             .copied()
-            .find_map(|hashed| self.print_by(passage, segment, hashed, &is_here))
+            .find_map(|hashed| self.print_by(passage, segment, hashed, Older::Newest, &is_here))
+    }
+
+    /// The same, but made when the strips that steer it still had the prints of an old Moss.
+    fn print_from_old_moss(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        is_here: impl Fn(FileHash) -> bool,
+    ) -> Option<&Print> {
+        let mut slots = segment.through.iter().filter_map(|id| self.slot(*id));
+        if !slots.any(|slot| slot.side_chain.is_some()) {
+            return None;
+        }
+        let hashes = self.common_hashes(segment).iter();
+        hashes
+            .copied()
+            .find_map(|hashed| self.print_by(passage, segment, hashed, Older::OfOldMoss, &is_here))
+    }
+
+    /// The newest print of this passage in which nothing counts that 0.2.13 does not know.
+    fn print_of_old_moss(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
+        let (hashed, older) = (Hashed::Old, Older::OfOldMoss);
+        let mut accepted = self.accepted_logarithms(segment).iter();
+        accepted.find_map(|&logarithms| {
+            let effects = self.common_effects(passage, segment, hashed, older, logarithms)?;
+            self.print_with(&PrintKey {
+                recipe: self.recipe_with(passage, &effects, hashed)?,
+                effects,
+                is_marked: false,
+            })
+        })
     }
 
     /// The newest print with this stored recipe.
@@ -1162,11 +1216,12 @@ impl Project {
         passage: &Passage,
         segment: &Segment,
         hashed: Hashed,
+        older: Older,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<&Print> {
         let mut accepted = self.accepted_logarithms(segment).iter();
         accepted.find_map(|&logarithms| {
-            let effects = self.common_effects(passage, segment, hashed, logarithms)?;
+            let effects = self.common_effects(passage, segment, hashed, older, logarithms)?;
             let recipe = self.recipe_with(passage, &effects, hashed)?;
             self.prints_of(recipe).find(|print| is_here(print.file))
         })
@@ -1270,7 +1325,9 @@ impl Project {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
-        if let Some(print) = self.common_print(passage, segment, &is_here) {
+        let whole = self.common_print(passage, segment, &is_here);
+        if let Some(print) = whole.or_else(|| self.print_from_old_moss(passage, segment, &is_here))
+        {
             return Some(vec![self.placed(passage, print)]);
         }
         // A stale print would hide somebody's new notes. Play them live.
@@ -1815,7 +1872,7 @@ impl Project {
     pub(crate) fn print_of_0_2_13(&self, job: &PrintJob) -> PrintJob {
         let (passage, segment) = (&job.passage, &job.segment);
         let same = Logarithms::SAME_EVERYWHERE;
-        let effects = self.common_effects(passage, segment, Hashed::Old, same);
+        let effects = self.common_effects(passage, segment, Hashed::Old, Older::Newest, same);
         let effects = effects.unwrap();
         let key = PrintKey {
             recipe: self.recipe_with(passage, &effects, Hashed::Old).unwrap(),
