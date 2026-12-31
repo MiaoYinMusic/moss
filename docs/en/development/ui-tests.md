@@ -200,6 +200,7 @@ MOSS_INSTRUMENT="Instrument name" MOSS_DRIVE_PLUGINS_ANNA=plugin-folder \
 A computer can stall for half a second at any moment, above all the virtual Macs on GitHub. A test must not depend on speed.
 
 - In a story, wait for what you need with `wait-for`, `wait-state`, `wait-recorded`, `agree()` or `player.until(text)`. Use `wait` only for the length of a performance.
+- If two people must act without knowing of each other, do not look for the moment. In `pending-take-back`, B’s connection goes through the runner, and nothing passes in either direction during `with way.held():`. Another story gets a `way` once the runner names it, too.
 - In Rust tests, move the clock yourself. `Session::advance` does this for the offline engine and `Clock` in `crates/sharing/src/test_relay.rs` for several clients in one room.
 - Allow at least 30 seconds for a whole test or story and for anything a Rust test waits for. Measure timing targets separately. A time limit that is itself being tested keeps its real value. The driver waits briefly for the window to respond to a click. Append a longer limit in seconds to `wait-for`, `wait-gone` or `wait-state` as in `wait-for #play 30`.
 - Use `timing::check` in `crates/test-support/timing.rs` for real-time measurements. A missed timing target gets another attempt only if the monitor thread saw a gap of at least 5 ms somewhere during that attempt. There are at most five attempts in all.
