@@ -27,7 +27,10 @@ thread_local! {
 
 /// The id of a device that is listed, but that another program keeps for itself.
 pub(crate) const BUSY: &str = "alsa_output.busy";
+/// Has twelve channels, but only two in its default format, like an interface on a Mac with
+/// several streams.
 pub(crate) const MULTI_STREAM: &str = "alsa_input.multi-stream";
+/// The same, but it opens with those two only.
 pub(crate) const FIRST_STREAM_ONLY: &str = "alsa_input.first-stream-only";
 
 /// Lists the three stand-ins that cpal always lists, then `nodes` by id and
@@ -60,6 +63,7 @@ impl Drop for Installed {
     }
 }
 
+/// With how many channels an input was asked for in vain.
 pub(crate) fn refused_input_channels() -> Option<u16> {
     REFUSED_INPUT_CHANNELS.with(Cell::get)
 }
