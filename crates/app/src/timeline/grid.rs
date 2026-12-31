@@ -61,31 +61,98 @@ impl Default for Grid {
 pub enum Line {
     /// The bar with this index.
     Bar(i64),
+    /// The first beat of a group, in signatures that have groups of beats, such as 6/8.
+    Group,
     Beat,
     Division,
 }
 
+/// How long one of [`DIVISIONS`] is.
+pub fn length(division: u8) -> Ticks {
+    TICKS_PER_WHOLE / Ticks::from(division)
+}
+
+/// Whether a division of this length has its lines at even distances: on the beats, or as equal
+/// parts of a group of beats. Without groups, equal parts of the bar are enough, so quarter
+/// triplets fit 4/4, but neither 3/4 nor 6/8.
+pub fn fits(division: Ticks, signature: TimeSignature) -> bool {
+    let whole = match signature.beats_in_group() {
+        1 => signature.bar_length(),
+        _ => signature.group_length(),
+    };
+    division % signature.beat_length() == 0 || whole % division == 0
+}
+
+/// The next finer division that [fits](fits) and has all the lines of this one.
+pub fn finer(division: u8, signature: TimeSignature) -> Option<u8> {
+    let holds_all = |it: &u8| *it > division && it.is_multiple_of(division);
+    DIVISIONS
+        .into_iter()
+        .find(|it| holds_all(it) && fits(length(*it), signature))
+}
+
+/// The note value of one of [`DIVISIONS`].
+pub fn note_value(division: u8) -> String {
+    let triplet = match division {
+        6 => t!("1/4 Triplet"),
+        12 => t!("1/8 Triplet"),
+        24 => t!("1/16 Triplet"),
+        48 => t!("1/32 Triplet"),
+        96 => t!("1/64 Triplet"),
+        192 => t!("1/128 Triplet"),
+        _ => return format!("1/{division}"),
+    };
+    triplet.to_owned()
+}
+
+/// How long a division is in this signature. One that does not [fit](fits) gives way to the
+/// beats, as its own lines would lie at uneven distances between them.
+pub fn division_in(division: Ticks, signature: TimeSignature) -> Ticks {
+    match fits(division, signature) {
+        true => division,
+        false => signature.beat_length(),
+    }
+}
+
 impl Grid {
+    /// As it was chosen, whether or not it [fits](fits).
     pub fn division_length(&self) -> Ticks {
-        TICKS_PER_WHOLE / Ticks::from(self.division)
+        length(self.division)
+    }
+
+    /// See [`division_in`].
+    pub fn division_in(&self, signature: TimeSignature) -> Ticks {
+        division_in(self.division_length(), signature)
+    }
+
+    /// What divides a bar at this zoom, beginning with the longest. These are the lines that are
+    /// drawn, and what Smart snaps to.
+    fn steps(&self, signature: TimeSignature, ticks_per_px: f64) -> Vec<(Ticks, Line)> {
+        let (group, beat) = (signature.group_length(), signature.beat_length());
+        let division = self.division_in(signature);
+        // Without groups, or if the division lies on the beats, their lines would be the same.
+        let group = (group != beat).then_some((group, Line::Group));
+        let division = (division % beat != 0).then_some((division, Line::Division));
+        [group, Some((beat, Line::Beat)), division]
+            .into_iter()
+            .flatten()
+            .filter(|(step, _)| is_visible(*step, ticks_per_px))
+            .collect()
     }
 
     /// Nudging and quantizing need a single interval even when Smart shows
     /// both beats and divisions that don't coincide.
     pub fn step(&self, signature: TimeSignature, ticks_per_px: f64) -> Ticks {
-        let beat = signature.beat_length();
-        let division = self.division_length();
         match self.snap {
             Snap::Bar => signature.bar_length(),
-            Snap::Beat => beat,
-            Snap::Division => division,
-            Snap::Smart => [beat, division]
-                .into_iter()
-                .filter(|step| is_visible(*step, ticks_per_px))
-                .min()
-                .unwrap_or_else(|| {
+            Snap::Beat => signature.beat_length(),
+            Snap::Division => self.division_in(signature),
+            Snap::Smart => {
+                let steps = self.steps(signature, ticks_per_px).into_iter();
+                steps.map(|(step, _)| step).min().unwrap_or_else(|| {
                     signature.bar_length() * bars_between(signature, MIN_LINE_PX, ticks_per_px)
-                }),
+                })
+            }
         }
     }
 
@@ -128,21 +195,18 @@ impl Grid {
             return nearest(TICKS_PER_SHOWN_TICK);
         }
         if modifiers.control {
-            let mut step = self.division_length();
+            let mut step = self.division_in(bar.signature);
             while step % (2 * TICKS_PER_SHOWN_TICK) == 0 && is_visible(step / 2, ticks_per_px) {
                 step /= 2;
             }
             return nearest(step);
         }
-        let (beat, division) = (bar.signature.beat_length(), self.division_length());
         match self.snap {
             Snap::Bar => nearest(bar.signature.bar_length()),
-            Snap::Beat => nearest(beat),
-            Snap::Division => nearest(division),
-            Snap::Smart => [beat, division]
-                .into_iter()
-                .filter(|step| is_visible(*step, ticks_per_px))
-                .map(nearest)
+            Snap::Beat => nearest(bar.signature.beat_length()),
+            Snap::Division => nearest(self.division_in(bar.signature)),
+            Snap::Smart => (self.steps(bar.signature, ticks_per_px).into_iter())
+                .map(|(step, _)| nearest(step))
                 .min_by(|a, b| {
                     (*a as f64 - tick)
                         .abs()
@@ -177,19 +241,15 @@ impl Grid {
             if bar.index % every == 0 {
                 draw(bar.start, Line::Bar(bar.index));
             }
-            let beat = bar.signature.beat_length();
-            let mut inside = |step: Ticks, line: Line| {
-                if is_visible(step, ticks_per_px) {
-                    let offsets = (1..).map(|n| n * step);
-                    for offset in offsets.take_while(|offset| bar.start + offset < bar.end) {
-                        if line == Line::Beat || offset % beat != 0 {
-                            draw(bar.start + offset, line);
-                        }
+            let steps = self.steps(bar.signature, ticks_per_px);
+            for (i, &(step, line)) in steps.iter().enumerate() {
+                let offsets = (1..).map(|n| n * step);
+                for offset in offsets.take_while(|offset| bar.start + offset < bar.end) {
+                    if steps[..i].iter().all(|(longer, _)| offset % longer != 0) {
+                        draw(bar.start + offset, line);
                     }
                 }
-            };
-            inside(self.division_length(), Line::Division);
-            inside(beat, Line::Beat);
+            }
             bar = bars.get((bar.index / every + 1) * every);
         }
     }
@@ -341,6 +401,155 @@ mod tests {
                 }
             }
             ticks_per_px *= 1.3;
+        }
+    }
+
+    /// Whole songs in one signature.
+    fn in_signature(beats: u8, unit: u8) -> Bars {
+        let mut bars = Bars::default();
+        bars.set(0, TimeSignature::new(beats, unit));
+        bars
+    }
+
+    /// The lines of the first `count` bars, in the order of time.
+    fn lines(bars: &Bars, division: u8, ticks_per_px: f64, count: i64) -> Vec<(Ticks, Line)> {
+        let grid = Grid {
+            division,
+            ..Grid::default()
+        };
+        let mut lines = Vec::new();
+        let end = bars.get(count).start;
+        grid.lines(bars, ticks_per_px, 0, end, |tick, line| {
+            lines.push((tick, line));
+        });
+        lines.sort_by_key(|(tick, _)| *tick);
+        lines
+    }
+
+    #[test]
+    fn six_eight_has_lines_of_its_own_for_the_groups() {
+        let eighth = 480 * T;
+        let at = |ticks_per_px: Ticks| {
+            let ticks_per_px = (ticks_per_px * T) as f64;
+            lines(&in_signature(6, 8), 16, ticks_per_px, 2)
+        };
+        let bar = [
+            (0, Line::Bar(0)),
+            (eighth, Line::Beat),
+            (2 * eighth, Line::Beat),
+            (3 * eighth, Line::Group),
+            (4 * eighth, Line::Beat),
+            (5 * eighth, Line::Beat),
+            (6 * eighth, Line::Bar(1)),
+        ];
+        // An eighth has 16 pixels, then 5.
+        assert_eq!(at(30)[..7], bar);
+        assert_eq!(at(96), [bar[0], bar[3], bar[6], (9 * eighth, Line::Group)]);
+        // Without groups there is no such line.
+        for (beats, unit) in [(4, 4), (3, 4), (3, 8), (5, 8), (7, 8)] {
+            let lines = lines(&in_signature(beats, unit), 16, 30.0 * T as f64, 2);
+            assert!(lines.iter().all(|(_, line)| *line != Line::Group));
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_signature_with_groups_are_even_with_every_division() {
+        for (beats, unit) in [(6, 8), (9, 8), (12, 8), (6, 16)] {
+            let bars = in_signature(beats, unit);
+            for division in DIVISIONS {
+                let mut ticks_per_px = T as f64;
+                while ticks_per_px < 4_000.0 * T as f64 {
+                    let lines = lines(&bars, division, ticks_per_px, 4);
+                    let ways = lines.windows(2).map(|two| two[1].0 - two[0].0);
+                    let (least, most) = (ways.clone().min(), ways.max());
+                    assert_eq!(least, most, "{beats}/{unit}, /{division}, {ticks_per_px}");
+                    ticks_per_px *= 1.3;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn triplets_have_lines_only_where_they_fill_the_bar() {
+        // A quarter has 96 pixels.
+        let has_own = |division, beats, unit| {
+            let lines = lines(&in_signature(beats, unit), division, 10.0 * T as f64, 1);
+            lines.iter().any(|(_, line)| *line == Line::Division)
+        };
+        for (beats, unit) in [(4, 4), (2, 4), (6, 4), (4, 8)] {
+            assert!(has_own(6, beats, unit) && has_own(12, beats, unit));
+        }
+        for (beats, unit) in [(6, 8), (12, 8), (3, 8), (5, 8), (7, 8)] {
+            assert!(!has_own(6, beats, unit) && !has_own(12, beats, unit));
+            assert!(has_own(24, beats, unit));
+        }
+        assert!(!has_own(6, 3, 4) && has_own(12, 3, 4));
+        // The quarter triplets of 4/4, between its quarters.
+        let ticks: Vec<_> = (lines(&Bars::default(), 6, 10.0 * T as f64, 1).iter())
+            .map(|(tick, _)| tick / T)
+            .collect();
+        assert_eq!(ticks, [0, 640, 960, 1_280, 1_920, 2_560, 2_880, 3_200]);
+    }
+
+    #[test]
+    fn a_finer_division_has_every_line_of_one_that_does_not_fit() {
+        assert_eq!(finer(6, TimeSignature::new(6, 8).unwrap()), Some(24));
+        assert_eq!(finer(6, TimeSignature::new(3, 4).unwrap()), Some(12));
+        for unit in TimeSignature::UNITS {
+            for beats in 1..=TimeSignature::MAX_BEATS {
+                let signature = TimeSignature::new(beats, unit).unwrap();
+                for division in DIVISIONS {
+                    let is_found = finer(division, signature).is_some();
+                    assert!(is_found || fits(length(division), signature));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_snaps_to_a_place_without_a_line() {
+        let signatures = [
+            (4, 4),
+            (3, 4),
+            (6, 8),
+            (12, 8),
+            (3, 8),
+            (7, 8),
+            (4, 8),
+            (6, 16),
+        ];
+        for ((beats, unit), division) in signatures.iter().flat_map(|it| DIVISIONS.map(|d| (it, d)))
+        {
+            // In the middle of the third bar, 6/8 begins.
+            let mut bars = in_signature(*beats, *unit);
+            bars.set(bars.get(2).start + 700 * T, TimeSignature::new(6, 8));
+            // Until bars have less than ten pixels.
+            let mut ticks_per_px = T as f64;
+            while ticks_per_px < 140.0 * T as f64 {
+                let lines = lines(&bars, division, ticks_per_px, 8);
+                let check = |snap, tick: Ticks| {
+                    let grid = Grid {
+                        snap,
+                        division,
+                        is_on: true,
+                    };
+                    let at = grid.snap(tick as f64, &bars, ticks_per_px, NONE);
+                    let is_line = lines.binary_search_by_key(&at, |(tick, _)| *tick).is_ok();
+                    assert!(is_line, "{beats}/{unit}, {grid:?}, {ticks_per_px}: {tick}");
+                };
+                for tick in (0..bars.get(6).start).step_by(1_777) {
+                    check(Snap::Smart, tick);
+                    // Chosen by hand, these count at every zoom.
+                    if is_visible(bars.at(tick).signature.beat_length(), ticks_per_px) {
+                        check(Snap::Beat, tick);
+                    }
+                    let step = length(division).min(bars.at(tick).signature.beat_length());
+                    if is_visible(step, ticks_per_px) {
+                        check(Snap::Division, tick);
+                    }
+                }
+                ticks_per_px *= 1.7;
+            }
         }
     }
 

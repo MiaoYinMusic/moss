@@ -510,6 +510,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     lines_on_screen(timeline, cx, |tick, line| {
         let color = match line {
             Line::Bar(_) => theme::grid_bar(),
+            Line::Group => theme::grid_bar().opacity(0.7),
             Line::Beat => theme::grid_beat(),
             Line::Division => theme::grid_beat().opacity(0.55),
         };
@@ -1451,6 +1452,7 @@ fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         let x = x_of(tick);
         let height = match line {
             Line::Bar(_) => seek_area.size.height,
+            Line::Group => px(10.0),
             Line::Beat => px(6.0),
             Line::Division => px(3.0),
         };

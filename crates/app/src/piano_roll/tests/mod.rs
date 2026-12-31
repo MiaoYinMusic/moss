@@ -268,6 +268,24 @@ fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppConte
     assert!(r.edits().is_empty());
 }
 
+/// Nobody can choose another division there than sixteenths, which fit.
+#[gpui::test]
+fn a_new_note_is_a_sixteenth_in_six_eight_and_begins_on_a_line(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut bars = Bars::default();
+    bars.set(0, moss_project_model::TimeSignature::new(6, 8));
+    r.set(Some(RollContent {
+        id: 43,
+        bars,
+        ..content()
+    }));
+    r.cx.simulate_click(r.at(2430 * T, 61), CMD);
+    let [RollEvent::Add { start, length, .. }] = r.edits()[..] else {
+        panic!("no new note")
+    };
+    assert_eq!((start, length), (2400 * T, 240 * T));
+}
+
 #[gpui::test]
 fn a_slip_of_the_pencil_draws_a_whole_note(cx: &mut TestAppContext) {
     const FREE: Modifiers = Modifiers {

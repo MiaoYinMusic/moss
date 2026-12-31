@@ -16,7 +16,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Transport | Return / ⌥Return | Enter / Alt+Enter | Go to the project start / end of the last region |
 | Transport | , / . | Same | Go to the previous or next bar line. During playback, press comma on the first beat to go back a bar |
 | Transport | / | Same | Enter a position. Return confirms and Esc cancels. Focus returns to the previous editing area |
-| Transport | C / K / ⇧K | C / K / Shift+K | Toggle cycle / metronome / count-in. In Settings, Count-in offers Off, 1 Bar (default) or 2 Bars. It sounds only before recording |
+| Transport | C / K / ⇧K | C / K / Shift+K | Toggle cycle / metronome / count-in. In Settings, Count-in offers Off, 1 Bar (default) or 2 Bars. It sounds only before recording. In 6/8, 9/8 and 12/8 both also accent each group of three beats |
 | Transport | R / ⇧R | R / Shift+R | [Start recording / Capture as Recording](#recording-and-take-folders). If you played along without pressing R, press ⇧R during playback or after stopping. Starting playback or moving the playhead during playback clears the previous performance |
 | Cycle | U / ⌘U | U / Ctrl+U | Set the locators from the selection and turn on cycle. U rounds both ends to bar lines. ⌘U keeps exact positions. Selected sections, markers or chords set the range too. With no selection the range stays put |
 | Transport | ⌃⌥⌘P or ⌥⌘-click in the ruler | Ctrl+Alt+P or Super+Alt-click in the ruler | Toggle [Autopunch Mode](#autopunch). The button follows Cycle. Switching off keeps the range |
@@ -25,6 +25,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Ruler | Click or drag on the bar numbers, or ⇧-click empty track space | Click or drag on the bar numbers, or Shift-click empty track space | Move the playhead |
 | Ruler | Drag a range at the top | Same | Turn on cycle. Drag an end to resize or the middle to move. Click to toggle. ⇧-click to adjust the nearer end. Turning cycle off keeps the range. With cycle on, playback starts at the left locator |
 | LCD | Drag a number vertically / double-click it | Same | Increase or decrease / type a value. Show bars, beats, divisions and ticks, elapsed time or both. The tempo display shows and edits the tempo at the playhead. Click Key to edit the current key signature. Narrow windows hide Key. On a Mac, the dot above the arrow at the right end lights up for a moment when a MIDI keyboard sends something, also while the song stands still |
+| LCD | Click Division | Same | Choose the length of a division, from quarter notes to 1/128 triplets. The lines and snapping follow it. Divisions under **Do not fit** have no lines in the time signature at the playhead. There the beats take their place |
 
 ## Global tracks
 

@@ -25,6 +25,7 @@ use crate::project_window::job_progress;
 use crate::project_window::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::project_window::workspace::{self, Workspace};
 use crate::project_window::{ProjectWindow, together_popup};
+use crate::timeline::grid::{division_in, finer, fits, length};
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
@@ -875,6 +876,17 @@ impl ProjectWindow {
         let division = self.timeline.read(cx).grid.division;
         let id = Popup::Division.id();
         let text = format!("/{division}");
+        let signature = self.shown_signature(cx);
+        let is_used = fits(length(division), signature);
+        let tip = match finer(division, signature).filter(|_| !is_used) {
+            None => t!("The length of a division").to_owned(),
+            Some(finer) => t!(
+                "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and has every line of /{division}.",
+                division,
+                signature,
+                finer
+            ),
+        };
         let button = div()
             .id(id)
             .debug_selector(|| id.to_owned())
@@ -884,8 +896,11 @@ impl ProjectWindow {
             .flex_col()
             .items_center()
             .cursor_pointer()
-            .tooltip(widgets::tip(t!("The length of a division")))
-            .child(small_digits(text.clone()))
+            .tooltip(widgets::tip(tip))
+            .child(
+                small_digits(text.clone())
+                    .when(!is_used, |text| text.text_color(theme::text_dim())),
+            )
             .child(caption(t!("Division")));
         self.popup_on(
             Popup::Division,
@@ -1051,7 +1066,7 @@ impl ProjectWindow {
 
     /// The signature at the playhead, including a change that is still being
     /// dragged.
-    fn shown_signature(&self, cx: &Context<Self>) -> TimeSignature {
+    pub(crate) fn shown_signature(&self, cx: &Context<Self>) -> TimeSignature {
         let from = match self.number_drag {
             Some(drag) => drag.from,
             None => self.status.playhead as Ticks,
@@ -1109,7 +1124,7 @@ fn playhead_after(
             (new.start + from - bar.start).min(new.end - 1)
         }
         Number::Beat => beats_away(from, steps, bars),
-        Number::Division => from + steps * division,
+        Number::Division => from + steps * division_in(division, bar.signature),
         Number::Tick => from + steps,
         Number::Hours => time(Duration::from_secs(3_600)),
         Number::Minutes => time(Duration::from_secs(60)),

@@ -169,12 +169,20 @@ impl Rig<'_> {
     }
 }
 
-/// Runs a test of the window again in a process for each language, where the Wave Synth is
-/// offered: the other tests must not see it. Returns whether this is such a process.
+/// The same with the Wave Synth, which the other tests must not see.
 pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
-    const CHILD: &str = "MOSS_TEST_WAVE_SYNTH";
-    if let Ok(language) = std::env::var(CHILD) {
+    let is_child = speaks(test, languages);
+    if is_child {
         moss_project_session::offer_wave_synth();
+    }
+    is_child
+}
+
+/// Runs a test of the window again in a process for each language. Returns whether this is
+/// such a process.
+pub(super) fn speaks(test: &str, languages: &[&str]) -> bool {
+    const CHILD: &str = "MOSS_TEST_LANGUAGE";
+    if let Ok(language) = std::env::var(CHILD) {
         assert!(words::start(&language));
         return true;
     }
@@ -1193,6 +1201,28 @@ fn a_fast_option_pencil_stroke_holds_each_grid_step(cx: &mut TestAppContext) {
         close(curve.at((BEAT - 1) as f64), 0.);
         close(curve.at((2 * BEAT + step) as f64), 0.);
         r.press("cmd-z", false);
+    }
+}
+
+/// As long as a beat, and not as a triplet that has no lines there.
+#[gpui::test]
+fn the_steps_of_the_option_pencil_are_beats_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.edit(|e| drop(e.set_signature(0, TimeSignature::new(6, 8)).unwrap()));
+    r.timeline.update(r.cx, |t, _| t.grid.division = 12);
+    let lane = r.pan_lane();
+    r.click_widget("tool-pencil");
+    let eighth = BEAT / 2;
+    let at = r.on_curve(lane, eighth + eighth / 4, 0.75);
+    r.modified_drag(at, at + point(px(1.), px(0.)), Modifiers::alt());
+    let curve = r.project(|p| p.curve(PAN).unwrap().clone());
+    for (tick, value) in [
+        (eighth - 1, 0.),
+        (eighth, 0.75),
+        (2 * eighth - 1, 0.75),
+        (2 * eighth, 0.),
+    ] {
+        close(curve.at(tick as f64), value);
     }
 }
 

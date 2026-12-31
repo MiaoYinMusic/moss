@@ -940,10 +940,10 @@ impl Timeline {
             return;
         }
         // One value for each part of the grid.
-        let step = self.grid.division_length().max(1);
         let bars = self.document.read(cx).project().bars();
         let division = |tick| {
             let bar = bars.at(tick);
+            let step = self.grid.division_in(bar.signature);
             let start = bar.start + (tick - bar.start) / step * step;
             (start, (start + step).min(bar.end) - 1)
         };

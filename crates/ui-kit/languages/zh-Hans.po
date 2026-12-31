@@ -26,12 +26,15 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
-msgid "/{division} triplet"
-msgstr "/{division} 三连音"
+msgid "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and has every line of /{division}."
+msgstr "/{division} 不适合 {signature}，所以只在每一拍画线。\n/{finer} 适合，并且包含 /{division} 的每一条线。"
 
 msgid "1 file of this song has not come. Perhaps nobody who is here has it."
 msgid_plural "{n} files of this song have not come. Perhaps nobody who is here has them."
 msgstr[0] "这首歌还有 {n} 个文件没有传到，可能在线的人都没有。"
+
+msgid "1/128 Triplet"
+msgstr "1/128 三连音"
 
 msgid "1/16 Triplet"
 msgstr "1/16 三连音"
@@ -41,6 +44,9 @@ msgstr "1/32 三连音"
 
 msgid "1/4 Triplet"
 msgstr "1/4 三连音"
+
+msgid "1/64 Triplet"
+msgstr "1/64 三连音"
 
 msgid "1/8 Triplet"
 msgstr "1/8 三连音"
@@ -2169,6 +2175,9 @@ msgstr "等份"
 
 msgid "Division"
 msgstr "等份"
+
+msgid "Do not fit {signature}"
+msgstr "不适合 {signature}"
 
 msgid "Do not hear {who}"
 msgstr "不听 {who} 说话"

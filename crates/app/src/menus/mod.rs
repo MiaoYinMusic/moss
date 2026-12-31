@@ -24,7 +24,7 @@ use crate::project_window::workspace::freeze_again;
 use crate::settings::{input_name, inputs_from};
 use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
-use crate::timeline::grid::{DIVISIONS, Snap};
+use crate::timeline::grid::{DIVISIONS, Snap, fits, length, note_value};
 use crate::timeline::track_header::mode_name;
 use crate::timeline::viewport::ZoomLevels;
 use crate::widgets::icons::{Icon, icon};
@@ -1129,22 +1129,33 @@ impl ProjectWindow {
                 ],
                 vec![command::<ResetKeyboardTranspose>(false)],
             ],
-            Popup::Division => vec![
-                DIVISIONS
-                    .map(|division| {
-                        let label = match division % 3 {
-                            0 => t!("/{division} triplet", division),
-                            _ => format!("/{division}"),
-                        };
-                        choice(label, grid.division == division, move |shell, cx| {
+            Popup::Division => {
+                let signature = self.shown_signature(cx);
+                let (fitting, others): (Vec<_>, Vec<_>) = DIVISIONS
+                    .into_iter()
+                    .partition(|it| fits(length(*it), signature));
+                let line = |division| Item {
+                    key: note_value(division),
+                    ..choice(
+                        format!("/{division}"),
+                        grid.division == division,
+                        move |shell, cx| {
                             shell.timeline.update(cx, |timeline, cx| {
                                 timeline.grid.division = division;
                                 cx.notify();
                             });
-                        })
-                    })
-                    .into(),
-            ],
+                        },
+                    )
+                };
+                let mut items = vec![fitting.into_iter().map(line).collect()];
+                if !others.is_empty() {
+                    // The song can have other signatures, where they do fit.
+                    let title = heading(t!("Do not fit {signature}", signature));
+                    let others = others.into_iter().map(line);
+                    items.push(std::iter::once(title).chain(others).collect());
+                }
+                items
+            }
             Popup::Display => vec![
                 Display::ALL
                     .map(|display| {

@@ -22,6 +22,7 @@ mod project_audio;
 mod question;
 mod region_drags;
 mod ruler_zoom;
+mod six_eight;
 mod stack_dialog;
 mod stacks;
 mod takes;

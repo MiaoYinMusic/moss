@@ -295,7 +295,8 @@ impl Timeline {
             return 0;
         };
         let time = &sections[i].time;
-        let least = self.grid.division_length();
+        let bars = self.document.read(cx).project().bars();
+        let least = self.grid.division_in(bars.at(time.start).signature);
         let tick = time.end as f64 + self.tick_under(drag.now) - drag.pressed_tick;
         let next = sections.get(i + 1);
         let latest = next.map_or(MAX_TIME, |next| next.time.end - least);
