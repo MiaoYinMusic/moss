@@ -326,7 +326,11 @@ fn with_keys(root: Div, strip: &Entity<AppMenu>, cx: &App) -> Div {
             window.toggle_fullscreen();
         });
     let root = if cx.global::<Keys>().alt_opens_menu {
+        let keys = strip.clone();
         root.child(watch_pointer(strip))
+            .capture_key_down(move |event, _, cx| {
+                keys.update(cx, |menu, _| menu.key_went_down(&event.keystroke.key));
+            })
     } else {
         root
     };
@@ -400,7 +404,9 @@ fn on<A: Action>(
 fn key_up_stays(strip: &Entity<AppMenu>) -> impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static {
     let strip = strip.clone();
     move |event, _, cx| {
-        let was_for_menu = Keys::end(&event.keystroke.key, cx);
+        let key = &event.keystroke.key;
+        strip.update(cx, |menu, _| menu.key_came_up(key));
+        let was_for_menu = Keys::end(key, cx);
         if was_for_menu || strip.read(cx).open.is_some() {
             cx.stop_propagation();
         }
@@ -432,6 +438,8 @@ pub struct AppMenu {
     scroll: ScrollHandle,
     alt_held: bool,
     alt_down: Option<Instant>,
+    /// With one of them down, Alt is not tapped alone.
+    keys_down: Vec<String>,
     buttons_down: Vec<MouseButton>,
     _activation: Subscription,
 }
@@ -443,6 +451,7 @@ impl AppMenu {
             if !window.is_window_active() {
                 this.alt_down = None;
                 this.alt_held = false;
+                this.keys_down.clear();
                 this.buttons_down.clear();
                 this.close(window, cx);
                 cx.notify();
@@ -457,6 +466,7 @@ impl AppMenu {
             scroll: ScrollHandle::new(),
             alt_held: false,
             alt_down: None,
+            keys_down: Vec::new(),
             buttons_down: Vec::new(),
             _activation: activation,
         }
@@ -498,10 +508,28 @@ impl AppMenu {
         } else if !was_held
             && cx.global::<Keys>().alt_opens_menu
             && window.is_window_active()
+            && self.keys_down.is_empty()
             && self.buttons_down.is_empty()
             && !cx.has_active_drag()
         {
             self.alt_down = Some(cx.background_executor().now());
+        }
+    }
+
+    fn key_went_down(&mut self, key: &str) {
+        if !Keys::MODIFIERS.contains(&key) && !self.keys_down.iter().any(|it| it == key) {
+            self.keys_down.push(key.to_owned());
+        }
+    }
+
+    /// A sign comes up with another name if Shift is let go first. Then none of them counts any
+    /// more, or Alt would stay dead.
+    fn key_came_up(&mut self, key: &str) {
+        match self.keys_down.iter().position(|it| it == key) {
+            Some(place) => {
+                self.keys_down.remove(place);
+            }
+            None => self.keys_down.clear(),
         }
     }
 
@@ -2000,6 +2028,31 @@ mod tests {
             alt_down(cx);
             alt_up(cx);
             assert!(!is_open(cx));
+        }
+
+        #[gpui::test]
+        fn a_tap_of_alt_while_a_note_is_held_leaves_menus_closed(cx: &mut TestAppContext) {
+            let mut r = project(cx);
+            alt_opens_menus(r.cx, true);
+            r.shell
+                .update_in(r.cx, |shell, window, cx| shell.toggle_typing(window, cx));
+            r.cx.run_until_parked();
+            note(&mut r, "a", true);
+            note(&mut r, "s", true);
+            note(&mut r, "s", false);
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(!is_open(r.cx));
+            assert_eq!(held(&r).len(), 1, "a still plays");
+            note(&mut r, "a", false);
+            assert!(held(&r).is_empty());
+
+            // On a US keyboard, ! is Shift+1. With Shift let go first, it comes up as 1.
+            note(&mut r, "!", true);
+            note(&mut r, "1", false);
+            alt_down(r.cx);
+            alt_up(r.cx);
+            assert!(is_open(r.cx), "no key is down");
         }
 
         #[gpui::test]
