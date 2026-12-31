@@ -175,6 +175,71 @@ fn markers_move_and_are_copied_with_the_mouse(cx: &mut TestAppContext) {
     assert_eq!(ticks(&mut rig), [0]);
 }
 
+pub(super) fn check_small_time_drags(
+    rig: &mut Rig,
+    from: Point<Pixels>,
+    position: impl Fn(&mut Rig) -> Ticks,
+) {
+    let steps = |rig: &Rig| {
+        rig.cx
+            .read(|cx| rig.document.read(cx).session().editor().history().len())
+    };
+    let none = Modifiers::default();
+    rig.timeline.update(rig.cx, |t, _| t.grid.snap = Snap::Bar);
+    let (start, before) = (position(rig), steps(rig));
+    for (x, y) in [(2., 0.), (2., 3.), (3., 0.)] {
+        rig.drag(from, from + point(px(x), px(y)));
+        assert_eq!(position(rig), start, "a slip of {x} by {y} pixels");
+        assert_eq!(steps(rig), before);
+    }
+
+    let far = from + point(px(8.), px(0.));
+    let near = from + point(px(2.), px(0.));
+    rig.drag_moves(from, far, none);
+    rig.cx.simulate_mouse_move(near, MouseButton::Left, none);
+    rig.cx.simulate_mouse_up(near, MouseButton::Left, none);
+    assert_eq!(position(rig), start);
+    assert_eq!(steps(rig), before);
+
+    rig.drag(from, from + point(px(4.), px(0.)));
+    let snapped = start / BAR * BAR;
+    assert_eq!(position(rig), snapped);
+    let view = rig.view();
+    let moved = view.x_of(snapped as f64) - view.x_of(start as f64);
+    let from = from + point(px(moved), px(0.));
+    let near = from + point(px(2.), px(0.));
+    let far = from + point(px(8.), px(0.));
+    let before = steps(rig);
+    rig.press("cmd-g", false);
+    rig.drag(from, near);
+    assert_eq!(position(rig), snapped);
+    assert_eq!(steps(rig), before);
+    rig.drag_moves(from, far, none);
+    rig.cx.simulate_mouse_move(from, MouseButton::Left, none);
+    rig.cx.simulate_mouse_up(from, MouseButton::Left, none);
+    assert_eq!(position(rig), snapped);
+    assert_eq!(steps(rig), before);
+
+    rig.drag_moves(from, far, none);
+    rig.cx.simulate_mouse_move(near, MouseButton::Left, none);
+    rig.cx.simulate_mouse_up(near, MouseButton::Left, none);
+    let expected = snapped as f64 + rig.tick_at(near) - rig.tick_at(from);
+    assert!((position(rig) as f64 - expected).abs() <= T as f64);
+}
+
+#[gpui::test]
+fn a_slip_on_a_marker_off_the_grid_makes_no_edit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let start = BAR + 100 * T;
+    rig.edit(|e| {
+        e.add_marker(start, "Verse").unwrap();
+    });
+    let from = rig.global(Marker, start + BEAT);
+    check_small_time_drags(&mut rig, from, |r| r.named_markers()[0].0);
+    assert!(matches!(rig.what_is_selected(), Selected::Markers(ids) if ids.len() == 1));
+}
+
 #[gpui::test]
 fn sections_move_with_their_music(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -249,6 +314,22 @@ fn sections_move_with_their_music(cx: &mut TestAppContext) {
     assert_eq!(names(&mut rig), ["Chorus"]);
     rig.keys("cmd-z cmd-z");
     assert!(has_music(&mut rig));
+}
+
+#[gpui::test]
+fn a_slip_on_a_section_border_off_the_grid_makes_no_edit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let border = BAR + 100 * T;
+    rig.edit(|e| {
+        e.add_song_section("Intro", border).unwrap();
+        e.add_song_section("Verse", BAR).unwrap();
+    });
+    let from = rig.global(Arrangement, border);
+    check_small_time_drags(&mut rig, from, |r| r.sections()[0].1);
+    let sections = rig.sections();
+    assert_eq!(sections[0].1, sections[1].0);
+    assert_eq!(sections[1].0 + sections[1].1, border + BAR);
 }
 
 #[gpui::test]
@@ -1056,6 +1137,25 @@ fn move_copy_and_resize_chords_only_on_release(cx: &mut TestAppContext) {
     let to = rig.global(Chords, 5 * BAR);
     rig.drag(end, to);
     assert_eq!(rig.chords()[3], (3 * BAR, 2 * BAR, "D".into()));
+}
+
+#[gpui::test]
+fn a_slip_on_a_chord_off_the_grid_makes_no_edit(cx: &mut TestAppContext) {
+    for part in [0, BEAT, BAR] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        rig.keys("g");
+        let start = BAR + 100 * T;
+        rig.edit(|e| {
+            e.add_chord(start, Some(BAR), Chord::parse("Am").unwrap())
+                .unwrap();
+        });
+        let from = rig.global(Chords, start + part);
+        check_small_time_drags(&mut rig, from, |r| {
+            let (start, length, _) = r.chords()[0];
+            if part == BAR { start + length } else { start }
+        });
+    }
 }
 
 #[gpui::test]

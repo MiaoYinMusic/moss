@@ -207,14 +207,22 @@ impl Lane {
         Ok(())
     }
 
-    fn value(&self, v: &Value) -> Result<f64, Problem> {
+    fn value(&self, s: &ActionContext, v: &Value) -> Result<f64, Problem> {
         if v.as_object().is_some_and(|o| o.len() == 1)
             && let Some(raw) = v["raw"].as_f64()
         {
-            match self.of {
-                Automated::Knob(..) => return check(raw, 0., 1., "knob travel"),
-                Automated::Pan(_) => return check(raw, -1., 1., "pan position"),
-                _ => {}
+            if let Some((_, knob)) = &self.knob {
+                let raw = check(raw, 0., 1., "knob travel")?;
+                if raw > s.editor.end_of(self.of) {
+                    return Err(Problem::new(format!(
+                        "{}: this position is past the last known choice. Use a newer Moss.",
+                        effects::title(knob)
+                    )));
+                }
+                return Ok(raw);
+            }
+            if matches!(self.of, Automated::Pan(_)) {
+                return check(raw, -1., 1., "pan position");
             }
         }
         if let Some((e, p)) = &self.knob {
@@ -283,6 +291,7 @@ enum Row {
 /// Ride a fader, pan, mute, send or effect over part of the song. Choose one shape.
 /// Lines between points are straight in control travel. A bend makes one a curve. Mute steps fade over 4 ms after the point.
 /// Return to the old curve unless keep_last is true. A volume of -96 dB is silent immediately.
+/// A raw position past the last known item of a list needs a newer Moss.
 /// For region parameters, turn loops into independent copies first.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -317,7 +326,7 @@ impl Act for Write {
         }
         check_repeats(s, lane.of, a, b)?;
         let read = |field: &str, v: &Value| {
-            lane.value(v).map_err(|e| Problem {
+            lane.value(s, v).map_err(|e| Problem {
                 text: format!("{field}: {}", e.text),
                 ..e
             })
@@ -400,8 +409,13 @@ impl Act for Write {
         {
             let at_end = curve.at(b as f64);
             if (at_end - last).abs() > 1e-12 {
-                result["returns_to"] =
-                    json!({"at":position(b,s.bars()),"value":lane.plain(s,at_end)});
+                let mut returns = lane
+                    .knob
+                    .as_ref()
+                    .and_then(|(_, knob)| effects::list_automation_value(knob, at_end))
+                    .unwrap_or_else(|| json!({"value":lane.plain(s,at_end)}));
+                returns["at"] = json!(position(b, s.bars()));
+                result["returns_to"] = returns;
             }
         }
         Ok(result)

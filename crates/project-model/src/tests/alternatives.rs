@@ -215,6 +215,24 @@ fn a_copy_is_whole_when_its_first_change_has_a_number() {
 }
 
 #[test]
+fn a_copy_with_an_acknowledged_introduction_still_needs_the_earlier_history() {
+    let scratch = Scratch::new("join-with-a-gap");
+    let mut band = band(&scratch, 2);
+    band.editors[0].audio_track();
+    band.sync(0);
+
+    let ben = &mut band.editors[1];
+    let introduction = ben.unsent().next().unwrap().id;
+    ben.acknowledged(introduction, 3).unwrap();
+    let (mut ben, _) = reopen(std::mem::replace(ben, editor(1)), 1);
+    assert_eq!(ben.seen(), 0);
+    assert!(!ben.has_joined());
+    ben.receive((1..).zip(band.server.iter().cloned())).unwrap();
+    assert_eq!(ben.seen(), 3);
+    assert!(ben.has_joined());
+}
+
+#[test]
 fn what_is_not_possible_leaves_no_trace() {
     let mut e = editor(0);
     let error = e.new_alternative("Slow").unwrap_err();

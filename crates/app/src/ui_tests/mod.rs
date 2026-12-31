@@ -108,6 +108,18 @@ impl<'a> Rig<'a> {
         Self::with(session, parts, cx)
     }
 
+    fn close_and_reopen(&mut self) -> Session {
+        let shell = self.shell.clone();
+        let document = self.document.clone();
+        self.cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.put_away(window, cx));
+            assert_eq!(document.update(cx, |w, _| w.close()).unwrap(), None);
+            window.remove_window();
+        });
+        let (session, _) = Session::open(&self.parts.song(), self.parts.setup()).unwrap();
+        session
+    }
+
     fn with_punch(range: (Ticks, Ticks), cx: &'a mut TestAppContext) -> Self {
         let parts = support::Rig::without_project("window");
         let session = Session::with_editor(demo::editor(40, 7), parts.setup()).unwrap();
@@ -716,9 +728,11 @@ fn drawing_moving_and_resizing_a_punch_leaves_the_cycle_alone(cx: &mut TestAppCo
     assert_eq!(r.transport().active_punch(), Some((4 * BAR, 6 * BAR)));
     r.drag(middle + point(px(2.), px(0.)), a);
     assert_eq!(r.transport().active_punch(), Some((3 * BAR, 6 * BAR)));
-    let right = r.in_punch_strip(6 * BAR) - point(px(2.), px(0.));
+    // It stays under the pointer where it was taken.
+    let inside = point(px(2.), px(0.));
+    let right = r.in_punch_strip(6 * BAR) - inside;
     let end = 5 * BAR + 123 * T;
-    let to = r.in_punch_strip(end);
+    let to = r.in_punch_strip(end) - inside;
     let fine = Modifiers {
         control: true,
         shift: true,
@@ -1017,6 +1031,39 @@ fn dragging_each_cycle_edge_resizes_and_dragging_the_middle_keeps_its_length(
     let to = rig.in_cycle_strip(5 * BAR);
     rig.drag(middle, to);
     assert_eq!(rig.cycle(), (3 * BAR, 8 * BAR, true));
+}
+
+#[gpui::test]
+fn a_slip_on_the_cycle_off_the_grid_keeps_the_range(cx: &mut TestAppContext) {
+    let (start, end) = (BAR + 100 * T, 4 * BAR + 100 * T);
+    for part in ["start", "middle", "end"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        rig.document.update(rig.cx, |w, _| {
+            w.session_mut().set_cycle(Some((start, end)), false);
+        });
+        rig.tick();
+        let inside = point(px(2.), px(0.));
+        let from = match part {
+            "start" => rig.in_cycle_strip(start) + inside,
+            "middle" => rig.in_cycle_strip((start + end) / 2),
+            _ => rig.in_cycle_strip(end) - inside,
+        };
+        // It is a click, and those switch it on and off.
+        rig.drag(from, from + point(px(2.), px(3.)));
+        assert_eq!(rig.cycle(), (start, end, true), "{part}");
+
+        global_tracks::check_small_time_drags(&mut rig, from, |r| match part {
+            "end" => r.cycle().1,
+            _ => r.cycle().0,
+        });
+        let (now_start, now_end, _) = rig.cycle();
+        match part {
+            "start" => assert_eq!(now_end, end),
+            "middle" => assert_eq!(now_end - now_start, end - start),
+            _ => assert_eq!(now_start, start),
+        }
+    }
 }
 
 #[gpui::test]
@@ -3060,6 +3107,103 @@ fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dropouts_count_late_plugins_and_name_the_track(cx: &mut TestAppContext) {
+    use moss_project_session::SlotStatus;
+
+    let parts = support::Rig::without_project("window");
+    let editor = moss_project_model::Editor::in_memory(parts.profile.me().clone());
+    let mut session = Session::with_editor(editor, parts.setup()).unwrap();
+    let track = session
+        .edit(|editor| {
+            let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = editor.add_midi_clip(track, 0, BAR, "")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            editor.add_notes(
+                source,
+                &[moss_project_model::NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: BAR,
+                    key: 60,
+                    velocity: 100,
+                }],
+            )?;
+            Ok(track)
+        })
+        .unwrap();
+    let slot = session
+        .insert_plugin(track, support::instrument(), None)
+        .unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    let started = std::time::Instant::now();
+    while !r
+        .cx
+        .read(|cx| r.document.read(cx).session().slot_state(slot).status == SlotStatus::Ready)
+    {
+        assert!(started.elapsed() < support::LIMIT);
+        r.tick();
+    }
+    r.cx.simulate_resize(MIN_WINDOW);
+    assert!(!r.shell(|shell| shell.has_dropouts));
+    r.parts.plugin().miss_blocks(2);
+    r.document.update(r.cx, |w, _| w.session_mut().play_from(0));
+    r.advance(50);
+    for _ in 0..3 {
+        r.tick();
+    }
+    assert!(r.shell(|shell| shell.has_dropouts && shell.meters.underruns == 0));
+
+    r.frames();
+    let load = r.center("load");
+    r.cx.simulate_mouse_move(load, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    assert!(r.is_shown(concat!(
+        "Offline\n48.0 kHz, 256 frames, 0 ms\n2 dropouts\n",
+        "2 late plug-in blocks\nMost late blocks on “Keys”",
+    )));
+
+    r.document.update(r.cx, |w, cx| {
+        w.change(cx, |s| s.edit(|editor| editor.rename_track(track, "Piano")))
+            .unwrap();
+    });
+    for _ in 0..3 {
+        r.tick();
+    }
+    r.frames();
+    assert!(r.is_shown(concat!(
+        "Offline\n48.0 kHz, 256 frames, 0 ms\n2 dropouts\n",
+        "2 late plug-in blocks\nMost late blocks on “Piano”",
+    )));
+
+    r.cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::default());
+    r.shell.clone().update(r.cx, |shell, cx| {
+        shell.output_problem = Some("No output device".into());
+        cx.notify();
+    });
+    r.frames();
+    let load = r.center("load");
+    r.cx.simulate_mouse_move(load, None, Modifiers::default());
+    r.cx.executor().advance_clock(Duration::from_secs(1));
+    r.frames();
+    r.shell.clone().update(r.cx, |shell, cx| {
+        shell.meters.underruns = 1;
+        cx.notify();
+    });
+    r.frames();
+    assert!(r.is_shown(concat!(
+        "No output device\n3 dropouts\n",
+        "2 late plug-in blocks\nMost late blocks on “Piano”",
+    )));
+
+    r.cx.executor().advance_clock(Duration::from_secs(10));
+    for _ in 0..3 {
+        r.tick();
+    }
+    assert!(!r.shell(|shell| shell.has_dropouts));
+}
+
+#[gpui::test]
 fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.cx.simulate_resize(size(px(1120.0), WINDOW.height));
@@ -3519,6 +3663,113 @@ fn musical_typing_lights_the_roll_until_closed_or_the_window_loses_focus(cx: &mu
         r.tick();
         assert!(!held(&mut r));
     }
+}
+
+#[gpui::test]
+fn musical_typing_plays_e_and_p_over_the_piano_roll(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.document
+        .update(r.cx, |w, _| w.session_mut().seek(BAR / 4));
+    r.tick();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let first = r.project(|p| *p.notes(source).iter().min_by_key(|n| n.start).unwrap());
+    let roll = r.shell(|shell| shell.roll.clone());
+
+    r.press("cmd-k", false);
+    r.frames();
+    let at =
+        r.cx.read(|cx| roll.read(cx).middle_of(first.id.raw()).unwrap());
+    r.click(at);
+    let held = |r: &Rig, pitch| r.cx.read(|cx| roll.read(cx).key_is_held(pitch));
+    let steps = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().history().len())
+    };
+    let has_keys =
+        r.cx.update(|window, cx| roll.focus_handle(cx).is_focused(window));
+    assert!(has_keys);
+    r.cx.read(|cx| {
+        assert_eq!(roll.read(cx).selection(), &[first.id.raw()]);
+    });
+    assert_ne!(first.start as f64, r.playhead());
+    let before = steps(&r);
+    for (key, pitch) in [("e", 63), ("p", 75), (";", 76)] {
+        r.press(key, false);
+        r.tick();
+        assert!(r.is_shown("region-editor"), "{key}");
+        assert_eq!(steps(&r), before, "{key}");
+        assert!(held(&r, pitch), "{key}");
+        question::release(&mut r, key);
+        r.tick();
+        assert!(!held(&r, pitch), "{key}");
+    }
+
+    r.press("cmd-k", false);
+    r.press(";", false);
+    assert_eq!(steps(&r), before + 1);
+    let moved = r.project(|p| {
+        let notes = p.notes(source);
+        notes.iter().find(|n| n.id == first.id).unwrap().start
+    });
+    assert_eq!(moved, BAR / 4);
+    r.press("e", false);
+    assert!(!r.is_shown("region-editor"));
+    r.double_click(body);
+    assert!(r.is_shown("region-editor"));
+    r.press("p", false);
+    assert!(!r.is_shown("region-editor"));
+}
+
+#[gpui::test]
+fn a_piano_roll_menu_keeps_its_keys_from_musical_typing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("cmd-k", false);
+    r.click_and_draw("roll-menu");
+    assert!(r.is_shown("roll-Bar"));
+    let held = |r: &Rig| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(63))
+    };
+    r.press("e", false);
+    r.tick();
+    assert!(r.is_shown("roll-Bar"));
+    assert!(!held(&r));
+    question::release(&mut r, "e");
+    r.press("escape", false);
+    assert!(!r.is_shown("roll-Bar"));
+    r.press("e", false);
+    r.tick();
+    assert!(held(&r));
+    question::release(&mut r, "e");
+}
+
+#[gpui::test]
+fn fields_keep_their_text_while_musical_typing_is_open(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("cmd-k", false);
+    r.click_and_draw("roll-Q-Strength");
+    assert!(r.is_shown("musical-typing"));
+    assert!(r.is_shown("text-field"));
+    r.cx.simulate_keystrokes("backspace 1->1 enter");
+    r.frames();
+    assert!(!r.is_shown("text-field"));
+
+    let track = r.selected_track();
+    r.timeline.update_in(r.cx, |timeline, window, cx| {
+        timeline.rename_selected_track(window, cx);
+    });
+    r.frames();
+    assert!(r.is_shown("text-field"));
+    r.cx.simulate_keystrokes("e->e p->p enter");
+    assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "ep");
 }
 
 #[gpui::test]

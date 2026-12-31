@@ -33,29 +33,18 @@ const PUT_BACK: &str = "put back";
 /// One step can be undone but for a part that somebody works with. Four steps are refused
 /// together, as in seed 71872.
 const IN_PARTS: &str = "in parts";
-/// All that the action had made was away before, so to bring back what was undone partly
-/// writes nothing for it, and it goes on to count as undone, as in seed 22686. Or one action
-/// has deleted what another one had made, and undoing a part has deleted it once more. Then
-/// it does not come back when the first deletion is undone, as in seed 501274.
-const AWAY_ANYWAY: &str = "away anyway";
-/// The refusal says that the song still uses the step, but not what is in the way, and to undo
-/// all of its actions is refused in the same words, as in seed 72996.
-const NO_NAME: &str = "no name";
 /// Undoing a part has brought a region back from a track that somebody has deleted. To redo that
 /// is refused, because the region would be gone again, as in seed 58531.
 const WOULD_LOSE: &str = "would lose";
 
 /// The examples that the reasons name.
-const KNOWN: [(u64, &str); 10] = [
+const KNOWN: [(u64, &str); 7] = [
     (20_883, ANOTHER_PLACE),
     (60_687, PUT_BACK),
     (523_098, PUT_BACK),
     (537_277, PUT_BACK),
     (556_336, PUT_BACK),
     (71_872, IN_PARTS),
-    (22_686, AWAY_ANYWAY),
-    (501_274, AWAY_ANYWAY),
-    (72_996, NO_NAME),
     (58_531, WOULD_LOSE),
 ];
 
@@ -196,26 +185,10 @@ fn excuse(e: &Editor, f: &Editor, requests: &[Request]) -> Option<&'static str> 
             writes.count() > 1 && !step.writes.iter().any(is_it)
         })
     };
-    if !differs.is_empty() && differs.iter().all(|key| puts_back(key)) {
-        return Some(PUT_BACK);
-    }
-    let is_made_and_deleted = |id: ObjectId| {
-        steps.iter().any(|(step, _)| {
-            let writes = |field| {
-                step.writes
-                    .iter()
-                    .any(|w| (w.object, w.field) == (id, field))
-            };
-            writes(Field::BIRTH) && writes(Field::DELETED)
-        })
-    };
-    let is_only_there = |key: &(ObjectId, Field)| !one.contains_key(key);
-    let stays_away = |key: &&(ObjectId, Field)| is_only_there(key) && is_made_and_deleted(key.0);
-    (!differs.is_empty() && differs.iter().all(stays_away)).then_some(AWAY_ANYWAY)
+    (!differs.is_empty() && differs.iter().all(|key| puts_back(key))).then_some(PUT_BACK)
 }
 
-/// Whoever is told what has to go as well can do that, or hears what is in the way. False if
-/// the answer does not say whose step that is.
+/// Follow a refusal's advice. True if the combined undo is blocked by one of its own edits.
 fn follow_advice(e: &mut Editor, step: ChangeId, task: u64, mut why: String) -> bool {
     let mut before = Vec::new();
     while let Some((_, list)) = why.split_once("Use actions:[") {
@@ -228,16 +201,17 @@ fn follow_advice(e: &mut Editor, step: ChangeId, task: u64, mut why: String) -> 
             Err(EditError::NothingToUndo)
         });
         if can_go {
-            return true;
+            return false;
         }
         (why, before) = (tried.unwrap_err().to_string(), actions);
     }
-    if why.contains("Undo the related edits together") {
-        return false;
+    if why.contains("This edit blocks the combined undo.") {
+        assert!(why.contains(&format!("Step {task} (action ")), "{why}");
+        return true;
     }
     let is_told = ["Undo step ", "Only they can", "Undo that change", "Redo it"];
     assert!(is_told.iter().any(|told| why.contains(told)), "{why}");
-    true
+    false
 }
 
 fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
@@ -307,11 +281,10 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
                     let (ids, tasks): (Vec<_>, Vec<_>) =
                         chosen.map(|i| (steps[*i], of + *i as u64)).unzip();
                     let other = f.undo_agent_changes_checked(&ids, agent(task), &tasks, ok);
-                    if let Err(why) = &one {
-                        let has_name = follow_advice(e, whole, of, why.to_string());
-                        if !has_name {
-                            *count.entry(NO_NAME).or_insert(0) += 1;
-                        }
+                    if let Err(why) = &one
+                        && follow_advice(e, whole, of, why.to_string())
+                    {
+                        *count.entry("combined refusal").or_insert(0) += 1;
                     }
                     (one, other, "actions")
                 }
@@ -372,17 +345,7 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
                         assert_eq!(song(e), before, "what was undone partly has not come back");
                         *count.entry("partly").or_insert(0) += 1;
                         let again = e.actions_of(whole).into_iter().map(|it| it.is_undone);
-                        let step = &e.history.step(whole).unwrap().change;
-                        let actions = step.actions().into_iter().zip(again.zip(is_gone));
-                        let mut marked = actions.filter(|(_, (again, was))| again != was);
-                        let is_there = |w: &Write| before.contains_key(&w.object);
-                        if let Some((action, _)) = marked.next() {
-                            let mut others = marked.map(|(action, _)| action);
-                            assert!(!action.writes(step).any(is_there), "partly");
-                            assert!(others.all(|it| !it.writes(step).any(is_there)), "partly");
-                            *count.entry(AWAY_ANYWAY).or_insert(0) += 1;
-                            return;
-                        }
+                        assert!(again.eq(is_gone), "partly");
                         exchange(&mut a);
                     }
                     continue;
@@ -472,7 +435,23 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
     }
 }
 
-/// Of the 120,000 seeds from 20,000 on, 21 differ, each for one of the reasons above. Of 240,000
+#[test]
+fn the_chord_returns_after_undoing_only_its_deletion() {
+    let mut count = BTreeMap::new();
+    round(501_274, 2, &mut count);
+    assert!(count.contains_key("actions"), "{count:?}");
+}
+
+#[test]
+fn a_refused_undo_names_the_edits_in_the_way() {
+    for seed in [72_996, 89_506] {
+        let mut count = BTreeMap::new();
+        round(seed, 2, &mut count);
+        assert!(count.contains_key("combined refusal"), "{seed}: {count:?}");
+    }
+}
+
+/// Of the 120,000 seeds from 20,000 on, 15 differ, each for one of the reasons above. Of 240,000
 /// from 1,000,000 and 2,000,000 on, 1112371 and 2033427 do so in a way that has no name yet.
 #[test]
 fn an_action_goes_as_if_it_had_been_a_step() {

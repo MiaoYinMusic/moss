@@ -1,6 +1,6 @@
 //! What the window can ask about sharing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use moss_project_model::{ChangeId, FileHash, PersonId, ProjectFolder, TrackId};
@@ -33,6 +33,8 @@ pub struct SharingState {
     pub uploads: Option<usize>,
     /// Failed or skipped files and scan errors for the Share dialog.
     pub upload_errors: Vec<String>,
+    /// Needed downloads waiting to retry after an error.
+    pub downloads_to_retry: bool,
     /// The project leaves this Mac for the server in the settings.
     pub moving: bool,
     /// Why the project is still shared on this Mac, after Share Through Server.
@@ -46,8 +48,8 @@ pub struct MissingFiles {
     pub coming: BTreeSet<FileHash>,
     /// The server does not have these, and nobody else is there who could send them.
     pub nobody: BTreeSet<FileHash>,
-    /// How much of the file that is just coming is here.
-    pub received: Option<f32>,
+    /// Bytes received so far for each file on its way.
+    pub received: BTreeMap<FileHash, u64>,
 }
 
 /// Where Share takes a project. [`Session::is_shared_from_here`] says whether others may
@@ -84,6 +86,7 @@ impl std::fmt::Debug for SharingState {
             .field("unsent", &self.unsent)
             .field("uploads", &self.uploads)
             .field("upload_errors", &self.upload_errors)
+            .field("downloads_to_retry", &self.downloads_to_retry)
             .field("moving", &self.moving)
             .field("not_moved", &self.not_moved)
             .finish_non_exhaustive()
@@ -149,6 +152,7 @@ pub struct FollowState {
 }
 
 /// Identity of a recent copy. Leaving a project keeps the history on disk.
+#[derive(Clone)]
 pub struct SharedCopy {
     pub server: String,
     pub project: moss_sharing::Id,
@@ -239,7 +243,7 @@ impl Session {
 
     /// As in [`Session::share`], but finish a new share in subsequent
     /// ticks. The invitation appears only after the server accepts the project.
-    /// When connected, retry failed uploads without reconnecting.
+    /// When connected, retry failed transfers without reconnecting.
     pub fn begin_share(&mut self) -> Result<(), SessionError> {
         self.sharing.begin_share(&mut self.core)
     }

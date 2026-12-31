@@ -195,12 +195,14 @@ pub(super) enum StripDrag {
         /// As a part of the travel.
         up: f32,
         is_vertical: Option<bool>,
+        was_aside: bool,
         copy: bool,
     },
     /// An event that is not there yet.
     New {
         from: Control,
         now: Control,
+        was_aside: bool,
     },
     /// What the pencil has gone over: where each step begins and ends, and its value.
     Course(BTreeMap<Ticks, (Ticks, f32)>),
@@ -325,7 +327,12 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) {
         let verb = verb.0;
-        cx.emit(RollEvent::Controls { verb, kind, edit });
+        cx.emit(RollEvent::Controls {
+            verb,
+            kind,
+            edit,
+            cut: None,
+        });
     }
 
     // ---- geometry --------------------------------------------------------
@@ -530,6 +537,7 @@ impl PianoRoll {
                         later: 0,
                         up: 0.0,
                         is_vertical: None,
+                        was_aside: false,
                         copy: false,
                     },
                 ))
@@ -569,7 +577,11 @@ impl PianoRoll {
                     bend: Default::default(),
                 };
                 self.strip.selected.clear();
-                return Some(StripDrag::New { from, now: from });
+                return Some(StripDrag::New {
+                    from,
+                    now: from,
+                    was_aside: false,
+                });
             }
             _ => None,
         };
@@ -598,7 +610,6 @@ impl PianoRoll {
         } = way;
         let delta = to - pressed;
         let region = self.region();
-        let goes_aside = delta.x.abs() >= px(SIDEWAYS);
         // Of something that was at `tick` when the button went down.
         let later = |roll: &Self, tick: Ticks| {
             let at = (tick + roll.offset()) as f64 + roll.tick(to.x) - roll.tick(pressed.x);
@@ -612,6 +623,7 @@ impl PianoRoll {
                 later: by,
                 up: raised,
                 is_vertical,
+                was_aside,
                 copy,
             } => {
                 let is_vertical = *is_vertical.get_or_insert(delta.y.abs() > delta.x.abs());
@@ -620,6 +632,7 @@ impl PianoRoll {
                     return;
                 };
                 *copy = m.alt;
+                let goes_aside = self.grid.goes_aside(delta.x.into(), m, was_aside);
                 *by = match goes_aside && !(m.shift && is_vertical) {
                     true => later(self, anchor.tick).clamp(
                         (region.start - first.tick).min(0),
@@ -637,9 +650,13 @@ impl PianoRoll {
                     false => (self.detent(kind, was + up, m) - was).clamp(-low, 1.0 - high),
                 };
             }
-            StripDrag::New { from, now } => {
+            StripDrag::New {
+                from,
+                now,
+                was_aside,
+            } => {
                 *now = *from;
-                if goes_aside {
+                if self.grid.goes_aside(delta.x.into(), m, was_aside) {
                     now.tick = (from.tick + later(self, from.tick))
                         .clamp(region.start, region.end - TICKS_PER_SHOWN_TICK);
                 }
@@ -663,7 +680,7 @@ impl PianoRoll {
                     true => (region.start - first.start, region.end - last.end),
                     false => self.room_for_presses(),
                 };
-                *by = match goes_aside {
+                *by = match delta.x.abs() >= px(SIDEWAYS) {
                     true => later(self, *anchor).clamp(left.min(0), right.max(0)),
                     false => 0,
                 };
@@ -968,12 +985,9 @@ impl PianoRoll {
                 self.strip.selected = self.strip.events.iter().map(|c| c.id).collect();
             }
             (true, false, false, "c") if is_idle && has_selection => self.copy_controls(kind, cx),
-            (true, false, false, "x") if can_edit => {
-                self.copy_controls(kind, cx);
-                self.delete_controls(kind, n!("Cut"), cx);
-            }
+            (true, false, false, "x") if can_edit => self.cut_controls(kind, cx),
             (false, false, false, "backspace" | "delete") if can_edit => {
-                self.delete_controls(kind, n!("Delete"), cx);
+                self.delete_controls(kind, cx);
             }
             (false, false, false, "left" | "right") if is_idle => {
                 self.neighbor_control(kind, key == "right");
@@ -1042,22 +1056,20 @@ impl PianoRoll {
         }
     }
 
-    pub(super) fn delete_controls(&self, kind: ControlKind, verb: Text, cx: &mut Context<Self>) {
-        self.emit_deletion(kind, verb, self.strip.selected.clone(), cx);
+    pub(super) fn delete_controls(&self, kind: ControlKind, cx: &mut Context<Self>) {
+        if let Some(edit) = self.deletion(kind, self.strip.selected.clone()) {
+            self.emit_controls(n!("Delete"), kind, edit, cx);
+        }
     }
 
     pub(super) fn delete_all_controls(&self, kind: ControlKind, cx: &mut Context<Self>) {
         let ids = self.strip.events.iter().map(|c| c.id).collect();
-        self.emit_deletion(kind, n!("Delete All"), ids, cx);
+        if let Some(edit) = self.deletion(kind, ids) {
+            self.emit_controls(n!("Delete All"), kind, edit, cx);
+        }
     }
 
-    fn emit_deletion(
-        &self,
-        kind: ControlKind,
-        verb: Text,
-        mut ids: BTreeSet<ControlId>,
-        cx: &mut Context<Self>,
-    ) {
+    fn deletion(&self, kind: ControlKind, mut ids: BTreeSet<ControlId>) -> Option<ControlEdit> {
         let start = self.region().start;
         let mut up = None;
         // A pedal that was pressed before the region began must be let go, or it would
@@ -1072,10 +1084,10 @@ impl PianoRoll {
                 _ => up = Some(start),
             }
         }
-        if !ids.is_empty() || up.is_some() {
-            let ids = ids.into_iter().collect();
-            self.emit_controls(verb, kind, ControlEdit::Delete { ids, up }, cx);
-        }
+        (!ids.is_empty() || up.is_some()).then(|| ControlEdit::Delete {
+            ids: ids.into_iter().collect(),
+            up,
+        })
     }
 
     pub(super) fn thin_out_controls(&self, kind: ControlKind, cx: &mut Context<Self>) {
@@ -1109,10 +1121,16 @@ impl PianoRoll {
         self.viewport.pan(dx, 0.0, extent);
     }
 
-    /// All events of presses. Those that nothing lets go end with the region.
+    /// All events of presses, with a start or end at the region edge if needed.
     fn copied_presses<'a>(&self, presses: impl Iterator<Item = &'a Press>) -> Vec<NewControl> {
         let mut copied = Vec::new();
         for press in presses {
+            if press.down.is_none()
+                && press.events.first().is_none_or(|c| c.tick > press.start)
+                && let Some(amount) = self.strip.before
+            {
+                copied.push(NewControl::new(press.start, PEDAL, amount));
+            }
             copied.extend(press.events.iter().map(NewControl::from));
             if press.up.is_none() {
                 copied.push(NewControl::new(press.end, PEDAL, 0.0));
@@ -1121,9 +1139,9 @@ impl PianoRoll {
         copied
     }
 
-    pub(super) fn copy_controls(&mut self, kind: ControlKind, cx: &mut Context<Self>) {
+    fn controls_for_clipboard(&self, kind: ControlKind) -> Option<Arc<[NewControl]>> {
         let mut copied = match kind {
-            PEDAL => self.copied_presses(self.strip.moving_presses()),
+            PEDAL => self.copied_presses(self.strip.selected_presses()),
             _ => self
                 .strip
                 .selected_events()
@@ -1131,14 +1149,51 @@ impl PianoRoll {
                 .map(NewControl::from)
                 .collect(),
         };
-        let Some(first) = copied.first().map(|c| c.tick) else {
-            return;
-        };
+        let first = copied.first()?.tick;
         for event in &mut copied {
             event.tick -= first;
         }
+        Some(copied.into())
+    }
+
+    pub(super) fn copy_controls(&mut self, kind: ControlKind, cx: &mut Context<Self>) {
+        if let Some(copied) = self.controls_for_clipboard(kind) {
+            self.set_control_clipboard(copied, cx);
+        }
+    }
+
+    pub(crate) fn set_control_clipboard(
+        &mut self,
+        copied: Arc<[NewControl]>,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_clipboard(cx);
-        self.strip.clipboard = copied.into();
+        self.strip.clipboard = copied;
+    }
+
+    pub(super) fn cut_controls(&self, kind: ControlKind, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
+        let Some(copied) = self.controls_for_clipboard(kind) else {
+            return;
+        };
+        let ids = match kind {
+            PEDAL => self
+                .strip
+                .selected_presses()
+                .flat_map(|press| press.events.iter().map(|c| c.id))
+                .collect(),
+            _ => self.strip.selected.clone(),
+        };
+        if let Some(edit) = self.deletion(kind, ids) {
+            cx.emit(RollEvent::Controls {
+                verb: n!("Cut").0,
+                kind,
+                edit,
+                cut: Some(copied),
+            });
+        }
     }
 
     pub(super) fn can_paste_controls(&self) -> bool {

@@ -39,7 +39,7 @@
 - Stereo Out always exists. You cannot delete it. Tracks without an explicit output feed the nearest enclosing Summing Stack or, outside one, Stereo Out.
 - Mute silences all three kinds of send.
 - Each track has up to 8 sends. As in Logic, new sends start at −∞.
-- **Routing cannot form a loop.** Moss rejects the edit. If simultaneous edits complete a loop, Moss breaks it at one point by a fixed rule. Once the server order arrives, Moss rolls back the later step and tells its author.
+- **Routing cannot form a loop.** When you add a send or change its destination in the Mixer, Moss skips other linked strips that would form a loop. Moss rejects the edit if the strip you click would form a loop. If simultaneous edits complete a loop, Moss breaks it at one point by a fixed rule. Once the server order arrives, Moss rolls back the later step and tells its author.
 - Delete a bus and the tracks feeding it switch to the nearest enclosing Summing Stack or to Stereo Out. Sends to the bus fall silent. Undo restores both.
 - **Solo** affects only you. Moss keeps paths downstream from the soloed track and upstream paths that feed it. Solo a vocal and you still hear its reverb. Solo the reverb and you hear only the reverb.
 - Delay compensation follows each path. Where signals meet, earlier arrivals wait for later ones.

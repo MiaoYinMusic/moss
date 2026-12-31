@@ -32,6 +32,10 @@ pub const CHECK_INVITE: u64 = u64::MAX;
 pub const MAX_SESSIONS: usize = 500;
 // Also ask for short chunks. 0.2.2 only sends a Pong with the magnitude.
 pub const LIST_PING: i64 = -i64::MAX;
+// A server that can restore playback answers with the negative value while its room is empty.
+pub const RESTORE_ROOM_PING: i64 = i64::MAX - 1;
+// Set only in a Room request. The reply keeps the original number.
+pub const RESTORE_ROOM: u64 = 1 << 63;
 // The text also tells a new client that the server does not know VOICE. Never change it.
 pub const MISSING_CHANGES: &str =
     "The server is missing changes. Check the project and server backup.";

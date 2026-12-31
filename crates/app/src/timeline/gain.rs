@@ -1,4 +1,4 @@
-//! The Gain tool. Only the release changes the project.
+//! The Gain tool. Only the release changes the project, or that the song is closed.
 
 use std::collections::BTreeMap;
 

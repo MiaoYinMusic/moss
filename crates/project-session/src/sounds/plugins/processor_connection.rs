@@ -135,7 +135,7 @@ impl Drop for Lent {
     }
 }
 
-/// Passes on everything, also what has a default.
+/// Passes on all audio-thread calls, also those with a default.
 impl AudioProcessor for Lent {
     fn lead_in(&self) -> Duration {
         let processor = self.processor.as_ref();

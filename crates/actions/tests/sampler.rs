@@ -226,6 +226,26 @@ fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
 }
 
 #[test]
+fn a_missing_sample_fails_in_the_job() {
+    let mut band = start();
+    let path = band.1.folder().join("Missing.wav");
+    let before = band.1.editor().document().clone();
+    for action in [
+        json!({"do":"add_zone","slot":"s1","path":path}),
+        json!({"do":"add_round_robin","zone":"z1","path":path}),
+    ] {
+        let done = job(&mut band, action);
+        let error = done["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("File not found at {}.", path.display())),
+            "{done}"
+        );
+        assert!(done["result"].is_null(), "{done}");
+        assert_eq!(&before, band.1.editor().document());
+    }
+}
+
+#[test]
 fn an_import_does_not_add_a_sample_to_a_deleted_track() {
     for (action, target, id) in [
         ("add_zone", "slot", "s1"),

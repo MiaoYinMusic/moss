@@ -359,7 +359,7 @@ pub enum EditError {
         label: String,
         who: String,
         what: String,
-        /// The write to try undoing first, independent of the wording above.
+        /// The edit in the way, independent of the wording above.
         blocking: Option<ChangeId>,
     },
     /// The change could not be saved, and was not made.
@@ -769,12 +769,15 @@ impl Editor {
         })
     }
 
-    /// Whether this is between two gestures, so that nobody is surprised.
+    /// Whether Moss can edit the open alternative by itself.
     pub(crate) fn can_edit_by_itself(&self) -> bool {
-        self.draft.is_none()
-            && self.gesture.is_none()
+        self.alternatives.check().is_ok() && self.can_settle_elsewhere()
+    }
+
+    /// Whether automatic edits can be written to the project for a closed alternative.
+    pub fn can_settle_elsewhere(&self) -> bool {
+        self.between_gestures().is_ok()
             && self.agent.is_none()
-            && self.alternatives.check().is_ok()
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
@@ -1070,11 +1073,15 @@ impl Editor {
     }
 
     /// Whether this copy has the whole song as it was on the server when somebody joined with it.
-    /// Its first change introduces them, and is sent before anything comes. So its number is
-    /// behind all that was there.
+    /// The server numbers its introduction after all the changes that were there before it.
     pub fn has_joined(&self) -> bool {
         let first = self.alternatives.with(&self.history.steps).next();
-        first.is_some_and(|it| it.number.or(it.former_number).is_some())
+        first.is_some_and(|it| {
+            it.number.is_some_and(|number| number <= self.seen)
+                || it
+                    .former_number
+                    .is_some_and(|number| number <= self.former_seen)
+        })
     }
 
     /// What somebody who edits now has seen: what was here on the server before, too, even if
@@ -1295,7 +1302,7 @@ impl Editor {
             if let Some(draft) = &mut self.draft {
                 draft.change.rest.truncate(marked);
             }
-            self.withdraw(start);
+            self.withdraw(start, is_whole);
             if is_whole {
                 self.draft = None;
             }
@@ -1460,6 +1467,11 @@ impl Editor {
         draft.map_or("", |draft| &draft.change.label)
     }
 
+    pub(crate) fn is_undoing(&self, id: ChangeId) -> bool {
+        let kind = self.draft.as_ref().map(|draft| &draft.change.kind);
+        matches!(kind, Some(ChangeKind::Undo(ids)) if ids.contains(&id))
+    }
+
     pub(crate) fn session(&self) -> u64 {
         self.session
     }
@@ -1484,7 +1496,7 @@ impl Editor {
     }
 
     /// Takes back what was written after the first `start` writes.
-    fn withdraw(&mut self, start: usize) {
+    fn withdraw(&mut self, start: usize, is_whole: bool) {
         self.note_frozen();
         let Some(draft) = &mut self.draft else { return };
         if draft.before.len() == start {
@@ -1496,17 +1508,18 @@ impl Editor {
             self.document.restore(write.object, write.field, before);
         }
         draft.stale.clear();
-        // Objects may be gone without a trace, which nothing else ever does. It
-        // is rare, so the project is simply computed again.
-        self.project = match draft.original.take() {
-            Some(project) if start == 0 => Arc::unwrap_or_clone(project),
-            _ => Project::of(&self.document),
+        // A nested edit leaves the snapshot for the group that owns it.
+        let original = match start {
+            0 if is_whole => draft.original.take(),
+            0 => draft.original.clone(),
+            _ => None,
         };
+        self.project = original.map_or_else(|| Project::of(&self.document), Arc::unwrap_or_clone);
     }
 
-    /// The project as it is now. Before the first write, this also makes it cheap to take
-    /// back the whole edit, for those that are only tried.
-    pub(crate) fn keep_project(&mut self) -> Arc<Project> {
+    /// The project as it is now. Inside a group, call this before the first write to keep
+    /// the same snapshot for rollback.
+    pub fn keep_project(&mut self) -> Arc<Project> {
         let project = Arc::new(self.project.clone());
         if let Some(draft) = &mut self.draft
             && draft.before.is_empty()
@@ -1641,7 +1654,7 @@ impl Editor {
         if let Some(message) = draft.too_large {
             if draft.exceeds(LIMIT) || draft.size_of_redo() > LIMIT {
                 self.draft = Some(draft);
-                self.withdraw(0);
+                self.withdraw(0, true);
                 self.draft = None;
                 return Err(EditError::Impossible(message));
             }

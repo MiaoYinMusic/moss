@@ -5,10 +5,12 @@
 use std::fs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Agent, Change, Editor, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
+use moss_project_model::{
+    Agent, Change, ChangeId, Editor, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope,
+};
 use moss_sharing::{ClockCorrection, Event};
 
-use super::{Others, Sent, SharingStatus};
+use super::{Others, Sent, SharingStatus, still_crossed_in};
 use crate::support::{Rig, until};
 use crate::{LiveEvent, Session};
 
@@ -1353,6 +1355,31 @@ fn settled() -> (
 fn order(session: &Session) -> Vec<String> {
     let sections = session.project().song_sections().iter();
     sections.map(|section| section.name.clone()).collect()
+}
+
+#[test]
+fn a_refused_move_names_the_built_in_main() {
+    let mut rig = Rig::new("Ben");
+    rig.core.editor.new_alternative("Slow").unwrap();
+    let ben = rig.editor().me();
+    assert_eq!(
+        still_crossed_in(&rig.core, ChangeId::MAIN, ben),
+        "Ben is recording, and has made an edit in Main that does not fit together \
+         with another one. Wait until they stop, and try again."
+    );
+}
+
+#[test]
+fn a_refused_move_keeps_an_alternative_named_main() {
+    let mut rig = Rig::new("Ben");
+    let main = rig.core.editor.new_alternative("Main").unwrap();
+    rig.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    let ben = rig.editor().me();
+    assert_eq!(
+        still_crossed_in(&rig.core, main, ben),
+        "Ben is recording, and has made an edit in “Main” that does not fit together \
+         with another one. Wait until they stop, and try again."
+    );
 }
 
 /// Only Ben's Moss can take back what he has done, and it waits until he has recorded.

@@ -251,8 +251,7 @@ impl PianoRoll {
         let mut lines = Vec::new();
         if can_edit {
             lines.push(command("roll-cut", t!("Cut").into(), move |r, cx| {
-                r.copy_controls(kind, cx);
-                r.delete_controls(kind, n!("Cut"), cx);
+                r.cut_controls(kind, cx);
             }));
         }
         if has_selection {
@@ -267,7 +266,7 @@ impl PianoRoll {
         }
         if can_edit {
             lines.push(command("roll-delete", t!("Delete").into(), move |r, cx| {
-                r.delete_controls(kind, n!("Delete"), cx);
+                r.delete_controls(kind, cx);
             }));
         }
         lines.extend(self.lines_for_all());

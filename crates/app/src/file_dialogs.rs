@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AsyncApp, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    PathPromptOptions, PromptButton, PromptHandle, PromptLevel, PromptResponse,
+    AnyWindowHandle, App, AsyncApp, Context, Div, EventEmitter, FocusHandle, Focusable, Global,
+    KeyDownEvent, PathPromptOptions, PromptButton, PromptHandle, PromptLevel, PromptResponse,
     RenderablePromptHandle, SharedString, Stateful, Task, Window, div, prelude::*,
 };
 use moss_ui_kit::words::Text;
@@ -83,9 +83,51 @@ async fn answer<T, E>(
     }
 }
 
+#[derive(Default)]
+struct Questions(Vec<AnyWindowHandle>);
+
+impl Global for Questions {}
+
+/// Whether a question waits in this window. macOS leaves the menus in reach above it, and what has
+/// the keys keeps them, so the song behind it has to refuse its commands itself.
+pub fn is_asking(window: &Window, cx: &App) -> bool {
+    let questions = cx.try_global::<Questions>();
+    questions.is_some_and(|questions| questions.0.contains(&window.window_handle()))
+}
+
 /// Returns the index of the button, or `None` if nobody can answer any more. A script answers
 /// with the English of a button.
 pub fn ask(
+    message: &str,
+    detail: Option<&str>,
+    buttons: &'static [Text],
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Option<usize>> {
+    let owner = window.window_handle();
+    cx.default_global::<Questions>().0.push(owner);
+    window.refresh();
+    // It also ends if nobody waits for the answer any more.
+    let pending = cx.new(|cx| {
+        cx.on_release(|owner: &mut AnyWindowHandle, cx| {
+            let questions = &mut cx.global_mut::<Questions>().0;
+            if let Some(index) = questions.iter().position(|window| window == owner) {
+                questions.swap_remove(index);
+            }
+            let _ = owner.update(cx, |_, window, _| window.refresh());
+        })
+        .detach();
+        owner
+    });
+    let answer = prompt(message, detail, buttons, window, cx);
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|_| drop(pending));
+        answer
+    })
+}
+
+fn prompt(
     message: &str,
     detail: Option<&str>,
     buttons: &'static [Text],

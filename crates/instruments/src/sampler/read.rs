@@ -240,6 +240,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub fn at_start(percent: f64, take: &Take, loops: bool) -> Self {
+        let start = (percent.clamp(0., 100.) * 0.01 * take.frames as f64).round();
+        Self::new(start.min((take.frames - 1) as f64), take, loops)
+    }
+
     /// Behind the end of a loop it is some turns earlier.
     pub fn new(x: f64, take: &Take, loops: bool) -> Self {
         let mut reader = Self {
@@ -392,16 +397,18 @@ impl Reader {
         (self.x - take.frames as f64).abs() <= 2.
     }
 
+    pub fn can_pass_to(&self, take: &Take, next: &Take, ends: bool) -> bool {
+        let [a, b] = [take, next].map(|take| &take.sample.0.zone);
+        a.file == b.file
+            && a.reverse == b.reverse
+            && (take.lap.is_none() || self.way == Way::Out)
+            && (ends || self.is_at_end(take))
+    }
+
     /// Goes on where `other` ends, if that is at most two frames from here in the same file.
     pub fn take_over(&mut self, take: &Take, other: &Self, other_take: &Take, ends: bool) -> bool {
-        let [a, b] = [take, other_take].map(|take| &take.sample.0.zone);
-        let is_same = a.file == b.file && a.reverse == b.reverse;
-        let leaves = other_take.lap.is_none() || other.way == Way::Out;
         let there = take.place_of(other_take, other.x);
-        let meets = is_same
-            && leaves
-            && (ends || other.is_at_end(other_take))
-            && (there - self.x).abs() <= 2.;
+        let meets = other.can_pass_to(other_take, take, ends) && (there - self.x).abs() <= 2.;
         if meets {
             self.x = there;
         }
@@ -411,10 +418,7 @@ impl Reader {
     /// Whether it begins where `other` ends, as the first slice of a loop does after the last
     /// one: in the same file, and with a smaller step than there is from silence.
     pub fn closes_a_loop(&self, take: &Take, other: &Self, other_take: &Take) -> bool {
-        let [a, b] = [take, other_take].map(|take| &take.sample.0.zone);
-        let ends = other_take.lap.is_none() || other.way == Way::Out;
-        let is_there = other.is_at_end(other_take);
-        if a.file != b.file || a.reverse != b.reverse || !ends || !is_there {
+        if !other.can_pass_to(other_take, take, false) {
             return false;
         }
         let last = other_take.frames - 1;

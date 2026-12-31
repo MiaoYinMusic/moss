@@ -300,8 +300,8 @@ impl Agents {
         }
     }
 
-    /// The agents and the templates that they have saved since the last call.
-    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+    /// See [`SharedRunnerState::take_saved_templates`].
+    pub fn take_saved_templates(&self) -> Vec<(String, String, String)> {
         self.shared.take_saved_templates()
     }
 
@@ -1035,7 +1035,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_window_says_which_template_an_agent_has_saved(cx: &mut gpui::TestAppContext) {
+    fn the_window_names_a_plugin_that_did_not_answer_when_an_agent_saved_a_template(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::{presenters::support::Rig, project_window::workspace::Workspace};
         use gpui::AppContext;
 
@@ -1043,6 +1045,23 @@ mod tests {
         let session = Session::create(&rig.song(), rig.setup()).unwrap();
         let document = cx.new(|_| Workspace::new(session));
         document.update(cx, |w, cx| {
+            let s = w.session_mut();
+            let track = s
+                .edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None))
+                .unwrap();
+            let slot = s
+                .insert_plugin(track, crate::presenters::support::effect(), None)
+                .unwrap();
+            crate::presenters::support::until([], "the plug-in is ready", |_| {
+                w.tick(cx);
+                let is_saved = w.project().slot(slot).is_some_and(|it| it.state.is_some());
+                is_saved
+                    && w.session().slot_state(slot).status
+                        == moss_project_session::SlotStatus::Ready
+            });
+            let plugin = rig.plugin();
+            plugin.keeps_settings.set(true);
+            plugin.turn_knob(99);
             let (peer, other) = wire::UnixStream::pair().unwrap();
             let wait = Duration::from_secs(30);
             other.set_read_timeout(Some(wait)).unwrap();
@@ -1050,16 +1069,30 @@ mod tests {
             let mut client = Client::new(1, "Band".into(), peer, true, w.agents.shared.clone());
             let mut reader = std::io::BufReader::new(other);
             let save = json!({"label":"Save","actions":[{"do":"save_template","name":"Rock"}]});
-            ask(&mut client, &mut reader, w.session_mut(), "do", save);
-            let start = Instant::now();
-            while w.notices.banner().is_none() {
-                assert!(start.elapsed() < wait, "the template takes too long");
+            let queued = ask(&mut client, &mut reader, w.session_mut(), "do", save);
+            assert!(queued["job"].is_u64(), "{queued}");
+            let saved = "Band saved the template “Rock”.";
+            crate::presenters::support::until([], "the template is saved", |_| {
                 w.tick(cx);
-                std::thread::sleep(Duration::from_millis(1));
-            }
+                w.notices
+                    .banner()
+                    .is_some_and(|it| it.text.starts_with(saved))
+            });
+            plugin.keeps_settings.set(false);
             let told = &w.notices.banner().unwrap().text;
-            assert_eq!(told, "Band saved the template “Rock”.");
+            assert_eq!(
+                told,
+                "Band saved the template “Rock”. Moss did not get the last settings of “Fake Gain” \
+                 on “Voice”."
+            );
             assert!(w.session().template("Rock").unwrap().exists());
+            let id = queued["job"].as_u64().unwrap();
+            let answer = client.desk.job(w.session_mut(), id).unwrap();
+            assert_eq!(
+                answer["result"]["remarks"],
+                json!(["Moss did not get the last settings of “Fake Gain” on “Voice”."]),
+                "{answer}"
+            );
         });
     }
 

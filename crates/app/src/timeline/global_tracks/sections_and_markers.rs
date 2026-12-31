@@ -62,6 +62,7 @@ pub struct BoxDrag {
     now: Pt,
     modifiers: Modifiers,
     has_moved: bool,
+    moves_now: bool,
 }
 
 impl BoxDrag {
@@ -266,11 +267,19 @@ impl Timeline {
             now: p,
             modifiers,
             has_moved: false,
+            moves_now: false,
         }));
     }
 
     pub fn move_box(&self, mut drag: BoxDrag, event: &MouseMoveEvent) -> BoxDrag {
-        drag.has_moved |= passed_threshold(drag.pressed, event.position);
+        drag.moves_now = if drag.is_border || matches!(drag.grabbed, BoxId::Marker(_)) {
+            let way = f32::from(event.position.x - drag.pressed.x);
+            self.grid
+                .goes_aside(way, event.modifiers, &mut drag.has_moved)
+        } else {
+            drag.has_moved |= passed_threshold(drag.pressed, event.position);
+            drag.has_moved
+        };
         drag.modifiers = event.modifiers;
         drag.now = event.position;
         drag
@@ -317,7 +326,7 @@ impl Timeline {
 
     fn box_drag(&self) -> Option<&BoxDrag> {
         match &self.gesture {
-            Some(Gesture::Box(drag)) if drag.has_moved => Some(drag),
+            Some(Gesture::Box(drag)) if drag.moves_now => Some(drag),
             _ => None,
         }
     }
@@ -422,6 +431,9 @@ impl Timeline {
             } else if !modifiers.shift {
                 self.select_box(drag.grabbed, false, cx);
             }
+            return;
+        }
+        if !drag.moves_now {
             return;
         }
         let copies = drag.modifiers.alt;

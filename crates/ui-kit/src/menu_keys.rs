@@ -75,9 +75,9 @@ impl MenuKeys {
             lines.find(can_choose)
         };
         let next = match event.keystroke.key.as_str() {
+            "enter" | "escape" if is_held(event, cx) => return None,
             "escape" => return Some(MenuKey::Close),
-            // A held key must not go on in the menu that a line opens.
-            "enter" if !is_held(event, cx) => {
+            "enter" => {
                 return marked.filter(can_choose).map(MenuKey::Choose);
             }
             "down" => after(columns),

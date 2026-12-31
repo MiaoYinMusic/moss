@@ -742,6 +742,157 @@ fn repeated_paste_counts_one_pass_and_loop_ends_stop_at_the_next_region() {
 }
 
 #[test]
+fn setting_many_regions_refreshes_once_and_one_undo_restores_them() {
+    use moss_project_model::{FileHash, LOOP_REFRESHES, Loop, NewRecording, TrackKind};
+
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"copy_regions","regions":"r1","to":"4","times":62,"every":"3 bars","alias":true}]),
+    )
+    .unwrap();
+    r.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+        let recording = NewRecording {
+            file: FileHash([1; 32]),
+            frames: 48_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        e.add_recording(track, recording, 0, 0, "Voice")
+    })
+    .unwrap();
+    let before = r.project().clone();
+    assert_eq!(before.clips().len(), 64);
+
+    for settings in [
+        json!({"name":"Verse"}),
+        json!({"mute":true}),
+        json!({"loop_until":"next"}),
+        json!({"gain_db":-3}),
+        json!({"name":"Verse","mute":true,"loop_until":"next","gain_db":-3}),
+    ] {
+        let mut action = settings.clone();
+        action["do"] = json!("set_region");
+        action["regions"] = json!("all");
+        let req =
+            serde_json::from_value(json!({"label":"Set regions","actions":[action]})).unwrap();
+        LOOP_REFRESHES.set(0);
+        let Outcome::Done(answer) = d.perform(&mut r, &Pointing::default(), &req).unwrap() else {
+            panic!("simple settings do not require analysis");
+        };
+        assert_eq!(LOOP_REFRESHES.get(), 1, "{settings}");
+        let done = &answer["done"][0];
+        assert_eq!(done["regions"].as_array().unwrap().len(), 64);
+        assert!(done.get("left_out").is_none());
+        if settings.get("gain_db").is_some() {
+            assert_eq!(
+                done["gain_not_heard"]["regions"].as_array().unwrap().len(),
+                63
+            );
+        }
+        for c in r.project().clips() {
+            let old = before.clip(c.id).unwrap();
+            assert_eq!(
+                c.name.as_str(),
+                settings["name"].as_str().unwrap_or(&old.name)
+            );
+            assert_eq!(c.muted, settings["mute"].as_bool().unwrap_or(old.muted));
+            assert_eq!(
+                c.gain_db,
+                settings["gain_db"].as_f64().unwrap_or(old.gain_db)
+            );
+            let looped = settings
+                .get("loop_until")
+                .map_or(old.looped, |_| Loop::UntilNext);
+            assert_eq!(c.looped, looped);
+            if looped == Loop::UntilNext && c.kind == TrackKind::Instrument {
+                assert!(!c.is_open_ended);
+            }
+        }
+        d.undo(&mut r, answer["step"].as_u64().unwrap()).unwrap();
+        assert_eq!(r.project(), &before);
+    }
+}
+
+#[test]
+fn bulk_loop_settings_leave_out_whole_regions_in_order() {
+    use moss_project_model::LOOP_REFRESHES;
+
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_region","track":"Keys","at":"2","length":"1 bar","name":"Second"},
+            {"do":"add_region","track":"Keys","at":"5","length":"2 bars","name":"Third"},
+            {"do":"add_region","track":"Keys","at":"6","length":"1 bar","name":"Fourth"},
+            {"do":"add_region","track":"Keys","at":"8","length":"2 bars","name":"Fifth"}
+        ]),
+    )
+    .unwrap();
+    let before = r.project().clone();
+    let no_room = "no room to loop. Move the next region or shorten this one";
+    let too_early = "choose a loop end after the region";
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":["r2","r3"],"loop_until":"9","name":"Loop"}),
+        &["r3", no_room],
+    );
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":"r5","loop_until":"9"}),
+        &["r5", too_early],
+    );
+
+    LOOP_REFRESHES.set(0);
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"set_region","regions":"all","loop_until":"9","name":"Loop","mute":true}]),
+    )
+    .unwrap();
+    assert_eq!(LOOP_REFRESHES.get(), 1);
+    assert_eq!(done[0]["regions"], json!(["r2", "r4"]));
+    assert_eq!(done[0]["loop_until"], json!({"r2":"5","r4":"8"}));
+    assert_eq!(
+        done[0]["left_out"],
+        json!([
+            {"region":"r1","name":"Keys","reason":no_room,"owner":null},
+            {"region":"r3","name":"Third","reason":no_room,"owner":null},
+            {"region":"r5","name":"Fifth","reason":too_early,"owner":null}
+        ])
+    );
+    for c in r.project().clips() {
+        let old = before.clip(c.id).unwrap();
+        if ["Second", "Fourth"].contains(&old.name.as_str()) {
+            assert_eq!(c.name, "Loop");
+            assert!(c.muted);
+        } else {
+            assert_eq!(c, old);
+        }
+    }
+
+    let before = r.project().clone();
+    LOOP_REFRESHES.set(0);
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"set_region","regions":{"from":"8","to":"9"},"loop_until":"9","name":"Loop"}]),
+    )
+    .unwrap();
+    assert_eq!(LOOP_REFRESHES.get(), 0);
+    assert_eq!(done[0]["regions"], json!([]));
+    assert_eq!(done[0]["left_out"][0]["region"], "r5");
+    assert_eq!(done[0]["left_out"][0]["reason"], too_early);
+    assert_eq!(r.project(), &before);
+}
+
+#[test]
 fn a_loop_finds_the_next_region_without_going_through_the_song() {
     use moss_project_model::CLIP_VISITS;
 
