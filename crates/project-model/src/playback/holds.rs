@@ -2,8 +2,7 @@
 //! end of a file, or the hold would last there for as long as the file can get.
 
 use super::freeze_key::LONGEST_TAIL_SECONDS;
-use super::track_renders::{Passage, Segment};
-use crate::{Automated, Curve, Project, Slot, SlotId, Ticks};
+use crate::{Automated, Curve, Project, Slot, SlotId, Ticks, TrackId};
 use std::ops::Range;
 
 /// The knob with which one of Moss's effects does that.
@@ -48,31 +47,32 @@ impl Project {
     }
 
     /// Up to where a file that ends at `end` can depend on the song, because a curve makes one of
-    /// these effects hold a sound behind it. `None` if none does.
+    /// these effects hold a sound behind it. `None` if none does. For a print, see
+    /// [`Self::print_until`].
     pub fn held_until(&self, slots: impl IntoIterator<Item = SlotId>, end: Ticks) -> Option<Ticks> {
         let tail = self.tempo.ticks_for_seconds(end, LONGEST_TAIL_SECONDS);
         let until = end + tail.ceil() as Ticks;
+        self.holds_between(slots, end, until).then_some(until)
+    }
+
+    /// Whether a curve makes one of these effects hold a sound at some time from `start` to `end`.
+    pub(super) fn holds_between(
+        &self,
+        slots: impl IntoIterator<Item = SlotId>,
+        start: Ticks,
+        end: Ticks,
+    ) -> bool {
         let holds = |slot: &Slot| {
-            let part = self.hold_curve(slot)?.cut(end, until);
+            let part = self.hold_curve(slot)?.cut(start, end);
             Some(part.iter().any(|(_, value, _)| *value >= 0.5))
         };
         let mut slots = slots.into_iter().filter_map(|id| self.slot(id));
-        slots.any(|slot| holds(slot) == Some(true)).then_some(until)
+        slots.any(|slot| holds(slot) == Some(true))
     }
 
-    /// Up to where the print of a passage behind `segment` depends on the song.
-    pub fn print_end(&self, passage: &Passage, segment: &Segment) -> Ticks {
-        let slots = segment.through.iter().copied();
-        let held = self.held_until(slots.clone(), passage.end).or_else(|| {
-            // The recipe also hears the detectors of earlier inserts in the strip.
-            let mut sources = slots
-                .filter_map(|id| self.heard_side_chain(self.slot(id)?))
-                .peekable();
-            sources.peek()?;
-            let effects = self.upstream(sources).into_iter();
-            let effects = effects.flat_map(|id| self.detector_effects(id));
-            self.held_until(effects.map(|slot| slot.id), passage.end)
-        });
-        held.unwrap_or(passage.end)
+    /// Whether a curve can make one of the effects of a strip hold a sound.
+    pub(super) fn can_hold(&self, track: TrackId) -> bool {
+        let mut slots = self.slots(track).iter();
+        slots.any(|slot| self.hold_curve(slot).is_some())
     }
 }

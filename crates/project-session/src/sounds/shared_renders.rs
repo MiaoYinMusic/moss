@@ -206,7 +206,8 @@ impl Renders {
                             continue;
                         };
                         if project.passages(strip.id).iter().any(|p| {
-                            let end = project.print_end(p, &segment);
+                            let input = project.print_input(p, &segment);
+                            let end = project.print_until(p, &segment, input).begins;
                             project.detector_passages(id, p.start, end).is_none()
                         }) {
                             missing.insert(format!(

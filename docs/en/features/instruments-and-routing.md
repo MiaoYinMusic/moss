@@ -177,13 +177,13 @@ Restart decides when a pattern begins again: at each bar, every 2, 4 or 8 bars, 
 
 Catch helps hands that aren’t exactly on the beat. A chord that comes a little after a step still plays this step. A chord that begins a little before one waits up to 8 ms for its other keys, whatever the tempo. It also plays if you let go sooner. Catch 0 turns both off. Latch keeps the notes after you release the keys.
 
-Human Timing can only delay notes, so the whole track plays later: by about twice its value in ticks on average. Two Randomizers with the same Seed on two tracks drift together, like one player. Choose another Seed for a second player. Put a Randomizer after an Arpeggiator, or its delays only change which step a chord reaches.
+Human Timing can only delay notes, so the whole track plays later by about twice its value in ticks on average. Two Randomizers on different tracks drift together when their input, settings and position among Randomizers match. Choose another Seed for a second player. Put a Randomizer after an Arpeggiator, or its delays only change which step a chord reaches.
 
 The echoes of a Note Repeater end with their region, and so does a strum. Make the region longer to hear all of them.
 
 ### Older songs and versions
 
-Songs from version 0.2.13 and earlier sound the same, except here:
+Songs from version 0.2.14 and earlier sound the same, except here:
 
 | What changed | The old way |
 | --- | --- |
@@ -193,7 +193,7 @@ Songs from version 0.2.13 and earlier sound the same, except here:
 | Octaves above the highest key no longer leave holes, and very many echoes no longer silence a track: some are left out | None |
 | Arpeggiator with automation of Rate or Swing: now and then a note more or less where the steps move | None |
 
-**Update together.** Versions up to 0.2.13 keep the new settings but play without them: a straight arpeggio instead of the pattern, chords without a strum, and notes without the scale if you chose it in More Scales. If someone chooses another Scale there, you hear no difference until More Scales is Off. If someone applies the effects to a region there, the notes in the song lose the pattern for everyone.
+**Update together.** Before using **Apply MIDI Effects to Region** with a drawn pattern, Strum or More Scales, update everyone to Moss 0.2.15 or later. Released versions through 0.2.14 that can open the song keep these settings but ignore them in playback and when writing notes with this command. An older copy can write notes where the pattern has rests and bypass the rack. Those edits reach everyone in a shared project. Updating leaves the written notes in the region. If someone changes Scale in an old version, a newer copy uses that choice when More Scales is Off.
 
 ### Results stay the same
 
@@ -201,7 +201,7 @@ Apply MIDI Effects to Region writes the result as ordinary notes for further edi
 
 Without an active arpeggiator, pedal events stay. Other controllers always stay. One undo restores notes, pedal events and effects. Turn loops into independent regions first. You can apply effects to overlapping regions together.
 
-**The same notes in the same positions always give the same result** so both people hear the same music. Random values depend only on the seed, note position and pitch. Play count makes no difference. Arpeggio steps align with the song’s bar lines. Starting midway through a loop or region lands on the same step.
+Random choices repeat for the same settings, musical input and rack order. Each draw also depends on the effect’s position among slots of its kind, including bypassed slots before it. Play count makes no difference. Arpeggio steps align with the song’s bar lines. Starting midway through a loop or region lands on the same step.
 
 A key plays only once per tick at the last velocity. Region notes and live keys form one arpeggio. A key held by both counts once. Live playing and region playback each have independent key releases and pedal events. The end of a region clears only its notes.
 

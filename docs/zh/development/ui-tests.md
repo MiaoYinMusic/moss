@@ -120,7 +120,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
-- 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
+- 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
 - `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。
 
 ## 两个人
@@ -254,7 +254,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 
 ## 故事和截图
 
-用 `scripts/test-all.sh 故事名` 单独跑。双人故事的图片在各自目录里。
+用 `scripts/test-all.sh 故事名` 单独跑。这个脚本会隐藏故事的窗口。双人故事的图片在各自目录里。
 
 | 故事名 | 检查什么 | 看哪些图 |
 | --- | --- | --- |
@@ -310,5 +310,5 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `tracks` | 多选、移动、推子联动、接线、录音启用和导出 | selected.png、moved.png、faders.png、routed.png、armed.png、export.png |
 | `wave-synth` | 尚未完成的 Wave Synth 的窗口，运行器用 `MOSS_WAVE_SYNTH=1` 打开它。甲选波表、转动位置、设滤音器和包络、画一个 LFO、用 Escape 返回，再重新打开歌曲。乙用中文看每一页。然后甲把 LFO 1 拖到位置上，乙同时转动它；甲在播放时换十个预置，把 Reverb 移到 Drive 前面，其余都用键盘：矩阵里加一个调制、搜索、存一个自己的预置。文字都不能被截断，两边都要看到位置旋钮外的弧线 | anna/1-sound.png 到 11-save.png，ben/sound.png、每页一张、tables.png、macro.png、ring.png、small.png |
 | `who-is-where` | A 去另一个备选。B 在“成员”里看到她在哪里，A 两次改变速度时，B 看到标签上的卡片跟着更新。点“前往”就打开那个备选，歌曲继续播放。“一起”在那里是灰色的，回到主版本又能用。A 删除 B 打开的备选。提示消失后，B 查看标签上的删除线和卡片说明，再在最窄的窗口里打开“编辑备选”恢复它 | one-song.png、main.png、away.png、ben/card.png、gray.png、help.png、deleted.png、deleted-card.png、deleted-list.png、narrow-deleted-list.png、restored.png、narrow.png |
-| `window-size` | 关闭并重新打开一首歌十次，故事自己检查窗口每次都一样大。改了项目窗口以后，还要在 Mac 上加 `MOSS_DRIVE_VISIBLE=1` 跑一次，因为隐藏的窗口没有标题栏 | first.png、last.png |
+| `window-size` | 关闭并重新打开一首歌十次，故事自己检查窗口每次都一样大。改了项目窗口以后，还要在 Mac 上检查可见窗口的标题栏。在 `scripts/ui-tests/window-size.txt` 开头的 `run-one-window.sh` 命令前加 `MOSS_DRIVE_VISIBLE=1` | first.png、last.png |
 | `zoom` | 用 ⌘+、⌘−、在标尺里拖动，以及用缩放工具在轨道区和钢琴卷帘里缩放，再退回来。故事自己按点到了什么检查画面 | hint.png、ruler.png、drag.png、zoomed.png、notes-drag.png、notes.png |

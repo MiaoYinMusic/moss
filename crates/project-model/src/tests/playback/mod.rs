@@ -1,7 +1,9 @@
 //! Test playback boundaries and audible events.
 
+mod behind_the_end;
 pub(super) mod flex;
 mod freeze;
+mod held_prints;
 pub(super) mod midi_takes;
 pub(super) mod mixing;
 pub(super) mod stacks;
