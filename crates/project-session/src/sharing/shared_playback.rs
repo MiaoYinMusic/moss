@@ -245,11 +245,23 @@ impl SharedPlayback {
         is_told
     }
 
-    pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
+    pub fn seek(
+        &mut self,
+        core: &mut Core,
+        client: Option<&Client>,
+        others_may_play: Option<bool>,
+        tick: Ticks,
+    ) -> bool {
         let playing = core.transport.playing;
-        // I have not begun yet, and the others do not have to stop. But a Play of mine that the
-        // server has not answered yet would still start all, so this has to follow it.
-        if !playing && self.plays_without_me() && self.pending.is_none() {
+        // Keep the jump here while the room may still be playing. A pending Play of mine can
+        // still start everybody, so the jump has to follow it.
+        if !playing
+            && self.plays_without_me()
+            && self.pending.is_none()
+            && client
+                .zip(others_may_play)
+                .is_none_or(|(client, others)| self.plays(client, others))
+        {
             return false;
         }
         let is_told = self.tell(core, client, playing, tick);
@@ -777,7 +789,7 @@ mod tests {
         let client = session.sharing.client.as_ref().unwrap();
         let mut room = SharedPlayback::default();
         room.wait(&mut session.core);
-        assert!(room.seek(&mut session.core, Some(client), ticks(2.)));
+        assert!(room.seek(&mut session.core, Some(client), None, ticks(2.)));
         // The server dropped our echo in favour of the next person's Stop.
         room.handle(
             &mut session.core,
@@ -788,7 +800,7 @@ mod tests {
             },
         );
         assert!(room.pending.is_none());
-        assert!(room.seek(&mut session.core, Some(client), ticks(3.)));
+        assert!(room.seek(&mut session.core, Some(client), None, ticks(3.)));
         let pending = room.pending.as_mut().unwrap();
         assert!(pending.until <= Instant::now() + 2 * NO_ANSWER);
         pending.until = Instant::now();
@@ -902,6 +914,57 @@ mod tests {
         let client = sharing.client.as_ref().unwrap();
         sharing.room.decide(core, client, others_play);
         sharing.room.tick(core, Some(client), true);
+    }
+
+    #[test]
+    fn a_jump_reaches_the_room_after_an_old_play_is_repeated() {
+        for listener in [None, Some(anna(false, 4.))] {
+            let mut rig = connected();
+            rig.follow(true);
+            let session: &mut crate::Session = &mut rig;
+            let play = an_old_play(session, 100.);
+            come_back(session);
+            hear(session, Event::Room(play));
+            hear(session, Event::People(listener.into_iter().collect()));
+            assert!(!session.transport().playing);
+
+            session.seek(ticks(8.));
+            assert!(session.sharing.room.pending.is_some());
+            let told = what_is_told(session.sharing.client.as_ref().unwrap());
+            assert!(!told.playing);
+            assert_eq!(told.beat, 8.);
+        }
+    }
+
+    #[test]
+    fn a_waiting_listener_jumps_without_stopping_a_play() {
+        let greeting = moss_sharing::Person {
+            status: vec![],
+            ..anna(false, 0.)
+        };
+        for (case, age, listener) in [
+            ("in step", 10 * SECOND, Some(anna(true, HER_BEAT))),
+            ("out of step", 10 * SECOND, Some(anna(true, 8.))),
+            ("status missing", 10 * SECOND, Some(greeting)),
+            ("recent Play", 0, None),
+        ] {
+            let mut rig = connected();
+            let _clock = moss_sharing::test_relay::Clock::start();
+            let session: &mut crate::Session = &mut rig;
+            let client = session.sharing.client.as_ref().unwrap();
+            let play = Command {
+                server_time_us: client.server_time_us() - age,
+                ..playing_at(100.)
+            };
+            hear(session, Event::Room(play));
+            session.sharing.room.wait(&mut session.core);
+            hear(session, Event::People(listener.into_iter().collect()));
+            assert!(!session.transport().playing);
+
+            session.seek(ticks(8.));
+            assert_eq!(session.playhead(), 8. * BEAT);
+            assert!(session.sharing.room.pending.is_none(), "{case}");
+        }
     }
 
     fn plays_on_after_recording(listener: Option<moss_sharing::Person>) -> crate::support::Rig {

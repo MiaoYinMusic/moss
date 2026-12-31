@@ -2617,6 +2617,58 @@ fn after_a_recording_alone_in_the_room_the_next_one_joins() {
     play_together(&mut a, &mut b, 4 * BAR, 8 * BAR);
 }
 
+#[test]
+fn a_jump_reaches_both_listeners_after_both_stop_recording() {
+    let (mut a, mut b) = together();
+    for rig in [&mut a, &mut b] {
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+    }
+    agree(&mut a, &mut b);
+    a.follow(true);
+    b.follow(true);
+    a.play_from(BAR);
+    until(
+        [&mut a, &mut b],
+        "both have played past the next bar",
+        |rigs| {
+            rigs.iter()
+                .all(|rig| rig.transport().playing && rig.playhead() > (2 * BAR) as f64)
+        },
+    );
+
+    // Both stop outside the room, so its last command is still Play.
+    a.record().unwrap();
+    a.stop();
+    until([&mut a, &mut b], "Anna waits while Ben plays", |[a, b]| {
+        a.follow_state().waits && !a.transport().playing && b.transport().playing
+    });
+    b.record().unwrap();
+    b.stop();
+    until([&mut a, &mut b], "both see the other at rest", |[a, b]| {
+        let anna = person(b, "Anna");
+        let ben = person(a, "Ben");
+        is_in(a)
+            && is_in(b)
+            && anna.is_following
+            && ben.is_following
+            && !anna.is_playing
+            && !ben.is_playing
+    });
+    let anna = a.editor().me();
+    for rig in [&a, &b] {
+        assert_eq!(rig.follow_state().leader, Some(anna));
+        assert!(!rig.transport().playing);
+    }
+    assert!(b.playhead() > 0.);
+    a.seek(0);
+    assert_eq!(a.playhead(), 0.);
+    until([&mut a, &mut b], "Ben follows Anna's jump", |[a, b]| {
+        assert!(!a.transport().playing && !b.transport().playing);
+        b.playhead() == 0.
+    });
+}
+
 /// Both are in the room and can record. Anna presses R twice at the beginning and plays on, while
 /// Ben stands still. If they `have_played`, the last command of the room still says play from bar
 /// 41, though nobody does.

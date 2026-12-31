@@ -244,6 +244,12 @@ impl People {
         self.followers(here).next().is_some()
     }
 
+    pub fn may_be_playing(&self, here: ChangeId) -> bool {
+        !self.is_known
+            || self.others.values().any(|other| !other.has_status)
+            || self.somebody_follows(here)
+    }
+
     /// Where they all are who do that.
     pub fn followers(&self, here: ChangeId) -> impl Iterator<Item = f64> {
         self.others.values().filter_map(move |other| {
