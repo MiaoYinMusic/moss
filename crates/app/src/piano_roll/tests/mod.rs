@@ -337,6 +337,42 @@ fn ctrl_draws_a_note_on_the_grid_until_released_and_pressed_again(cx: &mut TestA
     }
 }
 
+/// Ctrl has added the note to the selection. Until it goes down again, it does not mean finer steps.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_note_that_ctrl_adds_goes_to_the_grid_with_the_others(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let other = r.at(2160 * T, 62);
+    let control = Modifiers::control();
+    // The middle, the start and the end of the note.
+    for tick in [1200 * T, 970 * T, 1430 * T] {
+        let [from, to] = [tick, tick + 330 * T].map(|tick| r.at(tick, 60));
+        let mut dragged = |pressed: Modifiers, then: &[Modifiers]| {
+            r.cx.simulate_click(other, NONE);
+            r.cx.simulate_mouse_down(from, MouseButton::Left, pressed);
+            for &keys in then {
+                r.cx.simulate_modifiers_change(keys);
+            }
+            let now = then.last().copied().unwrap_or(pressed);
+            r.cx.simulate_mouse_move(to, MouseButton::Left, now);
+            r.cx.simulate_mouse_up(to, MouseButton::Left, now);
+            let edits = r.edits();
+            let [RollEvent::Move { ids, ticks, .. } | RollEvent::Resize { ids, ticks, .. }] =
+                &edits[..]
+            else {
+                panic!("{edits:?}");
+            };
+            assert_eq!(ids[..], [1, 2]);
+            *ticks
+        };
+        let plain = dragged(SHIFT, &[NONE]);
+        let fine = dragged(SHIFT, &[control]);
+        assert_ne!(fine, plain);
+        assert_eq!(dragged(control, &[]), plain);
+        assert_eq!(dragged(control, &[NONE, control]), fine);
+    }
+}
+
 /// The Audio Editor has the same ruler.
 #[gpui::test]
 fn the_ruler_shows_the_groups_of_six_eight_apart_from_bars_and_beats(cx: &mut TestAppContext) {

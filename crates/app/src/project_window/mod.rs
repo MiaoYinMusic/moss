@@ -42,8 +42,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
-    StyleRefinement, Task, Window, div, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, SharedString, StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
@@ -2187,8 +2187,8 @@ impl Render for ProjectWindow {
             })
             .track_focus(&self.focus)
             // They change where files land, and the tool under the pointer.
-            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
-                this.timeline.update(cx, |_, cx| cx.notify());
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                (this.timeline).update(cx, |t, cx| t.keys_changed(event.modifiers, cx));
                 this.roll.update(cx, |_, cx| cx.notify());
                 this.audio.update(cx, |_, cx| cx.notify());
             }))

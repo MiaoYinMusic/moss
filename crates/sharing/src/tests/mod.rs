@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 
+/// A connection that has not ended.
+pub(crate) static OPEN: AtomicBool = AtomicBool::new(false);
+
 pub(crate) struct Temp(pub PathBuf);
 impl Temp {
     pub(crate) fn new() -> Self {
@@ -1609,7 +1612,7 @@ fn shortened_history_leaves_a_partial_upload_alone() {
     let total = audio.len() as u64;
     let chunk = &audio[..CHUNK_SIZE];
     assert!(matches!(
-        store.put(hash, total, 0, chunk.to_vec()).unwrap(),
+        store.put(hash, total, 0, chunk.to_vec(), &OPEN).unwrap(),
         Reply::Resume(_, offset) if offset == CHUNK_SIZE as u64
     ));
 
@@ -1712,13 +1715,16 @@ fn cancelled_verification_leaves_the_partial_upload_for_restart() {
     let store = files::Store::new(temp.0.clone(), stop.clone());
     let hash = Sha256::digest(b"audio").into();
     stop.store(true, Ordering::Release);
-    let error = store.put(hash, 5, 0, b"audio".to_vec()).unwrap_err();
+    let error = store.put(hash, 5, 0, b"audio".to_vec(), &OPEN).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     assert!(!store.exists(hash).unwrap());
     stop.store(false, Ordering::Release);
-    assert!(matches!(store.offer(hash, 5).unwrap(), Reply::Resume(_, 5)));
     assert!(matches!(
-        store.put(hash, 5, 5, vec![]).unwrap(),
+        store.offer(hash, 5, &OPEN).unwrap(),
+        Reply::Resume(_, 5)
+    ));
+    assert!(matches!(
+        store.put(hash, 5, 5, vec![], &OPEN).unwrap(),
         Reply::Uploaded(_)
     ));
 }
@@ -2137,13 +2143,22 @@ fn checking_an_upload_twice_skips_verified_bytes_only() {
     let hash: Hash = Sha256::digest(b"one").into();
     let path = temp.0.join(hex(&hash));
     fs::write(&path, b"one").unwrap();
-    assert!(matches!(store.offer(hash, 3).unwrap(), Reply::Uploaded(_)));
+    assert!(matches!(
+        store.offer(hash, 3, &OPEN).unwrap(),
+        Reply::Uploaded(_)
+    ));
     // Any attempt to read the body now fails.
     stop.store(true, Ordering::Release);
-    assert!(matches!(store.offer(hash, 3).unwrap(), Reply::Uploaded(_)));
+    assert!(matches!(
+        store.offer(hash, 3, &OPEN).unwrap(),
+        Reply::Uploaded(_)
+    ));
     stop.store(false, Ordering::Release);
     fs::write(&path, b"not one").unwrap();
-    assert!(matches!(store.offer(hash, 3).unwrap(), Reply::Resume(_, 0)));
+    assert!(matches!(
+        store.offer(hash, 3, &OPEN).unwrap(),
+        Reply::Resume(_, 0)
+    ));
 }
 
 #[test]
@@ -2611,15 +2626,21 @@ fn project_counts_survive_recount_and_allow_retries() {
     let store = files::Store::open(folder, Arc::default(), space.clone());
     let hash = Sha256::digest(b"x").into();
     let other = Sha256::digest(b"").into();
-    store.offer(other, 0).unwrap();
-    store.put(hash, 1, 0, b"x".to_vec()).unwrap();
+    store.offer(other, 0, &OPEN).unwrap();
+    store.put(hash, 1, 0, b"x".to_vec(), &OPEN).unwrap();
     assert_eq!(
-        store.put(other, 0, 0, vec![]).unwrap_err().to_string(),
+        store
+            .put(other, 0, 0, vec![], &OPEN)
+            .unwrap_err()
+            .to_string(),
         storage_limits::PROJECT_FULL
     );
     space.refresh().unwrap();
-    assert!(matches!(store.offer(hash, 1).unwrap(), Reply::Uploaded(_)));
-    assert!(store.offer(other, 0).is_err());
+    assert!(matches!(
+        store.offer(hash, 1, &OPEN).unwrap(),
+        Reply::Uploaded(_)
+    ));
+    assert!(store.offer(other, 0, &OPEN).is_err());
 }
 
 #[test]
@@ -2641,7 +2662,7 @@ fn cleanup_returns_both_the_file_slot_and_the_bytes() {
     let path = temp.folder().join(hex(&old)).with_extension("part");
     fs::write(&path, vec![1; CHUNK_SIZE]).unwrap();
     space.refresh().unwrap();
-    assert!(store.offer(other, 1).is_err());
+    assert!(store.offer(other, 1, &OPEN).is_err());
     fs::File::options()
         .write(true)
         .open(&path)
@@ -2650,7 +2671,7 @@ fn cleanup_returns_both_the_file_slot_and_the_bytes() {
         .unwrap();
     space.refresh().unwrap();
     assert!(matches!(
-        store.put(other, 1, 0, vec![b'x']).unwrap(),
+        store.put(other, 1, 0, vec![b'x'], &OPEN).unwrap(),
         Reply::Uploaded(_)
     ));
 }
@@ -2663,11 +2684,11 @@ fn many_files_are_checked_only_once() {
     let hash = |n: u16| Hash::from(Sha256::digest(n.to_be_bytes()));
     for n in 0u16..=256 {
         fs::write(temp.0.join(hex(&hash(n))), n.to_be_bytes()).unwrap();
-        store.offer(hash(n), 2).unwrap();
+        store.offer(hash(n), 2, &OPEN).unwrap();
     }
     // From here on, whoever reads a file completely gets an error.
     stop.store(true, Ordering::Release);
-    let again = (0u16..=256).filter(|n| store.offer(hash(*n), 2).is_err());
+    let again = (0u16..=256).filter(|n| store.offer(hash(*n), 2, &OPEN).is_err());
     assert_eq!(again.collect::<Vec<_>>(), [0u16; 0], "read once more");
 }
 
@@ -4621,7 +4642,7 @@ fn files_that_fill_a_project_or_the_server_leave_room_for_edits() {
             n += 1;
             let bytes = vec![n; size];
             let hash = Sha256::digest(&bytes).into();
-            if store.put(hash, size as u64, 0, bytes).is_err() {
+            if store.put(hash, size as u64, 0, bytes, &OPEN).is_err() {
                 size /= 2;
             }
         }
