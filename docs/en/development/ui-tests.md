@@ -167,8 +167,8 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 In the state dump, `everybody` owns the `slot`. After `zone` come the file hash, root note, frame range and reverse switch. `here sample Ready` means the file has arrived locally.
 
-- `#instrument-slot` opens the panel. `#instrument-presets` shows presets, also in the panel of an effect. `#preset-0` is the first. `#preset-list` scrolls if they do not fit, as those of the Sampler.
-- `#pad-38` selects and auditions the snare. Drag `#knob-2001` to change cutoff.
+- `#instrument-slot` opens the panel. `#instrument-presets` shows presets, also in the panel of an effect. In a window with a stage, as that of the Drums, it is `#preset-name`. `#preset-0` is the first. `#preset-list` scrolls if they do not fit, as those of the Sampler.
+- In the window of the Drums `#pad-38` selects and strikes the snare, `#strike-decay` is the grip at the end of the hit, `#layer-2223` the name of its noise, `#part-1` the tile Shape, `#View-1` the page Mix with bars such as `#mix-level-1`, and `#knob-2220` opens the sounds, of which `#card-item-7` is one. Drag `#knob-2001` of the Synth to change cutoff.
 - `#zone-0` selects the first zone. `#sample-0` through `#sample-4` control start, end, loop start, loop end and crossfade length in order. Click `#sampler-Loop` first for the last three. Drag `#zone-field-0` through `#zone-field-8` vertically to adjust the fields below the zone in left-to-right order.
 
 ```sh
@@ -273,6 +273,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
 | `chords` | Write chords together and check positions after moving sections | chords.png |
 | `drag-preview` | A file that is dragged in changes only the preview until it lands, also with ⌃⇧ | anna/preview.png, exited.png, dropped.png |
+| `drums` | Strike pads with the mouse, pull the decay and a layer, give up a pull, choose a sound from the menu of a pad and undo it, copy a pad, then Mix, live playing and a low window. It also runs with `MOSS_DRIVE_LANGUAGE=zh-Hans` | loud.png, soft.png, pull.png, shape.png, menu.png, sounds.png, mix.png, playing.png, low.png |
 | `everything` | Arrange, correct pitch, choose takes, mix and export with built-in instruments only. Compare wide and narrow windows | arp-1440.png, pitch-1120.png, comp-1120.png, mixer-1440.png, export-1120.png |
 | `export` | Compare track files, edit during a bounce and check that the sound stays the same afterward | dialog.png, bounced.png |
 | `export-names` | Put names together from the track number, the name and own text, also in a low window. Export twice into one folder: the second time the new names are shown before anything is written | names.png, template.png, low.png, taken.png |
@@ -281,7 +282,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `freeze` | Freeze a track from the menu, refuse a drag, unfreeze from the message, move the region, and freeze again after an undo | frozen.png, menu.png, refused.png, plug-in.png, moved.png, changed.png, again.png |
 | `gain` | Drag the gain line of a region: two regions together, fine steps, Escape, above full scale, in a loop, in low and high tracks | hover.png, holding.png, together.png, fine.png, pointer.png, loud.png, loop.png, low.png, tall.png |
 | `groups` | A selects a range, creates and renames a group and adds a member while B drags a fader. Check linked region selection and ⇧G, then compare synthetic tones sample by sample | settings.png, membership.png, drag.png, suspended.png |
-| `instruments` | A imports MIDI, opens all three instruments and drags a region to a track header. B edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Sampler.png, ben/notes.png |
+| `instruments` | A imports MIDI, opens all three instruments, pulls the decay of a snare, chooses its sound and drags a region to a track header. B, in Chinese, looks at the Drums, edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Drums-sounds.png, ben/Drums.png, anna/Sampler.png, ben/notes.png |
 | `join` | Record takes, make a comp, flatten and join it, then use Flatten and Merge. Each result is one region “Vocals” with a new file, and Undo returns the parts. Project Audio lists the new file as used and the takes under Unused, and Undo swaps them. At the end, loop the region and join its repetitions from its menu | menu.png, flat.png, joined.png, merged.png, files.png, unused.png, files-small.png, undone.png, looped.png, loops-joined.png |
 | `language-setting` | A chooses Chinese in the settings, starts again, then goes back to English in the same way. The row says that the choice waits for the next start, and the shared project, written out by Moss, stays the same | anna/chosen.png, chinese.png, song-chinese.png, chosen-back.png, ben/row.png |
 | `languages` | A’s window is in Chinese, B’s in English. Both edit in turn, undo and redo, and edit without a connection. Both projects are the same, and each window has the history in its own language. A’s refused undo is explained in Chinese | Both history.png |

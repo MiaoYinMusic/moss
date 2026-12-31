@@ -141,7 +141,7 @@ class Player:
         if self.name == "anna":
             language = {"languages.py": "zh-Hans",
                         "language-setting.py": "settings"}.get(Path(story).name, language)
-        elif Path(story).name == "wave-synth.py":
+        elif Path(story).name in ("instruments.py", "wave-synth.py"):
             language = "zh-Hans"
         if language:
             options += "--language", language
