@@ -12,8 +12,10 @@ use moss_project_model::{Bars, MidiChain, MidiLights};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
+use parts::tiles::{Change, Tile, faces};
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -247,6 +249,20 @@ pub(in crate::effect_panel) trait Alive: Any {
         Vec::new()
     }
 
+    /// The parts of the sound that have tiles below the knobs. The controls of them are
+    /// `parts::tiles::controls`.
+    fn tiles(&self, _: &Shown) -> Option<[Tile; 4]> {
+        None
+    }
+    /// The picture of one of them, in its tile or in the row of its knobs, which is wider.
+    fn part(&self, _: &Shown, _part: u8, at: Frame, _is_row: bool) -> Picture {
+        Picture {
+            at,
+            of: Vec::new(),
+            draw: Box::new(|_| Vec::new()),
+        }
+    }
+
     /// What has to be made behind the window for these numbers. It is asked before each picture. One
     /// job runs at a time, and only the newest numbers wait for it, so a pull never makes a queue.
     /// Until [`Self::arrive`], draw what came last.
@@ -272,6 +288,7 @@ pub(in crate::effect_panel) struct Live {
     open: Open,
     browsing: bool,
     scales: Scales,
+    pub(in crate::effect_panel) change: Rc<Change>,
     /// The settings at the press, while a hand is on a grip.
     before: Option<BTreeMap<u16, f64>>,
     pub(super) kept: Kept<usize>,
@@ -279,6 +296,9 @@ pub(in crate::effect_panel) struct Live {
     pub(super) job: Option<Task<()>>,
     last_job: Option<(Subject, Vec<f64>)>,
 }
+
+/// The first of the pictures in tiles, behind those of `Alive::pictures`.
+const OF_TILES: usize = 1000;
 
 /// The preset and the thing in the window that a job is about.
 type Subject = (String, u128);
@@ -303,6 +323,7 @@ impl Live {
             open,
             browsing: false,
             scales: Scales::default(),
+            change: Rc::default(),
             before: None,
             kept: Kept::default(),
             job: None,
@@ -372,12 +393,19 @@ impl Live {
         (moved || has_new_tempo, wants)
     }
 
-    /// The controls and the pictures are two views. Whichever is drawn first moves the scales, so
-    /// that a grip and the picture below it have the same one in each frame.
+    /// The controls and the pictures are two views. Whichever is drawn first moves the scales and
+    /// the tiles, so that a grip and the picture below it have the same one in each frame.
     pub(in crate::effect_panel) fn move_scales(&self, w: &mut Window, cx: &App) {
         for (name, goal) in self.alive.scales(&self.shown()) {
             self.scales.at(name, goal, self.before.is_some(), w, cx);
         }
+        if self.tiles().is_some() {
+            self.change.go(self.open.part, w, cx);
+        }
+    }
+
+    pub(in crate::effect_panel) fn tiles(&self) -> Option<[Tile; 4]> {
+        self.alive.tiles(&self.shown())
     }
 
     pub(in crate::effect_panel) fn shown(&self) -> Shown<'_> {
@@ -454,6 +482,32 @@ impl Render for Live {
             .filter(move |(_, picture)| is_seen(picture.at));
         let words = self.alive.words(&shown, layout).into_iter();
         let live = cx.entity();
+        let paint = move |id, Picture { at, mut of, draw }| {
+            // A bypass changes the palette of every picture at once.
+            of.push(f64::from(u8::from(is_on)));
+            let live = live.clone();
+            parts::placed(at).child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, (), w, cx| {
+                        live.update(cx, |live, _| {
+                            live.kept.paint(id, b, of, w, || draw(b));
+                        })
+                    },
+                )
+                .size_full(),
+            )
+        };
+        let tiles = self.tiles().map(|tiles| {
+            let picture = |part: u8, at, is_row| {
+                let mut picture = self.alive.part(&shown, part, at, is_row);
+                picture.of.push(part.into());
+                // One row stands for all of them.
+                let id = if is_row { 4 } else { usize::from(part) };
+                paint(OF_TILES + id, picture)
+            };
+            faces(&tiles, layout, &self.change, picture, w, cx)
+        });
         div()
             .relative()
             .size_full()
@@ -463,22 +517,8 @@ impl Render for Live {
                     .filter(move |&frame| is_seen(frame))
                     .map(|frame| look::lit(parts::placed(frame))),
             )
-            .children(pictures.map(move |(id, Picture { at, mut of, draw })| {
-                // A bypass changes the palette of every picture at once.
-                of.push(f64::from(u8::from(is_on)));
-                let live = live.clone();
-                parts::placed(at).child(
-                    canvas(
-                        |_, _, _| (),
-                        move |b, (), w, cx| {
-                            live.update(cx, |live, _| {
-                                live.kept.paint(id, b, of, w, || draw(b));
-                            })
-                        },
-                    )
-                    .size_full(),
-                )
-            }))
+            .children(tiles)
+            .children(pictures.map(|(id, picture)| paint(id, picture)))
             .children(
                 words
                     .filter(move |&(frame, _)| is_seen(frame))

@@ -22,6 +22,8 @@ pub(super) mod over;
 pub(super) mod reduction;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tags;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod tiles;
 
 /// Where something is in the window: x, y, width and height.
 pub(super) type Frame = (f32, f32, f32, f32);

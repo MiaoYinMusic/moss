@@ -1106,6 +1106,12 @@ impl Panel {
 
     fn show(&mut self, open: family::Open, cx: &mut Context<Self>) {
         self.finish_preset_gesture(cx);
+        if let Some(part) = self.open.part.filter(|_| open.part.is_none()) {
+            let tile = parts::tiles::key_of(part);
+            let tile = self.parameters.read(cx).stop_focus(&tile, cx);
+            let row = self.layers.row.clone();
+            self.layers.leaves(&row, tile);
+        }
         if open.page != self.open.page {
             self.close_card(cx);
         }
