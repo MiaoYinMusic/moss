@@ -691,14 +691,15 @@ impl ProjectWindow {
         self.saved_at = Instant::now();
         let w = self.document.read(cx);
         let transport = w.session().transport();
+        let (cycle, cycle_is_on) = w.session().personal_cycle();
         let Bounds { origin, size } = window.window_bounds().get_bounds();
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
             playhead: w.session().resting_playhead() as Ticks,
             layout: self.layout.clone(),
             view: self.timeline.read(cx).view(),
-            cycle: transport.cycle,
-            cycle_is_on: transport.cycle_is_on,
+            cycle,
+            cycle_is_on,
             punch: transport.punch,
             punch_is_on: transport.punch_is_on,
             metronome: transport.metronome,

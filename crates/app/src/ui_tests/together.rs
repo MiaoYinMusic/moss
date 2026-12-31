@@ -6,6 +6,7 @@ use moss_project_model::ChangeId;
 
 use super::*;
 use crate::presenters::together::GRAY;
+use crate::project_window::layout::SavedWindow;
 use crate::project_window::together_popup::TogetherPopup;
 use crate::widgets::theme;
 
@@ -535,6 +536,41 @@ fn who_plays_on_after_a_recording_sees_that_he_is_alone(cx: &mut TestAppContext)
     ben.click_widget("stop");
     until(&mut anna, &mut ben, "he stands", |_, ben| !ben.is_playing());
     assert!(!ben.is_in() && !anna.transport().playing);
+}
+
+#[gpui::test]
+fn closing_during_a_recording_remembers_the_personal_cycle(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    let own = Some((3 * BAR, 4 * BAR));
+    let room = Some((BAR, 2 * BAR));
+    ben.document.update(ben.cx, |w, cx| {
+        let session = w.session_mut();
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        session
+            .insert_plugin(track, support::instrument(), None)
+            .unwrap();
+        session.set_cycle(own, false);
+        w.select_track(track, cx);
+    });
+    anna_brings_him_in(&mut anna, &mut ben);
+    anna.set_cycle(room, true);
+    anna.play();
+    until(&mut anna, &mut ben, "Ben follows Anna's cycle", |_, ben| {
+        ben.transport().playing && ben.transport().active_cycle() == room
+    });
+    ben.press("r", false);
+    assert!(ben.transport().recording);
+    assert_eq!(ben.transport().active_cycle(), room);
+
+    ben.cx.update(|window, cx| {
+        ben.shell.update(cx, |shell, cx| shell.put_away(window, cx));
+    });
+    ben.document.update(ben.cx, |w, _| w.close()).unwrap();
+    let (session, _) = Session::open(&ben.parts.song(), ben.parts.setup()).unwrap();
+    let saved = SavedWindow::read(session.window_state()).unwrap();
+    assert_eq!((saved.cycle, saved.cycle_is_on), (own, false));
 }
 
 /// The list of the people comes first, and only then the history that has their names.

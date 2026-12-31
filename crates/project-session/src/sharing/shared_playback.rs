@@ -15,6 +15,7 @@ use moss_sharing::{Client, PlaybackCommand as Command};
 
 use crate::SAMPLE_RATE;
 use crate::state::Core;
+use crate::transport::Cycle;
 
 /// Time for a command to reach everybody, in microseconds.
 const AHEAD: i64 = 300_000;
@@ -43,8 +44,6 @@ fn lead_time(client: &Client) -> i64 {
     (2 * client.answer_time_us() + 100_000).clamp(400_000, 2_000_000)
 }
 
-type Cycle = Option<(Ticks, Ticks)>;
-
 /// Who records is out of the room until the recording ends. See [`super::Sharing::come_back`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum AfterRecording {
@@ -70,8 +69,6 @@ pub(super) struct SharedPlayback {
     pending: Option<Pending>,
     /// Since when the position or the tempo here is another one.
     wrong_since: Option<Instant>,
-    /// Comes back after leaving the room.
-    own_cycle: Option<(Cycle, bool)>,
     /// The tempo that somebody else has set. They tell the room about it.
     tempo_of_others: Option<TempoMap>,
     playing_tempo: Option<TempoMap>,
@@ -158,21 +155,20 @@ impl SharedPlayback {
         others: Option<bool>,
         on: bool,
     ) {
-        if on == self.is_following || (on && core.transport.recording) {
+        if !on {
+            if self.is_following {
+                if let Some(client) = client {
+                    client.set_in_room(false);
+                }
+                self.leave(core);
+            }
+            core.restore_own_cycle();
+            return;
+        }
+        if self.is_following || core.transport.recording {
             return;
         }
         core.changed.sharing = true;
-        if !on {
-            if let Some(client) = client {
-                client.set_in_room(false);
-            }
-            let own = self.own_cycle;
-            self.leave(core);
-            if let Some((cycle, is_on)) = own {
-                core.set_cycle(cycle, is_on);
-            }
-            return;
-        }
         (self.is_following, self.is_undecided) = (true, true);
         let Some(client) = client else { return };
         if let Some(others) = others {
@@ -307,9 +303,6 @@ impl SharedPlayback {
         let has_tempo = self.playing_tempo.as_ref() == Some(tempo)
             || self.tempo_of_others.as_ref() == Some(tempo);
         let has_cycle = core.transport.active_cycle() == cycle_of(&command);
-        if !has_cycle {
-            self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
-        }
         if has_tempo && has_cycle || self.is_undecided {
             return;
         }
@@ -396,9 +389,7 @@ impl SharedPlayback {
         // What I have pressed meanwhile is newer, until the server answers to it.
         let is_answer = |it: &Pending| it.server_time_us == command.server_time_us;
         self.is_undecided |= self.pending.as_ref().is_none_or(is_answer);
-        if let Some((cycle, is_on)) = self.own_cycle.take() {
-            core.set_cycle(cycle, is_on);
-        }
+        core.restore_own_cycle();
         core.changed.sharing = true;
     }
 
@@ -434,12 +425,13 @@ impl SharedPlayback {
         (self.needs_anchor, self.is_undecided) = (false, false);
         self.playing_tempo = Some(core.editor.project().tempo().clone());
         (self.is_in_step, self.wrong_since) = (true, None);
-        let own = (core.transport.cycle, core.transport.cycle_is_on);
-        self.own_cycle.get_or_insert(own);
         let cycle = cycle_of(&command);
         if core.transport.active_cycle() != cycle {
             // The range stays in the ruler if it is only switched off.
-            core.set_cycle(cycle.or(own.0), cycle.is_some());
+            let range = core.transport.cycle;
+            core.own_cycle
+                .get_or_insert((range, core.transport.cycle_is_on));
+            core.set_cycle(cycle.or(range), cycle.is_some());
         }
         if !command.playing {
             self.start = None;

@@ -11,6 +11,8 @@ use crate::session::{DISK_FULL, STILL_WRITING};
 use crate::state::Core;
 use crate::{AgentEdit, Session, SessionError};
 
+pub(crate) type Cycle = Option<(Ticks, Ticks)>;
+
 /// What the control bar shows. The playhead is not in here, because it moves all
 /// the time: see [`Session::playhead`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -87,6 +89,12 @@ impl Core {
         self.changed.transport = true;
     }
 
+    pub fn restore_own_cycle(&mut self) {
+        if let Some((cycle, is_on)) = self.own_cycle.take() {
+            self.set_cycle(cycle, is_on);
+        }
+    }
+
     /// Call it when a recording begins or ends.
     pub fn update_metronome(&mut self) {
         let recording = self.transport.recording && self.preferences.metronome_while_recording;
@@ -108,6 +116,14 @@ pub enum Audition {
 impl Session {
     pub fn transport(&self) -> &Transport {
         &self.core.transport
+    }
+
+    /// The Cycle to remember for this computer, even when the room's Cycle is in use.
+    pub fn personal_cycle(&self) -> (Option<(Ticks, Ticks)>, bool) {
+        let transport = self.transport();
+        self.core
+            .own_cycle
+            .unwrap_or((transport.cycle, transport.cycle_is_on))
     }
 
     /// The position that is heard now, in ticks. Negative in a count-in before the
@@ -222,6 +238,7 @@ impl Session {
         self.end_audition();
         // What was heard until now went by the old one.
         self.recording.hear(&self.core);
+        self.core.own_cycle = None;
         self.core.set_cycle(cycle, is_on);
         self.recording.hear(&self.core);
         if self.recording.records_midi_takes() {
@@ -374,6 +391,7 @@ impl Session {
         } else {
             self.recording.stop(&mut self.core);
         }
+        self.sharing.recording_ended(&mut self.core);
         if needs_plan {
             self.update_plan();
         }

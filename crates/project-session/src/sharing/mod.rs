@@ -1188,6 +1188,7 @@ impl Sharing {
             return;
         };
         self.room.leave(core);
+        core.restore_own_cycle();
         self.disconnect(core);
         let still_wanted = self.files.still_wanted();
         *self = Self {
@@ -1308,6 +1309,9 @@ impl Sharing {
         self.take_waiting(core);
         self.send_rest(core);
         self.room.leave(core);
+        if !core.transport.recording {
+            core.restore_own_cycle();
+        }
         self.close(None);
         // Not the invitation of a server that has not taken the project yet.
         self.former = core.editor.folder().and_then(invite::last_known);
@@ -1667,6 +1671,12 @@ impl Sharing {
         self.room.leave(core);
         self.room.after_recording = after;
         self.room.keep_playback_private = keep_playback_private;
+    }
+
+    pub fn recording_ended(&self, core: &mut Core) {
+        if self.room.after_recording == AfterRecording::StaysOut && !self.room.is_following() {
+            core.restore_own_cycle();
+        }
     }
 
     /// Return after recording when I stop, the room plays or I can bring my playback in safely.

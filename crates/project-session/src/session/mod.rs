@@ -381,6 +381,7 @@ impl Session {
                 note_rides: Default::default(),
                 thawing: Default::default(),
                 transport: Transport::default(),
+                own_cycle: None,
                 audition: None,
                 audition_tracks: Default::default(),
                 private: Vec::new(),

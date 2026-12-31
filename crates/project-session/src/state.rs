@@ -13,6 +13,7 @@ use moss_project_model::{
     OverlappingAudio, OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
+use crate::transport::Cycle;
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
 
 /// Where a project keeps recordings until they are complete.
@@ -315,6 +316,8 @@ pub(crate) struct Core {
     /// The editor knows the frozen ones.
     pub thawing: BTreeSet<TrackId>,
     pub transport: Transport,
+    /// The personal locators and switch while the transport uses the room's Cycle.
+    pub own_cycle: Option<(Cycle, bool)>,
     pub audition: Option<crate::take_audition::TakeAudition>,
     /// The tracks that play another take for it.
     pub audition_tracks: BTreeSet<TrackId>,
