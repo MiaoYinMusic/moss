@@ -93,7 +93,7 @@ pub use family::live::{Ask, News, Song};
 use family::{Family, Layout};
 use paint::Monitor;
 use parts::look;
-use spectrum::Spectrum;
+use spectrum::SpectrumView;
 use widgets::parameters::{Edit, Note, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
 
@@ -821,7 +821,7 @@ struct Panel {
     /// Title controls and width as drawn by this cached view.
     title_frames: Vec<Rect>,
     title_width: Pixels,
-    spectrum: Option<Entity<Spectrum>>,
+    spectrum: Option<Entity<SpectrumView>>,
     curves: eq::Curves,
     /// Beats in a minute where the song is, for times that are notes.
     tempo: f64,
@@ -927,7 +927,7 @@ impl Panel {
             _ => None,
         };
         let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
-            .then(|| cx.new(|_| Spectrum::default()));
+            .then(|| cx.new(|_| SpectrumView::default()));
         let sketch: Option<library::Sketch> =
             if data.effect == Face::Instrument(Instrument::WaveSynth) {
                 Some(wave::preset_sketch)
