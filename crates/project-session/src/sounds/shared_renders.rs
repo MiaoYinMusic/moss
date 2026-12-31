@@ -931,7 +931,7 @@ impl Render {
                 Step::Rendering(Task::start(move |signals| {
                     let report = |progress| signals.report(progress);
                     let sound =
-                        render_offline_with(&plan, processors, range, tail, SAMPLE_RATE, report);
+                        render_offline_with(&plan, processors, range, tail, 0, SAMPLE_RATE, report);
                     Ok(sound)
                 }))
             }

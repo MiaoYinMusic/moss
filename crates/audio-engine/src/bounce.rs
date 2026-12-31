@@ -703,7 +703,7 @@ mod tests {
             for tail in [Tail::Stopped, Tail::Playing { may_return: false }] {
                 let synth: Box<dyn AudioProcessor> = Box::new(TestSynth::new(RATE));
                 let rendered =
-                    render_offline_with(&plan, vec![(2, 0, synth)], 0..end, tail, RATE, go_on);
+                    render_offline_with(&plan, vec![(2, 0, synth)], 0..end, tail, 0, RATE, go_on);
                 let length = (bars as f64 * 4. * 60. / bpm * RATE).round() as usize;
                 assert_eq!(rendered.tail_start, length, "{bpm} BPM, {bars} bars");
                 let is_silent = rendered.samples.iter().all(|sample| *sample == 0.);
