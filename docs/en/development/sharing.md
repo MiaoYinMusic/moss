@@ -57,7 +57,7 @@ Each Mac merges documents and renders audio locally.
 
 **A place is free as soon as the line is gone,** also while the server still checks a large file from it. Up to eight such checks go on without a place. Whoever only waits for the check of another connection stops waiting.
 
-**At the entry point, nobody waits for a place either.** When more than 128 connections have not said yet what they want, the one goes that has been silent for longest. Those that the network process passes on have places of their own: 96 through the relay and 128 of the older kind.
+**At the entry point, nobody waits for a place either.** When more than 128 connections have not said yet what they want, the one goes that has been silent for longest. At most 12 invitations and keys are looked up on the disk at once, and none of somebody who has gone meanwhile. Those that the network process passes on have places of their own: 96 through the relay and 128 of the older kind.
 
 ## Who is where
 

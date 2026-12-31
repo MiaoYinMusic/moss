@@ -24,7 +24,8 @@ struct Waiting {
 }
 
 impl Greetings {
-    /// Together with the forwarded ones, they need fewer open files than a program may have.
+    /// Together with the forwarded ones, they need fewer open files than the 1,024 that a program
+    /// may have on Linux.
     pub const MOST: usize = 128;
 
     pub fn enter(&self) -> Greeting {

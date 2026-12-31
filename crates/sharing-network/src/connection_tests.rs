@@ -677,7 +677,7 @@ async fn raw_half_close_drains_while_progress_continues_then_releases_the_handle
 }
 
 async fn drain_half_closed_stream() {
-    use crate::http_handshake::Onward;
+    use crate::http_handshake::{Checks, Onward};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
@@ -691,7 +691,7 @@ async fn drain_half_closed_stream() {
     let entrance = crate::http_handshake::Entrance {
         legacy: Some(Onward::new(server.local_addr().unwrap(), 1)),
         relay: Onward::new(server.local_addr().unwrap(), 0),
-        check: std::sync::Arc::new(|_| unreachable!()),
+        checks: Checks::new(std::sync::Arc::new(|_| unreachable!())),
         offer: Offer {
             endpoint: [0; 32],
             token: String::new(),

@@ -9,13 +9,17 @@ const TOKEN: [u8; 32] = [2; 32];
 /// An entrance with so many places for relayed connections. What it forwards arrives at the
 /// second listener.
 async fn entrance(relayed: usize) -> (SocketAddr, TcpListener) {
+    entrance_with(relayed, Arc::new(|_| Ok(()))).await
+}
+
+async fn entrance_with(relayed: usize, check: Arc<Check>) -> (SocketAddr, TcpListener) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let relay = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let entrance = Entrance {
         legacy: Some(Onward::new(relay.local_addr().unwrap(), 1)),
         relay: Onward::new(relay.local_addr().unwrap(), relayed),
-        check: Arc::new(|_| Ok(())),
+        checks: Checks::new(check),
         offer: Offer {
             endpoint: [1; 32],
             token: hex(&TOKEN),
@@ -155,4 +159,44 @@ fn whoever_has_asked_goes_after_all_who_are_silent() {
         .for_each(greetings::Greeting::has_asked);
     let _last = greetings.enter();
     assert!(is_away(&people[0]));
+}
+
+/// The disk of the server can be slow, and people come and go meanwhile.
+#[tokio::test]
+async fn nobody_is_looked_up_who_has_gone() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    let (counted, gate) = (count.clone(), std::sync::Mutex::new(gate));
+    let check = move |_: &crate::Auth| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        // Until the disk goes on.
+        let _ = gate.lock().unwrap().recv();
+        Ok(())
+    };
+    let (address, _relay) = entrance_with(1, Arc::new(check)).await;
+    let key = hex(&[3; 32]);
+    let request =
+        format!("GET /.well-known/moss HTTP/1.1\r\nAuthorization: Moss key {key}\r\n\r\n");
+    let (gone, mut has_gone) = tokio::sync::mpsc::unbounded_channel();
+    for _ in 0..2 * Greetings::MOST {
+        let mut socket = connect(address).await;
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let gone = gone.clone();
+        tokio::spawn(async move {
+            // Whoever is sent away can hear that as a lost connection.
+            let _ = socket.read_to_end(&mut Vec::new()).await;
+            let _ = gone.send(());
+        });
+    }
+    for _ in 0..Greetings::MOST {
+        timeout(LIMIT, has_gone.recv()).await.unwrap().unwrap();
+    }
+    drop(open);
+    for _ in 0..Greetings::MOST {
+        timeout(LIMIT, has_gone.recv()).await.unwrap().unwrap();
+    }
+    assert!(ask(address, &request).await.starts_with("HTTP/1.1 200 OK"));
+    let count = count.load(Ordering::SeqCst);
+    assert!(count <= Checks::MOST + Greetings::MOST + 1, "{count}");
 }

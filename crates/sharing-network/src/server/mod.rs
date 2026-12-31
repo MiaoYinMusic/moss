@@ -2,7 +2,7 @@
 
 use super::{
     ALPN, Lookup, NetworkClientOptions, Offer, Stream, TEN, bridge, endpoint,
-    http_handshake::{Check, Entrance, Onward, hex},
+    http_handshake::{Check, Checks, Entrance, Onward, hex},
     relays, runtime,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayConfig, SecretKey, endpoint::Connection};
@@ -244,7 +244,7 @@ async fn serve(
     let entrance = Arc::new(Entrance {
         legacy: ip.then(|| Onward::new(options.server, 128)),
         relay: Onward::new(addr, 96),
-        check: options.check.into(),
+        checks: Checks::new(options.check.into()),
         offer: Offer {
             endpoint: *ep.id().as_bytes(),
             token,

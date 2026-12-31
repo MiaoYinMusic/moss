@@ -239,10 +239,41 @@ impl Onward {
     }
 }
 
+/// Looks up whether somebody may come in, which can take as long as the disk of the server.
+pub(super) struct Checks {
+    check: Arc<Check>,
+    places: Arc<Semaphore>,
+}
+
+impl Checks {
+    /// Fewer than the threads that may wait for the disk, or nobody could look up a name.
+    pub const MOST: usize = 12;
+
+    pub fn new(check: Arc<Check>) -> Self {
+        Self {
+            check,
+            places: Arc::new(Semaphore::new(Self::MOST)),
+        }
+    }
+
+    /// Whoever goes while they wait for a place leaves nothing to look up.
+    async fn check(&self, auth: Auth) -> Result<(), CheckError> {
+        let place = self.places.clone().acquire_owned().await;
+        let place = place.map_err(|_| CheckError::Unavailable)?;
+        let check = self.check.clone();
+        let task = spawn_blocking(move || {
+            // Until it is done, also if nobody waits for it any more.
+            let _place = place;
+            check(&auth)
+        });
+        task.await.unwrap_or(Err(CheckError::Unavailable))
+    }
+}
+
 pub(super) struct Entrance {
     pub legacy: Option<Onward>,
     pub relay: Onward,
-    pub check: Arc<Check>,
+    pub checks: Checks,
     pub offer: Offer,
 }
 
@@ -365,12 +396,9 @@ impl Entrance {
         let result = match auth {
             Some(None) => Ok(None),
             Some(Some(auth)) => {
-                let check = self.check.clone();
-                let task = spawn_blocking(move || check(&auth));
-                match timeout_at(until, task).await {
-                    Ok(Ok(result)) => result.map(|_| Some(&self.offer)),
-                    _ => Err(CheckError::Unavailable),
-                }
+                let result = timeout_at(until, self.checks.check(auth)).await;
+                let result = result.unwrap_or(Err(CheckError::Unavailable));
+                result.map(|()| Some(&self.offer))
             }
             None => return empty(&mut socket, "400 Bad Request").await,
         };
