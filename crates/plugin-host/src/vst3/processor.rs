@@ -172,7 +172,10 @@ impl AudioProcessor for Processor {
         self.sent.as_slice()
     }
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
-        if let Some(range) = self.outputs.pairs.get(usize::from(pair)) {
+        if self.refused {
+            l.fill(0.0);
+            r.fill(0.0);
+        } else if let Some(range) = self.outputs.pairs.get(usize::from(pair)) {
             self.outputs.read(range.clone(), l, r);
         }
     }
@@ -574,9 +577,21 @@ pub(crate) mod tests {
         let mut fixture = Fixture::new(&[MAIN_STEREO], &[]);
         assert_eq!(fixture.process(&[]), (0.0, 0.0));
 
-        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
-        fixture.plugin.script().failing_call = Some("process");
-        assert_eq!(fixture.process(&[]), (0.0, 0.0));
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO, bus(2, false)]);
+        for (failing_call, (left, right)) in [(Some("process"), (0.0, 0.0)), (None, (1.0, 2.0))] {
+            fixture.plugin.script().failing_call = failing_call;
+            let expected = ([left; FRAMES], [right; FRAMES]);
+
+            let (mut l, mut r) = ([0.5; FRAMES], [1.0; FRAMES]);
+            fixture
+                .processor
+                .process(&TRANSPORT, &[], Instant::now(), &mut l, &mut r);
+            assert_eq!((l, r), expected);
+
+            let (mut l, mut r) = ([0.0; FRAMES], [0.0; FRAMES]);
+            fixture.processor.output_pair(1, &mut l, &mut r);
+            assert_eq!((l, r), expected);
+        }
     }
 
     #[test]
