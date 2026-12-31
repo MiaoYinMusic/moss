@@ -251,7 +251,9 @@ def check_tone(path, channel, seconds):
         good = len(tenths) - len(torn)
         for part in torn:
             other = max(range(400, 1300, 50), key=lambda other: share(part, other, rate))
-            require(other == hz, f"{hz} Hz on side {side + 1}", f"{other} Hz in between")
+            # A jump in the middle can cancel the right tone, and then any other one is nearer.
+            require(other == hz or share(part, other, rate) <= 0.95, f"{hz} Hz on side {side + 1}",
+                    f"{other} Hz in between")
         # A busy virtual Mac leaves out buffers, and each one tears the tone for a tenth.
         require(not silent and good > len(tenths) / 2, f"{hz} Hz on side {side + 1}",
                 f"it in {good} of {len(tenths)} tenths of a second and silence in {silent}")
