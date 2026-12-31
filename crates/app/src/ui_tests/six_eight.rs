@@ -78,11 +78,14 @@ fn what_moves_in_steps_follows_the_lines_but_q_keeps_the_chosen_division(cx: &mu
     assert_eq!(r.clip(MIDI).1, EIGHTH);
     r.press("cmd-z", false);
 
-    // The number in the LCD, too.
+    // The number in the LCD, too, one step for a few pixels.
     let division = r.center("lcd-division");
-    r.drag(division, division - point(px(0.), px(12.)));
-    let playhead = r.playhead() as Ticks;
-    assert!(playhead > 0 && playhead % EIGHTH == 0, "{playhead}");
+    let mut way = 0;
+    while r.playhead() == 0. {
+        way += 1;
+        r.drag(division, division - point(px(0.), px(way as f32)));
+    }
+    assert_eq!(r.playhead() as Ticks, EIGHTH);
 
     r.press("q", false);
     let starts = r.project(|p| {

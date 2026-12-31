@@ -251,6 +251,32 @@ fn sections_move_with_their_music(cx: &mut TestAppContext) {
     assert!(has_music(&mut rig));
 }
 
+/// Quarter triplets have no lines in 6/8.
+#[gpui::test]
+fn sections_and_tempo_points_keep_a_beat_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.edit(|e| {
+        e.set_signature(0, TimeSignature::new(6, 8)).unwrap();
+        e.add_points(Automated::Tempo, &[(BAR, 90.)]).unwrap();
+    });
+    (rig.timeline).update(rig.cx, |t, _| {
+        t.grid.division = 6;
+        t.grid.snap = Snap::Division;
+    });
+    rig.press("g", false);
+    let plus = rig.plus(Arrangement);
+    rig.click(plus);
+    rig.click(plus);
+    let border = rig.sections()[1].0;
+    let (border, start) = (rig.global(Arrangement, border), rig.global(Arrangement, 0));
+    rig.drag(border, start);
+    assert_eq!(rig.sections()[0].1, BEAT / 2);
+
+    let (from, start) = (rig.on_tempo(BAR, 90.), rig.on_tempo(0, 90.));
+    rig.drag(from, start);
+    assert_eq!(rig.tempo()[1].0, BEAT / 2);
+}
+
 #[gpui::test]
 fn a_section_can_be_dragged_while_others_edit(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
