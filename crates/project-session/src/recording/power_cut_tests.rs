@@ -580,6 +580,23 @@ fn a_cut_while_the_song_closes_leaves_the_take() {
     }
 }
 
+#[test]
+fn closing_tells_of_a_take_that_is_only_offered_at_the_next_start() {
+    let mut player = Player::new(What::Voice, How::Straight);
+    player.disk.let_go();
+    player.record();
+    player.rig.recording.disk_is_full = true;
+    let told = player.rig.try_to_close().unwrap_err().to_string();
+    assert!(told.contains("could not be put into the project"), "{told}");
+    assert!(told.contains(KEPT), "{told}");
+    player.rig.open();
+    assert_eq!(music(player.rig.project()), player.before);
+    assert_eq!(player.rig.interrupted_recordings().len(), 1);
+
+    // Whoever has read it already does not have to read it again.
+    player.rig.close();
+}
+
 /// A slow disk can take many seconds for the file of a voice, and nobody can stop the music
 /// meanwhile.
 #[test]

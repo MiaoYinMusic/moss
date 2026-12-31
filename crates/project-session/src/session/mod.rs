@@ -628,8 +628,9 @@ impl Session {
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
     /// a second or two, and longer with a slow disk. Files that are still being imported
-    /// go on with that when the project is opened again. The error says what the disk refuses.
-    /// Without one, the song is whole, and what comes back names new losses of plug-in settings.
+    /// go on with that when the project is opened again. The error says what the disk refuses, and
+    /// which recording is not in the song but offered at the next start. Without one, the song is
+    /// whole, and what comes back names new losses of plug-in settings.
     pub fn close(mut self) -> Result<Option<String>, SessionError> {
         self.shut_down(true)
     }
@@ -642,8 +643,14 @@ impl Session {
         self.stop_file();
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
+        let offered = self.recording.interrupted().len();
+        let known = self.core.changed.notices.len();
         self.recording.close(&mut self.core);
         // Not as a notice: the session is gone before anybody can read one.
+        let mut told = Vec::new();
+        if self.recording.interrupted().len() > offered {
+            told.extend(self.core.changed.notices.drain(known..).map(|it| it.text));
+        }
         let mut refused = Vec::from_iter(self.automation.close(&mut self.core).err());
         refused.extend(self.keep_region_gains().err());
         let mut lost = self.recording.lost();
@@ -659,7 +666,7 @@ impl Session {
             remove_temporary(&temporary);
         }
         let refused = refused.into_iter().chain(self.flush_song().err());
-        let mut told = Vec::from_iter(refused.map(|error| error.to_string()));
+        told.extend(refused.map(|error| error.to_string()));
         if !lost.is_empty() {
             told.push(format!(
                 "This could not be saved, because the disk refuses it: {}.",
