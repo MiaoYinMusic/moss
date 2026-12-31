@@ -70,7 +70,7 @@ pub trait Ask {
     fn input(&self, _into: &mut [f32]) -> usize {
         0
     }
-    /// The same for both sides of a Gain and of the echoes of a Delay.
+    /// The same for both sides of a Gain, of a Reverb and of the echoes of a Delay.
     fn pair(&self, _left: &mut [f32], _right: &mut [f32]) -> usize {
         0
     }

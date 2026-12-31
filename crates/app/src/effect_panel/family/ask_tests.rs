@@ -249,7 +249,7 @@ fn each_device_answers_what_its_window_asks(cx: &mut TestAppContext) {
         ),
         (Effect::Gain, vec!["output", "pair", "slices", "lights"]),
         (Effect::Delay, vec!["output", "pair", "slices", "lights"]),
-        (Effect::Reverb, vec!["output", "lights"]),
+        (Effect::Reverb, vec!["output", "pair", "lights"]),
     ] {
         expected.push((desk.insert(effect), answers));
     }
