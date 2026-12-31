@@ -124,7 +124,9 @@ pub enum PanelEvent {
     DropFile(crate::timeline::files::MovingFile),
     Preset(u128, usize),
     Chord(u128, u8, Vec<u8>),
-    Play(u128, u8, bool),
+    /// With the velocity of the place that was struck, if there is one.
+    Play(u128, u8, Option<u8>),
+    Release(u128, u8),
     Preview(moss_project_model::ZoneId, bool),
     StopSample(u128),
     Slice(moss_project_model::ZoneId, moss_project_model::SliceEdit),
@@ -859,6 +861,7 @@ struct Panel {
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
+    layers: parts::over::Layers,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -1029,6 +1032,7 @@ impl Panel {
             reveal: reveal::Reveal::default(),
             menu: None,
             refused: None,
+            layers: parts::over::Layers::new(cx),
         };
         panel.follow_family(cx);
         panel.sync_numbers(cx);
@@ -1047,28 +1051,30 @@ impl Panel {
     }
 
     /// Sounds a key or a pad for as long as a hand holds it. There is one hand, so another key
-    /// ends the one before.
-    fn play(&mut self, key: u8, is_down: bool, cx: &mut Context<Self>) {
-        // It can have ended without the hand, together with its picture.
-        if !is_down && self.sounding != Some(key) {
-            return;
+    /// ends the one before. Without a velocity, nothing says how hard it was struck.
+    fn strike(&mut self, key: u8, velocity: Option<u8>, cx: &mut Context<Self>) {
+        if let Some(before) = self.sounding {
+            self.release(before, cx);
         }
-        let now = is_down.then_some(key);
-        let slot = self.data.slot;
-        if let Some(before) = std::mem::replace(&mut self.sounding, now) {
-            cx.emit(PanelEvent::Play(slot, before, false));
-        }
-        if is_down {
-            cx.emit(PanelEvent::Play(slot, key, true));
-        }
+        self.sounding = Some(key);
+        cx.emit(PanelEvent::Play(self.data.slot, key, velocity));
         cx.notify();
+    }
+
+    fn release(&mut self, key: u8, cx: &mut Context<Self>) {
+        // It can have ended without the hand, together with its picture.
+        if self.sounding == Some(key) {
+            self.sounding = None;
+            cx.emit(PanelEvent::Release(self.data.slot, key));
+            cx.notify();
+        }
     }
 
     /// Ends what a hand does here besides turning a knob. Returns false if that is no more than a
     /// key that sounds.
     fn let_go(&mut self, keep: bool, cx: &mut Context<Self>) -> bool {
         if let Some(key) = self.sounding {
-            self.play(key, false, cx);
+            self.release(key, cx);
         }
         self.end_gesture(keep, cx)
     }
@@ -1120,6 +1126,15 @@ impl Panel {
 
     fn show(&mut self, open: family::Open, cx: &mut Context<Self>) {
         self.finish_preset_gesture(cx);
+        if let Some(part) = self.open.part.filter(|_| open.part.is_none()) {
+            let tile = parts::tiles::key_of(part);
+            let tile = self.parameters.read(cx).stop_focus(&tile, cx);
+            let row = self.layers.row.clone();
+            self.layers.leaves(&row, tile);
+        }
+        if open.page != self.open.page {
+            self.close_card(cx);
+        }
         self.open = open;
         self.follow_family(cx);
         self.sync_numbers(cx);

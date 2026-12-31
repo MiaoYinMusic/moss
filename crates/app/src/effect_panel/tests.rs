@@ -2168,9 +2168,8 @@ fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppCont
         if drag {
             assert_eq!(events.try_recv().unwrap(), turn(2100, 6., true));
         }
-        for on in [true, false] {
-            assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, on));
-        }
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 38));
         assert!(events.try_recv().is_err());
     }
 }
@@ -2193,13 +2192,13 @@ fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
     let mut events = cx.events(&view);
     let pad = center(cx, "pad-38");
     cx.simulate_mouse_down(pad, MouseButton::Left, Modifiers::none());
-    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, true));
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
     view.update(cx, |panels, cx| panels.close(7, cx));
     cx.run_until_parked();
     cx.simulate_mouse_up(pad, MouseButton::Left, Modifiers::none());
     assert_eq!(
         events.try_recv().ok(),
-        Some(PanelEvent::Play(7, 38, false)),
+        Some(PanelEvent::Release(7, 38)),
         "the note sounds on"
     );
 }

@@ -4,9 +4,8 @@ use super::super::*;
 use live::Picture;
 use parts::Frame;
 use parts::look::{GREEN, Ring::*, detail_card, knob_row, signal};
-use parts::notes::{Keys, Look, Marks, Touch, range_card, range_picture};
+use parts::notes::{Keys, Look, Marks, Touch, range_card, range_picture, sounding};
 use sketch::Sketch;
-use std::rc::Rc;
 
 const SCALE: u16 = 3030;
 const FIXED: u16 = 3031;
@@ -60,14 +59,11 @@ fn keyboard(layout: Layout) -> Frame {
 
 fn stage(_: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let (x, y, w, _) = layout.stage_end();
-    let view = cx.weak_entity();
     let touch = Touch {
         id: "velocity-keyboard",
         keys: KEYBOARD,
         cursor: None,
-        play: Rc::new(move |key, hit, cx| {
-            view.update(cx, |p, cx| p.play(key, hit.is_some(), cx)).ok();
-        }),
+        play: sounding(cx),
     };
     div()
         .child(parts::placed(keyboard(layout)).child(touch))
@@ -160,12 +156,34 @@ mod tests {
         let board = cx.debug_bounds("velocity-keyboard").unwrap();
         let sharp = KEYBOARD.place(board, 61).unwrap();
         cx.simulate_mouse_down(sharp.center(), MouseButton::Left, Modifiers::none());
-        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, true));
+        assert_eq!(
+            events.try_recv().unwrap(),
+            PanelEvent::Play(7, 61, Some(64)),
+        );
         let away = board.origin - point(px(0.), px(60.));
         cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
         assert!(events.try_recv().is_err());
         cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
-        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, false));
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 61));
+    }
+
+    #[gpui::test]
+    fn a_strike_has_the_velocity_of_its_place(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
+        let mut events = cx.events(&panels);
+        let board = cx.debug_bounds("velocity-keyboard").unwrap();
+        for key in [60, 61] {
+            let place = KEYBOARD.place(board, key).unwrap();
+            // Beside the sharp, which lies on the upper part.
+            let x = place.left() + px(1.);
+            for (part, velocity) in [(0., 1), (0.5, 64), (0.999, 127)] {
+                let at = point(x, place.top() + place.size.height * part);
+                cx.simulate_click(at, Modifiers::none());
+                let strike = PanelEvent::Play(7, key, Some(velocity));
+                assert_eq!(events.try_recv().unwrap(), strike);
+                assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, key));
+            }
+        }
     }
 
     #[gpui::test]
@@ -175,9 +193,12 @@ mod tests {
         let board = cx.debug_bounds("velocity-keyboard").unwrap();
         let at = KEYBOARD.place(board, 61).unwrap().center();
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, true));
+        assert_eq!(
+            events.try_recv().unwrap(),
+            PanelEvent::Play(7, 61, Some(64)),
+        );
         panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
-        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, false));
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 61));
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         assert!(events.try_recv().is_err());
     }

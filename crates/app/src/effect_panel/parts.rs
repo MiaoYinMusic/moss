@@ -7,11 +7,17 @@ use crate::widgets::theme;
 use gpui::{Div, FontWeight, Stateful, StyleRefinement, Window, div, prelude::*, px, size};
 use moss_effects::{Kind, Unit};
 
+pub(super) mod arcs;
+pub(super) mod shapes;
 // Only the examples use all of these until a device has its window.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod light;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod look;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod notes;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod over;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod pages;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
@@ -20,6 +26,8 @@ pub(super) mod reduction;
 pub(super) mod strikes;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tags;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod tiles;
 
 /// Where something is in the window: x, y, width and height.
 pub(super) type Frame = (f32, f32, f32, f32);

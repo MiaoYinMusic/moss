@@ -152,6 +152,17 @@ fn the_preset_and_stage_controls_share_the_width_set_by_the_layout() {
     }
 }
 
+/// The words beside it are 24 high and lie at 57 in the large size and at 53 in the small one.
+#[test]
+fn the_preset_row_lies_the_same_in_both_sizes() {
+    for (layout, words) in [(Layout::LARGE, 57.), (Layout::LOW, 53.)] {
+        let middle = words + 12.;
+        for (_, y, _, h) in [layout.preset_row(), layout.stage_end()] {
+            assert_eq!((y + h / 2., h), (middle, 30.));
+        }
+    }
+}
+
 #[test]
 fn only_the_820_point_browser_uses_two_columns_and_all_rows_are_28_points() {
     for (layout, columns) in [

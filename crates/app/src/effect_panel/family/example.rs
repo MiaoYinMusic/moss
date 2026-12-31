@@ -13,6 +13,7 @@ use widgets::parameters::Lines;
 pub(in crate::effect_panel) mod dynamics;
 pub(in crate::effect_panel) mod notes;
 pub(in crate::effect_panel) mod random;
+pub(in crate::effect_panel) mod tiles;
 
 const TYPE: u16 = 0;
 const SIZE: u16 = 1;

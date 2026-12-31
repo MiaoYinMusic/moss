@@ -380,3 +380,30 @@ fn who_measures_the_loudness_anew_edits_nothing_and_goes_on_trying(cx: &mut Test
     assert_eq!(desk.rig.slot_tried(), Some(slot));
     assert_eq!(desk.rig.editor().history_len(), history);
 }
+
+/// Nothing in it says how hard a pad is struck.
+#[gpui::test]
+fn the_old_panel_still_strikes_with_110(cx: &mut TestAppContext) {
+    let (mut desk, slot) = Desk::with(Instrument::Drums, cx);
+    desk.run();
+    // The first question makes the device say from now on what it does.
+    desk.rig.drums_shown(slot);
+    desk.rig.play_for(Duration::from_millis(50));
+    let data = effects::panel(&desk.rig, slot).unwrap();
+    let (panels, cx) = cx.add_window_view(|_, cx| {
+        let mut panels = Panels::default();
+        panels.open(data, cx);
+        panels
+    });
+    cx.simulate_resize(size(px(1120.), px(700.)));
+    let mut events = cx.events(&panels);
+    crate::effect_panel::tests::click(cx, "pad-38");
+    let mut strikes = 0;
+    while let Ok(event) = events.try_recv() {
+        Effects::event(&mut desk.rig, &event).unwrap();
+        desk.rig.play_for(Duration::from_millis(50));
+        strikes += 1;
+    }
+    assert_eq!(strikes, 2, "down and up");
+    assert_eq!(desk.rig.drums_shown(slot).unwrap().velocities[1], 110);
+}

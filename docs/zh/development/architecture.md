@@ -135,7 +135,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 
 ### Moss 自带设备的窗口
 
-从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)。
+从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)，以及带四块的大窗口[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)。
 给设备写一个 `Family`，把各页支持的尺寸从大到小列出来。
 820 × 480 用 `EFFECT` 或 `PLAIN`，560 × 480 用 `NARROW` 或 `NARROW_PLAIN`。带 `PLAIN` 的尺寸有两行。
 主显示区右侧有浏览器时，用 `LARGE`（900 × 672）和 `LOW`（900 × 480）。
@@ -158,7 +158,11 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 用手画 Arpeggiator 的步骤时，每次移动都发送 `PanelEvent::Draw`，`finished` 之前只有这台电脑会播放。放弃手势时发送 `Undraw`。
 `parts/strikes.rs` 里的 `Strikes` 跟随听到的声音，记下 MIDI 效果的音符：哪些正按着，哪些正在响，以及播放器怎样处理最近 16 个音符中的每一个。它还说明图上显示的是不是示例。
 在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。
-`History` 保存八拍电平，只重画当前这一拍。`parts/reduction.rs` 画出压缩器减去的部分，`parts/notes.rs` 提供小键盘和包含所有琴键的长条。琴键可以是按下、发声、属于音阶或不发声。
+旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。
+一帧之内画不完的图，用 `Alive::ahead` 交出一个 `Job`，结果送到 `Alive::arrive`。同一时间只跑一个，等着的只有最新的数值。预设或对象已经换了，结果就丢掉，所以在新结果到来之前一直画上一次的。
+`Panel::toggle_card` 在主显示区右半边上方打开一张可供选择的 `Card`，关闭之前按键都归它。`Panel::with_menu` 给图里的一个对象加上菜单，用右键或 Control-Return 打开，对象不在了菜单就关闭。
+打击垫（`parts::notes::pad`）和画出来的琴键（`Touch`）按敲击的位置决定力度。`Light` 是敲击后的亮光，0.28 秒熄灭。它没有定时器，亮度由消息里的时间算出。
+`History` 保存八拍电平，只重画当前这一拍。`parts/reduction.rs` 画出压缩器减去的部分，`parts/notes.rs` 提供小键盘、浅色琴键的宽键盘和包含所有琴键的长条，`parts/arcs.rs` 在旋钮外圈画出推动它的调制，`parts/shapes.rs` 画 LFO 的波形。小键盘上的琴键可以是按下、发声、属于音阶或不发声。
 使用共用的信号颜色处理旁通。
 为预置列表提供小图 `sketch`，它读取已补齐默认值的参数。为每个 `Layout` 选定浏览器的位置。它收到小图的尺寸，返回最多三种颜色的线条和色块。只画一条波形时用 `Sketch::wave`。Moss 在后台制作小图，每张只做一次。
 下方的浏览器从离窗口底边 216 点处开始。上方的主显示区仍可操作，遮住的部分会被裁去。右侧的浏览器与主显示区等高。
@@ -168,7 +172,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 每个窗口都用 `family/homes.rs` 里的 `every_number_has_one_home` 测试。把各个页面、卡片，以及让两个数值换位置的设定交给它。它用中英文检查所有尺寸：每个数值都有控件，不会同时出现两次，看得到的都能用 Tab 选到。
 窗口做好后，在 `Family::of` 注册设备。
 用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口，在 Mac 或没有屏幕的 Linux 上都可以。要截中文界面，Linux 上得装有中文字体。每个窗口的图片名称写在自己文件的 `captures::ROWS` 里，`capture.rs` 列出这些文件。
-用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。`effect-family-dynamics` 和 `effect-family-notes` 是另外两个示例。`effect-family-notice` 是所有人都听到检测信号时的压缩器。
+用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。`effect-family-dynamics`、`effect-family-notes` 和 `effect-family-random` 分别是压缩器、Velocity 和 Randomizer。`effect-family-notice` 是所有人都听到检测信号时的压缩器。`effect-family-tiles`、`-tile`、`-card`、`-thing` 和 `-keyboard` 显示[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)示例：四块、打开的旋钮行、卡片、打击垫的菜单和宽键盘。除 `-thing` 以外都有以 `-low` 结尾的矮窗口。
 `effect-family-focus`、`-hand`、`-others`、`-automation`、`-quiet`、`-bus` 和 `-off` 显示混响的各种状态：按过 Tab、手里拿着手柄、别人正在调节、跟随曲线、不起作用、在总线上、已旁通。`-list` 和 `-grid` 打开带图示的列表和音符时值网格。
 
 ### 选择与联动

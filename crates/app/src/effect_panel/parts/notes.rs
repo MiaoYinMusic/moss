@@ -5,14 +5,16 @@ use super::{Frame, heading, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour};
 use crate::effect_panel::family::live::{Picture, Shown};
 use crate::effect_panel::pull::Pull;
-use crate::effect_panel::{Pos, Rect};
+use crate::effect_panel::{Panel, Pos, Rect};
+use crate::piano_roll::key_name;
 use crate::widgets::{
     self,
     parameters::{Note, Parameters, ms, read_ms},
 };
 use gpui::{
-    App, Div, Hsla, MouseButton, PathBuilder, Pixels, Window, canvas, div, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, size,
+    App, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels,
+    Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
+    size,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -161,6 +163,63 @@ impl Keys {
         ]
     }
 
+    /// The keyboard of a wide field, with light keys as on a piano. [`Self::names`] lies on it.
+    /// Those in `lit` have a color of their own.
+    pub fn wide(self, b: Rect, lit: &[(u8, u32)], dots: &[u8], on: bool) -> Vec<Shape> {
+        const NATURAL: [u32; 2] = [0xb8bfbe, 0xe4e8e6];
+        const SHARP: [u32; 2] = [0x16191a; 2];
+        let mut shapes = Vec::new();
+        for (sharps, default) in [(false, NATURAL), (true, SHARP)] {
+            let mut faces = Vec::new();
+            let [mut edges, mut middles] = [None, None];
+            for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
+                let color = lit.iter().find(|(lit, _)| *lit == key);
+                let colors = color.map_or(default, |&(_, color)| [color; 2]);
+                face(&mut faces, rect, colors);
+                if dots.contains(&key) {
+                    let up = match (sharps, key % 12) {
+                        (true, _) => 8.,
+                        // Above its name.
+                        (_, 0) => 21.,
+                        _ => 10.,
+                    };
+                    let middle = point(rect.center().x, rect.bottom() - px(up));
+                    for (path, radius) in [(&mut edges, 3.75), (&mut middles, 2.25)] {
+                        let path = path.get_or_insert_with(PathBuilder::fill);
+                        circle_contour(path, middle, px(radius));
+                    }
+                }
+            }
+            shapes.extend(fills(faces, on));
+            let dot = if sharps { look::HELD } else { 0x60b544 };
+            shapes.extend(
+                [(edges, 0x101213), (middles, dot)]
+                    .into_iter()
+                    .filter_map(|(path, color)| filled(path?, [color; 2], on)),
+            );
+        }
+        shapes
+    }
+
+    /// The name of each C, at the foot of its key on a wide keyboard at this place.
+    pub fn names(self, at: Frame) -> Vec<(Frame, Div)> {
+        let b = Rect::new(point(px(at.0), px(at.1)), size(px(at.2), px(at.3)));
+        let name = |(key, _, rect): (u8, bool, Rect)| {
+            let [x, foot, wide] = [rect.left(), rect.bottom(), rect.size.width].map(f32::from);
+            let text = div()
+                .size_full()
+                .text_center()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(0x29302e))
+                .debug_selector(move || format!("key-name-{key}"))
+                .child(key_name(key));
+            ((x, foot - 17., wide, 16.), text)
+        };
+        let all = self.places(b).filter(|(key, ..)| key % 12 == 0);
+        all.map(name).collect()
+    }
+
     pub fn at(self, b: Rect, at: Pos) -> Option<(u8, f32)> {
         let (key, _, rect) = self
             .places(b)
@@ -208,12 +267,54 @@ pub(in crate::effect_panel) struct Touch {
     pub id: &'static str,
     pub keys: Keys,
     pub cursor: Option<u8>,
-    /// Gets the key that is pressed and how far down it was hit, from 0 to 1. Gets it again with
-    /// `None` when the hand lets go, wherever that is.
+    /// Gets the key that is pressed and its velocity, which is higher near the foot of the key.
+    /// Gets it again with `None` when the hand lets go, wherever that is.
     pub play: Rc<Play>,
 }
 
-type Play = dyn Fn(u8, Option<f32>, &mut App);
+type Play = dyn Fn(u8, Option<u8>, &mut App);
+
+/// The device of this window plays what is touched.
+pub(in crate::effect_panel) fn sounding(cx: &Context<Panel>) -> Rc<Play> {
+    let view = cx.weak_entity();
+    Rc::new(move |key, velocity, cx| {
+        let play = |p: &mut Panel, cx: &mut Context<Panel>| match velocity {
+            Some(_) => p.strike(key, velocity, cx),
+            None => p.release(key, cx),
+        };
+        view.update(cx, play).ok();
+    })
+}
+
+/// Plays this key as loud as the place where the pad is struck, 127 at its top and 1 at its foot,
+/// until the hand lets go. `struck` is what else a press does, such as choosing the pad.
+pub(in crate::effect_panel) fn pad(
+    face: Stateful<Div>,
+    key: u8,
+    struck: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let place = Rc::new(Cell::new(Rect::default()));
+    let at = place.clone();
+    let mark = canvas(|_, _, _| (), move |b, (), _, _| at.set(b));
+    let press =
+        move |p: &mut Panel, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Panel>| {
+            if !widgets::wants_menu(e) {
+                struck(p, cx);
+                p.strike(key, Some(pad_velocity(place.get(), e.position)), cx);
+            }
+        };
+    face.on_mouse_down(MouseButton::Left, cx.listener(press))
+        .child(mark.absolute().inset_0())
+}
+
+fn pad_velocity(pad: Rect, at: Pos) -> u8 {
+    velocity((pad.bottom() - at.y) / pad.size.height)
+}
+
+fn velocity(strength: f32) -> u8 {
+    (strength * 127.).round().clamp(1., 127.) as u8
+}
 
 #[derive(Default)]
 struct Finger {
@@ -224,7 +325,17 @@ struct Finger {
 impl RenderOnce for Touch {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { id, keys, play, .. } = self;
-        let finger = w.use_keyed_state(id, cx, |_, _| Finger::default());
+        let last = play.clone();
+        let finger = w.use_keyed_state(id, cx, move |_, cx| {
+            // The picture has gone from under the hand, and nobody else would end the key.
+            let end = move |finger: &mut Finger, cx: &mut App| {
+                if let Some(key) = finger.down.take() {
+                    last(key, None, cx);
+                }
+            };
+            cx.on_release(end).detach();
+            Finger::default()
+        });
         let Finger { over, down } = *finger.read(cx);
         let edges = [(over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
@@ -279,7 +390,7 @@ impl RenderOnce for Touch {
                         finger.down = Some(key);
                         cx.notify();
                     });
-                    play(key, Some(depth), cx);
+                    play(key, Some(velocity(depth)), cx);
                 }
             })
             .child(canvas(|_, _, _| (), paint).size_full())
@@ -638,6 +749,33 @@ mod tests {
         ] {
             assert_eq!(example_key(range.0, range.1), key, "{range:?}");
         }
+    }
+
+    #[test]
+    fn a_wide_keyboard_names_each_c() {
+        // C1 to B5.
+        let keys = Keys {
+            from: 36,
+            count: 60,
+        };
+        let at = (42., 366., 840., 57.);
+        let b = Rect::new(point(px(42.), px(366.)), size(px(840.), px(57.)));
+        let names = keys.names(at);
+        assert_eq!(names.len(), 5);
+        for (n, ((x, y, w, h), _)) in names.into_iter().enumerate() {
+            let key = keys.place(b, 36 + 12 * n as u8).unwrap();
+            assert_eq!(key.left(), px(x));
+            assert!((x - (42. + 168. * n as f32)).abs() < 0.01 && w <= 24.);
+            assert!(
+                px(y) > key.top() + key.size.height * 0.58,
+                "below the sharps"
+            );
+            assert!(px(y + h) <= key.bottom());
+        }
+        assert_eq!([36, 48, 96].map(key_name), ["C1", "C2", "C6"]);
+        // The dot of a root and its edge are two shapes more.
+        let shapes = |dots: &[u8]| keys.wide(b, &[], dots, true).len();
+        assert_eq!([&[][..], &[53], &[48, 54]].map(shapes), [2, 4, 6]);
     }
 
     #[test]

@@ -380,20 +380,43 @@ fn arc_start(p: &Parameter, is_level: bool) -> Option<f32> {
     }
 }
 
-fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
+/// The ring of a knob, without its name and its value.
+pub(super) fn dial(params: &Parameters, slot: &Slot, on: bool) -> Div {
+    let &Slot { id, ring, .. } = slot;
+    let p = params.parameter(id);
+    let unit = params.unit(id);
+    let others = hand(params, id).is_some();
+    let turned = params.note(id).is_some_and(|note| note.turned);
+    let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
+    let from = zero.unwrap_or(if turned { 1. } else { 0. });
+    let marks = if ring.large() { marks(p) } else { Vec::new() };
+    div()
+        .relative()
+        .flex_none()
+        .size(px(ring.diameter()))
+        .when(is_quiet(params, id), |d| d.opacity(0.45))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |b, (), w, _| {
+                    ring.paint(b, zero, [from, unit], &marks, on, w);
+                    if others {
+                        orbit(w, b, ring.diameter() * 0.5 + 3., 1.5, VIOLET);
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .children(params.place(id))
+}
+
+pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
     let &Slot { id, ring, .. } = slot;
     let root = centered().relative().size_full();
     if let Some(editor) = params.editor(id) {
         return root.child(editor);
     }
-    let p = params.parameter(id);
-    let unit = params.unit(id);
-    let note = params.note(id);
     let quiet = is_quiet(params, id);
-    let others = hand(params, id).is_some();
-    let turned = note.is_some_and(|note| note.turned);
-    let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
-    let from = zero.unwrap_or(if turned { 1. } else { 0. });
     let large = ring.large();
     let ink = if params.holds(id) {
         signal(on, HELD_TEXT)
@@ -410,26 +433,7 @@ fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .child(drawn_name(params, id))
         .children(automation(params, id, on))
         .children(hand_tag(params, id));
-    let marks = if large { marks(p) } else { Vec::new() };
-    let square = div()
-        .relative()
-        .flex_none()
-        .size(px(ring.diameter()))
-        .when(quiet, |d| d.opacity(0.45))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |b, (), w, _| {
-                    ring.paint(b, zero, [from, unit], &marks, on, w);
-                    if others {
-                        orbit(w, b, ring.diameter() * 0.5 + 3., 1.5, VIOLET);
-                    }
-                },
-            )
-            .size_full(),
-        )
-        .children(params.place(id));
-    let dial = centered().w_full().flex_1().child(square);
+    let dial = centered().w_full().flex_1().child(dial(params, slot, on));
     let value = centered()
         .h(px(17.))
         .text_size(px(if large { 14. } else { 12. }))
@@ -447,7 +451,7 @@ fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
     root.child(params.ring_knob(face, id))
 }
 
-fn drawn_name(params: &Parameters, id: u16) -> Div {
+pub(super) fn drawn_name(params: &Parameters, id: u16) -> Div {
     div()
         .min_w_0()
         .truncate()
@@ -460,10 +464,10 @@ const DIAL: f32 = 90.;
 
 /// A knob in a row: its share of the row and what stands beside its ring.
 pub(in crate::effect_panel) struct Slot {
-    id: u16,
+    pub(super) id: u16,
     ring: Ring,
     is_level: bool,
-    width: Option<f32>,
+    pub(super) width: Option<f32>,
     beside: Vec<AnyElement>,
 }
 
@@ -718,7 +722,7 @@ fn field_color(color: u32, quiet: bool) -> Hsla {
     Hsla::from(rgb(color)).opacity(if quiet { 0.45 } else { 1. })
 }
 
-fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
+pub(super) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
     params.dot(id).map(|d| d.flex_none().bg(signal(on, GOLD)))
 }
 
@@ -752,7 +756,7 @@ fn field(background: u32, inset: f32, quiet: bool) -> Div {
         .cursor_pointer()
 }
 
-fn value(params: &Parameters, id: u16, on: bool) -> Div {
+pub(super) fn value(params: &Parameters, id: u16, on: bool) -> Div {
     let also = params.note(id).and_then(|note| note.also.clone());
     let value = div()
         .flex_none()
