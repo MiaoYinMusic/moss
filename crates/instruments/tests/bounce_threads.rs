@@ -10,7 +10,7 @@ use moss_effects::Effect;
 use moss_instruments::{Instrument, wave};
 use moss_project_model::{
     Bpm, Curve, Editor, FileHash, MidiEffect, MidiScore, Motion, Performance, Person, PersonId,
-    PlayNote, TICKS_PER_QUARTER as BEAT, TempoMap, Ticks, TrackKind, Zone,
+    PlayNote, Sound, TICKS_PER_QUARTER as BEAT, TempoMap, Ticks, TrackKind, Zone, ZoneId,
 };
 use std::sync::{
     Arc,
@@ -157,7 +157,9 @@ fn processor(device: Device, sample: &Arc<[f32]>) -> Box<dyn AudioProcessor> {
             let mut zone = Zone::new(FileHash([0; 32]), (sample.len() / 2) as u64);
             zone.reverse = patch != 0;
             let samples = match kind {
-                Instrument::Sampler => vec![(zone, sample.clone())],
+                Instrument::Sampler => {
+                    vec![(Sound::new(ZoneId::from_raw(1), zone), sample.clone())]
+                }
                 _ => vec![],
             };
             let knobs = kind.preset(patch).unwrap();
