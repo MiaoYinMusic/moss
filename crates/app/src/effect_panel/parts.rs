@@ -9,6 +9,8 @@ use moss_effects::{Kind, Unit};
 
 // Only the examples use all of these until a device has its window.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod light;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod look;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod notes;
