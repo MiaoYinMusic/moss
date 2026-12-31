@@ -16,9 +16,6 @@ const MIX: u16 = 8;
 const LISTEN: u16 = 23;
 const DELTA: u16 = 28;
 
-/// Seconds of the song that it listens to.
-const LISTENS: f64 = 5.0;
-
 /// Listens while the song plays, then sets Makeup Gain and turns Auto Gain off, in one step. Call
 /// [`Self::poll`] after each tick.
 pub struct MatchLoudness {
@@ -65,6 +62,9 @@ fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
 }
 
 impl MatchLoudness {
+    /// Of the song, that it listens to.
+    pub const SECONDS: u8 = 5;
+
     pub fn start(
         session: &Session,
         slot: SlotId,
@@ -99,7 +99,7 @@ impl MatchLoudness {
 
     /// From 0 to 1.
     pub fn progress(&self) -> f32 {
-        (self.played / (LISTENS * SAMPLE_RATE)).min(1.0) as f32
+        (self.played / (f64::from(Self::SECONDS) * SAMPLE_RATE)).min(1.0) as f32
     }
 
     /// The new Makeup Gain in dB, as soon as it has heard enough or the song stands still.
