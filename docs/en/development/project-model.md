@@ -18,6 +18,8 @@ An I/O error reading `local` stops the project from opening and keeps the saved 
 
 Changes that 0.2.1 understands keep format 1 so old and new versions can work together. Other changes normally use format 2. For example, 0.2.1 stops at the first track stack. Versions 0.2.2 through 0.2.6 accept format 2 and preserve unknown values. They stop at format 3, used for CLAP plug-ins and build identifiers for plug-ins written by agents. Versions up to 0.2.9 stop at format 4, used for [takes of notes](#take-folders-of-notes).
 
+Format 5 is used when a change writes a `Placement` on a track born as a bus. Creating the stack alone does not need it. Templates check each change against all their parts, since a region can come before its main track. Moss accepts format 5 only in the hidden trial enabled with `MOSS_STACK_MIDI=1`.
+
 If an older version could damage a new field or value when editing the project, raise the format number for that change in `Change::finish` in `change.rs`.
 
 ## Data model
@@ -133,13 +135,25 @@ Built-in instruments and effects run inside Moss. They need no installation and 
 ## Track stacks
 
 - The main track of a Folder Stack has its own kind, `TrackKind::Folder`. It supports only name, color, order, volume, mute, automation and groups.
-- A track’s `STACK` identifies its parent. The parent can be a Folder or any bus. A bus with children appears as a Summing Stack. Without children it becomes an ordinary bus. When the parent disappears, children move up one level in their original order.
+- A track’s `STACK` identifies its parent. The parent can be a Folder or any bus. A bus with children appears as a Summing Stack. A bus with neither children nor regions becomes an ordinary bus. When the parent disappears, children move up one level in their original order.
 - `ORDER` compares only siblings. The Tracks area walks the tree from top to bottom, listing children immediately after their parent. Concurrent moves cannot break up a stack. A bus in a stack relationship always has a row.
 - A track’s **default route** is the first Summing Stack bus going outward, or Stereo Out if none exists. An absent `OUTPUT` follows this route. Concurrent hierarchy changes, undoing moves and deleting buses all use the resulting hierarchy.
 - `OUTPUT` stores an explicit choice, including Stereo Out inside a Summing Stack. Selecting the default clears the field. If the chosen bus disappears, the track follows the default until undo restores the bus. No Output keeps the output disconnected.
 - Moss connects explicit outputs, sends, side chains and instrument output pairs first. It then connects default routes in internal track ID order. If a level would create a cycle, Moss tries the next level out and finally Stereo Out.
 - Both the window and agents go through `Editor` and `Session`. Each operation takes one History row and one undo step. Use ⌘Z for manual edits and History for individual agent edits.
 - Flattening a Folder Stack combines parent and child volume curves using all points from both. Below −20 dB, Moss interpolates by fader travel, so the sum in dB can curve. Where only one of the two moves, the new lines take over its bends. Where both move, they are straight. Moss adds points wherever sampling a segment shows an error over 0.01 dB, down to one tick. Between the samples the error can be a little larger. The fader floor limits very low levels.
+
+### Regions on a main track
+
+This is hidden for now. Set `MOSS_STACK_MIDI=1` to enable it for a trial.
+
+- A MIDI region on the main track of a Summing Stack is stored once. Its `Placement` gives the main track as both `track` and `sound_from`. Every instrument track inside the stack, at any depth, plays it alongside its own regions. If the last subtrack leaves, the region stays visible and silent.
+- `clips_on` gives what lies on a track. `played_on` gives what it plays, `played(id, track)` gives one region as that track plays it, and `all_played` gives each region once per player. `Project::players` finds the instruments in the stack. `Project::layers` holds the played regions by player, with `Clip::above` naming the main track they lie on. These are derived from the song.
+- Plug-in curves are kept and rest while the region lies on the main track. They work again when the region lies on an instrument track. A knob stays where an earlier region of the instrument track has left it, as it would under a copy, and the files for others have it there, too. MIDI controllers, such as the pedal and pitch bend, reach every player.
+- A file with the same recipe is right for every player. Any other older file may stand in only on the track where its instrument is or was. `Project::removed` derives the former track from the deleted slot’s `STRIP`. A template keeps each player’s files and the deleted slots needed to find them.
+- Everyone may add, edit and delete regions on the main track. Everyone may edit their notes even if an alias lies on a friend’s track.
+- Flatten gives the regions to the players below, even when the bus stays. Tracks with instruments of Moss keep aliases of the original notes. If there are none, the person who flattens gets the aliases on their tracks. Each other owner’s tracks share a copy. If an instrument of another owner, or one of Moss, also plays the original notes elsewhere, one would lock them for the other, so the tracks get copies. A track that already plays the other half of a split region gets the original notes, so a held note stays one. Loops set to end at the next region get fixed ends. Flatten is refused when nobody plays the regions. A note added at the same time as Flatten stays in the aliases and is missing from the copies. Nobody is told.
+- A frozen player’s file includes regions from above. Local edits that would change it, including moving it out inside a folder, are refused until it is unfrozen. A friend’s edit that changes the freeze key makes the track play live.
 
 ## Channel strip groups
 

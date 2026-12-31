@@ -214,7 +214,7 @@ Use `read presets` with a slot ID or a built-in device name such as Reverb. Pass
 
 | Action | How to use it |
 | --- | --- |
-| `save_preset` | Saves the sound of `slot` under `name` for this device. If the name exists, the action fails unless you set `replace:true`. Give `category` if the device has categories. Optional `good_for` says what the preset is good for in a few words |
+| `save_preset` | Saves the sound of `slot` under `name` for this device. If the name exists, the action fails unless you set `replace:true`. An instrument whose presets have categories needs a `category`. Effects take none, also if the presets that come with Moss have one. Optional `good_for` says what the preset is good for in a few words |
 | `edit_preset` | Give the `preset` and the name of its `device`, such as Reverb. Give a new `name`, change `starred`, or move the file to the Trash with `delete:true` |
 
 Send `save_preset` and `edit_preset` alone. Preset files are local to the profile and Undo leaves them in place. Ask before replacing a file with `replace:true` or moving one to the Trash. Factory presets can be starred or saved under a new name.

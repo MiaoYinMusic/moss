@@ -605,9 +605,14 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
         press(&mut r, key);
     }
     assert!(files(&r).named(WAVE, "Rubber Floor").unwrap().is_starred);
+    let (tried, before) = (heard(&r, slot), sound(&mut r, slot));
+    assert_ne!(tried.knobs, before.knobs);
     for key in ["ctrl-enter", "down", "enter", "cmd-a"] {
         press(&mut r, key);
     }
+    // The form alone leaves the song as it is.
+    assert!(r.is_shown("preset-ok"));
+    assert_eq!(sound(&mut r, slot), before);
     r.cx.simulate_input("Mine");
     // The arrows choose the category.
     for key in ["down", "down", "up", "enter"] {
@@ -615,7 +620,10 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     }
     let mine = files(&r).named(WAVE, "Mine").unwrap();
     assert_eq!((mine.is_own(), mine.category()), (true, "Lead"));
-    assert_eq!(name(&mut r), "Mine");
+    // The song and the file have what sounded.
+    let now = sound(&mut r, slot);
+    assert_eq!((&now.name[..], &now.knobs), ("Mine", &tried.knobs));
+    assert!(!mine.differs_from(&now));
     // To the own ones, over the favorites.
     press(&mut r, "cmd-f");
     press(&mut r, "cmd-a");
@@ -794,6 +802,44 @@ fn an_own_preset_that_cannot_be_written_says_why_in_the_browser(cx: &mut TestApp
     assert!(!r.is_shown("preset-ok"));
     assert!(said(&mut r).contains(problem.as_str()));
     assert!(r.cx.read(|cx| r.document.read(cx).notices.banner().is_none()));
+}
+
+#[gpui::test]
+fn a_star_that_cannot_be_written_says_why_also_without_the_browser(cx: &mut TestAppContext) {
+    let test = "wave_presets::a_star_that_cannot_be_written_says_why_also_without_the_browser";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, _) = opened(cx);
+    click(&mut r, "preset-name");
+    save_as(&mut r, "Copper");
+    press(&mut r, "escape");
+    assert!(!r.is_shown("search-presets"));
+    // No file can be made where a folder is.
+    let folder = r.parts.profile.folder().join("Presets");
+    let obstruction = folder.join("favorites.new");
+    std::fs::create_dir(&obstruction).unwrap();
+    let reason = std::fs::File::create(obstruction).unwrap_err();
+    let problem = format!("Moss couldn’t save the favorites: {reason}");
+    let banner = |r: &Rig| {
+        r.cx.read(|cx| {
+            let banner = r.document.read(cx).notices.banner();
+            banner.map(|it| it.text.to_string())
+        })
+    };
+    click(&mut r, "star-Copper");
+    let told = banner(&r).unwrap();
+    assert!(told.starts_with(&problem), "{told}");
+    assert!(!files(&r).named(WAVE, "Copper").unwrap().is_starred);
+
+    // The browser has a place for it.
+    r.document.update(r.cx, |w, _| w.notices.dismiss());
+    click(&mut r, "preset-name");
+    assert!(!r.is_shown("preset-problem"));
+    click(&mut r, "star-Copper");
+    assert!(r.is_shown("preset-problem"));
+    assert!(said(&mut r).contains(problem.as_str()));
+    assert_eq!(banner(&r), None);
 }
 
 #[gpui::test]

@@ -1,10 +1,11 @@
 //! Create, move and flatten track stacks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Automated, Bend, Curve, EditError, Editor, Field, MAX_VOLUME_DB, MIN_VOLUME_DB, Motion,
-    StackKind, Ticks, TrackId, TrackKind, Value,
+    Automated, Bend, Clip, ClipId, ClipTarget, Curve, EditError, Editor, Field, Loop,
+    MAX_VOLUME_DB, MIN_VOLUME_DB, Motion, PersonId, SourceId, StackKind, Ticks, TrackId, TrackKind,
+    Value,
 };
 
 impl Editor {
@@ -205,6 +206,7 @@ impl Editor {
                     true
                 }
                 Some(StackKind::Summing) => {
+                    e.hand_down(id)?;
                     let home = e.project.home(id);
                     let members: BTreeSet<_> = e.project.descendants(id).collect();
                     let mut clean = track.volume_db == 0.
@@ -253,6 +255,111 @@ impl Editor {
             }
             Ok(children)
         })
+    }
+
+    /// Gives the regions on a main track to whatever plays them one level down, which can be
+    /// another main track. The tracks of one owner share their notes. The original notes go to
+    /// tracks where everybody can edit them, or else to mine: a note that somebody adds to them
+    /// at the same time is still heard there.
+    fn hand_down(&mut self, main: TrackId) -> Result<(), EditError> {
+        let placed = self.project.placed_on(main).iter();
+        let regions: Vec<_> = placed
+            .filter_map(|place| self.project.clip(place.id).cloned())
+            .collect();
+        if regions.is_empty() {
+            return Ok(());
+        }
+        let mut owners = BTreeMap::<_, Vec<_>>::new();
+        for &child in self.project.subtracks(main) {
+            for strip in self.project.controlled_strips(child) {
+                let is_player = self.find_track(strip)?.kind == TrackKind::Instrument;
+                if is_player || self.project.players(strip).next().is_some() {
+                    let owner = self.project.instrument(strip).and_then(|slot| slot.owner);
+                    owners.entry(owner).or_default().push(strip);
+                }
+            }
+        }
+        let heir = [None, Some(self.me)]
+            .into_iter()
+            .find(|owner| owners.contains_key(owner));
+        if owners.is_empty() {
+            let name = self.find_track(main)?.name.clone();
+            return Err(EditError::NoStackPlayer(name));
+        }
+
+        let ends = self.loops_with_new_neighbours(&regions, owners.values().flatten());
+        self.loop_each("Loop Region", &ends)?;
+        for (owner, strips) in owners {
+            // Without the main track, an instrument with an owner can lock the notes again.
+            let locked = self.played_by_others(&regions, owner);
+            let (mut aliases, mut copies) = (Vec::new(), Vec::new());
+            for track in strips {
+                let other_parts = self.sources_besides(main, track);
+                for clip in &regions {
+                    let is_heir = heir == Some(owner) && !locked.contains(&clip.id);
+                    let to = match is_heir || other_parts.contains(&clip.source) {
+                        true => &mut aliases,
+                        false => &mut copies,
+                    };
+                    to.push(ClipTarget {
+                        clip: clip.id,
+                        track,
+                        start: clip.start,
+                    });
+                }
+            }
+            self.copy_clips(&aliases, true)?;
+            self.copy_clips(&copies, false)?;
+        }
+        let ids: Vec<_> = regions.iter().map(|clip| clip.id).collect();
+        self.delete_clips(&ids)
+    }
+
+    /// The present ends of all loops that go on until the next region and would find another one
+    /// once `regions`, in time order, also lie on these tracks.
+    fn loops_with_new_neighbours<'a>(
+        &self,
+        regions: &[Clip],
+        tracks: impl Iterator<Item = &'a TrackId>,
+    ) -> Vec<(ClipId, Loop)> {
+        let below = tracks.flat_map(|&track| self.project.placed_on(track));
+        let below = below.filter_map(|place| self.project.clip(place.id));
+        let below = below.filter(|clip| {
+            let next = regions.partition_point(|region| region.start <= clip.start);
+            let next = regions.get(next);
+            clip.looped == Loop::UntilNext
+                && clip.repeats_until > clip.end()
+                && next.is_some_and(|region| region.start < clip.repeats_until)
+        });
+        let own = regions.iter().filter(|clip| clip.looped == Loop::UntilNext);
+        own.chain(below)
+            .map(|clip| (clip.id, Loop::Until(clip.repeats_until)))
+            .collect()
+    }
+
+    /// The notes that the instruments of a track play from other regions than those of this main
+    /// track. One can be the other half of a split region, and only the same notes sound on from
+    /// half to half. A region that borrows its instrument is no such half.
+    fn sources_besides(&self, main: TrackId, track: TrackId) -> BTreeSet<SourceId> {
+        let players = std::iter::once(track).chain(self.project.players(track));
+        let played = players.flat_map(|id| self.project.played_on(id));
+        let played = played.filter(|c| c.above != Some(main) && c.sound_from == c.track);
+        played.map(|clip| clip.source).collect()
+    }
+
+    /// Those of the regions with notes that an instrument of somebody else, or of Moss, plays
+    /// elsewhere. If this owner played them, too, one would lock the notes for the other.
+    fn played_by_others(&self, regions: &[Clip], owner: Option<PersonId>) -> BTreeSet<ClipId> {
+        let elsewhere = self.project.clips().filter(|clip| {
+            let instrument = self.project.instrument(clip.sound_from);
+            instrument.is_some_and(|slot| slot.owner != owner)
+        });
+        let theirs: BTreeSet<_> = elsewhere.map(|clip| clip.source).collect();
+        regions
+            .iter()
+            .filter(|clip| { self.project.sources_of(clip) }.any(|s| theirs.contains(&s)))
+            .map(|clip| clip.id)
+            .collect()
     }
 
     fn merge_faders(&mut self, folder: TrackId, id: TrackId) -> Result<(), EditError> {

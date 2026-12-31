@@ -600,7 +600,7 @@ impl Project {
             return;
         }
         let clips = || {
-            self.clips_on(track)
+            self.played_on(track)
                 .filter(|c| !c.muted && c.sound_from == track)
         };
         // The lanes of a pinned region go on: they also move effects behind its file,
@@ -608,7 +608,9 @@ impl Project {
         // get to the instrument.
         let controllers = self.persistent_controllers(clips().filter(|c| c.pinned.is_none()));
         let mut visible = BTreeMap::<_, Vec<_>>::new();
-        for clip in clips() {
+        // Only its own points can be edited there.
+        let own = || clips().filter(|c| c.above.is_none());
+        for clip in own() {
             for c in self.controls(clip.source).iter() {
                 if c.kind.is_parameter() && (clip.source_start..clip.source_end).contains(&c.tick) {
                     visible.entry(c.kind).or_default().push(Point {
@@ -621,7 +623,7 @@ impl Project {
             }
         }
         let mut lanes = BTreeMap::new();
-        for (kind, curve) in self.parameters_of(clips()) {
+        for (kind, curve) in self.parameters_of(own()) {
             let Some((slot, parameter)) = self.resolve_parameter(track, kind) else {
                 continue;
             };

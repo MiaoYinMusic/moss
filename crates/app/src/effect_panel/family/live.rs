@@ -77,7 +77,7 @@ pub trait Ask {
     /// What any effect but an EQ and a Reverb has done since the last time, the oldest first, and
     /// where in the song that was, in quarters. `seen` belongs to the window: it begins at 0, and
     /// the next call wants what this one leaves there. Only the newest 1023 are kept, which is
-    /// five seconds.
+    /// about 5.5 seconds.
     fn slices(&self, _seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
         Vec::new()
     }
