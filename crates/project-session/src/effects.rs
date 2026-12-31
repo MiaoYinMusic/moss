@@ -490,8 +490,8 @@ impl Session {
         controls.map_or(0, |controls| controls.recent_pair(left, right))
     }
 
-    /// What a Compressor, a Gate or a Limiter has done since the `seen` slices that a window
-    /// knows, for its picture over time. See [`moss_effects::Controls::since`].
+    /// What any effect but an EQ and a Reverb has done since the `seen` slices that a window
+    /// knows, and where in the song, for its picture over time. See [`moss_effects::Controls::since`].
     pub fn effect_history(&self, slot: SlotId, seen: u64, into: &mut [EffectSlice]) -> u64 {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.since(seen, into))
