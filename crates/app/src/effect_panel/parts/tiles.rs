@@ -177,13 +177,7 @@ pub(in crate::effect_panel) fn controls(
                 let n = n as u8;
                 placed(tab(layout, n)).child(button(panel, n, it, n == part, cx))
             });
-            let close = centered()
-                .rounded(px(5.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgba(0xffffff0a)))
-                .child(icon(Icon::Close, 16., rgb(INK).into()));
-            let close = named(close, "part-close".into(), t!("Close"));
-            let close = panel.pressed(close, "part-close", cx, |p, _, _, cx| {
+            let close = over::cross(panel, "part-close", cx, |p, cx| {
                 p.show(
                     Open {
                         part: None,

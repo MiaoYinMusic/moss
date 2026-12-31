@@ -130,6 +130,22 @@ pub(super) fn around(focus: &FocusHandle) -> Div {
     nowhere.track_focus(focus)
 }
 
+/// The button that closes a card or the row of a tile.
+pub(super) fn cross(
+    panel: &Panel,
+    key: &'static str,
+    cx: &Context<Panel>,
+    close: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+) -> Stateful<Div> {
+    let face = centered()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(0xffffff0a)))
+        .child(icon(Icon::Close, 16., rgb(INK).into()));
+    let face = named(face, key.into(), t!("Close"));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| close(panel, cx))
+}
+
 impl Panel {
     pub(in crate::effect_panel) fn has_card(&self, card: &'static Card) -> bool {
         let open = self.layers.card.as_ref();
@@ -245,13 +261,7 @@ impl Panel {
         let name = card.name.look_up();
         let params = self.parameters.read(cx);
         let (x, y, wide, high) = layout.preset_places().whole;
-        let close = centered()
-            .rounded(px(5.))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba(0xffffff0a)))
-            .child(icon(Icon::Close, 16., rgb(INK).into()));
-        let close = named(close, "card-close".into(), t!("Close"));
-        let close = self.pressed(close, "card-close", cx, |p, _, _, cx| {
+        let close = cross(self, "card-close", cx, |p, cx| {
             p.close_card(cx);
         });
         let head = placed((12., 8., wide - 52., 24.))

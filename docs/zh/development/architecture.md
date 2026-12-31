@@ -158,7 +158,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 用手画 Arpeggiator 的步骤时，每次移动都发送 `PanelEvent::Draw`，`finished` 之前只有这台电脑会播放。放弃手势时发送 `Undraw`。
 `parts/strikes.rs` 里的 `Strikes` 跟随听到的声音，记下 MIDI 效果的音符：哪些正按着，哪些正在响，以及播放器怎样处理最近 16 个音符中的每一个。它还说明图上显示的是不是示例。
 在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。
-旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。
+旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区，每一行里用 `tiles::knobs` 排旋钮。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。
 一帧之内画不完的图，用 `Alive::ahead` 交出一个 `Job`，结果送到 `Alive::arrive`。同一时间只跑一个，等着的只有最新的数值。预设或对象已经换了，结果就丢掉，所以在新结果到来之前一直画上一次的。
 `Panel::toggle_card` 在主显示区右半边上方打开一张可供选择的 `Card`，关闭之前按键都归它。`Panel::with_menu` 给图里的一个对象加上菜单，用右键或 Control-Return 打开，对象不在了菜单就关闭。
 打击垫（`parts::notes::pad`）和画出来的琴键（`Touch`）按敲击的位置决定力度。`Light` 是敲击后的亮光，0.28 秒熄灭。它没有定时器，亮度由消息里的时间算出。
@@ -169,7 +169,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 分类栏可以上下滚动。820 点宽的窗口用两列预置，其余尺寸用一列。每行显示预置名称、用途（如有）和小图，浏览器在下方时小图为 82 × 21 点，在右侧时为 40 × 21 点。
 分类栏只显示出厂预置用到的分类。Wave Synth 的“保存为…”提供分类选项。
 在共用的浏览器里选中预置后，先在本机试用。按 Esc 或执行撤销可结束试用，历史里不会新增一步。编辑声音会先保留试用中的预置。浏览器关闭时，名称旁的箭头每按一次就载入一个预置。“复原”需要一个可读取且已改动的预置，“保存”还要求它是自己的预置。窗口把保存结果交给浏览器。保存失败时，浏览器会说明原因，保留表单和已输入的名称，方便重试。
-每个窗口都用 `family/homes.rs` 里的 `every_number_has_one_home` 测试。把各个页面、卡片，以及让两个数值换位置的设定交给它。它用中英文检查所有尺寸：每个数值都有控件，不会同时出现两次，看得到的都能用 Tab 选到。
+每个窗口都用 `family/homes.rs` 里的 `every_number_has_one_home` 测试。把各个页面、各块，以及让两个数值换位置的设定交给它。它用中英文检查所有尺寸：每个数值都有控件，不会同时出现两次，看得到的都能用 Tab 选到。`own` 里的数值也算它所调节的旋钮的控件。
 窗口做好后，在 `Family::of` 注册设备。
 用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口，在 Mac 或没有屏幕的 Linux 上都可以。要截中文界面，Linux 上得装有中文字体。每个窗口的图片名称写在自己文件的 `captures::ROWS` 里，`capture.rs` 列出这些文件。
 用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。`effect-family-dynamics`、`effect-family-notes` 和 `effect-family-random` 分别是压缩器、Velocity 和 Randomizer。`effect-family-notice` 是所有人都听到检测信号时的压缩器。`effect-family-tiles`、`-tile`、`-card`、`-thing` 和 `-keyboard` 显示[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)示例：四块、打开的旋钮行、卡片、打击垫的菜单和宽键盘。除 `-thing` 以外都有以 `-low` 结尾的矮窗口。
