@@ -938,6 +938,9 @@ impl Panel {
                 // The song keeps no fractions of them.
                 p.set_whole();
             }
+            if family.is_none() {
+                p.set_framed();
+            }
             data.sync_parameters(&mut p);
             p
         });

@@ -162,6 +162,10 @@ impl Panel {
         !self.at_numbers.others.is_empty()
     }
 
+    pub(super) fn hands_of_others(&self) -> impl Iterator<Item = u16> {
+        self.at_numbers.others.keys().copied()
+    }
+
     /// The numbers with a hand of somebody else, among those that `draw` has a control for.
     pub(super) fn hands_in(&self, draw: impl FnOnce(), cx: &App) -> BTreeSet<u16> {
         let device = self.parameters.read(cx);
