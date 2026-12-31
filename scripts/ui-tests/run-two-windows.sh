@@ -134,6 +134,9 @@ class Player:
             env["MOSS_DRIVE_APPLE_AU"] = env["MOSS_DRIVE_APPLE_AU"] or "1"
         if server_story or Path(story).name == "everything.py":
             env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
+        # Only so does Moss know the instrument that is not finished.
+        if Path(story).name == "wave-synth.py":
+            env["MOSS_WAVE_SYNTH"] = "1"
         language = os.getenv("MOSS_DRIVE_LANGUAGE")
         if self.name == "anna":
             language = {"languages.py": "zh-Hans",

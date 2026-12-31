@@ -1,6 +1,5 @@
 use moss_effects::{Effect, Kind, Parameter};
 use moss_instruments::Instrument;
-use moss_instruments::wave::{Part, SOURCES, TARGETS, pair, pair_parameters};
 use moss_project_session::{MidiEffect, midi_parameters};
 use std::fmt::Write;
 
@@ -39,28 +38,14 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
             writeln!(table).unwrap();
         }
     };
-    for i in Instrument::ALL {
+    for i in Instrument::known() {
         add(i.name(), i.parameters());
     }
-    // Each pair of a source and a target has its places in these two lists and the same ranges.
-    let ends = [(0, 0), (SOURCES.len() - 1, TARGETS.len() - 1)];
-    let ends = ends.map(|(source, target)| pair(source, target, Part::Amount));
-    let pairs = pair_parameters().iter().filter(|p| {
-        let is_part = |first| (first..first + 3).contains(&p.id);
-        ends.into_iter().any(is_part)
-    });
-    add("Wave Synth pairs", &pairs.copied().collect::<Vec<_>>());
     for e in Effect::ALL {
         add(e.name(), e.parameters());
     }
     for m in MidiEffect::ALL {
         add(m.name(), midi_parameters(m));
-    }
-    for (n, source) in SOURCES.iter().enumerate() {
-        writeln!(table, "source {n} {source}").unwrap();
-    }
-    for (n, target) in TARGETS.iter().enumerate() {
-        writeln!(table, "target {n} {target}").unwrap();
     }
     let hash = table.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
@@ -75,5 +60,5 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
         }
     }
     assert_eq!(lines.next(), None, "extra parameter after {device}");
-    assert_eq!(hash, 0xa5ca69aff0b648c9);
+    assert_eq!(hash, 0x8b8ba421f5dcd056);
 }

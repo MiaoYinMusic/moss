@@ -436,11 +436,12 @@ mod tests {
     }
     #[test]
     fn read_explains_how_to_check_an_edit() {
+        assert!(!tools().to_string().contains("Wave Synth"));
         let read = &tools()["tools"][1];
         assert_eq!(read["name"], "read");
         assert_eq!(read["inputSchema"]["properties"]["take"]["minimum"], 1);
         check_arguments("read", &json!({"kind":"audio","unused":true})).unwrap();
-        let search = json!({"kind":"presets","slot":"Wave Synth","category":"Bell","search":"ice"});
+        let search = json!({"kind":"presets","slot":"EQ","category":"Voice","search":"air"});
         check_arguments("read", &search).unwrap();
         assert!(
             read["description"]

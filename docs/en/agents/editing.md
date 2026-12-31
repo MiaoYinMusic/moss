@@ -113,7 +113,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 
 | What to change | Actions and arguments |
 | --- | --- |
-| Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Wave Synth, Drums and Sampler. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
+| Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Drums and Sampler. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
 | Track stack | Give `create_track_stack` a list of `tracks`, a `kind` (`folder` or `summing`) and, if you like, a `name` and a `colour` (`#RRGGBB`). Use `flatten_track_stack` to unpack a stack or `convert_folder_stack` to turn a Folder Stack into a Summing Stack. Both take the main track as `track`. In `move_tracks`, set `stack` to the destination stack or `null` for the top level. Duplicating or deleting a main track includes all subtracks. The `tracks` field in the `delete_track` reply lists every deleted track |
 
 - Give `set_strip`, `set_output`, `add_send`, `add_effect`, `delete_track` and `duplicate_track` either `track` or `tracks`.
@@ -195,7 +195,7 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 
 ### Wave Synth
 
-The Wave Synth has 40 wavetables and moves its own knobs. “Synth” is always the older instrument. In a Moss without the Wave Synth, its track is silent.
+The Wave Synth is not finished. Only a Moss that was started with `MOSS_WAVE_SYNTH=1` offers it and these actions. “Synth” is always the older instrument.
 
 | Action | What it does |
 | --- | --- |
@@ -203,12 +203,13 @@ The Wave Synth has 40 wavetables and moves its own knobs. “Synth” is always 
 | `draw_lfo` | Gives `lfo` 1 to 4 a ready `shape`, or a cycle of 1 to 16 `points` with `time`, `level` and `curve`. The points replace the old ones |
 | `move_effect_inside` | Puts one of the seven effects inside the instrument at a `position` from 1 to 7. The reply lists the new order |
 
+- A preset also brings the modulations and the names of the macros, and `macro_names` in the same action comes on top of it. The replies of `add_effect` and `set_effect` list only the knobs that you gave, because a preset sets hundreds.
 - All other knobs are in `set_effect`, such as `{"Osc A Table":"Glass","Filter On":"On"}`. Its `macro_names` names the four macros, as in `{"Macro 1":"Wobble"}`. Knobs and modulations keep the names Macro 1 to Macro 4 for you.
 - Curves on an amount use the name of the modulation as `knob`: `{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`.
 
 ### Presets
 
-Use `read presets` with a slot ID or a built-in device name such as Reverb. Pass a listed `name`, including a preset saved by the person, as `preset` in `add_track`, `add_effect`, `replace_effect` or `set_effect`. It replaces the whole sound, for a Wave Synth with its modulations and the names of the macros. `knobs` in the same action come on top of it, and so do the `macro_names` of `set_effect`. In `set_effect`, curves stay. `replace_effect` makes a new slot without them. A Sampler preset has the knobs but no samples, so the zones of the slot stay, too. A misspelt name brings up the three closest ones. For a Wave Synth, the replies of `add_effect` and `set_effect` list only the knobs that you gave, because a preset sets hundreds.
+Use `read presets` with a slot ID or a built-in device name such as Reverb. Pass a listed `name`, including a preset saved by the person, as `preset` in `add_track`, `add_effect`, `replace_effect` or `set_effect`. It replaces the whole sound. `knobs` in the same action come on top of it. In `set_effect`, curves stay. `replace_effect` makes a new slot without them. A Sampler preset has the knobs but no samples, so the zones of the slot stay, too. A misspelt name brings up the three closest ones.
 
 | Action | How to use it |
 | --- | --- |

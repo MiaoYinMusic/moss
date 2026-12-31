@@ -5,6 +5,7 @@ use moss_sound_kit::{
     Unit::{self, *},
     choice, percent, range,
 };
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::{drums, sampler, wave};
 
@@ -15,6 +16,15 @@ pub enum Instrument {
     Drums = 1,
     Sampler = 2,
     WaveSynth = 3,
+}
+
+/// While the Wave Synth is not finished, only somebody who asks for it can see it. Without
+/// that, this version treats it as an older one does.
+static WAVE_SYNTH: AtomicBool = AtomicBool::new(false);
+
+/// Stays until Moss quits.
+pub fn offer_wave_synth() {
+    WAVE_SYNTH.store(true, Relaxed);
 }
 
 const fn knob(
@@ -242,13 +252,21 @@ const PATCHES: &[Patch] = &[
     ),
 ];
 impl Instrument {
-    /// In the order of the menus.
-    pub const ALL: [Self; 4] = [Self::Synth, Self::WaveSynth, Self::Drums, Self::Sampler];
+    pub const ALL: [Self; 4] = [Self::Synth, Self::Drums, Self::Sampler, Self::WaveSynth];
+    /// Those that menus and agents offer and that a song can play.
+    pub fn known() -> &'static [Self] {
+        let all = &Self::ALL;
+        if WAVE_SYNTH.load(Relaxed) {
+            all
+        } else {
+            &all[..3]
+        }
+    }
     pub fn number(self) -> u16 {
         self as u16
     }
     pub fn from_number(n: u16) -> Option<Self> {
-        Self::ALL.into_iter().find(|it| it.number() == n)
+        Self::known().get(n as usize).copied()
     }
     pub fn name(self) -> &'static str {
         ["Synth", "Drums", "Sampler", "Wave Synth"][self as usize]

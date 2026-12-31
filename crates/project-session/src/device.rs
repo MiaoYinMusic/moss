@@ -50,6 +50,7 @@ pub enum FactoryDevice {
 const WAVE_SYNTH: FactoryDevice = FactoryDevice::Instrument(Instrument::WaveSynth);
 
 impl FactoryDevice {
+    /// Also those that Moss does not offer yet.
     pub fn all() -> impl Iterator<Item = Self> {
         Effect::ALL
             .iter()
@@ -57,6 +58,14 @@ impl FactoryDevice {
             .map(Self::Fx)
             .chain(MidiEffect::ALL.into_iter().map(Self::Midi))
             .chain(Instrument::ALL.into_iter().map(Self::Instrument))
+    }
+
+    /// Those that menus and agents offer and that a song can play. See [`Instrument::known`].
+    pub fn known() -> impl Iterator<Item = Self> {
+        Self::all().filter(|device| match device {
+            Self::Instrument(instrument) => Instrument::known().contains(instrument),
+            _ => true,
+        })
     }
 
     pub fn of(device: &Device) -> Option<Self> {
@@ -69,7 +78,7 @@ impl FactoryDevice {
     }
 
     pub fn named(name: &str) -> Option<Self> {
-        Self::all().find(|device| device.name().eq_ignore_ascii_case(name))
+        Self::known().find(|device| device.name().eq_ignore_ascii_case(name))
     }
 
     pub fn name(self) -> &'static str {

@@ -185,7 +185,7 @@ mod tests {
         use crate::mixer::channel_strip::StripEvent;
         use crate::presenters::{mixing::Mixing, support::Rig};
         use moss_project_model::TrackId;
-        use moss_project_session::{Effect, Instrument};
+        use moss_project_session::Effect;
 
         let mut rig = Rig::new("Sam");
         cx.update(|cx| {
@@ -194,9 +194,7 @@ mod tests {
             let catalog = library.catalog.read(cx).clone();
             assert_eq!(
                 catalog.choices.len(),
-                Effect::ALL.len()
-                    + Instrument::ALL.len()
-                    + moss_project_model::MidiEffect::ALL.len()
+                Effect::ALL.len() + 3 + moss_project_model::MidiEffect::ALL.len()
             );
             for (choice, &effect) in catalog.choices.iter().zip(Effect::ALL) {
                 assert_eq!(choice.built_in, Some(effect));

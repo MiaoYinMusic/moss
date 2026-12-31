@@ -341,6 +341,7 @@ fn both_people_get_the_pitches_of_the_per_key_preset_that_wins() {
 /// Only one of the two says which source turns the amount up.
 #[test]
 fn both_people_get_a_modulation_as_the_preset_that_wins_has_it() {
+    moss_project_session::offer_wave_synth();
     let rig = Rig::new("Mei");
     let presets = rig.instrument_presets();
     let ours = presets.named(WAVE, "Rubber Floor").unwrap();

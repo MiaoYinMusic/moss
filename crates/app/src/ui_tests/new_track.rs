@@ -664,7 +664,7 @@ fn rig_with_plugins<'a>(folder: &support::TempFolder, cx: &'a mut TestAppContext
     cx.update(|cx| plugins_tab::share(library, cx));
     let r = Rig::new(cx);
     // They all have room in the browser, also in an empty song.
-    r.cx.simulate_resize(size(px(1440.0), px(1060.0 + BELOW_TITLE_ROW)));
+    r.cx.simulate_resize(size(px(1440.0), px(1000.0 + BELOW_TITLE_ROW)));
     r
 }
 
@@ -786,13 +786,7 @@ fn the_browser_lists_each_instrument_once(cx: &mut TestAppContext) {
     let mut r = rig_with_plugins(&folder, cx);
     r.open_cards(Place::Dialog);
     r.open_browser();
-    let own = [
-        "menu-Empty",
-        "menu-Synth",
-        "menu-Wave Synth",
-        "menu-Drums",
-        "menu-Sampler",
-    ];
+    let own = ["menu-Empty", "menu-Synth", "menu-Drums", "menu-Sampler"];
     let others = ["menu-Concert Grand", "menu-Limiter", "menu-Strings"];
     let order = r.order(&[&own[..], &others[..]].concat());
     assert!(order.is_sorted(), "{order:?}");
@@ -805,7 +799,7 @@ fn the_browser_lists_each_instrument_once(cx: &mut TestAppContext) {
     assert_eq!(r.order(&others), before);
     r.press("escape", false);
     r.open_browser();
-    let order = r.order(&own);
+    let order = r.order(&["menu-Empty", "menu-Synth", "menu-Drums", "menu-Sampler"]);
     assert!(order.is_sorted(), "{order:?}");
     let order = r.order(&["menu-Sampler", "menu-Strings", "menu-Concert Grand"]);
     assert!(order.is_sorted(), "{order:?}");
@@ -1701,7 +1695,7 @@ fn the_browser_leaves_its_field_free(cx: &mut TestAppContext) {
             assert!(browser.right() <= window.width);
             assert!(r.is_shown("menu-Sampler"), "{place:?} {height}");
             // The marked row stays in view at any height.
-            for _ in 0..9 {
+            for _ in 0..8 {
                 r.press("down", false);
             }
             r.frames();

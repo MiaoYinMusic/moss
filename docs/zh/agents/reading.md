@@ -119,7 +119,7 @@
 
 项目记住每个插槽最后载入的预置名称，写在 `preset` 里。0.2.14 及以前的 Moss 换预置时不改这个名称，所以旋钮和某个自带预置完全一样时，以那个预置为准。`edited:true` 表示和本机这个名称的预置有不同，`knobs` 列出不同的旋钮。别人可能有另一个同名的声音，所以在共享项目里，这不一定表示有人改过。本机没有这个预置或读不了它时，`preset_note` 会说明，`knobs` 列出与默认值不同的旋钮。插槽没有预置名称时，Moss 给出要改的旋钮最少的自带预置，而且至少要比默认设置少改两个，因为只差一个旋钮时，它的数值更说明问题。Arpeggiator 里画好的一行也算一个旋钮。
 
-Wave Synth 另有 `modulations`，每个调制一行，如 `"LFO 1 to Filter Cutoff: 40 %, both ways, via Mod Wheel"`。调制量有曲线时写 `follows a curve`。有人给宏起过名字时，名字在 `macro_names` 里。手绘 LFO 里关着的点不列出。
+Wave Synth（[目前还不提供](editing.md#wave-synth)）另有 `modulations`，每个调制一行，如 `"LFO 1 to Filter Cutoff: 40 %, both ways, via Mod Wheel"`。调制量有曲线时写 `follows a curve`。有人给宏起过名字时，名字在 `macro_names` 里。手绘 LFO 里关着的点不列出。
 
 自带乐器和效果器的 `preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。外部插件用 `set_parameter` 改参数。AU、VST3 和 CLAP 每个插槽最多列 100 个旋钮，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因。Wave Synth 因为被更新版本的 Moss 改过而不发声时，也是这样。属于别人时 `owner` 是所有者。
 

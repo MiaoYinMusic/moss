@@ -121,7 +121,7 @@ impl Catalog {
         match found.as_slice() {
             [device] => Ok((*device).clone()),
             [] => {
-                let built_in = FactoryDevice::all()
+                let built_in = FactoryDevice::known()
                     .map(FactoryDevice::name)
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -539,7 +539,7 @@ fn index(
     }
 }
 
-/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Wave Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
+/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
 /// Returns supplied knobs by slot, and with a preset also those that differ from the default or that a curve moves. Read knobs with slot set to a built-in name for defaults before inserting.

@@ -12,7 +12,7 @@ mod musical_input;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all};
 use moss_project_model::{Bars, Clock, Editor, Person, PersonId, Project, Ticks, TrackKind};
-use moss_project_session::{FactoryDevice, Instrument, Session};
+use moss_project_session::{Effect, FactoryDevice, Session};
 use musical_input::{Length, Pitch, Position};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1463,68 +1463,23 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     assert_eq!(rig.project().slot(slot).unwrap().state, before);
 }
 
-/// What only a Wave Synth has.
-fn wave_synth_requests(seed: u64, counts: &mut Counts) {
-    use moss_project_session::instrument_presets::Sound;
-    use moss_project_session::wave_synth::{self, Part, SOURCES, TARGETS, pair};
-
-    let mut r = Random(seed);
+/// Presets are files, so no step takes them back.
+fn preset_requests(seed: u64, counts: &mut Counts) {
+    const ALL: [Effect; 3] = [Effect::Gain, Effect::Reverb, Effect::Eq];
+    let effect = ALL[Random(seed).next(ALL.len())];
+    let device = FactoryDevice::Fx(effect);
     let mut rig = Rig::new("Band");
     let mut desk = ActionRunner::new("Band");
-    let add = json!({"do":"add_track","kind":"instrument","instrument":"Wave Synth","name":"Lead"});
-    let slot = counts.send(&mut desk, &mut rig, add)["done"][0]["slot"].clone();
-    let id = {
-        let lead = rig.project().strips_in_order();
-        let lead = lead.iter().find_map(|t| rig.project().instrument(t.id));
-        lead.unwrap().id
-    };
-    let sound = |rig: &Rig| Sound::of(rig.project(), rig.project().slot(id).unwrap());
-    let is_undone = |desk: &mut ActionRunner, rig: &mut Rig, answer: &Value, before: &Sound| {
-        let changed = sound(rig);
-        desk.undo(rig, answer["step"].as_u64().unwrap()).unwrap();
-        *before == sound(rig) && changed != *before
-    };
-
-    let to = (r.next(SOURCES.len()), r.next(TARGETS.len()));
-    let knob = Instrument::WaveSynth.parameter(pair(to.0, to.1, Part::Amount));
-    let (source, target) = knob.unwrap().name.split_once(" to ").unwrap();
-    let amount = 1 + r.next(100) as i32;
-    let before = sound(&rig);
-    let action = json!({"do":"modulate","slot":slot,"source":source,"target":target,
-        "amount":amount,"both":r.next(2) == 1});
-    let answer = counts.send(&mut desk, &mut rig, action);
-    let all = wave_synth::modulations(rig.project(), id);
-    let is_it = |it: &&wave_synth::Modulation| (it.source, it.target) == to;
-    assert_eq!(all.iter().find(is_it).unwrap().amount, amount as f64);
-    assert!(is_undone(&mut desk, &mut rig, &answer, &before));
-
-    let count = 1 + r.next(16);
-    let points: Vec<_> = (0..count)
-        .map(|n| json!({"time":n * 6,"level":r.next(101),"curve":r.next(201) as i32 - 100}))
-        .collect();
-    let lfo = r.next(4);
-    let action = json!({"do":"draw_lfo","slot":slot,"lfo":lfo + 1,"points":points});
-    let answer = counts.send(&mut desk, &mut rig, action);
-    let drawn = wave_synth::lfo_points(rig.project(), id, lfo).len();
-    assert_eq!(drawn, count);
-    assert!(is_undone(&mut desk, &mut rig, &answer, &before));
-
-    // All but the last place, so it is another one.
-    let place = 1 + r.next(6);
-    let action = json!({"do":"move_effect_inside","slot":slot,"effect":"Reverb","position":place});
-    let answer = counts.send(&mut desk, &mut rig, action);
-    assert_eq!(answer["done"][0]["effects"][place - 1], "Reverb");
-    assert!(is_undone(&mut desk, &mut rig, &answer, &before));
-
-    let save = json!({"do":"save_preset","slot":slot,"name":"Mine","category":"Pad"});
-    counts.send(&mut desk, &mut rig, save);
-    let star = json!({"do":"edit_preset","device":"Wave Synth","preset":"Mine","starred":true});
-    counts.send(&mut desk, &mut rig, star);
-    let mine = rig
-        .instrument_presets()
-        .named(FactoryDevice::Instrument(Instrument::WaveSynth), "Mine")
-        .unwrap();
-    assert!(mine.is_starred && mine.category() == "Pad");
+    for action in [
+        json!({"do":"add_track","kind":"audio","name":"Voice"}),
+        json!({"do":"add_effect","track":"Voice","effect":device.name()}),
+        json!({"do":"save_preset","slot":"s1","name":"Mine","good_for":"Verses"}),
+        json!({"do":"edit_preset","device":device.name(),"preset":"Mine","starred":true}),
+    ] {
+        counts.send(&mut desk, &mut rig, action);
+    }
+    let mine = rig.instrument_presets().named(device, "Mine").unwrap();
+    assert!(mine.is_starred && mine.good_for() == "Verses");
 }
 
 #[test]
@@ -1538,7 +1493,7 @@ fn random_requests() {
     for seed in seed_range(n) {
         counts.add(recordings(seed));
         plugin_requests(seed, &mut counts);
-        wave_synth_requests(seed, &mut counts);
+        preset_requests(seed, &mut counts);
     }
     println!("{} requests, {} refused", counts.requests, counts.failed);
     for action in all() {

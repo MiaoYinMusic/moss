@@ -66,6 +66,11 @@ fn main() -> ExitCode {
     // Scanning and loading plugins start this same executable as a child process.
     moss_plugin_host::run_child_if_requested();
 
+    // The Wave Synth is not finished. Who tries it with a song must keep to this version.
+    if std::env::var_os("MOSS_WAVE_SYNTH").is_some_and(|value| value == "1") {
+        moss_project_session::offer_wave_synth();
+    }
+
     if std::env::args_os().nth(1).is_some_and(|a| a == "mcp") {
         return agents::mcp::run();
     }

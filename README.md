@@ -88,7 +88,7 @@ Some texts are English in both languages:
 
 In the start window, type a name under **New Project** and click **Create**.
 
-- **For keys**, press `⌥⌘S` to add a software instrument track. If the inspector is hidden, press `I`. Click **Instrument** on the channel strip. Choose **Synth**, **Wave Synth**, **Drums**, **Sampler** or an Audio Unit, VST3 or CLAP instrument. The menu adds the format to duplicate names. Play a MIDI keyboard or press `⌘K` to use the computer keyboard. If you played along without pressing `R`, press `⇧R` to keep the part.
+- **For keys**, press `⌥⌘S` to add a software instrument track. If the inspector is hidden, press `I`. Click **Instrument** on the channel strip. Choose **Synth**, **Drums**, **Sampler** or an Audio Unit, VST3 or CLAP instrument. The menu adds the format to duplicate names. Play a MIDI keyboard or press `⌘K` to use the computer keyboard. If you played along without pressing `R`, press `⇧R` to keep the part.
 - **For vocals**, press `⌥⌘A` to add an audio track. Pick your interface in **Settings → Audio** and an input in the top slot of the channel strip. Press `⌃R` to enable recording on the selected track. Arm several tracks with different inputs to record together. Press `⌃I` or click **I** on the track header or strip to hear yourself through the effects during playback. Wear headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
@@ -205,7 +205,7 @@ To duck a bass line, open **Compressor** on Bass and choose the kick under **Sid
 
 ## Working together
 
-Both Macs play the built-in instruments locally. Either person can edit notes, presets, automation and sample zones. Drag files or audio regions onto Sampler. To play slices from C1 up, right-click a region and choose **Convert to New Sampler Track · Hits** or **Convert to New Sampler Track · Flex Markers**. Slices keep the original start and loops. Moss mutes the original region. Undo restores it. Exports and measurements flag regions with missing samples. Bounce in Place keeps those sources intact.
+Both Macs play the three built-in instruments locally. Either person can edit notes, presets, automation and sample zones. Drag files or audio regions onto Sampler. To play slices from C1 up, right-click a region and choose **Convert to New Sampler Track · Hits** or **Convert to New Sampler Track · Flex Markers**. Slices keep the original start and loops. Moss mutes the original region. Undo restores it. Exports and measurements flag regions with missing samples. Bounce in Place keeps those sources intact.
 
 This is how the sound of a plug-in instrument reaches the other Mac.
 
@@ -275,7 +275,7 @@ Moss is written in Rust with GPUI. Each plug-in instance runs in its own process
 | `moss-midi-input` | CoreMIDI keyboard and controller input |
 | `moss-time-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
-| `moss-instruments` | The built-in Synth, Wave Synth, Drums and Sampler |
+| `moss-instruments` | The built-in Synth, Drums and Sampler |
 | `moss-sound-kit` | Parameters that built-in instruments and effects share, and the envelopes and filter of the Synth |
 | `moss-ui-kit` | Controls, icons and drawing tools of the window, and its languages |
 | `moss-actions` | Agent actions that use the same editing operations as the UI |

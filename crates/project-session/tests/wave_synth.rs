@@ -26,6 +26,7 @@ use moss_project_session::{
     AutomationMode, BounceRange, BounceResult, BounceSource, ExportOptions, FactoryDevice,
     FileFormat, FileKind, FileRate, Format, FreezeState, Instrument, NameTemplate, Normalize,
     RegionSound, Session, SharingStatus, SlotStatus, built_in_parameters, modulations,
+    offer_wave_synth,
 };
 use support::{Rig, difference, effect, peak, until};
 
@@ -35,6 +36,7 @@ const UPDATE: &str = "Update Moss to use “Wave Synth”.";
 
 /// A bar of notes on a Wave Synth.
 fn lead(rig: &mut Rig) -> (TrackId, SlotId) {
+    offer_wave_synth();
     let track = rig
         .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
         .unwrap();
@@ -229,6 +231,7 @@ fn a_curve_that_is_switched_off_is_not_told() {
 
 /// Anna shares her song, and Ben joins it.
 fn together() -> (Rig, Rig) {
+    offer_wave_synth();
     let [mut a, mut b] = [Rig::new("Anna"), Rig::without_project("Ben")];
     a.share().unwrap();
     a.until("Anna can copy the invitation", |a| {
@@ -473,6 +476,7 @@ fn an_unknown_point_keeps_its_value() {
 /// The same notes twice: with a table that only a curve chooses, and with one on the knob.
 fn on_a_curve_and_fixed(table: f64, play: fn(&mut Rig, TrackId) -> Vec<f32>) -> [Vec<f32>; 2] {
     let mut rig = Rig::new("Anna");
+    offer_wave_synth();
     let track = rig
         .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
         .unwrap();
@@ -950,6 +954,7 @@ fn two_people_assign_two_pairs_and_keep_both() {
 /// one. It ends as one of them has it, and no mixture: also by a knob in a hand, and by Cmd-Z.
 #[test]
 fn a_modulation_ends_as_somebody_has_it() {
+    offer_wave_synth();
     let editor = |(number, name): (u128, &str)| {
         Editor::in_memory(Person {
             id: PersonId::from_raw(number),
@@ -1102,6 +1107,7 @@ fn a_move_without_room_renumbers() {
 
 #[test]
 fn a_modulation_on_a_curve_has_a_name() {
+    offer_wave_synth();
     let mut rig = Rig::new("Anna");
     let track = rig
         .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
@@ -1127,6 +1133,7 @@ fn a_modulation_on_a_curve_has_a_name() {
 /// How a song with a note of half a second sounds in a file, and how its track does when it
 /// is frozen.
 fn files(knobs: &[(u16, Option<f64>)]) -> [Vec<f32>; 2] {
+    offer_wave_synth();
     let mut rig = Rig::new("Anna");
     let track = rig
         .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))

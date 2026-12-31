@@ -169,28 +169,37 @@ impl Rig<'_> {
     }
 }
 
-/// Runs a test of the window again in a process for each language, because a process has only
-/// one. Returns whether this is such a process.
-pub(super) fn in_each(test: &str, languages: &[&str]) -> bool {
-    in_each_language(&format!("ui_tests::{test}"), languages)
+/// Runs a test again in a process for each language, because a process has only one. Returns
+/// whether this is such a process.
+pub(crate) fn in_each_language(test: &str, languages: &[&str]) -> bool {
+    in_own_process("MOSS_TEST_LANGUAGE", test, languages)
 }
 
-/// The same for a test anywhere, with the path of its module.
-pub(crate) fn in_each_language(test: &str, languages: &[&str]) -> bool {
-    const CHILD: &str = "MOSS_TEST_LANGUAGE";
-    if let Ok(language) = std::env::var(CHILD) {
+/// The same for a test of the window where the Wave Synth is offered: the other tests must not
+/// see it.
+pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
+    let test = format!("ui_tests::{test}");
+    let is_there = in_own_process("MOSS_TEST_WAVE_SYNTH", &test, languages);
+    if is_there {
+        moss_project_session::offer_wave_synth();
+    }
+    is_there
+}
+
+fn in_own_process(child: &str, test: &str, languages: &[&str]) -> bool {
+    if let Ok(language) = std::env::var(child) {
         assert!(words::start(&language));
         return true;
     }
     for language in languages {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
             .args([test, "--exact"])
-            .env(CHILD, language)
+            .env(child, language)
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&child.stdout);
+        let said = String::from_utf8_lossy(&done.stdout);
         assert!(
-            child.status.success() && said.contains("1 passed"),
+            done.status.success() && said.contains("1 passed"),
             "{language}: {said}"
         );
     }
@@ -204,6 +213,9 @@ fn close(a: f64, b: f64) {
 /// The list has room for tables of later versions, which nobody can choose here.
 #[gpui::test]
 fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
+    if !has_wave_synth("automation::the_top_of_the_lane_is_the_last_table", &["en"]) {
+        return;
+    }
     let mut r = Rig::new(cx);
     let table = Automated::Knob(r.wave_synth(), 4101);
     r.press("a", false);
@@ -233,6 +245,12 @@ fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
 /// another knob stop at the last table that is known here.
 #[gpui::test]
 fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::copied_points_keep_the_tables_of_a_newer_moss",
+        &["en"],
+    ) {
+        return;
+    }
     let mut r = Rig::new(cx);
     let slot = r.wave_synth();
     let [table, cutoff] = [4101, 4202].map(|id| Automated::Knob(slot, id));
@@ -278,6 +296,12 @@ fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
 /// in one of them only.
 #[gpui::test]
 fn copied_points_keep_a_later_item_only_in_the_same_menu(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::copied_points_keep_a_later_item_only_in_the_same_menu",
+        &["en"],
+    ) {
+        return;
+    }
     let mut r = Rig::new(cx);
     let slot = r.wave_synth();
     let [lfo_1, lfo_2, play_mode] = [4404, 4504, 4002].map(|id| Automated::Knob(slot, id));
@@ -306,6 +330,12 @@ fn copied_points_keep_a_later_item_only_in_the_same_menu(cx: &mut TestAppContext
 /// Two of 128 places lie closer together than a drawn curve may be from the hand.
 #[gpui::test]
 fn the_pencil_keeps_each_table_that_the_hand_has_chosen(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::the_pencil_keeps_each_table_that_the_hand_has_chosen",
+        &["en"],
+    ) {
+        return;
+    }
     let mut r = Rig::new(cx);
     let table = Automated::Knob(r.wave_synth(), 4101);
     r.press("a", false);
@@ -338,7 +368,7 @@ fn the_pencil_keeps_each_table_that_the_hand_has_chosen(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
-    if !in_each(
+    if !has_wave_synth(
         "automation::an_amount_has_a_name_everywhere",
         &["en", "zh-Hans"],
     ) {

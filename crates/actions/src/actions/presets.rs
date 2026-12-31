@@ -137,7 +137,7 @@ impl PresetWork {
             Self::Edit(edit) => {
                 let device = edit.device.trim();
                 let device = FactoryDevice::named(device).ok_or_else(|| {
-                    let names = FactoryDevice::all().map(|it| it.name().to_owned());
+                    let names = FactoryDevice::known().map(|it| it.name().to_owned());
                     Problem::new(format!(
                         "There is no device “{device}”. Try {}.",
                         nearest(device, names)

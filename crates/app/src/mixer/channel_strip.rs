@@ -2781,7 +2781,7 @@ mod tests {
             }
         );
         click(cx, "Instrument");
-        for _ in moss_project_session::Instrument::ALL {
+        for _ in moss_project_session::Instrument::known() {
             cx.simulate_keystrokes("down");
         }
         cx.simulate_keystrokes("down down right left right down up enter");
@@ -2945,30 +2945,6 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    /// Who is used to typing the name of the old one still gets it.
-    #[gpui::test]
-    fn the_wave_synth_stands_below_the_synth_and_does_not_take_its_name(cx: &mut TestAppContext) {
-        use moss_project_session::Instrument::{Drums, Sampler, Synth, WaveSynth};
-        let (view, cx) = setup(cx, 5);
-        let mut events = cx.events(&view);
-        view.update(cx, |v, cx| v.set_catalog(Rc::default(), cx));
-        let mut chosen = |text: &str, keys: &str, cx: &mut VisualTestContext| {
-            click(cx, "Instrument");
-            cx.simulate_input(text);
-            cx.simulate_keystrokes(keys);
-            match events.try_recv() {
-                Ok(StripEvent::AddPlugin { choice, .. }) => choice.native,
-                _ => None,
-            }
-        };
-        for (n, kind) in (0..).zip([Synth, WaveSynth, Drums, Sampler]) {
-            let keys = "down ".repeat(n) + "enter";
-            assert_eq!(chosen("", &keys, cx), Some(kind));
-        }
-        assert_eq!(chosen("Synth", "enter", cx), Some(Synth));
-        assert_eq!(chosen("wave", "enter", cx), Some(WaveSynth));
     }
 
     #[gpui::test]

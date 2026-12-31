@@ -113,7 +113,7 @@
 
 | 要改的 | 操作和参数 |
 | --- | --- |
-| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Wave Synth、Drums、Sampler。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
+| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
 | Track Stack | 用 `create_track_stack` 创建堆栈，给 `tracks`、`kind`（`folder` 或 `summing`），还可以给 `name` 和 `colour`（`#RRGGBB`）。`flatten_track_stack` 展平，`convert_folder_stack` 把文件夹堆栈转换为总和堆栈，两个都给主轨道的 `track`。`move_tracks` 的 `stack` 指定放进哪个堆栈，`null` 是最外面一层。复制或删除主轨道时包含所有子轨道。`delete_track` 的 `tracks` 列出所有删除的轨道 |
 
 - `set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。
@@ -195,7 +195,7 @@
 
 ### Wave Synth
 
-Wave Synth 有 40 个波表，能推动自己的旋钮。“Synth”始终是原来那件乐器。没有 Wave Synth 的 Moss 里，这条轨道不发声。
+Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提供它和下面的操作。“Synth”始终是原来那件乐器。
 
 | 操作 | 作用 |
 | --- | --- |
@@ -203,12 +203,13 @@ Wave Synth 有 40 个波表，能推动自己的旋钮。“Synth”始终是原
 | `draw_lfo` | 给 LFO 1 到 4（`lfo`）一个现成的形状 `shape`，或者用 1 到 16 个点 `points` 画一个周期，每个点有 `time`、`level` 和 `curve`。新的点取代原来的点 |
 | `move_effect_inside` | 把乐器里七个效果中的一个放到第 1 到 7 位（`position`）。结果列出新的次序 |
 
+- 预置也带来调制和宏的名字，同一个操作里的 `macro_names` 在它之后生效。一个预置设几百个旋钮，所以 `add_effect` 和 `set_effect` 的结果只列出你给的那些。
 - 其他旋钮都用 `set_effect`，如 `{"Osc A Table":"Glass","Filter On":"On"}`。它的 `macro_names` 给四个宏命名，如 `{"Macro 1":"Wobble"}`。旋钮和调制在操作里仍叫 Macro 1 到 Macro 4。
 - 给调制量写曲线时，`knob` 用调制的名字：`{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`。
 
 ### 预置
 
-用 `read presets` 给出插槽编号或 Reverb 这样的自带设备名称。在 `add_track`、`add_effect`、`replace_effect` 或 `set_effect` 的 `preset` 里给列表中的 `name`，也可以用用户自己存的预置。预置换掉整个声音，在 Wave Synth 里包括调制和宏的名字。同一个操作里的 `knobs` 在它之后生效，`set_effect` 里的 `macro_names` 也一样。用 `set_effect` 时曲线留下，`replace_effect` 建一个没有曲线的新插槽。Sampler 的预置只有旋钮，没有采样，插槽里的区域也不变。名称拼错时，Moss 给出最接近的三个。Wave Synth 的预置有几百个旋钮，所以 `add_effect` 和 `set_effect` 的结果只列出你给的那些。
+用 `read presets` 给出插槽编号或 Reverb 这样的自带设备名称。在 `add_track`、`add_effect`、`replace_effect` 或 `set_effect` 的 `preset` 里给列表中的 `name`，也可以用用户自己存的预置。预置换掉整个声音，同一个操作里的 `knobs` 在它之后生效。用 `set_effect` 时曲线留下，`replace_effect` 建一个没有曲线的新插槽。Sampler 的预置只有旋钮，没有采样，插槽里的区域也不变。名称拼错时，Moss 给出最接近的三个。
 
 | 操作 | 作用 |
 | --- | --- |

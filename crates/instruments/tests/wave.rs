@@ -1,6 +1,7 @@
 //! Check the knobs and modulations of the Wave Synth.
 
 use moss_instruments::Instrument::{self, WaveSynth};
+use moss_instruments::offer_wave_synth;
 use moss_instruments::wave::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
 use moss_sound_kit::{Kind, Parameter};
 use std::collections::BTreeSet;
@@ -9,22 +10,18 @@ fn title(p: &Parameter) -> String {
     format!("{} {}", p.group, p.name).trim().into()
 }
 
-/// The numbers are in every song, and the order is the one of the menus.
+/// The only test here that turns the switch, because all of them share it.
 #[test]
-fn the_catalog_has_four_instruments() {
-    let all = Instrument::ALL.map(|it| (it.name(), it.number()));
-    let expected = [
-        ("Synth", 0),
-        ("Wave Synth", 3),
-        ("Drums", 1),
-        ("Sampler", 2),
-    ];
-    assert_eq!(all, expected);
-    for instrument in Instrument::ALL {
-        let number = instrument.number();
-        assert_eq!(Instrument::from_number(number), Some(instrument));
+fn number_3_answers_only_after_somebody_has_asked_for_it() {
+    assert_eq!(Instrument::known().len(), 3);
+    assert_eq!(Instrument::from_number(3), None);
+    offer_wave_synth();
+    assert_eq!(Instrument::known(), Instrument::ALL);
+    assert_eq!(Instrument::from_number(3), Some(WaveSynth));
+    for (number, instrument) in Instrument::ALL.into_iter().enumerate() {
+        assert_eq!(usize::from(instrument.number()), number);
     }
-    assert_eq!(Instrument::from_number(4), None);
+    assert_eq!(WaveSynth.name(), "Wave Synth");
 }
 
 #[test]

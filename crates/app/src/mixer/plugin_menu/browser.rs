@@ -23,7 +23,7 @@ const RAIL: Pixels = px(10.);
 const SEARCH: Pixels = px(30.);
 const FILTERS: Pixels = px(27.);
 /// How many rows it shows at once, and how few are still a list.
-const ROWS: RangeInclusive<usize> = 5..=10;
+const ROWS: RangeInclusive<usize> = 5..=9;
 /// Where a longer name can be cut, it is said beside the pointer.
 const LONG_NAME: usize = 20;
 

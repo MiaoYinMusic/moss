@@ -135,13 +135,6 @@ You can run the sharing server on [your own Mac](../guide/sharing-server.md). Ot
 
 Each computer keeps the full document and the audio it has used. Keep editing offline. Changes queue up and merge automatically on reconnection. A project starts as a local folder and uploads only when you share it.
 
-## Older versions
-
-**A Moss keeps what it does not know and passes it on,** so nothing of the song gets lost. Some things need an update to be heard, and [MIDI takes](#record-in-a-shared-project) need one to go on together:
-
-- A track with a [Wave Synth](instruments-and-routing.md#use-the-wave-synth) is silent in a version before it. Its slot asks for an update, and the notes can still be edited. The same happens later if the sound uses a wavetable or a knob that only a newer version has.
-- So bounce and export on the Mac with the newest version. **An older one without the Wave Synth leaves its track out of the file and does not say so.** From the version with the Wave Synth on, Moss refuses to bounce a sound that it cannot play, and asks for the update.
-
 ## Current limitations
 
 Use shared playback to compare the same passage. Call audio arrives too late to keep time while playing together over a network.

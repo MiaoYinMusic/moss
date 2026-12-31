@@ -16,7 +16,7 @@ Follow an edit through the project, audio and sharing code. Each crate links to 
 | [moss-audio-engine](audio-engine/README.md) | Mix tracks for playback, capture input and render offline. |
 | [moss-sound-kit](sound-kit/README.md) | Define parameters and track manual edits for instruments and effects. |
 | [moss-ui-kit](ui-kit/README.md) | Share buttons, menus, text fields and drawing tools across Moss windows. |
-| [moss-instruments](instruments/README.md) | Play MIDI notes with the built-in synths, drums and sampler. |
+| [moss-instruments](instruments/README.md) | Play MIDI notes with the built-in synth, drums and sampler. |
 | [moss-effects](effects/README.md) | Shape tone, dynamics, space and loudness with built-in effects. |
 | [moss-plugin-host](plugin-host/README.md) | Find, load and control external plug-ins and restart individual instances after a crash. |
 | [moss-voice-chat](voice-chat/README.md) | Keep collaborators’ voices audible through variations in network delay. |
