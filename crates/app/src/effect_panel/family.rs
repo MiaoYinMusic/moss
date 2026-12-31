@@ -22,6 +22,8 @@ mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
 #[cfg(test)]
+mod strike_tests;
+#[cfg(test)]
 mod tests;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
