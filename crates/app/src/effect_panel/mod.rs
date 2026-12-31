@@ -225,6 +225,14 @@ pub enum PanelEvent {
     RestartLoudness {
         slot: u128,
     },
+    /// A Compressor listens to the song for its Makeup Gain. See [`Listening`].
+    MatchLoudness {
+        slot: u128,
+    },
+    /// It gives that up, or its message has been read.
+    StopListening {
+        slot: u128,
+    },
     Close {
         slot: u128,
     },
@@ -238,6 +246,15 @@ pub enum PanelEvent {
         knob: u16,
         at: Point<Pixels>,
     },
+}
+
+/// How a device does that listens to the song and then sets a knob, such as for Match Loudness.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Listening {
+    /// It has heard so many seconds of so many.
+    Heard(u8, u8),
+    /// Why it has set nothing.
+    Failed(String),
 }
 
 type Pos = Point<Pixels>;
@@ -607,6 +624,18 @@ impl Panels {
         }
     }
 
+    /// What a job does that listens to the song for this slot. `None` when it has ended.
+    pub fn set_listening(&self, slot: u128, listening: Option<Listening>, cx: &mut App) {
+        if let Some(f) = self.get(slot) {
+            f.panel.update(cx, |p, cx| {
+                if p.listening != listening {
+                    p.listening = listening;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     /// What the older monitors take in and give out now.
     pub fn set_meters(&mut self, read: impl Fn(u128) -> Meters, cx: &mut App) {
         for f in &self.stack {
@@ -866,6 +895,7 @@ struct Panel {
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
+    listening: Option<Listening>,
     layers: parts::over::Layers,
 }
 
@@ -1037,6 +1067,7 @@ impl Panel {
             reveal: reveal::Reveal::default(),
             menu: None,
             refused: None,
+            listening: None,
             layers: parts::over::Layers::new(cx),
         };
         panel.follow_family(cx);

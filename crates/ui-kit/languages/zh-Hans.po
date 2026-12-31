@@ -1528,7 +1528,7 @@ msgid "Click to end"
 msgstr "点按以结束"
 
 msgid "Click to measure from now on"
-msgstr "点击后从现在起重新测量"
+msgstr "点按以从现在起重新测量"
 
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
@@ -3956,6 +3956,9 @@ msgstr "自己单独听"
 
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
+
+msgid "Listening {n} / {all} s"
+msgstr "正在聆听 {n} / {all} s"
 
 msgctxt "preset"
 msgid "Living Hi-Hat"

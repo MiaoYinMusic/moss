@@ -2,7 +2,9 @@
 
 use super::tags::{Name, Side};
 use super::{Frame, card, heading, placed};
-use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
+use crate::effect_panel::{
+    Listening, Panel, PanelEvent, Pos, drawing::orbit, instrument::named, pull::Pull,
+};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{
@@ -880,6 +882,53 @@ pub(in crate::effect_panel) fn action(
     let name = name.look_up();
     let face = named(button(false, is_quiet).child(name), key.into(), name).h(px(24.));
     panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
+}
+
+/// The same button while that takes its time. `says` stands in it, and a click ends it.
+pub(in crate::effect_panel) fn running(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    says: SharedString,
+    end: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let face = named(button(true, false).child(says), key.into(), name.look_up()).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
+}
+
+/// How a device does that listens to the song, or why it has set nothing. A click ends that. A
+/// reason takes the width around it and as many lines as it needs, so draw it after what may lie
+/// below.
+pub(in crate::effect_panel) fn message(
+    panel: &Panel,
+    listening: &Listening,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let key = "listening";
+    let cross = |ink: u32| icon(Icon::Close, 14., rgb(ink).into());
+    let face = match listening {
+        Listening::Heard(n, all) => {
+            let says: SharedString = t!("Listening {n} / {all} s", n, all).into();
+            let words = div().whitespace_nowrap().child(says.clone());
+            let face = button(true, false).child(words).child(cross(LIT));
+            named(face, key.into(), says).w_auto().h(px(24.))
+        }
+        Listening::Failed(why) => {
+            let says: SharedString = why.clone().into();
+            let words = div().flex_1().min_w_0().line_height(px(16.));
+            let words = words.child(says.clone());
+            let face = button(false, false).child(words).child(cross(INK));
+            named(face, key.into(), says).w_full().h_auto().py(px(4.))
+        }
+    };
+    let slot = panel.data.slot;
+    let end = move |_: &mut Panel, _, _: &mut Window, cx: &mut Context<Panel>| {
+        cx.emit(PanelEvent::StopListening { slot });
+    };
+    let face = face.gap(px(6.)).tooltip(tip(t!("Click to end")));
+    let face = face.occlude();
+    panel.pressed(face, key, cx, end)
 }
 
 /// Says in the preset row that one hears something else than the sound. All of it, not only its
