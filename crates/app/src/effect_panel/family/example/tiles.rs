@@ -1015,8 +1015,8 @@ mod tests {
         // Neither the right button nor Control-click on a Mac strikes the pad.
         let mut events = cx.events(&panels);
         let at = center(cx, "pad-5");
-        let control = (MouseButton::Left, Modifiers::control());
-        let control = Some(control).filter(|_| cfg!(target_os = "macos"));
+        let control =
+            cfg!(target_os = "macos").then_some((MouseButton::Left, Modifiers::control()));
         for (button, held) in control.into_iter().chain([(MouseButton::Right, NONE)]) {
             cx.simulate_mouse_down(at, button, held);
             cx.simulate_mouse_up(at, button, held);
