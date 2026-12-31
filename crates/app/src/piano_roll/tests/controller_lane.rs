@@ -421,14 +421,38 @@ fn keys_mean_the_events_while_the_strip_has_the_focus(cx: &mut TestAppContext) {
     assert_eq!(r.edits(), [RollEvent::Delete { ids: vec![1] }]);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 #[gpui::test]
-fn super_and_control_alt_keys_do_not_edit_the_strip(cx: &mut TestAppContext) {
+fn altgr_and_the_desktop_modifier_do_not_edit_controllers(cx: &mut TestAppContext) {
     let r = Rig::strip(cx, BEND);
     r.cx.simulate_click(r.on(BEAT, 4_096), NONE);
     r.cx.simulate_keystrokes("super-a super-x super-alt-left ctrl-alt-left ctrl-alt-up");
     assert_eq!(r.chosen(), [10]);
     assert!(r.edits().is_empty());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_toggles_controller_events_and_draws_on_the_grid_beside_them(cx: &mut TestAppContext) {
+    let mut r = Rig::strip(cx, BEND);
+    let a = r.on(BEAT, 4_096);
+    let b = r.on(2 * BEAT, -4_096);
+    r.cx.simulate_click(a, NONE);
+    r.cx.simulate_click(b, CONTROL);
+    assert_eq!(r.chosen(), [10, 11]);
+    r.cx.simulate_click(b, CONTROL);
+    assert_eq!(r.chosen(), [10]);
+    assert!(r.edits().is_empty());
+
+    let from = r.on(PART / 2, 8_191);
+    let to = r.on(2 * PART + PART / 2, -8_192);
+    r.drag_with(from, to, CONTROL, CONTROL);
+    let (range, steps) = drawn(BEND, r.edit().1);
+    assert_eq!(range, 0..3 * PART);
+    assert_eq!(
+        steps.iter().map(|&(tick, _)| tick).collect::<Vec<_>>(),
+        [0, PART, 2 * PART]
+    );
 }
 
 #[gpui::test]
@@ -491,10 +515,15 @@ fn the_pencil_draws_a_course_in_parts_of_the_grid(cx: &mut TestAppContext) {
     assert!(r.edits().is_empty());
     assert_eq!(r.shown().len(), 3);
     // Command gives the other tool.
-    r.drag(r.on(BEAT - PART, 8_191), r.on(3 * BEAT + PART, -8_192), CMD);
+    r.drag_with(
+        r.on(BEAT - PART, 8_191),
+        r.on(3 * BEAT + PART, -8_192),
+        CMD,
+        CMD,
+    );
     assert_eq!(r.chosen(), [10, 11, 12]);
     r.widget("roll-pointer");
-    r.drag(r.on(middle, 8_191), r.on(middle + 10 * T, 8_191), CMD);
+    r.drag_with(r.on(middle, 8_191), r.on(middle + 10 * T, 8_191), CMD, CMD);
     assert_eq!(drawn(BEND, r.edit().1), (0..PART, vec![(0, 8_191)]));
 }
 
@@ -539,8 +568,22 @@ fn a_click_presses_the_pedal_for_one_part_of_the_grid(cx: &mut TestAppContext) {
     r.up(r.on(3 * BEAT, 10));
     assert_eq!(r.edit(), ("Add", held(2 * BEAT + T..3 * BEAT)));
     // To the left, too.
-    r.drag(r.on(PART + PART / 2, 10), r.on(0, 10), CMD);
+    r.drag_with(r.on(PART + PART / 2, 10), r.on(0, 10), CMD, CMD);
     assert_eq!(r.edit(), ("Add", held(0..2 * PART)));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_on_a_pedal_edge_toggles_the_whole_press(cx: &mut TestAppContext) {
+    let r = Rig::strip(cx, PEDAL);
+    let first = r.on(BEAT + PART, 30);
+    let edge = r.on(BAR, 60) + point(px(2.), px(0.));
+    r.cx.simulate_click(first, NONE);
+    r.cx.simulate_click(edge, CONTROL);
+    assert_eq!(r.chosen(), [30, 31, 32, 33]);
+    r.cx.simulate_click(edge, CONTROL);
+    assert_eq!(r.chosen(), [30, 31]);
+    assert!(r.edits().is_empty());
 }
 
 #[gpui::test]
@@ -677,7 +720,7 @@ fn what_belongs_to_somebody_else_can_be_seen_but_not_changed(cx: &mut TestAppCon
         let points = [r.on(BEAT + PART, 60), r.on(BEAT, 4_096), r.on(PART, 0)];
         for from in points {
             for m in [NONE, CMD, ALT] {
-                r.drag(from, from + point(px(60.0), px(9.0)), m);
+                r.drag_with(from, from + point(px(60.0), px(9.0)), m, m);
                 r.cx.simulate_click(from, m);
             }
             r.double(from);
@@ -974,9 +1017,14 @@ fn what_a_gesture_shows_is_what_it_writes(cx: &mut TestAppContext) {
                 if let Some(event) = event.filter(|at| area.contains(at)) {
                     way[0] = event;
                 }
-                let m = [NONE, NONE, CMD, ALT, SHIFT, CONTROL][any(6)];
-                // A press with Control would open the menu.
-                let first = if m.control { NONE } else { m };
+                let (first, m) = [
+                    (NONE, NONE),
+                    (NONE, NONE),
+                    (CMD, CMD),
+                    (ALT, ALT),
+                    (SHIFT, SHIFT),
+                    (NONE, CONTROL),
+                ][any(6)];
                 let region = song.cx.read(|cx| song.roll.read(cx).region());
                 let outside = |song: &Song| {
                     let mut lane = song.lane(kind);

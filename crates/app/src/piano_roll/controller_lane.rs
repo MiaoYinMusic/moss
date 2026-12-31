@@ -169,7 +169,7 @@ impl Strip {
         self.selected.extend(events.iter().map(|c| c.id));
     }
 
-    fn selected_events(&self) -> Vec<Control> {
+    pub(super) fn selected_events(&self) -> Vec<Control> {
         let events = self.events.iter();
         events
             .filter(|c| self.selected.contains(&c.id))
@@ -483,9 +483,17 @@ impl PianoRoll {
 
     // ---- gestures --------------------------------------------------------
 
-    /// Whether a press draws. Command gives the other tool for a moment.
-    pub(super) fn draws(&self, m: Modifiers) -> bool {
-        self.pencil != m.platform
+    /// Whether a press draws. Command, or Ctrl on a PC, gives the other tool for a moment.
+    pub(super) fn draws(&self, m: Modifiers, cx: &App) -> bool {
+        self.pencil != m.secondary(cx)
+    }
+
+    /// Ctrl selects an existing event even when it gives the Pencil beside it.
+    pub(super) fn draws_in_strip(&self, under: &Under, m: Modifiers, cx: &App) -> bool {
+        self.draws(m, cx)
+            && !(cfg!(not(target_os = "macos"))
+                && m.control
+                && matches!(under, Under::Event(_) | Under::Press(..)))
     }
 
     pub(super) fn press_strip(
@@ -504,7 +512,9 @@ impl PianoRoll {
         let can_edit = self.editable();
         let under_pointer = self.tick(p.x) as Ticks - self.offset();
         let is_free = is_double && kind != PEDAL && self.region().contains(&under_pointer);
-        if can_edit && self.draws(m) {
+        let under = self.under_strip(kind, p);
+        if can_edit && self.draws_in_strip(&under, m, cx) {
+            let m = pencil_modifiers(m, true);
             if kind != PEDAL {
                 self.strip.selected.clear();
                 let mut course = BTreeMap::new();
@@ -517,7 +527,7 @@ impl PianoRoll {
                 return Some(StripDrag::Hold { tapped, now });
             }
         }
-        let grabbed = match self.under_strip(kind, p) {
+        let grabbed = match under {
             Under::Event(anchor) => {
                 if is_double && !has_made && can_edit {
                     self.type_value(kind, anchor, window, cx);
@@ -574,14 +584,14 @@ impl PianoRoll {
             _ => None,
         };
         let Some((events, drag)) = grabbed else {
-            if !m.shift {
+            if !widgets::adds_to_selection(m) {
                 self.strip.selected.clear();
             }
             let before = self.strip.selected.clone();
             return Some(StripDrag::Band { before });
         };
         if !events.iter().any(|c| self.strip.selected.contains(&c.id)) {
-            if !m.shift {
+            if !widgets::adds_to_selection(m) {
                 self.strip.selected.clear();
             }
             self.strip.select_events(&events);
@@ -875,14 +885,17 @@ impl PianoRoll {
         let has_moved = g.moved;
         let clicked = match drag {
             StripDrag::Events { anchor, .. } if !has_moved => vec![*anchor],
+            StripDrag::Edge { press, .. }
+                if cfg!(not(target_os = "macos")) && !has_moved && g.adds =>
+            {
+                press.events.clone()
+            }
             StripDrag::Presses { anchor, .. } if !has_moved => {
                 let press = self.strip.presses.iter().find(|it| it.start == *anchor);
                 press.map_or(Vec::new(), |press| press.events.clone())
             }
             // A click presses the pedal where it is up.
-            StripDrag::Band { .. }
-                if kind == PEDAL && !has_moved && !g.shift_click && self.editable() =>
-            {
+            StripDrag::Band { .. } if kind == PEDAL && !has_moved && !g.adds && self.editable() => {
                 if let Some(range) = self.tapped(g.pressed, Modifiers::default()) {
                     self.emit_controls(n!("Add"), kind, hold(range), cx);
                 }
@@ -896,7 +909,7 @@ impl PianoRoll {
                 return;
             }
         };
-        if !g.shift_click {
+        if !g.adds {
             self.strip.selected.clear();
             self.strip.select_events(&clicked);
         } else if clicked.iter().any(|c| g.controls_before.contains(&c.id)) {

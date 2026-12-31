@@ -252,7 +252,7 @@ impl Timeline {
             self.select_box(under.id, false, cx);
             return cx.emit(RenameGlobal);
         }
-        let extends = modifiers.shift && !modifiers.alt;
+        let extends = widgets::adds_to_selection(modifiers) && !modifiers.alt;
         let deselects = extends && self.is_box_selected(under.id);
         if !self.is_box_selected(under.id) {
             self.select_box(under.id, extends, cx);
@@ -419,7 +419,7 @@ impl Timeline {
                 if let Some(it) = grabbed.iter().find(|it| it.id == drag.grabbed) {
                     self.go_to(it.time.start, cx);
                 }
-            } else if !modifiers.shift {
+            } else if !widgets::adds_to_selection(modifiers) {
                 self.select_box(drag.grabbed, false, cx);
             }
             return;

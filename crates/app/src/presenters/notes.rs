@@ -692,9 +692,7 @@ impl Live {
 mod tests {
     use super::*;
     use crate::presenters::support::{Rig, instrument};
-    use gpui::{
-        AppContext, Focusable, KeyDownEvent, Keystroke, Modifiers, TestAppContext, point, px, size,
-    };
+    use gpui::{AppContext, Focusable, KeyDownEvent, Keystroke, TestAppContext, point, px, size};
     use moss_project_model::{Device, Loop, Person, PersonId, TICKS_PER_QUARTER as Q, UndoScope};
 
     fn keys(rig: &mut Rig) -> ClipId {
@@ -763,13 +761,7 @@ mod tests {
         assert_eq!(in_first_pass(clip, 14. * Q as f64), 14. * Q as f64);
         let source = clip.source;
         let before = rig.history().len();
-        cx.simulate_click(
-            point(px(398.), px(160.)),
-            Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-        );
+        cx.simulate_click(point(px(398.), px(160.)), crate::ui_tests::MOUSE_COMMAND);
         for _ in 0..3 {
             let event = events.try_recv().unwrap();
             cx.update(|_, cx| bridge.roll_event(&mut rig, &event, &view, cx))

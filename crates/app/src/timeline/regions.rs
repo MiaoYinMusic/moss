@@ -164,6 +164,7 @@ pub struct Band {
     now: Pt,
     has_moved: bool,
     extend: bool,
+    seeks_on_click: bool,
     /// The one in which it has caught something last.
     view: Viewport,
 }
@@ -922,7 +923,8 @@ impl Timeline {
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
         } else {
-            if !m.shift {
+            let extend = widgets::adds_to_selection(m);
+            if !extend {
                 self.select(track, vec![], cx);
             }
             let y = f32::from(self.lane_position(p).y);
@@ -931,7 +933,8 @@ impl Timeline {
                 corner: (self.tick_under(p), y - self.viewport.y_of_track(0)),
                 now: p,
                 has_moved: false,
-                extend: m.shift,
+                extend,
+                seeks_on_click: m.shift,
                 view: self.viewport,
             }));
         }
@@ -946,17 +949,18 @@ impl Timeline {
     ) -> bool {
         let w = self.document.read(cx);
         let selected = clicked.iter().all(|&id| w.is_selected(id));
+        let extend = widgets::adds_to_selection(m);
         let ids = if selected {
             w.selection().regions.clone()
         } else {
             let mut ids = w.with_partners(clicked.iter().copied());
-            if m.shift && !m.alt {
+            if extend && !m.alt {
                 ids.splice(0..0, w.selection().regions.iter().copied());
             }
             ids
         };
         self.select(Some(track), ids, cx);
-        selected && m.shift
+        selected && extend
     }
 
     fn start_region_drag(
@@ -1062,7 +1066,7 @@ impl Timeline {
         if band.view != self.viewport {
             self.move_band(band, band.now, cx);
         }
-        if band.extend && !band.has_moved {
+        if band.seeks_on_click && !band.has_moved {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),
                 cx,

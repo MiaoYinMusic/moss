@@ -303,7 +303,7 @@ impl AudioEditor {
                 });
                 return true;
             }
-            if m.shift && !m.alt && !menu {
+            if widgets::adds_to_selection(m) && !m.alt && !menu {
                 if !self.pitch.selected.insert(n.from) {
                     self.pitch.selected.remove(&n.from);
                 }
@@ -312,7 +312,7 @@ impl AudioEditor {
             if !self.pitch.selected.contains(&n.from) {
                 self.pitch.selected = BTreeSet::from([n.from]);
             }
-        } else if !m.shift && !menu {
+        } else if !widgets::adds_to_selection(m) && !menu {
             self.pitch.selected.clear();
         }
         if menu {
@@ -487,7 +487,10 @@ impl AudioEditor {
                 self.pitch.scissors = false;
                 self.cancel(cx)
             }
-            (false, false, "i") => self.pitch.scissors = !self.pitch.scissors,
+            // On a PC, Shift+I is Input Monitoring.
+            (false, false, "i") if cfg!(target_os = "macos") || !m.shift => {
+                self.pitch.scissors = !self.pitch.scissors;
+            }
             (false, true, "up" | "down") => self.pitch_command(
                 PitchAction::Shift(
                     if key == "up" { 1 } else { -1 } * if m.shift { 1200 } else { 100 },
