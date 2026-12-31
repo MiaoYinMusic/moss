@@ -8261,7 +8261,7 @@ msgid "The desktop could not open its file chooser. {error}"
 msgstr "桌面环境无法打开文件选取器。{error}"
 
 msgid "The device sends no sound, or too little to see. Check the socket. Check the gain, and the phantom power (48 V) if the microphone needs it, also in the mixer app of the interface. Moss must be allowed in System Settings → Privacy & Security → Microphone."
-msgstr "设备没有送来声音，或者声音太小，看不出来。请检查插口。再检查增益，麦克风需要幻象供电（48 V）时，也看它是否已打开。这两项也可能在音频接口的混音 App 里。还要在“系统设置 > 隐私与安全性 > 麦克风”中允许 Moss。"
+msgstr "设备没有送来声音，或者声音太小，看不出来。请检查插口。再检查增益，麦克风需要幻象供电（48V）时，也看它是否已打开。这两项也可能在音频接口的混音 App 里。还要在“系统设置 > 隐私与安全性 > 麦克风”中允许 Moss。"
 
 msgid "The disk did not confirm the last recording. Moss tries again. Check the disk."
 msgstr "磁盘没有确认上一次的录音。Moss 会再次尝试。请检查磁盘。"
