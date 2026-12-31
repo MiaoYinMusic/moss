@@ -299,6 +299,56 @@ fn both_people_get_the_whole_preset_that_wins_a_concurrent_load() {
     assert_eq!(sound(&ben, slot), wanted);
 }
 
+/// The song between the first two loads would come back without the load of the other person.
+#[test]
+fn an_older_load_in_the_history_never_takes_a_load_of_somebody_else_along() {
+    let rig = Rig::new("Mei");
+    let presets = rig.instrument_presets();
+    let mut people = [editor("Anna", 8), editor("Ben", 7)];
+    let mut number = 0;
+    let mut sync = |people: &mut [Editor; 2]| {
+        let changes = people.iter_mut().flat_map(|it| it.take_outgoing());
+        let changes: Vec<_> = (number + 1..).zip(changes).collect();
+        number += changes.len() as u64;
+        for editor in people {
+            editor.receive(changes.clone()).unwrap();
+        }
+    };
+    let anna = &mut people[0];
+    let track = anna.add_track(TrackKind::Audio, "Lead", None).unwrap();
+    let device = Device::BuiltIn(BuiltIn {
+        effect: Effect::Delay.number(),
+        name: Effect::Delay.name().into(),
+    });
+    let slot = anna.add_slot(track, device, None, None).unwrap();
+    let [first, second, third] =
+        [("One", 30.), ("Two", 40.), ("Three", 60.)].map(|(name, value)| {
+            anna.turn_knobs(slot, &[(3, Some(value))]).unwrap();
+            presets.save(anna, slot, name, "", None, false).unwrap();
+            presets.named(DELAY, name).unwrap()
+        });
+    anna.turn_knobs(slot, &[(3, None)]).unwrap();
+    sync(&mut people);
+    let mut steps = Vec::new();
+    for (person, preset) in [(0, &first), (1, &second), (0, &third)] {
+        load(&mut people[person], slot, preset).unwrap();
+        steps.push(people[person].history().last().unwrap().id);
+        sync(&mut people);
+    }
+    let before = sound(&people[0], slot);
+    assert_eq!(before.name, "Three");
+
+    let refused = people[0].undo_changes(&[steps[0]]).unwrap_err();
+    assert!(refused.to_string().contains("Ben"), "{refused}");
+    assert_eq!(sound(&people[0], slot), before);
+    people[0].undo_changes(&[steps[2]]).unwrap();
+    sync(&mut people);
+    for editor in &people {
+        let now = sound(editor, slot);
+        assert_eq!((now.name.as_str(), now.knobs[&3]), ("Two", 40.));
+    }
+}
+
 /// Neither preset says anything about the key that only the other one has.
 #[test]
 fn both_people_get_the_pitches_of_the_per_key_preset_that_wins() {
