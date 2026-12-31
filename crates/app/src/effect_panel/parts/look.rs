@@ -1,6 +1,6 @@
 //! The finish of the family frame, cards and controls.
 
-use super::tags::Name;
+use super::tags::{Name, Side};
 use super::{Frame, card, heading, placed};
 use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
@@ -192,6 +192,8 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         hand: ids.iter().find_map(|&id| hand(params, id)),
         is_held: ids.iter().any(|&id| params.holds(id)),
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
+        side: Side::Right,
+        bounds: None,
     }
 }
 
