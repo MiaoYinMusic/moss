@@ -1,5 +1,6 @@
 //! Editing regions on the main track of a Summing Stack and reading their changes.
 
+pub(super) mod crossings;
 mod flatten;
 mod rights;
 
