@@ -97,10 +97,14 @@ impl Panel {
     }
 
     /// The name on the button of the presets, and whether somebody has changed the sound since.
-    pub(super) fn preset_chosen(&self) -> (String, bool) {
-        let (all, now) = (self.data.effect.presets(), &self.data.sound);
-        match preset_there(all, now) {
-            Some((at, is_edited)) => (preset_name(&all[at].name).to_owned(), is_edited),
+    pub(super) fn preset_chosen(&self, cx: &App) -> (String, bool) {
+        let (all, now) = (self.preset_list(cx), &self.data.sound);
+        // Until the files are read, only ours are known.
+        let ours = self.data.effect.presets().iter();
+        let ours = ours.filter(|_| all.is_empty());
+        let all: Vec<_> = all.iter().map(|it| &it.preset).chain(ours).collect();
+        match preset_there(&all, now) {
+            Some((at, is_edited)) => (presets::name_and_use(all[at]).0.to_owned(), is_edited),
             None if now.name.is_empty() => (t!("Presets").to_owned(), false),
             None => (now.name.clone(), false),
         }
@@ -111,7 +115,7 @@ impl Panel {
             return None;
         }
 
-        let (name, edited) = self.preset_chosen();
+        let (name, edited) = self.preset_chosen(cx);
         let edited = edited.then(|| t!("(Edited)"));
         let label = edited.map_or_else(|| name.clone(), |edited| format!("{name} {edited}"));
         let text = centered()

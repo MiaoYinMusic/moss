@@ -328,7 +328,7 @@ enum Command {
 
 /// Those of our own presets are translated, and what a person has written is not. The Wave Synth
 /// has its names in English everywhere.
-fn name_and_use(preset: &InstrumentPreset) -> (&str, &str) {
+pub(super) fn name_and_use(preset: &InstrumentPreset) -> (&str, &str) {
     let (name, good_for) = (preset.name.as_str(), preset.good_for());
     if preset.is_own() || preset.device == Face::Instrument(Instrument::WaveSynth) {
         return (name, good_for);

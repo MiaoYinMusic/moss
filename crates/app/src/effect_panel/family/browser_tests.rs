@@ -945,7 +945,7 @@ fn the_names_of_our_presets_are_in_the_language_of_the_window(cx: &mut TestAppCo
     let (view, cx) = open(cx, initial, &preview::DRUMS, Layout::LOW, None);
     cx.read(|cx| {
         let panel = view.read(cx).get(slot.raw()).unwrap().panel.read(cx);
-        assert_eq!(panel.preset_chosen(), ("明亮俱乐部".into(), false));
+        assert_eq!(panel.preset_chosen(cx), ("明亮俱乐部".into(), false));
     });
     let said = say(cx);
     assert!(said.contains("明亮俱乐部") && !said.contains("Bright Club"));
