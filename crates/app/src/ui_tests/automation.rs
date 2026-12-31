@@ -132,6 +132,12 @@ impl Rig<'_> {
             .update(|window, cx| shell.update(cx, |shell, cx| shell.labels(popup, window, cx)))
     }
 
+    pub(super) fn keys_in_menu(&mut self, popup: Popup) -> Vec<String> {
+        let shell = self.shell.clone();
+        self.cx
+            .update(|window, cx| shell.update(cx, |shell, cx| shell.keys(popup, window, cx)))
+    }
+
     pub(super) fn choose(&mut self, popup: Popup, label: &'static str) {
         self.open_menu(popup);
         self.click_widget(label);

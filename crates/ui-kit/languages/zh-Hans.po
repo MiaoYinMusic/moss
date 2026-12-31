@@ -26,8 +26,8 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
-msgid "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and has every line of /{division}."
-msgstr "/{division} 不适合 {signature}，所以只在每一拍画线。\n/{finer} 适合，并且包含 /{division} 的每一条线。"
+msgid "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and has every place of /{division}."
+msgstr "/{division} 不适合 {signature}，所以只在每一拍画线。\n/{finer} 适合，并且包含 /{division} 的每一个位置。"
 
 msgid "1 file of this song has not come. Perhaps nobody who is here has it."
 msgid_plural "{n} files of this song have not come. Perhaps nobody who is here has them."

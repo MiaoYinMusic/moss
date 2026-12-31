@@ -637,7 +637,7 @@ impl ProjectWindow {
             display == Display::Time || display == Display::BeatsAndTime && !room.only_first;
         let shows_project = display == Display::BeatsAndProject && !room.only_first;
         let shows_division = shows_project && !room.no_division;
-        if !shows_division && self.open_popup == Some(Popup::Division) {
+        if !shows_division && matches!(self.open_popup, Some(Popup::Division(_))) {
             // The menu goes with its button. Unseen, it would still take the keys.
             self.close_popup(window, cx);
         }
@@ -874,14 +874,18 @@ impl ProjectWindow {
     /// How a bar is divided, which is also what things snap to.
     fn render_division(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let division = self.timeline.read(cx).grid.division;
-        let id = Popup::Division.id();
         let text = format!("/{division}");
         let signature = self.shown_signature(cx);
+        let popup = match self.open_popup {
+            Some(open @ Popup::Division(_)) => open,
+            _ => Popup::Division(signature),
+        };
+        let id = popup.id();
         let is_used = fits(length(division), signature);
         let tip = match finer(division, signature).filter(|_| !is_used) {
             None => t!("The length of a division").to_owned(),
             Some(finer) => t!(
-                "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and has every line of /{division}.",
+                "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and has every place of /{division}.",
                 division,
                 signature,
                 finer
@@ -902,12 +906,7 @@ impl ProjectWindow {
                     .when(!is_used, |text| text.text_color(theme::text_dim())),
             )
             .child(caption(t!("Division")));
-        self.popup_on(
-            Popup::Division,
-            widgets::findable(button, id, text),
-            window,
-            cx,
-        )
+        self.popup_on(popup, widgets::findable(button, id, text), window, cx)
     }
 
     /// How hard the computer works, or for a while how often the sound has been
@@ -1066,7 +1065,7 @@ impl ProjectWindow {
 
     /// The signature at the playhead, including a change that is still being
     /// dragged.
-    pub(crate) fn shown_signature(&self, cx: &Context<Self>) -> TimeSignature {
+    fn shown_signature(&self, cx: &Context<Self>) -> TimeSignature {
         let from = match self.number_drag {
             Some(drag) => drag.from,
             None => self.status.playhead as Ticks,

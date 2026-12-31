@@ -279,7 +279,16 @@ fn a_new_note_is_a_sixteenth_in_six_eight_and_begins_on_a_line(cx: &mut TestAppC
         bars,
         ..content()
     }));
-    r.cx.simulate_click(r.at(2430 * T, 61), CMD);
+    // An eighth has 5 pixels, so only the groups and the bars have lines.
+    r.roll.update(r.cx, |r, cx| {
+        let extent = r.extent();
+        let factor = r.viewport.ticks_per_px() / (96 * T) as f64;
+        r.viewport.zoom_at(0., factor, extent);
+        cx.notify();
+    });
+    r.cx.run_until_parked();
+    // In the middle of the fourth bar.
+    r.cx.simulate_click(r.at(2600 * T, 61), CMD);
     let [RollEvent::Add { start, length, .. }] = r.edits()[..] else {
         panic!("no new note")
     };

@@ -552,9 +552,7 @@ fn a_slip_on_a_note_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
 fn the_keys_move_a_pitch_by_a_beat_if_the_division_does_not_fit(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let signature = moss_project_model::TimeSignature::new(6, 8);
-    (rig.project)
-        .edit(|e| e.set_signature(0, signature).map(drop))
-        .unwrap();
+    rig.project.set_signature(0, signature).unwrap();
     rig.turn_on_flex_pitch();
     let note = rig.read(|e| {
         let r = e.region(DRUMS).unwrap();
@@ -1026,6 +1024,15 @@ fn q_takes_the_grid_that_was_chosen(cx: &mut TestAppContext) {
         .update(rig.cx, |editor, _| editor.grid.snap = Snap::Beat);
     rig.cx.dispatch_action(crate::commands::Quantize);
     assert_eq!(rig.take(), [AudioEvent::Quantize(TICKS_PER_QUARTER)]);
+
+    // Eighth triplets have no lines in 6/8, but Q still means them.
+    let signature = moss_project_model::TimeSignature::new(6, 8);
+    rig.project.set_signature(0, signature).unwrap();
+    rig.show(&[DRUMS]);
+    rig.editor
+        .update(rig.cx, |editor, _| editor.grid.snap = Snap::Division);
+    rig.cx.dispatch_action(crate::commands::Quantize);
+    assert_eq!(rig.take(), [AudioEvent::Quantize(division)]);
 }
 
 #[gpui::test]

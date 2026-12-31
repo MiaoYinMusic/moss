@@ -83,7 +83,7 @@ pub fn fits(division: Ticks, signature: TimeSignature) -> bool {
     division % signature.beat_length() == 0 || whole % division == 0
 }
 
-/// The next finer division that [fits](fits) and has all the lines of this one.
+/// The next finer division that [fits](fits) and has all the places of this one.
 pub fn finer(division: u8, signature: TimeSignature) -> Option<u8> {
     let holds_all = |it: &u8| *it > division && it.is_multiple_of(division);
     DIVISIONS
@@ -127,7 +127,11 @@ impl Grid {
 
     /// What divides a bar at this zoom, beginning with the longest. These are the lines that are
     /// drawn, and what Smart snaps to.
-    fn steps(&self, signature: TimeSignature, ticks_per_px: f64) -> Vec<(Ticks, Line)> {
+    fn steps(
+        &self,
+        signature: TimeSignature,
+        ticks_per_px: f64,
+    ) -> impl Iterator<Item = (Ticks, Line)> + Clone + use<> {
         let (group, beat) = (signature.group_length(), signature.beat_length());
         let division = self.division_in(signature);
         // Without groups, or if the division lies on the beats, their lines would be the same.
@@ -136,8 +140,7 @@ impl Grid {
         [group, Some((beat, Line::Beat)), division]
             .into_iter()
             .flatten()
-            .filter(|(step, _)| is_visible(*step, ticks_per_px))
-            .collect()
+            .filter(move |(step, _)| is_visible(*step, ticks_per_px))
     }
 
     /// Nudging and quantizing need a single interval even when Smart shows
@@ -148,7 +151,7 @@ impl Grid {
             Snap::Beat => signature.beat_length(),
             Snap::Division => self.division_in(signature),
             Snap::Smart => {
-                let steps = self.steps(signature, ticks_per_px).into_iter();
+                let steps = self.steps(signature, ticks_per_px);
                 steps.map(|(step, _)| step).min().unwrap_or_else(|| {
                     signature.bar_length() * bars_between(signature, MIN_LINE_PX, ticks_per_px)
                 })
@@ -205,7 +208,7 @@ impl Grid {
             Snap::Bar => nearest(bar.signature.bar_length()),
             Snap::Beat => nearest(bar.signature.beat_length()),
             Snap::Division => nearest(self.division_in(bar.signature)),
-            Snap::Smart => (self.steps(bar.signature, ticks_per_px).into_iter())
+            Snap::Smart => (self.steps(bar.signature, ticks_per_px))
                 .map(|(step, _)| nearest(step))
                 .min_by(|a, b| {
                     (*a as f64 - tick)
@@ -242,10 +245,11 @@ impl Grid {
                 draw(bar.start, Line::Bar(bar.index));
             }
             let steps = self.steps(bar.signature, ticks_per_px);
-            for (i, &(step, line)) in steps.iter().enumerate() {
+            for (i, (step, line)) in steps.clone().enumerate() {
                 let offsets = (1..).map(|n| n * step);
                 for offset in offsets.take_while(|offset| bar.start + offset < bar.end) {
-                    if steps[..i].iter().all(|(longer, _)| offset % longer != 0) {
+                    let mut longer = steps.clone().take(i);
+                    if longer.all(|(longer, _)| offset % longer != 0) {
                         draw(bar.start + offset, line);
                     }
                 }
@@ -507,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_snaps_to_a_place_without_a_line() {
+    fn things_snap_to_every_line_and_to_no_other_place() {
         let signatures = [
             (4, 4),
             (3, 4),
@@ -537,6 +541,14 @@ mod tests {
                     let is_line = lines.binary_search_by_key(&at, |(tick, _)| *tick).is_ok();
                     assert!(is_line, "{beats}/{unit}, {grid:?}, {ticks_per_px}: {tick}");
                 };
+                for (tick, _) in lines.iter().filter(|line| line.0 < bars.get(6).start) {
+                    let at = Grid {
+                        division,
+                        ..Grid::default()
+                    }
+                    .snap(*tick as f64, &bars, ticks_per_px, NONE);
+                    assert_eq!(at, *tick, "{beats}/{unit}, /{division}, {ticks_per_px}");
+                }
                 for tick in (0..bars.get(6).start).step_by(1_777) {
                     check(Snap::Smart, tick);
                     // Chosen by hand, these count at every zoom.
