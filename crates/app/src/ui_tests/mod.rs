@@ -6,6 +6,8 @@ pub(crate) mod alternatives;
 mod audio;
 mod automation;
 mod calls;
+#[cfg(not(target_os = "macos"))]
+mod ctrl_drags;
 mod favorites;
 mod fields;
 mod file_drag;

@@ -266,7 +266,8 @@ fn a_change_from_the_end_of_time_leaves_the_song_editable() {
     }
 }
 
-/// Whether the clocks follow such a change or not, whoever knows an edit wins over it.
+/// Whether the clocks follow such a change or not, whoever knows an edit wins over it. If they
+/// follow it, that is so for what the change itself has written too.
 #[test]
 fn the_later_edit_wins_after_a_change_from_any_time() {
     let far = [
@@ -277,20 +278,39 @@ fn the_later_edit_wins_after_a_change_from_any_time() {
     ];
     let near = [END + MOST_AHEAD, END + MOST_AHEAD - 1, END + 1, END];
     for time in far.into_iter().chain(near) {
+        let is_near = near.contains(&time);
         let mut band = Band::new(2);
         let track = band.editors[0].audio_track();
         band.sync_all();
-        band.server.push(change_at(time));
+        let mut change = change_at(time);
+        if is_near {
+            change.writes = vec![Write {
+                object: track.0,
+                field: Field::NAME,
+                value: "Zero".into(),
+                origin: None,
+            }];
+        }
+        band.server.push(change);
         band.sync_all();
+        let name = &band.editors[0].project().track(track).unwrap().name;
+        assert_eq!(name == "Zero", is_near, "after {time}");
         for round in 0..4 {
             for index in [0, 1, 1] {
-                let name = format!("{} {round}", NAMES[index]);
+                let once = format!("{} {round}", NAMES[index]);
+                let again = format!("{once} again");
                 let e = &mut band.editors[index];
-                e.rename_track(track, &name).unwrap();
-                e.rename_track(track, &format!("{name} again")).unwrap();
+                for name in [&once, &again] {
+                    e.rename_track(track, name).unwrap();
+                    assert_eq!(
+                        e.project().track(track).unwrap().name,
+                        *name,
+                        "after {time}"
+                    );
+                }
                 band.sync_all();
                 let now = &band.editors[0].project().track(track).unwrap().name;
-                assert_eq!(*now, format!("{name} again"), "after {time}");
+                assert_eq!(*now, again, "after {time}");
             }
         }
     }

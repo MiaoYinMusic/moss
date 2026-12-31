@@ -152,7 +152,7 @@ impl Render for PianoRoll {
                 view.on_modifiers_changed(cx.listener(
                     |roll, event: &ModifiersChangedEvent, _, cx| {
                         if let Some(g) = &mut roll.gesture {
-                            g.holds_pencil_key &= event.modifiers.control;
+                            g.ctrl.leave_out(event.modifiers);
                         }
                         cx.notify();
                     },

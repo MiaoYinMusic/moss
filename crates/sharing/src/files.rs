@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, TryLockError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -54,6 +54,21 @@ pub fn verify(path: &Path, hash: Hash, stop: &AtomicBool) -> io::Result<bool> {
     Ok(<Hash>::from(digest.finalize()) == hash)
 }
 
+/// Until nobody else works on the file. An error if the connection has ended before: a check for
+/// somebody else can take minutes.
+fn wait<'a>(lock: &'a Mutex<()>, closed: &AtomicBool) -> io::Result<MutexGuard<'a, ()>> {
+    loop {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            result => return Ok(result.expect("upload")),
+        }
+        if closed.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 type Stamp = (u64, SystemTime);
 
 pub struct Store {
@@ -97,19 +112,6 @@ impl Store {
         lock
     }
 
-    /// Until nobody else works on this file. `false` if the connection has ended before: a check
-    /// for somebody else can take minutes.
-    pub fn wait(&self, hash: Hash, closed: &AtomicBool) -> bool {
-        let lock = self.upload(hash);
-        while matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
-            if closed.load(Ordering::Acquire) {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        true
-    }
-
     fn stamp(path: &Path) -> io::Result<Stamp> {
         let meta = fs::metadata(path)?;
         Ok((meta.len(), meta.modified()?))
@@ -121,18 +123,25 @@ impl Store {
 
     /// Every check waits until the result is dropped.
     #[cfg(test)]
-    pub fn stop_checks(&self) -> std::sync::MutexGuard<'_, impl Sized> {
+    pub fn stop_checks(&self) -> MutexGuard<'_, impl Sized> {
         self.verified.lock().expect("verified")
+    }
+
+    /// Until the result is dropped, nobody finds the lock of a file who does not have it yet.
+    #[cfg(test)]
+    pub fn stop_uploads(&self) -> MutexGuard<'_, impl Sized> {
+        self.uploads.lock().expect("uploads")
     }
 
     pub fn exists(&self, hash: Hash) -> io::Result<bool> {
         self.folder.join(hex(&hash)).try_exists()
     }
 
-    pub fn offer(&self, hash: Hash, total: u64) -> io::Result<Reply> {
+    /// Waits as long as somebody else works on this file, unless the connection is `closed`.
+    pub fn offer(&self, hash: Hash, total: u64, closed: &AtomicBool) -> io::Result<Reply> {
         chunk_len(0, total)?;
         let lock = self.upload(hash);
-        let _upload = lock.lock().expect("upload");
+        let _upload = wait(&lock, closed)?;
         let path = self.folder.join(hex(&hash));
         if path.try_exists()? {
             let stamp = Self::stamp(&path)?;
@@ -163,13 +172,21 @@ impl Store {
         Ok(Reply::Resume(hash, offset))
     }
 
-    pub fn put(&self, hash: Hash, total: u64, offset: u64, bytes: Vec<u8>) -> io::Result<Reply> {
+    /// Waits as [`Self::offer`] does.
+    pub fn put(
+        &self,
+        hash: Hash,
+        total: u64,
+        offset: u64,
+        bytes: Vec<u8>,
+        closed: &AtomicBool,
+    ) -> io::Result<Reply> {
         let expected = chunk_len(offset, total)?;
         if bytes.len() != expected && bytes.len() != expected.min(SHORT_CHUNK) {
             return Err(invalid("Wrong upload chunk size."));
         }
         let lock = self.upload(hash);
-        let _upload = lock.lock().expect("upload");
+        let _upload = wait(&lock, closed)?;
         let path = self.folder.join(hex(&hash));
         let end = offset + bytes.len() as u64;
         // Another uploader might be ahead. Acknowledge only the range this
