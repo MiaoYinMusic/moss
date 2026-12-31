@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project, TrackId,
+    Agent, ChangeId, ChangeKind, ClipId, EditError, HistoryEntry, LeftOut, NewNote, Project, TrackId,
+    TrackKind,
 };
 use moss_project_session::Session;
 use schemars::JsonSchema;
@@ -1095,15 +1096,33 @@ fn check_alias(names: &ShortIds, alias: &str, i: usize) -> Result<(), Problem> {
     Ok(())
 }
 
-fn changed_notes(
-    before: &moss_project_model::Project,
-    after: &moss_project_model::Project,
-) -> Option<moss_project_model::ClipId> {
+fn changed_notes(before: &Project, after: &Project) -> Option<ClipId> {
+    let mut used_sources = None;
     before
         .clips()
+        .filter(|c| c.kind == TrackKind::Instrument)
         .find(|c| {
-            c.kind == moss_project_model::TrackKind::Instrument
-                && before.notes(c.source) != after.notes(c.source)
+            // A removed region can still have edits to its old source.
+            let source = after.clip(c.id).map_or(c.source, |clip| clip.source);
+            let old = before.notes(c.source);
+            let new = after.notes(source);
+            if c.source == source {
+                return old != new;
+            }
+            if !old
+                .iter()
+                .map(NewNote::from)
+                .eq(new.iter().map(NewNote::from))
+            {
+                return true;
+            }
+            // An alias made in the same request can still play the old source.
+            old != after.notes(c.source)
+                && used_sources
+                    .get_or_insert_with(|| {
+                        after.clips().map(|clip| clip.source).collect::<BTreeSet<_>>()
+                    })
+                    .contains(&c.source)
         })
         .map(|c| c.id)
 }

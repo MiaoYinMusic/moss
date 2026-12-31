@@ -3,7 +3,8 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_session::Format;
+use moss_project_model::ClipId;
+use moss_project_session::{Format, LiveEvent};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -516,23 +517,151 @@ fn unwritable_inputs_leave_both_arms_untouched() {
     assert_eq!(s.track_input(ids[0].id).first, 0);
     assert!(s.track_state(ids[1].id).armed);
 }
+
+fn backing_alias() -> (ActionRunner, Rig, ClipId) {
+    let (mut d, mut s) = chord();
+    perform(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"copy_regions","regions":"r1","alias":true,"to":"4","as":"alias"},
+            {"do":"set_region","regions":"alias","name":"Backing"}
+        ]),
+    )
+    .unwrap();
+    let alias = s
+        .project()
+        .clips()
+        .find(|c| c.name == "Backing")
+        .unwrap()
+        .id;
+    (d, s, alias)
+}
+
 #[test]
 fn a_recording_protects_the_existing_notes() {
-    let (mut d, mut s) = chord();
+    let (mut d, mut s, alias) = backing_alias();
     let (other, _) = s.add_instrument("Keys");
     s.arm_track(other, true);
+    let backing = s.project().clip(alias).unwrap().clone();
+    assert!(
+        s.project()
+            .clips()
+            .any(|c| c.id != alias && c.source == backing.source)
+    );
+    let notes = s.project().notes(backing.source);
+    s.play_from(backing.start);
     s.record().unwrap();
+    let beat = std::time::Duration::from_millis(500);
+    s.play_for(beat);
+    s.play_live(LiveEvent::NoteOn {
+        key: 64,
+        velocity: 80,
+    });
     let before = s.editor().document().clone();
+    let history = s.editor().history_len();
+    let stretch = json!({"do":"stretch_midi","regions":"r2","ratio":0.5});
     for a in [
         json!({"do":"delete_notes","regions":"r1"}),
         json!({"do":"change_notes","regions":"r1","velocity":25}),
+        json!([
+            {"do":"delete_notes","regions":"r1"},
+            {"do":"delete_regions","regions":["r1","r2"]}
+        ]),
+        stretch.clone(),
     ] {
         let err = perform(&mut d, &mut s, a).unwrap_err();
-        assert!(err.text.contains("Stop recording"));
+        assert!(err.text.contains("Stop recording"), "{err}");
         assert_eq!(&before, s.editor().document());
+        assert_eq!(s.editor().history_len(), history);
+        let clip = s.project().clip(alias).unwrap();
+        assert_eq!(clip.source, backing.source);
+        assert_eq!(s.project().notes(clip.source), notes);
     }
+    s.play_for(beat);
+    s.play_live(LiveEvent::NoteOff { key: 64 });
+    s.stop();
+    let take = s.project().performance(other).notes;
+    assert_eq!(take.len(), 1);
+    assert_eq!(take[0].key, 64);
+
+    let done = perform(&mut d, &mut s, stretch).unwrap();
+    assert!(done["step"].is_number(), "{done}");
+    let clip = s.project().clip(alias).unwrap();
+    assert_ne!(clip.source, backing.source);
+    assert_eq!(clip.length, backing.length / 2);
+    assert_eq!(s.project().notes(clip.source)[0].length, notes[0].length / 2);
+    assert_eq!(s.project().notes(backing.source), notes);
+}
+
+#[test]
+fn a_recording_allows_an_alias_to_get_identical_notes() {
+    let (mut d, mut s, alias) = backing_alias();
+    let (other, _) = s.add_instrument("Keys");
+    s.arm_track(other, true);
+    let source = s.project().clip(alias).unwrap().source;
+    s.record().unwrap();
+    let copy = json!({"do":"make_independent","regions":"r2"});
+    let done = perform(&mut d, &mut s, copy).unwrap();
+    let step = done["step"].as_u64().unwrap();
+    assert_ne!(s.project().clip(alias).unwrap().source, source);
+    d.undo(&mut s, step).unwrap();
+    assert_eq!(s.project().clip(alias).unwrap().source, source);
     s.cancel_recording();
 }
+
+#[test]
+fn a_recording_protects_the_original_notes_when_their_regions_get_copies() {
+    let (mut d, mut s, alias) = backing_alias();
+    let (other, _) = s.add_instrument("Keys");
+    s.arm_track(other, true);
+    let source = s.project().clip(alias).unwrap().source;
+    let actions = json!([
+        {"do":"copy_regions","regions":"r1","alias":true,"to":"7","as":"linked"},
+        {"do":"make_independent","regions":["r1","r2"]},
+        {"do":"delete_notes","regions":"linked"}
+    ]);
+    s.record().unwrap();
+    let before = s.editor().document().clone();
+    let history = s.editor().history_len();
+    let err = perform(&mut d, &mut s, actions.clone()).unwrap_err();
+    assert!(err.text.contains("Stop recording"), "{err}");
+    assert_eq!(s.editor().document(), &before);
+    assert_eq!(s.editor().history_len(), history);
+    s.cancel_recording();
+
+    let done = perform(&mut d, &mut s, actions).unwrap();
+    assert!(done["step"].is_number(), "{done}");
+    assert_ne!(s.project().clip(alias).unwrap().source, source);
+    assert!(s.project().notes(source).is_empty());
+    assert!(s.project().clips().any(|c| c.source == source));
+}
+
+#[test]
+fn a_recording_protects_an_alias_from_undo_and_redo_of_a_stretch() {
+    let (mut d, mut s, alias) = backing_alias();
+    let (other, _) = s.add_instrument("Keys");
+    s.arm_track(other, true);
+    let original = s.project().clip(alias).unwrap().source;
+    let stretch = json!({"do":"stretch_midi","regions":"r2","ratio":0.5});
+    let done = perform(&mut d, &mut s, stretch).unwrap();
+    let mut step = done["step"].as_u64().unwrap();
+    let stretched = s.project().clip(alias).unwrap().source;
+    assert_ne!(stretched, original);
+    for (before, after) in [(stretched, original), (original, stretched)] {
+        s.record().unwrap();
+        let history = s.editor().history_len();
+        let err = d.undo(&mut s, step).unwrap_err();
+        assert!(err.text.contains("Stop recording"), "{err}");
+        assert_eq!(s.editor().history_len(), history);
+        assert_eq!(s.project().clip(alias).unwrap().source, before);
+        s.cancel_recording();
+
+        step = d.undo(&mut s, step).unwrap()["step"].as_u64().unwrap();
+        assert_eq!(s.project().clip(alias).unwrap().source, after);
+    }
+}
+
 #[test]
 fn permission_names_only_the_winners_of_each_input() {
     let (mut d, mut s) = inputs();
