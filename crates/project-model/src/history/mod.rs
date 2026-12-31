@@ -6,12 +6,13 @@ use crate::change::Write;
 use crate::change_table::{Entry, Record};
 use crate::edit::slots::FIRST_STATE;
 use crate::editor::{EditError, Editor};
+use crate::project::build_project::slot_settings;
 use crate::project::takes::{entry_of_take, folder_of, source_of_take};
 use crate::project::value::Birth;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, ControlKind, Document, Field,
-    ObjectId, PersonId, Project, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, TrackKind,
-    Value,
+    ObjectId, PersonId, Project, SendId, Slot, SlotId, SourceId, Take, TakeFolderId, TrackId,
+    TrackKind, Value,
 };
 
 mod change_queries;
@@ -91,10 +92,28 @@ pub enum HistoryObject {
 #[derive(Default)]
 pub struct HistoryWrites {
     pub fields: BTreeSet<Field>,
+    pub slot: Option<Box<HistorySlot>>,
     pub range: Option<(crate::Ticks, crate::Ticks)>,
     pub added: usize,
     pub changed: usize,
     pub removed: usize,
+}
+
+pub struct HistorySlot {
+    /// The slot at the end of the step, for device and control names.
+    pub after: Slot,
+    /// For each knob written, its value with the step left out and at the end of the step.
+    pub knobs: BTreeMap<u16, (Value, Value)>,
+    /// Values written as a whole that still stand at the end of the step.
+    pub whole: BTreeSet<u16>,
+    /// Whether the step wrote the name in `after.preset`.
+    pub preset_written: bool,
+    pub on_bus: bool,
+}
+
+struct KnobWrites<'a> {
+    latest: (ChangeId, &'a Write),
+    without_step: Option<(ChangeId, &'a Write)>,
 }
 
 impl HistoryWrites {
@@ -2518,26 +2537,56 @@ impl Editor {
                 }
             }
         }
-        let Some(last) = ids.iter().max() else {
+        let ids: BTreeSet<_> = ids.iter().copied().collect();
+        let Some(&last) = ids.last() else {
             return changes;
         };
-        // Only the placement and event coordinates are needed. Keep the
-        // winning values without rebuilding the project or replaying audio.
+        // Keep only the values the report needs. As in projects_around, edits by others
+        // between changes of this task count in both views.
         let mut at = Document::default();
-        for step in self.history.steps.iter().filter(|s| s.change.id <= *last) {
+        let mut knobs = HashMap::<ObjectId, BTreeMap<u16, KnobWrites<'_>>>::new();
+        for step in self.history.steps.iter().filter(|s| s.change.id <= last) {
+            let stamp = step.change.id;
+            let own = ids.contains(&stamp);
             for w in &step.change.writes {
+                if let Some(knob) = w.field.as_parameter()
+                    && fields
+                        .get(&w.object)
+                        .is_some_and(|fields| fields.contains(&w.field))
+                {
+                    let found =
+                        knobs
+                            .entry(w.object)
+                            .or_default()
+                            .entry(knob)
+                            .or_insert(KnobWrites {
+                                latest: (stamp, w),
+                                without_step: None,
+                            });
+                    if stamp >= found.latest.0 {
+                        found.latest = (stamp, w);
+                    }
+                    if !own && found.without_step.is_none_or(|(id, _)| stamp >= id) {
+                        found.without_step = Some((stamp, w));
+                    }
+                    continue;
+                }
                 if matches!(
                     w.field,
                     Field::SOURCE | Field::NOTES | Field::TAKE | Field::PLACEMENT | Field::DELETED
-                ) || w.field == Field::START && fields.contains_key(&w.object)
+                ) || (matches!(
+                    w.field,
+                    Field::START | Field::BIRTH | Field::STRIP | Field::PRESET
+                ) || Field::MACRO_NAMES.contains(&w.field))
+                    && fields.contains_key(&w.object)
                 {
                     at.write(
                         w.object,
                         w.field,
                         Entry {
                             value: w.value.clone(),
-                            stamp: step.change.id,
-                            origin: step.change.id,
+                            stamp,
+                            origin: stamp,
                         },
                     );
                 }
@@ -2572,8 +2621,52 @@ impl Editor {
             }
         }
         for (id, mut written) in fields {
+            let record = at.record(id);
+            if let Some(record) = record
+                && let Some(after) = slot_settings(SlotId(id), record)
+            {
+                let mut whole = BTreeSet::new();
+                let knobs = knobs
+                    .remove(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|(knob, writes)| {
+                        let (stamp, after) = writes.latest;
+                        // put_again marks whole writes with the change's own ID.
+                        if ids.contains(&stamp) && after.origin == Some(stamp) {
+                            whole.insert(knob);
+                        }
+                        let before = writes
+                            .without_step
+                            .map_or(Value::Unset, |(_, write)| write.value.clone());
+                        (knob, (before, after.value.clone()))
+                    })
+                    .collect();
+                let preset_written = record
+                    .entry(Field::PRESET)
+                    .is_some_and(|entry| ids.contains(&entry.stamp));
+                let on_bus = matches!(
+                    self.birth(after.track.0),
+                    Some(Birth::Track(TrackKind::Bus))
+                );
+                changes.insert(
+                    H::Slot(after.id),
+                    HistoryWrites {
+                        fields: written,
+                        slot: Some(Box::new(HistorySlot {
+                            after,
+                            knobs,
+                            whole,
+                            preset_written,
+                            on_bus,
+                        })),
+                        ..HistoryWrites::default()
+                    },
+                );
+                continue;
+            }
             let tick = |default| {
-                at.record(id)
+                record
                     .and_then(|r| r.integer(Field::START))
                     .unwrap_or(default)
             };
@@ -2878,6 +2971,42 @@ mod tests {
         }
         assert_eq!(a.document(), b.document());
         assert_eq!(a.project(), b.project());
+    }
+
+    #[test]
+    fn history_keeps_changes_to_knob_values_only_newer_moss_can_read() {
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let device = crate::Device::BuiltIn(crate::BuiltIn {
+            effect: u16::MAX,
+            name: "Future Echo".into(),
+        });
+        let slot = a.add_slot(track, device, None, None).unwrap();
+        let changed = Field::parameter(10).unwrap();
+        let repeated = Field::parameter(11).unwrap();
+        let future = |tag| Value::Raw(Box::new([u8::MAX, tag]));
+        a.group("First settings", |e| {
+            e.put(slot, changed, future(1));
+            e.put(slot, repeated, future(1));
+            Ok(())
+        })
+        .unwrap();
+        a.group("Next settings", |e| {
+            e.put_again(slot.0, changed, future(2));
+            e.put_again(slot.0, repeated, future(1));
+            Ok(())
+        })
+        .unwrap();
+        let step = a.history().last().unwrap().id;
+        sync(&mut a, &mut b);
+        for editor in [&a, &b] {
+            let writes = editor.history_writes(&[step]);
+            let history = writes[&HistoryObject::Slot(slot)].slot.as_ref().unwrap();
+            assert_eq!(
+                history.knobs,
+                BTreeMap::from([(10, (future(1), future(2))), (11, (future(1), future(1)))])
+            );
+        }
     }
 
     #[test]

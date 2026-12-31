@@ -990,6 +990,13 @@ pub(crate) fn main_output(record: Option<&Record>) -> Track {
 }
 
 fn slot(id: SlotId, record: &Record) -> Option<Slot> {
+    if record.is_deleted() {
+        return None;
+    }
+    slot_settings(id, record)
+}
+
+pub(crate) fn slot_settings(id: SlotId, record: &Record) -> Option<Slot> {
     let Value::Strip(track, position) = record.raw(Field::STRIP) else {
         return None;
     };
@@ -998,7 +1005,7 @@ fn slot(id: SlotId, record: &Record) -> Option<Slot> {
         Value::Raw(_) => &Device::Unknown,
         _ => return None,
     };
-    (!record.is_deleted()).then(|| Slot {
+    Some(Slot {
         id,
         track: *track,
         device: device.clone(),

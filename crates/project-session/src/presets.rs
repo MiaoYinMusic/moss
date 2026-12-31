@@ -58,6 +58,38 @@ pub fn preset_knobs(device: &Device, index: usize) -> Option<Vec<(u16, f64)>> {
     }
 }
 
+/// The only factory preset that matches the settings of a whole write.
+pub fn matching_preset(
+    device: &Device,
+    written: &BTreeMap<u16, f64>,
+    on_bus: bool,
+) -> Option<&'static str> {
+    let bus_settings = device
+        .built_in()
+        .filter(|_| on_bus)
+        .and_then(effect_of)
+        .map(only_its_own_sound);
+    let all = presets(device);
+    let mut matching = all.iter().enumerate().filter(|(i, _)| {
+        let Some(knobs) = preset_knobs(device, *i) else {
+            return false;
+        };
+        let matches = |fitting: &[(u16, f64)]| {
+            knobs.len() == written.len()
+                && knobs.iter().all(|&(id, value)| {
+                    let value = fitting
+                        .iter()
+                        .find(|knob| knob.0 == id)
+                        .map_or(value, |knob| knob.1);
+                    written.get(&id) == Some(&value)
+                })
+        };
+        matches(&[]) || bus_settings.as_deref().is_some_and(matches)
+    });
+    let name = matching.next()?.1.name;
+    matching.next().is_none().then_some(name)
+}
+
 /// The preset that the stored knobs of a device are, and whether some of them have been turned
 /// since. If none fits, it is the closest one, as long as no other one and no new device is as
 /// close: nobody has loaded that.

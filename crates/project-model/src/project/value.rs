@@ -191,7 +191,8 @@ impl Field {
         id.checked_add(Self::PARAMETERS).map(Self)
     }
 
-    pub(crate) fn as_parameter(self) -> Option<u16> {
+    /// The knob ID of a field in a built-in slot.
+    pub fn as_parameter(self) -> Option<u16> {
         self.0.checked_sub(Self::PARAMETERS)
     }
 

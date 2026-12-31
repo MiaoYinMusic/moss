@@ -56,7 +56,7 @@ pub use moss_instruments::sampler;
 pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
-pub use presets::{Preset, preset_knobs, preset_there, presets};
+pub use presets::{Preset, matching_preset, preset_knobs, preset_there, presets};
 pub use profile::{Profile, SavedServer};
 pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};

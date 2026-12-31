@@ -1,16 +1,20 @@
 //! What was done, by whom, and what of it can be undone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use moss_project_model::{HistoryEntry, PersonId};
-use moss_project_session::Session;
+use moss_project_model::{
+    CHORD_KEYS, Field, HistoryEntry, HistorySlot, MidiEffect, PersonId, Slot, StepLane,
+    Value as StoredValue,
+};
+use moss_project_session::{Session, built_in_parameter, matching_preset, wave_synth};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{MOST, continuation, controller, target};
-use crate::musical_input::position;
+use crate::actions::effects::title;
+use crate::musical_input::{pitch, position};
 use crate::short_ids::Thing;
 use crate::{ActionRunner, Problem};
 
@@ -106,7 +110,7 @@ impl ActionRunner {
         let mut items = Vec::new();
         // One parameter request can save several successive plug-in states.
         // Keep the last row, but use every entry when undoing the step.
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         let visible: Vec<_> = history
             .iter()
             .rev()
@@ -228,8 +232,11 @@ impl ActionRunner {
                 more = more.max(*count - skip - MOST);
                 continue;
             }
-            let mut fields: Vec<_> = writes.fields.into_iter().map(field_name).collect();
             let mut row = json!({});
+            let mut fields = match writes.slot {
+                Some(slot) => effect_fields(&slot, writes.fields, &mut row),
+                None => writes.fields.into_iter().map(field_name).collect(),
+            };
             if let Some(thing) = thing {
                 row["id"] = json!(names.of(thing));
             }
@@ -273,8 +280,96 @@ impl ActionRunner {
     }
 }
 
-fn field_name(field: moss_project_model::Field) -> String {
-    use moss_project_model::Field as F;
+fn effect_fields(history: &HistorySlot, written: BTreeSet<Field>, row: &mut Value) -> Vec<String> {
+    let slot = &history.after;
+    let is_wave = wave_synth::is_wave_synth(&slot.device);
+    let mut fields = Vec::new();
+    let mut whole = BTreeMap::new();
+    let readable = |value: &StoredValue| match value {
+        StoredValue::Unset => true,
+        StoredValue::Number(value) => value.is_finite(),
+        _ => false,
+    };
+    row["device"] = json!(slot.device.name());
+    for field in written {
+        let Some(id) = field.as_parameter() else {
+            fields.push(field_name(field));
+            continue;
+        };
+        let knob = built_in_parameter(slot, id);
+        let default = match slot.device.midi_effect() {
+            Some(effect) => effect.usual(id).map(f64::from),
+            None if is_wave && wave_synth::unpair(id).is_some() => None,
+            None => knob.map(|knob| knob.default),
+        };
+        let default = default.map_or(StoredValue::Unset, StoredValue::Number);
+        let (before, after) = &history.knobs[&id];
+        let before = if *before == StoredValue::Unset {
+            &default
+        } else {
+            before
+        };
+        let after = if *after == StoredValue::Unset {
+            &default
+        } else {
+            after
+        };
+        if let StoredValue::Number(value) = after
+            && value.is_finite()
+            && history.whole.contains(&id)
+        {
+            whole.insert(id, *value);
+        }
+        if before != after {
+            let name = if readable(before) && readable(after) {
+                knob.map_or_else(
+                    || other_knob_name(slot, id),
+                    |knob| match is_wave {
+                        true => wave_synth::name_of(slot, knob),
+                        false => title(knob),
+                    },
+                )
+            } else {
+                field_name(field)
+            };
+            fields.push(name);
+        }
+    }
+    let preset = if history.preset_written {
+        Some(slot.preset.as_str()).filter(|name| !name.is_empty())
+    } else if !whole.is_empty() && whole.len() == history.whole.len() {
+        matching_preset(&slot.device, &whole, history.on_bus)
+    } else {
+        None
+    };
+    if let Some(preset) = preset {
+        if !history.preset_written {
+            row["preset_inferred"] = json!(true);
+        }
+        row["preset"] = json!(preset);
+    }
+    fields
+}
+
+fn other_knob_name(slot: &Slot, id: u16) -> String {
+    match slot.device.midi_effect() {
+        Some(MidiEffect::Arpeggiator) if let Some((lane, step)) = StepLane::of(id) => {
+            format!("{} {}", lane.name(), step + 1)
+        }
+        Some(MidiEffect::Chord) if CHORD_KEYS.contains(&id) => {
+            let offset = id - CHORD_KEYS.start;
+            format!(
+                "{} Chord Note {}",
+                pitch((offset / 6) as u8),
+                offset % 6 + 1
+            )
+        }
+        _ => format!("Unknown knob {id}"),
+    }
+}
+
+fn field_name(field: Field) -> String {
+    use Field as F;
     match field {
         F::BIRTH => "added",
         F::DELETED => "deleted",
@@ -361,7 +456,7 @@ fn field_name(field: moss_project_model::Field) -> String {
         f if F::GROUP_SENDS.contains(&f) => "group_sends",
         f if F::MACRO_NAMES.contains(&f) => "macro_name",
         F::PRESET => "preset",
-        f if f.0 >= 1000 => return format!("knob {}", f.0 - 1000),
+        f if let Some(id) = f.as_parameter() => return format!("Unknown knob {id}"),
         _ => return format!("field {}", field.0),
     }
     .into()
