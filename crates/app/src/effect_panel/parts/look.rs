@@ -10,9 +10,9 @@ use crate::widgets::parameters::{
 };
 use crate::widgets::words::Text;
 use gpui::{
-    AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, SharedString,
-    Stateful, Svg, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point,
-    prelude::*, px, rgb, rgba, size,
+    AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, Pixels,
+    SharedString, Stateful, Svg, Window, canvas, div, fill, hsla, linear_color_stop,
+    linear_gradient, point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
 use std::rc::Rc;
@@ -123,6 +123,8 @@ pub(in crate::effect_panel) enum Way {
     Across,
     Up,
     Both,
+    /// To all sides as well, with a round face.
+    Round,
 }
 
 fn grip_color(held: bool, other_hand: bool, quiet: bool) -> Hsla {
@@ -135,13 +137,24 @@ fn grip_color(held: bool, other_hand: bool, quiet: bool) -> Hsla {
     }
 }
 
+impl Way {
+    fn cursor(self) -> CursorStyle {
+        match self {
+            Self::Across => CursorStyle::ResizeLeftRight,
+            Self::Up => CursorStyle::ResizeUpDown,
+            Self::Both | Self::Round => CursorStyle::OpenHand,
+        }
+    }
+}
+
 /// The bars of a grip, with a dark edge around both of them and, in the hand, a green line around
 /// the edge.
 fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
-    let (bars, cursor): (&[_], _) = match way {
-        Way::Across => (&[(5., 16.)], CursorStyle::ResizeLeftRight),
-        Way::Up => (&[(16., 5.)], CursorStyle::ResizeUpDown),
-        Way::Both => (&[(5., 16.), (16., 5.)], CursorStyle::OpenHand),
+    let bars: &[_] = match way {
+        Way::Across => &[(5., 16.)],
+        Way::Up => &[(16., 5.)],
+        Way::Both => &[(5., 16.), (16., 5.)],
+        Way::Round => &[(8., 8.)],
     };
     let layer = |edge: f32, color: Hsla, hover: u32| {
         bars.iter().map(move |&(width, height)| {
@@ -157,19 +170,13 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
     } else {
         gpui::transparent_black()
     };
-    centered()
-        .size_full()
-        .cursor(cursor)
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .size(px(24.))
-                .children(layer(2.5, line, GREEN))
-                .children(layer(1.5, rgb(OUTLINE).into(), OUTLINE))
-                .children(layer(0., color, HELD)),
-        )
-        .group("picture-grip")
+    div()
+        .relative()
+        .flex_none()
+        .size(px(24.))
+        .children(layer(2.5, line, GREEN))
+        .children(layer(1.5, rgb(OUTLINE).into(), OUTLINE))
+        .children(layer(0., color, HELD))
 }
 
 fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
@@ -200,14 +207,58 @@ fn grip_tip(params: &Parameters, pull: &Pull) -> String {
 
 /// A grip whose middle is at `at` in the element around it.
 pub(in crate::effect_panel) fn grip_at(params: &Parameters, at: Pos, way: Way, pull: Pull) -> Div {
+    grip(
+        params,
+        at,
+        way,
+        pull,
+        (at.x - px(12.), at.y - px(12.), px(24.), px(24.)),
+    )
+}
+
+/// The same for a line in a picture that is so long and begins at `start`. One can pull all of it,
+/// 7 points to each side, and `at` on it stand the bars. With `Way::Up` it lies, with `Way::Across`
+/// it stands.
+pub(in crate::effect_panel) fn line_grip(
+    params: &Parameters,
+    start: Pos,
+    length: f32,
+    at: Pos,
+    way: Way,
+    pull: Pull,
+) -> Div {
+    let half = px(7.);
+    let target = match way {
+        Way::Across => (start.x - half, start.y, 2. * half, px(length)),
+        _ => (start.x, start.y - half, px(length), 2. * half),
+    };
+    grip(params, at, way, pull, target)
+}
+
+fn grip(
+    params: &Parameters,
+    at: Pos,
+    way: Way,
+    pull: Pull,
+    (x, y, width, height): (Pixels, Pixels, Pixels, Pixels),
+) -> Div {
     let ids = pull.ids();
     let held = ids.iter().any(|&id| params.holds(id));
     let others = ids.iter().any(|&id| hand(params, id).is_some());
     let quiet = ids.iter().all(|&id| is_quiet(params, id));
-    let face = grip_face(way, grip_color(held, others, quiet), held);
+    let bars = grip_face(way, grip_color(held, others, quiet), held)
+        .absolute()
+        .left(at.x - px(12.) - x)
+        .top(at.y - px(12.) - y);
+    let face = div()
+        .relative()
+        .size_full()
+        .cursor(way.cursor())
+        .group("picture-grip")
+        .child(bars);
     let tip = grip_tip(params, &pull);
-    placed((f32::from(at.x) - 12., f32::from(at.y) - 12., 24., 24.))
-        .child(params.handle(face, pull.says(tip)).occlude())
+    let target = div().absolute().left(x).top(y).w(width).h(height);
+    target.child(params.handle(face, pull.says(tip)).occlude())
 }
 
 pub(in crate::effect_panel) fn divider() -> Div {
