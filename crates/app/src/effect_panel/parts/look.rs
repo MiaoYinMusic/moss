@@ -659,7 +659,7 @@ pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
                 .child(drawn_name(params, id))
                 .children(automation(params, id, true)),
         )
-        .children(hand_tag(params, id))
+        .children(hand_on_corner(params, id))
         .child(value(params, id, true))
         .children(triangle(params, id));
     edited(params, id, face)
@@ -678,7 +678,7 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
         .children(params.place(id))
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .children(automation(params, id, true))
-        .children(hand_tag(params, id))
+        .children(hand_on_corner(params, id))
         .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true))
         .children(triangle(params, id));
@@ -744,8 +744,14 @@ pub(in crate::effect_panel) fn hand_tag(params: &Parameters, id: u16) -> Option<
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(0x151219))
             .bg(VIOLET)
+            .debug_selector(move || format!("hand-{id}"))
             .child(name),
     )
+}
+
+/// The same for a field or a button, which has no room for one more name: over its upper corner.
+fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
+    hand_tag(params, id).map(|tag| tag.absolute().top(px(-8.)).right(px(-3.)))
 }
 
 fn field(background: u32, inset: f32, quiet: bool) -> Div {
@@ -786,7 +792,7 @@ pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) 
         .children(params.place(id))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
 }
 
@@ -831,10 +837,12 @@ pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
         .flex()
         .gap(px(4.))
         .children(params.place(id));
-    params.each_item(frame, id, |label, is_lit| {
-        let dot = automation(params, id, true).filter(|_| is_lit);
-        button(is_lit, quiet).flex_1().child(label).children(dot)
-    })
+    params
+        .each_item(frame, id, |label, is_lit| {
+            let dot = automation(params, id, true).filter(|_| is_lit);
+            button(is_lit, quiet).flex_1().child(label).children(dot)
+        })
+        .children(hand_on_corner(params, id))
 }
 
 /// The same for a switch that lets one hear something else than the sound, such as the detector:
@@ -856,7 +864,7 @@ pub(in crate::effect_panel) fn monitor(
         .children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
 }
 
@@ -989,7 +997,7 @@ fn half(params: &Parameters, id: u16) -> Div {
 fn readout(params: &Parameters, id: u16) -> impl Iterator<Item = AnyElement> {
     let parts = [
         automation(params, id, true).map(Div::into_any_element),
-        hand_tag(params, id).map(Div::into_any_element),
+        hand_on_corner(params, id).map(Div::into_any_element),
         Some(value(params, id, true).into_any_element()),
         triangle(params, id).map(Svg::into_any_element),
     ];
