@@ -274,6 +274,7 @@ pub struct CurveDrag {
     now: Pt,
     modifiers: Modifiers,
     has_moved: bool,
+    was_aside: bool,
     kind: Kind,
 }
 
@@ -915,6 +916,7 @@ impl Timeline {
             now: event.position,
             modifiers: event.modifiers,
             has_moved: false,
+            was_aside: false,
             kind,
         }
     }
@@ -931,9 +933,10 @@ impl Timeline {
         if !drag.has_moved {
             return drag;
         }
+        let delta = drag.now - drag.pressed;
+        drag.was_aside |= delta.x.abs() >= px(SIDEWAYS);
         match &mut drag.kind {
             Kind::Points { along, .. } if along.is_none() => {
-                let delta = drag.now - drag.pressed;
                 *along = Some(match delta.x.abs() > delta.y.abs() {
                     true => Axis::Horizontal,
                     false => Axis::Vertical,
@@ -986,6 +989,15 @@ impl Timeline {
         self.automation.drawn.insert(end, value(drag.now));
     }
 
+    fn curve_goes_aside(&self, drag: &CurveDrag) -> bool {
+        let mut was_aside = drag.was_aside;
+        self.grid.goes_aside(
+            (drag.now.x - drag.pressed.x).into(),
+            drag.modifiers,
+            &mut was_aside,
+        )
+    }
+
     /// Where the points of a drag would be if the button were released now.
     fn dragged(&self, drag: &CurveDrag, cx: &Context<Self>) -> Vec<CurvePoint> {
         let of = drag.lane.of;
@@ -1013,10 +1025,10 @@ impl Timeline {
         let goes = |axis| is_single || *along == Some(axis);
 
         let mut later = 0;
-        if goes(Axis::Horizontal) && delta.x.abs() >= px(SIDEWAYS) {
+        if goes(Axis::Horizontal) && self.curve_goes_aside(drag) {
             let tick = anchor.tick as f64 + self.tick_under(drag.now) - drag.pressed_tick;
             let mut to = self.snapped(tick, drag.modifiers, cx);
-            if is_single {
+            if is_single && delta.x.abs() >= px(SIDEWAYS) {
                 to = self.beside_another(&all, anchor, to);
             }
             later = (to - anchor.tick).clamp(-first.tick, MAX_TIME - last.tick);
@@ -1146,7 +1158,7 @@ impl Timeline {
             return (tick, value);
         }
         let delta = drag.now - drag.pressed;
-        let to = match delta.x.abs() >= px(SIDEWAYS) {
+        let to = match self.curve_goes_aside(drag) {
             true => self.snapped_tick_under(drag.now, drag.modifiers, cx),
             false => tick,
         };

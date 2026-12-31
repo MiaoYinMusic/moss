@@ -1046,6 +1046,112 @@ fn shift_toggles_points_and_option_selects_the_tail(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_automation_point_can_finish_a_pixel_from_its_start(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    let tick = BEAT + 3;
+    r.add_points(PAN, &[(tick, -0.5)]);
+    let old = r.points(PAN)[0];
+    let from = r.on_curve(lane, tick, old.value);
+    let scale = r.view().ticks_per_px();
+    let none = Modifiers::default();
+    let free = Modifiers {
+        control: true,
+        shift: true,
+        ..none
+    };
+    for (snap_on, modifiers, moves_freely) in [
+        (true, none, false),
+        (true, free, true),
+        (false, none, true),
+        (false, Modifiers::control(), false),
+    ] {
+        if !snap_on && modifiers == none {
+            r.press("cmd-g", false);
+            r.frames();
+        }
+        for (first_x, first_y, last, went_aside) in [
+            (10., 0., 1., true),
+            (10., 0., -2., true),
+            (-10., 0., 3., true),
+            (10., 0., 0., false),
+            (3., 0., 3., false),
+            (2., -12., 2., false),
+        ] {
+            let to = from + point(px(last), px(0.));
+            let history = r.history_len();
+            r.drag_moves(from, from + point(px(first_x), px(first_y)), modifiers);
+            r.cx.simulate_mouse_move(to, MouseButton::Left, modifiers);
+            let shown = r.shown(lane);
+            r.lift(to);
+            assert_eq!(r.points(PAN), shown);
+            if moves_freely && went_aside {
+                let wanted = tick as f64 + f64::from(last) * scale;
+                assert!((shown[0].tick as f64 - wanted).abs() <= T as f64);
+                assert_eq!(shown[0].id, old.id);
+                assert_eq!(shown[0].value, old.value);
+                r.press("cmd-z", false);
+                assert_eq!(r.points(PAN), [old]);
+            } else {
+                assert_eq!(shown, [old]);
+                assert_eq!(r.history_len(), history);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_one_pixel_adjustment_can_move_away_from_a_nearby_point(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.press("cmd-g", false);
+    r.frames();
+    let tick = 2 * BEAT;
+    let scale = r.view().ticks_per_px();
+    let near = tick - (4. * scale) as Ticks;
+    r.add_points(PAN, &[(near, 0.5), (tick, -0.5)]);
+    let before = r.points(PAN);
+    let from = r.on_curve(lane, tick, -0.5);
+    let to = from + point(px(1.), px(0.));
+    let none = Modifiers::default();
+    r.drag_moves(from, from + point(px(10.), px(0.)), none);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    let shown = r.shown(lane);
+    r.lift(to);
+
+    assert_eq!(shown.len(), 2);
+    let wanted = tick as f64 + scale;
+    assert!((shown[1].tick as f64 - wanted).abs() <= T as f64);
+    assert_eq!(shown[0], before[0]);
+    assert_eq!(shown[1].id, before[1].id);
+    assert_eq!(r.points(PAN), shown);
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), before);
+    r.press("cmd-shift-z", false);
+    assert_eq!(r.points(PAN), shown);
+}
+
+#[gpui::test]
+fn a_new_automation_point_can_finish_a_pixel_from_its_start(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.press("cmd-g", false);
+    r.frames();
+    r.add_points(PAN, &[(BEAT, -0.5), (3 * BEAT, -0.5)]);
+    let from = r.on_curve(lane, 2 * BEAT, -0.5);
+    let to = from + point(px(1.), px(0.));
+    let none = Modifiers::default();
+    r.drag_moves(from, from + point(px(10.), px(0.)), none);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    let shown = r.shown(lane);
+    r.lift(to);
+    assert_eq!(r.ticks(PAN), [BEAT, shown[1].tick, 3 * BEAT]);
+    let wanted = (2 * BEAT) as f64 + r.view().ticks_per_px();
+    assert!((shown[1].tick as f64 - wanted).abs() <= T as f64);
+    close(r.points(PAN)[1].value, -0.5);
+}
+
+#[gpui::test]
 fn passing_points_is_reversible_until_release(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let lane = r.pan_lane();
