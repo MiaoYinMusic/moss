@@ -152,8 +152,18 @@ impl Template {
     }
 
     /// Makes a new project at `path`, which gets its name from there. All of it belongs to
-    /// `me`. After an error, nothing is there. Blocks while somebody saves this template.
+    /// `me`. Once written, the project stays on disk even if opening it fails. Blocks while
+    /// somebody saves this template.
     pub fn begin(&self, path: &Path, me: Person) -> Result<Editor, SessionError> {
+        self.begin_with(path, me, |_| {})
+    }
+
+    fn begin_with(
+        &self,
+        path: &Path,
+        me: Person,
+        after_publish: impl FnOnce(&Path),
+    ) -> Result<Editor, SessionError> {
         let _turn = Turn::wait(self);
         // Otherwise another Moss could exchange it while this reads one file after the other.
         let _closed = self.keep_closed()?;
@@ -161,13 +171,8 @@ impl Template {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let files = self.path.join("files");
         snapshot.write(path, &name, "New from Template", &files, false)?;
-        match Session::prepare_open(path, me) {
-            Ok((editor, _)) => Ok(editor),
-            Err(error) => {
-                fs::remove_dir_all(path).ok();
-                Err(error)
-            }
-        }
+        after_publish(path);
+        Session::prepare_open(path, me).map(|(editor, _)| editor)
     }
 
     fn explain(&self, error: FolderError) -> SessionError {
@@ -397,5 +402,58 @@ impl Session {
     fn files(&self) -> PathBuf {
         let folder = self.core.editor.folder().map(|folder| folder.files());
         folder.or(self.core.temporary.clone()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moss_project_model::TrackKind;
+
+    use super::*;
+    use crate::support::{TempFolder, effect};
+
+    #[test]
+    fn a_song_stays_when_somebody_else_opens_it_first() {
+        let folder = TempFolder::new("begin-from-template");
+        let [anna, ben] = ["Anna", "Ben"].map(|name| Person {
+            id: PersonId::generate(),
+            name: name.to_owned(),
+            colour: None,
+        });
+        let mut source = Editor::in_memory(anna.clone());
+        let track = source.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let settings: &[u8] = b"Gain settings";
+        let files = folder.path().join("files");
+        let store = Store::open(&files).unwrap();
+        let state = FileHash(store.put_bytes(settings, "bin").unwrap().0);
+        source
+            .add_slot(track, effect().into(), None, Some(state))
+            .unwrap();
+        let rock = Template::named(folder.path(), "Rock").unwrap();
+        fs::create_dir(Template::folder(folder.path())).unwrap();
+        source
+            .snapshot()
+            .unwrap()
+            .write(&rock.path, &rock.name, "Save as Template", &files, false)
+            .unwrap();
+        let song = folder.path().join("New.moss");
+        let copied = song.join("files").join(format!("{state}.bin"));
+        let mut owner = None;
+        let begun = rock.begin_with(&song, anna, |path| {
+            assert_eq!(fs::read(&copied).unwrap().as_slice(), settings);
+            let (mut open, _) = Session::prepare_open(path, ben.clone()).unwrap();
+            open.rename_track(track, "Lead").unwrap();
+            open.save().unwrap();
+            owner = Some(open);
+        });
+
+        assert!(
+            matches!(begun, Err(SessionError::Folder(FolderError::InUse(path))) if path == song)
+        );
+        assert!(song.is_dir());
+        assert_eq!(fs::read(copied).unwrap().as_slice(), settings);
+        drop(owner.unwrap());
+        let (reopened, _) = Session::prepare_open(&song, ben).unwrap();
+        assert_eq!(reopened.project().track(track).unwrap().name, "Lead");
     }
 }
