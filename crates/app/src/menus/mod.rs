@@ -8,7 +8,7 @@ use gpui::{
 };
 use moss_project_model::{
     Automated, ChangeId, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi,
-    PointId, SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
+    PointId, SendId, SlotId, TakeId, Ticks, TimeSignature, TrackId, TrackKind,
 };
 use moss_project_session::FreezeState;
 use moss_ui_kit::words::{self, Text};
