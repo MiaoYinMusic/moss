@@ -49,9 +49,10 @@ const POLL: Duration = Duration::from_millis(50);
 const QUIET: u32 = 3_000 / POLL.as_millis() as u32;
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 
-/// What a test of the input has found so far. Everything is counted in polls.
+/// What a test of the input has found so far. Its time is counted in polls.
 #[derive(Default)]
 struct InputTest {
+    /// Since the input was opened.
     buffers: u64,
     /// In a row.
     without_buffer: u32,
