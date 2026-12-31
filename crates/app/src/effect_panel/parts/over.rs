@@ -382,7 +382,7 @@ impl Panel {
     }
 
     /// Gives a thing in a picture a menu: with a click of the right button, and with
-    /// Control-Return while it has the keys. `key` names the thing in this window, and the menu
+    /// [the key for it](on_menu_key) while it has the keys. `key` names the thing in this window, and the menu
     /// closes when no thing with that name is drawn any more. Without commands no menu opens.
     pub(in crate::effect_panel) fn with_menu(
         &self,
@@ -407,12 +407,7 @@ impl Panel {
                     p.open_menu_of(&pressed, cx);
                 }
             }))
-            .on_key_down(cx.listener(move |p, e, _, cx| {
-                if wants_menu(e) {
-                    cx.stop_propagation();
-                    p.open_menu_of(&typed, cx);
-                }
-            }))
+            .map(|thing| on_menu_key(thing, cx, move |p, cx| p.open_menu_of(&typed, cx)))
             .child(mark.absolute().inset_0())
     }
 
@@ -469,10 +464,25 @@ impl Panel {
     }
 }
 
-/// Whether a key asks for the menu of what has the keys, as in the list of presets.
-pub(in crate::effect_panel) fn wants_menu(event: &KeyDownEvent) -> bool {
-    let key = &event.keystroke;
-    key.key == "enter" && key.modifiers == gpui::Modifiers::control()
+/// Calls `open` when somebody asks for the menu of `thing` with a key, as in the list of presets:
+/// Control-Return on a Mac, the menu key or Shift-F10 elsewhere.
+pub(in crate::effect_panel) fn on_menu_key(
+    thing: Stateful<Div>,
+    cx: &Context<Panel>,
+    open: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+) -> Stateful<Div> {
+    #[cfg(target_os = "macos")]
+    let thing = thing.on_key_down(cx.listener(move |p, event: &KeyDownEvent, _, cx| {
+        let key = &event.keystroke;
+        if key.key == "enter" && key.modifiers == gpui::Modifiers::control() {
+            cx.stop_propagation();
+            open(p, cx);
+        }
+    }));
+    #[cfg(not(target_os = "macos"))]
+    let thing = thing
+        .on_action(cx.listener(move |p, _: &crate::commands::OpenContextMenu, _, cx| open(p, cx)));
+    thing
 }
 
 /// The item that an arrow reaches: up and down through all of them, and to a side at about the

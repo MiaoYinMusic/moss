@@ -14,7 +14,7 @@ use parts::Frame;
 use parts::light::Light;
 use parts::look::{GREEN, HELD, Ring::*, Slot, signal};
 use parts::notes::{Keys, Touch, pad, sounding};
-use parts::over::{Card, Command, Line, wants_menu};
+use parts::over::{Card, Command, Line, on_menu_key};
 use parts::tiles::{Row, Tile, controls, knobs};
 use sketch::Sketch;
 use std::rc::Rc;
@@ -249,10 +249,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     });
     // One stop for all of them.
     let keys = cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
-        if wants_menu(event) {
-            cx.stop_propagation();
-            panel.open_menu_of(&name_of_pad(now), cx);
-        } else if let Some(Press::Step { across, up, .. }) = Press::of(event, cx) {
+        if let Some(Press::Step { across, up, .. }) = Press::of(event, cx) {
             cx.stop_propagation();
             let to = now as i32 + i32::from(across) + 4 * i32::from(up);
             choose(panel, to.clamp(0, 15) as usize, cx);
@@ -261,6 +258,9 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let grid = div().id("example-pads").role(gpui::Role::Group);
     // Not in the language files, because no released Moss has this window.
     let grid = params.stop(grid.aria_label("Kit"), "pads", cx);
+    let grid = on_menu_key(grid, cx, move |panel, cx| {
+        panel.open_menu_of(&name_of_pad(now), cx);
+    });
     stage.child(grid.size_full().children(pads).on_key_down(keys))
 }
 
@@ -1012,13 +1012,12 @@ mod tests {
             cx.run_until_parked();
             paint(cx);
         };
-        // Neither the right button nor Control-click strikes the pad.
+        // Neither the right button nor Control-click on a Mac strikes the pad.
         let mut events = cx.events(&panels);
         let at = center(cx, "pad-5");
-        for (button, held) in [
-            (MouseButton::Left, Modifiers::control()),
-            (MouseButton::Right, NONE),
-        ] {
+        let control = (MouseButton::Left, Modifiers::control());
+        let control = Some(control).filter(|_| cfg!(target_os = "macos"));
+        for (button, held) in control.into_iter().chain([(MouseButton::Right, NONE)]) {
             cx.simulate_mouse_down(at, button, held);
             cx.simulate_mouse_up(at, button, held);
             paint(cx);
@@ -1042,7 +1041,11 @@ mod tests {
         while name_in_focus(cx) != "Kit" {
             tab(cx, &panels, false);
         }
-        cx.simulate_keystrokes("right ctrl-enter");
+        cx.simulate_keystrokes("right");
+        #[cfg(target_os = "macos")]
+        cx.simulate_keystrokes("ctrl-enter");
+        #[cfg(not(target_os = "macos"))]
+        cx.dispatch_action(crate::commands::OpenContextMenu);
         paint(cx);
         assert_eq!(opened(cx, &panels).chosen, Some(6));
         assert!(lines_of_menu(cx, &view));
