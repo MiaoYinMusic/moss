@@ -163,12 +163,14 @@ impl Log {
         self.ends.get(usize::try_from(seen).ok()?).copied()
     }
 
-    /// Whether these times leave room for all later ones. Those that are here already do not
+    /// Whether these do no harm to a song that others share already: their times leave room for all
+    /// later ones, and nobody has to stop in an alternative. Those that are here already do not
     /// matter: Moss sends some again after a reconnect.
-    pub fn check_times(&self, changes: &[Change]) -> io::Result<()> {
+    pub fn check_new(&self, changes: &[Change]) -> io::Result<()> {
         let mut latest = self.latest_time;
         for change in changes {
             if !self.numbers.contains_key(&change.id) {
+                change_check::check_packed(change)?;
                 change_check::check_time(change, latest)?;
                 latest = latest.max(change_check::time(change.id));
             }

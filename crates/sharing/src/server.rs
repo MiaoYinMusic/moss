@@ -1584,7 +1584,7 @@ fn read_loop(
                     let checked = if begins {
                         Ok(())
                     } else {
-                        log.check_times(&changes)
+                        log.check_new(&changes)
                     };
                     let numbers = match checked.and_then(|()| log.append(&changes)) {
                         Ok(numbers) => numbers,

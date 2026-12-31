@@ -19,6 +19,9 @@ pub const TOO_LATE: &str = "One of your changes has a time that no clock shows. 
 /// them to others like it.
 const NEWEST_FORMAT: u8 = 4;
 
+/// How the note behind a packed change begins, as in `alternatives.rs` of the project model.
+const PACKED: [u8; 2] = [0, 5];
+
 /// The greatest time that any Moss reads.
 const LATEST: u64 = 1 << 62;
 
@@ -66,24 +69,44 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Skipped<T> {
 }
 
 pub fn check(change: &Change) -> io::Result<()> {
-    if is_newer(change) || is_readable(change) {
-        Ok(())
-    } else {
-        Err(invalid(UNREADABLE))
+    match is_good(&change.bytes, change.id) {
+        true => Ok(()),
+        false => Err(invalid(UNREADABLE)),
     }
 }
 
-fn is_newer(change: &Change) -> bool {
-    change.bytes.first() > Some(&NEWEST_FORMAT)
+fn is_good(bytes: &[u8], name: Id) -> bool {
+    let is_newer = bytes.first() > Some(&NEWEST_FORMAT);
+    is_newer || read(bytes).is_some_and(|(id, _)| id == name)
 }
 
 /// Whether a Moss of this version can read it.
 pub fn is_readable(change: &Change) -> bool {
-    let Some((1..=NEWEST_FORMAT, body)) = change.bytes.split_first() else {
-        return false;
+    read(&change.bytes).is_some_and(|(id, _)| id == change.id)
+}
+
+/// The name of a change, and what stands behind it.
+fn read(bytes: &[u8]) -> Option<(Id, &[u8])> {
+    let (1..=NEWEST_FORMAT, body) = bytes.split_first()? else {
+        return None;
     };
-    let body = postcard::take_from_bytes::<Body>(body);
-    body.is_ok_and(|((Named((time, session)), ..), _)| change.id == id(time, session))
+    let ((Named((time, session)), ..), rest) = postcard::take_from_bytes::<Body>(body).ok()?;
+    Some((id(time, session), rest))
+}
+
+/// Whether everybody can also read what somebody has done in an alternative. Such a change stands
+/// behind one that does nothing, see `Change::pack` of the project model. Whoever cannot read
+/// it can go on in all other alternatives.
+pub fn check_packed(change: &Change) -> io::Result<()> {
+    match read(&change.bytes).and_then(|(_, rest)| unpack(rest)) {
+        Some(bytes) if !is_good(bytes, change.id) => Err(invalid(UNREADABLE)),
+        _ => Ok(()),
+    }
+}
+
+fn unpack(rest: &[u8]) -> Option<&[u8]> {
+    let packed = postcard::take_from_bytes::<(Pair, &[u8])>(rest.strip_prefix(&PACKED)?);
+    packed.ok().map(|((_, bytes), _)| bytes)
 }
 
 /// The later change wins, so there must be a later time for whatever somebody still does, also

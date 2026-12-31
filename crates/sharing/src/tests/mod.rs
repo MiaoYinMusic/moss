@@ -7,7 +7,7 @@ pub(crate) mod timing;
 #[path = "../../../test-support/changes.rs"]
 mod valid_changes;
 
-use self::valid_changes::change_bytes;
+use self::valid_changes::{change_bytes, empty_change};
 use super::*;
 use crate::wire::{Hello, Reply, Request};
 use serde::de::DeserializeOwned;
@@ -4460,4 +4460,50 @@ fn a_change_leaves_time_for_all_later_ones() {
     let server = temp.server();
     let guest = raw(server.address());
     assert_eq!(send(&guest, at(last - 1, 3)), Ok(6));
+}
+
+/// As Moss writes what somebody has done in an alternative: a change that does nothing, and the
+/// real one behind it.
+fn packed(outside: Change, made_in: u64, inside: &[u8]) -> Change {
+    let mut bytes = empty_change(outside.id);
+    bytes.extend([0, 5]);
+    let bytes = postcard::to_extend(&((made_in, 1_u64), inside), bytes).unwrap();
+    Change { bytes, ..outside }
+}
+
+/// Otherwise nobody could go on in that alternative.
+#[test]
+fn what_is_no_change_gets_no_number_in_an_alternative_either() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let send = |socket: &TcpStream, change: Change| {
+        wire::write(socket, &Request::Send(change)).unwrap();
+        loop {
+            match reply(socket) {
+                Reply::Refused(why) => break Err(why),
+                Reply::Ack(_, number) => break Ok(number),
+                _ => (),
+            }
+        }
+    };
+    let host = raw(server.address());
+    let inside = |n: u8| change(n).bytes;
+    assert_eq!(send(&host, packed(change(1), 7, &inside(1))), Ok(1));
+    // Whoever shares a song that has one already can go on in all other alternatives.
+    assert_eq!(send(&host, packed(change(2), 7, &[1])), Ok(2));
+
+    let guest = raw(server.address());
+    let refused = Err(change_check::UNREADABLE.to_owned());
+    let mut unknown = inside(3);
+    unknown[0] = 0;
+    let half = inside(3)[..10].to_vec();
+    for bytes in [vec![], vec![1], half, unknown, inside(4)] {
+        let change = packed(change(3), 7, &bytes);
+        assert_eq!(send(&guest, change), refused, "{bytes:?}");
+    }
+    assert_eq!(send(&guest, packed(change(3), 7, &inside(3))), Ok(3));
+    // From a later Moss.
+    assert_eq!(send(&guest, packed(change(4), 7, &[5])), Ok(4));
+    // The same again, as after a reconnect.
+    assert_eq!(send(&guest, packed(change(2), 7, &[1])), Ok(2));
 }

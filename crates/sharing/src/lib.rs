@@ -277,3 +277,7 @@ mod tests;
 
 #[cfg(any(test, feature = "test-relay"))]
 pub mod test_relay;
+
+/// For a test that compares it with what Moss reads.
+#[cfg(feature = "test-relay")]
+pub use change_check::check as check_change;
