@@ -321,8 +321,12 @@ impl Project {
             }
         }
         let routes_changed = rerouted || !strips.is_empty();
+        let mut regrouped = false;
         if routes_changed {
+            let children = self.children.clone();
             self.refresh_stacks(document, &mut dirty.tracks);
+            // Another fader or plug-in changes nothing about who plays what.
+            regrouped = self.children != children;
             let changed = self.refresh_routes();
             for id in &changed {
                 if let Some((from, _)) = self.track(*id).and_then(|t| t.input) {
@@ -451,12 +455,10 @@ impl Project {
                     .get(id)
                     .is_some_and(|t| t.kind == TrackKind::Bus)
             });
-        let layered = if routes_changed || bus_changed {
+        if routes_changed || bus_changed {
             self.refresh_rows(document, &mut dirty.tracks);
-            self.refresh_layers(&clips, &mut dirty.tracks)
-        } else {
-            false
-        };
+        }
+        let layered = (regrouped || bus_changed) && self.refresh_layers(&clips, &mut dirty.tracks);
         if !clips.is_empty() || layered {
             self.refresh_joined(&dirty.tracks);
             // Moving a region can change the values inherited by a clip
