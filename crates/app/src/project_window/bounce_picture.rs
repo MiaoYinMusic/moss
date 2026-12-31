@@ -41,12 +41,12 @@ pub struct Line<T = Ticks> {
 pub struct Lines(pub Vec<Vec<Line>>);
 
 impl Lines {
-    /// Gray is what the file has silent, too.
-    pub fn of(project: &Project, is_silenced: impl Fn(TrackId) -> bool) -> Self {
+    /// Gray is what the file has silent, too. Only a solo is not in the project.
+    pub fn of(project: &Project, is_silenced_by_solo: impl Fn(TrackId) -> bool) -> Self {
         let tracks = lane_tracks(project);
-        let quiet: Vec<bool> = (tracks.iter())
-            .map(|track| track.muted || is_silenced(track.id))
-            .collect();
+        let song = (0, project.end());
+        let is_quiet = |id| project.silent_path(id, song).is_some() || is_silenced_by_solo(id);
+        let quiet: Vec<bool> = tracks.iter().map(|track| is_quiet(track.id)).collect();
         let places: HashMap<_, _> = tracks.iter().zip(0..).map(|(t, i)| (t.id, i)).collect();
         let mut lanes = vec![Vec::new(); tracks.len()];
         let mut clips: Vec<_> = project.clips().collect();
@@ -264,7 +264,9 @@ impl Brush {
 mod tests {
     use super::*;
     use crate::presenters::support::Rig;
-    use moss_project_model::{Loop, StackKind, TICKS_PER_WHOLE as BAR, TimeSignature, TrackKind};
+    use moss_project_model::{
+        Automated, Loop, StackKind, TICKS_PER_WHOLE as BAR, TimeSignature, TrackKind,
+    };
 
     fn gray() -> Hsla {
         theme::text_dim().opacity(0.45)
@@ -328,6 +330,31 @@ mod tests {
             let (above, below) = (lanes[0].0, LANES - last - height);
             assert!((above - below).abs() <= 1.0, "{count}: {above} {below}");
             assert!(height <= 10.0, "{count}: {height}");
+        }
+    }
+
+    /// Not what is silent just now, where the playhead stands.
+    #[test]
+    fn gray_is_what_the_file_has_silent_from_start_to_end() {
+        let mut rig = Rig::new("Anna");
+        let (track, folder) = rig
+            .edit(|e| {
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                e.add_midi_clip(track, 0, 4 * BAR, "")?;
+                let folder = e.create_track_stack(&[track], StackKind::Folder, "")?;
+                Ok((track, folder))
+            })
+            .unwrap();
+        let is_gray = |rig: &Rig| Lines::of(rig.project(), |_| false).0[0][0].color == gray();
+        assert!(!is_gray(&rig));
+        for muted in [folder, track] {
+            rig.edit(|e| e.mute_tracks(&[muted], true)).unwrap();
+            assert!(is_gray(&rig));
+            // The curve counts instead of the switch, and opens after the first bar.
+            let of = Automated::Mute(muted);
+            rig.edit(|e| e.add_points(of, &[(0, 1.), (BAR, 0.)]))
+                .unwrap();
+            assert!(!is_gray(&rig));
         }
     }
 
