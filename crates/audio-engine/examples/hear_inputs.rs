@@ -21,7 +21,7 @@ mod tones {
     const RIGHT_SHARE: f64 = 0.999_999;
 
     pub fn frequency(channel: usize) -> usize {
-        400 + 50 * channel
+        401 + 50 * channel
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -508,6 +508,18 @@ mod tests {
             verdicts.iter().all(|it| *it == Verdict::Torn),
             "{verdicts:?}"
         );
+    }
+
+    #[test]
+    fn a_missing_fiftieth_of_a_second_tears_every_tone() {
+        for rate in RATES {
+            for channel in 0..18 {
+                let mut samples = tone(rate, channel);
+                samples.drain(rate / 20..rate / 20 + rate / 50);
+                let reading = measure(Some(&samples), channel, rate as f64, rate);
+                assert_eq!(reading.verdict, Verdict::Torn, "{rate}: {reading:?}");
+            }
+        }
     }
 
     #[test]

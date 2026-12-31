@@ -241,7 +241,7 @@ def check_tone(path, channel, seconds):
     require(frames > (seconds - 0.35) * rate, f"{seconds} s", f"{frames / rate:.2f} s")
     values = [int.from_bytes(raw[i:i + width], "little", signed=True) / (1 << (8 * width - 1))
               for i in range(0, len(raw), width)]
-    hz, tenth = 400 + 50 * (channel - 1), rate // 10
+    hz, tenth = 401 + 50 * (channel - 1), rate // 10
     for side in range(sides):
         heard = values[side::sides]
         # Without the short fades at both ends.
@@ -250,7 +250,7 @@ def check_tone(path, channel, seconds):
         torn = [part for part in tenths if share(part, hz, rate) <= 0.95]
         good = len(tenths) - len(torn)
         for part in torn:
-            other = max(range(400, 1300, 50), key=lambda other: share(part, other, rate))
+            other = max(range(401, 1301, 50), key=lambda other: share(part, other, rate))
             # A jump in the middle can cancel the right tone, and then any other one is nearer.
             require(other == hz or share(part, other, rate) <= 0.95, f"{hz} Hz on side {side + 1}",
                     f"{other} Hz in between")
