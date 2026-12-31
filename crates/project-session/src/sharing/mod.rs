@@ -1566,12 +1566,14 @@ impl Sharing {
         self.enter_room(core, on);
     }
 
-    /// Somebody else has pressed it. Whoever plays or records alone is not disturbed.
+    /// Somebody else has pressed it. Whoever plays or records alone is not disturbed, and whoever
+    /// [comes back](Self::come_back) after a recording needs nobody for that.
     fn answer_call(&mut self, core: &mut Core, person: PersonId) {
+        if self.room.after_recording != AfterRecording::StaysOut {
+            return;
+        }
         if core.transport.recording {
-            if self.room.after_recording == AfterRecording::StaysOut {
-                self.room.after_recording = AfterRecording::BroughtInBy(person);
-            }
+            self.room.after_recording = AfterRecording::BroughtInBy(person);
         } else if !core.transport.playing && !self.room.is_following() {
             self.enter_room(core, true);
             core.changed.brought_in = Some(person);

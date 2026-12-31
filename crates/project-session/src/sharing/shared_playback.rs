@@ -909,6 +909,9 @@ mod tests {
     /// Where Anna was a second ago if she does what [`an_old_play`] from beat 100 says.
     const HER_BEAT: f64 = 118.;
 
+    /// Where her status says when she has pressed Play Together. With 0 she has not.
+    const CALLED_AT: usize = 12;
+
     fn anna(playing: bool, beat: f64) -> moss_sharing::Person {
         // In Main. See `Status` in `presence.rs`.
         let mut status = vec![0, 0, u8::from(playing), 1];
@@ -1068,6 +1071,27 @@ mod tests {
         assert!(session.follow_state().is_following && !session.follow_state().comes_back);
         assert!(session.transport().playing && session.sharing.room.pending.is_some());
         assert!(what_is_told(session.sharing.client.as_ref().unwrap()).playing);
+    }
+
+    /// Anna plays and presses Play Together, and that comes before the next tick.
+    #[test]
+    fn who_comes_back_after_a_recording_is_not_brought_in_by_a_press_at_that_moment() {
+        let mut rig = connected();
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        let play = an_old_play(session, 100.);
+        session.record().unwrap();
+        hear(session, Event::Room(play));
+        session.cancel_recording();
+        let mut calls = anna(true, HER_BEAT);
+        calls.status[CALLED_AT] = 2;
+        hear(session, Event::People(vec![calls]));
+        session.sharing.come_back(&mut session.core, Instant::now());
+        assert!(session.follow_state().is_following && !session.follow_state().comes_back);
+        assert_eq!(session.core.changed.brought_in, None);
+        assert!(!session.transport().playing, "Ben has just stopped");
     }
 
     #[test]
