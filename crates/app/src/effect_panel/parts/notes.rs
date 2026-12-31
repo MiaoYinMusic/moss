@@ -1,15 +1,19 @@
-//! Shared keyboard pictures, hit testing and the grips for a key range.
+//! What windows that show notes share: keyboards, the card with a range of keys, and times that
+//! follow the tempo.
 
-use super::{Frame, look, placed};
+use super::{Frame, heading, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour};
+use crate::effect_panel::family::live::{Picture, Shown};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Pos, Rect};
-use crate::widgets::{self, parameters::Parameters};
+use crate::widgets::{
+    self,
+    parameters::{Note, Parameters, ms, read_ms},
+};
 use gpui::{
     App, Div, Hsla, MouseButton, PathBuilder, Pixels, Window, canvas, div, linear_color_stop,
     linear_gradient, point, prelude::*, px, rgb, size,
 };
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -344,6 +348,128 @@ pub(in crate::effect_panel) fn range_grips(
     }))
 }
 
+/// All keys, for the strip in a [`range_card`].
+pub(in crate::effect_panel) const ALL: Keys = Keys {
+    from: 0,
+    count: 128,
+};
+
+fn strip_in((x, y, w, _): Frame) -> Frame {
+    (x + 44., y + 8., w - 52., STRIP_HEIGHT)
+}
+
+/// The controls of the card Keys: its name, the grips on the strip of keys, and fields for Low
+/// Key, High Key and whatever is `beside` them. It is 72 high. The strip itself is a
+/// [`range_picture`]. The card has no face, so name its frame in `Alive::grounds` unless it lies
+/// on another card.
+pub(in crate::effect_panel) fn range_card(
+    params: &Parameters,
+    frame: Frame,
+    ids: [u16; 2],
+    beside: &[u16],
+) -> Div {
+    let name = placed((8., 8., 36., STRIP_HEIGHT)).flex().items_center();
+    let fields = ids.iter().chain(beside);
+    let fields = fields.map(|&id| div().flex_1().min_w_0().child(look::datum(params, id)));
+    let fields = placed((8., 38., frame.2 - 16., 24.))
+        .flex()
+        .gap(px(4.))
+        .children(fields);
+    let strip = strip_in(frame);
+    let [low, high] = ids.map(|id| params.value(id).round() as u8);
+    let has_none = low > high;
+    let title = t!("Keys" as range);
+    let card = look::open_card(frame, n!("Keys"))
+        .aria_label(title)
+        .when(has_none, |card| card.aria_description(t!("Pass Through")))
+        .child(name.child(heading(title)))
+        .child(fields);
+    div()
+        .child(card)
+        .children(has_none.then(|| pass_through(strip, low, high)))
+        .child(range_grips(params, strip, ALL, ids))
+}
+
+/// No key is inside, so the device does nothing. It stands where the two grips leave most room.
+fn pass_through(strip: Frame, low: u8, high: u8) -> Div {
+    let b = Rect::new(Pos::default(), size(px(strip.2), px(strip.3)));
+    let middle = |key| ALL.place(b, key).map_or(0., |rect| rect.center().x.into());
+    let (left, right) = (middle(high), middle(low));
+    let rooms = [(0., left), (left, right), (right, strip.2)];
+    let (from, to) = rooms.into_iter().fold((0., 0.), |widest, room| {
+        if room.1 - room.0 > widest.1 - widest.0 {
+            room
+        } else {
+            widest
+        }
+    });
+    let word = div()
+        .debug_selector(|| "pass-through".into())
+        .text_size(px(11.))
+        .text_color(rgb(EDGE))
+        .child(t!("Pass Through"));
+    placed((strip.0 + from, strip.1, to - from, strip.3))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(word)
+}
+
+/// The strip of keys in a [`range_card`] with this frame. The keys in `lit` sound.
+pub(in crate::effect_panel) fn range_picture(
+    shown: &Shown,
+    frame: Frame,
+    ids: [u16; 2],
+    lit: Vec<u8>,
+) -> Picture {
+    let [low, high] = ids.map(|id| shown.heard[&id].round() as u8);
+    let on = shown.is_on;
+    let of = [&low, &high].into_iter().chain(&lit);
+    Picture {
+        at: strip_in(frame),
+        of: of.map(|&key| f64::from(key)).collect(),
+        draw: Box::new(move |b| ALL.strip(b, (low, high), &lit, on)),
+    }
+}
+
+/// The key that a window shows before somebody plays: C3, or the C in the range that is nearest to
+/// it, or else its lowest key.
+#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
+pub(in crate::effect_panel) fn example_key(low: u8, high: u8) -> u8 {
+    const MIDDLE: u8 = 60;
+    if low > high || (low..=high).contains(&MIDDLE) {
+        return MIDDLE;
+    }
+    let near = if low > MIDDLE {
+        low.next_multiple_of(12)
+    } else {
+        high / 12 * 12
+    };
+    if (low..=high).contains(&near) {
+        near
+    } else {
+        low
+    }
+}
+
+/// What the control of a length in ticks says: how long that is at this tempo. One types it as a
+/// time too, or as "480 ticks".
+pub(in crate::effect_panel) fn ticks_note(ticks: f64, bpm: f64) -> Note {
+    let per_tick = 60_000. / (bpm * 960.);
+    let count = ticks.round();
+    Note {
+        says: Some(ms(count * per_tick)),
+        tip: Some(t!("{count} ticks, follows the tempo", count)),
+        typed: Some(Rc::new(move |text| {
+            if let Some(count) = text.trim().strip_suffix(t!("ticks")) {
+                return count.trim().parse().ok();
+            }
+            read_ms(text).map(|time| (time / per_tick).round())
+        })),
+        ..Note::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,6 +558,42 @@ mod tests {
         assert!(!has(&outside, 64, Look::Asleep, 0.));
 
         assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
+    }
+
+    #[test]
+    fn a_time_in_ticks_is_read_as_it_is_said() {
+        let note = ticks_note(480., 120.);
+        assert_eq!(note.says.unwrap(), ms(250.));
+        assert!(note.tip.unwrap().contains("480"));
+        let read = note.typed.unwrap();
+        let said = format!("480 {}", t!("ticks"));
+        for text in ["250", " 250 ms", "0.25 s", &said] {
+            assert_eq!(read(text), Some(480.), "{text}");
+        }
+        assert_eq!(read("soon"), None);
+        // The same length is longer in a slower song, and one reads what one sees there.
+        let slow = ticks_note(960., 60.);
+        assert_eq!(slow.says.as_deref(), Some(&*ms(1000.)));
+        assert_eq!(slow.typed.unwrap()(&ms(1000.)), Some(960.));
+        assert_eq!(ticks_note(19., 120.).says.unwrap(), ms(9.9));
+    }
+
+    #[test]
+    fn the_example_is_the_c_next_to_the_middle_that_the_range_has() {
+        for (range, key) in [
+            ((0, 127), 60),
+            ((60, 60), 60),
+            ((61, 127), 72),
+            ((72, 80), 72),
+            ((0, 59), 48),
+            ((0, 11), 0),
+            ((61, 71), 61),
+            ((37, 47), 37),
+            ((121, 127), 121),
+            ((80, 40), 60),
+        ] {
+            assert_eq!(example_key(range.0, range.1), key, "{range:?}");
+        }
     }
 
     #[test]
