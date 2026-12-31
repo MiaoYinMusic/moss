@@ -11,7 +11,7 @@ mod voice_chat;
 pub use bounce::{Rendered, SILENCE, Tail, render_offline, render_offline_with};
 pub use devices::host_clock::{host_time, host_time_from_nanos, now_nanos};
 pub use devices::input::{
-    AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, TakeStatus,
+    AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, TakeStatus, open_only_inputs,
 };
 pub use devices::latency::{has_input, input_delay, plays_on_speakers};
 pub use devices::{DeviceInfo, EngineError, input_devices, output_devices};

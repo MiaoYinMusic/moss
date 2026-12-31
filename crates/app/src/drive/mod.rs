@@ -49,7 +49,11 @@ pub struct Options {
     strict: bool,
     /// What the settings say then. A hidden Moss gets a screen with room for each size.
     interface_size: Option<u16>,
+    virtual_interface: bool,
 }
+
+/// What the IDs of its inputs begin with, see scripts/virtual-interface.
+const VIRTUAL_INTERFACE: &str = "moss-test:";
 
 pub fn options(
     mut args: impl Iterator<Item = OsString>,
@@ -89,6 +93,13 @@ pub fn options(
         driving || !(options.hidden || options.strict || options.interface_size.is_some()),
         "Supply --drive SCRIPT with the drive flags."
     );
+    if driving && std::env::var("MOSS_DRIVE_VIRTUAL_INTERFACE").as_deref() == Ok("1") {
+        ensure!(
+            !options.hidden,
+            "MOSS_DRIVE_VIRTUAL_INTERFACE=1 needs a visible window. Leave out --drive-hidden."
+        );
+        options.virtual_interface = true;
+    }
     Ok((rest.into_iter(), driving.then_some(options)))
 }
 
@@ -152,7 +163,7 @@ struct Device {
 }
 impl Global for Device {}
 
-/// Before a project is shown, so that a script can never open the real one.
+/// Before a project is shown, so that a script hears only what it plays itself.
 pub fn without_microphone(mut session: Session, cx: &App) -> Session {
     if let Some(device) = cx.try_global::<Device>() {
         *device.microphone.borrow_mut() = Some(Microphone::new(&mut session));
@@ -405,7 +416,14 @@ pub fn run(options: Options, args: Args) -> ExitCode {
 
 fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx: &mut App) {
     cx.set_global(Ending(script.outcome.clone()));
-    if script.options.hidden {
+    let Options {
+        hidden,
+        virtual_interface,
+        ..
+    } = script.options;
+    // Whatever a script chooses in the settings, it never hears a person.
+    moss_audio_engine::open_only_inputs(VIRTUAL_INTERFACE);
+    if hidden {
         parts.output = moss_project_session::Output::Offline;
         // The name of its audio device.
         marks::never_translated("Offline");
@@ -419,12 +437,14 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
-    cx.set_global(Device {
-        pitch: Cell::new(Some(0.0)),
-        microphone: RefCell::default(),
-    });
-    if !cx.global::<Script>().options.hidden {
-        cx.spawn(async move |cx| feed(cx).await).detach();
+    if !virtual_interface {
+        cx.set_global(Device {
+            pitch: Cell::new(Some(0.0)),
+            microphone: RefCell::default(),
+        });
+        if !hidden {
+            cx.spawn(async move |cx| feed(cx).await).detach();
+        }
     }
     observe_fields(cx);
     application::install(args, parts, cx);
@@ -1082,7 +1102,13 @@ impl Driver {
                 cx.update(|cx| choose(answer, cx));
             }
             Action::Microphone(pitch) => {
-                cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
+                cx.update(|cx| {
+                    let device = cx
+                        .try_global::<Device>()
+                        .context("The virtual interface has replaced the pretended microphone.")?;
+                    device.pitch.set(pitch);
+                    Ok::<_, anyhow::Error>(())
+                })?;
             }
             Action::Motion(kind) => cx.update(|cx| {
                 if kind == "off" {
@@ -1992,6 +2018,7 @@ mod tests {
                 hidden: true,
                 strict: true,
                 interface_size: None,
+                virtual_interface: false,
             },
             outcome: outcome.clone(),
         };
