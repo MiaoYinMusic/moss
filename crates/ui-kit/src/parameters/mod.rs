@@ -124,6 +124,8 @@ pub struct Parameters {
     drag: Option<Drag>,
     choices: Option<Choices>,
     watching: bool,
+    /// The person is in another app. A list stays open meanwhile.
+    is_away: bool,
     choice_position: Option<ChoicePosition>,
     own_lists: &'static [u16],
     places: Option<Places>,
@@ -204,6 +206,7 @@ impl Parameters {
             drag: None,
             choices: None,
             watching: false,
+            is_away: false,
             choice_position,
             own_lists: &[],
             places: None,
@@ -329,7 +332,8 @@ impl Parameters {
         }
         self.watching = true;
         cx.observe_window_activation(w, |p, w, cx| {
-            if !w.is_window_active() {
+            p.is_away = !w.is_window_active();
+            if p.is_away {
                 p.release(None, cx)
             }
         })

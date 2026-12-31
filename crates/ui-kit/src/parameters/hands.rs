@@ -5,12 +5,14 @@ use gpui::{FontWeight, SharedString, Stateful, rgb};
 impl Parameters {
     /// What somebody here pulls, types or chooses from a list: one number, or the first two of a
     /// grip. They stay the same from the press until it is over, whatever it has turned by then.
+    /// Whoever goes to another app and leaves a list open has nothing in the hand.
     pub fn in_use(&self) -> [Option<u16>; 2] {
         if let Some(drag) = &self.drag {
             return drag.both;
         }
         let typed = self.edit.as_ref().map(|edit| edit.id);
-        let chosen = self.choices.as_ref().and_then(|choices| match choices.of {
+        let list = self.choices.as_ref().filter(|_| !self.is_away);
+        let chosen = list.and_then(|choices| match choices.of {
             Of::Knob(id) => Some(id),
             Of::Own(_) => None,
         });

@@ -12,6 +12,7 @@ fn in_use(view: &Entity<Parameters>, cx: &mut VisualTestContext) -> [Option<u16>
 #[gpui::test]
 fn a_number_is_in_use_from_the_press_until_it_is_over(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
+    cx.update(|w, _| w.activate_window());
     let none = Modifiers::none();
     assert_eq!(in_use(&view, cx), NONE);
     let grip = [Some(2007), Some(2008)];
@@ -39,6 +40,12 @@ fn a_number_is_in_use_from_the_press_until_it_is_over(cx: &mut TestAppContext) {
     assert_eq!(in_use(&view, cx), NONE);
     view.update(cx, |p, cx| p.open_choices(2040, cx));
     assert_eq!(in_use(&view, cx), [Some(2040), None], "a list");
+    // It stays open while he is in another app, for hours maybe.
+    cx.deactivate_window();
+    assert!(cx.read(|cx| view.read(cx).has_menu()));
+    assert_eq!(in_use(&view, cx), NONE, "in another app");
+    cx.update(|w, _| w.activate_window());
+    assert_eq!(in_use(&view, cx), [Some(2040), None], "back at the list");
     view.update(cx, |p, cx| p.close_menu(cx));
     assert_eq!(in_use(&view, cx), NONE);
 }
