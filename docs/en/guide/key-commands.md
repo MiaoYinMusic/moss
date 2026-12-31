@@ -342,7 +342,7 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Mixer | Audio FX slot | Same | Built-in EQ, Compressor, Gate, Reverb, Delay, Limiter and Gain come first, followed by Audio Units, VST3 and CLAP. Buses and Stereo Out accept these too |
 | Plug-in slot menu | Click the star / ⌘D | Click the star / Ctrl+D | Add the plug-in, or the highlighted one, to your [favorites](../features/instruments-and-routing.md#favorites-and-plug-in-groups) at the top of the menu, or remove it |
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
-| Built-in effects | Drag a knob or EQ point / ⇧-drag / ⌥-click / double-click | Drag a knob or EQ point / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band |
+| Built-in effects | Drag a knob, an EQ point or a grip in the picture of the Reverb / ⇧-drag / ⌥-click / double-click / Escape during a drag | Drag a knob, an EQ point or a grip in the picture of the Reverb / Shift-drag / Alt-click / double-click / Escape during a drag | Adjust / fine-tune / reset to default / type a value / put the old value back. Double-clicking an EQ point turns off that band |
 | Panel header of a built-in instrument or effect | Click Presets or the current preset name, then point at a line | Same | Load settings for a purpose, or see what a preset is good for |
 | Built-in effects | Right-click a knob | Same | Show or delete its automation |
 
