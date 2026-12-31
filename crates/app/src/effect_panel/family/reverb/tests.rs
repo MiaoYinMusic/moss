@@ -495,44 +495,6 @@ fn is_at_an_end(id: u16, room: &Room) -> bool {
     !(0.0005..0.9995).contains(&unit)
 }
 
-/// With each of our presets, 40 points in each way in ten moves.
-#[test]
-fn a_grip_of_the_tail_is_below_the_hand_with_each_preset() {
-    let mut there = 0;
-    for preset in DEVICE.presets() {
-        let own = Numbers::of(&preset.to_sound().unwrap().knobs, SONG);
-        let own = Rc::new(Room::new(own));
-        for grip in RIM {
-            let (id, corner, moves) = grip;
-            let (x, y) = own.end(own.corners[corner], own.speed(REST));
-            let ways = [(4., 0.), (-4., 0.), (0., 4.), (0., -4.)];
-            let ways = &ways[..if moves.is_some() { 4 } else { 2 }];
-            for (n, (dx, dy)) in ways.iter().flat_map(|way| (1..=10).map(move |n| (n, *way))) {
-                let to = (x + dx * n as f32, y + dy * n as f32);
-                let (now, speed) = pulled(&own, grip, point(px(to.0), px(to.1)));
-                let grip = now.end(now.corners[corner], speed);
-                let off = (grip.0 - to.0).hypot(grip.1 - to.1);
-                // Allowed: a number has no more to give, or the picture is full.
-                let is_done = [Some(id), moves].into_iter().flatten();
-                let is_done = is_done.into_iter().any(|id| is_at_an_end(id, &now));
-                let is_full = now.speed(EDGE) <= speed * 1.001;
-                assert!(
-                    off < 2. || is_done || is_full,
-                    "{}: {id} is {off} points beside the hand at {to:?}",
-                    preset.name
-                );
-                there += usize::from(off < 2.);
-            }
-        }
-    }
-    // Low Decay stands 20 points from the end of its frequencies, and High Decay hardly more.
-    let all = 10 * 10 * DEVICE.presets().len();
-    assert!(
-        there > all * 3 / 4,
-        "only {there} of {all} are below the hand"
-    );
-}
-
 #[test]
 fn beyond_the_edge_the_grip_waits_and_the_time_doubles_after_90_points() {
     let own = Rc::new(room(&[(DECAY, 1.), (LOW_DECAY, 100.), (DAMPING, 20.)]));
@@ -596,28 +558,116 @@ fn escape_gives_back_both_numbers_without_a_step(cx: &mut TestAppContext) {
     assert!(turns.iter().all(|(_, is_final)| !is_final), "{turns:?}");
 }
 
-/// While a hand pulls, the grip and with it the picture are exactly below it.
+/// While a hand pulls, the grip and with it the picture are below it, with each of our presets.
 #[gpui::test]
 fn each_grip_stays_under_the_hand(cx: &mut TestAppContext) {
-    for (grip, by) in [
-        ("low-decay", (-60., -12.)),
-        ("low-decay", (40., 9.)),
-        ("decay", (-50., 0.)),
-        ("high-decay", (30., 10.)),
-        ("pre-delay", (14., 0.)),
-        ("cut-5", (0., -20.)),
-        ("cut-6", (0., 25.)),
-    ] {
-        let (_, _, cx) = open(cx, &[]);
-        let at = center(cx, grip);
-        let to = at + point(px(by.0), px(by.1));
-        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-        paint(cx);
-        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        paint(cx);
-        let off = center(cx, grip) - to;
-        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        let is_there = off.x.abs() < px(0.5) && off.y.abs() < px(0.5);
-        assert!(is_there, "{grip} is {off:?} beside the hand after {by:?}");
+    let (panels, panel, cx) = open(cx, &[]);
+    // The scale of the next preset is there at once.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let rim = [(-60., -12.), (-25., 0.), (25., 9.), (0., -20.)];
+    let across = [(-20., 0.), (-7., 0.), (7., 0.), (30., 0.)];
+    let up = [(0., -25.), (0., -8.), (0., 8.), (0., 25.)];
+    let grips = [
+        ("low-decay", vec![LOW_DECAY, LOW_DECAY_HZ], rim),
+        ("decay", vec![DECAY], across),
+        ("high-decay", vec![DAMPING, DAMPING_HZ], rim),
+        ("cut-5", vec![LOW_CUT], up),
+        ("cut-6", vec![HIGH_CUT], up),
+        ("pre-delay", vec![PRE_DELAY], across),
+        ("pre-delay", vec![NOTE], across),
+    ];
+    let mut there = [0; 7];
+    for (count, preset) in DEVICE.presets().iter().enumerate() {
+        for (n, (grip, ids, ways)) in grips.iter().enumerate() {
+            let mut own = values(&[]);
+            own.extend(preset.to_sound().unwrap().knobs);
+            own.insert(SYNC, f64::from(u8::from(ids[0] == NOTE)));
+            panels.update(cx, |panels, cx| panels.set_values(7, &own, cx));
+            hear(&panels, SONG, cx);
+            paint(cx);
+            let at = center(cx, grip);
+            for by in &ways[count % 2 * 2..][..2] {
+                let to = at + point(px(by.0), px(by.1));
+                cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+                paint(cx);
+                let beside = center(cx, grip) - to;
+                let off = f32::from(beside.x).hypot(f32::from(beside.y));
+                there[n] += usize::from(off < 0.5);
+                let (room, speed) = cx.read(|cx| {
+                    let panel = panel.read(cx);
+                    let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+                    let values = panel.parameters.read(cx).values();
+                    let speed = f64::from(shown.scale(ROOM));
+                    (Room::new(Numbers::of(values, SONG)), speed)
+                });
+                // Allowed: a number has no more to give, or the picture is full.
+                let is_done = match ids[0] {
+                    NOTE => {
+                        let x = |note: usize| {
+                            let mut numbers = room.numbers.clone();
+                            numbers.values.insert(NOTE, note as f64);
+                            room::early_x(numbers.echoes().pre_ms) as f32
+                        };
+                        let own = x(room.numbers.values[&NOTE] as usize);
+                        let away = |x: f32| (x - own + f32::from(beside.x)).abs();
+                        let items = Effect::Reverb.parameters()[usize::from(NOTE)].items();
+                        // No other note is nearer.
+                        (0..items.unwrap().len()).all(|note| away(x(note)) >= off - 0.01)
+                    }
+                    _ => ids.iter().any(|&id| is_at_an_end(id, &room)),
+                };
+                let is_full = ids[0] != NOTE && room.speed(EDGE) <= speed * 1.001;
+                assert!(
+                    off < 0.5 || is_done || is_full,
+                    "{}: {grip} is {beside:?} beside the hand after {by:?}",
+                    preset.name
+                );
+                panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+                cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+                paint(cx);
+                let now = cx.read(|cx| panel.read(cx).parameters.read(cx).values().clone());
+                assert_eq!(now, own, "{}: Escape after {grip}", preset.name);
+            }
+        }
     }
+    // And that is not the rule. A note has no place for each hand.
+    let enough = there[..6]
+        .iter()
+        .all(|there| *there > DEVICE.presets().len());
+    assert!(enough, "{there:?} of {}", 2 * DEVICE.presets().len());
+}
+
+/// A pretended hand on every number at once.
+static OTHERS: Family = Family {
+    notes: |shown| {
+        let mut notes = notes(shown);
+        for p in Effect::Reverb.parameters() {
+            notes.entry(p.id).or_default().hand = Some("Anna".into());
+        }
+        notes
+    },
+    ..REVERB
+};
+
+#[gpui::test]
+fn the_hand_of_somebody_else_is_at_every_number(cx: &mut TestAppContext) {
+    let (panels, cx) = open_example(cx, DEVICE, &OTHERS);
+    let mut seen = std::collections::BTreeSet::new();
+    for synced in [0., 1.] {
+        panels.update(cx, |panels, cx| {
+            panels.set_values(7, &values(&[(SYNC, synced)]), cx)
+        });
+        hear(&panels, SONG, cx);
+        paint(cx);
+        for p in Effect::Reverb.parameters() {
+            let tag: &'static str = format!("hand-{}", p.id).leak();
+            if let Some(tag) = cx.debug_bounds(tag) {
+                assert!(tag.size.width > px(20.), "{}", p.name);
+                seen.insert(p.id);
+            }
+        }
+    }
+    let all: Vec<_> = Effect::Reverb.parameters().iter().map(|p| p.id).collect();
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
 }

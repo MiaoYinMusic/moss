@@ -56,10 +56,33 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-reverb-pulled", after(pull)),
     ("effect-reverb-sounding", preset(sounding)),
     ("effect-reverb-held", preset(held)),
+    (
+        "effect-reverb-others",
+        FamilyCapture {
+            family: &OTHERS,
+            ..HALL
+        },
+    ),
     ("effect-reverb-off", preset(off)),
     ("effect-reverb-bus", preset(bus)),
     ("effect-reverb-widest", preset(widest)),
 ];
+
+/// Anna pulls the end of the lows, and Ben has turned two others.
+const OTHERS: Family = Family {
+    notes: |shown| {
+        let mut notes = notes(shown);
+        let anna = [LOW_DECAY, LOW_DECAY_HZ].map(|id| (id, "Anna"));
+        let hands = anna
+            .into_iter()
+            .chain([SIZE, HIGH_CUT].map(|id| (id, "Ben")));
+        for (id, name) in hands {
+            notes.entry(id).or_default().hand = Some(name.into());
+        }
+        notes
+    },
+    ..REVERB
+};
 
 const fn preset(prepare: capture::Prepare) -> FamilyCapture {
     FamilyCapture {

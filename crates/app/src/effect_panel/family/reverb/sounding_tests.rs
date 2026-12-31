@@ -11,7 +11,7 @@ use std::time::Duration;
 const RATE: f32 = SONG.rate as f32;
 
 /// Only the space, with open cuts.
-fn wet(own: &[(u16, f64)]) -> Bench {
+fn sending(own: &[(u16, f64)]) -> Bench {
     let all = [(DRY, 0.), (WET, 100.), (LOW_CUT, 20.), (HIGH_CUT, 20_000.)];
     Bench::new(values(&[&all[..], own].concat()))
 }
@@ -55,7 +55,7 @@ fn seen(sounding: &Sounding) -> Vec<Crest> {
 #[test]
 fn a_hit_makes_one_crest_in_its_bands_that_runs_and_dies() {
     for kind in [0., 1., 2., 3., 5.] {
-        let mut bench = wet(&[(TYPE, kind), (DECAY, 2.)]);
+        let mut bench = sending(&[(TYPE, kind), (DECAY, 2.)]);
         let mut sounding = bench.begin();
         assert!(seen(&sounding).is_empty());
         bench.hear(&mut sounding, hit(1000.));
@@ -82,7 +82,7 @@ fn a_hit_makes_one_crest_in_its_bands_that_runs_and_dies() {
 fn a_tail_brings_no_crests_of_its_own() {
     for preset in DEVICE.presets() {
         let knobs: Vec<_> = preset.to_sound().unwrap().knobs.into_iter().collect();
-        let mut bench = wet(&knobs);
+        let mut bench = sending(&knobs);
         bench.set(WET, 100.);
         let mut sounding = bench.begin();
         for n in 0..3 {
@@ -104,7 +104,7 @@ fn a_tail_brings_no_crests_of_its_own() {
 
 #[test]
 fn each_hit_of_four_has_a_crest_of_its_own() {
-    let mut bench = wet(&[(DECAY, 2.5)]);
+    let mut bench = sending(&[(DECAY, 2.5)]);
     let mut sounding = bench.begin();
     for _ in 0..4 {
         bench.hear(&mut sounding, |n| 0.5 * noise(n));
@@ -114,7 +114,6 @@ fn each_hit_of_four_has_a_crest_of_its_own() {
     }
     let count = |n: usize| seen(&sounding).iter().filter(|it| it.ridge == n).count();
     let counts: Vec<_> = (4..20).map(count).collect();
-    println!("{counts:?}");
     assert!(
         counts.iter().filter(|count| **count == 4).count() > 11,
         "{counts:?}"
@@ -125,7 +124,7 @@ fn each_hit_of_four_has_a_crest_of_its_own() {
 fn the_level_is_what_the_reverb_adds() {
     for wet in [100., 50., 20.] {
         for width in [0., 100.] {
-            let mut bench = wet(&[(WET, wet), (WIDTH, width), (DECAY, 1.)]);
+            let mut bench = sending(&[(WET, wet), (WIDTH, width), (DECAY, 1.)]);
             let mut sounding = bench.begin();
             let mut adds = f32::NEG_INFINITY;
             for n in 0..45 {
@@ -146,7 +145,7 @@ fn the_level_is_what_the_reverb_adds() {
             );
         }
     }
-    let mut bench = wet(&[(WET, 0.), (DRY, 100.)]);
+    let mut bench = sending(&[(WET, 0.), (DRY, 100.)]);
     let mut sounding = bench.begin();
     for n in 0..10 {
         bench.hear(&mut sounding, |i| noise(n * FRAMES + i));
@@ -156,7 +155,7 @@ fn the_level_is_what_the_reverb_adds() {
 
 #[test]
 fn the_same_samples_again_are_no_sound() {
-    let mut bench = wet(&[]);
+    let mut bench = sending(&[]);
     let mut sounding = bench.begin();
     for n in 0..10 {
         bench.hear(&mut sounding, |i| 0.5 * noise(n * FRAMES + i));
@@ -181,7 +180,7 @@ fn the_same_samples_again_are_no_sound() {
 #[test]
 fn the_line_in_tone_is_highest_where_the_space_sounds() {
     for hertz in [200., 1000., 5000.] {
-        let mut bench = wet(&[]);
+        let mut bench = sending(&[]);
         let mut sounding = bench.begin();
         bench.hear(&mut sounding, hit(hertz));
         for _ in 0..3 {
@@ -199,7 +198,7 @@ fn the_line_in_tone_is_highest_where_the_space_sounds() {
 
 #[test]
 fn at_most_3300_points_move() {
-    let bench = wet(&[(DECAY, 20.)]);
+    let bench = sending(&[(DECAY, 20.)]);
     // Five in each frequency are the most that are kept.
     let five = |ridge| (0..5).map(move |n| (ridge, f64::from(n) * 0.3));
     let crests = (0..RIDGES).flat_map(five);
@@ -248,7 +247,7 @@ fn tell(panels: &Entity<Panels>, bench: &Bench, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn after_the_tail_nothing_asks_for_a_picture(cx: &mut TestAppContext) {
-    let mut bench = wet(&[(DECAY, 0.4), (DUCKING, 9.), (DUCKING_RELEASE, 100.)]);
+    let mut bench = sending(&[(DECAY, 0.4), (DUCKING, 9.), (DUCKING_RELEASE, 100.)]);
     let (panels, panel, cx) = window(&bench, cx);
     let notices = Rc::new(Cell::new(0));
     let count = notices.clone();
@@ -291,7 +290,7 @@ fn after_the_tail_nothing_asks_for_a_picture(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn freeze_without_a_sound_to_hold_changes_no_picture(cx: &mut TestAppContext) {
-    let mut bench = wet(&[]);
+    let mut bench = sending(&[]);
     let (panels, panel, cx) = window(&bench, cx);
     for _ in 0..6 {
         bench.play(silence);
@@ -320,7 +319,7 @@ fn freeze_without_a_sound_to_hold_changes_no_picture(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_held_sound_is_level_and_the_landscape_comes_back(cx: &mut TestAppContext) {
-    let mut bench = wet(&[(DECAY, 3.), (WET, 50.)]);
+    let mut bench = sending(&[(DECAY, 3.), (WET, 50.)]);
     let (panels, panel, cx) = window(&bench, cx);
     for _ in 0..6 {
         bench.play(silence);
@@ -404,7 +403,6 @@ fn a_held_sound_is_level_and_the_landscape_comes_back(cx: &mut TestAppContext) {
             drawn = levels.iter().map(|db| power(db - room.wet_db)).sum();
         });
         let more = 10. * (drawn / loud).log10();
-        println!("{id}: {more}");
         assert!(more.abs() < 2., "{id}: {more} dB");
     }
 
@@ -431,7 +429,7 @@ fn a_held_sound_is_level_and_the_landscape_comes_back(cx: &mut TestAppContext) {
 /// Nothing travels, but a crest still fades.
 #[gpui::test]
 fn with_reduce_motion_the_crests_stand_still(cx: &mut TestAppContext) {
-    let mut bench = wet(&[]);
+    let mut bench = sending(&[]);
     let (panels, panel, cx) = window(&bench, cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     panel.update(cx, |_, cx| cx.notify());
