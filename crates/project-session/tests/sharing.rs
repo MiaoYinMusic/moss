@@ -3524,9 +3524,18 @@ fn a_choice_during_a_recording_counts_afterwards() {
     agree(&mut a, &mut b);
     a.select_track(Some(track));
     let press = |a: &mut Rig, b: &mut Rig| {
+        // Otherwise a press of hers that he hears only now could bring him in instead.
+        until([&mut *a, &mut *b], "Ben sees her recording", |[_, b]| {
+            person(b, "Anna").recording.is_some()
+        });
         b.follow(false);
+        until([&mut *a, &mut *b], "Anna sees him leave", |[a, _]| {
+            !person(a, "Ben").is_following
+        });
         b.follow(true);
-        pass_time([a, b]);
+        until([a, b], "Anna has heard of his press", |[a, _]| {
+            person(a, "Ben").is_following
+        });
     };
     let choose = |a: &mut Rig, on| {
         a.follow(on);
@@ -3534,7 +3543,7 @@ fn a_choice_during_a_recording_counts_afterwards() {
         assert_eq!(a.follow_state().comes_back, on);
     };
     a.follow(true);
-    pass_time([&mut a, &mut b]);
+    until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
 
     // She was in before, so nobody brings her in.
     a.record().unwrap();
