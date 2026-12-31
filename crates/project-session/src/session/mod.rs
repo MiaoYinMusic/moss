@@ -624,13 +624,12 @@ impl Session {
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
     /// a second or two, and longer with a slow disk. Files that are still being imported
     /// go on with that when the project is opened again. The error says what the disk refuses.
-    /// Without one, the song is whole, and what comes back names the plug-ins that did not give
-    /// their last settings.
+    /// Without one, the song is whole, and what comes back names new losses of plug-in settings.
     pub fn close(mut self) -> Result<Option<String>, SessionError> {
-        self.shut_down()
+        self.shut_down(true)
     }
 
-    fn shut_down(&mut self) -> Result<Option<String>, SessionError> {
+    fn shut_down(&mut self, tell_unsaved: bool) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(None);
         }
@@ -642,7 +641,7 @@ impl Session {
         // Not as a notice: the session is gone before anybody can read one.
         let refused = self.automation.close(&mut self.core).err();
         let mut lost = self.recording.lost();
-        let (files, unsaved) = self.close_sounds();
+        let (files, unsaved) = self.close_sounds(tell_unsaved);
         lost.extend(files);
         if self.sharing.is_shared() {
             // What closing has changed comes after what the recording has waited for.
@@ -662,8 +661,7 @@ impl Session {
             ));
         }
         let is_whole = told.is_empty();
-        // Of a song that is on no disk, nothing is left to open again.
-        if self.path().is_some() && !unsaved.is_empty() {
+        if !unsaved.is_empty() {
             told.extend(unsaved.iter().map(|(plugin, track)| {
                 format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
             }));
@@ -2026,7 +2024,7 @@ impl Core {
 impl Drop for Session {
     fn drop(&mut self) {
         // Who wants to know about errors calls `close`.
-        let _ = self.shut_down();
+        let _ = self.shut_down(false);
     }
 }
 

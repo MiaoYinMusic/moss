@@ -722,9 +722,9 @@ impl Slots {
     }
 
     /// See [`Sounds::unsaved_plugins`](crate::sounds::Sounds::unsaved_plugins).
-    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (SlotId, &str, &str)> {
         let unsaved = self.live.iter().filter(|live| live.owes_settings());
-        unsaved.map(|live| (live.device.name().to_owned(), live.track_name.clone()))
+        unsaved.map(|live| (live.slot, live.device.name(), live.track_name.as_str()))
     }
 
     /// See [`Sounds::song_changed`](crate::sounds::Sounds::song_changed).
@@ -811,6 +811,7 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
                     let slot = core.editor.project().slot(live.slot);
                     if slot.is_some_and(|slot| slot.state == Some(settings)) {
                         live.saved(settings);
+                        core.profile.plugin_saved(&core.editor, live.slot);
                     }
                 }
                 Err(error) => core.notice(SessionError::from(error).to_string()),
@@ -824,7 +825,10 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
                 save(&mut core.editor)
             };
             match result {
-                Ok(()) => live.saved(settings),
+                Ok(()) => {
+                    live.saved(settings);
+                    core.profile.plugin_saved(&core.editor, live.slot);
+                }
                 Err(error @ EditError::Disk(_)) => {
                     if live.not_saved(Instant::now()) {
                         core.notice(SessionError::from(error).to_string());

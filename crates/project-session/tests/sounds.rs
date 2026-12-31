@@ -21,7 +21,7 @@ use moss_project_session::{
     JobKind, KeyPress, LoadedPlugin, NamedRange, NamedRanges, PluginHost, RegionSound,
     RenderOptions, Reply, SAMPLE_RATE, Session, SlotStatus,
 };
-use support::{FakePlugins, Rig, difference, effect, instrument, peak};
+use support::{FakePlugin, FakePlugins, Rig, Saving, difference, effect, instrument, peak};
 
 const BEAT: i64 = TICKS_PER_QUARTER;
 const BAR: i64 = 4 * BEAT;
@@ -485,6 +485,231 @@ fn closing_names_a_plugin_that_does_not_give_its_settings() {
              last settings of “Fake Gain” on “Keys”. Open “{name}” again and check the sound."
         )
     );
+}
+
+fn turn_without_saving(plugin: &FakePlugin) {
+    plugin.saving.set(Saving::Refused);
+    plugin.turn_knob(plugin.knob() ^ 128);
+}
+
+#[test]
+fn closing_the_same_song_names_a_plugin_only_once() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    let moved = rig.folder().join("Moved.moss");
+    std::fs::rename(rig.song(), &moved).unwrap();
+    rig.open_song(&moved);
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    rig.plugin().keeps_settings.set(true);
+    rig.plugin().turn_knob(99);
+    assert_eq!(rig.try_to_close().unwrap(), None);
+
+    rig.restart();
+    rig.open_song(&moved);
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+}
+
+#[test]
+fn closing_names_a_plugin_again_after_it_saves() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    let started = state(&rig, slot);
+    let plugin = rig.plugin();
+    let initial_knob = plugin.knob();
+    plugin.turn_knob(initial_knob ^ 128);
+    until_saved(&mut rig, slot);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), started);
+    rig.until("the instrument has its old settings", |session| {
+        is_ready(session, slot) && plugin.knob() == initial_knob
+    });
+    drop(plugin);
+    rig.close();
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_does_not_name_a_plugin_again_after_the_log_refuses_its_settings() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    let started = state(&rig, slot);
+    rig.edit(|editor| {
+        editor.folder_mut().unwrap().break_log();
+        Ok(())
+    })
+    .unwrap();
+    rig.plugin().turn_knob(7);
+    support::wait_for_message([&mut rig], "the log has refused the settings", |[rig]| {
+        rig.notices()
+            .iter()
+            .any(|text| text.contains("The change could not be saved and was not made"))
+    });
+    assert_eq!(state(&rig, slot), started);
+
+    turn_without_saving(&rig.plugin());
+    rig.edit(|editor| {
+        editor.folder_mut().unwrap().mend_log();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_names_a_plugin_again_after_it_saves_its_first_settings() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.saving.set(Saving::Refused);
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.until("the instrument is ready", |session| {
+        session.slot_state(slot).status == SlotStatus::Ready
+    });
+    assert_eq!(state(&rig, slot), None);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.plugins.saving.set(Saving::Works);
+    rig.open();
+    rig.until("the instrument is ready", |session| {
+        session.slot_state(slot).status == SlotStatus::Ready
+    });
+    rig.prepare_parameter_edit(slot).unwrap();
+    rig.until("the first settings are in the song", |session| {
+        is_ready(session, slot)
+    });
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_names_only_the_new_loss_on_the_same_track() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let first = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("the effect is ready", |session| is_ready(session, first));
+    turn_without_saving(&rig.plugin());
+    let told = rig.try_to_close().unwrap().unwrap();
+
+    rig.open();
+    rig.until("the first effect is ready", |session| {
+        is_ready(session, first)
+    });
+    let second = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("the second effect is ready", |session| {
+        is_ready(session, second)
+    });
+    for plugin in rig.plugins.running() {
+        turn_without_saving(&plugin);
+    }
+    assert_eq!(rig.try_to_close().unwrap().as_deref(), Some(told.as_str()));
+}
+
+#[test]
+fn closing_names_a_loss_in_a_copy_of_the_song() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    let copy = rig.folder().join("Copy.moss");
+    rig.save_as(&copy).unwrap();
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open_song(&copy);
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    rig.plugin().turn_knob(7);
+    until_saved(&mut rig, slot);
+    rig.close();
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_names_a_loss_in_another_alternative() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let other = rig.new_alternative("Alternate").unwrap();
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.open_alternative(other).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn dropping_a_session_leaves_its_first_close_warning() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    rig.close();
+
+    let (mut session, _) = Session::open(&rig.song(), rig.setup()).unwrap();
+    for () in support::attempts() {
+        session.tick();
+        if is_ready(&session, slot) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(is_ready(&session, slot));
+    turn_without_saving(&rig.plugin());
+    drop(session);
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
 }
 
 /// Nobody can open it again.
