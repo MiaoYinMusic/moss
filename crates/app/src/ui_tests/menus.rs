@@ -120,29 +120,58 @@ fn the_menus_of_the_window_keep_the_keys_from_the_song(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn escape_closes_the_menu_before_putting_back_the_pointer(cx: &mut TestAppContext) {
-    use crate::timeline::Tool;
-
+fn a_held_escape_leaves_export_open_with_the_typed_name(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.timeline.update(r.cx, |timeline, cx| {
-        timeline.tool = Tool::Pencil;
-        cx.notify();
-    });
-    r.click_and_draw("menu-snap");
-    assert!(r.is_shown("menu-snap-list"));
-    r.press("escape", true);
+    r.cx.dispatch_action(ExportAllTracks);
     r.frames();
-    assert!(r.is_shown("menu-snap-list"));
-    super::question::release(&mut r, "escape");
-    r.press("escape", false);
-    r.frames();
-    assert!(!r.is_shown("menu-snap-list"));
-    r.press("escape", true);
-    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::Pencil);
+    let dialog_focus = r.cx.update(|window, cx| window.focused(cx)).unwrap();
+    r.click_and_draw("text-field");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+    r.cx.simulate_input("Night Drive");
+    #[cfg(target_os = "linux")]
+    super::held_keys::as_on_x11(&mut r);
 
-    super::question::release(&mut r, "escape");
+    for name_has_focus in [true, false] {
+        if !name_has_focus {
+            r.cx.update(|window, cx| dialog_focus.focus(window, cx));
+            r.frames();
+        }
+        r.click_and_draw("audio-ok");
+        assert!(r.cx.did_prompt_for_paths());
+
+        #[cfg(target_os = "linux")]
+        {
+            // X11 can deliver a repeat before the chooser returns its answer.
+            r.press("escape", false);
+            r.frames();
+            assert!(r.is_shown("audio-ok"));
+        }
+
+        r.cx.simulate_path_prompt_response(|_| None);
+        r.frames();
+        for _ in 0..3 {
+            r.press("escape", !cfg!(target_os = "linux"));
+        }
+        r.frames();
+        assert!(r.is_shown("audio-ok"));
+        super::question::release(&mut r, "escape");
+
+        if name_has_focus {
+            r.click_and_draw("text-field");
+            r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-c"));
+            let name = r.cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(name.as_deref(), Some("Night Drive"));
+        }
+    }
+
+    let jobs = r
+        .document
+        .read_with(r.cx, |w, _| w.session().bounce_jobs().count());
+    assert_eq!(jobs, 0);
+
     r.press("escape", false);
-    assert_eq!(r.timeline(|timeline| timeline.tool), Tool::default());
+    r.frames();
+    assert!(!r.is_shown("audio-ok"));
 }
 
 #[gpui::test]

@@ -160,11 +160,14 @@ pub fn use_up_key(cx: &mut App) {
     cx.default_global::<Keys>().is_used = true;
 }
 
-/// This key has gone down in a panel, which is another program, so no window has seen it. If it
-/// goes down now, it only repeats.
+/// A panel in another program may have answered with this key. On X11 this lets the window
+/// recognize a repeat of a press it did not see.
 pub fn key_is_down(key: &str, cx: &mut App) {
     let now = cx.background_executor().now();
-    cx.default_global::<Keys>().repeats(key, now);
+    let keys = cx.default_global::<Keys>();
+    if keys.is_x11 {
+        keys.repeats(key, now);
+    }
 }
 
 /// Whether the key that goes down is for the strip alone. GPUI asks the first who listens on the
@@ -1007,6 +1010,7 @@ mod tests {
         use moss_project_session::Session;
 
         use super::*;
+        use crate::file_dialogs::{self, Wanted};
         use crate::presenters::devices::SessionDevices;
         use crate::presenters::library::Library;
         use crate::presenters::support;
@@ -1369,8 +1373,28 @@ mod tests {
         }
 
         #[gpui::test]
+        fn a_fresh_escape_closes_the_menu_after_a_chooser_cancels_on_wayland(
+            cx: &mut TestAppContext,
+        ) {
+            let (_parts, cx) = start(cx);
+            cx.update(|_, cx| {
+                cx.default_global::<Keys>().is_x11 = false;
+                file_dialogs::open(Wanted::Folder, cx).detach();
+            });
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| None);
+            cx.run_until_parked();
+            click(cx, "app-menu Moss");
+            assert!(is_open(cx));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!is_open(cx));
+        }
+
+        #[gpui::test]
         fn a_key_already_down_cannot_choose_or_close_a_menu(cx: &mut TestAppContext) {
             let (_parts, cx) = start(cx);
+            cx.update(|_, cx| pretend_x11(cx));
             let count = cx.windows().len();
             for (key, windows) in [("escape", count), ("enter", count + 1)] {
                 // Select What's New so Return can run it without checking for updates.
