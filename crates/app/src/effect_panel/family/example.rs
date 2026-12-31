@@ -259,6 +259,204 @@ fn level_picture(shown: &Shown, at: Frame, [l, r]: [f32; 2]) -> Picture {
     }
 }
 
+/// The pictures of `--capture`.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures {
+    use super::*;
+    use crate::effect_panel::capture::{
+        EXAMPLE_METERS, FamilyCapture, open_list, parameters, press_tab, readings,
+    };
+    use gpui::{MouseMoveEvent, PlatformInput};
+
+    const PLAIN: FamilyCapture =
+        FamilyCapture::new(Face::Fx(Effect::Reverb), Layout::EFFECT, &REVERB);
+
+    pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
+        ("effect-family", PLAIN),
+        (
+            "effect-family-presets",
+            FamilyCapture {
+                browse: true,
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-focus",
+            FamilyCapture {
+                input: Some(tab),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-hand",
+            FamilyCapture {
+                input: Some(pull_tail),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-list",
+            FamilyCapture {
+                input: Some(|panels, w, cx| open_list(panels, TYPE, w, cx)),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-grid",
+            FamilyCapture {
+                input: Some(|panels, w, cx| open_list(panels, PRE_DELAY_NOTE, w, cx)),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-typed",
+            FamilyCapture {
+                browse: true,
+                input: Some(type_at_tail),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-form",
+            FamilyCapture {
+                browse: true,
+                input: Some(save_as),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-others",
+            FamilyCapture {
+                family: &OTHERS,
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-automation",
+            FamilyCapture {
+                prepare: Some(automation),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-quiet",
+            FamilyCapture {
+                prepare: Some(quiet),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-bus",
+            FamilyCapture {
+                prepare: Some(bus),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-off",
+            FamilyCapture {
+                prepare: Some(off),
+                ..PLAIN
+            },
+        ),
+    ];
+
+    /// To the first knob, behind the title and the preset.
+    fn tab(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+        let params = parameters(panels, cx);
+        while params.read(cx).focused(w).is_none() {
+            press_tab(w, cx);
+        }
+    }
+
+    fn save_as(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+        let panel = panels.read(cx).get(1).expect("the window").panel.clone();
+        panel.update(cx, |panel, cx| panel.open_form(None, w, cx));
+        w.draw(cx).clear(cx);
+        press_tab(w, cx);
+    }
+
+    fn type_at_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+        press_tail(panels, 2, w, cx);
+    }
+
+    fn press_tail(
+        panels: &Entity<Panels>,
+        click_count: usize,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Pos {
+        let at = {
+            let floating = panels.read(cx).get(1).expect("the Reverb window");
+            let panel = floating.panel.read(cx);
+            let layout = panel.layout(w).expect("the family layout");
+            floating.origin.expect("the window has been placed")
+                + tail_at(panel.parameters.read(cx), layout)
+        };
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count,
+                ..MouseDownEvent::default()
+            }),
+            cx,
+        );
+        at
+    }
+
+    fn pull_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+        let at = press_tail(panels, 1, w, cx);
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at + point(px(-40.), px(-20.)),
+                pressed_button: Some(MouseButton::Left),
+                ..MouseMoveEvent::default()
+            }),
+            cx,
+        );
+    }
+
+    fn automation(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+        let heard = BTreeMap::from([(1, 142.), (2, 4.9), (3, 86.)]);
+        data.automated.extend(heard.keys().copied());
+        let slot = data.slot;
+        panels.set_data(vec![data], cx);
+        panels.hear(
+            slot,
+            &News {
+                meters: EXAMPLE_METERS,
+                ..News::quiet(&heard)
+            },
+            cx,
+        );
+    }
+
+    fn quiet(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+        data.values.insert(11, 0.);
+        panels.set_data(vec![data], cx);
+        readings(panels, cx);
+    }
+
+    /// On a strip that only gets sends, where the song asks for no Dry.
+    fn bus(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+        let fitted = [(10, 0.), (11, 100.)];
+        data.values.extend(fitted);
+        data.sound.knobs.extend(fitted);
+        data.fitted = fitted.map(|(id, value)| (id, Some(value))).to_vec();
+        panels.set_data(vec![data], cx);
+        readings(panels, cx);
+    }
+
+    fn off(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+        data.bypassed = true;
+        panels.set_data(vec![data], cx);
+        readings(panels, cx);
+    }
+}
+
 #[cfg(test)]
 pub(in crate::effect_panel) mod tests {
     use super::*;

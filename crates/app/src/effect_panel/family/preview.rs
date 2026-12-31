@@ -244,3 +244,41 @@ fn pad_sketch(values: &BTreeMap<u16, f64>, pad: u16) -> Vec<f32> {
         })
         .collect()
 }
+
+/// The pictures of `--capture`.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures {
+    use super::*;
+    use crate::effect_panel::capture::{FamilyCapture, press_tab};
+
+    const DRUM_KIT: Face = Face::Instrument(Instrument::Drums);
+
+    pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
+        (
+            "effect-family-drums",
+            FamilyCapture {
+                browse: true,
+                ..FamilyCapture::new(DRUM_KIT, Layout::LOW, &DRUMS)
+            },
+        ),
+        (
+            "effect-family-level",
+            FamilyCapture {
+                input: Some(tab_to_level),
+                ..FamilyCapture::new(DRUM_KIT, Layout::LARGE, &DRUMS)
+            },
+        ),
+        (
+            "effect-family-narrow",
+            FamilyCapture {
+                browse: true,
+                ..FamilyCapture::new(Face::Fx(Effect::Gain), Layout::NARROW, &NARROW)
+            },
+        ),
+    ];
+
+    fn tab_to_level(_: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+        press_tab(w, cx);
+        press_tab(w, cx);
+    }
+}

@@ -309,6 +309,77 @@ fn trace(piece: &Piece<3>, b: Rect, seen: f32, on: bool) -> Vec<Shape> {
     shapes
 }
 
+/// The pictures of `--capture`.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures {
+    use super::*;
+    use crate::effect_panel::capture::{FamilyCapture, open_list};
+
+    const PLAIN: FamilyCapture =
+        FamilyCapture::new(Face::Fx(Effect::Compressor), Layout::EFFECT, &DYNAMICS);
+
+    pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
+        (
+            "effect-family-dynamics",
+            FamilyCapture {
+                prepare: Some(swell),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-notice",
+            FamilyCapture {
+                prepare: Some(listen),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-family-list-above",
+            FamilyCapture {
+                input: Some(|panels, w, cx| open_list(panels, 21, w, cx)),
+                ..PLAIN
+            },
+        ),
+    ];
+
+    fn swell(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+        let heard = BTreeMap::new();
+        for n in 0..=160 {
+            let t = n as f32 / 160.;
+            let rise = (std::f32::consts::PI * t * 0.85).sin();
+            let pulse = (t * 29.).sin().abs();
+            let input = 0.008 + (0.08 + 0.7 * pulse) * rise;
+            let reduction = (20. * input.log10() + 18.).max(0.) * 0.75;
+            let output = input * 10_f32.powf(-reduction / 20.);
+            let news = News {
+                meters: Meters {
+                    input: [input; 2],
+                    output: [output; 2],
+                    level: input,
+                    reduction,
+                    held: false,
+                },
+                song: Song {
+                    // Stop before wrapping so the whole picture is still in the same pass.
+                    beat: f64::from(n) / 160. * 7.999,
+                    bpm: 120.,
+                    rate: 48000.,
+                    is_playing: true,
+                },
+                ..News::quiet(&heard)
+            };
+            panels.hear(data.slot, &news, cx);
+        }
+    }
+
+    /// Everybody hears the detector, and a filter is on.
+    fn listen(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+        data.values.extend([(MONITORS[0], 1.), (21, 1.)]);
+        panels.set_data(vec![data.clone()], cx);
+        swell(panels, data, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

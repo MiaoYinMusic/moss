@@ -175,6 +175,28 @@ impl Alive for Notes {
     }
 }
 
+/// The picture of `--capture`.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) mod captures {
+    use super::*;
+    use crate::effect_panel::capture::FamilyCapture;
+
+    const VELOCITY: Face = Face::Midi(MidiEffect::Velocity);
+
+    pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[(
+        "effect-family-notes",
+        FamilyCapture {
+            prepare: Some(limits),
+            ..FamilyCapture::new(VELOCITY, Layout::NARROW, &NOTES)
+        },
+    )];
+
+    fn limits(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+        set_limits(&mut data);
+        panels.set_data(vec![data], cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

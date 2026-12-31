@@ -3,27 +3,29 @@
 use super::*;
 use crate::offline_session::TempProfile;
 use family::{example as examples, preview as families};
-use gpui::{FocusHandle, HeadlessAppContext, Keystroke, MouseMoveEvent, PlatformInput};
+use gpui::{FocusHandle, HeadlessAppContext, Keystroke};
 use moss_project_model::{BuiltIn, Device, Editor, TrackKind};
 use moss_project_session::Profile;
 use moss_project_session::instrument_presets::{InstrumentPresets, load};
 use std::process::ExitCode;
 
+/// A picture of a window. `browse` opens its presets, `prepare` gives it other numbers and sound,
+/// and `input` uses it with the mouse and the keys.
 #[derive(Clone, Copy)]
-struct FamilyCapture {
-    device: Face,
-    layout: Layout,
-    family: &'static Family,
-    browse: bool,
-    prepare: Option<Prepare>,
-    input: Option<Input>,
+pub(super) struct FamilyCapture {
+    pub device: Face,
+    pub layout: Layout,
+    pub family: &'static Family,
+    pub browse: bool,
+    pub prepare: Option<Prepare>,
+    pub input: Option<Input>,
 }
 
-type Prepare = fn(&mut Panels, PanelData, &mut Context<Panels>);
-type Input = fn(&Entity<Panels>, &mut Window, &mut App);
+pub(super) type Prepare = fn(&mut Panels, PanelData, &mut Context<Panels>);
+pub(super) type Input = fn(&Entity<Panels>, &mut Window, &mut App);
 
 impl FamilyCapture {
-    const fn new(device: Face, layout: Layout, family: &'static Family) -> Self {
+    pub const fn new(device: Face, layout: Layout, family: &'static Family) -> Self {
         Self {
             device,
             layout,
@@ -35,153 +37,17 @@ impl FamilyCapture {
     }
 }
 
-const REVERB: FamilyCapture =
-    FamilyCapture::new(Face::Fx(Effect::Reverb), Layout::EFFECT, &examples::REVERB);
-
-const FAMILIES: &[(&str, FamilyCapture)] = &[
-    ("effect-family", REVERB),
-    (
-        "effect-family-presets",
-        FamilyCapture {
-            browse: true,
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-drums",
-        FamilyCapture {
-            browse: true,
-            ..FamilyCapture::new(
-                Face::Instrument(Instrument::Drums),
-                Layout::LOW,
-                &families::DRUMS,
-            )
-        },
-    ),
-    (
-        "effect-family-narrow",
-        FamilyCapture {
-            browse: true,
-            ..FamilyCapture::new(Face::Fx(Effect::Gain), Layout::NARROW, &families::NARROW)
-        },
-    ),
-    (
-        "effect-family-dynamics",
-        FamilyCapture {
-            prepare: Some(swell),
-            ..FamilyCapture::new(
-                Face::Fx(Effect::Compressor),
-                Layout::EFFECT,
-                &examples::dynamics::DYNAMICS,
-            )
-        },
-    ),
-    (
-        "effect-family-notes",
-        FamilyCapture {
-            prepare: Some(velocity),
-            ..FamilyCapture::new(
-                Face::Midi(MidiEffect::Velocity),
-                Layout::NARROW,
-                &examples::notes::NOTES,
-            )
-        },
-    ),
-    (
-        "effect-family-focus",
-        FamilyCapture {
-            input: Some(tab),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-hand",
-        FamilyCapture {
-            input: Some(pull_tail),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-list",
-        FamilyCapture {
-            input: Some(|panels, w, cx| open_list(panels, 0, w, cx)),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-list-above",
-        FamilyCapture {
-            input: Some(|panels, w, cx| open_list(panels, 21, w, cx)),
-            ..FamilyCapture::new(
-                Face::Fx(Effect::Compressor),
-                Layout::EFFECT,
-                &examples::dynamics::DYNAMICS,
-            )
-        },
-    ),
-    (
-        "effect-family-typed",
-        FamilyCapture {
-            browse: true,
-            input: Some(type_at_tail),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-form",
-        FamilyCapture {
-            browse: true,
-            input: Some(save_as),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-level",
-        FamilyCapture {
-            input: Some(tab_to_level),
-            ..FamilyCapture::new(
-                Face::Instrument(Instrument::Drums),
-                Layout::LARGE,
-                &families::DRUMS,
-            )
-        },
-    ),
-    (
-        "effect-family-others",
-        FamilyCapture {
-            family: &examples::OTHERS,
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-automation",
-        FamilyCapture {
-            prepare: Some(automation),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-quiet",
-        FamilyCapture {
-            prepare: Some(quiet),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-bus",
-        FamilyCapture {
-            prepare: Some(bus),
-            ..REVERB
-        },
-    ),
-    (
-        "effect-family-off",
-        FamilyCapture {
-            prepare: Some(off),
-            ..REVERB
-        },
-    ),
+/// Each window has its rows in its own file.
+const FAMILIES: [&[(&str, FamilyCapture)]; 4] = [
+    examples::captures::ROWS,
+    examples::dynamics::captures::ROWS,
+    examples::notes::captures::ROWS,
+    families::captures::ROWS,
 ];
+
+fn families() -> impl Iterator<Item = &'static (&'static str, FamilyCapture)> {
+    FAMILIES.into_iter().flatten()
+}
 
 struct Preview {
     panels: Entity<Panels>,
@@ -227,18 +93,13 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         .iter()
         .copied()
         .find(|e| show == format!("effect-{}", e.name().to_lowercase()));
-    let family = FAMILIES
-        .iter()
-        .find_map(|&(name, family)| (name == show).then_some(family));
+    let family = families().find_map(|&(name, family)| (name == show).then_some(family));
     let extent = family
         .map(|family| family.layout.extent())
         .or_else(|| effect.map(|effect| dimensions(Face::Fx(effect))))
         .ok_or_else(|| {
-            let names = FAMILIES
-                .iter()
-                .map(|&(name, _)| name)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let names = families().map(|&(name, _)| name);
+            let names = names.collect::<Vec<_>>().join(", ");
             format!("Choose {names} or an effect name such as effect-reverb.")
         })?;
     let temp = family.map(|_| TempProfile::new()).transpose()?;
@@ -316,154 +177,25 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn swell(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
-    let heard = BTreeMap::new();
-    for n in 0..=160 {
-        let t = n as f32 / 160.;
-        let rise = (std::f32::consts::PI * t * 0.85).sin();
-        let pulse = (t * 29.).sin().abs();
-        let input = 0.008 + (0.08 + 0.7 * pulse) * rise;
-        let reduction = (20. * input.log10() + 18.).max(0.) * 0.75;
-        let output = input * 10_f32.powf(-reduction / 20.);
-        let news = News {
-            meters: Meters {
-                input: [input; 2],
-                output: [output; 2],
-                level: input,
-                reduction,
-                held: false,
-            },
-            song: Song {
-                // Stop before wrapping so the whole picture is still in the same pass.
-                beat: f64::from(n) / 160. * 7.999,
-                bpm: 120.,
-                rate: 48000.,
-                is_playing: true,
-            },
-            ..News::quiet(&heard)
-        };
-        panels.hear(data.slot, &news, cx);
-    }
-}
-
-fn velocity(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
-    examples::notes::set_limits(&mut data);
-    panels.set_data(vec![data], cx);
-}
-
-/// To the first knob, behind the title and the preset.
-fn tab(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-    let params = parameters(panels, cx);
-    while params.read(cx).focused(w).is_none() {
-        press_tab(w, cx);
-    }
-}
-
-fn press_tab(w: &mut Window, cx: &mut App) {
+pub(super) fn press_tab(w: &mut Window, cx: &mut App) {
     let tab = Keystroke::parse("tab").expect("Tab is a keystroke");
     w.dispatch_keystroke(tab, cx);
     w.draw(cx).clear(cx);
 }
 
-fn tab_to_level(_: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-    press_tab(w, cx);
-    press_tab(w, cx);
-}
-
-fn parameters(panels: &Entity<Panels>, cx: &App) -> Entity<Parameters> {
+pub(super) fn parameters(panels: &Entity<Panels>, cx: &App) -> Entity<Parameters> {
     let floating = panels.read(cx).get(1).expect("the window");
     floating.panel.read(cx).parameters.clone()
 }
 
-fn open_list(panels: &Entity<Panels>, id: u16, w: &mut Window, cx: &mut App) {
+/// The list of a choice.
+pub(super) fn open_list(panels: &Entity<Panels>, id: u16, w: &mut Window, cx: &mut App) {
     // The list opens where its field has been drawn.
     w.draw(cx).clear(cx);
     let click = crate::widgets::parameters::Press::Click;
     parameters(panels, cx).update(cx, |params, cx| {
         params.apply(id, click, Pos::default(), w, cx)
     });
-}
-
-fn save_as(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-    let panel = panels.read(cx).get(1).expect("the window").panel.clone();
-    panel.update(cx, |panel, cx| panel.open_form(None, w, cx));
-    w.draw(cx).clear(cx);
-    press_tab(w, cx);
-}
-
-fn type_at_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-    press_tail(panels, 2, w, cx);
-}
-
-fn press_tail(panels: &Entity<Panels>, click_count: usize, w: &mut Window, cx: &mut App) -> Pos {
-    let at = {
-        let floating = panels.read(cx).get(1).expect("the Reverb window");
-        let panel = floating.panel.read(cx);
-        let layout = panel.layout(w).expect("the family layout");
-        floating.origin.expect("the window has been placed")
-            + examples::tail_at(panel.parameters.read(cx), layout)
-    };
-    w.dispatch_event(
-        PlatformInput::MouseDown(MouseDownEvent {
-            position: at,
-            button: MouseButton::Left,
-            click_count,
-            ..MouseDownEvent::default()
-        }),
-        cx,
-    );
-    at
-}
-
-fn pull_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-    let at = press_tail(panels, 1, w, cx);
-    w.refresh();
-    w.draw(cx).clear(cx);
-    w.dispatch_event(
-        PlatformInput::MouseMove(MouseMoveEvent {
-            position: at + point(px(-40.), px(-20.)),
-            pressed_button: Some(MouseButton::Left),
-            ..MouseMoveEvent::default()
-        }),
-        cx,
-    );
-}
-
-fn automation(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
-    let heard = BTreeMap::from([(1, 142.), (2, 4.9), (3, 86.)]);
-    data.automated.extend(heard.keys().copied());
-    let slot = data.slot;
-    panels.set_data(vec![data], cx);
-    panels.hear(
-        slot,
-        &News {
-            meters: EXAMPLE_METERS,
-            ..News::quiet(&heard)
-        },
-        cx,
-    );
-}
-
-fn quiet(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
-    data.values.insert(11, 0.);
-    panels.set_data(vec![data], cx);
-    readings(panels, cx);
-}
-
-/// On a strip that only gets sends, where the song asks for no Dry.
-fn bus(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
-    let fitted = [(10, 0.), (11, 100.)];
-    data.values.extend(fitted);
-    data.sound.knobs.extend(fitted);
-    data.fitted = fitted.map(|(id, value)| (id, Some(value))).to_vec();
-    panels.set_data(vec![data], cx);
-    readings(panels, cx);
-}
-
-fn off(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
-    data.bypassed = true;
-    panels.set_data(vec![data], cx);
-    readings(panels, cx);
 }
 
 /// Fake song and preset files for the picture. The sound never reaches an audio engine.
@@ -627,7 +359,7 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
     panels
 }
 
-const EXAMPLE_METERS: Meters = Meters {
+pub(super) const EXAMPLE_METERS: Meters = Meters {
     input: [0.93, 0.75],
     output: [0.63, 0.58],
     level: 0.9,
@@ -635,7 +367,7 @@ const EXAMPLE_METERS: Meters = Meters {
     held: false,
 };
 
-fn readings(panels: &mut Panels, cx: &mut App) {
+pub(super) fn readings(panels: &mut Panels, cx: &mut App) {
     panels.set_meters(|_| EXAMPLE_METERS, cx);
     let heard = BTreeMap::new();
     let news = News {
@@ -658,4 +390,15 @@ fn example_sound() -> Vec<f32> {
                 .sum()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_picture_of_a_window_has_its_own_name() {
+        let names: BTreeSet<_> = families().map(|(name, _)| name).collect();
+        assert_eq!(names.len(), families().count());
+    }
 }
