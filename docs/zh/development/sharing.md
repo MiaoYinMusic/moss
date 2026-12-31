@@ -49,6 +49,8 @@
 
 合并文档和渲染音频都在 Mac 上完成。
 
+**只有大家都读得懂的修改才会得到编号。** 服务器没法再把一项修改从历史里拿掉，而读不懂它的人只能停在那里，因为跳过它就成了另一首歌。所以 `Log::append` 会像 `Change::from_bytes` 那样读一遍每项新修改，拒绝已损坏的。这由 [change_check.rs](../../../crates/sharing/src/change_check.rs) 自己完成，因为服务器不认识项目模型。`project-session` 里有一个测试，用它共享所有已发布版本的歌。比服务器更新的格式不检查，直接通过。如果仍然有一项修改谁都读不懂，用 `moss-server --history` 可以找到它，并[让历史在它之前结束](../guide/sharing-server-linux.md#如果有一项修改谁都读不懂)。
+
 ## 谁在哪里
 
 每个 Moss 都会告诉其他人自己这边在做什么：选中的轨道、正在录音的轨道（最多两条）、播放头、是否“一起播放”，以及它能读懂哪些修改。服务器只转发这些字节，不看内容。格式是 [presence.rs](../../../crates/project-session/src/sharing/presence.rs) 里的 `Status`。

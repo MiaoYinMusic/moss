@@ -4,7 +4,10 @@
 pub(crate) mod closed_folder;
 #[path = "../../../test-support/timing.rs"]
 pub(crate) mod timing;
+#[path = "../../../test-support/changes.rs"]
+mod valid_changes;
 
+use self::valid_changes::change_bytes;
 use super::*;
 use crate::wire::{Hello, Reply, Request};
 use serde::de::DeserializeOwned;
@@ -61,13 +64,20 @@ pub(crate) fn config(address: SocketAddr, n: u8) -> ClientConfig {
     }
 }
 
-fn change(n: u8) -> Change {
+pub(crate) fn change(n: u8) -> Change {
+    change_of(n, 64)
+}
+
+pub(crate) fn change_of(n: u8, length: usize) -> Change {
+    // Made at time 0, by session n.
+    let id = u128::from(n).to_be_bytes();
     Change {
-        id: [n; 16],
+        id,
         author: [3; 16],
-        bytes: vec![n; 64],
+        bytes: change_bytes(id, n, length),
     }
 }
+
 fn room() -> PlaybackCommand {
     PlaybackCommand {
         controller: [0; 16],
@@ -183,14 +193,21 @@ fn three_clients_agree_and_an_absent_client_gets_only_the_suffix() {
         assert_eq!(*n, i as u64 + 1);
     }
     drop(c);
-    let original = a.changes.iter().find(|(_, c)| c.id == [2; 16]).unwrap().0;
+    let original = a
+        .changes
+        .iter()
+        .find(|(_, c)| c.id == change(2).id)
+        .unwrap()
+        .0;
     b.client
         .send(Change {
             bytes: vec![55],
             ..change(2)
         })
         .unwrap();
-    b.wait(|e| matches!(e,Event::Acknowledged{id,number} if *id==[2;16] && *number==original));
+    b.wait(
+        |e| matches!(e,Event::Acknowledged{id,number} if *id==change(2).id && *number==original),
+    );
     a.client.send(change(222)).unwrap();
     b.history(25);
     let mut back = Guest::new(ClientConfig {
@@ -583,7 +600,7 @@ fn lost_acknowledgements_converge_through_three_seeded_cuts() {
             a.history(34);
             b.history(34);
             assert_eq!(a.changes, b.changes);
-            let mut ids: Vec<_> = b.changes.iter().map(|(_, c)| c.id[0]).collect();
+            let mut ids: Vec<_> = b.changes.iter().map(|(_, c)| c.id[15]).collect();
             ids.sort();
             assert_eq!(ids, (0..32).chain([80, 81]).collect::<Vec<_>>());
         },
@@ -1170,10 +1187,10 @@ fn no_changed_bit_costs_a_confirmed_change() {
     let temp = Temp::new();
     let path = temp.0.join("record");
     let changes: Vec<_> = (1u8..)
-        .zip([64, 300, 1, 64, 90])
+        .zip([64, 300, 20, 64, 90])
         .map(|(n, length)| Change {
             // Behind a damaged length they can be taken for more of it.
-            bytes: vec![!n; length],
+            bytes: change_bytes(change(n).id, !n, length),
             ..change(n)
         })
         .collect();
@@ -1206,10 +1223,7 @@ fn no_changed_bit_costs_a_confirmed_change() {
 fn torn_record_prefix_recovers_the_same_sequence() {
     let temp = Temp::new();
     let path = temp.0.join("record");
-    let batch = [(2, 300), (3, 1)].map(|(n, length)| Change {
-        bytes: vec![n; length],
-        ..change(n)
-    });
+    let batch = [(2, 300), (3, 20)].map(|(n, length)| change_of(n, length));
     let starts = write_log(&path, &[&[change(1)], &batch]);
     let bytes = fs::read(&path).unwrap();
     let (first, second, end) = (starts[1], starts[2], starts[3]);
@@ -1446,12 +1460,7 @@ fn drop_blocked_writer() -> bool {
         wire::read::<Request>(&socket, 128, deadline).unwrap(),
         Request::Ping { .. }
     ));
-    client
-        .send(Change {
-            bytes: vec![1; MAX_CHANGE],
-            ..change(1)
-        })
-        .unwrap();
+    client.send(change_of(1, MAX_CHANGE)).unwrap();
     // Read the header and one byte so the writer is sending a large body.
     wire::read_exact(&socket, &mut [0; 5], deadline).unwrap();
     let start = Instant::now();
@@ -1851,10 +1860,7 @@ fn a_maximum_change_crosses_the_slow_tls_relay_once_in_both_directions() {
         ..config(server.address(), 1)
     }));
     guest.wait(|e| matches!(e, Event::Connected));
-    let big = Change {
-        bytes: vec![7; MAX_CHANGE],
-        ..change(1)
-    };
+    let big = change_of(1, MAX_CHANGE);
     guest.client.send(big.clone()).unwrap();
     guest.client.send(change(2)).unwrap();
     let until = Instant::now() + Duration::from_secs(48);
@@ -1938,13 +1944,7 @@ fn reader_eof_interrupts_a_blocked_writer() {
     let deadline = Instant::now() + LIMIT;
     let _: Request = wire::read(&socket, 128, deadline).unwrap();
     for n in 0..3 {
-        guest
-            .client
-            .send(Change {
-                bytes: vec![1; MAX_CHANGE],
-                ..change(n)
-            })
-            .unwrap();
+        guest.client.send(change_of(n, MAX_CHANGE)).unwrap();
     }
     wire::read_exact(&socket, &mut [0; 5], deadline).unwrap();
     socket.shutdown(Shutdown::Write).unwrap();
@@ -2167,13 +2167,7 @@ fn fragmented_tls_and_close_notify_interrupt_a_blocked_upload() {
         wire::decode::<Request>(&frame(&mut tls)).unwrap(),
         Request::Ping { .. }
     ));
-    guest
-        .client
-        .send(Change {
-            bytes: vec![1; MAX_CHANGE],
-            ..change(1)
-        })
-        .unwrap();
+    guest.client.send(change_of(1, MAX_CHANGE)).unwrap();
     tls.read_exact(&mut [0; 5]).unwrap();
     tls.conn.send_close_notify();
     while tls.conn.wants_write() {
@@ -2742,9 +2736,13 @@ fn relay_changes() -> bool {
     }));
     guest.wait(|e| matches!(e, Event::Connected));
     let start = Instant::now();
-    let edit = |n: u64| Change {
-        id: u128::from(n).to_be_bytes(),
-        ..change(1)
+    let edit = |n: u64| {
+        let id = u128::from(n).to_be_bytes();
+        Change {
+            id,
+            bytes: change_bytes(id, 1, 64),
+            ..change(1)
+        }
     };
     for n in 1..=5000 {
         guest.client.send(edit(n)).unwrap();
@@ -2987,13 +2985,7 @@ fn first_ping_after_reconnect() -> bool {
     guest.wait(|e| matches!(e, Event::Connected));
     drop(first);
     guest.wait(|e| matches!(e, Event::Disconnected { .. }));
-    guest
-        .client
-        .send(Change {
-            bytes: vec![7; MAX_CHANGE],
-            ..change(1)
-        })
-        .unwrap();
+    guest.client.send(change_of(1, MAX_CHANGE)).unwrap();
 
     refuse_http(&listener);
     let (socket, _) = accept_hello(&listener);
@@ -3032,13 +3024,7 @@ fn first_ping_before_history() -> bool {
     let temp = Temp::new();
     let server = temp.server();
     let mut owner = Guest::create(server.address(), 1);
-    owner
-        .client
-        .send(Change {
-            bytes: vec![9; CHUNK_SIZE],
-            ..change(1)
-        })
-        .unwrap();
+    owner.client.send(change_of(1, CHUNK_SIZE)).unwrap();
     owner.history(1);
     let relay = test_relay::Relay::delayed(server.address(), Duration::from_millis(75));
     let mut guest = Guest::new(ClientConfig {
@@ -3088,17 +3074,7 @@ fn chunks_during_replay() -> bool {
     refuse_http(&listener);
     let (socket, _) = accept_hello(&listener);
     wire::write(&socket, &Reply::Welcome).unwrap();
-    wire::write(
-        &socket,
-        &Reply::Change(
-            1,
-            Change {
-                bytes: vec![9; CHUNK_SIZE / 2],
-                ..change(1)
-            },
-        ),
-    )
-    .unwrap();
+    wire::write(&socket, &Reply::Change(1, change_of(1, CHUNK_SIZE / 2))).unwrap();
     let hours = 8 * 3600 * 1_000_000_i64;
     let start = Instant::now();
     let mut chunks = 0;
@@ -4305,4 +4281,97 @@ fn a_file_that_cannot_be_written_disconnects_nobody() {
     anna.wait(|e| *e == Event::Uploaded { hash });
     assert!(!anna.events.iter().any(failed), "{:?}", anna.events);
     assert!(fs::read(there).unwrap() == take);
+}
+
+/// Nobody could read what comes behind such a change, now or later.
+#[test]
+fn what_is_no_change_gets_no_number() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut anna = Guest::create(server.address(), 1);
+    let guest = raw(server.address());
+    let answer = |change: Change| {
+        wire::write(&guest, &Request::Send(change)).unwrap();
+        loop {
+            let reply = reply(&guest);
+            if matches!(reply, Reply::Refused(_) | Reply::Ack(..)) {
+                break reply;
+            }
+        }
+    };
+    let whole = change(1).bytes;
+    let mut unknown = whole.clone();
+    unknown[0] = 0;
+    let another = change(2).bytes;
+    for bytes in [vec![], vec![1], whole[..10].to_vec(), unknown, another] {
+        let nothing = Change { bytes, ..change(1) };
+        let answer = answer(nothing.clone());
+        assert!(
+            matches!(&answer, Reply::Refused(why) if why == change_check::UNREADABLE),
+            "{answer:?} to {nothing:?}"
+        );
+    }
+    anna.client.send(change(2)).unwrap();
+    anna.history(1);
+    assert_eq!(anna.changes, [(1, change(2))]);
+    // It can go on, and so can a later Moss that writes changes in another way.
+    assert!(matches!(answer(change(1)), Reply::Ack(_, 2)));
+    let newer = Change {
+        bytes: vec![5],
+        ..change(3)
+    };
+    assert!(matches!(answer(newer.clone()), Reply::Ack(_, 3)));
+    anna.history(3);
+    assert_eq!(anna.changes[2], (3, newer));
+}
+
+/// A later Moss can write one that this server lets pass, and then its people go away.
+#[test]
+fn the_owner_cuts_a_history_before_what_nobody_can_read() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut anna = Guest::create(server.address(), 1);
+    for n in [1, 2] {
+        anna.client.send(change(n)).unwrap();
+    }
+    let newer = Change {
+        bytes: vec![5],
+        ..change(3)
+    };
+    anna.client.send(newer).unwrap();
+    anna.client.send(change(4)).unwrap();
+    anna.history(4);
+    drop(anna);
+    let root = temp.0.join("server");
+    let name = hex(&[1; 16]);
+    let why = |project: &str| History::open(&root, project).err().unwrap().to_string();
+    assert!(why(&name).contains("Close the other"));
+    drop(server);
+    assert!(why("").contains("Several"));
+    assert!(why("ff").contains("No project"));
+
+    let mut history = History::open(&root, &name[..8]).unwrap();
+    assert_eq!(history.count(), 4);
+    assert_eq!(history.first_unreadable().unwrap(), Some(3));
+    let before = fs::read(root.join(&name).join("changes")).unwrap();
+    assert!(history.cut_before(5).is_err());
+    let rest = History::open(&root, &name).unwrap().cut_before(3).unwrap();
+    let kept = fs::read(root.join(&name).join("changes")).unwrap();
+    let rest = fs::read(root.join(&name).join(rest)).unwrap();
+    assert_eq!([kept, rest].concat(), before);
+    let mut history = History::open(&root, &name).unwrap();
+    assert_eq!(history.first_unreadable().unwrap(), None);
+    drop(history);
+
+    // Somebody who had the others stops, and everybody else goes on from there.
+    let server = temp.server();
+    let mut ben = Guest::new(config(server.address(), 2));
+    ben.client.send(change(4)).unwrap();
+    ben.history(3);
+    assert_eq!(ben.changes[2], (3, change(4)));
+    let mut carla = Guest::new(ClientConfig {
+        seen: 4,
+        ..config(server.address(), 3)
+    });
+    carla.wait(|e| matches!(e, Event::Refused { reason } if reason == wire::MISSING_CHANGES));
 }

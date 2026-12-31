@@ -8584,6 +8584,9 @@ msgstr "所选片段已静音。请先取消静音。"
 msgid "The selected tracks or regions are gone. Choose others."
 msgstr "所选的轨道或片段已经不在了。请选取其他的。"
 
+msgid "The server cannot read one of your changes. Update Moss, and then connect again."
+msgstr "服务器无法读取你的一项更改。请更新 Moss，然后重新连接。"
+
 msgid "The server file is damaged. Ask a collaborator to upload it again."
 msgstr "服务器上的文件已损坏。请让其他成员重新上传。"
 

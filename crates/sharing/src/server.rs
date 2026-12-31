@@ -55,7 +55,7 @@ impl ProjectLimits {
 }
 
 /// Nobody else can serve the folder until this is dropped.
-struct FolderLock(File);
+pub struct FolderLock(File);
 
 impl Drop for FolderLock {
     fn drop(&mut self) {
@@ -63,6 +63,21 @@ impl Drop for FolderLock {
         // all open files, and with them the lock, until it runs.
         let _ = self.0.unlock();
     }
+}
+
+pub fn lock_folder(root: &Path) -> io::Result<FolderLock> {
+    let guard = FolderLock(File::create(root.join("server.lock"))?);
+    // Another process with a server for this folder may just be ending.
+    let mut tries = 0;
+    while guard.0.try_lock().is_err() {
+        tries += 1;
+        if tries > 20 {
+            let error = "Close the other Moss server using this folder.";
+            return Err(io::Error::other(error));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(guard)
 }
 
 pub struct Server {
@@ -232,17 +247,7 @@ impl Server {
         open_space: impl FnOnce(&Path) -> io::Result<StorageLimits>,
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
-        let guard = FolderLock(File::create(root.join("server.lock"))?);
-        // Another process with a server for this folder may just be ending.
-        let mut tries = 0;
-        while guard.0.try_lock().is_err() {
-            tries += 1;
-            if tries > 20 {
-                let error = "Close the other Moss server using this folder.";
-                return Err(io::Error::other(error));
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        let guard = lock_folder(&root)?;
         let space = open_space(&root)?;
         space.notices().into_iter().for_each(report);
         let listener = listen()?;
@@ -1705,7 +1710,6 @@ fn upload_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Change;
 
     #[test]
     fn controls_pass_queued_chunks_without_reordering_either() {
@@ -2198,11 +2202,7 @@ mod tests {
         let folder = temp.0.join(hex(&greeting.project));
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("key"), Sha256::digest(greeting.secret)).unwrap();
-        let change = |n| Change {
-            id: [n; 16],
-            author: [3; 16],
-            bytes: vec![n],
-        };
+        let change = crate::tests::change;
         Log::open(&folder.join("changes"))
             .unwrap()
             .append(&[change(1), change(2)])
@@ -2370,15 +2370,7 @@ mod tests {
         )
         .unwrap();
         let client = Client::create(tests::config(server.address(), 1));
-        let send = |n| {
-            client
-                .send(Change {
-                    id: [n; 16],
-                    author: [1; 16],
-                    bytes: vec![n; 64],
-                })
-                .unwrap()
-        };
+        let send = |n| client.send(crate::tests::change(n)).unwrap();
         let start = Instant::now();
         for n in 1..=8 {
             send(n);
@@ -2397,7 +2389,7 @@ mod tests {
                         space.refresh().unwrap();
                     }
                     Event::Changes(changes) => {
-                        received.extend(changes.into_iter().map(|(_, c)| c.id[0]))
+                        received.extend(changes.into_iter().map(|(_, c)| c.id[15]))
                     }
                     Event::Acknowledged { number: 9, .. } => {
                         assert!(paused);
@@ -2569,11 +2561,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let hello = hello();
-        let change = |n: u8| Change {
-            id: [n; 16],
-            author: [3; 16],
-            bytes: vec![n; 64],
-        };
+        let change = crate::tests::change;
         socket.write_all(wire::PREFACE).unwrap();
         wire::write(&socket, &hello).unwrap();
         // The fifth is sent twice, as after a reconnect.
@@ -2600,8 +2588,8 @@ mod tests {
             while acks.len() < 10 || history.len() < 9 {
                 assert!(Instant::now() < deadline);
                 match wire::read(&socket, wire::FRAME_LIMIT, deadline).unwrap() {
-                    Reply::Ack(id, number) => acks.push((id[0], number)),
-                    Reply::Change(number, change) => history.push((change.id[0], number)),
+                    Reply::Ack(id, number) => acks.push((id[15], number)),
+                    Reply::Change(number, change) => history.push((change.id[15], number)),
                     Reply::Pong { t0: 42, .. } => pong_after = Some(acks.len()),
                     _ => {}
                 }

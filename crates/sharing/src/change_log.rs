@@ -11,7 +11,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use crate::storage_limits::StorageLimits;
-use crate::{Change, Id, MAX_CHANGE, wire};
+use crate::{Change, Id, MAX_CHANGE, change_check, wire};
 use wire::invalid;
 
 /// For any damage. All versions of Moss know the first words, and show their own advice instead.
@@ -78,7 +78,10 @@ impl Log {
                     if !is_unfinished(&log.file, log.end(), size)? {
                         return Err(invalid(DAMAGED));
                     }
-                    log.put_aside(path)?;
+                    let (bytes, name) = log.put_aside(path, "damaged")?;
+                    log.notice = Some(format!(
+                        "put {bytes} bytes of an unfinished change into {name}"
+                    ));
                     break;
                 }
                 Err(e) => return Err(e),
@@ -91,10 +94,11 @@ impl Log {
 
     /// Takes the unfinished end out of the log. If the disk has damaged the end of a confirmed
     /// change, it looks the same. So it stays beside the log, as in the folder of a project.
-    fn put_aside(&mut self, log: &Path) -> io::Result<()> {
+    /// Returns how many bytes that are, and the name of their file.
+    fn put_aside(&mut self, log: &Path, why: &str) -> io::Result<(u64, String)> {
         let end = self.end();
         self.file.seek(SeekFrom::Start(end))?;
-        let mut names = (1..).map(|n| log.with_extension(format!("damaged-{n}")));
+        let mut names = (1..).map(|n| log.with_extension(format!("{why}-{n}")));
         let path = names
             .find(|name| name.symlink_metadata().is_err())
             .expect("a folder has fewer files than there are numbers");
@@ -112,10 +116,27 @@ impl Log {
         })?;
         self.file.set_len(end)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        self.notice = Some(format!(
-            "put {bytes} bytes of an unfinished change into {name}"
-        ));
-        Ok(())
+        Ok((bytes, name.into_owned()))
+    }
+
+    /// Ends the history before the change with this number, which must be there. Returns the name
+    /// of the file with the rest.
+    pub fn cut_before(mut self, number: u64, log: &Path) -> io::Result<String> {
+        self.ends.truncate(number as usize);
+        let (_, name) = self.put_aside(log, "cut")?;
+        self.sync()?;
+        Ok(name)
+    }
+
+    /// The number of the first change that this version of Moss cannot read.
+    pub fn first_unreadable(&mut self) -> io::Result<Option<u64>> {
+        self.file.seek(SeekFrom::Start(0))?;
+        for number in 1..=self.count() {
+            if !change_check::is_readable(&read_published(&mut self.file)?) {
+                return Ok(Some(number));
+            }
+        }
+        Ok(None)
     }
 
     fn sync(&mut self) -> io::Result<()> {
@@ -160,6 +181,7 @@ impl Log {
                     crate::storage_limits::ChangeLimit,
                 ));
             }
+            change_check::check(change)?;
             let bytes = wire::encode(change)?;
             records.extend((bytes.len() as u32).to_be_bytes());
             records.extend(&bytes);

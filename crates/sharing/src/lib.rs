@@ -5,11 +5,13 @@
 //! `seen` only as it commits consecutive changes (including its own).
 //! None of this API is for use from the audio callback.
 
+mod change_check;
 mod change_log;
 mod client;
 mod clock_correction;
 mod connection;
 mod files;
+mod history_cut;
 #[cfg(test)]
 #[path = "../../test-support/links.rs"]
 mod links;
@@ -33,6 +35,7 @@ pub use client::{
 };
 pub use clock_correction::ClockCorrection;
 pub use connection::{Address, TlsOptions, UNENCRYPTED};
+pub use history_cut::History;
 pub use moss_sharing_network::Route;
 pub use server::{ClosedProject, ProjectLimits, Server, retire_project};
 pub use voice_chat::{MAX_PACKET, Spoken, Talker, VoiceConnection, VoiceState};

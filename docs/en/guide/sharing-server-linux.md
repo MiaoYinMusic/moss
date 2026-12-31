@@ -210,6 +210,30 @@ With `--direct`, one systemd service runs two `moss-server` processes. One store
 
 If the server loses data, stop using the old invitations. Each Mac keeps its local project data. Compare everyone’s edits and recordings first. On a Mac with a complete copy, choose **File → Save As…**. Share the copy as a new project and send a new invitation.
 
+### If nobody can read a change
+
+Everybody’s Moss stops at the same place, and every new try stops there again. It says `A change of somebody else is damaged, …`, or it asks for a newer version although everybody already has the latest one. The server refuses damaged changes, but one from before Moss 0.2.15 may have stored one.
+
+You can end the history of the project before that change. Edits that came after it are still in the copies of their authors, and their Moss sends them again.
+
+1. Close the public entry point and stop the service, as in [Update, pause and uninstall](#update-pause-and-uninstall). Back up `~/moss-relay/data`.
+2. Ask for the first change that this version cannot read. `1a2b3c4d` is how the name of the project’s folder begins. The service log names it whenever somebody joins.
+
+   ```sh
+   ssh '<ssh-host>' '~/moss-relay/bin/moss-server --history ~/moss-relay/data 1a2b3c4d'
+   ```
+
+   If somebody uses a newer Moss than the server, update the server first and ask again. An older server cannot read what a newer Moss writes, but the others can.
+3. Keep only what comes before that change. If it has the number 57, this keeps 56 changes. The others go into the file `changes.cut-1` beside the history.
+
+   ```sh
+   ssh '<ssh-host>' '~/moss-relay/bin/moss-server --history ~/moss-relay/data 1a2b3c4d --cut-before 57'
+   ```
+
+4. Run the install command again with `--funnel`. Then everybody clicks **Try Again** in **Share**.
+
+If somebody’s Moss could read that change, it has more than the server now, and the server refuses it. That person chooses **File → Save As…** and adds what is missing by hand.
+
 ## Update, pause and uninstall
 
 When Moss changes the sync protocol, let both people finish syncing. Pause sharing and back up the server data and keys. Rebuild and install from code that matches both clients. After a successful build, the script saves the current executable as `~/moss-relay/bin/moss-server.previous` before replacing it.
