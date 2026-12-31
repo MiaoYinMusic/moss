@@ -5414,6 +5414,99 @@ fn an_agent_finds_a_click_on_one_side() {
     assert!(nothing.contains("Choose a region id"), "{nothing}");
 }
 
+fn comp_for_waveform(
+    mono_at: Ticks,
+    other_at: Ticks,
+    stereo: Option<[f32; 2]>,
+) -> (ActionRunner, Rig) {
+    use moss_media_files::Store;
+    use moss_project_model::{FileHash, NewRecording};
+    use moss_project_session::FileState;
+
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Take.wav");
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let put = |samples: &[f32], channels| {
+        moss_media_files::write_wav(&path, samples, 48_000.0, channels, Format::Float32).unwrap();
+        FileHash(store.put_file(&path).unwrap().0)
+    };
+    let mono = put(&vec![0.5; 96_000], 1);
+    let (other, state) = match stereo {
+        Some(pair) => (put(&pair.repeat(96_000), 2), FileState::Ready),
+        None => (FileHash([73; 32]), FileState::Missing),
+    };
+    let recording = |file| NewRecording {
+        file,
+        frames: 96_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+        let first = e.add_recording(track, recording(mono), mono_at, mono_at, "Mono")?;
+        let second = e.add_recording(track, recording(other), other_at, other_at, "Other")?;
+        e.pack_takes(&[first, second])
+    })
+    .unwrap();
+    rig.until(
+        "the mono recording has peaks and the other is ready or missing",
+        |s| s.peaks(mono).is_some() && s.file_state(other) == state,
+    );
+    let mut d = ActionRunner::new("Band");
+    d.look(&rig, &Pointing::default());
+    (d, rig)
+}
+
+#[test]
+fn a_comp_waveform_reads_up_to_a_missing_take() {
+    let (mut d, mut rig) = comp_for_waveform(4 * BEAT, 8 * BEAT, None);
+    let what = json!({"kind":"waveform","region":"r1","from":"2.3","to":"3"});
+    let answer = read(&mut d, &mut rig, what);
+    assert_eq!(answer["stereo"], false);
+    assert_eq!(answer["columns"], json!(["at", "low", "high"]));
+    assert_eq!(answer["rows"][0], json!(["2.3", 0.5, 0.5]));
+
+    let across = json!({"kind":"waveform","region":"r1","from":"2.3","to":"3.2"});
+    let error = d.read(&mut rig, &Pointing::default(), across).unwrap_err();
+    assert!(!error.is_early);
+    assert_eq!(
+        error.text,
+        "read waveform: Wait for the recording to arrive or choose another region."
+    );
+}
+
+#[test]
+fn a_comp_waveform_reads_from_the_end_of_a_missing_take() {
+    let (mut d, mut rig) = comp_for_waveform(8 * BEAT, 4 * BEAT, None);
+    let what = json!({"kind":"waveform","region":"r1","from":"3","to":"3.3"});
+    let answer = read(&mut d, &mut rig, what);
+    assert_eq!(answer["rows"][0], json!(["3", 0.5, 0.5]));
+}
+
+#[test]
+fn a_comp_waveform_shows_silence_in_a_gap_before_a_missing_take() {
+    let (mut d, mut rig) = comp_for_waveform(4 * BEAT, 12 * BEAT, None);
+    let what = json!({"kind":"waveform","region":"r1","from":"3","to":"4"});
+    let answer = read(&mut d, &mut rig, what);
+    let rows = answer["rows"].as_array().unwrap();
+    assert_eq!(rows[0], json!(["3", 0.0, 0.0]));
+    assert!(rows.iter().all(|row| row[1] == 0.0 && row[2] == 0.0));
+}
+
+#[test]
+fn a_comp_waveform_keeps_stereo_columns_outside_the_stereo_take() {
+    let (mut d, mut rig) = comp_for_waveform(4 * BEAT, 8 * BEAT, Some([0.25, -0.25]));
+    let what = json!({"kind":"waveform","region":"r1","from":"2.3","to":"3"});
+    let answer = read(&mut d, &mut rig, what);
+    assert_eq!(answer["stereo"], true);
+    assert_eq!(
+        answer["columns"],
+        json!(["at", "left_low", "left_high", "right_low", "right_high"])
+    );
+    assert_eq!(answer["rows"][0], json!(["2.3", 0.5, 0.5, 0.5, 0.5]));
+}
+
 #[test]
 fn the_same_sound_on_both_sides_is_told_once_and_notes_have_no_waveform() {
     let (mut d, mut rig) = prepare();

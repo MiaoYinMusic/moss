@@ -34,8 +34,21 @@ pub(super) fn read(
     let has_flex = p.track(clip.track).is_some_and(|t| t.flex.is_some());
     // A comp has a section for each part of a take, others have one.
     let mut sections = Vec::new();
+    let mut is_stereo = false;
     for section in p.sections(clip) {
-        let recording = p.recording(section.source).ok_or_else(|| {
+        let [a, b] = [section.start, section.end].map(|tick| clip.to_timeline(tick));
+        let range = a.min(b).max(from)..a.max(b).min(to);
+        let recording = p.recording(section.source);
+        if range.is_empty() {
+            // Keep the region's stereo columns when its peaks are already cached.
+            if !is_stereo {
+                is_stereo = recording
+                    .and_then(|recording| s.peaks(recording.file))
+                    .is_some_and(|peaks| peaks.is_stereo());
+            }
+            continue;
+        }
+        let recording = recording.ok_or_else(|| {
             Problem::new(format!("{region} is MIDI. Use kind region for its notes."))
         })?;
         let peaks = s.peaks(recording.file).ok_or_else(|| {
@@ -45,6 +58,7 @@ pub(super) fn read(
                 false => problem,
             }
         })?;
+        is_stereo |= peaks.is_stereo();
         let map = match has_flex {
             true => p.flex(section.source),
             false => Default::default(),
@@ -55,10 +69,8 @@ pub(super) fn read(
             let heard_at = clip.frame_of_tick(recording, tick as f64);
             (map.frame_at(heard_at) * rate).max(0.0)
         };
-        let [a, b] = [section.start, section.end].map(|tick| clip.to_timeline(tick));
-        sections.push((a.min(b)..a.max(b), peaks, frame));
+        sections.push((range, peaks, frame));
     }
-    let is_stereo = sections.iter().any(|(_, peaks, _)| peaks.is_stereo());
     let channels = &[Channel::Left, Channel::Right][..if is_stereo { 2 } else { 1 }];
 
     let frames = p.tempo().frames_at(to as f64) - p.tempo().frames_at(from as f64);
