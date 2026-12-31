@@ -145,26 +145,47 @@ pub fn detail(editor: &Editor, edits: &[MixerEdit]) -> Detail {
             names.push(name);
         }
     }
-    let value = match edits {
-        [edit] => value(edit),
-        _ => String::new(),
-    };
     Detail {
         of: words::listed(&names),
-        value,
+        value: value(edits),
     }
 }
 
-fn value(edit: &MixerEdit) -> String {
-    let change = |text: fn(f64) -> String| match (text(edit.from), text(edit.to)) {
+/// Mute switches that belong together go the same way in one step, which is only called
+/// “Change Mute”. That label is shared, so the better one is just for the window.
+pub fn label_of_switches(label: &str, edits: &[MixerEdit]) -> Option<String> {
+    let is_muted = edits.first().filter(|_| label == "Change Mute")?.to;
+    let all = edits.iter().all(|edit| edit.to == is_muted);
+    all.then(|| Editor::mute_label(edits.len(), is_muted > 0.0))
+}
+
+/// Several controls say it if it is true of all: from where to where, or else how far.
+fn value(edits: &[MixerEdit]) -> String {
+    let Some(first) = edits.first() else {
+        return String::new();
+    };
+    let is_fader = |edit: &MixerEdit| matches!(edit.of, Automated::Volume(_) | Automated::Level(_));
+    let is_pan = |edit: &MixerEdit| matches!(edit.of, Automated::Pan(_));
+    let is_near = |a: f64, b: f64| (a - b).abs() < 0.001;
+    let is_same = |edit: &MixerEdit| is_near(edit.from, first.from) && is_near(edit.to, first.to);
+    let change = |text: fn(f64) -> String| match (text(first.from), text(first.to)) {
         (from, to) if from == to => to,
         (from, to) => format!("{from} → {to}"),
     };
-    match edit.of {
-        Automated::Volume(_) | Automated::Level(_) => t!("{db} dB", db = change(decibels)),
-        Automated::Pan(_) => change(|pan| pan_text(pan as f32)),
-        // The label says whether it is on.
-        _ => String::new(),
+    let way = first.to - first.from;
+    // There is none from silence.
+    let is_as_far = |edit: &MixerEdit| {
+        edit.from.min(edit.to) > MIN_VOLUME_DB && is_near(edit.to - edit.from, way)
+    };
+    if edits.iter().all(|edit| is_fader(edit) && is_same(edit)) {
+        t!("{db} dB", db = change(decibels))
+    } else if edits.iter().all(|edit| is_pan(edit) && is_same(edit)) {
+        change(|pan| pan_text(pan as f32))
+    } else if edits.iter().all(|edit| is_fader(edit) && is_as_far(edit)) {
+        t!("by {db} dB", db = format!("{way:+.1}"))
+    } else {
+        // The label says whether a mute switch is on.
+        String::new()
     }
 }
 
@@ -253,6 +274,44 @@ mod tests {
         let undo = HistoryEvent::Undo { id: lines[0].id };
         people.history_event(&mut rig, &undo).unwrap();
         assert_eq!(rig.project().track(bass).unwrap().volume_db, -6.0);
+    }
+
+    #[test]
+    fn faders_that_move_together_show_how_far() {
+        let mut rig = Rig::untitled("Anna");
+        let tracks = ["Bass", "Drums", "Keys"].map(|name| track(&mut rig, name));
+        let mut newest = |label: &str, edits: &dyn Fn(&mut Editor) -> Result<(), EditError>| {
+            rig.edit(|e| e.group_for_mixer(label, edits)).unwrap();
+            let (line, _) = lines(&rig).swap_remove(0);
+            (line.label, line.detail.unwrap().value)
+        };
+        let mut moved = |to: [f64; 3]| {
+            let all = |e: &mut Editor| {
+                let mut faders = tracks.iter().zip(to);
+                faders.try_for_each(|(track, db)| e.set_volume(*track, db))
+            };
+            newest("Change Volume", &all).1
+        };
+        assert_eq!(moved([-3.0; 3]), "0.0 → -3.0 dB");
+        assert_eq!(moved([-3.0, -6.0, -9.0]), "");
+        assert_eq!(moved([-1.5, -4.5, -7.5]), "by +1.5 dB");
+        // This one shares a line with the one before.
+        assert_eq!(moved([-2.5, -5.5, -8.5]), "by +0.5 dB");
+        assert_eq!(moved([-2.5, -6.5, f64::NEG_INFINITY]), "");
+        // Silence is at -96 dB, but nobody would say so.
+        assert_eq!(moved([-1.5, -5.5, -95.0]), "");
+        assert_eq!(moved([-1.5, -5.5, -5.0]), "-95.0 → -5.0 dB");
+        let mut switched = |to: [bool; 3]| {
+            let all = |e: &mut Editor| {
+                let mut switches = tracks.iter().zip(to);
+                switches.try_for_each(|(track, muted)| e.mute_tracks(&[*track], muted))
+            };
+            newest("Change Mute", &all).0
+        };
+        assert_eq!(switched([true, true, true]), "Mute 3 Tracks");
+        assert_eq!(switched([false, true, false]), "Unmute 2 Tracks");
+        assert_eq!(switched([true, true, false]), "Mute Track");
+        assert_eq!(switched([false, true, true]), "Change Mute");
     }
 
     /// Where all faders, pan knobs, mute switches and sends stand.

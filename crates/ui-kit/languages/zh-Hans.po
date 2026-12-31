@@ -10091,6 +10091,9 @@ msgctxt "reason"
 msgid "bundleEntry failed"
 msgstr "bundleEntry 失败"
 
+msgid "by {db} dB"
+msgstr "变化 {db} dB"
+
 msgctxt "why"
 msgid "cannot encode the Audio Unit settings"
 msgstr "音频单元的设置无法编码"

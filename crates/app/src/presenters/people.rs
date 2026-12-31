@@ -383,6 +383,7 @@ impl People {
             let own = edits
                 .get(&entry.id)
                 .filter(|_| entry.author.agent.is_none());
+            let switched = own.and_then(|it| mixer_history::label_of_switches(&entry.label, it));
             let own = own.map(|edits| mixer_history::detail(editor, edits));
             let mut line = HistoryLine {
                 id: entry.id.to_bytes(),
@@ -405,7 +406,7 @@ impl People {
                     "Move Regions" => n!("Move Regions").0.into(),
                     _ => match given {
                         Some(given) => words::label(&entry.label, given),
-                        None => entry.label,
+                        None => switched.unwrap_or(entry.label),
                     },
                 },
                 time: UNIX_EPOCH + Duration::from_millis(entry.unix_ms),

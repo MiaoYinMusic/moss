@@ -339,11 +339,16 @@ impl Editor {
         self.mix(track, "Change Pan", Field::PAN, pan)
     }
 
+    /// What the history calls it.
+    pub fn mute_label(tracks: usize, muted: bool) -> String {
+        match muted {
+            true => title(tracks, "Mute Track", "Mute {n} Tracks"),
+            false => title(tracks, "Unmute Track", "Unmute {n} Tracks"),
+        }
+    }
+
     pub fn mute_tracks(&mut self, tracks: &[TrackId], muted: bool) -> Result<(), EditError> {
-        let label = match muted {
-            true => title(tracks.len(), "Mute Track", "Mute {n} Tracks"),
-            false => title(tracks.len(), "Unmute Track", "Unmute {n} Tracks"),
-        };
+        let label = Self::mute_label(tracks.len(), muted);
         self.edit(ChangeKind::Mixer, &label, |editor| {
             for track in tracks {
                 editor.find_track(*track)?;
