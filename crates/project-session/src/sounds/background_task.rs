@@ -1,11 +1,15 @@
 //! Work on a thread of its own, whose result a session collects in a tick.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
 use crate::SessionError;
+
+const WORKING: u8 = 0;
+const CANCELLED: u8 = 1;
+const FINISHING: u8 = 2;
 
 /// Dropping it asks the work to stop, and throws its result away.
 pub(crate) struct Task<T> {
@@ -18,14 +22,21 @@ pub(crate) struct Task<T> {
 pub(crate) struct Signals {
     /// The bits of an `f32`.
     progress: AtomicU32,
-    is_cancelled: AtomicBool,
+    state: AtomicU8,
 }
 
 impl Signals {
     /// Says which share is done, from 0 to 1. Returns whether to go on.
     pub fn report(&self, progress: f32) -> bool {
         self.progress.store(progress.to_bits(), Relaxed);
-        !self.is_cancelled.load(Relaxed)
+        self.state.load(Relaxed) != CANCELLED
+    }
+
+    /// Claims the point after which the caller needs the actual result of the work.
+    pub fn begin_finishing(&self) -> bool {
+        self.state
+            .compare_exchange(WORKING, FINISHING, Relaxed, Relaxed)
+            .is_ok()
     }
 }
 
@@ -68,9 +79,12 @@ fn cut_off() -> SessionError {
 }
 
 impl<T> Task<T> {
-    /// Asks the work to stop. Its result still comes.
-    pub fn cancel(&self) {
-        self.signals.is_cancelled.store(true, Relaxed);
+    /// Asks the work to stop. Returns whether this call won the decision to stop it.
+    pub fn cancel(&self) -> bool {
+        self.signals
+            .state
+            .compare_exchange(WORKING, CANCELLED, Relaxed, Relaxed)
+            .is_ok()
     }
 }
 

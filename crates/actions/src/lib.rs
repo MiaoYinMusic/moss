@@ -25,7 +25,7 @@ use moss_project_model::{Device, EditError, TrackId};
 use moss_project_session::{Session, SessionError};
 
 pub use action_context::Pointing;
-pub use action_runner::{ActionRunner, Outcome, Request, SharedRunnerState, Undo};
+pub use action_runner::{ActionRunner, Outcome, Request, SharedRunnerState, Undo, Waiting};
 pub use actions::{Action, all, check_tool_arguments, find};
 pub use collaborator_changes::with_sharing;
 pub use musical_input::{Position, position};

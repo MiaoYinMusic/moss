@@ -2977,6 +2977,9 @@ msgctxt "preset"
 msgid "Gentle Top"
 msgstr "柔和上限"
 
+msgid "Getting the last settings of the plug-ins…"
+msgstr "正在获取插件的最后设置…"
+
 msgid "GitHub could not find the latest Moss release. Check https://github.com/{repository}/releases."
 msgstr "GitHub 找不到最新的 Moss 版本。请查看 https://github.com/{repository}/releases。"
 
@@ -8523,6 +8526,9 @@ msgstr "配置文件无法保存"
 
 msgid "The profile was damaged, and Moss has made a new one. In projects that you have shared, you are now another person. The old file is {path}."
 msgstr "配置文件已损坏，Moss 新建了一个。在你共享过的项目里，你现在是另一个人。旧文件是 {path}。"
+
+msgid "The project changed. Export the MIDI file again."
+msgstr "项目已更改。请重新导出 MIDI 文件。"
 
 msgid "The project changed. Import the file again."
 msgstr "项目已更改。请重新导入文件。"

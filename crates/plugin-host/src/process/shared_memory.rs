@@ -79,6 +79,8 @@ pub struct Shared {
     /// Change number of an outstanding parameter edit, or zero. The processor
     /// can hang in a parameter flush with no ordinary block outstanding.
     pub setting: AtomicU32,
+    /// Counts both ends of each call without a block, so it is odd during one.
+    pub flush: AtomicU32,
     /// Counts up while the main thread handles events.
     pub heartbeat: AtomicU32,
     pub editor_open: AtomicU32,

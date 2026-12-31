@@ -1614,6 +1614,11 @@ impl ActionRunner {
                     let mut hits = page(skip, rows);
                     result["hits"] = hits["items"].take();
                     result["more_hits"] = hits["more"].take();
+                    if result.get("skip").is_none()
+                        && let Some(next) = hits.get("skip")
+                    {
+                        result["skip"] = next.clone();
+                    }
                 }
                 result
             }

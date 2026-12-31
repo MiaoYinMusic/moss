@@ -1,6 +1,8 @@
 //! Notices when the user has changed the settings of a plugin, and puts them into
 //! the store.
 
+#[cfg(test)]
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
@@ -43,7 +45,12 @@ pub(in crate::sounds) struct PluginStateSaver {
     is_restless: bool,
     /// Asked without a reported change. What it says then counts only if it says it twice.
     is_look: bool,
+    /// Read again after the current snapshot. An older reply can have the same change count.
+    look_after_pending: bool,
     has_complained: bool,
+    after_refusal: bool,
+    #[cfg(test)]
+    hold_next_write: Option<(Sender<()>, Receiver<()>)>,
 }
 
 enum First {
@@ -87,8 +94,35 @@ impl PluginStateSaver {
             hurry: None,
             is_restless: false,
             is_look: false,
+            look_after_pending: false,
             has_complained: false,
+            after_refusal: false,
+            #[cfg(test)]
+            hold_next_write: None,
         }
+    }
+
+    pub(super) fn after_refusal(plugin: &dyn LoadedPlugin, now: Instant) -> Self {
+        let mut keeper = Self::new(plugin, true, now);
+        keeper.after_refusal = true;
+        keeper
+    }
+
+    pub(super) fn discard_pending(&mut self, plugin: &dyn LoadedPlugin, now: Instant) {
+        self.step = Step::Idle;
+        self.first = First::Done;
+        self.author = None;
+        self.hurry = None;
+        self.look_after_pending = false;
+        self.schedule = Schedule::new(plugin.changes(), now);
+    }
+
+    #[cfg(test)]
+    pub(in crate::sounds) fn hold_next_write(&mut self) -> (Receiver<()>, Sender<()>) {
+        let (started, snapshot) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        self.hold_next_write = Some((started, held));
+        (snapshot, release)
     }
 
     pub fn is_baseline(&self, bytes: &[u8]) -> bool {
@@ -160,20 +194,24 @@ impl PluginStateSaver {
         plugin: &dyn LoadedPlugin,
         store: &Store,
         now: Instant,
+        parameters_are_set: bool,
     ) -> Option<Result<FileHash, String>> {
         self.was_open |= plugin.is_editor_open();
         self.schedule.look(plugin.changes(), now);
         loop {
             match std::mem::replace(&mut self.step, Step::Idle) {
                 Step::Idle => {
-                    if self.hurry.is_none() && !self.schedule.is_due(now) {
-                        return None;
-                    }
                     // Undo goes back to these, so they have to be there before.
                     if let First::Writing(_) = self.first {
                         return None;
                     }
-                    self.step = self.ask(plugin, None);
+                    if parameters_are_set && std::mem::take(&mut self.look_after_pending) {
+                        self.look(plugin);
+                    }
+                    if self.hurry.is_none() && !self.schedule.is_due(now) {
+                        return None;
+                    }
+                    self.step = Self::ask(plugin, plugin.changes(), None);
                 }
                 Step::First(mut reply) => match answer(&mut reply) {
                     Some(settings) => {
@@ -193,7 +231,7 @@ impl PluginStateSaver {
                     before,
                 } => match answer(&mut reply) {
                     Some(Ok(bytes)) => {
-                        self.step = self.judge(plugin, store, bytes, changes, before);
+                        self.step = self.judge(plugin, store, bytes, changes, before, now);
                     }
                     // Whoever looks at its health says the rest.
                     Some(Err(PluginError::Ended(_))) => {
@@ -219,7 +257,9 @@ impl PluginStateSaver {
                 } => match file.poll() {
                     Some(Ok(file)) => {
                         self.is_restless = false;
-                        self.finish(plugin, bytes, changes);
+                        self.after_refusal = false;
+                        self.known = Some(bytes);
+                        self.finish(plugin, changes, now);
                         self.has_settings = true;
                         self.first = First::Done;
                         return Some(Ok(file));
@@ -241,10 +281,10 @@ impl PluginStateSaver {
         }
     }
 
-    fn ask(&self, plugin: &dyn LoadedPlugin, before: Option<Vec<u8>>) -> Step {
+    fn ask(plugin: &dyn LoadedPlugin, changes: u32, before: Option<Vec<u8>>) -> Step {
         Step::Asking {
             reply: plugin.save_state(),
-            changes: plugin.changes(),
+            changes,
             before,
         }
     }
@@ -257,6 +297,7 @@ impl PluginStateSaver {
         mut bytes: Vec<u8>,
         changes: u32,
         mut before: Option<Vec<u8>>,
+        now: Instant,
     ) -> Step {
         // Another turn can reach the host before it takes the queued
         // snapshot. If both reads return the same block, there is no
@@ -275,34 +316,54 @@ impl PluginStateSaver {
             }
             bytes = ordered;
         }
+        let unreported = changes == self.schedule.saved;
+        if self.after_refusal && unreported && self.author.is_none() && self.known.is_none() {
+            // The first readable state can still be the sound left by the refusal.
+            self.known = Some(bytes);
+            self.finish(plugin, changes, now);
+            return Step::Idle;
+        }
         // Some settings are different each time, also if nobody has turned anything.
-        let is_by_hand = self.was_open && !(self.is_look && changes == self.schedule.saved);
+        let is_by_hand = self.was_open && !(unreported && (self.is_look || self.after_refusal));
         // Who has tried out something and gone back to the first sound has chosen it.
         // A newer version of the plugin may start with another one.
         let is_chosen = is_by_hand && !self.has_settings;
         let is_new = self.known.as_ref() != Some(&bytes);
         if self.author.is_none() && is_new && !is_by_hand && before.is_none() {
-            // Is it really another setting, or does it always say something else?
-            return self.ask(plugin, Some(bytes));
+            // A report during confirmation cannot make the two snapshots agree.
+            return Self::ask(plugin, changes, Some(bytes));
         }
         let is_reliable = is_by_hand || before.as_ref() == Some(&bytes);
         if self.author.is_none() && !is_chosen && !(is_new && is_reliable) {
+            let unconfirmed = self.is_look && is_new && before.is_some();
             self.is_restless = true;
-            self.finish(plugin, bytes, changes);
+            self.finish(plugin, changes, now);
+            if unconfirmed && self.schedule.is_unsaved() {
+                self.schedule.failed(now);
+            }
             return Step::Idle;
         }
         let (store, content) = (store.clone(), bytes.clone());
+        #[cfg(test)]
+        let held = self.hold_next_write.take();
         Step::Writing {
-            file: Task::start(move |_| Ok(file_hash(store.put_bytes(&content, "state")?))),
+            file: Task::start(move |_| {
+                #[cfg(test)]
+                if let Some((started, held)) = held {
+                    let _ = started.send(());
+                    let _ = held.recv();
+                }
+                Ok(file_hash(store.put_bytes(&content, "state")?))
+            }),
             bytes,
             changes,
         }
     }
 
-    fn finish(&mut self, plugin: &dyn LoadedPlugin, bytes: Vec<u8>, changes: u32) {
-        self.known = Some(bytes);
+    fn finish(&mut self, plugin: &dyn LoadedPlugin, changes: u32, now: Instant) {
         self.is_look = false;
         self.was_open = plugin.is_editor_open();
+        self.schedule.look(plugin.changes(), now);
         self.schedule.saved(changes);
         // The number starts again after the greatest one.
         let is_enough = |wanted| changes.wrapping_sub(wanted) < u32::MAX / 2;
@@ -367,9 +428,10 @@ impl PluginStateSaver {
 
     /// Another build takes over: save what it says now, whoever has changed it.
     pub fn save_for_rebuild(&mut self, plugin: &dyn LoadedPlugin) {
+        let changes = plugin.changes();
         self.was_open = true;
-        self.hurry = Some(plugin.changes());
-        self.step = self.ask(plugin, None);
+        self.hurry = Some(changes);
+        self.step = Self::ask(plugin, changes, None);
     }
 
     /// Saves what is not saved yet without waiting for a rest. Whoever has asked with
@@ -387,10 +449,17 @@ impl PluginStateSaver {
         self.is_look = true;
     }
 
-    /// Whether all that [`hurry`](Self::hurry) has asked for is done, or cannot be
-    /// done.
+    pub fn look_after_pending(&mut self) {
+        self.look_after_pending = true;
+    }
+
+    pub fn is_hurrying(&self) -> bool {
+        self.hurry.is_some()
+    }
+
+    /// Whether the requested reads and saves are done, or cannot be done.
     pub fn is_settled(&self) -> bool {
-        self.hurry.is_none()
+        !self.is_hurrying() && !self.look_after_pending
     }
 
     /// How far it is from [`is_settled`](Self::is_settled), and from having the first settings
@@ -410,7 +479,12 @@ impl PluginStateSaver {
             Step::Asking { .. } | Step::Idle => 3,
             Step::First(_) => 4,
         };
-        first + next
+        let final_read = if self.look_after_pending && !matches!(self.step, Step::Idle) {
+            3
+        } else {
+            0
+        };
+        first + next + final_read
     }
 
     /// The settings have to go into another store than the one it has begun with.

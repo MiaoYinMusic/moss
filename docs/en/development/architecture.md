@@ -117,7 +117,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
           Each view knows only its own data.
 ```
 
-- **`application`** opens one project at a time. It closes the old project first because only one project can hold the keyboard, audio device and folder lock. A project given at launch, the `File` menu and double-clicks in Finder all go through `application::perform`. A launch without one uses `projects::startup`, which opens the last project or the start window.
+- **`application`** runs one project session at a time. When File > Open switches projects, Moss loads and locks the chosen folder before closing the current session. The new session starts after the old one releases the keyboard and audio device. A project given at launch, the `File` menu and double-clicks in Finder all go through `application::perform`. A launch without one uses `projects::startup`, which opens the last project or the start window.
 
   Check for failures before closing the current project. Open the keyboard before any plug-in (see `midi-input`). Moss exits without running Rust destructors (`Drop`), so call cleanup code from `on_app_quit`.
 - **`ProjectWindow::tick`** calls `Session::tick` every 10 ms. The returned `Changed` tells presenters which views to update.
@@ -184,7 +184,7 @@ Asynchronous file imports, sample slicing and plug-in state saves retain the ini
 
 [Measurement and analysis](rendering.md#bounce-export-and-measurement) run outside the audio thread. See [Actions](../agents/actions.md) for the interface and known limits.
 
-If `ActionRunner::perform` returns `NotYet`, retry the original request after Session advances. On `Done`, `done` contains individual results. Only actual edits get an undo ID (`step`).
+If `ActionRunner::perform` returns `NotYet`, retry the original request after Session advances. Use `perform_waiting` for that: it keeps the numbers of lists that the request began with, so a retry cannot reach another note. On `Done`, `done` contains individual results. Only actual edits get an undo ID (`step`).
 
 Send each bounce, import, sample file import, slice to Sampler, search in samples, normalization, export or measurement on its own. The same goes for `flatten_takes` with `merge:true` and for `join_regions` when it needs a new recording. Joins have their own queue. `Session::join_progress` reports progress and `take_finished_job` returns the same result type as a bounce.
 

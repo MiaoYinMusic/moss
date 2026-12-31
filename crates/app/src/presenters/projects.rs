@@ -505,7 +505,7 @@ fn sentence(e: impl Into<SessionError>) -> String {
     words::say(&e.into().to_string())
 }
 
-use gpui::{App, Entity, Task, Window, prelude::*};
+use gpui::{App, AsyncApp, Entity, Task, Window, prelude::*};
 
 /// The caller owns the opened session. Show notices even on a successful open.
 pub enum Outcome {
@@ -662,11 +662,10 @@ pub fn start_event(
                 Session::with_editor(editor, setup)
             }
             StartEvent::Open { path } => {
-                let (editor, notice) = cx
+                let prepared = cx
                     .background_spawn(async move { ProjectStore::open(&path, me) })
                     .await?;
-                notices.extend(notice);
-                Session::with_editor(editor, setup)
+                return start_open(store, prepared, setup, cx).await;
             }
             StartEvent::OpenSession {
                 path,
@@ -714,18 +713,37 @@ pub fn start_event(
             StartEvent::OpenPanel | StartEvent::ChooseFolder => return Ok(Outcome::Cancelled),
         }
         .map_err(sentence)?;
-        if let Some(entry) = Entry::for_session(&session)
-            && let Err(warning) = cx
-                .background_spawn(async move { store.remember(entry) })
-                .await
-        {
-            notices.push(warning);
-        }
-        Ok(Outcome::Opened {
-            session: Box::new(session),
-            notices,
-        })
+        Ok(opened(store, session, notices, cx).await)
     })
+}
+
+pub async fn start_open(
+    store: ProjectStore,
+    (editor, notice): (Editor, Option<String>),
+    setup: Setup,
+    cx: &AsyncApp,
+) -> Result<Outcome, String> {
+    let session = Session::with_editor(editor, setup).map_err(sentence)?;
+    Ok(opened(store, session, notice.into_iter().collect(), cx).await)
+}
+
+async fn opened(
+    store: ProjectStore,
+    session: Session,
+    mut notices: Vec<String>,
+    cx: &AsyncApp,
+) -> Outcome {
+    if let Some(entry) = Entry::for_session(&session)
+        && let Err(warning) = cx
+            .background_spawn(async move { store.remember(entry) })
+            .await
+    {
+        notices.push(warning);
+    }
+    Outcome::Opened {
+        session: Box::new(session),
+        notices,
+    }
 }
 
 /// The window must keep its session available to tick while the panel is open.

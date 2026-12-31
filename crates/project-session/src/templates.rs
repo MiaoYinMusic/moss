@@ -25,7 +25,7 @@ use moss_project_model::file_name;
 use moss_project_model::project_file::{FileId, id_at, rename_folder};
 
 use crate::session::{check_media_folder, settings_lost};
-use crate::sounds::Task;
+use crate::sounds::{SettingsWait, Task};
 use crate::state::media_hash;
 use crate::{Session, SessionError, SharingStatus};
 
@@ -300,14 +300,22 @@ impl TemplateCopy {
     }
 
     /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
-    /// and in any case after an error. An outdated copy leaves the place to the newer one.
-    pub fn write(mut self, replace: bool) -> Result<Template, SessionError> {
+    /// and in any case after an error. Returns `None` if a newer copy was chosen before its turn.
+    pub fn write(self, replace: bool) -> Result<Option<Template>, SessionError> {
+        self.write_if(replace, || true)
+    }
+
+    fn write_if(
+        mut self,
+        replace: bool,
+        publish: impl FnOnce() -> bool,
+    ) -> Result<Option<Template>, SessionError> {
         if self.number.is_none() {
             self.choose();
         }
         let _turn = Turn::wait(&self.template);
         if self.is_outdated() {
-            return Ok(self.template);
+            return Ok(None);
         }
         let Template { name, path } = &self.template;
         let folder = path.parent().unwrap_or(Path::new(""));
@@ -315,30 +323,77 @@ impl TemplateCopy {
             SessionError::Io("Moss could not make the folder for templates", error)
         })?;
         (self.snapshot)
-            .write(path, name, "Save as Template", &self.files, replace)
+            .write_if(
+                path,
+                name,
+                "Save as Template",
+                &self.files,
+                replace,
+                publish,
+            )
             .map_err(|error| self.template.explain(error))?;
-        Ok(self.template)
+        Ok(Some(self.template))
     }
 }
 
 /// A template that is being written while the project goes on.
 pub struct SavingTemplate {
-    task: Task<Template>,
+    task: Task<Option<Template>>,
     /// See [`TemplateCopy::lost_settings`].
     pub lost_settings: String,
+}
+
+#[cfg(debug_assertions)]
+type PublishHook = Box<dyn FnMut(bool) + Send>;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static ON_PUBLISH: std::cell::RefCell<Option<PublishHook>> = const { std::cell::RefCell::new(None) };
 }
 
 impl SavingTemplate {
     pub fn start(mut copy: TemplateCopy, replace: bool) -> Self {
         copy.choose();
+        #[cfg(debug_assertions)]
+        let mut hook = ON_PUBLISH.with(|hook| hook.borrow_mut().take());
+        let lost_settings = copy.lost_settings.clone();
+        let task = Task::start(move |signals| {
+            copy.write_if(replace, || {
+                #[cfg(debug_assertions)]
+                if let Some(hook) = &mut hook {
+                    hook(false);
+                }
+                if !signals.begin_finishing() {
+                    return false;
+                }
+                #[cfg(debug_assertions)]
+                if let Some(hook) = &mut hook {
+                    hook(true);
+                }
+                true
+            })
+        });
         Self {
-            lost_settings: copy.lost_settings.clone(),
-            task: Task::start(move |_| copy.write(replace)),
+            task,
+            lost_settings,
         }
     }
 
+    /// Lets tests pause the next save's worker before publication (`false`) or just after
+    /// it has begun (`true`).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn on_publish(hook: impl FnMut(bool) + Send + 'static) {
+        ON_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    /// Returns whether cancellation won before the worker began publishing the folder.
+    pub fn cancel(&self) -> bool {
+        self.task.cancel()
+    }
+
     /// The result, once it is there. Do not ask again afterwards.
-    pub fn poll(&self) -> Option<Result<Template, SessionError>> {
+    pub fn poll(&self) -> Option<Result<Option<Template>, SessionError>> {
         self.task.poll()
     }
 }
@@ -354,16 +409,37 @@ impl Session {
         Template::named(self.core.profile.folder(), name)
     }
 
-    /// Takes the project as it is now for a template. Nothing in the project changes, except
-    /// that it gets the last settings of its plug-ins, which can take a moment.
-    ///
-    /// Refuses during a recording, and while Moss still writes one.
-    pub fn copy_for(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+    fn check_copy(&self) -> Result<(), SessionError> {
         self.check_recordings()?;
         if self.recording.is_finishing() {
             return Err(SessionError::say(crate::session::STILL_WRITING));
         }
+        Ok(())
+    }
+
+    /// Asks the plug-ins for settings that the project does not have yet. Go on with the ticks
+    /// while [`awaits_settings`](Self::awaits_settings), and then call
+    /// [`copy_now`](Self::copy_now). There is nothing to wait for without a `SettingsWait`.
+    ///
+    /// Refuses what `copy_now` refuses.
+    pub fn ask_for_settings(&mut self) -> Result<Option<SettingsWait>, SessionError> {
+        self.check_copy()?;
+        Ok(self.request_settings())
+    }
+
+    /// Like [`copy_now`](Self::copy_now), but it stands still until the plug-ins have given
+    /// their last settings, for 10 seconds at most.
+    pub fn copy_for(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+        self.check_copy()?;
         self.finish_settings(false);
+        self.copy_now(template)
+    }
+
+    /// Takes the project as it is now for a template. Nothing in the project changes.
+    ///
+    /// Refuses during a recording, and while Moss still writes one.
+    pub fn copy_now(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+        self.check_copy()?;
         let lost = self.sounds.unsaved_plugins();
         let lost: Vec<_> = lost
             .map(|(plugin, track)| settings_lost(plugin, track))
