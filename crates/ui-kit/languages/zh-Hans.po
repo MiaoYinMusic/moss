@@ -5591,6 +5591,9 @@ msgstr "每个键一样响"
 msgid "One of its audio files is damaged."
 msgstr "它的一个音频文件已损坏。"
 
+msgid "One of your changes has a time that no clock shows. Choose File → Save As… and share the new project. Send a new invitation."
+msgstr "你有一项更改的时间不可能存在。请选取“文件 > 保存为…”，共享新的项目，并发送新的邀请。"
+
 msgid "One of {who}’s steps hasn’t been taken back yet. It does not fit together with a step of somebody else. {who}’s Moss takes it back as soon as it is connected and not recording. Until then, regions can be in the wrong place or play twice."
 msgstr "{who} 有一个步骤尚未收回。它与别人的步骤无法合在一起。{who} 的 Moss 连接上并且没有在录音时，会自动收回它。在那之前，片段的位置可能不对，或者会重复播放。"
 
@@ -8620,6 +8623,9 @@ msgstr "所选片段已静音。请先取消静音。"
 msgid "The selected tracks or regions are gone. Choose others."
 msgstr "所选的轨道或片段已经不在了。请选取其他的。"
 
+msgid "The server cannot read one of your changes. Update Moss, and then connect again."
+msgstr "服务器无法读取你的一项更改。请更新 Moss，然后重新连接。"
+
 msgid "The server file is damaged. Ask a collaborator to upload it again."
 msgstr "服务器上的文件已损坏。请让其他成员重新上传。"
 
@@ -10913,6 +10919,9 @@ msgstr "这个片段的内容缺失"
 msgid "the destination is full. Remove an audio effect first or choose another strip"
 msgstr "目标通道条已满。请先移除一个音频效果，或选择其他通道条"
 
+msgid "the file is larger than 2 GB"
+msgstr "这个文件超过 2 GB"
+
 msgctxt "lost"
 msgid "the file “{name}”"
 msgstr "文件“{name}”"
@@ -11191,6 +11200,9 @@ msgstr "这些分段是以不同速度录制的，只有片段打开“跟随速
 msgctxt "apart"
 msgid "they are stretched, reversed or follow the tempo differently"
 msgstr "它们的伸展、倒转或跟随速度的设置不同"
+
+msgid "this alternative has a time that no clock shows. Open another alternative first"
+msgstr "这个备选的时间不可能存在。请先打开另一个备选"
 
 msgid "this alternative is not in the project"
 msgstr "项目中没有这个备选"

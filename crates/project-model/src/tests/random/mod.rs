@@ -36,6 +36,8 @@ struct Session {
     changes: Vec<Change>,
     missing: Vec<Vec<usize>>,
     is_online: Vec<bool>,
+    /// Now and then, a change comes that nobody can have made.
+    is_struck: bool,
 }
 
 fn some_bend(motion: Motion, number: usize) -> Bend {
@@ -231,6 +233,7 @@ impl Session {
             changes: Vec::new(),
             missing: vec![Vec::new(); count],
             is_online: vec![true; count],
+            is_struck: false,
         }
     }
 
@@ -512,7 +515,9 @@ impl Session {
                 let heard = e.project().flex(source).heard_at(frame as f64) as i64;
                 let point = FlexPoint::new(frame, heard + tick / 100 - 3_000);
                 e.flex(clip, &[point], "Move Flex Marker")?;
-                assert_in_phase(e, clip);
+                if !self.is_struck {
+                    assert_in_phase(e, clip);
+                }
             }
             (45, Some(clip), _, _, Some(source)) => {
                 let map = e.project().flex(source);
@@ -521,7 +526,8 @@ impl Session {
                 match number % 4 {
                     0 => {
                         e.reset_flex(&few)?;
-                        few.iter().for_each(|&clip| assert_in_phase(e, clip));
+                        let few = few.iter().filter(|_| !self.is_struck);
+                        few.for_each(|&clip| assert_in_phase(e, clip));
                     }
                     1 => drop(e.slice_clip(clip, &frames)?),
                     _ => e.delete_flex_markers(clip, &frames)?,
@@ -818,6 +824,15 @@ impl Session {
             0 => UndoScope::Everything,
             _ => UndoScope::Edits,
         };
+        if self.is_struck {
+            // What such a change has written stays, so nothing here is the opposite of anything.
+            match e.undo(scope) {
+                Ok(_) if self.rng.below(2) == 0 => drop(e.redo(scope)),
+                Err(EditError::UndoBlocked { .. }) => e.skip_undo(scope),
+                _ => {}
+            }
+            return;
+        }
         match e.undo(scope) {
             Ok(_) => {}
             Err(EditError::UndoBlocked { .. }) => {

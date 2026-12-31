@@ -774,6 +774,12 @@ impl Editor {
         if self.folder().is_none() {
             return Err(NOT_SAVED);
         }
+        // Each one is later than the one in which it begins, or it is not in the list.
+        if !self.is_followed(self.alternatives.open) {
+            return Err(EditError::Impossible(
+                "this alternative has a time that no clock shows. Open another alternative first",
+            ));
+        }
         if self.is_shared() {
             if self.has_more_than_others() {
                 return Err(EditError::Impossible(
