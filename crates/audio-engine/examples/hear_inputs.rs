@@ -147,6 +147,7 @@ mod macos {
 
     const POLL: Duration = Duration::from_micros(250);
     const WARMUP: Duration = Duration::from_millis(200);
+    const DRAIN_AND_METER_NS: u64 = 10_000_000;
 
     pub fn run() -> u8 {
         let mut args = std::env::args().skip(1);
@@ -167,6 +168,7 @@ mod macos {
 
         let mut buffer = 256;
         let mut seconds = 2.0;
+        let mut output = None;
         while let Some(flag) = args.next() {
             let value = args.next().unwrap_or_default();
             match flag.as_str() {
@@ -174,6 +176,7 @@ mod macos {
                     Ok(n) if n > 0 => buffer = n,
                     _ => return usage(),
                 },
+                "--output" if !value.is_empty() => output = Some(value),
                 "--seconds" => match value.parse::<f64>() {
                     Ok(s) => seconds = s,
                     _ => return usage(),
@@ -199,6 +202,7 @@ mod macos {
             Plan::default(),
             EngineOptions {
                 buffer_frames: buffer,
+                output,
                 muted: true,
                 ..EngineOptions::default()
             },
@@ -252,19 +256,18 @@ mod macos {
             sleep(POLL);
         }
 
+        let mut meters = input.take_levels();
+        meters.fill(0.0);
         let clock = takes[0].handle();
         let lost_before = clock.lost_frames();
         let frames_before = arrived(&clock);
         let start = now_nanos();
+        let mut next_drain = start.saturating_add(DRAIN_AND_METER_NS);
         let mut last_arrival = start;
         let mut longest_pause = 0;
         let mut frames = frames_before;
         let mut arrivals = 0_u64;
-        // What Test Input shows.
-        let mut meters = input.take_levels();
-        meters.fill(0.0);
         let elapsed = loop {
-            drain(&mut takes, &mut samples, &mut skip, &mut scratch, limit);
             let latest_frames = arrived(&clock);
             let now = now_nanos();
             if latest_frames > frames {
@@ -273,18 +276,22 @@ mod macos {
                 frames = latest_frames;
                 arrivals += 1;
             }
-            for (highest, level) in meters.iter_mut().zip(input.take_levels()) {
-                *highest = highest.max(level);
-            }
             let elapsed = now.saturating_sub(start);
             if elapsed >= duration_ns {
                 longest_pause = longest_pause.max(now.saturating_sub(last_arrival));
                 break elapsed;
             }
-            sleep(POLL);
+            if now >= next_drain {
+                drain(&mut takes, &mut samples, &mut skip, &mut scratch, limit);
+                for (highest, level) in meters.iter_mut().zip(input.take_levels()) {
+                    *highest = highest.max(level);
+                }
+                next_drain = now_nanos().saturating_add(DRAIN_AND_METER_NS);
+            }
         };
         let lost_frames = clock.lost_frames().saturating_sub(lost_before);
         let connected = input.is_connected();
+        drain(&mut takes, &mut samples, &mut skip, &mut scratch, limit);
         drop(takes);
         drop(input);
         drop(engine);
@@ -382,7 +389,7 @@ mod macos {
     }
 
     fn usage() -> u8 {
-        eprintln!("Usage: hear_inputs [ID [--buffer N] [--seconds S]]");
+        eprintln!("Usage: hear_inputs [ID [--buffer N] [--seconds S] [--output ID]]");
         1
     }
 }

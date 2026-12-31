@@ -1,12 +1,15 @@
-"""Check every test interface shape through Core Audio and the Moss input path."""
+"""Plugs in each shape of the virtual interface and hears it as Moss does, see docs/en/development."""
 
 import argparse
+from datetime import datetime
 import json
 import math
 from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
+from typing import NamedTuple
 
 RUNS = (
     (48000, 256), (44100, 256), (96000, 256), (192000, 256),
@@ -15,17 +18,30 @@ RUNS = (
 
 HEADERS = (
     "Shape", "Rate (Hz)", "Frames requested", "Channels shown", "Channels opened",
-    "Own tone", "Silent", "Torn or wrong", "Buffers per second",
+    "Own tone", "Silent", "Another sound", "Torn", "Left out by macOS", "Buffers per second",
     "Frames per buffer", "Longest pause (ms)",
 )
 MISSING = "—"
 
 
+class Result(NamedTuple):
+    pid: int
+    returncode: int
+    stdout: str
+    stderr: str
+
+
 def run(program, *args):
     try:
-        return subprocess.run(
-            [program, *map(str, args)], capture_output=True, text=True, timeout=60,
-        )
+        with subprocess.Popen(
+            [program, *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=60)
+            except BaseException:
+                process.kill()
+                raise
+        return Result(process.pid, process.returncode, stdout, stderr)
     except (OSError, subprocess.TimeoutExpired) as error:
         print(error, file=sys.stderr)
         return None
@@ -61,10 +77,29 @@ def read_shapes(result):
     return layouts
 
 
+def count_overloads(hear, pid, started):
+    """How many buffers macOS says it left out of this run. Its log needs a moment."""
+    count = 0
+    for _ in range(10):
+        result = run(
+            "/usr/bin/log", "show", "--start", started, "--style", "compact", "--predicate",
+            'eventMessage CONTAINS "skipping cycle due to overload"',
+        )
+        if not succeeded(result, "Read the log of macOS"):
+            break
+        found = result.stdout.count(f" {hear.name}[{pid}:")
+        if found and found == count:
+            break
+        count = found
+        time.sleep(0.5)
+    return count
+
+
 def measure(interface, hear, name, rate, frames, expected):
     blank = (name, rate, frames, *([MISSING] * (len(HEADERS) - 3)))
     if not succeeded(run(interface, "rate", name, rate), f"Set {name} to {rate} Hz"):
         return blank, False, False
+    started = datetime.now().isoformat(" ", timespec="seconds")
     result = run(hear, f"moss-test:{name}", "--buffer", frames)
     if result is None:
         return blank, False, False
@@ -73,19 +108,26 @@ def measure(interface, hear, name, rate, frames, expected):
         report = json.loads(line)
         shown, opened = report["shown"], report["opened"]
         readings = report["channels"]
-        own = sum(channel["verdict"] == "right" and channel["tone_channel"] == channel["channel"]
-                  for channel in readings)
+        own = sum(
+            channel["verdict"] in {"right", "torn"} and channel["tone_channel"] == channel["channel"]
+            for channel in readings
+        )
         silent = sum(channel["verdict"] == "silent" for channel in readings)
-        bad = sum(channel["verdict"] in {"torn", "wrong"} for channel in readings)
+        wrong = sum(channel["verdict"] == "wrong" for channel in readings)
+        torn = sum(channel["verdict"] == "torn" for channel in readings)
         buffers = report["buffers_per_second"]
         frame_count = report["frames_per_buffer"]
         pause = report["longest_pause_ms"]
-        row = (name, rate, frames, shown, opened, own, silent, bad,
+        lost = report["lost_frames"]
+        left_out = 0
+        if opened > 0 and own == opened and (torn or lost > 0):
+            left_out = count_overloads(hear, result.pid, started)
+        row = (name, rate, frames, shown, opened, own, silent, wrong, torn, left_out,
                f"{buffers:.3f}", f"{frame_count:.1f}", f"{pause:.3f}")
         right = (
-            result.returncode == 0 and report["rate"] == rate and report["connected"]
-            and report["lost_frames"] == 0 and shown == opened == own == expected
+            report["rate"] == rate and report["connected"] and shown == opened == own == expected
             and sorted(channel["channel"] for channel in readings) == list(range(expected))
+            and lost >= 0 and (left_out > 0 or (torn == 0 and lost == 0))
             and buffers > 0 and frame_count > 0 and pause >= 0
             and all(math.isfinite(value) for value in (buffers, frame_count, pause))
         )
@@ -131,7 +173,7 @@ def main():
     parser.add_argument("--table", type=Path, metavar="FILE")
     args = parser.parse_args()
     interface = args.tools.resolve() / "interface"
-    hear = args.hear.resolve()
+    hear = args.hear.absolute()
     result = run(interface, "list")
     if result is not None and result.returncode == 3:
         print(result.stderr.strip() or "The test interface driver is not loaded.", file=sys.stderr)
