@@ -356,12 +356,21 @@ mod streamed_inputs {
         let id = test_host::FIRST_STREAM_ONLY;
         let _host = test_host::install(&[(id, Input)]);
         let mut input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
-        assert_eq!(test_host::refused_input_channels(), Some(12));
+        assert_eq!(test_host::refused_inputs(), [12]);
         assert_eq!(input.info().channels, 2);
 
         let mut take = input.start_take(STEREO);
         test_host::record_a_buffer(&mut [[0.25, -0.5], [0.5, -0.25]]);
         assert_eq!(read_all(&mut take), [0.25, -0.5, 0.5, -0.25]);
+    }
+
+    /// Most devices have one stream only. A second try would only take longer.
+    #[test]
+    fn a_device_with_one_stream_that_does_not_open_is_asked_once() {
+        let id = test_host::BUSY;
+        let _host = test_host::install(&[(id, Input)]);
+        assert!(open(Some(id), 256, Arc::default(), Arc::default()).is_err());
+        assert_eq!(test_host::refused_inputs(), [2]);
     }
 }
 
