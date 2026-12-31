@@ -1374,6 +1374,11 @@ impl Recording {
         std::mem::replace(&mut tested, silence)
     }
 
+    pub fn tested_buffers(&self) -> Option<u64> {
+        let buffers = self.input.as_ref().map_or(0, AudioInput::buffers);
+        self.is_testing.then_some(buffers)
+    }
+
     /// The highest level that an armed track got from its input since the last call, left
     /// and right.
     pub fn take_input_level(&self, core: &Core, track: TrackId) -> Option<[f32; 2]> {
@@ -1525,7 +1530,6 @@ impl Recording {
         core.changed.devices = true;
         let is_recording = !self.running.audio.is_empty() || !self.finishing.audio.is_empty();
         let is_needed = self.is_testing || self.has_monitors() || !core.mix.armed.is_empty();
-        self.is_testing = false;
         // With another sample rate, a device is lost for a moment only. The call says by
         // itself when it has ended.
         let is_wanted = is_needed || self.talking.is_some();

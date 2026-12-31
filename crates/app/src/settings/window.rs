@@ -45,7 +45,53 @@ const WIDTH: f32 = 720.0;
 const INPUT_METERS: f32 = 72.0;
 
 const POLL: Duration = Duration::from_millis(50);
+/// How long a test waits before it says why the meters do not move, in polls.
+const QUIET: u32 = 3_000 / POLL.as_millis() as u32;
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+
+/// What a test of the input has found so far. Everything is counted in polls.
+#[derive(Default)]
+struct InputTest {
+    buffers: u64,
+    without_buffer: u32,
+    /// From the first buffer on.
+    silent: u32,
+    was_heard: bool,
+}
+
+impl InputTest {
+    fn poll(&mut self, buffers: u64, is_heard: bool) {
+        self.without_buffer = match buffers == self.buffers {
+            true => self.without_buffer + 1,
+            false => 0,
+        };
+        self.buffers = buffers;
+        self.silent = match self.without_buffer {
+            0 => self.silent + 1,
+            // A large buffer lasts for several polls.
+            1..QUIET if self.silent > 0 => self.silent + 1,
+            _ => 0,
+        };
+        self.was_heard |= is_heard;
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        if self.without_buffer >= QUIET {
+            return Some(t!(
+                "The device sends nothing, not even silence. Connect it again, or choose another \
+                 input device."
+            ));
+        }
+        // Who has been heard may pause.
+        (self.silent >= QUIET && !self.was_heard).then(|| {
+            t!(
+                "The device sends only silence. Check the socket, and the gain and phantom power, \
+                 also in the mixer app of the interface. Moss must be allowed in System Settings → \
+                 Privacy & Security → Microphone."
+            )
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceInfo {
@@ -90,6 +136,9 @@ pub trait Devices {
     fn test_input(&self, on: bool, cx: &mut App) -> Result<(), String>;
     /// The highest level of each input since the last call.
     fn input_levels(&self, cx: &App) -> Vec<f32>;
+    /// How many buffers the tested input has delivered, silence too. `None` when the test is
+    /// over, as after its project was closed.
+    fn tested_buffers(&self, cx: &App) -> Option<u64>;
     fn microphone(&self) -> MicrophoneAccess;
     fn midi_inputs(&self) -> Vec<InputInfo>;
     fn set_midi_disabled(&self, ids: &[InputId]);
@@ -325,6 +374,7 @@ pub(crate) struct SettingsWindow {
     access: MicrophoneAccess,
     testing: bool,
     levels: Vec<f32>,
+    input_test: InputTest,
     midi: Vec<InputInfo>,
     flashes: BTreeMap<InputId, u8>,
     _poll: Task<()>,
@@ -425,6 +475,7 @@ impl SettingsWindow {
             access: MicrophoneAccess::Unknown,
             testing: false,
             levels: Vec::new(),
+            input_test: InputTest::default(),
             midi: Vec::new(),
             flashes: BTreeMap::new(),
             _poll: poll,
@@ -470,9 +521,12 @@ impl SettingsWindow {
     }
 
     fn apply(&mut self, audio: AudioSettings, cx: &mut Context<Self>) {
-        if audio == self.current.read(cx).audio {
+        let before = &self.current.read(cx).audio;
+        if audio == *before {
             return;
         }
+        let opens_input =
+            audio.input != before.input || audio.buffer_frames != before.buffer_frames;
         match self.devices.clone().apply_audio(&audio, cx) {
             Ok(()) => {
                 self.change(cx, |s| {
@@ -482,6 +536,9 @@ impl SettingsWindow {
                     }
                     s.audio = audio;
                 });
+                if opens_input {
+                    self.begin_test(cx);
+                }
                 self.refresh(true, cx);
             }
             Err(error) => {
@@ -496,9 +553,20 @@ impl SettingsWindow {
     /// uses can be another one by now.
     fn choose_again(&mut self, output: bool, cx: &mut Context<Self>) {
         let result = self.devices.clone().choose_again(output, cx);
+        if !output && result.is_ok() {
+            self.begin_test(cx);
+        }
         self.message = result.err().map(|error| words::say(&error));
         self.refresh(true, cx);
         cx.notify();
+    }
+
+    /// Forgets what was found, also with another device.
+    fn begin_test(&mut self, cx: &App) {
+        self.levels.clear();
+        self.input_test = InputTest::default();
+        // What an armed track has heard before is no answer to this test.
+        let _ = self.devices.input_levels(cx);
     }
 
     fn test(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -523,7 +591,7 @@ impl SettingsWindow {
         match self.devices.clone().test_input(on, cx) {
             Ok(()) => {
                 self.testing = on;
-                self.levels.clear();
+                self.begin_test(cx);
                 self.message = None;
             }
             Err(error) => self.message = Some(words::say(&error)),
@@ -573,6 +641,11 @@ impl SettingsWindow {
                     self.refresh_devices(cx);
                 }
                 if self.testing {
+                    let Some(buffers) = self.devices.tested_buffers(cx) else {
+                        self.testing = false;
+                        self.begin_test(cx);
+                        return cx.notify();
+                    };
                     let mut levels = self.devices.input_levels(cx);
                     for (index, level) in levels.iter_mut().enumerate() {
                         let before = self.levels.get(index).copied().unwrap_or_default();
@@ -581,7 +654,10 @@ impl SettingsWindow {
                             *level = 0.0;
                         }
                     }
-                    if self.levels != levels {
+                    let problem = self.input_test.problem();
+                    let is_heard = levels.iter().any(|level| *level > 0.0);
+                    self.input_test.poll(buffers, is_heard);
+                    if self.levels != levels || self.input_test.problem() != problem {
                         self.levels = levels;
                         cx.notify();
                     }
@@ -979,9 +1055,13 @@ impl SettingsWindow {
 
     /// One for each input, so that everybody finds the number of theirs.
     fn input_meters(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let meter = |index: u16| {
-            let level = self.levels.get(usize::from(index)).copied();
-            let level = level.unwrap_or_default();
+        // A device can open with fewer channels than it names.
+        let channels = match self.levels.len() {
+            0 => self.input_channels(cx).into(),
+            opened => opened,
+        };
+        let meter = |index: usize| {
+            let level = self.levels.get(index).copied().unwrap_or_default();
             let color = match level >= 0.99 {
                 true => theme::alarm(),
                 false => theme::accent(),
@@ -1002,6 +1082,7 @@ impl SettingsWindow {
                         .bg(color),
                 );
             div()
+                .debug_selector(|| format!("input-meter-{index}"))
                 .w(px(18.0))
                 .flex()
                 .flex_col()
@@ -1024,7 +1105,7 @@ impl SettingsWindow {
             .flex()
             .flex_wrap()
             .gap_y(px(2.0))
-            .children((0..self.input_channels(cx)).map(meter))
+            .children((0..channels).map(meter))
     }
 
     /// Of the chosen device, and 1 if it is not there now.
@@ -1150,6 +1231,16 @@ impl SettingsWindow {
                     .child(self.device_row(true, cx))
                     .child(self.device_row(false, cx))
                     .child(self.input_test(cx))
+                    .children(self.input_test.problem().map(|problem| {
+                        row("").child(
+                            widgets::text("input-quiet", problem)
+                                .id("input-quiet")
+                                .role(gpui::Role::Note)
+                                .aria_label(problem)
+                                .text_xs()
+                                .text_color(theme::text_dim()),
+                        )
+                    }))
                     .child(
                         row(t!("Default Input"))
                             .child(div().w(px(150.)).child(input))
@@ -1380,6 +1471,13 @@ mod fixtures {
         /// Whether it was the output each time.
         pub chosen_again: RefCell<Vec<bool>>,
         pub tests: RefCell<Vec<bool>>,
+        pub levels: RefCell<Option<Vec<f32>>>,
+        pub buffers: Cell<u64>,
+        /// The device delivers no more buffers.
+        pub stalled: Cell<bool>,
+        /// The project with the test is closed.
+        pub is_closed: Cell<bool>,
+        pub input_channels: Option<u32>,
         pub denied: Cell<bool>,
         /// No audio device can be opened.
         pub refuses: Cell<bool>,
@@ -1423,7 +1521,9 @@ mod fixtures {
         }
 
         fn inputs(&self) -> Vec<DeviceInfo> {
-            vec![device("mic", "MacBook Pro Microphone", true)]
+            let mut mic = device("mic", "MacBook Pro Microphone", true);
+            mic.channels = self.input_channels.unwrap_or(mic.channels);
+            vec![mic]
         }
 
         fn output_latency_ms(&self, _: &App) -> Option<f64> {
@@ -1456,7 +1556,13 @@ mod fixtures {
         }
 
         fn input_levels(&self, _: &App) -> Vec<f32> {
-            vec![0.64]
+            self.levels.borrow().clone().unwrap_or_else(|| vec![0.64])
+        }
+
+        fn tested_buffers(&self, _: &App) -> Option<u64> {
+            let buffers = self.buffers.get() + u64::from(!self.stalled.get());
+            self.buffers.set(buffers);
+            (!self.is_closed.get()).then_some(buffers)
         }
 
         fn microphone(&self) -> MicrophoneAccess {
@@ -1513,10 +1619,20 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
     } else {
         None
     };
+    let silence = match tab {
+        "audio-nothing" => Some(false),
+        "audio-silence" => Some(true),
+        _ => None,
+    };
     let devices = Rc::new(fixtures::Fake {
         profile,
+        input_channels: silence.map(|_| 12),
         ..Default::default()
     });
+    if let Some(silence) = silence {
+        devices.levels.replace(Some(vec![0.0; 12]));
+        devices.stalled.set(!silence);
+    }
     devices.inputs.borrow_mut().push(fixtures::keyboard());
     devices.denied.set(tab == "denied");
     let empty = tab == "library-empty";
@@ -1568,6 +1684,12 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
                     view.save_server(server, cx);
                 }
                 view.refresh(true, cx);
+                if silence.is_some() {
+                    view.testing = true;
+                    for _ in 0..=QUIET {
+                        view.refresh(false, cx);
+                    }
+                }
                 view
             })
         })
@@ -2841,6 +2963,129 @@ mod tests {
             .simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn silence_is_named_after_three_seconds_until_a_sound_has_come(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.cx.simulate_accessibility_activation();
+        rig.devices.levels.replace(Some(vec![0.0005; 2]));
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        assert!(rig.shows("input-quiet"));
+        let silence = "The device sends only silence. Check the socket, and the gain and phantom \
+                       power, also in the mixer app of the interface. Moss must be allowed in System \
+                       Settings → Privacy & Security → Microphone.";
+        assert_eq!(rig.labelled(silence), 1);
+        rig.devices.levels.replace(Some(vec![0.0, 0.64]));
+        rig.tick();
+        assert!(!rig.shows("input-quiet"));
+        rig.devices.levels.replace(Some(vec![0.0; 2]));
+        for _ in 0..2 * QUIET {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn a_device_that_sends_nothing_is_named_each_time(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.cx.simulate_accessibility_activation();
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        let nothing = "The device sends nothing, not even silence. Connect it again, or choose \
+                       another input device.";
+        assert_eq!(rig.labelled(nothing), 1);
+        rig.devices.stalled.set(false);
+        rig.tick();
+        assert!(!rig.shows("input-quiet"));
+        rig.devices.stalled.set(true);
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        assert_eq!(rig.labelled(nothing), 1);
+    }
+
+    #[gpui::test]
+    fn a_new_input_test_forgets_the_one_before(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.tick();
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        for _ in 0..QUIET {
+            rig.tick();
+        }
+        assert!(rig.shows("input-quiet"));
+        rig.click("test-input");
+        rig.devices.stalled.set(false);
+        rig.click("test-input");
+        for _ in 0..QUIET - 1 {
+            rig.tick();
+        }
+        assert!(!rig.shows("input-quiet"));
+        rig.tick();
+        assert!(rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn another_device_or_buffer_size_begins_the_test_anew(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.devices.levels.replace(Some(vec![0.0]));
+        rig.devices.stalled.set(true);
+        rig.click("Audio");
+        rig.click("test-input");
+        for (menu, choice) in [("input", "input-1"), ("buffer", "buffer-0")] {
+            for _ in 0..QUIET {
+                rig.tick();
+            }
+            assert!(rig.shows("input-quiet"));
+            rig.click(menu);
+            rig.click(choice);
+            for _ in 0..QUIET / 2 {
+                rig.tick();
+            }
+            assert!(!rig.shows("input-quiet"));
+        }
+        assert_eq!(*rig.devices.tests.borrow(), [true]);
+    }
+
+    #[gpui::test]
+    fn an_input_test_ends_with_its_project(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("test-input");
+        rig.tick();
+        rig.devices.is_closed.set(true);
+        rig.tick();
+        let testing = rig.cx.read(|cx| rig.view.read(cx).testing);
+        assert!(!testing);
+        assert!(!rig.shows("input-quiet"));
+    }
+
+    #[gpui::test]
+    fn there_are_as_many_meters_as_inputs_that_could_be_opened(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        assert!(rig.shows("input-meter-1"));
+        rig.click("test-input");
+        rig.tick();
+        assert!(rig.shows("input-meter-0") && !rig.shows("input-meter-1"));
     }
 
     #[gpui::test]

@@ -157,8 +157,13 @@ const BUFFER: SupportedBufferSize = SupportedBufferSize::Range {
 };
 
 impl FakeDevice {
-    fn configs(&self, is_open: bool, channels: u16) -> std::vec::IntoIter<SupportedStreamConfigRange> {
-        let range = SupportedStreamConfigRange::new(channels, RATE, RATE, BUFFER, SampleFormat::F32);
+    fn configs(
+        &self,
+        is_open: bool,
+        channels: u16,
+    ) -> std::vec::IntoIter<SupportedStreamConfigRange> {
+        let range =
+            SupportedStreamConfigRange::new(channels, RATE, RATE, BUFFER, SampleFormat::F32);
         let configs = if is_open { vec![range] } else { Vec::new() };
         configs.into_iter()
     }

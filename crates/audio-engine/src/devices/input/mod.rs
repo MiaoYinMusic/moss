@@ -837,7 +837,9 @@ pub(crate) fn open(
                 let latest = now_nanos().saturating_sub(length);
                 capture.receive(&buffer, captured_at.min(latest));
             },
-            move |error: cpal::Error| stream_error(error.kind(), &lost, &on_error, &realtime_denied),
+            move |error: cpal::Error| {
+                stream_error(error.kind(), &lost, &on_error, &realtime_denied)
+            },
             None,
         )?;
         stream.play()?;
