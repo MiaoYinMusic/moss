@@ -1109,6 +1109,51 @@ fn index_keeps_sustains_and_skips_invisible_notes() {
     assert_eq!(ids(19000 * 240 * T + 120 * T, 19002 * 240 * T), [19001]);
 }
 
+/// A display without Retina has one pixel for each point, so a thinner line can fall between two.
+#[gpui::test]
+fn each_white_key_has_its_edge_on_every_display(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let window = r.cx.window_handle();
+        r.cx.simulate_window_scale_factor_change(window, scale);
+        for step in 0..24 {
+            let position = r.read(|v| v.areas.lanes.center());
+            r.cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(0.37))),
+                ..Default::default()
+            });
+            r.cx.run_until_parked();
+            let (keys, edges) = r.read(|v| {
+                let h = px(v.viewport.track_height());
+                let whites = (1..=127).filter(|&key| !black(key));
+                let edges = whites.map(|key| {
+                    let behind_black = if black(key - 1) { h / 2. } else { px(0.) };
+                    (key, v.y(key) + h + behind_black)
+                });
+                let shown = v.areas.keys.top() + px(2.)..v.areas.keys.bottom() - px(2.);
+                let edges: Vec<_> = edges.filter(|(_, y)| shown.contains(y)).collect();
+                (v.areas.keys, edges)
+            });
+            assert!(edges.len() > 5, "{edges:?}");
+            let lines: Vec<_> = r.cx.update(|window, _| {
+                let quads = window.painted_quads().into_iter();
+                let of_edges = Some(crate::widgets::theme::text_dim());
+                let lines = quads.filter(|q| q.background.as_solid() == of_edges);
+                let lines = lines.map(|q| q.bounds.map(|v| px(v.0 / scale)));
+                let lines = lines.filter(|b| b.size.width == keys.size.width);
+                lines.filter(|b| b.size.height > px(0.)).collect()
+            });
+            for (key, y) in edges {
+                let is_there = lines
+                    .iter()
+                    .any(|line| (line.bottom() - y).abs() <= px(0.51));
+                assert!(is_there, "{} at {scale}, step {step}", key_name(key));
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn painting_tracks_hover_and_the_half_open_sounding_interval(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
