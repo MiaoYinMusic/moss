@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::*;
 use crate::project_file::{REFUSED, links::symlink};
+use crate::project_folder::REFUSED_LOCAL_READ;
 use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
@@ -472,6 +474,14 @@ fn a_glance_leaves_a_project_as_it_is() {
         "nothing is written, not even a lock"
     );
 
+    let local = path.join("local");
+    let bytes = fs::read(&local).unwrap();
+    REFUSED_LOCAL_READ.set(Some(ErrorKind::PermissionDenied));
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert_eq!(glance.project, project);
+    assert!(glance.local.is_none() && !glance.is_damaged);
+    assert_eq!(fs::read(&local).unwrap(), bytes);
+
     // As after a crash. What comes before it is what opening it would keep.
     let log = path.join("changes.log");
     let whole = fs::read(&log).unwrap();
@@ -504,17 +514,104 @@ fn a_glance_leaves_a_project_as_it_is() {
 }
 
 #[test]
+fn a_failed_local_read_leaves_the_settings_for_the_next_open() {
+    let scratch = Scratch::new("local-read");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.folder_mut()
+        .unwrap()
+        .update_local(|local| {
+            local.window = vec![1, 2, 3];
+            local.invite = Some("the way to the others".to_owned());
+        })
+        .unwrap();
+    let mut expected = e.folder().unwrap().local().clone();
+    drop(e);
+
+    let local = path.join("local");
+    let bytes = fs::read(&local).unwrap();
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::NotFound] {
+        REFUSED_LOCAL_READ.set(Some(kind));
+        let opened = Editor::open(&path, person(1)).map(drop);
+        assert_eq!(fs::read(&local).unwrap(), bytes, "{kind:?}");
+        assert!(
+            matches!(&opened, Err(FolderError::Io(found, error))
+                if found == &local && error.kind() == kind),
+            "{opened:?}"
+        );
+    }
+
+    let e = open(&path);
+    assert_eq!(e.me(), person(0).id);
+    expected.sessions += 1;
+    assert_eq!(e.folder().unwrap().local(), &expected);
+}
+
+#[test]
+fn a_failed_local_read_leaves_log_repair_for_the_next_open() {
+    let scratch = Scratch::new("local-read-damaged-log");
+    let path = scratch.project();
+    drop(Editor::create(&path, person(0)).unwrap());
+    let log = path.join("changes.log");
+    let backup = path.join("changes.damaged-1");
+    let whole = fs::read(&log).unwrap();
+    let damaged = [whole.as_slice(), b"tail"].concat();
+    fs::write(&log, &damaged).unwrap();
+
+    REFUSED_LOCAL_READ.set(Some(ErrorKind::PermissionDenied));
+    let opened = Editor::open(&path, person(1)).map(drop);
+    assert_eq!(fs::read(&log).unwrap(), damaged);
+    assert!(!backup.exists());
+    assert!(matches!(
+        opened,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::PermissionDenied
+    ));
+
+    let (_, repaired) = Editor::open(&path, person(1)).unwrap();
+    assert!(repaired.is_some());
+    assert_eq!(fs::read(&log).unwrap(), whole);
+    assert_eq!(fs::read(&backup).unwrap(), b"tail");
+}
+
+#[test]
+fn missing_local_settings_use_the_person_who_opens_the_song() {
+    let scratch = Scratch::new("no-local");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.folder_mut()
+        .unwrap()
+        .update_local(|local| local.window_extra.push(1))
+        .unwrap();
+    drop(e);
+    let local = path.join("local");
+    fs::remove_file(&local).unwrap();
+
+    let e = open(&path);
+    assert_eq!(e.me(), person(1).id);
+    let settings = e.folder().unwrap().local();
+    assert_eq!(settings.sessions, 1);
+    assert!(settings.window.is_empty() && settings.invite.is_none());
+    assert_eq!(settings.window_extra, [1]);
+    assert!(local.is_file());
+}
+
+#[test]
 fn damaged_local_settings_do_not_lock_anybody_out() {
     let scratch = Scratch::new("local");
     let path = scratch.project();
     let mut e = Editor::create(&path, person(0)).unwrap();
     e.rename_project("Song").unwrap();
     drop(e);
-    fs::write(path.join("local"), b"nonsense").unwrap();
-    let e = open(&path);
-    assert_eq!(e.me(), person(1).id);
-    assert_eq!(e.project().name(), "Song");
-    assert_eq!(e.project().people().len(), 2);
+    for bytes in [b"nonsense".as_slice(), b"MOSSLOC\x01"] {
+        fs::write(path.join("local"), bytes).unwrap();
+        let e = open(&path);
+        assert_eq!(e.me(), person(1).id);
+        assert_eq!(e.project().name(), "Song");
+        assert_eq!(e.project().people().len(), 2);
+        let settings = e.folder().unwrap().local();
+        assert_eq!(settings.sessions, 1);
+        assert!(settings.window.is_empty() && settings.invite.is_none());
+    }
 }
 
 #[test]

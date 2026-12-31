@@ -351,6 +351,8 @@ impl FolderError {
 thread_local! {
     /// Records of this kind cannot be written, as if the disk had room only for a shorter one.
     pub(crate) static REFUSED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+    pub(crate) static REFUSED_LOCAL_READ: std::cell::Cell<Option<io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// One record of the log.
@@ -491,6 +493,10 @@ impl ProjectFolder {
             length,
             is_damaged,
         } = read_log(&bytes)?;
+        let local_path = path.join(LOCAL);
+        let mut local = read_local(&local_path)
+            .map_err(|error| FolderError::Io(local_path, error))?
+            .unwrap_or_else(|| Local::new(person));
         let mut repaired = None;
         if is_damaged {
             // The end is worth keeping: after a damaged block there may be more.
@@ -519,7 +525,6 @@ impl ProjectFolder {
         log.seek(SeekFrom::Start(length as u64)).map_err(error)?;
         project_file::directory(&path.join(FILES)).map_err(error)?;
 
-        let mut local = read_local(path).unwrap_or(Local::new(person));
         if !read_extra(path, &mut local) && !local.inputs.is_empty() {
             // Earlier builds appended these to local. Move them before rewriting it.
             local.write_extra(path).map_err(error)?;
@@ -564,7 +569,7 @@ impl ProjectFolder {
 
     pub(crate) fn read(path: &Path) -> Result<Contents, FolderError> {
         let (records, is_whole) = Self::records(path)?;
-        let mut local = read_local(path);
+        let mut local = read_local(&path.join(LOCAL)).ok().flatten();
         if let Some(local) = &mut local {
             read_extra(path, local);
         }
@@ -1324,13 +1329,25 @@ fn write_local(folder: &Path, name: &str, header: &[u8], value: &impl Serialize)
     project_file::write(&folder.join(name), bytes)
 }
 
-/// Nothing in there is worth refusing to open the project.
-fn read_local(folder: &Path) -> Option<Local> {
-    let bytes = project_file::read(&folder.join(LOCAL)).ok()?;
-    let bytes = bytes.strip_prefix(LOCAL_HEADER)?;
-    let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
-    local.inputs = postcard::from_bytes(rest).unwrap_or_default();
-    Some(local)
+/// Missing or malformed settings can be recreated. A failed read leaves them intact.
+fn read_local(path: &Path) -> io::Result<Option<Local>> {
+    let mut file = match project_file::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    #[cfg(test)]
+    if let Some(kind) = REFUSED_LOCAL_READ.take() {
+        return Err(kind.into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let local = bytes.strip_prefix(LOCAL_HEADER).and_then(|bytes| {
+        let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
+        local.inputs = postcard::from_bytes(rest).unwrap_or_default();
+        Some(local)
+    });
+    Ok(local)
 }
 
 fn read_extra(folder: &Path, local: &mut Local) -> bool {
