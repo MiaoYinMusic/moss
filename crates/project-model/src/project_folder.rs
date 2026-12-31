@@ -496,8 +496,15 @@ impl ProjectFolder {
             // The end is worth keeping: after a damaged block there may be more.
             let kept = unused_name(path);
             project_file::write(&kept, &bytes[length..]).map_err(error)?;
-            // Before the log loses it. A disk that cannot do this must not keep the song shut.
-            let _ = project_file::sync(&kept).and_then(|()| project_file::sync_folder(path));
+            // Before the log loses it. A kind of disk that cannot confirm this must not keep the
+            // song shut. But a full or broken one does, because only the log is sure to have it.
+            let synced = project_file::existing(&kept, &options)
+                .and_then(|kept| project_file::sync_log(&kept))
+                .and_then(|()| project_file::if_possible(project_file::sync_folder(path)));
+            if let Err(refused) = synced {
+                fs::remove_file(&kept).ok();
+                return Err(error(refused));
+            }
             repaired = Some(format!(
                 "The end of the project was damaged, {} bytes. The latest changes may be missing, \
                  so check the song. Moss opened what comes before the damage and put the rest into \

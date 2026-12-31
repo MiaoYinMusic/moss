@@ -214,6 +214,40 @@ fn a_damaged_end_is_cut_off_and_kept() {
     }
 }
 
+/// Otherwise a power cut could take the only copy of it.
+#[test]
+fn the_log_keeps_its_damaged_end_until_the_disk_has_the_copy() {
+    let scratch = Scratch::new("damage-and-the-disk");
+    let path = scratch.project();
+    let log = path.join("changes.log");
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("A").unwrap();
+    let good = fs::metadata(&log).unwrap().len() as usize;
+    e.rename_project("B").unwrap();
+    drop(e);
+    let mut damaged = fs::read(&log).unwrap();
+    damaged[good + 9] ^= 1;
+    fs::write(&log, &damaged).unwrap();
+    let copies = || {
+        let names = fs::read_dir(&path).unwrap();
+        let names = names.map(|it| it.unwrap().file_name().into_string().unwrap());
+        names.filter(|it| it.contains("damaged")).count()
+    };
+
+    // The copy, and on systems that can do it, its name.
+    for nth in 1..=if cfg!(windows) { 1 } else { 2 } {
+        REFUSED.set(Some(nth));
+        let opened = Editor::open(&path, person(0));
+        REFUSED.set(None);
+        assert!(matches!(opened, Err(FolderError::Io(..))), "{nth}");
+        assert_eq!(fs::read(&log).unwrap(), damaged, "{nth}");
+        assert_eq!(copies(), 0, "{nth}");
+    }
+    let (e, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert!(repaired.is_some());
+    assert_eq!((e.project().name(), copies()), ("A", 1));
+}
+
 /// Anna's log ends with a track that Ben has added. Returns the log, where that part begins, and
 /// where its records end: that two belong together, the change and its number.
 fn with_track_of_ben(path: &Path) -> (Vec<u8>, usize, Vec<usize>) {
