@@ -1,5 +1,4 @@
-//! The Wave Synth in a song. It has a file of its own because its switch is for the whole
-//! process, and all other tests see Moss without it.
+//! The Wave Synth in a song.
 
 #[path = "support/freezing.rs"]
 mod freezing;
@@ -700,6 +699,29 @@ fn a_knob_back_where_it_was_is_not_stored() {
     rig.turn_knobs(slot, &[(amount, Some(30.0))]).unwrap();
     rig.turn_knobs(slot, &[(amount, Some(0.0))]).unwrap();
     assert_eq!(wave_synth::modulations(rig.project(), slot).len(), 1);
+}
+
+/// A modulation that has only a curve is no number of the slot, so no preset names it.
+#[test]
+fn a_preset_ends_the_ride_of_a_modulation_that_has_only_a_curve() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = lead(&mut rig);
+    let (source, target) = places("LFO 4", "Reverb Size");
+    let amount = pair(source, target, Part::Amount);
+    let presets = FactoryDevice::Instrument(Instrument::WaveSynth).presets();
+    let mut values = presets.iter().filter_map(|it| it.sound().ok());
+    assert!(values.all(|sound| !sound.values.contains_key(&amount)));
+    let ridden = Automated::Knob(slot, amount);
+    rig.edit(|e| e.add_points(ridden, &[(0, 0.5)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(200));
+    rig.set_value(ridden, 0.9).unwrap();
+    rig.play_for(Duration::from_millis(200));
+    assert_eq!(rig.value_of(ridden), Some(0.9));
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(Duration::from_millis(200));
+    assert_eq!(rig.value_of(ridden), Some(0.5));
 }
 
 #[test]

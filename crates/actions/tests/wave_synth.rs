@@ -1,5 +1,4 @@
-//! The Wave Synth for agents. It has a file of its own because its switch is for the whole
-//! process, and all other tests see Moss without it.
+//! The Wave Synth for agents.
 
 #[path = "../../project-session/tests/support.rs"]
 mod support;
