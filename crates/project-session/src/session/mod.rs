@@ -2469,7 +2469,112 @@ mod group_tests {
     }
 
     #[test]
-    fn group_send_menu_follows_one_slot_and_rejects_feedback_atomically() {
+    fn a_send_skips_a_selected_strip_that_cannot_reach_the_bus() {
+        let mut s = Rig::new("Anna");
+        let a = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Snare", None))
+            .unwrap();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Bus 1", None))
+            .unwrap();
+        let b = s
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let tracks = [a, b, bus];
+        s.select_tracks(Some(a), &tracks);
+        let n = s.history().len();
+
+        let error = s.edit(|e| e.add_send(bus, bus)).unwrap_err();
+        assert!(error.to_string().contains("round in a circle"));
+        assert!(tracks.iter().all(|&t| s.project().sends(t).is_empty()));
+        assert_eq!(s.history().len(), n);
+
+        s.edit(|e| e.add_send(a, bus)).unwrap();
+        assert_eq!(tracks.map(|t| s.project().sends(t).len()), [1, 1, 0]);
+        for t in [a, b] {
+            assert_eq!(s.project().sends(t)[0].to, bus);
+        }
+        assert_eq!(s.history().len(), n + 1);
+        s.undo(UndoScope::Edits).unwrap();
+        assert!(tracks.iter().all(|&t| s.project().sends(t).is_empty()));
+        s.select_tracks(Some(bus), &[bus]);
+        s.redo(UndoScope::Edits).unwrap();
+        assert_eq!(tracks.map(|t| s.project().sends(t).len()), [1, 1, 0]);
+    }
+
+    #[test]
+    fn changing_a_send_target_skips_selected_strips_that_would_feed_back() {
+        let mut s = Rig::new("Anna");
+        let [reverb, bus, downstream] = ["Reverb", "Bus 1", "Delay"]
+            .map(|name| s.edit(|e| e.add_track(TrackKind::Bus, name, None)).unwrap());
+        let [a, b] = ["Snare", "Room"].map(|name| {
+            s.edit(|e| e.add_track(TrackKind::Audio, name, None))
+                .unwrap()
+        });
+        s.edit(|e| e.set_output(&[bus], downstream)).unwrap();
+        let tracks = [a, b, bus, downstream];
+        let sends = tracks.map(|t| s.edit(|e| e.add_send(t, reverb)).unwrap());
+        let [lead, _, _, blocked] = sends;
+        let destinations = |s: &Rig| sends.map(|id| s.project().send(id).unwrap().to);
+        s.select_tracks(Some(a), &tracks);
+        let n = s.history().len();
+
+        let error = s.edit(|e| e.set_send_target(blocked, bus)).unwrap_err();
+        assert!(error.to_string().contains("round in a circle"));
+        assert_eq!(destinations(&s), [reverb; 4]);
+        assert_eq!(s.history().len(), n);
+
+        s.edit(|e| e.set_send_target(lead, bus)).unwrap();
+        assert_eq!(destinations(&s), [bus, bus, reverb, reverb]);
+        assert_eq!(s.history().len(), n + 1);
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(destinations(&s), [reverb; 4]);
+        s.select_tracks(Some(bus), &[bus]);
+        s.redo(UndoScope::Edits).unwrap();
+        assert_eq!(destinations(&s), [bus, bus, reverb, reverb]);
+    }
+
+    #[test]
+    fn selected_strips_share_send_destinations_with_groups_off() {
+        let (mut s, g, a, b) = kit();
+        let c = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Kick", None))
+            .unwrap();
+        let [reverb, delay] = ["Reverb", "Delay"]
+            .map(|name| s.edit(|e| e.add_track(TrackKind::Bus, name, None)).unwrap());
+        let grouped = s.edit(|e| e.add_send(b, delay)).unwrap();
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        s.set_groups_active(false);
+        let tracks = [a, c, delay];
+        s.select_tracks(Some(a), &tracks);
+
+        let lead = s.edit(|e| e.add_send(a, delay)).unwrap();
+        assert_eq!(tracks.map(|t| s.project().sends(t).len()), [1, 1, 0]);
+        assert_eq!(s.project().sends(c)[0].to, delay);
+
+        s.edit(|e| e.set_send_target(lead, reverb)).unwrap();
+        assert_eq!(s.project().sends(c)[0].to, reverb);
+        assert_eq!(s.project().send(grouped).unwrap().to, delay);
+    }
+
+    #[test]
+    fn choosing_the_current_send_destination_adds_no_history_step() {
+        let (mut s, g, a, b) = kit();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+            .unwrap();
+        let [lead, _] = [a, b].map(|t| s.edit(|e| e.add_send(t, bus)).unwrap());
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        let n = s.history().len();
+
+        s.edit(|e| e.set_send_target(lead, bus)).unwrap();
+        assert_eq!(s.history().len(), n);
+    }
+
+    #[test]
+    fn group_send_menu_follows_one_slot_and_skips_feedback() {
         let (mut s, g, a, b) = kit();
         let bus = s
             .edit(|e| e.add_track(TrackKind::Bus, "Bus", None))
@@ -2477,11 +2582,8 @@ mod group_tests {
         s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
             .unwrap();
         s.edit(|e| e.set_group_membership(g, &[bus], true)).unwrap();
-        assert!(s.edit(|e| e.add_send(a, bus)).is_err());
-        assert!(s.project().sends(a).is_empty());
-        s.edit(|e| e.set_group_membership(g, &[bus], false))
-            .unwrap();
         let x = s.edit(|e| e.add_send(a, bus)).unwrap();
+        assert!(s.project().sends(bus).is_empty());
         let y = s.project().sends(b)[0].id;
         s.edit(|e| e.set_send_tap(x, moss_project_model::Tap::PreFader))
             .unwrap();

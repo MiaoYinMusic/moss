@@ -203,10 +203,11 @@ impl Editor {
         let Some(gesture) = &self.gesture else {
             return Vec::new();
         };
-        if !gesture.active {
-            return Vec::new();
-        }
-        let mut tracks = self.project.linked_tracks(track, field);
+        let mut tracks = if gesture.active {
+            self.project.linked_tracks(track, field)
+        } else {
+            Default::default()
+        };
         if gesture.selection.contains(&track) {
             tracks.extend(&gesture.selection);
         }
@@ -254,21 +255,22 @@ impl Editor {
                 return Err(EditError::WrongKind("a send goes to a bus"));
             }
             let slot = editor.project.sends(track).len();
-            let send = editor.add_one_send(track, to)?;
+            editor.check_way(track, to)?;
+            let send = editor.add_one_send(track, to);
             for other in editor.send_partners(track, slot) {
-                if editor.project.sends(other).len() == slot {
-                    editor.add_one_send(other, to)?;
+                if editor.project.sends(other).len() == slot && editor.check_way(other, to).is_ok()
+                {
+                    editor.add_one_send(other, to);
                 }
             }
             Ok(send)
         })
     }
 
-    fn add_one_send(&mut self, track: TrackId, to: TrackId) -> Result<SendId, EditError> {
-        self.check_way(track, to)?;
+    fn add_one_send(&mut self, track: TrackId, to: TrackId) -> SendId {
         let send = SendId(self.new_id());
         self.put(send, Field::BIRTH, Birth::Send { track, to });
-        Ok(send)
+        send
     }
 
     /// The same, to a bus that does not exist yet.
@@ -289,8 +291,15 @@ impl Editor {
                 return Err(EditError::WrongKind("a send goes to a bus"));
             }
             for old in editor.linked_sends(send)? {
-                editor.check_way(old.track, to)?;
-                editor.put(old.id, Field::SEND_TO, Value::Object(to.0));
+                if let Err(error) = editor.check_way(old.track, to) {
+                    if old.id == send {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                if old.to != to {
+                    editor.put(old.id, Field::SEND_TO, Value::Object(to.0));
+                }
             }
             Ok(())
         })
