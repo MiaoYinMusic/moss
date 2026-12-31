@@ -2,7 +2,7 @@
   <img src="docs/images/logo.png" width="112" alt="Moss logo">
 </p>
 <h1 align="center">Moss</h1>
-<p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early support for Linux. Two people can edit the same song at once, even if only one has the plug-ins.</p>
+<p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early source builds for Linux and Windows. Two people can edit the same song at once, even if only one has the plug-ins.</p>
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014.4%2B-Apple%20silicon-40566b" alt="macOS 14.4 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
@@ -30,7 +30,7 @@ In a shared Moss project, **your Mac renders the synth and both of you can edit 
 
 ## Quick start
 
-Moss is in early development. It requires **macOS 14.4 or later on Apple silicon**. This guide covers the source tree. Releases may lag behind.
+Moss is in early development. The Mac app requires **macOS 14.4 or later on Apple silicon**. Early source builds are available for Linux and Windows. This guide covers the source tree. Releases may lag behind.
 
 ### Install
 
@@ -69,14 +69,18 @@ target/release/moss
 
 `scripts/test-all.sh` also runs on Linux. It leaves out the checks listed in [linux-skips.txt](scripts/linux-skips.txt), which need something that Moss cannot do on Linux yet. Run `cargo fetch --locked` once before it. It opens windows, so without a screen install `xvfb`, `xauth` and `mesa-vulkan-drivers` and run `xvfb-run -a scripts/test-all.sh`.
 
+### Build on Windows
+
+Install rustup and run `cargo build --locked -p moss` from the repository root. Check the resulting binary in PowerShell with `.\target\debug\moss.exe --version`. The default profile folder is `%LOCALAPPDATA%\Moss`. Reading audio files and recording audio are unavailable on Windows.
+
 ### First launch
 
-- Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
+- On a Mac, Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open Moss.app for microphone access.** Launching the executable directly can prevent the macOS permission prompt. Expect another prompt after upgrading from 0.2.4 or earlier, and possibly after each local build. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
 ### Language
 
-Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start. **If your window is in Chinese,** press `⌘,` to open the settings, choose **English** under **Language** in the first tab and click the button beside it.
+Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start. **If your window is in Chinese,** press `⌘,` on a Mac or `Ctrl+,` on Linux to open Settings. Choose **English** under **Language** in the first tab and click the button beside it. If there is no button, start Moss again.
 
 Some texts are English in both languages:
 
@@ -120,7 +124,7 @@ The second copy uses **Second** as your default name. Change its name in **Setti
 
 Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile. Claude Code connects from any folder.
 
-Click **Allow** only for a client you started. It can read and edit the project and import files that collaborators receive. Ask it to soften selected notes, give the drums 56% swing, align guitar attacks to the beat, arpeggiate the chorus or match track loudness. You can still edit the notes, markers and curves in Moss. While an agent is connected, **AI** replaces **Share** at the top right. Click it to open **Settings → Agents**, then click **Disconnect** to end the connection. Undo agent edits in **History**. `⌘Z` still undoes your edits. An agent’s undo protects your later edits and leaves your redo history intact. See [available actions](docs/en/agents/action-list.md).
+Click **Allow** only for a client you started. It can read and edit the project and import files that collaborators receive. Ask it to soften selected notes, give the drums 56% swing, align guitar attacks to the beat, arpeggiate the chorus or match track loudness. You can still edit the notes, markers and curves in Moss. To disconnect, open **Settings → Agents** and click **Disconnect**. The **AI** badge at the top right can open Agents settings. When the badge fills the Share button in a narrow shared window, it opens Share. Open **Settings → Agents** directly in that case. Undo agent edits in **History**. `⌘Z` still undoes your edits. An agent’s undo protects your later edits and leaves your redo history intact. See [available actions](docs/en/agents/action-list.md).
 
 ## Report a problem
 

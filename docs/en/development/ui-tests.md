@@ -120,7 +120,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 
   For two copies of the same project, only fields marked `here` can differ in the first part.
 - `clock file` writes local monotonic time in nanoseconds, the playhead position in ticks and playback status. `quit` exits directly. Use `key cmd-q` to see any prompts before quitting.
-- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
+- To check a narrow panel on its own, build Moss in release mode with `--features capture` or `--features drive`. Then run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
 - `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` tells how long a picture of the Wave Synth takes while a note sounds, with one window open and with ten.
 
 ## Two people
@@ -254,7 +254,7 @@ Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/
 
 ## Stories and screenshots
 
-Run one story with `scripts/test-all.sh story-name`. For two-player stories, look in each player’s directory.
+Run one story with `scripts/test-all.sh story-name`. This runner keeps its stories hidden. For two-player stories, look in each player’s directory.
 
 | Story | What it checks | Screenshots to inspect |
 | --- | --- | --- |
@@ -310,5 +310,5 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `tracks` | Multiple selection, moves, linked faders, routing, record enable and export | selected.png, moved.png, faders.png, routed.png, armed.png, export.png |
 | `wave-synth` | The window of the unfinished Wave Synth, which the runner turns on with `MOSS_WAVE_SYNTH=1`. A chooses a table, turns its position, sets the filter and an envelope, draws an LFO, goes back with Escape and reopens the song. B looks at every page in Chinese. Then A drags LFO 1 onto Position while B turns it, loads ten presets while the song plays, moves Reverb before Drive and does the rest with keys: a modulation in the Matrix, a search and a preset of her own. No text may be cut off, and both see the ring around Position | anna/1-sound.png to 11-save.png, ben/sound.png, one for each page, tables.png, macro.png, ring.png, small.png |
 | `who-is-where` | A goes to another alternative. B sees in People where she is, and Go There opens it while the song plays on. Together is gray there, and works again in Main. A deletes the alternative that B is in, and B restores it from the message | one-song.png, main.png, away.png, ben/card.png, gray.png, help.png, deleted.png, restored.png, narrow.png |
-| `window-size` | Close and open a song ten times. The story checks itself that the window has the same size each time. After a change of the project window, also run it with `MOSS_DRIVE_VISIBLE=1` on a Mac, because hidden windows have no title bar | first.png, last.png |
+| `window-size` | Close and open a song ten times. The story checks itself that the window has the same size each time. After a change of the project window, also check the visible title bar on a Mac. Prefix the `run-one-window.sh` command at the top of `scripts/ui-tests/window-size.txt` with `MOSS_DRIVE_VISIBLE=1` | first.png, last.png |
 | `zoom` | Zoom with ⌘+ and ⌘−, by dragging in the ruler, and with the Zoom tool in the Tracks area and the Piano Roll, and go back. The story checks the views itself by what a click hits | hint.png, ruler.png, drag.png, zoomed.png, notes-drag.png, notes.png |
