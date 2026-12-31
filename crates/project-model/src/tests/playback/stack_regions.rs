@@ -655,6 +655,72 @@ fn an_alias_below_with_its_curves_gets_a_file_of_its_own() {
 }
 
 #[test]
+fn no_player_of_a_main_region_misses_a_file() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let [keys, pad] = ["Keys", "Pad"].map(|name| e.synth_track(name));
+    let main = summing_stack(&mut e, &[keys, pad]);
+    e.insert_midi_effect(keys, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let filter = plugin("Filter", false);
+    let filter = e.add_slot(pad, filter, None, None).unwrap();
+    let kind = e.project().parameter_kind(filter, 7).unwrap();
+    // Pad turns the knob on its own, so the two regions above begin with different values.
+    e.chords(pad, 0, 8 * BAR);
+    let turns = [(0, 0.25), (7 * BAR, 0.75)];
+    e.add_points(Automated::Parameter(filter, 7), &turns)
+        .unwrap();
+    let clip = e.chords(main, BAR, BAR);
+    e.add_controls(source(&e, clip), &[NewControl::new(0, kind, 0.5)])
+        .unwrap();
+    e.copy_clips(&[target(clip, main, 4 * BAR)], true).unwrap();
+
+    let p = e.project();
+    let recipes = |jobs: Vec<RenderJob>| {
+        let mut all: Vec<_> = jobs.into_iter().map(|j| (j.sound_from, j.recipe)).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    let each = (p.all_played()).flat_map(|clip| p.render_jobs_at(clip, clip.start));
+    let each = recipes(each.collect());
+    let of_pad = each.iter().filter(|(track, _)| *track == pad).count();
+    assert_eq!(of_pad, 3);
+    assert_eq!(recipes(p.render_jobs(e.me(), |_| true, |_| true)), each);
+}
+
+#[test]
+fn a_resting_curve_behind_the_source_asks_for_no_other_file() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    let main = summing_stack(&mut e, &[keys]);
+    let filter = plugin("Filter", false);
+    let filter = e.add_slot(keys, filter, None, None).unwrap();
+    let kind = e.project().parameter_kind(filter, 7).unwrap();
+    let left = e.chords(main, 0, BAR);
+    let curve = [(0, 0.25), (BAR + BEAT, 0.5)].map(|(at, value)| NewControl::new(at, kind, value));
+    e.add_controls(source(&e, left), &curve).unwrap();
+    e.trim_right(&[(left, 4 * BAR)]).unwrap();
+    let right = e.split_clips(&[left], BEAT).unwrap()[0];
+    let played = |e: &Editor, id| e.project().played(id, keys).unwrap().clone();
+    for id in [left, right] {
+        let clip = played(&e, id);
+        assert_eq!(e.project().cut(&clip, clip.start), None);
+    }
+    // Without its first half it needs a part, and the whole file is as good until that is there.
+    e.delete_clips(&[left]).unwrap();
+    let clip = played(&e, right);
+    let jobs: Vec<_> = e.project().render_jobs_at(&clip, clip.start).collect();
+    let [_, whole] = &jobs[..] else {
+        panic!("a part and the whole are expected");
+    };
+    let version = publish(&mut e, whole, 1);
+    let (found, fit) = e.project().version_at(&clip, clip.start).unwrap();
+    assert_eq!((found.id, fit), (version, Fit::Uncut));
+}
+
+#[test]
 fn only_a_main_track_has_players() {
     let mut e = editor(0);
     let ([keys, pad, strings, bass], folder, main) = rack(&mut e);
