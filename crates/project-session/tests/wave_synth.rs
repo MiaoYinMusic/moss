@@ -268,12 +268,15 @@ fn it_is_told_while_playing() {
     agree(&mut a, &mut b);
     a.tick();
     assert_eq!(a.slot_state(slot).status, told());
+    // The notes last four seconds, and on a busy computer an edit can take as long to arrive.
+    a.seek(0);
     a.play_for(Duration::from_millis(100));
     assert_eq!(peak(&a.play_for(Duration::from_millis(500))), 0.0);
 
     b.edit(|e| e.turn_knobs(slot, &[(TABLE, None)])).unwrap();
     agree(&mut a, &mut b);
     until_all_play(&mut a, track);
+    a.seek(0);
     assert!(peak(&a.play_for(Duration::from_millis(1000))) > 0.02);
 }
 
