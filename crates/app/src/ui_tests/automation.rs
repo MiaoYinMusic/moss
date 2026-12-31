@@ -1032,6 +1032,21 @@ fn ctrl_click_toggles_a_point_without_changing_other_points(cx: &mut TestAppCont
     assert!(r.shell(|s| s.open_popup).is_some());
 }
 
+/// The Menu key does not know that of a point yet, and that of the track would be the wrong one.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_menu_key_does_not_open_the_menu_of_the_track_for_a_point(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, 0.)]);
+    let point = r.on_curve(lane, BEAT, 0.);
+    r.click(point);
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    r.press("menu", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+}
+
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn ctrl_dragging_a_range_keeps_the_points_already_selected(cx: &mut TestAppContext) {

@@ -858,8 +858,9 @@ impl Timeline {
 
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A selected marker does not mean the track that is selected, too.
-        if self.gesture.is_some() || self.globals.has_any_selected() {
+        // A selected marker or point does not mean the track that is selected, too.
+        let has_other = self.globals.has_any_selected() || self.automation.has_selection();
+        if self.gesture.is_some() || has_other {
             return;
         }
         let w = self.document.read(cx);
