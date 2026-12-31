@@ -8210,6 +8210,10 @@ msgstr "测试输入"
 msgid "Texture"
 msgstr "纹理"
 
+msgctxt "space"
+msgid "Texture"
+msgstr "质感"
+
 msgid "That MIDI file already exists. Choose its full name to replace it."
 msgstr "这个 MIDI 文件已经存在。要替换它，请在文件名末尾加上“.mid”。"
 

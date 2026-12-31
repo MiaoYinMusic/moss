@@ -226,9 +226,11 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         Slot::new(DRY, Middle),
         Slot::new(WET, Large),
     ];
-    let card = |frame, name: widgets::words::Text| {
-        let heading = area(9., 4., 90., 18.).child(parts::heading(name.look_up()));
-        look::open_card(frame, name).child(heading)
+    // The names of the first two stand low, right above their pictures.
+    let card = |frame, name, says: &'static str, height| {
+        let heading = area(9., 5., 90., height).flex().items_center();
+        let card = look::open_card(frame, name).aria_label(says);
+        card.child(heading.child(parts::heading(says)))
     };
     let at = |x, y, w, field: Div| area(x, y, w, 24.).child(field);
     let number = |id, x, y, w| at(x, y, w, look::datum(params, id));
@@ -257,20 +259,20 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             dials,
         ))
         .child(
-            card(tone, n!("Tone"))
+            card(tone, n!("Tone"), t!("Tone"), 24.)
                 .child(corner(LOW_DECAY, LOW_DECAY_HZ, 9.))
                 .child(number(LOW_CUT, 216., 9., 113.))
                 .child(corner(DAMPING, DAMPING_HZ, 39.))
                 .child(number(HIGH_CUT, 216., 39., 113.)),
         )
         .child(
-            card(texture, n!("Texture"))
+            card(texture, n!("Texture"), t!("Texture" as space), 24.)
                 .child(number(DIFFUSION, 60., 9., 97.))
                 .child(number(MODULATION, 160., 9., 108.))
                 .child(number(WIDTH, 60., 39., 97.))
                 .child(number(SHIMMER, 160., 39., 108.)),
         )
-        .child(card(ducking, n!("Ducking")).child(at(
+        .child(card(ducking, n!("Ducking"), t!("Ducking"), 20.).child(at(
             9.,
             39.,
             147.,
