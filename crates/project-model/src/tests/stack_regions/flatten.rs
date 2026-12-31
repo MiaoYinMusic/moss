@@ -377,6 +377,20 @@ fn flatten_without_a_player_is_refused() {
 }
 
 #[test]
+fn flatten_gives_no_region_to_a_stack_inside_without_an_instrument() {
+    offer_stack_regions();
+    let mut e = editor(0);
+    let (keys, audio) = (e.synth_track("Keys"), e.audio_track());
+    let inner = summing_stack(&mut e, &[audio]);
+    let main = summing_stack(&mut e, &[keys, inner]);
+    e.chords(main, 0, BAR);
+    e.flatten_track_stack(main).unwrap();
+    let left: Vec<_> = e.project().clips().map(|c| (c.track, c.start)).collect();
+    assert_eq!(left, [(keys, 0)]);
+    super::super::check(&e);
+}
+
+#[test]
 fn a_large_stack_still_flattens_in_one_change() {
     offer_stack_regions();
     // Session::flatten_track_stack uses moss_sharing::MAX_CHANGE.

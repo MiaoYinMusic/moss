@@ -142,6 +142,8 @@ fn a_frozen_track_cannot_leave_with_its_folder() {
                 frozen_edit(&mut e, |e| e.move_tracks_to(&[branch], Some(main), None));
                 frozen_edit(&mut e, |e| e.move_tracks_to(&[strings], Some(main), None));
             } else {
+                let first = e.chords(keys, 8 * BAR, BAR);
+                frozen_edit(&mut e, |e| e.move_clips(&[target(first, main, 3 * BAR)]));
                 e.move_tracks_to(&[strings], Some(other), None).unwrap();
                 let parent = nesting.map_or(main, |_| branch);
                 e.move_tracks_to(&[strings], Some(parent), None).unwrap();
