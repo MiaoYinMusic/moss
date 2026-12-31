@@ -34,12 +34,14 @@ typedef struct {
 #define SIX_PAIRS {2, 2, 2, 2, 2, 2}
 #define FOUR_PAIRS {2, 2, 2, 2}
 #define THREE_PAIRS {2, 2, 2}
+#define TWO_AND_TWELVE {2, 12}
 #define EIGHT_AND_TEN {8, 10}
 #define FOUR_MONO {1, 1, 1, 1}
 
 static const Shape shapes[] = {
     SHAPE("stereo", false, STEREO, STEREO, STEREO),
     SHAPE("six-pairs", true, SIX_PAIRS, SIX_PAIRS, SIX_PAIRS),
+    SHAPE("two-and-twelve", true, TWO_AND_TWELVE, TWO_AND_TWELVE, TWO_AND_TWELVE),
     SHAPE("eight-and-ten", true, EIGHT_AND_TEN, EIGHT_AND_TEN, EIGHT_AND_TEN),
     SHAPE("four-mono", true, FOUR_MONO, FOUR_MONO, FOUR_MONO),
     SHAPE("fewer-pairs", true, SIX_PAIRS, FOUR_PAIRS, THREE_PAIRS),
@@ -51,6 +53,7 @@ static const Shape shapes[] = {
 #undef SIX_PAIRS
 #undef FOUR_PAIRS
 #undef THREE_PAIRS
+#undef TWO_AND_TWELVE
 #undef EIGHT_AND_TEN
 #undef FOUR_MONO
 

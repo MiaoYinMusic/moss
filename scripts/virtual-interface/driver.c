@@ -980,13 +980,6 @@ static OSStatus STDMETHODCALLTYPE initialize(AudioServerPlugInDriverRef driver,
     if (!valid_driver(driver)) {
         return kAudioHardwareBadObjectError;
     }
-    // A copied bundle must still refuse to run on a physical Mac.
-    int virtual_machine = 0;
-    size_t size = sizeof(virtual_machine);
-    if (sysctlbyname("kern.hv_vmm_present", &virtual_machine, &size, NULL, 0) != 0 ||
-        size != sizeof(virtual_machine) || virtual_machine != 1) {
-        return kAudioHardwareUnspecifiedError;
-    }
     if (mach_timebase_info(&timebase) != 0 || timebase.numer == 0 || timebase.denom == 0) {
         return kAudioHardwareUnspecifiedError;
     }
@@ -1294,11 +1287,21 @@ static AudioServerPlugInDriverInterface driver_interface = {
     .EndIOOperation = io_boundary,
 };
 
+static bool runs_in_virtual_mac(void)
+{
+    int present = 0;
+    size_t size = sizeof(present);
+    return sysctlbyname("kern.hv_vmm_present", &present, &size, NULL, 0) == 0 &&
+           size == sizeof(present) && present == 1;
+}
+
 __attribute__((visibility("default")))
 void *MossTestInterfaceFactory(CFAllocatorRef allocator, CFUUIDRef type)
 {
     (void)allocator;
-    if (!type || !CFEqual(type, kAudioServerPlugInTypeUUID)) {
+    // A copied bundle must do nothing on a physical Mac. It has to end here: macOS goes on using
+    // a plug-in whose Initialize has failed.
+    if (!type || !CFEqual(type, kAudioServerPlugInTypeUUID) || !runs_in_virtual_mac()) {
         return NULL;
     }
     add_ref(&interface_pointer);

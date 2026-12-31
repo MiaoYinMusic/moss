@@ -22,6 +22,8 @@ HEADERS = (
     "Frames per buffer", "Longest pause (ms)",
 )
 TRIES = 10
+# How loud the driver plays each tone.
+PEAK = 0.25
 MISSING = "—"
 
 
@@ -121,6 +123,7 @@ def measure(interface, hear, name, rate, frames, expected):
             f"Input check failed for {name} at {rate} Hz with {frames} frames.{why} "
             f"Opened at {report['rate']} Hz, {report['frames_per_second']:.0f} frames per second, "
             f"connected={report['connected']}, lost frames={report['lost_frames']}, "
+            f"peaks={sorted({channel['peak'] or 0 for channel in report['channels']})}, "
             f"exit={result.returncode}.",
             file=sys.stderr,
         )
@@ -139,6 +142,8 @@ def judge(name, rate, frames, expected, tries, report):
     right = (
         report["rate"] == rate and report["connected"] and report["lost_frames"] == 0
         and shown == opened == expected and verdicts == ["right"] * expected
+        and all(math.isclose(channel[key], PEAK, rel_tol=0.02)
+                for channel in readings for key in ("peak", "meter"))
         # All of the two seconds, in the buffers that were asked for.
         and math.isclose(report["frames_per_second"], rate, rel_tol=0.02)
         and math.isclose(frame_count, frames, rel_tol=0.02)

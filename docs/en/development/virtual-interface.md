@@ -14,6 +14,7 @@ An interface can spread its channels over several Core Audio streams, and the nu
 | --- | --- | --- | --- |
 | `stereo` | 2 | 2 | 2 |
 | `six-pairs` | 2 2 2 2 2 2 | the same | the same |
+| `two-and-twelve` | 2 12 | the same | the same |
 | `eight-and-ten` | 8 10 | the same | the same |
 | `four-mono` | 1 1 1 1 | the same | the same |
 | `fewer-pairs` | 2 2 2 2 2 2 | 2 2 2 2 | 2 2 2 |
@@ -36,11 +37,13 @@ target/virtual-interface/interface list
 target/virtual-interface/interface remove all
 ```
 
-When you are done, `scripts/virtual-interface/install.sh --remove` takes the driver out again.
+When you are done, `scripts/virtual-interface/install.sh --remove` takes the driver out again. macOS keeps the last settings of each interface in `/Library/Preferences/Audio`, and the empty folder `/Library/Audio/Plug-Ins/HAL` stays, too.
 
-`build.sh` does not replace a driver that it has built, so give it a new folder each time. `add` plugs an interface in and `remove` pulls it out, also while a program records from it. `check` compares what Core Audio reports at every sample rate with the table. After a restart of the audio server no interface is there. We have seen macOS set the last sample rate of an interface again after `add`, so set the rate that you need.
+`build.sh` does not replace a driver that it has built, so give it a new folder each time. `add` plugs an interface in and `remove` pulls it out, also while a program records from it. `check` compares what Core Audio reports at every sample rate with the table. After a restart of the audio server no interface is there. While no interface is plugged in, programs see the same audio devices as without the driver. If there is no other input, macOS makes the interface the default input. We have seen macOS set the last sample rate of an interface again after `add`, so set the rate that you need.
 
 macOS asks for permission before a program may hear an input, and until somebody answers, opening the input can wait. If the question appears, stop the check. A script never answers it.
+
+We have also seen macOS ask for access to the system audio when an interface was pulled out in the very moment in which a program opened it. The program then waits until somebody answers. Leave time between the two.
 
 ## The check
 
@@ -50,9 +53,11 @@ python3 -I scripts/virtual-interface/check.py --tools target/virtual-interface \
     --hear target/release/examples/hear_inputs --table target/inputs.md
 ```
 
-`check.py` plugs in every shape and opens it as Moss does, at 44.1, 48, 96 and 192 kHz with 256 frames, and at 48 kHz also with 32, 64 and 1024. It passes only if every channel is shown, opened and carries its own tone without a gap for two seconds. It ends with status 3 if the driver is not loaded.
+`check.py` plugs in every shape and opens it as Moss does, at 44.1, 48, 96 and 192 kHz with 256 frames, and at 48 kHz also with 32, 64 and 1024. It passes only if every channel is shown, opened and carries its own tone, as loud as the interface plays it, without a gap for two seconds. It ends with status 3 if the driver is not loaded.
 
 A busy computer can leave out a buffer, and then the tone has a gap. macOS writes that into its log. The check reads it and repeats such a run, up to ten times in all, with a longer pause each time. The column “Tries” shows it. A gap that macOS does not explain fails at once.
+
+macOS also leaves out a buffer if Moss itself takes too long with one, and its log does not tell the two apart. If many runs need several tries, run the check with an older version right after it and compare.
 
 ## The whole app
 

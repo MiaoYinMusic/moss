@@ -14,6 +14,7 @@
 | --- | --- | --- | --- |
 | `stereo` | 2 | 2 | 2 |
 | `six-pairs` | 2 2 2 2 2 2 | 相同 | 相同 |
+| `two-and-twelve` | 2 12 | 相同 | 相同 |
 | `eight-and-ten` | 8 10 | 相同 | 相同 |
 | `four-mono` | 1 1 1 1 | 相同 | 相同 |
 | `fewer-pairs` | 2 2 2 2 2 2 | 2 2 2 2 | 2 2 2 |
@@ -36,11 +37,13 @@ target/virtual-interface/interface list
 target/virtual-interface/interface remove all
 ```
 
-用完之后，用 `scripts/virtual-interface/install.sh --remove` 卸载驱动。
+用完之后，用 `scripts/virtual-interface/install.sh --remove` 卸载驱动。macOS 会在 `/Library/Preferences/Audio` 里留着每块声卡上次的设置，空文件夹 `/Library/Audio/Plug-Ins/HAL` 也会留下。
 
-`build.sh` 不覆盖已经构建好的驱动，所以每次给它一个新文件夹。`add` 插上一块声卡，`remove` 拔掉它，有程序正在录音时也可以拔。`check` 在每个采样率下比较 Core Audio 报告的内容和表格。音频服务重启之后，一块声卡都不在。我们看到 macOS 在 `add` 之后又设回声卡上次的采样率，所以需要哪个采样率，就自己设一下。
+`build.sh` 不覆盖已经构建好的驱动，所以每次给它一个新文件夹。`add` 插上一块声卡，`remove` 拔掉它，有程序正在录音时也可以拔。`check` 在每个采样率下比较 Core Audio 报告的内容和表格。音频服务重启之后，一块声卡都不在。一块都没插的时候，程序看到的音频设备和没有装驱动时一样。如果没有别的输入，macOS 会把插上的声卡设为默认输入。我们看到 macOS 在 `add` 之后又设回声卡上次的采样率，所以需要哪个采样率，就自己设一下。
 
 程序要听输入，macOS 会先问可不可以，在有人回答之前，打开输入的调用可能一直等着。看到这个问题就停下检查，不要用脚本回答。
+
+我们还见过：程序正在打开声卡的那一刻把它拔掉，macOS 会问能不能录制系统声音，在有人回答之前，那个程序一直等着。这两步之间要隔一会儿。
 
 ## 检查
 
@@ -50,9 +53,11 @@ python3 -I scripts/virtual-interface/check.py --tools target/virtual-interface \
     --hear target/release/examples/hear_inputs --table target/inputs.md
 ```
 
-`check.py` 依次插上每种排列，用 Moss 的方式打开，44.1、48、96 和 192 kHz 时缓冲区是 256 帧，48 kHz 时还试 32、64 和 1024 帧。所有通道都显示出来、都打开了，两秒里放的都是自己的音，中间没有断，才算通过。驱动没有加载时，它以状态 3 结束。
+`check.py` 依次插上每种排列，用 Moss 的方式打开，44.1、48、96 和 192 kHz 时缓冲区是 256 帧，48 kHz 时还试 32、64 和 1024 帧。所有通道都显示出来、都打开了，两秒里放的都是自己的音，和声卡放出的一样响，中间没有断，才算通过。驱动没有加载时，它以状态 3 结束。
 
 电脑忙的时候可能漏掉一个缓冲区，音就断一下。macOS 会把这件事写进日志。检查会读日志，重做这样的一轮，总共最多十次，每次多等一会儿，次数写在表格的 Tries 一列。macOS 没有解释的断点，立刻算检查失败。
+
+如果是 Moss 自己处理一个缓冲区太慢，macOS 也会漏掉缓冲区，日志里分不出这两种情况。要是很多轮都得试好几次，就紧接着用旧版本再检查一遍，比较一下。
 
 ## 检查 Moss 的界面
 

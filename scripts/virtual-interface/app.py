@@ -426,7 +426,7 @@ def buffer_size_while_open(moss, count):
 def steps(layouts):
     result = {f"meters-{shape}": (meters_step, shape, rates[48000])
               for shape, rates in layouts.items()}
-    for shape in ("six-pairs", "eight-and-ten", "four-mono"):
+    for shape in ("six-pairs", "two-and-twelve", "eight-and-ten", "four-mono"):
         result[f"record-last-{shape}"] = (record_last, shape, layouts[shape][48000])
     six_pairs = layouts["six-pairs"][48000]
     return result | {
