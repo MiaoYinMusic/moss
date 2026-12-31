@@ -81,8 +81,11 @@ struct Disk {
     /// How much it was asked for. If that is more, a flush may have failed. Then the system can
     /// have thrown away what it had not written, and the next flush says nothing about that.
     asked: u64,
-    /// What it has not confirmed cannot be read either, so nobody can write it again.
+    /// What it has not confirmed cannot be read either, so nobody can write it again. Or another
+    /// file has the name of the log now, so nobody finds this one again.
     has_lost: bool,
+    /// Where the log was when the folder was opened.
+    path: PathBuf,
     /// Of a new project: the folder and, except on macOS, the one around it, until their names
     /// are on the disk.
     folders: Vec<File>,
@@ -90,10 +93,8 @@ struct Disk {
 
 impl Disk {
     fn open(path: &Path, log: &File) -> io::Result<(Arc<Mutex<Self>>, project_file::FileId)> {
-        let own = project_file::existing(
-            &path.join(LOG),
-            project_file::options().read(true).write(true),
-        )?;
+        let path = path.join(LOG);
+        let own = project_file::existing(&path, project_file::options().read(true).write(true))?;
         let id = project_file::id_of(log)?;
         if project_file::id_of(&own)? != id {
             return Err(io::ErrorKind::ResourceBusy.into());
@@ -103,6 +104,7 @@ impl Disk {
             confirmed: 0,
             asked: 0,
             has_lost: false,
+            path,
             folders: Vec::new(),
         }));
         Ok((disk, id))
@@ -151,7 +153,12 @@ pub struct Flush {
 
 impl Flush {
     pub fn run(self) -> io::Result<()> {
-        lock_disk(&self.disk).flush(self.until)
+        let mut disk = lock_disk(&self.disk);
+        disk.has_lost = is_replaced(&disk.log, &disk.path);
+        if disk.has_lost {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        disk.flush(self.until)
     }
 }
 
@@ -1020,10 +1027,16 @@ impl ProjectFolder {
         }
     }
 
-    /// After a flush that has failed: whether the disk has lost what it refused. Then no other
-    /// flush can help, but the project that is open is still whole.
+    /// After a flush that has failed: whether the disk has lost what it refused, or another file
+    /// is there instead of the log. Then no other flush can help, but the project that is open is
+    /// still whole.
     pub fn has_lost(&self) -> bool {
         lock_disk(&self.disk).has_lost
+    }
+
+    /// Whether another file is there instead of the log. Then nobody finds what is written now.
+    pub fn is_replaced(&self) -> bool {
+        is_replaced(&self.log, &self.path.join(LOG))
     }
 
     /// Whoever had the project open before may have asked the disk and been refused. So the
@@ -1031,6 +1044,13 @@ impl ProjectFolder {
     pub fn doubt_the_disk(&self) {
         lock_disk(&self.disk).asked = self.log_length;
     }
+}
+
+/// Whether a cloud drive or a backup has put another file there. If there is none, somebody has
+/// renamed the folder, and the log is still in it.
+fn is_replaced(log: &File, path: &Path) -> bool {
+    let ids = project_file::id_at(path).and_then(|there| Ok((there, project_file::id_of(log)?)));
+    ids.is_ok_and(|(there, own)| there != own)
 }
 
 fn lock_disk(disk: &Mutex<Disk>) -> MutexGuard<'_, Disk> {

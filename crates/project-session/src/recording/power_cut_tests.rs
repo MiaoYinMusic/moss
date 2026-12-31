@@ -2246,6 +2246,27 @@ fn a_song_that_the_disk_has_damaged_can_be_kept_with_save_as() {
     assert_eq!(old.interrupted_recordings().len(), 3);
 }
 
+/// As a cloud drive or a backup does it. Whoever only closes the song would lose all since then.
+#[cfg(unix)]
+#[test]
+fn a_song_whose_log_was_replaced_says_so_with_the_next_edit() {
+    let mut rig = Rig::new("Ben");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.tick();
+    let log = rig.song().join("changes.log");
+    let older = rig.folder().join("older.log");
+    fs::copy(&log, &older).unwrap();
+    fs::rename(older, log).unwrap();
+    rig.tick();
+    assert!(told(&rig).is_empty());
+    for name in ["Lead", "Pad"] {
+        rig.edit(|e| e.rename_track(track, name)).unwrap();
+        rig.tick();
+        let told = told(&rig);
+        assert!(told.len() == 1 && told[0].contains(LOST), "{told:?}");
+    }
+}
+
 /// It asks the disk once more, and then the window can go.
 #[test]
 fn a_song_that_the_disk_has_damaged_still_closes() {

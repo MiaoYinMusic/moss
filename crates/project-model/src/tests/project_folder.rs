@@ -840,6 +840,46 @@ fn what_cannot_be_written_does_not_happen() {
     assert_eq!(*open(&path).project(), project);
 }
 
+/// As a cloud drive or a backup does it. Windows lets nobody replace a file that is open.
+#[cfg(unix)]
+#[test]
+fn a_song_whose_log_was_replaced_asks_for_save_as() {
+    let scratch = Scratch::new("replaced");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("Older").unwrap();
+    e.save().unwrap();
+    let older = scratch.0.join("older.log");
+    fs::copy(path.join("changes.log"), &older).unwrap();
+    e.rename_project("Newer").unwrap();
+    fs::rename(&older, path.join("changes.log")).unwrap();
+
+    let error = e.save().unwrap_err();
+    assert!(matches!(error, EditError::Unreadable(_)), "{error}");
+    assert!(e.folder().unwrap().has_lost());
+    assert_eq!(e.project().name(), "Newer");
+    let copy = scratch.0.join("Copy.moss");
+    e.save_as(&copy).unwrap();
+    e.rename_project("After").unwrap();
+    e.save().unwrap();
+    drop(e);
+    assert_eq!(open(&copy).project().name(), "After");
+    assert_eq!(open(&path).project().name(), "Older");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_song_whose_folder_was_renamed_is_still_saved() {
+    let scratch = Scratch::new("renamed");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let new = scratch.0.join("New.moss");
+    fs::rename(scratch.project(), &new).unwrap();
+    e.rename_project("Kept").unwrap();
+    e.save().unwrap();
+    drop(e);
+    assert_eq!(open(&new).project().name(), "Kept");
+}
+
 /// After an error, the system can have thrown away what it could not write, and the next flush
 /// says nothing about that.
 #[test]

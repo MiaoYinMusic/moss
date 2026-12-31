@@ -221,16 +221,28 @@ impl SafetyCopies {
         found
     }
 
-    /// Remembers how long the new edits wait.
-    fn look_for_edits(&mut self, core: &Core) {
+    /// Remembers how long the new edits wait. Says it if nobody will find them.
+    fn look_for_edits(&mut self, core: &mut Core) {
         let edits = core.editor.outgoing();
         let seen = |edit: &moss_project_model::Change| Some(edit.id) == self.newest;
         let new = edits.iter().rposition(seen).map_or(0, |place| place + 1);
-        if let Some(new) = edits.get(new) {
+        let new = edits.get(new);
+        if let Some(new) = new {
             let until = core.engine.host_time() + host_time_from_nanos(LONGEST_NANOS);
             self.waiting.push_back((new.id, until));
         }
+        let has_new = new.is_some();
         self.newest = edits.last().map(|edit| edit.id);
+        if has_new && core.editor.folder().is_some_and(ProjectFolder::is_replaced) {
+            self.tell_loss(core);
+        }
+    }
+
+    fn tell_loss(&mut self, core: &mut Core) {
+        if !std::mem::replace(&mut self.has_told_loss, true) {
+            let lost = EditError::Unreadable(io::ErrorKind::InvalidData.into());
+            core.notice(SessionError::from(lost).to_string());
+        }
     }
 
     /// The disk has just confirmed the log for somebody else, so nobody waits for the next try.
@@ -361,10 +373,7 @@ impl SafetyCopies {
                 self.again_at = Some(now + pause.min(most));
                 let has_lost = core.editor.folder().is_some_and(ProjectFolder::has_lost);
                 if has_lost {
-                    if !std::mem::replace(&mut self.has_told_loss, true) {
-                        let lost = EditError::Unreadable(io::ErrorKind::InvalidData.into());
-                        core.notice(SessionError::from(lost).to_string());
-                    }
+                    self.tell_loss(core);
                 } else if is_about_a_take && !std::mem::replace(&mut self.has_told_refusal, true) {
                     core.notice(
                         "The disk did not confirm the last recording. Moss tries again. Check \
