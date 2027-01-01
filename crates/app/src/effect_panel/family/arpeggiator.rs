@@ -545,6 +545,7 @@ fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
         name: n!("Lane"),
         names: lanes().map(Into::into).to_vec(),
         chosen: open.lane as usize,
+        signs: &[],
         dots: &panel.own::<Arpeggio>(cx).told.drawn,
         hands: &with_hands,
     };

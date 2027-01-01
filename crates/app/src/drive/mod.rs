@@ -517,6 +517,7 @@ enum Action<'a> {
     Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
     Motion(&'a str),
+    NewSampler,
     Midi(u8, u8),
     Size(Position),
     FullScreen,
@@ -693,6 +694,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             ensure!(is_known, "Use motion on, motion reduced or motion off.");
             Action::Motion(kind)
         }
+        "new-sampler" => Action::NewSampler,
         "midi" => {
             let (key, velocity): (u8, u8) = (word(&mut line)?.parse()?, word(&mut line)?.parse()?);
             ensure!(
@@ -1142,6 +1144,7 @@ impl Driver {
                 }
                 cx.set_reduce_motion(kind != "on");
             }),
+            Action::NewSampler => crate::effect_panel::open_the_new_sampler(),
             Action::Midi(key, velocity) => cx.update(|cx| {
                 let workspace = application::project(cx).context("Open a project first.")?;
                 let session = workspace.read(cx).session();

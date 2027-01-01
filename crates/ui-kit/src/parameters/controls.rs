@@ -38,6 +38,11 @@ pub trait Handle: 'static {
         true
     }
     fn drag(&self) -> Box<Movement>;
+    /// What the hand does instead if it has pressed with Option. Without that such a press sets the
+    /// numbers back.
+    fn other_drag(&self) -> Option<Box<Movement>> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -83,7 +88,11 @@ impl Parameters {
         // These go from item to item. A press on any other choice opens its list.
         let is_pulled = matches!(&target, Target::Ring(_) | Target::Handle(_));
         let ring_choice = matches!(&target, Target::Ring(_)) && p.items().is_some();
-        if e.modifiers.alt {
+        let other = match &target {
+            Target::Handle(h) if e.modifiers.alt => h.other_drag(),
+            _ => None,
+        };
+        if e.modifiers.alt && other.is_none() {
             let ids = match target {
                 Target::Handle(h) => h.ids().to_vec(),
                 _ => vec![id],
@@ -109,7 +118,7 @@ impl Parameters {
                 _ => [Some(id), None],
             };
             let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
-                (Some(h.key()), h.held(), h.drag())
+                (Some(h.key()), h.held(), other.unwrap_or_else(|| h.drag()))
             } else {
                 // A choice goes from item to item of its menu, wherever their values are.
                 let last = p.items().map(|items| (items.len() - 1) as f64);
@@ -655,13 +664,27 @@ impl Parameters {
     /// A face for each item of a choice, which a press chooses. The chosen one is the stop for Tab.
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
+        self.each_item_of(frame, id, usize::MAX, face)
+    }
+
+    /// The same for the first `count` items. A later one is there only while it is chosen, such as
+    /// one that says what other numbers have made and that nobody can choose.
+    pub fn each_item_of(
+        &self,
+        frame: Div,
+        id: u16,
+        count: usize,
+        face: impl Fn(&'static str, bool) -> Div,
+    ) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
         if !self.is_asked() {
             self.stops.rows.borrow_mut().insert(id);
         }
         let p = self.parameter(id);
         let open = p.item(self.value(id));
-        frame.children(items.iter().enumerate().map(|(i, &label)| {
+        let items = items.iter().enumerate();
+        let items = items.filter(|(i, _)| *i < count || *i == open);
+        frame.children(items.map(|(i, &label)| {
             let label = text::item_of(p, label);
             self.target(face(label, open == i), Target::Tab(id, i))
         }))
