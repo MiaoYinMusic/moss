@@ -4,7 +4,7 @@ use super::*;
 use crate::effect_panel::pull::Pull;
 use drawing::{Shape, edged, filled, ringed_spot};
 use gpui::{FontWeight, linear_color_stop, linear_gradient, rgb, rgba};
-use look::{DIM, GREEN, INK, SILVER};
+use look::{GREEN, INK, SILVER};
 use midi::{GRID, PALE, STRONG, Sheet, between_greens, says_keys};
 use parts::notes::ALL;
 use parts::tags::{Side, names};
@@ -115,24 +115,11 @@ fn history(shapes: &mut Vec<Shape>, sheet: Sheet, pairs: &[Pair], on: bool) {
         let color = between_greens(n as f32 / (KEPT - 1) as f32, on);
         let bar = output_bar(n, pair);
         if pair.inside {
-            shapes.extend(column(sheet, bar, color));
+            shapes.extend(sheet.column(bar, color));
         } else {
-            shapes.extend(outline(sheet, bar, color));
+            shapes.extend(sheet.outline(bar, color));
         }
     }
-}
-
-fn outline(sheet: Sheet, (x, y, w, h): Frame, color: Hsla) -> impl Iterator<Item = Shape> {
-    let right = x + w;
-    let foot = y + h;
-    [
-        ((x, y), (right, y)),
-        ((x, y), (x, foot)),
-        ((right, y), (right, foot)),
-        ((x, foot), (right, foot)),
-    ]
-    .into_iter()
-    .filter_map(move |(a, b)| sheet.line(&[a, b], 1., color))
 }
 
 fn input_bar(n: usize, pair: Pair) -> Frame {
@@ -159,7 +146,7 @@ pub(super) fn playing(pair: Option<Pair>) -> Picture {
             let mut shapes: Vec<_> = if pair.inside {
                 sheet.bar(bar, 1., color).into_iter().collect()
             } else {
-                outline(sheet, bar, color).collect()
+                sheet.outline(bar, color).collect()
             };
             let (x, y) = curve_point(pair.input, pair.output);
             shapes.extend(ringed_spot(sheet.at(x, y), 4., 1.5, color));
@@ -177,19 +164,6 @@ pub(super) fn output_bar(n: usize, pair: Pair) -> Frame {
 pub(super) fn limit_dot(n: usize, pair: Pair, limits: [u8; 2]) -> Option<(f32, f32)> {
     let (x, top, wide, _) = output_bar(n, pair);
     (pair.inside && limits.contains(&pair.output)).then_some((x + wide * 0.5, top))
-}
-
-fn column(sheet: Sheet, at: Frame, color: Hsla) -> impl Iterator<Item = Shape> {
-    let fade = linear_gradient(
-        180.,
-        linear_color_stop(color.opacity(0.8), 0.),
-        linear_color_stop(color.opacity(0.19), 1.),
-    );
-    let (x, y, w, h) = at;
-    sheet
-        .bar(at, 1., fade)
-        .into_iter()
-        .chain(sheet.bar((x, y, w, h.min(2.)), 1., color))
 }
 
 fn wedge(sheet: Sheet, path: &[(f32, f32)], on: bool) -> Option<Shape> {
@@ -276,7 +250,7 @@ pub(super) fn histogram(pairs: &[Pair], on: bool, (x, y, ..): Frame) -> Picture 
             for (n, count) in bins.into_iter().enumerate().filter(|&(_, count)| count > 0) {
                 let height = 27. * f32::from(count) / peak;
                 let frame = (3. + n as f32 * step, 32. - height, step - 1., height);
-                shapes.extend(column(sheet, frame, green));
+                shapes.extend(sheet.column(frame, green));
             }
             shapes
         }),
@@ -284,48 +258,11 @@ pub(super) fn histogram(pairs: &[Pair], on: bool, (x, y, ..): Frame) -> Picture 
 }
 
 pub(super) fn axis_words() -> Vec<(Frame, Div)> {
-    MARKS
-        .into_iter()
-        .map(|v| {
-            let at = (14., velocity_y(v) - 8., 24., 16.);
-            let label = div()
-                .text_right()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(DIM))
-                .child(v.to_string());
-            (at, label)
-        })
-        .collect()
+    midi::velocity_words(&MARKS, 38., velocity_y)
 }
 
 pub(super) fn legends(on: bool) -> [(Frame, Div); 2] {
-    let legend = |x, width, name, color: Hsla, ink: Hsla| {
-        let sign = div()
-            .w(px(width))
-            .h(px(10.))
-            .rounded(px(1.))
-            .flex_none()
-            .bg(color);
-        let at = (x, AXIS - 9., 62., 18.);
-        let word = div()
-            .h_full()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .whitespace_nowrap()
-            .text_size(px(11.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ink)
-            .child(sign)
-            .child(name);
-        (at, word)
-    };
-    [
-        legend(46., 2., t!("Input"), rgb(SILVER).into(), rgb(INK).into()),
-        legend(110., 8., t!("Output"), signal(on, GREEN), signal(on, PALE)),
-    ]
+    midi::legends(AXIS, on)
 }
 
 pub(super) fn keys(state: State, keys: &[u8], inside: bool) -> (Frame, Div) {

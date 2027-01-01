@@ -5,7 +5,10 @@ use super::*;
 use crate::effect_panel::instrument::named;
 use crate::widgets::parameters::Press;
 use drawing::{Shape, on_edges, rounded, straight, whole};
-use gpui::{Background, FocusHandle, FontWeight, KeyDownEvent, RenderOnce, rgb};
+use gpui::{
+    Background, FocusHandle, FontWeight, KeyDownEvent, RenderOnce, linear_color_stop,
+    linear_gradient, rgb,
+};
 use look::INK;
 use parts::notes::{Keys, Touch};
 use parts::placed;
@@ -96,6 +99,118 @@ impl Sheet {
         let points: Vec<_> = points.iter().map(|&(x, y)| self.at(x, y)).collect();
         straight(&points, width, color)
     }
+
+    /// What a note does, as high as it is loud: bright at its head and fading to its foot.
+    pub fn column(self, at: Frame, color: Hsla) -> impl Iterator<Item = Shape> {
+        let fade = linear_gradient(
+            180.,
+            linear_color_stop(color.opacity(0.8), 0.),
+            linear_color_stop(color.opacity(0.19), 1.),
+        );
+        let (x, y, w, h) = at;
+        self.bar(at, 1., fade)
+            .into_iter()
+            .chain(self.bar((x, y, w, h.min(2.)), 1., color))
+    }
+
+    /// The same of a note that does not sound, or that passes through.
+    pub fn outline(self, (x, y, w, h): Frame, color: Hsla) -> impl Iterator<Item = Shape> {
+        let right = x + w;
+        let foot = y + h;
+        [
+            ((x, y), (right, y)),
+            ((x, y), (x, foot)),
+            ((right, y), (right, foot)),
+            ((x, foot), (right, foot)),
+        ]
+        .into_iter()
+        .filter_map(move |(a, b)| self.line(&[a, b], 1., color))
+    }
+}
+
+/// What has become of one of sixteen notes.
+#[cfg(any(test, feature = "capture"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cell {
+    Sounds,
+    /// By chance, or because no key has its pitch.
+    LeftOut,
+    Empty,
+}
+
+/// The small picture of a card: sixteen notes in two rows.
+#[cfg(any(test, feature = "capture"))]
+pub(super) fn cells(b: Rect, cells: &[Cell; 16], on: bool) -> Vec<Shape> {
+    const STEP: f32 = 54. / 8.;
+    let sheet = Sheet::new(b, (0., 0., 60., 36.), 60.);
+    let mut shapes: Vec<_> = look::ground(b).into_iter().collect();
+    for (n, cell) in cells.iter().enumerate() {
+        let (column, row) = ((n % 8) as f32, (n / 8) as f32);
+        let at = (3. + column * STEP, 5. + row * 15., STEP - 2., 10.);
+        let color = between_greens(n as f32 / 15., on);
+        match cell {
+            Cell::Sounds => shapes.extend(sheet.bar(at, 1., color)),
+            Cell::LeftOut => {
+                let b = on_edges(sheet.rect(at));
+                shapes.extend(drawing::rounded_line(b, 1., 1., color));
+            }
+            Cell::Empty => shapes.extend(sheet.bar(at, 1., rgb(0x242627))),
+        }
+    }
+    shapes
+}
+
+/// The numbers of a scale of velocities, which end at `right`. `y` says where each stands.
+pub(super) fn velocity_words(marks: &[u8], right: f32, y: impl Fn(u8) -> f32) -> Vec<(Frame, Div)> {
+    marks
+        .iter()
+        .map(|&velocity| {
+            let at = (right - 24., y(velocity) - 8., 24., 16.);
+            let label = div()
+                .text_right()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(look::DIM))
+                .child(velocity.to_string());
+            (at, label)
+        })
+        .collect()
+}
+
+/// Which bars are what comes in, and which are what goes out.
+pub(super) fn legends(y: f32, on: bool) -> [(Frame, Div); 2] {
+    let legend = |x, width, name, color: Hsla, ink: Hsla| {
+        let sign = div()
+            .w(px(width))
+            .h(px(10.))
+            .rounded(px(1.))
+            .flex_none()
+            .bg(color);
+        let word = div()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .whitespace_nowrap()
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink)
+            .child(sign)
+            .child(name);
+        ((x, y - 9., 62., 18.), word)
+    };
+    let (green, pale) = (look::signal(on, look::GREEN), look::signal(on, PALE));
+    [
+        legend(
+            46.,
+            2.,
+            t!("Input"),
+            rgb(look::SILVER).into(),
+            rgb(INK).into(),
+        ),
+        legend(110., 8., t!("Output"), green, pale),
+    ]
 }
 
 /// The middle of a key in the window, also of one that has no room there.
