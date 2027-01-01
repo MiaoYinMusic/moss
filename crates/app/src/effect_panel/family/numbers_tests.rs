@@ -302,6 +302,82 @@ fn a_menu_that_stands_for_two_knobs_turns_both_in_one_step(cx: &mut TestAppConte
     assert_eq!(numbers(cx, &panels), [(MENU, 3.)].into());
 }
 
+/// Its Fade is that of the first sample, and its Reverse has nothing in between.
+static SAMPLE: Family = Family {
+    stage: |panel, _, cx| fields(panel, &FADE, cx),
+    notes: |_| BTreeMap::new(),
+    own: Some(Own {
+        parameters: || &OF_SAMPLE,
+        values: |shown| {
+            let zone = shown.data.zones[0].zone;
+            let fade = zone.crossfade as f64;
+            [(1, fade), (2, f64::from(u8::from(zone.reverse)))].into()
+        },
+        turn: |numbers, shown| {
+            let ZoneView { id, mut zone, .. } = shown.data.zones[0];
+            let reverse = numbers[&2] != 0.;
+            if reverse != zone.reverse {
+                zone.reverse = reverse;
+                return Turned::Once(PanelEvent::Zone(id, zone));
+            }
+            zone.crossfade = numbers[&1] as u64;
+            Turned::Zone(id, zone)
+        },
+    }),
+    ..CHORD
+};
+const FADE: [u16; 2] = [1, 2];
+static OF_SAMPLE: [Parameter; 2] = [
+    Parameter::new(
+        1,
+        "Fade",
+        Kind::Range {
+            min: 0.,
+            mid: 500.,
+            max: 1000.,
+            unit: Unit::Factor,
+        },
+        0.,
+    ),
+    Parameter::new(2, "Reverse", Kind::Switch, 0.),
+];
+
+#[gpui::test]
+fn a_number_of_a_sample_is_heard_before_it_is_written(cx: &mut TestAppContext) {
+    let mut song = data(MidiEffect::Chord, &[]);
+    song.zones = vec![own_tests::zone()];
+    let id = song.zones[0].id;
+    let (panels, cx) = open(cx, song, &SAMPLE);
+    let mut events = cx.events(&panels);
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let at = center(cx, "knob-1");
+    let pull = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(at, left, none);
+        cx.simulate_mouse_move(at - point(px(0.), px(20.)), left, none);
+    };
+    pull(cx);
+    let Ok(PanelEvent::HoldZone(held, zone)) = events.try_recv() else {
+        panic!("one hears it");
+    };
+    assert!(held == id && zone.crossfade > 0);
+    cx.simulate_mouse_up(at, left, none);
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Zone(id, zone));
+
+    pull(cx);
+    assert!(matches!(events.try_recv(), Ok(PanelEvent::HoldZone(..))));
+    assert!(panels.update(cx, |panels, cx| panels.escape(cx)));
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::DropZones);
+    cx.simulate_mouse_up(at, left, none);
+    assert!(events.try_recv().is_err());
+
+    let reverse = center(cx, "knob-2");
+    cx.simulate_click(reverse, none);
+    let Ok(PanelEvent::Zone(_, zone)) = events.try_recv() else {
+        panic!("one step");
+    };
+    assert!(zone.reverse && events.try_recv().is_err());
+}
+
 #[gpui::test]
 fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestAppContext) {
     static CARD: Card = Card {

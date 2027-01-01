@@ -327,6 +327,9 @@ msgstr "添加 {n} 个音符"
 msgid "Add {n} Tempo Points"
 msgstr "添加 {n} 个速度点"
 
+msgid "Add “{name}” as a new sample"
+msgstr "将“{name}”添加为新采样"
+
 msgid "Added by {agent}"
 msgstr "由 {agent} 添加"
 
@@ -335,6 +338,9 @@ msgstr "已添加 {address}。要共享项目，请在项目窗口中点按“�
 
 msgid "Added {address}. To use it, choose it above."
 msgstr "已添加 {address}。要使用它，请在上方选取。"
+
+msgid "After Release"
+msgstr "释音后"
 
 msgid "After installing a plug-in, scan for new plug-ins."
 msgstr "安装插件后，请扫描新插件。"
@@ -432,9 +438,6 @@ msgstr "振幅延音"
 
 msgid "An LFO can have 16 points. Remove one with a right-click first."
 msgstr "一个 LFO 最多有 16 个点。请先右键点按一个点来移除它。"
-
-msgid "An agent is importing a file or listening to samples. Try again when that is done."
-msgstr "有智能体正在导入文件或分析采样。请在完成后再试一次。"
 
 msgid "An established connection was aborted by the software in your host machine. (os error {n})"
 msgstr "连接中断了（错误 {n}）"
@@ -947,6 +950,9 @@ msgstr "总线"
 msgid "Busy hi-hats and arpeggios"
 msgstr "太密的踏钹和琶音"
 
+msgid "By Hand"
+msgstr "手动"
+
 msgid "By hand"
 msgstr "手动"
 
@@ -1341,6 +1347,9 @@ msgstr "专用组"
 msgid "Choose"
 msgstr "选取"
 
+msgid "Choose Another File…"
+msgstr "选取其他文件…"
+
 msgid "Choose Installed or Moss above, then click the star of a plug-in to add it."
 msgstr "请在上方选取“已安装”或“Moss”，然后点按插件的星标，就能添加。"
 
@@ -1547,6 +1556,9 @@ msgstr "点按插件旁的星标，把它添加到这里。"
 
 msgid "Click the star of a preset to add it here."
 msgstr "点按预置旁的星标，把它添加到这里。"
+
+msgid "Click the wave to split"
+msgstr "点按波形以切分"
 
 msgid "Click to end"
 msgstr "点按以结束"
@@ -1915,6 +1927,9 @@ msgstr "自定义"
 
 msgid "Cut"
 msgstr "剪切"
+
+msgid "Cut By"
+msgstr "切分方式"
 
 msgid "Cut Notes"
 msgstr "剪切音符"
@@ -2618,6 +2633,9 @@ msgstr "包络 3"
 msgid "Env Depth"
 msgstr "包络深度"
 
+msgid "Env Depth Is Zero"
+msgstr "包络深度为零"
+
 msgid "Equal"
 msgstr "等分"
 
@@ -2841,6 +2859,9 @@ msgstr "滤音器衰减"
 msgid "Filter Envelope"
 msgstr "滤音器包络"
 
+msgid "Filter Is Off"
+msgstr "滤音器已关闭"
+
 msgid "Filter Release"
 msgstr "滤音器释音"
 
@@ -2955,6 +2976,9 @@ msgstr "跟随速度"
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
+msgid "For One Shot and Slice"
+msgstr "单次和切片时有效"
+
 msgid "For {agent}: This has happened to {n} of its edits in all. {agent} gets the whole list when it goes on."
 msgstr "给 {agent} 的消息：它一共有 {n} 个编辑遇到了这种情况。{agent} 继续工作时会收到完整的列表。"
 
@@ -2972,6 +2996,13 @@ msgstr "格式"
 
 msgid "Forward"
 msgstr "前进"
+
+msgctxt "direction"
+msgid "Forward"
+msgstr "正向"
+
+msgid "Forward Loop Only"
+msgstr "仅正向循环可用"
 
 msgctxt "preset"
 msgid "Found Riff"
@@ -3048,6 +3079,9 @@ msgstr "噪声门"
 msgctxt "search"
 msgid "Gate"
 msgstr "噪声门 门限"
+
+msgid "Gate Is Off"
+msgstr "门控已关闭"
 
 msgctxt "preset"
 msgid "Gated Hall"
@@ -3714,6 +3748,9 @@ msgstr "6月"
 msgid "Keep Edit"
 msgstr "保留编辑"
 
+msgid "Keep Looping"
+msgstr "保持循环"
+
 msgid "Keep Recording"
 msgstr "保留录音"
 
@@ -4140,8 +4177,14 @@ msgstr "提前"
 msgid "Loop"
 msgstr "循环"
 
+msgid "Loop End"
+msgstr "循环结束"
+
 msgid "Loop In"
 msgstr "循环开始"
+
+msgid "Loop Is Off"
+msgstr "循环已关闭"
 
 msgid "Loop Out"
 msgstr "循环结束"
@@ -4155,6 +4198,9 @@ msgstr "循环片段"
 
 msgid "Loop Regions"
 msgstr "循环片段"
+
+msgid "Loop Start"
+msgstr "循环开始"
 
 msgid "Loops from an old sampler"
 msgstr "老采样器的鼓循环"
@@ -4373,6 +4419,9 @@ msgstr "按音高映射"
 
 msgid "Map from C1"
 msgstr "从 C1 映射"
+
+msgid "Mapping"
+msgstr "映射"
 
 msgctxt "month"
 msgid "Mar"
@@ -4828,6 +4877,9 @@ msgstr "Moss 忽略了这个项目文件夹中未完成的导入。如果需要�
 
 msgid "Moss is already writing that file. Choose another name."
 msgstr "Moss 已经在写入那个文件。请换一个名称。"
+
+msgid "Moss is importing a file or listening to samples. Try again when that is done."
+msgstr "Moss 正在导入文件或分析采样。请在完成后再试一次。"
 
 msgid "Moss is running already with the profile in {path}. Use that window, or start a second Moss with --profile and another folder."
 msgstr "Moss 已经在使用 {path} 这个配置文件夹运行。请使用那个窗口，或用 --profile 加上另一个文件夹启动第二个 Moss。"
@@ -6045,6 +6097,9 @@ msgstr "人声下面的背景音"
 msgid "Pads whose echoes become a room"
 msgstr "铺底的回声化成一个房间"
 
+msgid "Page"
+msgstr "页面"
+
 msgid "Pan"
 msgstr "声像"
 
@@ -6278,6 +6333,10 @@ msgstr "金属板"
 msgid "Play"
 msgstr "播放"
 
+msgctxt "tile"
+msgid "Play"
+msgstr "演奏"
+
 msgid "Play Alone"
 msgstr "单独播放"
 
@@ -6295,6 +6354,9 @@ msgstr "已打开“一起播放”"
 
 msgid "Play Together works only in Main. You are in “{alternative}”."
 msgstr "“一起播放”只能在主版本中使用。你在“{alternative}”中。"
+
+msgid "Play a Key…"
+msgstr "请按一个键…"
 
 msgid "Play a key…"
 msgstr "弹一个键…"
@@ -6316,6 +6378,9 @@ msgstr "播放或停止所选音频文件"
 
 msgid "Play the part first."
 msgstr "请先播放这一段。"
+
+msgid "Play to End"
+msgstr "播放到结尾"
 
 msgid "Play together after this recording"
 msgstr "录完后一起播放"
@@ -6892,6 +6957,9 @@ msgstr "重复"
 
 msgid "Replace"
 msgstr "替换"
+
+msgid "Replace Sample"
+msgstr "替换采样"
 
 msgid "Replace the linked file with a private copy."
 msgstr "请将链接的文件换成单独的副本。"
@@ -7729,6 +7797,9 @@ msgstr "在 Flex 标记处切片"
 
 msgid "Slice at Transient Markers"
 msgstr "在瞬变标记处切片"
+
+msgid "Slice {n} of {count}, {key}"
+msgstr "第 {n} 个切片，共 {count} 个，{key}"
 
 msgid "Slices on the keys"
 msgstr "把切片放到琴键上"
@@ -9436,6 +9507,10 @@ msgstr "工具"
 msgid "Track"
 msgstr "轨道"
 
+msgctxt "filter"
+msgid "Track"
+msgstr "跟踪"
+
 msgid "Track Color…"
 msgstr "轨道颜色…"
 
@@ -10072,6 +10147,9 @@ msgstr "白键"
 msgctxt "preset"
 msgid "Whole Hits"
 msgstr "完整击声"
+
+msgid "Whole Sample"
+msgstr "完整采样"
 
 msgid "Whole Song"
 msgstr "整首歌"
@@ -12023,6 +12101,9 @@ msgstr[0] "{n} 个输入"
 msgid "{n} late plug-in block"
 msgid_plural "{n} late plug-in blocks"
 msgstr[0] "插件处理超时 {n} 块"
+
+msgid "{n} of {count}"
+msgstr "{n} / {count}"
 
 msgid "{n} plug-in"
 msgid_plural "{n} plug-ins"

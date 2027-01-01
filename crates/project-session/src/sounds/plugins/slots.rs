@@ -18,6 +18,7 @@ use super::live_instance::{Event, Leaving, Live, Phase};
 use super::processor_connection::{ProcessorConnection, places};
 use super::state_saver::PluginStateSaver;
 use crate::effects::knobs_of;
+use crate::sounds::held_zones::HeldZones;
 use crate::sounds::{SlotState, SlotStatus};
 use crate::state::{Core, key_of};
 use crate::{SAMPLE_RATE, SessionError};
@@ -36,6 +37,7 @@ const _: () = assert!(EFFECTS == moss_project_model::Editor::MAX_AUDIO_EFFECTS);
 #[derive(Default)]
 pub(in crate::sounds) struct Slots {
     pub revision: u64,
+    pub held_zones: HeldZones,
     stats: RefCell<BTreeMap<moss_plugin_host::PluginId, Stats>>,
     late_by_track: BTreeMap<TrackId, Arc<AtomicU64>>,
     pub(in crate::sounds) unset_at_open: BTreeSet<SlotId>,
@@ -108,19 +110,9 @@ impl Slots {
             });
             core.changed.slots.extend(turned.map(|(slot, _)| *slot));
             self.enter_frozen_builds(core);
-            for live in &mut self.live {
-                if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
-                    continue;
-                }
-                let samples = files.samples_for(core.editor.project().sounds(live.slot));
-                if !(samples.iter().map(|s| s.0)).eq(live.samples.iter().map(|s| s.0)) {
-                    // Notes of the other zones go on.
-                    if let Some(own) = &live.own {
-                        own.controls.set_samples(samples.clone());
-                    }
-                    live.samples = samples;
-                }
-            }
+        }
+        if std::mem::take(&mut self.held_zones.is_new) || look {
+            self.follow_zones(core.editor.project(), files);
         }
         self.start_next(core, now);
         self.ask_for_first(core, need);
@@ -353,6 +345,24 @@ impl Slots {
         for (slot, build) in new.collect::<Vec<_>>() {
             // The next look tries it again.
             let _ = core.editor.set_plugin_build(slot, Some(build));
+        }
+    }
+
+    /// The Samplers play the zones of the song, and those in a hand as it has them.
+    fn follow_zones(&mut self, project: &Project, files: &crate::sounds::Files) {
+        for live in &mut self.live {
+            if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
+                continue;
+            }
+            let held = self.held_zones.of(live.slot);
+            let samples = files.samples_for(project.sounds_with(live.slot, held));
+            if !(samples.iter().map(|s| s.0)).eq(live.samples.iter().map(|s| s.0)) {
+                // Notes of the other zones go on.
+                if let Some(own) = &live.own {
+                    own.controls.set_samples(samples.clone());
+                }
+                live.samples = samples;
+            }
         }
     }
 

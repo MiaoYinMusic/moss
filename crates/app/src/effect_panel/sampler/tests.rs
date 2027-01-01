@@ -1,0 +1,994 @@
+use super::controls::{AFTER, CROSSFADE, LOOP, REVERSE};
+use super::example::{one_hit, samples, second};
+use super::tiles::{Amp, Filter};
+use super::*;
+use crate::effect_panel::family::example::tests::open_example;
+use crate::effect_panel::family::homes::{self, Look};
+use crate::effect_panel::family::tests::key;
+use crate::effect_panel::tests::{center, click, name_in_focus};
+use crate::ui_tests::automation::in_each_language;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use moss_audio_engine::Transport;
+use moss_project_model::{FileHash, Sound as Recording, Zone};
+use moss_project_session::{LoopWay, sampler::preview};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
+
+const FACE: Face = Face::Instrument(Instrument::Sampler);
+pub(super) const SIZES: [Layout; 2] = [LARGE, LOW];
+const SLOT: u128 = 7;
+
+type Told = Rc<RefCell<Vec<PanelEvent>>>;
+
+fn leaked(name: impl Into<String>) -> &'static str {
+    String::leak(name.into())
+}
+
+/// The window with the samples of the example.
+pub(super) struct Stand {
+    pub(super) panels: Entity<Panels>,
+    pub(super) data: PanelData,
+    pub(super) told: Told,
+}
+
+impl Stand {
+    pub(super) fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
+        let (panels, cx) = open_example(cx, FACE, &SAMPLER);
+        // An open tile is there at once.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
+        cx.update(|w, _| w.activate_window());
+        let data = cx.read(|cx| {
+            panels
+                .read(cx)
+                .get(SLOT)
+                .unwrap()
+                .panel
+                .read(cx)
+                .data
+                .clone()
+        });
+        let told = Told::default();
+        let keep = told.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panels, move |_, event: &PanelEvent, _| {
+                keep.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        let mut stand = Self { panels, data, told };
+        stand.change(cx, samples);
+        stand.show(cx, second(None));
+        (stand, cx)
+    }
+
+    pub(super) fn panel(&self, cx: &VisualTestContext) -> Entity<Panel> {
+        cx.read(|cx| self.panels.read(cx).get(SLOT).unwrap().panel.clone())
+    }
+
+    pub(super) fn read<R>(
+        &self,
+        cx: &VisualTestContext,
+        read: impl FnOnce(&Panel, &App) -> R,
+    ) -> R {
+        let panel = self.panel(cx);
+        cx.read(|cx| read(panel.read(cx), cx))
+    }
+
+    /// The song is different now.
+    pub(super) fn change(
+        &mut self,
+        cx: &mut VisualTestContext,
+        change: impl FnOnce(&mut PanelData),
+    ) {
+        change(&mut self.data);
+        let data = vec![self.data.clone()];
+        (self.panels).update(cx, |panels, cx| panels.set_data(data, cx));
+        paint(cx);
+    }
+
+    pub(super) fn set(&mut self, cx: &mut VisualTestContext, values: &[(u16, f64)]) {
+        self.change(cx, |data| data.values.extend(values.iter().copied()));
+    }
+
+    pub(super) fn show(&self, cx: &mut VisualTestContext, open: Open) {
+        self.panel(cx).update(cx, |panel, cx| panel.show(open, cx));
+        paint(cx);
+    }
+
+    pub(super) fn open(&self, cx: &VisualTestContext) -> Open {
+        self.read(cx, |panel, _| panel.open)
+    }
+
+    pub(super) fn panel_value(&self, id: u16, cx: &VisualTestContext) -> f64 {
+        self.read(cx, |panel, cx| panel.value(id, cx))
+    }
+
+    pub(super) fn own_value(&self, id: u16, cx: &VisualTestContext) -> f64 {
+        self.read(cx, |panel, cx| panel.numbers(cx).value(id))
+    }
+
+    pub(super) fn told(&self) -> Vec<PanelEvent> {
+        self.told.take()
+    }
+
+    pub(super) fn give_to_anna(&self, ids: &[u16], cx: &mut VisualTestContext) {
+        let hands = ids.iter().map(|id| ((SLOT, *id), "Anna".into())).collect();
+        (self.panels).update(cx, |panels, cx| panels.set_hands(hands, cx));
+        paint(cx);
+    }
+}
+
+pub(super) fn paint(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+}
+
+pub(super) fn place(cx: &mut VisualTestContext, name: impl Into<String>) -> Option<Rect> {
+    cx.debug_bounds(leaked(name))
+}
+
+/// Presses there, moves and keeps the button down.
+pub(super) fn pull(cx: &mut VisualTestContext, from: Pos, by: (f32, f32)) -> Pos {
+    let to = from + point(px(by.0), px(by.1));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    to
+}
+
+pub(super) fn let_go(cx: &mut VisualTestContext, at: Pos) {
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+}
+
+/// Those of the pages Mapping and Modulation. Whoever gives one of them a home takes it away here.
+const OF_THE_OTHER_PAGES: &[u16] = &[
+    2048, 2055, 2056, 2057, 2058, 2060, 2061, 2062, 2063, 2064, 2065, 2070, 2071, 2072, 2073, 2074,
+    2075, 7000, 7001, 7002, 7003, 7004, 7010, 7011, 7012, 7013, 7014, 7020, 7021, 7022, 7023, 7024,
+    7030, 7031, 7032, 7033, 7040, 7041, 7042, 7044, 7052, 7053, 7060, 7061, 7062, 7064, 7070, 7071,
+    7072,
+];
+
+#[gpui::test]
+fn every_number_has_one_home(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
+    let look = |open, values, data| Look {
+        open,
+        values,
+        data: Some(data),
+        then: None,
+    };
+    let mut looks: Vec<_> = [None, Some(0), Some(1), Some(2), Some(3)]
+        .map(|part| look(second(part), &[][..], samples as fn(&mut PanelData)))
+        .into();
+    looks.push(look(second(None), &[(MODE, ONE_SHOT)], samples));
+    // The ends and the loop are one stop, and so are the slices.
+    type Then = fn(&mut Panel, &mut Context<Panel>);
+    let choose: [Then; 3] = [
+        |panel, cx| {
+            panel.tell(cx, |own: &mut live::Sounding| {
+                own.end.set(controls::LOOP_START)
+            })
+        },
+        |panel, cx| {
+            panel.tell(cx, |own: &mut live::Sounding| {
+                own.end.set(controls::LOOP_END)
+            })
+        },
+        |panel, cx| panel.tell(cx, |own: &mut live::Sounding| own.end.set(controls::END)),
+    ];
+    let of_samples = look(second(None), &[], samples);
+    looks.extend(choose.map(|then| Look {
+        then: Some(then),
+        ..of_samples
+    }));
+    let of_slices = look(example::open(5), &[], example::slices);
+    fn cut(panel: &mut Panel, line: usize, cx: &mut Context<Panel>) {
+        panel.tell(cx, |own: &mut live::Sounding| own.cutting.choose(line));
+        panel.sync_numbers(cx);
+    }
+    let cut: [Then; 4] = [
+        |panel, cx| cut(panel, 0, cx),
+        |panel, cx| cut(panel, 1, cx),
+        |panel, cx| cut(panel, 2, cx),
+        |panel, cx| cut(panel, 3, cx),
+    ];
+    looks.extend(cut.map(|then| Look {
+        then: Some(then),
+        ..of_slices
+    }));
+    looks.push(look(example::open(1), &[], example::slices));
+    homes::every_number_but(OF_THE_OTHER_PAGES, TEST, FACE, &SAMPLER, &looks, cx);
+}
+
+#[gpui::test]
+fn cutoff_turns_while_the_filter_is_off(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (mut stand, cx) = Stand::new(cx, layout);
+        stand.set(cx, &[(FILTER, FILTER_OFF), (CUTOFF, 1200.)]);
+        let quiet = |cx: &VisualTestContext| {
+            stand.read(cx, |panel, cx| {
+                look::is_quiet(panel.parameters.read(cx), CUTOFF)
+            })
+        };
+        assert!(quiet(cx));
+        stand.told();
+        let ring = center(cx, leaked(format!("knob-{CUTOFF}")));
+        let at = pull(cx, ring, (0., -30.));
+        let_go(cx, at);
+        assert!(stand.panel_value(CUTOFF, cx) > 1500.);
+        assert_eq!(stand.panel_value(FILTER, cx), FILTER_OFF);
+        let told = stand.told();
+        let is_cutoff = |event: &PanelEvent| matches!(event, PanelEvent::Turn { knobs, .. } if knobs.iter().all(|(id, _)| *id == CUTOFF));
+        assert!(!told.is_empty() && told.iter().all(is_cutoff), "{told:?}");
+    }
+}
+
+/// The names that stand still and where they are, from the left edge of the window.
+fn places(cx: &mut VisualTestContext, names: &[&str]) -> Vec<Option<Rect>> {
+    let window = place(cx, format!("effect-{SLOT}")).unwrap().origin;
+    let from_window = |it: Rect| Rect {
+        origin: it.origin - window,
+        ..it
+    };
+    names
+        .iter()
+        .map(|name| place(cx, *name).map(from_window))
+        .collect()
+}
+
+#[gpui::test]
+fn the_line_of_controls_keeps_its_places(cx: &mut TestAppContext) {
+    for (layout, top) in SIZES.into_iter().zip([399., 263.]) {
+        let (mut stand, cx) = Stand::new(cx, layout);
+        let fixed = [
+            "tab-60101-0",
+            "tab-60101-1",
+            "tab-60101-2",
+            "find-loop",
+            "knob-60104",
+        ];
+        let forward = places(cx, &fixed);
+        assert!(forward.iter().all(Option::is_some), "{forward:?}");
+        for it in forward.iter().flatten() {
+            assert_eq!(it.top(), px(top), "{it:?}");
+            assert_eq!(it.size.height, px(24.));
+        }
+        // Where the design has them.
+        let edge = forward[4].unwrap().right();
+        assert_eq!(edge, px(877.));
+        let fade = places(cx, &["knob-60102", "tab-60103-0", "tab-60103-1"]);
+        assert_eq!(fade[0].unwrap().left(), px(171.));
+        assert_eq!(fade[0].unwrap().size.width, px(128.));
+        let still = ["still-fade", "still-after-0", "still-after-1"];
+        assert_eq!(places(cx, &still), [None; 3]);
+
+        stand.change(cx, |data| {
+            data.zones[1].bounce = true;
+            data.zones[1].zone.crossfade = 0;
+        });
+        assert_eq!(places(cx, &fixed), forward);
+        assert_eq!(places(cx, &still)[0], fade[0], "no fade back and forth");
+        assert!(place(cx, "knob-60102").is_none());
+        assert_eq!(places(cx, &["tab-60103-0"])[0], fade[1]);
+
+        stand.change(cx, |data| data.zones[1].zone.sustain = None);
+        assert_eq!(places(cx, &fixed), forward);
+        assert_eq!(places(cx, &still), fade);
+        assert!(place(cx, "tab-60103-0").is_none());
+    }
+}
+
+#[gpui::test]
+fn what_is_still_takes_no_hand(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        data.zones[1].zone.sustain = None;
+        data.zones[1].zone.crossfade = 0;
+    });
+    stand.told();
+    let fade = center(cx, "still-fade");
+    let at = pull(cx, fade, (0., -40.));
+    let_go(cx, at);
+    click(cx, "still-after-1");
+    assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn the_controls_of_a_sample_change_it(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let zone = ZoneId::from_raw(2);
+    let set = |way, release| PanelEvent::Loop { zone, way, release };
+    stand.told();
+    click(cx, "tab-60101-2");
+    assert_eq!(stand.told(), [set(LoopWay::Both, None)]);
+    stand.change(cx, |data| data.zones[1].bounce = true);
+    assert_eq!(stand.own_value(LOOP, cx), 2.);
+    click(cx, "tab-60103-1");
+    assert_eq!(stand.told(), [set(LoopWay::Both, Some(false))]);
+    stand.change(cx, |data| data.zones[1].release = Some(false));
+    assert_eq!(stand.own_value(AFTER, cx), 1.);
+    click(cx, "tab-60101-0");
+    assert_eq!(stand.told(), [set(LoopWay::Off, None)]);
+    stand.change(cx, |data| data.zones[1].zone.sustain = None);
+    // A loop of today goes on after the key is up, unless this sample had another one.
+    click(cx, "tab-60101-1");
+    assert_eq!(stand.told(), [set(LoopWay::Forward, Some(false))]);
+    stand.change(cx, |data| data.zones[1].release = None);
+    click(cx, "tab-60101-0");
+    stand.told();
+    click(cx, "tab-60101-1");
+    assert_eq!(stand.told(), [set(LoopWay::Forward, Some(true))]);
+    stand.change(cx, |_| {});
+
+    click(cx, "knob-60104");
+    let turned = Zone {
+        reverse: true,
+        ..stand.data.zones[1].zone
+    };
+    assert_eq!(stand.told(), [PanelEvent::Zone(zone, turned)]);
+}
+
+/// Up to half of the loop, and no longer than the sample goes on around the loop. An old loop has
+/// its fade inside.
+#[gpui::test]
+fn a_hand_on_the_fade_is_heard_before_it_is_written(cx: &mut TestAppContext) {
+    for (release, longest) in [(Some(true), 4_800), (None, 54_000)] {
+        let (mut stand, cx) = Stand::new(cx, LARGE);
+        let zone = ZoneId::from_raw(2);
+        stand.change(cx, |data| {
+            let it = &mut data.zones[1];
+            it.release = release;
+            // 2400 frames before the loop and 2400 behind it.
+            it.zone.sustain = Some((2_400, 199_200));
+            it.zone.crossfade = 480;
+            if release.is_none() {
+                it.zone.sustain = Some((2_400, 110_400));
+            }
+        });
+        stand.told();
+        let field = center(cx, "knob-60102");
+        pull(cx, field, (0., -3.));
+        let told = stand.told();
+        let Some(PanelEvent::HoldZone(held, now)) = told.last() else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*held, zone);
+        assert!(now.crossfade > 480 && now.crossfade < longest, "{now:?}");
+        let at = field + point(px(0.), px(-3000.));
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        let says = stand.read(cx, |panel, cx| panel.numbers(cx).says(CROSSFADE));
+        assert_eq!(
+            says,
+            if release.is_some() {
+                "100 ms"
+            } else {
+                "1.13 s"
+            }
+        );
+        let_go(cx, at);
+        let told = stand.told();
+        let written = Zone {
+            crossfade: longest,
+            ..stand.data.zones[1].zone
+        };
+        assert_eq!(told.last(), Some(&PanelEvent::Zone(zone, written)));
+        let writes = |event: &&PanelEvent| matches!(event, PanelEvent::Zone(..));
+        assert_eq!(told.iter().filter(writes).count(), 1);
+        // The next pull begins where the fade is, and not where the last hand has ended.
+        for _ in 0..2 {
+            stand.change(cx, |data| data.zones[1].zone = written);
+            let now = stand.own_value(CROSSFADE, cx);
+            assert_eq!(now, controls::milliseconds(longest));
+            let at = pull(cx, field, (0., -90.));
+            let_go(cx, at);
+        }
+        stand.change(cx, |data| data.zones[1].zone.crossfade = 480);
+        stand.told();
+
+        pull(cx, field, (0., -3.));
+        assert!((stand.panels).update(cx, |panels, cx| panels.escape(cx)));
+        paint(cx);
+        assert_eq!(stand.told().last(), Some(&PanelEvent::DropZones));
+        let_go(cx, field);
+        assert_eq!(stand.told(), []);
+    }
+}
+
+#[gpui::test]
+fn a_friend_takes_the_sample_out_of_my_hand(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let field = center(cx, "knob-60102");
+    let at = pull(cx, field, (0., -3.));
+    // Others come and go, and the hand keeps its sample.
+    stand.change(cx, |data| {
+        let mut added = data.zones[0].clone();
+        added.id = ZoneId::from_raw(50);
+        data.zones.push(added);
+        data.zones.remove(0);
+    });
+    assert_eq!(stand.open(cx).chosen, Some(2));
+    assert!(!stand.told().contains(&PanelEvent::DropZones));
+    stand.change(cx, |data| {
+        data.zones.retain(|view| view.id != ZoneId::from_raw(2))
+    });
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+    let_go(cx, at);
+    assert_eq!(stand.told(), []);
+    // What is seen is the first one now, and no number of the other.
+    assert_eq!(stand.own_value(LOOP, cx), 0.);
+}
+
+#[gpui::test]
+fn a_new_sample_is_open_at_once(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        let mut added = data.turns[0].clone();
+        added.id = ZoneId::from_raw(50);
+        added.zone.file = FileHash([50; 32]);
+        data.turns.push(added);
+    });
+    assert_eq!(stand.open(cx).chosen, Some(50));
+    // Without the one that is open the first is there.
+    stand.change(cx, |data| {
+        data.turns.pop();
+    });
+    let shown = |stand: &Stand, cx: &VisualTestContext| {
+        stand.read(cx, |panel, _| {
+            sample(&panel.data, panel.open).map(|view| view.id)
+        })
+    };
+    assert_eq!(shown(&stand, cx), Some(ZoneId::from_raw(1)));
+    stand.change(cx, |data| {
+        data.zones.clear();
+        data.turns.clear();
+    });
+    assert_eq!(shown(&stand, cx), None);
+    stand.change(cx, one_hit);
+    assert_eq!(shown(&stand, cx), Some(ZoneId::from_raw(1)));
+}
+
+#[gpui::test]
+fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let ids = |stand: &Stand, is_slicing| {
+        let all = stage::listed(&stand.data, is_slicing);
+        all.iter().map(|view| view.id.raw()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&stand, false), [1, 2, 3, 4, 5, 6]);
+    click(cx, "sample");
+    paint(cx);
+    for name in ["down", "down", "enter"] {
+        let event = key(name);
+        let panels = stand.panels.clone();
+        assert!(cx.update(|w, cx| panels.update(cx, |it, cx| it.menu_key(&event, w, cx))));
+        paint(cx);
+    }
+    assert_eq!(stand.open(cx).chosen, Some(4));
+    // Three slices of one file.
+    let file = stand.data.zones[0].zone.file;
+    stand.change(cx, |data| {
+        for view in &mut data.zones[..3] {
+            view.zone.file = file;
+        }
+        data.values.insert(MODE, SLICE);
+    });
+    assert_eq!(ids(&stand, true), [1, 4, 5, 6]);
+}
+
+#[gpui::test]
+fn play_sounds_as_long_as_it_is_held(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let zone = ZoneId::from_raw(2);
+    let button = center(cx, "play-sample");
+    stand.told();
+    cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
+    assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+    let_go(cx, button + point(px(200.), px(90.)));
+    assert_eq!(stand.told(), [PanelEvent::Preview(zone, false)]);
+    // Return has no end, so a second one is the end.
+    let params = stand.read(cx, |panel, _| panel.parameters.clone());
+    for _ in 0..40 {
+        if name_in_focus(cx) == t!("Play") {
+            break;
+        }
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        paint(cx);
+    }
+    assert_eq!(name_in_focus(cx), t!("Play"));
+    for down in [true, false, true, false] {
+        cx.simulate_keystrokes("enter");
+        assert_eq!(stand.told(), [PanelEvent::Preview(zone, down)]);
+    }
+    // These play to their end, and Moss itself stops them at a second press.
+    stand.set(cx, &[(MODE, ONE_SHOT)]);
+    for _ in 0..2 {
+        cx.simulate_keystrokes("enter");
+        assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+    }
+}
+
+#[gpui::test]
+fn without_a_sample_one_can_add_one(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (mut stand, cx) = Stand::new(cx, layout);
+        assert!(place(cx, "add-first-sample").is_none());
+        stand.change(cx, |data| {
+            data.zones.clear();
+            data.turns.clear();
+        });
+        for name in ["play-sample", "sample", "find-loop", "knob-60104"] {
+            assert!(place(cx, name).is_none(), "{name}");
+        }
+        stand.told();
+        for name in ["add-sample", "add-first-sample"] {
+            click(cx, name);
+            assert_eq!(stand.told(), [PanelEvent::AddSamples(SLOT)], "{name}");
+        }
+        // The sound can be made before there is a sample.
+        assert!(place(cx, format!("tab-{MODE}-1")).is_some());
+        assert!(place(cx, format!("knob-{CUTOFF}")).is_some());
+    }
+}
+
+#[gpui::test]
+fn a_search_for_a_loop_says_how_far_it_is(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE);
+    let event = PanelEvent::FindLoop(ZoneId::from_raw(2));
+    stand.told();
+    click(cx, "find-loop");
+    assert_eq!(stand.told(), std::slice::from_ref(&event));
+    let at = places(cx, &["find-loop"]);
+    let running = Running {
+        event: event.clone(),
+        percent: 100,
+    };
+    let panels = stand.panels.clone();
+    cx.update(|_, cx| panels.update(cx, |it, cx| it.set_running(SLOT, Some(running), cx)));
+    paint(cx);
+    assert_eq!(places(cx, &["find-loop"]), at);
+    assert!(homes::said(cx).contains("100 %"));
+    // The same again gives it up.
+    click(cx, "find-loop");
+    assert_eq!(stand.told(), [event]);
+}
+
+/// The presets cover the stage from here on, and do not hide what reaches out from under them.
+#[gpui::test]
+fn nothing_looks_out_from_under_the_presets(cx: &mut TestAppContext) {
+    const EDGE: f32 = 446.;
+    let mode = format!("tab-{MODE}-0");
+    for layout in SIZES {
+        for (is_empty, hits) in [
+            (false, CLASSIC),
+            (false, ONE_SHOT),
+            (false, SLICE),
+            (true, CLASSIC),
+        ] {
+            let (mut stand, cx) = Stand::new(cx, layout);
+            stand.set(cx, &[(MODE, hits)]);
+            if is_empty {
+                stand.change(cx, |data| {
+                    data.zones.clear();
+                    data.turns.clear();
+                });
+            }
+            let of_stage = [
+                &*mode,
+                "play-sample",
+                "sample",
+                "add-sample",
+                "add-first-sample",
+                "find-loop",
+                "tab-60101-0",
+                "tab-60101-2",
+                "knob-60102",
+                "tab-60103-0",
+                "tab-60103-1",
+                "knob-60104",
+            ];
+            assert!(places(cx, &of_stage)[0].is_some());
+            click(cx, "preset-name");
+            paint(cx);
+            assert!(stand.read(cx, |panel, _| panel.is_browsing()));
+            for (name, it) in of_stage.iter().zip(places(cx, &of_stage)) {
+                let is_clear = it.is_none_or(|it| it.right() <= px(EDGE));
+                assert!(is_clear, "{name} at {it:?}");
+            }
+            if !is_empty && hits == CLASSIC {
+                let kept = places(cx, &["tab-60101-0", "knob-60102"]);
+                assert!(
+                    kept.iter().all(Option::is_some),
+                    "the loop can still be set"
+                );
+            }
+        }
+    }
+}
+
+/// On a display that is not sharp, and on a sharp one.
+#[gpui::test]
+fn one_sees_what_somebody_else_holds(cx: &mut TestAppContext) {
+    for (layout, scale) in SIZES
+        .into_iter()
+        .flat_map(|layout| [(layout, 1.), (layout, 2.)])
+    {
+        let (stand, cx) = Stand::new(cx, layout);
+        let window = cx.update(|w, _| w.window_handle());
+        cx.simulate_window_scale_factor_change(window, scale);
+        let own = [LOOP, CROSSFADE, AFTER, REVERSE];
+        let on_stage = [&own[..], &[MODE, LEVEL, TUNE, CUTOFF, AMP_HOLD]].concat();
+        for id in on_stage {
+            stand.give_to_anna(&[id], cx);
+            assert!(place(cx, format!("hand-{id}")).is_some(), "{id}");
+            assert!(homes::said(cx).contains("Anna"), "{id}");
+        }
+        // The grips of a picture have the color of the knob that they turn.
+        for (part, grip, ids) in [
+            (0, "filter-corner", &[CUTOFF, RESONANCE][..]),
+            (1, "amp-2006", &[AMP_ENV[0]]),
+            (1, "amp-2054", &[AMP_HOLD]),
+            (1, "amp-2007", &[AMP_ENV[1], AMP_ENV[2]]),
+            (1, "amp-2009", &[AMP_ENV[3]]),
+        ] {
+            stand.show(cx, second(Some(part)));
+            for id in ids {
+                stand.give_to_anna(&[*id], cx);
+                assert!(
+                    place(cx, format!("hand-on-{grip}")).is_some(),
+                    "{grip} {id}"
+                );
+            }
+            stand.give_to_anna(&[VOICES], cx);
+            assert!(place(cx, format!("hand-on-{grip}")).is_none(), "{grip}");
+        }
+    }
+}
+
+/// How often a picture was made: those of the tiles come behind the others.
+fn times_made(stand: &Stand, part: usize, cx: &VisualTestContext) -> usize {
+    stand.read(cx, |panel, cx| {
+        let (_, live) = panel.family.as_ref().unwrap();
+        live.read(cx).kept.times_made(family::live::OF_TILES + part)
+    })
+}
+
+#[gpui::test]
+fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (mut stand, cx) = Stand::new(cx, layout);
+        let made =
+            |stand: &Stand, cx: &VisualTestContext| [0, 1, 2, 3].map(|n| times_made(stand, n, cx));
+        let before = made(&stand, cx);
+        assert!(before.iter().all(|times| *times > 0), "{before:?}");
+        // One number makes one picture new, and the test can see it.
+        for (id, value, part) in [
+            (CUTOFF, 700., 0),
+            (AMP_HOLD, 300., 1),
+            (DRIVE, 9., 2),
+            (GLIDE, 80., 3),
+        ] {
+            let before = made(&stand, cx);
+            stand.set(cx, &[(id, value)]);
+            let mut wanted = before;
+            wanted[part] += 1;
+            assert_eq!(made(&stand, cx), wanted, "{id}");
+        }
+        let (before, drawn) = (made(&stand, cx), Rc::new(RefCell::new(0)));
+        let count = drawn.clone();
+        let live = stand.read(cx, |panel, _| panel.family.as_ref().unwrap().1.clone());
+        cx.update(|_, cx| {
+            cx.observe(&live, move |_, _| *count.borrow_mut() += 1)
+                .detach()
+        });
+        let hear = |cx: &mut VisualTestContext| {
+            let heard = stand.read(cx, |panel, cx| panel.parameters.read(cx).values().clone());
+            (stand.panels).update(cx, |panels, cx| panels.hear(SLOT, &News::quiet(&heard), cx));
+            cx.run_until_parked();
+        };
+        hear(cx);
+        *drawn.borrow_mut() = 0;
+        for _ in 0..10 {
+            hear(cx);
+        }
+        assert_eq!((*drawn.borrow(), made(&stand, cx)), (0, before));
+    }
+}
+
+/// A sample that plays once with these knobs, and what comes out of the left side.
+fn rendered(wave: impl Fn(f64) -> f32, seconds: f64, knobs: &BTreeMap<u16, f64>) -> Vec<f32> {
+    let rate = moss_project_session::SAMPLE_RATE;
+    let frames = (seconds * rate) as usize;
+    let data: Vec<f32> = (0..frames)
+        .flat_map(|n| [wave(n as f64 / rate); 2])
+        .collect();
+    let zone = Zone::new(FileHash([9; 32]), frames as u64);
+    played(zone, data, knobs)
+}
+
+/// The same for a part of a file, or backwards.
+pub(super) fn played(zone: Zone, data: Vec<f32>, knobs: &BTreeMap<u16, f64>) -> Vec<f32> {
+    played_as(Recording::new(ZoneId::from_raw(9), zone), data, knobs)
+}
+
+pub(super) fn played_as(sound: Recording, data: Vec<f32>, knobs: &BTreeMap<u16, f64>) -> Vec<f32> {
+    let frames = (sound.zone.end - sound.zone.start) as usize;
+    let knobs: Vec<_> = knobs.iter().map(|(id, value)| (*id, *value)).collect();
+    let (mut player, _) = preview((sound, data.into()), &knobs);
+    let transport = Transport {
+        playing: false,
+        bpm: 120.,
+        position_beats: 0.,
+        time_signature: (4, 4),
+        bar_start_beats: 0.,
+        bar: 0,
+        position_samples: 0,
+        continuous_samples: 0,
+        loop_beats: None,
+    };
+    let mut out = Vec::new();
+    while out.len() < frames {
+        let (mut left, mut right) = ([0.; 480], [0.; 480]);
+        player.process(&transport, &[], Instant::now(), &mut left, &mut right);
+        out.extend(left);
+    }
+    out
+}
+
+/// The numbers of a new Sampler with these.
+pub(super) fn numbers(others: &[(u16, f64)]) -> BTreeMap<u16, f64> {
+    let all = FACE.parameters().iter().map(|knob| (knob.id, knob.default));
+    all.chain(others.iter().copied()).collect()
+}
+
+fn most(sound: &[f32]) -> f64 {
+    sound.iter().fold(0_f32, |most, x| most.max(x.abs())).into()
+}
+
+#[test]
+fn the_line_of_the_filter_is_what_it_does_to_a_tone() {
+    for (pass, slope, cutoff, resonance) in [
+        (0., 0., 900., 40.),
+        (1., 0., 2000., 70.),
+        (2., 1., 1500., 10.),
+    ] {
+        let knobs = |pass| {
+            numbers(&[
+                (FILTER, pass),
+                (SLOPE, slope),
+                (CUTOFF, cutoff),
+                (RESONANCE, resonance),
+                (ENV_DEPTH, 0.),
+            ])
+        };
+        let size = (156., 68.);
+        let line = Filter::of(&knobs(pass), size, true).line(0.);
+        for tone in [220., 600., 1100., 2500., 6000.] {
+            let wave = move |at: f64| (at * tone * std::f64::consts::TAU).sin() as f32 * 0.1;
+            // Without the beginning, where the filter still moves.
+            let loud = |pass| most(&rendered(wave, 0.3, &knobs(pass))[7_200..]);
+            let heard = 20. * (loud(pass) / loud(FILTER_OFF)).log10();
+            let x = 9. + 138. * (tone / 20_f64).ln() / (20_080_f64 / 20.).ln();
+            let near = line
+                .windows(2)
+                .find(|ends| f64::from(ends[1].0) >= x)
+                .unwrap();
+            let drawn = near.map_place(x);
+            // From 18 dB at 3 to -36 dB at 65.
+            let at = 3. + 62. * (18. - heard.clamp(-36., 18.)) / 54.;
+            assert!(
+                (drawn - at).abs() < 0.8,
+                "{pass} {tone} Hz: {drawn} and {at}"
+            );
+        }
+    }
+}
+
+trait MapPlace {
+    fn map_place(&self, x: f64) -> f64;
+}
+
+impl MapPlace for [(f32, f32)] {
+    /// The height between two points of a line.
+    fn map_place(&self, x: f64) -> f64 {
+        let [from, to] = [self[0], self[1]].map(|(x, y)| (f64::from(x), f64::from(y)));
+        from.1 + (to.1 - from.1) * (x - from.0) / (to.0 - from.0).max(1e-9)
+    }
+}
+
+/// Each stage of the line against the same part of that stage in the sound.
+#[test]
+fn the_envelope_in_the_picture_is_the_one_that_sounds() {
+    let knobs = numbers(&[
+        (FILTER, FILTER_OFF),
+        (AMP_ENV[0], 60.),
+        (AMP_HOLD, 40.),
+        (AMP_ENV[1], 200.),
+        (AMP_ENV[2], 30.),
+    ]);
+    // So slow that it is the same all the time.
+    let sound = rendered(|_| 0.5, 0.5, &knobs);
+    let amp = Amp::of(&knobs, (506., 68.), true);
+    let line = amp.line();
+    let edges: Vec<_> = amp.edges().collect();
+    let whole = most(&sound);
+    let ends = [0., 60., 100., 300., 450.];
+    for (stage, (from, to)) in edges.into_iter().take(4).enumerate() {
+        for part in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            let at = ends[stage] + (ends[stage + 1] - ends[stage]) * part;
+            let heard = f64::from(sound[(at * 48.) as usize]) / whole;
+            let x = f64::from(from + (to - from) * part as f32);
+            let near = line
+                .windows(2)
+                .find(|ends| f64::from(ends[1].0) >= x)
+                .unwrap();
+            let drawn = (58. - near.map_place(x)) / 48.;
+            assert!(
+                (drawn - heard).abs() < 0.03,
+                "{stage} {part}: {drawn} and {heard}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn the_grips_of_a_picture_stay_under_the_hand(cx: &mut TestAppContext) {
+    for layout in SIZES {
+        let (mut stand, cx) = Stand::new(cx, layout);
+        stand.set(
+            cx,
+            &[
+                (FILTER, 0.),
+                (CUTOFF, 1200.),
+                (RESONANCE, 70.),
+                (AMP_ENV[2], 60.),
+            ],
+        );
+        for (part, grip, by) in [
+            (0, "filter-corner", (20., 0.)),
+            (0, "filter-corner", (-25., 4.)),
+            (1, "amp-2006", (40., 0.)),
+            (1, "amp-2054", (33., 0.)),
+            (1, "amp-2007", (-17., 6.)),
+            (1, "amp-2009", (-12., 0.)),
+        ] {
+            stand.show(cx, second(Some(part)));
+            let before = center(cx, grip);
+            let at = pull(cx, before, by);
+            let now = center(cx, grip);
+            let off = now - at;
+            assert!(
+                off.x.abs() < px(0.6) && off.y.abs() < px(0.6),
+                "{grip} {by:?}: {off:?}"
+            );
+            assert!((stand.panels).update(cx, |panels, cx| panels.escape(cx)));
+            paint(cx);
+            assert_eq!(center(cx, grip), before, "{grip}");
+            let_go(cx, at);
+        }
+    }
+}
+
+/// A Hold of 0 ms has a grip of its own, and so has each other one.
+#[gpui::test]
+fn no_grip_lies_on_another_one(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LOW);
+    stand.show(cx, second(Some(1)));
+    for values in [[0.; 4], [0., 0., 0., 100.], [8000., 0., 0., 0.]] {
+        let ids = [AMP_ENV[0], AMP_HOLD, AMP_ENV[1], AMP_ENV[2]];
+        let values: Vec<_> = ids.into_iter().zip(values).collect();
+        stand.set(cx, &values);
+        let at = ["amp-2006", "amp-2054", "amp-2007", "amp-2009"].map(|grip| center(cx, grip));
+        for pair in at.windows(2) {
+            assert!(pair[1].x - pair[0].x >= px(24.), "{pair:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn without_a_release_there_is_no_grip_for_it(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.show(cx, second(Some(1)));
+    let quiet = |stand: &Stand, id, cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            look::is_quiet(panel.parameters.read(cx), id)
+        })
+    };
+    for (mode, gate, has_release) in [
+        (CLASSIC, 0., true),
+        (ONE_SHOT, 0., false),
+        (SLICE, 1., true),
+    ] {
+        stand.set(cx, &[(MODE, mode), (GATE, gate)]);
+        assert_eq!(place(cx, "amp-2009").is_some(), has_release);
+        assert_eq!(quiet(&stand, AMP_ENV[3], cx), !has_release);
+        assert_eq!(quiet(&stand, GATE, cx), mode == CLASSIC);
+    }
+}
+
+/// The window of a test has no font. So a Latin letter counts as 0.6 of the size, which is more
+/// than most words need, and a Chinese one as all of it. The thin names of the small knobs need
+/// less: "Release" has 0.53.
+#[gpui::test]
+fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::sampler::tests::the_words_fit_in_both_languages";
+    if !in_each_language(TEST, &["en", "zh-Hans"]) {
+        return;
+    }
+    let width = |text: &str, latin: f32| {
+        let wide = |letter| if letter < '\u{2e80}' { latin } else { 1. };
+        text.chars().map(wide).sum::<f32>() * 11.
+    };
+    let mut tight = Vec::new();
+    let mut fits = |what: String, needed: f32, room: Pixels| {
+        if px(needed) > room {
+            tight.push(format!("{what} needs {needed:.1} and has {room:?}"));
+        }
+    };
+    for layout in SIZES {
+        let (stand, cx) = Stand::new(cx, layout);
+        let params = stand.read(cx, |panel, _| panel.parameters.clone());
+        let size = if layout == LOW { "low" } else { "large" };
+        for part in 0..4 {
+            stand.show(cx, second(Some(part)));
+            let of_part = match part {
+                0 => &[ENV_DEPTH, KEY_TRACK, 2010, 2011, 2012, 2013][..],
+                2 => &[DRIVE, SAMPLE_RATE, BITS],
+                3 => &[GLIDE, BEND_RANGE, WHEEL_VIBRATO, VOICES],
+                _ => &[
+                    2001, 2002, 2005, 2006, 2007, 2008, 2009, AMP_HOLD, 2044, 2047,
+                ],
+            };
+            for id in of_part {
+                let knob = place(cx, format!("knob-{id}")).unwrap_or_else(|| panic!("{id}"));
+                let name = place(cx, format!("name-{id}")).unwrap();
+                // In a low row the words stand beside the ring.
+                let room = match part != 1 && layout == LOW {
+                    true => knob.right() - name.left(),
+                    false => knob.size.width,
+                };
+                let says = match (layout == LOW, *id) {
+                    (true, ENV_DEPTH) => t!("Depth"),
+                    (true, KEY_TRACK) => t!("Track" as filter),
+                    _ => cx.read(|cx| params.read(cx).name(*id)),
+                };
+                fits(format!("{size} {part}: {says}"), width(says, 0.55), room);
+            }
+        }
+        // A row of buttons ends where the one below it does.
+        for (part, last, below) in [
+            (0, "tab-2000-3", "tab-2050-1"),
+            (3, "tab-2041-2", "knob-2045"),
+        ] {
+            stand.show(cx, second(Some(part)));
+            let [last, below] = [last, below].map(|key| place(cx, key).unwrap().right());
+            assert_eq!(last, below, "{size} {part}");
+        }
+        stand.show(cx, second(None));
+        for (key, name, around) in [
+            ("tab-2040-0", t!("Classic"), 20.),
+            ("tab-2040-1", t!("One Shot"), 20.),
+            ("tab-2040-2", t!("Slice"), 20.),
+            ("tab-60101-0", t!("Off"), 0.),
+            ("find-loop", t!("Find Loop"), 0.),
+        ] {
+            let room = place(cx, key).unwrap().size.width;
+            fits(format!("{size}: {name}"), width(name, 0.6) + around, room);
+        }
+        let field = place(cx, "knob-60102").unwrap().size.width;
+        let needed = width(t!("Crossfade"), 0.6) + width("60.00 s", 0.6) + 16.;
+        fits(format!("{size}: Crossfade"), needed, field);
+        let both = place(cx, "tab-60103-1").unwrap().right();
+        let both = both - place(cx, "tab-60103-0").unwrap().left();
+        let words = [t!("Keep Looping"), t!("Play to End")];
+        let needed = words.map(|name| width(name, 0.6) + 20.).iter().sum::<f32>() + 4.;
+        fits(format!("{size}: After Release"), needed, both);
+    }
+    assert!(tight.is_empty(), "\n{}", tight.join("\n"));
+}

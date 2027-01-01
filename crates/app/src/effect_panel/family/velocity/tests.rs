@@ -14,6 +14,8 @@ const FRESH: Look = Look {
         chosen: None,
     },
     values: &[],
+    data: None,
+    then: None,
 };
 const LOOKS: [Look; 4] = [
     FRESH,

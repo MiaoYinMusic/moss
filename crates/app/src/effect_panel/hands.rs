@@ -247,8 +247,10 @@ impl Own {
             numbers.insert(id, to);
             match (self.turn)(&numbers, shown) {
                 Turned::Knobs(knobs) => knobs,
-                // They are notes, and no number of the device.
-                Turned::Chord(..) => Vec::new(),
+                // They are notes or a sample, and no number of the device.
+                Turned::Chord(..) | Turned::Zone(..) | Turned::Slices { .. } | Turned::Once(_) => {
+                    Vec::new()
+                }
             }
         };
         let values: Vec<f64> = match parameter.items() {

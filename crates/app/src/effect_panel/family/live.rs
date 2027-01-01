@@ -193,6 +193,7 @@ pub(in crate::effect_panel) struct Shown<'a> {
     /// The card that lies over the stage.
     pub card: Option<&'static Card>,
     scales: &'a Scales,
+    alive: &'a (dyn Alive + 'static),
 }
 
 impl Shown<'_> {
@@ -201,6 +202,22 @@ impl Shown<'_> {
     pub fn scale(&self, name: &'static str) -> f32 {
         seen(self.scales, name)
     }
+
+    /// Whether it is the window that keeps a `T`. Of a device there can be several families.
+    pub fn has_own<T: Alive>(&self) -> bool {
+        let own: &dyn Any = self.alive;
+        own.is::<T>()
+    }
+
+    /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
+    pub fn own<T: Alive>(&self) -> &T {
+        own(self.alive)
+    }
+}
+
+fn own<'a, T: Alive>(alive: &'a (dyn Alive + 'static)) -> &'a T {
+    let own: &dyn Any = alive;
+    own.downcast_ref().expect("the `Alive` of this family")
 }
 
 fn seen(scales: &Scales, name: &'static str) -> f32 {
@@ -223,8 +240,7 @@ impl Panel {
     /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
     pub(in crate::effect_panel) fn own<'a, T: Alive>(&self, cx: &'a App) -> &'a T {
         let (_, live) = self.family.as_ref().expect("a family window");
-        let own: &dyn Any = &*live.read(cx).alive;
-        own.downcast_ref().expect("the `Alive` of this family")
+        own(&*live.read(cx).alive)
     }
 
     /// Changes that. The controls and the pictures are drawn again. Panics if it is no `T`.
@@ -287,6 +303,10 @@ pub(in crate::effect_panel) trait Alive: Any {
         None
     }
 
+    /// A hand has let go of a number of `Family::own`, or has given up what it did there.
+    /// `numbers` are all of them, as the hand had them.
+    fn let_go(&self, _numbers: &BTreeMap<u16, f64>, _: &Shown, _is_kept: bool) {}
+
     /// What has to be made behind the window for these numbers. It is asked before each picture. One
     /// job runs at a time, and only the newest numbers wait for it, so a pull never makes a queue.
     /// Until [`Self::arrive`], draw what came last.
@@ -335,7 +355,7 @@ pub(in crate::effect_panel) struct Live {
 }
 
 /// The first of the pictures in tiles, behind those of `Alive::pictures`.
-const OF_TILES: usize = 1000;
+pub(in crate::effect_panel) const OF_TILES: usize = 1000;
 
 /// The preset and the thing in the window that a job is about.
 pub(super) type Subject = (String, u128);
@@ -508,7 +528,20 @@ impl Live {
             is_still: self.is_still,
             card: self.card,
             scales: &self.scales,
+            alive: &*self.alive,
         }
+    }
+
+    /// The same with another song, such as what it will be when a hand has let go.
+    pub(in crate::effect_panel) fn shown_of<'a>(&'a self, data: &'a PanelData) -> Shown<'a> {
+        Shown {
+            data,
+            ..self.shown()
+        }
+    }
+
+    pub(in crate::effect_panel) fn let_go(&self, numbers: &BTreeMap<u16, f64>, is_kept: bool) {
+        self.alive.let_go(numbers, &self.shown(), is_kept);
     }
 
     fn work(&mut self, cx: &mut Context<Self>) {
