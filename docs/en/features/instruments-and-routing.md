@@ -208,6 +208,18 @@ The left side shows the last sixteen strikes. The thin line shows the velocity t
 
 Pull the handle on the curve to set Curve. Pull the handles of Maximum and Minimum up or down, and that of Center below the curve left or right. Minimum wins if it is higher than Maximum. A dot on a bar marks a velocity at a limit. The bars for notes outside Low Key and High Key are outlines.
 
+### Place echoes in the Note Repeater
+
+The first bar is the original note. The bars to its right show the echoes in time. Their height shows velocity. If Pitch changes, the echoes form a staircase. An echo left out by Chance is an outline. Before you play, the window shows an example. As you play, each echo lights up while it sounds.
+
+Pull the Interval grip under the first echo or the Repeats grip at the end of the row. Interval runs from short to long in the window. Pull the Velocity Ratio grip up or down to change how quickly the echoes fade. When the staircase is visible, pull its Pitch grip up or down.
+
+### Vary notes in the Randomizer
+
+The left side shows sixteen example notes, then the last sixteen notes you play. The thin mark shows the input velocity. The bar beside it shows the resulting velocity and delay. A note left out by Chance is an outline. The latest note lights up while it sounds. The readout shows its delay and velocity change, or a dash if it was left out.
+
+On the right, pull Human Timing and Delay left or right, and Human Velocity and Random Velocity up or down. Human Timing only makes notes later. Its grip sits at the latest time Human Timing can add. Delay is shown in milliseconds. The same setting lasts longer at a slower tempo. Click the die for a new Seed.
+
 ### Patterns and presets
 
 Every effect has presets, from 12 to 20. The list shows what each of them is good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.

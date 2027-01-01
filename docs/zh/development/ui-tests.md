@@ -134,7 +134,8 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`transposer`、`velocity`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`--show sampler` 测量 Sampler 的新窗口：4 秒和 10 分钟的文件、16 个切片、128 个采样，分别在静止时、八个音发声时、拖动循环结束点或切片分界线时，以及波形在手下移动时。`behind` 是在窗口后面计算轮廓的时间。
+- 用 `--show effect-repeater` 或 `--show effect-randomizer` 查看这两个 MIDI 效果窗口。加上 `-playing`、`-pulled` 或 `-presets` 可查看对应状态。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`transposer`、`velocity`、`note-repeater`、`randomizer`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`--show sampler` 测量 Sampler 的新窗口：4 秒和 10 分钟的文件、16 个切片、128 个采样，分别在静止时、八个音发声时、拖动循环结束点或切片分界线时，以及波形在手下移动时。`behind` 是在窗口后面计算轮廓的时间。
 
 ## 两个人
 
@@ -180,7 +181,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置。带大图的新窗口（Drums、所有效果器，以及 Arpeggiator、Chord、Transposer 和 Velocity）里是 `#preset-name`。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
+- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置。带主显示区的窗口里用 `#preset-name`，六种 MIDI 效果都是如此。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
 - `#zone-0` 选第一个区域，`#sample-0` 到 `#sample-4` 依次为开头、结尾、循环开头、循环结尾和交叉渐变长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整区域下方从左到右的各项。
 
@@ -307,7 +308,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `menus` | 在 Linux 上按 F10 打开窗口里的“文件”菜单，走到“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
 | `midi-light` | 歌曲停着时，LCD 里的圆点是暗的，MIDI 键盘按下和松开琴键时各亮一下，然后自己熄灭。鼠标停在上面会说明它的意思 | rest.png、lit.png、after.png、tip.png、narrow.png |
 | `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
-| `midifx` | 甲插琶音器并选预置，甲一笔画过五步，乙那边也有。乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销。给一个键存和弦，再去掉其中一个音。选择“小调”，改一个音后撤销。选择“更轻的触键”，拖动“曲线” | anna/Arpeggiator.png、drawn.png、harp.png、Chord.png、Transposer.png、Velocity.png、mixer.png、chain.png、inspector.png、ben/notes.png |
+| `midifx` | 甲插琶音器并选预置，甲一笔画过五步，乙那边也有。乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销。给一个键存和弦，再去掉其中一个音。选择“小调”，改一个音后撤销。选择“更轻的触键”，拖动“曲线”。选择 Dotted Echo，拖动“重复”。选择 Piano Hands，拖动“人性化时序”，点骰子再撤销。每次编辑后两边一致 | anna/Arpeggiator.png、drawn.png、harp.png、Chord.png、Transposer.png、Velocity.png、NoteRepeater.png、Randomizer.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
 | `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及智能体准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
