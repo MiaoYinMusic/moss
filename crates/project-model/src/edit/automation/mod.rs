@@ -185,12 +185,16 @@ impl AutomationWrite {
                 }
             }
         }
+        // Undo can restore a bend made by the excluded ride. The bend it took back is gone too.
+        let undone = editor.history.undone();
         for step in &editor.history.steps {
             let change = &step.change;
             for write in &change.writes {
+                let origin = write.origin.unwrap_or(change.id);
                 if (write.field == Field::LINE_BEND && cut.contains(&write.object)
                     || write.field == Field::DELETED && deleted.contains(&write.object))
-                    && !origins.contains(&write.origin.unwrap_or(change.id))
+                    && !origins.contains(&origin)
+                    && !undone.includes(origin, (write.object, write.field))
                 {
                     prior.write(write.object, write.field, write.entry(change.id));
                 }
