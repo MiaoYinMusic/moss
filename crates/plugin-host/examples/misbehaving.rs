@@ -174,6 +174,10 @@ fn wait_for_release() {
 
 #[unsafe(no_mangle)]
 extern "C" fn bundleEntry(_bundle: *mut c_void) -> bool {
+    // What the Qt in a plugin asks here, before it takes a Dock icon.
+    if env::var_os("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM").is_none() {
+        log("Qt takes a Dock icon");
+    }
     true
 }
 

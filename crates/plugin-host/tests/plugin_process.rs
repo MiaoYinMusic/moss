@@ -150,6 +150,7 @@ fn main() -> ExitCode {
             "a plug-in gets no Dock icon of its own",
             a_plugin_gets_no_dock_icon,
         ),
+        ("Qt takes no Dock icon", qt_takes_no_dock_icon),
         (
             "a dying plugin only falls silent",
             a_dying_plugin_falls_silent,
@@ -1019,6 +1020,13 @@ fn a_plugin_gets_no_dock_icon(plugins: &Plugins) {
     loses_its_icon(1);
     wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
     loses_its_icon(2);
+}
+
+/// Neither in the scan, which has run before the tests, nor in a plug-in.
+fn qt_takes_no_dock_icon(plugins: &Plugins) {
+    let _rig = plugins.load(OBEDIENT).unwrap();
+    let log = fs::read_to_string(&plugins.log).unwrap();
+    assert!(!log.contains("Qt takes a Dock icon"), "{log}");
 }
 
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
