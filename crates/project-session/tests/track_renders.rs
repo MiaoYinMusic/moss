@@ -1771,10 +1771,12 @@ fn a_join_of_mono_audio_writes_one_channel() {
             Ok([a, b])
         })
         .unwrap();
+    let before = bounce(&mut rig);
     let id = start_join(&mut rig, &ids);
     let hash = finish_join(&mut rig, id).unwrap().recordings[0];
     let wav = std::fs::read(store.path(&moss_media_files::Hash(hash.0)).unwrap()).unwrap();
     assert_eq!(&wav[22..24], &1u16.to_le_bytes());
+    assert_every_sample(&before, &bounce(&mut rig));
 }
 
 #[test]

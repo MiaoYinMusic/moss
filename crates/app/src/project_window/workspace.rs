@@ -275,7 +275,27 @@ impl Workspace {
             // The session reports normalization limits and failures as notices.
             drop(self.session_mut().take_levels());
             for (_, result) in self.session_mut().take_finished() {
-                let (Ok(result), Some(selected)) = (result, self.selection.track) else {
+                let Ok(result) = result else {
+                    continue;
+                };
+                if !result.joined_from.is_empty() {
+                    if self
+                        .selection
+                        .regions
+                        .iter()
+                        .any(|id| result.joined_from.contains_key(id))
+                    {
+                        let regions = self
+                            .selection
+                            .regions
+                            .iter()
+                            .map(|id| *result.joined_from.get(id).unwrap_or(id))
+                            .collect();
+                        self.select(self.selection.track, regions, cx);
+                    }
+                    continue;
+                }
+                let Some(selected) = self.selection.track else {
                     continue;
                 };
                 if self.project().track(selected).is_none()

@@ -1958,6 +1958,19 @@ fn joining_on_two_tracks_selects_both_results(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn joining_on_two_tracks_follows_only_the_half_selected_while_waiting(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let [left, right] = select_on_two_tracks(&mut r, drums);
+    r.press("cmd-j", false);
+    r.document.update(r.cx, |w, cx| {
+        w.select(Some(w.project().clip(left).unwrap().track), vec![left], cx);
+    });
+    finish_join(&mut r);
+    assert!(r.project(|p| p.clip(right).is_none() && p.clip(drums).is_none()));
+    assert_eq!(r.selected(), [left]);
+}
+
+#[gpui::test]
 fn joining_in_a_closed_stack_selects_the_new_region(cx: &mut TestAppContext) {
     let (mut r, drums) = record_after_drums(cx, 0.75);
     let track = r.clip(drums).0;
@@ -1995,6 +2008,48 @@ fn flatten_and_merge_keeps_the_folder_name(cx: &mut TestAppContext) {
         let clip = p.clip(joined).unwrap();
         assert!(clip.chosen.is_none());
         assert_eq!(clip.name, "Chorus");
+    });
+}
+
+#[gpui::test]
+fn flatten_and_merge_selects_results_from_midi_and_audio_folders(cx: &mut TestAppContext) {
+    let (mut f, _) = recorded_comp(cx);
+    let audio = f.clip;
+    let midi = f.rig.document.update(f.rig.cx, |w, cx| {
+        let midi = w
+            .edit(cx, |e| {
+                let track = e.project().clip(MIDI).unwrap().track;
+                let passes = [60, 62].map(|key| NewMidiTake {
+                    start: 8 * BAR,
+                    end: 9 * BAR,
+                    notes: vec![NewNote {
+                        start: 8 * BAR,
+                        length: BEAT,
+                        key,
+                        velocity: 100,
+                        hold: Default::default(),
+                    }],
+                    ..Default::default()
+                });
+                e.record_midi_takes(track, None, &passes, Some(1))
+            })
+            .unwrap();
+        let track = w.project().clip(audio).unwrap().track;
+        w.select(Some(track), vec![audio, midi], cx);
+        midi
+    });
+    f.rig.cx.dispatch_action(crate::commands::FlattenAndMerge);
+    finish_join(&mut f.rig);
+    let selected = f.rig.selected();
+    assert_eq!(selected.len(), 2);
+    assert!(selected.contains(&midi));
+    f.rig.project(|p| {
+        assert!(p.clip(audio).is_none());
+        assert!(
+            selected
+                .iter()
+                .all(|&id| p.clip(id).unwrap().chosen.is_none())
+        );
     });
 }
 

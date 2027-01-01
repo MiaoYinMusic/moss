@@ -1550,8 +1550,12 @@ impl Editor {
                 frozen: BTreeMap::new(),
             });
         }
-        let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
-        let marked = self.draft.as_ref().map_or(0, |d| d.change.rest.len());
+        let draft = self.draft.as_ref().expect("an edit has a draft");
+        let (start, marked, actions) = (
+            draft.before.len(),
+            draft.change.rest.len(),
+            draft.actions.len(),
+        );
         let mut result = edit(self);
         let mut edited = BTreeSet::new();
         if is_whole && result.is_ok() {
@@ -1564,6 +1568,7 @@ impl Editor {
         if result.is_err() {
             if let Some(draft) = &mut self.draft {
                 draft.change.rest.truncate(marked);
+                draft.actions.truncate(actions);
             }
             self.withdraw(start, is_whole);
             if is_whole {

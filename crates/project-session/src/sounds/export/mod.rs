@@ -10,7 +10,7 @@ mod names;
 pub(super) mod offline_plugins;
 pub(super) mod true_peak;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,6 +38,8 @@ pub struct JobId(pub(super) u64);
 pub struct BounceResult {
     pub tracks: Vec<TrackId>,
     pub regions: Vec<ClipId>,
+    /// For joins, which result replaces each selected input region.
+    pub joined_from: BTreeMap<ClipId, ClipId>,
     pub files: Vec<PathBuf>,
     /// Of a bounce or an export: one for each of the files.
     pub levels: Vec<FileLevels>,
