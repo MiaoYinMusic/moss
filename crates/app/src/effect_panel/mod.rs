@@ -687,11 +687,17 @@ impl Panels {
     pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                for view in &mut p.data.zones {
+                let mut changed = false;
+                for view in p.data.zones.iter_mut().chain(&mut p.data.turns) {
                     if !view.tempo.1 && view.tempo.0 != bpm {
                         view.tempo.0 = bpm;
-                        cx.notify();
+                        changed = true;
                     }
+                }
+                if changed {
+                    p.follow_family(cx);
+                    p.sync_numbers(cx);
+                    cx.notify();
                 }
             });
         }
