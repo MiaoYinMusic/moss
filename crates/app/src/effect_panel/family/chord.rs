@@ -583,7 +583,7 @@ fn board(
 fn touched(
     press: fn(&mut Panel, u8, &mut Context<Panel>),
     cx: &Context<Panel>,
-) -> Rc<dyn Fn(u8, Option<u8>, &mut App)> {
+) -> Rc<parts::notes::Play> {
     let view = cx.weak_entity();
     Rc::new(move |key, velocity, cx| {
         if velocity.is_some() {

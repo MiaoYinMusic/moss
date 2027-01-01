@@ -283,7 +283,7 @@ pub(in crate::effect_panel) struct Touch {
     pub play: Rc<Play>,
 }
 
-type Play = dyn Fn(u8, Option<u8>, &mut App);
+pub(in crate::effect_panel) type Play = dyn Fn(u8, Option<u8>, &mut App);
 
 /// The device of this window plays what is touched.
 pub(in crate::effect_panel) fn sounding(cx: &Context<Panel>) -> Rc<Play> {
@@ -434,7 +434,7 @@ pub(in crate::effect_panel) fn key_name(key: u8) -> String {
 /// Whether a dark keyboard says what it is. Below C0 a name is wider than its key, and there is
 /// none beside another.
 fn is_named(key: u8, is_bright: bool) -> bool {
-    !sharp(key) && (key % 12 == 0 || is_bright && key >= 24)
+    !sharp(key) && (key.is_multiple_of(12) || is_bright && key >= 24)
 }
 
 /// The middle of the dot on a key, above its name.
