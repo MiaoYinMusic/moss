@@ -956,40 +956,49 @@ fn the_names_that_fit_leave_the_bars_clear(cx: &mut TestAppContext) {
     }
     let mut desk = open(cx);
     desk.set(&[(CURVE, -35.), (CENTER, 80.)]);
-    let origin = desk
-        .cx
-        .read(|cx| desk.panels.read(cx).get(7).unwrap().origin.unwrap());
-    let stage = live::bounds(LAYOUT.stage());
-    let bars = desk.own(|own| {
-        own.pairs(State::Example)
-            .iter()
-            .enumerate()
-            .flat_map(|(n, pair)| {
-                let x = 44. + 20. * n as f32;
-                [(x + 3., 2., pair.input), (x + 7., 10., pair.output)].map(|(x, w, v)| {
-                    let top = 228. - f32::from(v - 1) * 138. / 126.;
-                    live::bounds((x, top, w, 229. - top))
-                })
-            })
-            .collect::<Vec<_>>()
-    });
-    for (id, key) in [
-        (MAXIMUM, "maximum"),
-        (MINIMUM, "minimum"),
-        (CENTER, "center"),
-        (CURVE, "curve"),
-    ] {
-        let name = desk
+    for state in [State::Example, State::LastPlayed] {
+        if state == State::LastPlayed {
+            // One soft strike leaves room around the limit and curve grips.
+            desk.set(&[(MINIMUM, 30.), (MAXIMUM, 112.)]);
+            play(&mut desk, 60, 16, 0., 0.5);
+            desk.play_to(0.75);
+        }
+        let origin = desk
             .cx
-            .read(|cx| desk.panel.read(cx).parameters.read(cx).name(id));
-        let tag = format!("tag-{name}").leak();
-        assert!(desk.cx.debug_bounds(key).is_some());
-        if let Some(mut tag) = desk.cx.debug_bounds(tag) {
-            tag.origin -= origin;
-            assert!(stage.contains(&tag.origin) && stage.contains(&tag.bottom_right()));
-            assert!(bars.iter().all(|bar| !tag.intersects(bar)), "{name}");
-        } else {
-            assert_ne!(id, CENTER);
+            .read(|cx| desk.panels.read(cx).get(7).unwrap().origin.unwrap());
+        let stage = live::bounds(LAYOUT.stage());
+        let bars = desk.own(|own| {
+            assert_eq!(own.state(true), state);
+            let pairs = own.pairs(state);
+            (KEPT - pairs.len()..)
+                .zip(pairs)
+                .flat_map(|(n, pair)| {
+                    let x = 44. + 20. * n as f32;
+                    [(x + 3., 2., pair.input), (x + 7., 10., pair.output)].map(|(x, w, v)| {
+                        let top = pictures::velocity_y(v);
+                        live::bounds((x, top, w, 229. - top))
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        for (id, key) in [
+            (MAXIMUM, "maximum"),
+            (MINIMUM, "minimum"),
+            (CENTER, "center"),
+            (CURVE, "curve"),
+        ] {
+            let name = desk
+                .cx
+                .read(|cx| desk.panel.read(cx).parameters.read(cx).name(id));
+            let tag = format!("tag-{name}").leak();
+            assert!(desk.cx.debug_bounds(key).is_some());
+            if let Some(mut tag) = desk.cx.debug_bounds(tag) {
+                tag.origin -= origin;
+                assert!(stage.contains(&tag.origin) && stage.contains(&tag.bottom_right()));
+                assert!(bars.iter().all(|bar| !tag.intersects(bar)), "{name}");
+            } else {
+                assert!(id != CENTER && state == State::Example, "missing {name}");
+            }
         }
     }
 }
@@ -1035,12 +1044,24 @@ fn a_window_that_closes_forgets_the_hand(cx: &mut TestAppContext) {
     let grip = hands.cx.debug_bounds("curve").unwrap().center();
     hands.down(grip, Modifiers::none());
     assert_eq!(hands.own(|own| own.curve_in_hand), Some(60));
-    let panel = hands.panel.clone();
-    let left: Box<dyn std::any::Any> = hands.cx.update(|_, cx| {
-        let (_, live) = panel.read(cx).family.clone().unwrap();
-        live.update(cx, |live, _| live.leave())
+    let panels = hands.desk.effects.panels.clone();
+    let slot = hands.slot.raw();
+    let data = hands
+        .panel
+        .read_with(hands.cx, |panel, _| panel.data.clone());
+    panels.update(hands.cx, |panels, cx| {
+        panels.close(slot, cx);
+        assert!(panels.get(slot).is_none());
+        // Opening also clears any hand, so look at what Close left before opening.
+        let left: &dyn std::any::Any = panels.left[&slot].1.alive.as_deref().unwrap();
+        assert_eq!(left.downcast_ref::<Velocity>().unwrap().curve_in_hand, None);
+        panels.open_as(data, Some(&VELOCITY), cx);
     });
-    assert_eq!(left.downcast_ref::<Velocity>().unwrap().curve_in_hand, None);
+    hands.panel = panels.read_with(hands.cx, |panels, _| {
+        panels.get(slot).unwrap().panel.clone()
+    });
+    hands.settle();
+    assert_eq!(hands.own(|own| own.curve_in_hand), None);
 }
 
 #[gpui::test]
