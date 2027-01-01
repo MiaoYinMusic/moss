@@ -8489,6 +8489,9 @@ msgstr "磁盘已满，所以上一次的录音还不在项目中。请释放一
 msgid "The download of Moss {version} was damaged. Try again."
 msgstr "下载的 Moss {version} 已损坏。请再试一次。"
 
+msgid "The dragged control was removed, so some linked controls returned to automation."
+msgstr "正在拖动的控制项已移除，部分联动控制项已恢复跟随自动化。"
+
 msgid "The effects already in the instrument recording on “{name}” could not be bypassed."
 msgstr "“{name}”的乐器录音中已经包含效果，无法旁通。"
 

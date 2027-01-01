@@ -188,6 +188,7 @@ Use `effect-family-presets` for the browser below the stage and `effect-family-d
 The project stores [channel strip groups](project-model.md#channel-strip-groups). Temporary selections and the following gestures stay local.
 
 - `Session::move_faders(of, value, take_along, finished)` starts with direct group members, the temporary selection and the audible values at mouse-down. Overlapping groups count each track once.
+- If the control being dragged is removed, Session releases the remaining linked controls at their last held values. Each follows its own automation mode. When deletion and a jump arrive before the same tick, the release writes no new point at the jump destination. Moss shows a message if a linked control returns to its existing curve without writing the move.
 - Sends match by slot. Changes to destination, tap point and bypass, as well as removal, apply together. Adding a send fills only the next free slot at the matching position. Adding a send or changing its destination skips linked strips that would cause feedback. If the clicked strip would cause feedback, the edit fails. A drag updates the held value at each address. Release sends all values to Editor together. Each track applies its own automation read or write mode. History classifies changes to static volume, pan or mute alone under Mixer.
 - Session keeps solo, record enable, automation mode and the global group switch. When tracks compete for an input, the clicked track takes priority.
 

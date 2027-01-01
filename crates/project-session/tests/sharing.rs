@@ -268,6 +268,204 @@ fn a_project_is_the_same_for_those_who_join() {
 }
 
 #[test]
+fn linked_faders_keep_their_last_levels_when_the_lead_is_deleted() {
+    let (mut a, mut b) = together();
+    let [lead, room, overhead] = ["Snare", "Room", "Overhead"].map(|name| add_track(&mut a, name));
+    let keys = a
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    a.edit(|e| {
+        e.set_volume(room, -4.)?;
+        e.add_group("Band", 1, &[lead, room, overhead, keys])
+    })
+    .unwrap();
+    agree(&mut a, &mut b);
+
+    let lead_fader = Automated::Volume(lead);
+    let room_fader = Automated::Volume(room);
+    let keys_fader = Automated::Volume(keys);
+    a.hold(lead_fader, -6.);
+    assert_eq!(a.value_of(room_fader), Some(-10.));
+    b.edit(|e| e.delete_tracks(&[overhead])).unwrap();
+    agree(&mut a, &mut b);
+    assert!(a.is_held(lead_fader));
+    assert_eq!(a.value_of(Automated::Volume(overhead)), None);
+    a.hold(lead_fader, -12.);
+    assert_eq!(a.value_of(room_fader), Some(-16.));
+    assert_eq!(a.value_of(keys_fader), Some(-12.));
+    assert_eq!(b.value_of(room_fader), Some(-4.));
+
+    let before = a.history().len();
+    b.edit(|e| e.delete_tracks(&[lead])).unwrap();
+    agree(&mut a, &mut b);
+    for rig in [&a, &b] {
+        assert_eq!(rig.value_of(lead_fader), None);
+        assert_eq!(rig.value_of(room_fader), Some(-16.));
+        assert_eq!(rig.value_of(keys_fader), Some(-12.));
+        assert!(!rig.is_held(room_fader) && !rig.is_held(keys_fader));
+    }
+    assert_eq!(a.history().len(), before + 2);
+    a.release(lead_fader).unwrap();
+    assert_eq!(a.history().len(), before + 2);
+
+    b.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(a.value_of(lead_fader), Some(0.));
+    assert_eq!(a.value_of(room_fader), Some(-16.));
+    b.redo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(a.value_of(lead_fader), None);
+    assert_eq!(a.value_of(room_fader), Some(-16.));
+}
+
+#[test]
+fn a_removed_lead_is_reported_when_a_linked_fader_returns_to_its_curve() {
+    let (mut a, mut b) = together();
+    let lead = add_track(&mut a, "Snare");
+    let room = add_track(&mut a, "Room");
+    let room_fader = Automated::Volume(room);
+    a.edit(|e| e.add_points(room_fader, &[(0, -4.), (BAR, -4.)]))
+        .unwrap();
+    agree(&mut a, &mut b);
+    let points = a.project().points(room_fader).to_vec();
+    a.select_strips(&[lead, room]);
+    a.hold(Automated::Volume(lead), -12.);
+    assert_eq!(a.value_of(room_fader), Some(-16.));
+
+    b.edit(|e| e.delete_tracks(&[lead])).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(a.value_of(room_fader), Some(-4.));
+    assert_eq!(&*a.project().points(room_fader), points.as_slice());
+    let notice =
+        "The dragged control was removed, so some linked controls returned to automation.";
+    assert_eq!(
+        a.notices()
+            .iter()
+            .filter(|text| text.as_str() == notice)
+            .count(),
+        1
+    );
+    assert!(!b.notices().iter().any(|text| text.as_str() == notice));
+}
+
+#[test]
+fn linked_faders_follow_their_modes_when_the_lead_is_deleted() {
+    let (mut a, mut b) = together();
+    let [lead, touch, latch] = ["Snare", "Room", "Overhead"].map(|name| add_track(&mut a, name));
+    agree(&mut a, &mut b);
+    a.set_automation_mode(&[touch], AutomationMode::Touch);
+    a.set_automation_mode(&[latch], AutomationMode::Latch);
+    a.select_strips(&[lead, touch, latch]);
+    let [lead_fader, touch_fader, latch_fader] = [lead, touch, latch].map(Automated::Volume);
+    a.play_from(0);
+    a.until("Anna is playing", |a| a.playhead() > 0.);
+    a.hold(lead_fader, -12.);
+    assert!(a.is_writing(touch_fader) && a.is_writing(latch_fader));
+
+    b.edit(|e| e.delete_tracks(&[lead])).unwrap();
+    agree(&mut a, &mut b);
+    assert!(!a.is_held(touch_fader) && !a.is_held(latch_fader));
+    assert!(!a.is_writing(touch_fader));
+    assert!(a.is_writing(latch_fader));
+    assert_eq!(a.value_of(latch_fader), Some(-12.));
+    a.cancel_hold(lead_fader);
+    assert!(a.is_writing(latch_fader));
+    a.stop();
+    agree(&mut a, &mut b);
+    for of in [touch_fader, latch_fader] {
+        assert!(b.project().points(of).iter().any(|p| p.value == -12.));
+    }
+}
+
+#[test]
+fn a_touch_ends_before_a_seek_when_its_lead_is_deleted() {
+    let mut a = Rig::new("Anna");
+    let [lead, room] = ["Snare", "Room"].map(|name| add_track(&mut a, name));
+    let room_fader = Automated::Volume(room);
+    a.set_automation_mode(&[room], AutomationMode::Touch);
+    a.select_strips(&[lead, room]);
+    a.play_from(0);
+    a.advance(TICK);
+    a.tick();
+    let start = a.playhead().trunc();
+    a.hold(Automated::Volume(lead), -12.);
+    assert!(a.is_writing(room_fader));
+
+    a.edit(|e| e.delete_tracks(&[lead])).unwrap();
+    a.seek(BAR);
+    assert_eq!(a.playhead(), BAR as f64);
+    a.tick();
+    let curve = a.project().curve(room_fader).unwrap();
+    assert!((curve.at(start) + 12.).abs() < 1e-6);
+    assert_eq!(curve.at(BAR as f64), 0.);
+}
+
+#[test]
+fn a_deleted_lead_does_not_write_a_point_at_the_new_playhead() {
+    let mut a = Rig::new("Anna");
+    let [lead, room] = ["Snare", "Room"].map(|name| add_track(&mut a, name));
+    let [lead_fader, room_fader] = [lead, room].map(Automated::Volume);
+    a.edit(|e| e.add_points(room_fader, &[(0, -4.), (BAR, -4.)]))
+        .unwrap();
+    a.set_automation_mode(&[room], AutomationMode::Touch);
+    a.select_strips(&[lead, room]);
+    let points = a.project().points(room_fader);
+    a.hold(lead_fader, -12.);
+    assert_eq!(a.value_of(room_fader), Some(-16.));
+    assert!(!a.is_writing(room_fader));
+
+    a.seek(BAR);
+    assert_eq!(a.playhead(), BAR as f64);
+    a.edit(|e| e.delete_tracks(&[lead])).unwrap();
+    a.tick();
+    assert_eq!(a.project().points(room_fader), points);
+    assert_eq!(a.value_of(room_fader), Some(-4.));
+    assert!(!a.is_held(room_fader));
+    assert!(
+        a.notices()
+            .iter()
+            .any(|text| text.contains("linked controls returned to automation"))
+    );
+}
+
+#[test]
+fn cancelling_before_a_tick_keeps_the_linked_fader_when_undo_removes_the_lead() {
+    let mut a = Rig::new("Anna");
+    let [room, lead] = ["Room", "Snare"].map(|name| add_track(&mut a, name));
+    let [room_fader, lead_fader] = [room, lead].map(Automated::Volume);
+    a.select_strips(&[lead, room]);
+    a.hold(lead_fader, -12.);
+    assert_eq!(a.value_of(room_fader), Some(-12.));
+
+    a.undo(UndoScope::Edits).unwrap();
+    a.cancel_hold(lead_fader);
+    assert_eq!(a.value_of(lead_fader), None);
+    assert_eq!(a.value_of(room_fader), Some(-12.));
+    assert!(!a.is_held(room_fader));
+
+    a.redo(UndoScope::Edits).unwrap();
+    a.tick();
+    assert_eq!(a.value_of(lead_fader), Some(0.));
+    assert_eq!(a.value_of(room_fader), Some(-12.));
+}
+
+#[test]
+fn a_final_move_on_a_deleted_lead_keeps_the_last_held_level() {
+    let mut a = Rig::new("Anna");
+    let [lead, room] = ["Snare", "Room"].map(|name| add_track(&mut a, name));
+    let [lead_fader, room_fader] = [lead, room].map(Automated::Volume);
+    a.select_strips(&[lead, room]);
+    a.move_faders(lead_fader, -12., true, false).unwrap();
+    assert_eq!(a.value_of(room_fader), Some(-12.));
+
+    a.edit(|e| e.delete_tracks(&[lead])).unwrap();
+    let result = a.move_faders(lead_fader, -20., true, true);
+    assert_eq!(a.value_of(room_fader), Some(-12.));
+    assert!(!a.is_held(room_fader));
+    assert!(result.is_err());
+}
+
+#[test]
 fn two_people_shape_one_controller_at_the_same_time() {
     const BEAT: i64 = TICKS_PER_QUARTER;
     let bend = ControlKind::PitchBend;
