@@ -910,6 +910,11 @@ pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
     tabs_of(params, id, 4., |button| button.flex_1())
 }
 
+/// Tabs for short names in a small space.
+pub(in crate::effect_panel) fn compact_tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(params, id, 4., |button| button.flex_1().px(px(5.)))
+}
+
 /// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
 pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
     tabs_of(params, id, 2., |button| button.w(px(24.)).px_0())
