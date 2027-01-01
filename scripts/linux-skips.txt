@@ -6,6 +6,18 @@
 # crates/midi-input and of crates/voice-chat/src/remote_voice. scripts/test-all.sh leaves out
 # plugin_process and clap_process, which start plug-ins made for the Mac, and the examples.
 
+# Plug-in audio workgroups on macOS.
+process::server::tests::a_quiet_plugin_opens_an_interval_on_the_first_playing_block
+process::server::tests::a_transport_change_opens_an_interval_while_stopped
+process::server::tests::a_parameter_revision_opens_an_interval_while_stopped
+process::server::tests::a_reported_tail_and_latency_keep_the_interval_through_a_silent_gap
+process::server::tests::live_audio_and_side_chain_open_an_interval_on_the_first_block
+process::server::tests::a_late_quiet_block_brings_the_interval_back
+process::server::tests::held_keys_and_pedal_keep_an_interval_while_stopped
+process::server::tests::a_generator_still_makes_sound_after_a_quiet_gap
+process::server::tests::a_connected_extra_output_also_keeps_the_interval
+process::server::tests::a_plugin_editor_keeps_receiving_blocks_with_an_interval
+
 # Instruments of macOS.
 au
 song
