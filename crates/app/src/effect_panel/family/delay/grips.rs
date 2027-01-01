@@ -133,8 +133,8 @@ fn loud(loudness: Loudness, id: u16, now: f64) -> impl Fn(Pos) -> Vec<(u16, f64)
 
 /// Clear of each of the others if it lies on one. It gives way across its own pull, so that it
 /// still is where its number puts it.
-fn clear_of(mut at: Pos, way: Way, others: &[Pos]) -> Pos {
-    for other in others {
+fn clear_of(mut at: Pos, way: Way, others: &[Place]) -> Pos {
+    for Place { at: other, .. } in others {
         let (x, y) = ((at.x - other.x).abs(), (at.y - other.y).abs());
         match way {
             _ if x + y >= px(APART) => {}
@@ -153,22 +153,24 @@ pub(super) struct Place {
     /// Where its number puts it. It is drawn beside that if another grip is there, and on the stage
     /// if the wall cannot be so high or so low.
     home: Pos,
+    /// A time has none.
+    loudness: Option<Loudness>,
 }
 
 /// The ends of the times on the floor, and the tops of the two echoes.
 pub(super) fn places(scene: &Scene) -> Vec<Place> {
     let Scene { set, view, .. } = scene;
     let mut all = Vec::<Place>::new();
-    let mut put = |key, id, way, shown: (f32, f32), home: (f32, f32)| {
-        let [shown, home] = [shown, home].map(|(x, y)| point(px(x), px(y)));
-        let others: Vec<_> = all.iter().map(|place| place.at).collect();
-        let at = clear_of(shown, way, &others);
-        all.push(Place { key, id, at, home });
-    };
     for side in 0..if set.value(DUAL) != 0. { 2 } else { 1 } {
-        let id = TIMES[side][usize::from(!set.is_synced())];
-        let foot = (view.x(set.first()[side]) as f32, view.floor(side) as f32);
-        put(["time", "right-time"][side], id, Way::Across, foot, foot);
+        let x = view.x(set.first()[side]) as f32;
+        let home = point(px(x), px(view.floor(side) as f32));
+        all.push(Place {
+            key: ["time", "right-time"][side],
+            id: TIMES[side][usize::from(!set.is_synced())],
+            at: clear_of(home, Way::Across, &all),
+            home,
+            loudness: None,
+        });
     }
     let at_press = scene.before.as_ref().unwrap_or(set);
     let late = carrier(at_press, set, *view);
@@ -178,9 +180,15 @@ pub(super) fn places(scene: &Scene) -> Vec<Place> {
     ] {
         let own = set.after(side, passes);
         let ((x, y), _) = pictures::crest(&own, side, set, *view);
-        let x = x.min(EDGE as f32 - 7.);
+        let x = px(x.min(EDGE as f32 - 7.));
         let home = loudness.y(set.value(id)).clamp(-1e4, 1e4) as f32;
-        put(key, id, Way::Up, (x, y), (x, home));
+        all.push(Place {
+            key,
+            id,
+            at: clear_of(point(x, px(y)), Way::Up, &all),
+            home: point(x, px(home)),
+            loudness: Some(loudness),
+        });
     }
     all
 }
@@ -191,6 +199,9 @@ fn about_wide(name: &Name) -> f32 {
     let texts = name.says.iter().flat_map(|(name, value)| [name, value]);
     texts.flat_map(|text| text.chars()).map(wide).sum::<f32>() + 14.
 }
+
+/// The numbers for a place of the hand.
+type Value = Box<dyn Fn(Pos) -> Vec<(u16, f64)>>;
 
 /// `stage` is that of the layout.
 pub(super) fn grips(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
@@ -204,40 +215,31 @@ pub(super) fn grips(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
 
     let mut tags = Vec::new();
     let mut all = Vec::new();
-    for Place { key, id, at, home } in places(&scene) {
+    for place in places(&scene) {
+        let Place { key, id, at, .. } = place;
         let name = look::name(params, at, &[id]);
-        let side = TIMES.iter().position(|ids| ids.contains(&id));
-        // The names of the times stand before their grips, where no echo is.
-        let (side, left) = match side {
-            None => (Side::At(at + point(px(12.), px(-16.))), start + 6.),
-            // Between the dry sound and the grip, or before the dry sound.
-            Some(_) if at.x - px(start) > px(about_wide(&name) + 11.) => {
-                (Side::EndsAt(at - point(px(9.), px(12.))), CUT_WORDS)
+        let (side, left, way, value): (_, _, _, Value) = match place.loudness {
+            Some(loudness) => {
+                let beside = Side::At(at + point(px(12.), px(-16.)));
+                let value = loud(loudness, id, set.value(id));
+                (beside, start + 6., Way::Up, Box::new(value))
             }
-            Some(_) => (Side::EndsAt(point(px(start - 6.), at.y)), CUT_WORDS),
+            // The names of the times stand where no echo is: between the dry sound and the grip,
+            // or before the dry sound.
+            None => {
+                let has_room = at.x - px(start) > px(about_wide(&name) + 11.);
+                let end = match has_room {
+                    true => at - point(px(9.), px(12.)),
+                    false => point(px(start - 6.), at.y),
+                };
+                let side = usize::from(TIMES[1].contains(&id));
+                let value = time(set.clone(), view, side, id);
+                (Side::EndsAt(end), CUT_WORDS, Way::Across, Box::new(value))
+            }
         };
         let room = live::bounds((left, 39., 790. - left, 151.));
         tags.push(name.side(side).within(room).needed());
-        let value = set.value(id);
-        let (way, pull) = match id {
-            WET => (
-                Way::Up,
-                pull(key, id, home, loud(wet(set, view), id, value)),
-            ),
-            FEEDBACK => {
-                let at_press = scene.before.as_ref().unwrap_or(set);
-                let late = carrier(at_press, set, view);
-                let to = loud(feedback(set, view, late), id, value);
-                (Way::Up, pull(key, id, home, to))
-            }
-            _ => {
-                let side = usize::from(TIMES[1].contains(&id));
-                (
-                    Way::Across,
-                    pull(key, id, home, time(set.clone(), view, side, id)),
-                )
-            }
-        };
+        let pull = Pull::to(key.into(), vec![id], place.home, value);
         all.push(grip_at(params, at, way, pull));
     }
 
@@ -246,10 +248,6 @@ pub(super) fn grips(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
         .child(names(tags, taken).absolute().inset_0().size_full())
         .child(CUTS.grips(params))
         .children(all)
-}
-
-fn pull(key: &str, id: u16, home: Pos, value: impl Fn(Pos) -> Vec<(u16, f64)> + 'static) -> Pull {
-    Pull::to(key.into(), vec![id], home, value)
 }
 
 /// Behind it stand the words of the axis of the cuts.

@@ -168,7 +168,8 @@ impl Walls {
     pub fn after(&self, side: usize, passes: usize) -> Own {
         let (ms, each) = self.round(side);
         let back = self.value(FEEDBACK) * 0.01;
-        let [low_hz, high_hz] = self.corners[passes];
+        let last = self.corners.len() - 1;
+        let [low_hz, high_hz] = self.corners[passes.min(last)];
         Own {
             ms: self.first()[side] + (passes / each) as f64 * ms,
             passes,
