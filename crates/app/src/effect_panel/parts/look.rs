@@ -753,12 +753,18 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
     edited(params, id, face)
 }
 
-fn choice_face(params: &Parameters, id: u16, inset: f32, dot: Option<Div>) -> Div {
+/// The name of somebody else stands over `under`.
+fn choice_face(
+    params: &Parameters,
+    id: u16,
+    inset: f32,
+    under: impl IntoIterator<Item = Div>,
+) -> Div {
     let quiet = is_quiet(params, id);
     field(FIELD, inset, quiet)
         .children(params.place(id))
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
-        .children(dot)
+        .children(under)
         .children(hand_on_corner(params, id))
         .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true))
@@ -772,11 +778,11 @@ pub(in crate::effect_panel) fn compact_choice(
     dot: Option<Div>,
 ) -> Div {
     let dot = dot.map(|dot| dot.absolute().left(px(1.)).top(px(3.)));
-    let face = choice_face(params, id, 6., dot)
+    let edge = other_edge(params.hand(id).is_some());
+    let face = choice_face(params, id, 6., dot.into_iter().chain(edge))
         .w_auto()
         .flex_none()
-        .whitespace_nowrap()
-        .children(other_edge(params.hand(id).is_some()));
+        .whitespace_nowrap();
     edited(params, id, face).w_auto().flex_none()
 }
 
