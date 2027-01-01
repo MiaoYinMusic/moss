@@ -4,6 +4,7 @@
 use super::*;
 use crate::presenters::effects::Effects;
 use crate::presenters::support::Rig;
+use crate::ui_tests::automation::in_each_language;
 use gpui::{
     AnyWindowHandle, Modifiers, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext,
@@ -464,6 +465,12 @@ fn a_number_of_the_window_itself_stands_for_the_knobs_that_it_turns(cx: &mut Tes
 fn an_amount_in_the_matrix_says_whose_hand_it_is_in(cx: &mut TestAppContext) {
     use moss_project_session::wave_synth::{Part, assign, pair};
     use moss_project_session::{Instrument, offer_wave_synth};
+    const TEST: &str =
+        "effect_panel::family::hands_tests::an_amount_in_the_matrix_says_whose_hand_it_is_in";
+    // The other tests must not see the Wave Synth.
+    if !in_each_language(TEST, &["en"]) {
+        return;
+    }
     offer_wave_synth();
     cx.update(|cx| cx.set_global(widgets::Still));
     let mut a = Rig::new("Anna");
