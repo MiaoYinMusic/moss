@@ -386,6 +386,7 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             slot: 1,
             effect: Face::Fx(effect),
             zones: vec![],
+            turns: vec![],
             track: "Glass Piano".into(),
             side_chain: None,
             bypassed: false,

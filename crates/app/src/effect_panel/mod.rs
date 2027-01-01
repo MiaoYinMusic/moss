@@ -24,12 +24,23 @@ pub struct ZoneView {
     pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
-    /// As up to 0.2.14: the fade of its loop lies inside the loop, and always has room.
-    pub has_old_loop: bool,
+    /// The loop runs back and forth.
+    pub bounce: bool,
+    /// The loop goes on after the key is up. `None` as up to 0.2.14: it does not, and its fade lies
+    /// inside the loop, where there is always room.
+    pub release: Option<bool>,
+    /// It takes turns with this one, which decides on its keys.
+    pub turn_of: Option<moss_project_model::ZoneId>,
     pub name: String,
     pub samples: Option<Arc<[f32]>>,
     pub peaks: Option<Arc<moss_project_session::Peaks>>,
     pub state: moss_project_session::FileState,
+}
+
+impl ZoneView {
+    pub fn has_old_loop(&self) -> bool {
+        self.release.is_none()
+    }
 }
 
 /// Every slice brings the sound of its whole file. Comparing that would take
@@ -42,7 +53,7 @@ impl PartialEq for ZoneView {
                 _ => a.is_none() && b.is_none(),
             }
         }
-        let small = |z: &Self| (z.id, z.zone, z.tempo);
+        let small = |z: &Self| (z.id, z.zone, z.tempo, z.bounce, z.release, z.turn_of);
         small(self) == small(other)
             && self.name == other.name
             && self.state == other.state
@@ -105,7 +116,10 @@ use widgets::{Menus, inside};
 pub struct PanelData {
     pub slot: u128,
     pub effect: Face,
+    /// Without those of `turns`.
     pub zones: Vec<ZoneView>,
+    /// The recordings that take turns with one of the zones.
+    pub turns: Vec<ZoneView>,
     /// The name of the strip containing this slot.
     pub track: String,
     pub side_chain: Option<String>,
@@ -136,6 +150,27 @@ pub enum PanelEvent {
     Zone(moss_project_model::ZoneId, moss_project_model::Zone),
     Remove(moss_project_model::ZoneId),
     Map(u128),
+    /// What a hand has pulled so far. Only this computer plays it, until [`Self::Zone`] or
+    /// [`Self::Slice`] writes the same or [`Self::DropZones`] gives it up.
+    HoldZone(moss_project_model::ZoneId, moss_project_model::Zone),
+    HoldSlices(moss_project_model::ZoneId, moss_project_model::SliceEdit),
+    DropZones,
+    /// See [`moss_project_session::Session::set_loop`].
+    Loop {
+        zone: moss_project_model::ZoneId,
+        way: moss_project_session::LoopWay,
+        release: Option<bool>,
+    },
+    /// The next three ask for files first. They become new samples of this Sampler.
+    AddSamples(u128),
+    /// They take turns with this sample.
+    AddTurns(moss_project_model::ZoneId),
+    /// One of them comes in the place of this sample.
+    ReplaceSample(moss_project_model::ZoneId),
+    /// Moss listens to this sample, or to all of a Sampler, and then changes them. This takes its
+    /// time, see [`Running`]. The same event again gives it up.
+    FindLoop(moss_project_model::ZoneId),
+    MapByPitch(u128),
     /// Drag previews are followed by one final turn. Single edits are final.
     Turn {
         slot: u128,
@@ -262,6 +297,13 @@ pub enum Listening {
     Heard(u8, u8),
     /// Why it has set nothing.
     Failed(String),
+}
+
+/// An event of a Sampler that takes its time, and how much of it is done, in percent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub event: PanelEvent,
+    pub percent: u8,
 }
 
 type Pos = Point<Pixels>;
@@ -655,6 +697,18 @@ impl Panels {
         }
     }
 
+    /// What a Sampler does just now for its window. `None` when that has ended.
+    pub fn set_running(&self, slot: u128, running: Option<Running>, cx: &mut App) {
+        if let Some(f) = self.get(slot) {
+            f.panel.update(cx, |p, cx| {
+                if p.running != running {
+                    p.running = running;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     /// What the older monitors take in and give out now.
     pub fn set_meters(&mut self, read: impl Fn(u128) -> Meters, cx: &mut App) {
         for f in &self.stack {
@@ -917,6 +971,7 @@ struct Panel {
     /// Why the last press did nothing.
     refused: Option<&'static str>,
     listening: Option<Listening>,
+    running: Option<Running>,
     layers: parts::over::Layers,
 }
 
@@ -1114,6 +1169,7 @@ impl Panel {
             menu: None,
             refused: None,
             listening: None,
+            running: None,
             layers: parts::over::Layers::new(cx),
         };
         panel.follow_family(cx);

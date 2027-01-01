@@ -109,6 +109,7 @@ fn data() -> PanelData {
     };
     PanelData {
         zones: vec![zone()],
+        turns: vec![],
         ..preview::data(device, 7, sound)
     }
 }
@@ -119,7 +120,9 @@ fn zone() -> ZoneView {
         tempo: (120., false),
         id: ZoneId::from_raw(1),
         zone: Zone::new(FileHash([1; 32]), 48_000),
-        has_old_loop: false,
+        bounce: false,
+        release: Some(true),
+        turn_of: None,
         name: "Kick".into(),
         samples: None,
         peaks: None,

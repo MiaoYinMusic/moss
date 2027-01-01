@@ -304,7 +304,7 @@ impl Panel {
         trim.first = wave.view.get().first;
         trim.frames = wave.view.get().frames;
         let view = self.data.zones.iter().find(|view| view.id == trim.id);
-        trim.has_old_loop = view.is_some_and(|view| view.has_old_loop);
+        trim.has_old_loop = view.is_some_and(ZoneView::has_old_loop);
         self.selection.trim = Some(trim);
         wave.focus.get().unwrap().focus(w, cx);
         cx.notify();
@@ -824,7 +824,9 @@ mod tests {
             tempo: (120., false),
             id: ZoneId::from_raw(1),
             zone: Zone::new(FileHash([1; 32]), 48000),
-            has_old_loop: false,
+            bounce: false,
+            release: Some(true),
+            turn_of: None,
             name: String::new(),
             samples: Some(samples.into()),
             peaks: Some(peaks.into()),
