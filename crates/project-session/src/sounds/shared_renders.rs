@@ -152,7 +152,7 @@ impl Renders {
         }
         for index in (0..self.current.len()).rev() {
             let render = self.current.swap_remove(index);
-            if !sounds.slots.is_unsaved(render.work.job.track()) {
+            if !sounds.slots.is_unsaved_for_sharing(render.work.job.track()) {
                 self.go_on(render, core, sounds);
             } else {
                 self.look_at = Some(now + REST);
@@ -466,14 +466,14 @@ impl Renders {
                     let saved = project
                         .detector_tracks(&job.segment)
                         .iter()
-                        .all(|id| !sounds.slots.is_unsaved(*id));
+                        .all(|id| !sounds.slots.is_unsaved_for_sharing(*id));
                     (REST_OF_EFFECTS, saved && needs.iter().all(is_here))
                 }
             };
             let is_at_rest = touched_at(work).is_none_or(|at| now >= at + rest);
             !is_waiting_for_settings
                 && (is_at_rest || self.is_asked(work))
-                && !sounds.slots.is_unsaved(work.job.track())
+                && !sounds.slots.is_unsaved_for_sharing(work.job.track())
                 && is_complete
         };
         let head = core.engine.playhead() as Ticks;

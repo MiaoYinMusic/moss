@@ -20,6 +20,8 @@ const CONTROLLER_ID: [u8; 16] = [2; 16];
 
 /// Added to the id of each parameter that the component reports back.
 pub const ECHO: ParamID = 1000;
+/// A knob that tests can ask the component to save.
+pub const LEVEL: ParamID = 1001;
 
 #[derive(Clone, Copy)]
 pub struct Bus {
@@ -37,6 +39,7 @@ pub struct Script {
     pub event_buses: [int32; 2],
     /// The call that returns an error.
     pub failing_call: Option<&'static str>,
+    pub component_level: Option<ParamValue>,
     pub calls: Vec<&'static str>,
     /// Of the last block: the first sample of every input channel, the number of
     /// notes, and the parameter changes.
@@ -221,10 +224,16 @@ impl IComponentTrait for Component {
     }
 
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        let level = self.0.script().component_level.map(ParamValue::to_le_bytes);
+        let bytes = level.as_ref().map_or(&b"abc"[..], |bytes| bytes.as_slice());
         // SAFETY: the host passes a valid stream.
         unsafe {
             let stream = ComRef::from_raw(state).unwrap();
-            stream.write(b"abc".as_ptr().cast_mut().cast(), 3, ptr::null_mut())
+            stream.write(
+                bytes.as_ptr().cast_mut().cast(),
+                bytes.len() as int32,
+                ptr::null_mut(),
+            )
         }
     }
 }
@@ -333,6 +342,11 @@ impl IAudioProcessorTrait for Component {
         if script.failing_call == Some("process") {
             kResultFalse
         } else {
+            if script.component_level.is_some()
+                && let Some(&(_, value)) = script.seen_edits.iter().find(|&&(id, _)| id == LEVEL)
+            {
+                script.component_level = Some(value);
+            }
             kResultOk
         }
     }

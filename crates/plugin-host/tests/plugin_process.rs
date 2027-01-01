@@ -1054,8 +1054,13 @@ fn a_hanging_audio_thread_is_left(plugins: &Plugins) {
 
     assert_eq!(rig.process.health(), Health::Running);
     rig.wait_for_health(|health| *health == Health::NotResponding);
-    // Its main thread still works.
-    wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    // Its main thread still works, but a snapshot owes the knob in the stalled call.
+    wait_for(rig.process.parameters(), LONG).unwrap().unwrap();
+    let save = wait_for(rig.process.save_state(), LONG).unwrap();
+    assert!(matches!(
+        save,
+        Err(PluginError::Refused(reason)) if reason == "the plug-in still has pending parameter changes"
+    ));
     rig.process.kill();
     let health = rig.wait_for_health(|health| matches!(health, Health::Ended(_)));
     assert_eq!(health, Health::Ended("was stopped".into()));
@@ -1082,6 +1087,7 @@ fn a_knob_that_hangs_without_a_block_is_noticed(plugins: &Plugins) {
     fs::remove_file(hold).unwrap();
     rig.wait_for_health(|health| *health == Health::Running);
     component_gets(&rig, 0.5);
+    wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
 }
 
 fn hold_block(plugins: &Plugins, rig: &mut Rig) -> (PathBuf, Instant) {
