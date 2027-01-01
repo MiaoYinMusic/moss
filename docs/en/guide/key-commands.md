@@ -69,6 +69,7 @@ Keys named in the Result column are Mac keys. The Windows and Linux column cover
 | Tracks area | ⌘G / backtick | Ctrl+G / backtick | Toggle Snap to Grid / Catch Playhead Position. Snap offers Smart, Bar, Beat and Division |
 | Tracks area | Z | Same | Fit the selection or show everything if nothing is selected. Press again to restore the view |
 | Tracks area and Piano Roll | ⌘→ / ⌘← or ⌘+ / ⌘−, ⌘↓ / ⌘↑ | Ctrl+Right / Ctrl+Left or Ctrl++ / Ctrl+−, Ctrl+Down / Ctrl+Up | Zoom in / out horizontally, in / out vertically |
+| Tracks area and Piano Roll | Drag the two sliders at the right end of the toolbar | Same | Zoom vertically / horizontally. The selected region or note stays in its place if it is in view. As the Piano Roll toolbar narrows, it hides the sliders first, then moves Q-Swing, Q-Strength and Q-Range into the Quantize menu |
 | Tracks area, Piano Roll and Audio Editor | ⌃⌥-scroll or pinch | Ctrl-scroll or pinch | Zoom horizontally around the pointer |
 | Tracks area, Piano Roll and Audio Editor | ⌥-drag down / up on the bar numbers in the ruler | Alt-drag down / up on the bar numbers in the ruler | Zoom in / out horizontally around the place where you pressed. The playhead goes there. Esc brings back the earlier view |
 | Tracks area, Piano Roll and Audio Editor | ⌃⌥-drag around an area / ⌃⌥-click | Ctrl+Alt-drag around an area / Ctrl+Alt-click | The Zoom tool. Fill the view with the area / go back one zoom. In the Tracks area and the Audio Editor, the click also takes back what Z did. It works on regions and notes, too, and changes nothing in the project. A flat area zooms only horizontally and a narrow one only vertically. The Audio Editor zooms only horizontally |
@@ -191,6 +192,8 @@ Moss records the sound before the track’s plug-ins, fader, sends and automatio
 Press ⌘Z to restore the original regions on all tracks in one step. This lets you change the individual parts and fades again. Moss keeps the old files.
 
 ## Piano Roll and Musical Typing
+
+The Piano Roll shows all notes of the region, and they become larger when you make its pane higher or wider. Once you zoom or scroll, your view stays. Zooming only horizontally leaves the height of the keys to Moss, and the other way round. However far you zoom out, the keys reach the bottom of the pane.
 
 | Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
