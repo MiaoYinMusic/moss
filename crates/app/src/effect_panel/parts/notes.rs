@@ -740,10 +740,12 @@ pub(in crate::effect_panel) fn ticks_note(ticks: f64, bpm: f64) -> Note {
         says: Some(ms(count * per_tick)),
         tip: Some(t!("{count} ticks, follows the tempo", count)),
         typed: Some(Rc::new(move |text| {
-            if let Some(count) = text.trim().strip_suffix(t!("ticks")) {
-                return count.trim().parse().ok();
-            }
-            read_ms(text).map(|time| (time / per_tick).round())
+            let ticks = if let Some(count) = text.trim().strip_suffix(t!("ticks")) {
+                count.trim().parse().ok()
+            } else {
+                read_ms(text).map(|time| (time / per_tick).round())
+            };
+            ticks.filter(|count| count.is_finite())
         })),
         ..Note::default()
     }
@@ -1023,6 +1025,15 @@ mod tests {
         assert_eq!(slow.says.as_deref(), Some(&*ms(1000.)));
         assert_eq!(slow.typed.unwrap()(&ms(1000.)), Some(960.));
         assert_eq!(ticks_note(19., 120.).says.unwrap(), ms(9.9));
+    }
+
+    #[test]
+    fn only_finite_tick_counts_can_be_typed() {
+        let read = ticks_note(480., 120.).typed.unwrap();
+        for count in ["NaN", "inf", "-inf", "1e999"] {
+            let text = format!("{count} {}", t!("ticks"));
+            assert_eq!(read(&text), None, "{text}");
+        }
     }
 
     #[test]
