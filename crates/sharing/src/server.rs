@@ -631,6 +631,7 @@ struct Registry {
 }
 
 const DAMAGED_KEY: &str = "The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup.";
+const PROJECT_PERMISSIONS: &str = "The sharing server does not have permission to open this project. Ask the server's owner to check its permissions.";
 const NEED_KEY: &str =
     "This server needs its server key to share a new project. Enter it in Settings → Sharing.";
 const NO_KEY: &str = "This server has no server key, so it cannot list its sessions. Ask the owner to configure a server key or send a project invitation.";
@@ -1334,29 +1335,44 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
                 // All versions of Moss try again after exactly this text, and after no other.
                 io::ErrorKind::ConnectionRefused => wire::TOO_MANY_CONNECTIONS.into(),
                 io::ErrorKind::InvalidData => e.to_string(),
+                io::ErrorKind::PermissionDenied => PROJECT_PERMISSIONS.into(),
                 // The disk may work again in a moment.
                 _ => return Err(e),
             };
             return wire::write(socket.as_ref(), &Reply::Refused(reason));
         }
     };
-    if hello.seen == wire::CHECK_INVITE {
-        return wire::write(socket.as_ref(), &Reply::Checked);
-    }
     if hello.seen == wire::VOICE {
         return serve_voice(socket, &project, hello.person.id, &prefix);
     }
-    let (offset, is_empty) = {
-        let log = project.log.lock().expect("change log");
-        (log.offset(hello.seen), log.count() == 0)
+    let (offset, begins) = if hello.seen == wire::CHECK_INVITE {
+        (None, false)
+    } else {
+        let (offset, is_empty) = {
+            let log = project.log.lock().expect("change log");
+            (log.offset(hello.seen), log.count() == 0)
+        };
+        let Some(offset) = offset else {
+            return deny(wire::MISSING_CHANGES);
+        };
+        // Who shares a song brings all that is in it.
+        (Some(offset), hello.create && is_empty)
     };
-    let Some(offset) = offset else {
-        return deny(wire::MISSING_CHANGES);
+    let reader = File::open(project.folder.join("changes")).and_then(|mut file| {
+        if let Some(offset) = offset {
+            file.seek(SeekFrom::Start(offset))?;
+        }
+        Ok(file)
+    });
+    let file = match reader {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            failed(&e);
+            return wire::write(socket.as_ref(), &Reply::Refused(PROJECT_PERMISSIONS.into()));
+        }
+        // Let a valid invitation through so the connection can retry a temporary disk error.
+        _ if offset.is_none() => return wire::write(socket.as_ref(), &Reply::Checked),
+        result => result.inspect_err(&failed)?,
     };
-    // Who shares a song brings all that is in it.
-    let begins = hello.create && is_empty;
-    let mut file = File::open(project.folder.join("changes")).inspect_err(&failed)?;
-    file.seek(SeekFrom::Start(offset))?;
     let (wake, rx) = mpsc::sync_channel(1);
     let messages = Messages::default();
     let tx = Outbox {

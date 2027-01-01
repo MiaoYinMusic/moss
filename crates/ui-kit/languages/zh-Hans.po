@@ -8843,6 +8843,9 @@ msgstr "“{track}”上“{plugin}”的设置无法保存：{why}。Moss 会�
 msgid "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
 msgstr "与共享服务器的连接断开了。你可以继续工作，Moss 会自动重试。{reason}"
 
+msgid "The sharing server does not have permission to open this project. Ask the server's owner to check its permissions."
+msgstr "共享服务器没有权限打开这个项目。请让服务器的所有者检查项目的权限。"
+
 msgid "The sharing server is busy listing sessions. Try again in a moment."
 msgstr "共享服务器正忙于列出共享项目。请稍后再试。"
 
