@@ -717,26 +717,6 @@ impl MidiChain {
         music.notes.retain(|note| note.start < until);
         music.notes
     }
-
-    /// A held C major seventh for the panel: where sixteen steps begin and the last one ends,
-    /// and their notes. Keep the order of the strikes different from the pitch order so that
-    /// As Played has a distinct shape.
-    pub fn arpeggio_preview(knobs: &BTreeMap<u16, f64>) -> ([Ticks; 17], Vec<PlayNote>) {
-        let chain = Self::alone(MidiEffect::Arpeggiator, knobs);
-        let mut lines = [0; 17];
-        for i in 1..lines.len() {
-            lines[i] = chain.line_from(0, lines[i - 1] + 1).0;
-        }
-        let end = lines[16];
-        let held = [60, 67, 64, 71].map(|key| PlayNote {
-            hold: Default::default(),
-            start: 0,
-            end,
-            key,
-            velocity: 100,
-        });
-        (lines, chain.plays(&held, end))
-    }
 }
 
 impl Project {

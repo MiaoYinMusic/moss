@@ -143,8 +143,8 @@ fn main() -> ExitCode {
             return effect_panel::measure_wave_synth();
         }
         #[cfg(feature = "offscreen")]
-        if show == "drums" {
-            return effect_panel::measure_drums();
+        if let Some(result) = effect_panel::measure(&show) {
+            return result;
         }
         #[cfg(feature = "offscreen")]
         if show == "delay" {

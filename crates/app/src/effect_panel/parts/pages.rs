@@ -20,6 +20,9 @@ pub(in crate::effect_panel) struct Pages<'a> {
     pub chosen: usize,
     /// Those with a dot behind their name, because something is on them.
     pub dots: &'a [usize],
+    /// Those where somebody else has a number in the hand, if `Open::page` is not what is chosen
+    /// here. Of its own pages the panel knows it.
+    pub hands: &'a [usize],
 }
 
 /// All pages are one stop for Tab, where Left and Right go to the next one. `choose` gets its
@@ -46,7 +49,7 @@ pub(in crate::effect_panel) fn pages(
     let pages = row.names.into_iter().enumerate().map(|(n, name)| {
         let is_open = n == chosen;
         let dot = div().flex_none().size(px(4.)).rounded_full();
-        let has_hand = panel.has_hand_on_page(buttons, n, cx);
+        let has_hand = panel.has_hand_on_page(buttons, n, cx) || row.hands.contains(&n);
         let dot = dot.bg(look::signal(on, look::GREEN));
         let face = centered()
             .rounded(px(5.))

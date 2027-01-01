@@ -403,17 +403,17 @@ fn a_long_name_of_a_track_ends_before_the_first_control_in_the_title(cx: &mut Te
 }
 
 /// The whole window of a song with the family window of one slot in front.
-struct Whole {
+pub(super) struct Whole {
     rig: Rig,
-    document: Entity<crate::project_window::workspace::Workspace>,
-    shell: Entity<crate::project_window::ProjectWindow>,
-    slot: SlotId,
+    pub document: Entity<crate::project_window::workspace::Workspace>,
+    pub shell: Entity<crate::project_window::ProjectWindow>,
+    pub slot: SlotId,
 }
 
 impl Whole {
-    fn open<'a>(
+    pub fn open<'a>(
         cx: &'a mut TestAppContext,
-        effect: Effect,
+        device: Face,
         family: &'static Family,
         side_chain: Option<&str>,
     ) -> (Self, &'a mut VisualTestContext) {
@@ -424,10 +424,19 @@ impl Whole {
 
         let rig = Rig::without_project("Anna");
         let mut session = Session::with_editor(demo::editor(40, 7), rig.setup()).unwrap();
+        let kind = match device {
+            Face::Fx(_) => TrackKind::Audio,
+            _ => TrackKind::Instrument,
+        };
         let track = session
-            .edit(|editor| editor.add_track(TrackKind::Audio, "Vocals", None))
+            .edit(|editor| editor.add_track(kind, "Vocals", None))
             .unwrap();
-        let slot = session.insert_effect(track, effect, None).unwrap();
+        let slot = match device {
+            Face::Fx(effect) => session.insert_effect(track, effect, None),
+            Face::Midi(effect) => session.insert_midi_effect(track, effect, None),
+            Face::Instrument(instrument) => session.insert_instrument(track, instrument),
+        };
+        let slot = slot.unwrap();
         let document = cx.new(|_| Workspace::demo(session));
         let library = cx.update(|cx| {
             crate::commands::bind_keys(cx);
@@ -444,7 +453,6 @@ impl Whole {
         let (shell, cx) = cx.add_window_view(|w, cx| {
             ProjectWindow::new(document.clone(), &library, None, None, w, cx)
         });
-        let device = Face::Fx(effect);
         let sound = Sound {
             device: Some(device),
             ..Sound::default()
@@ -463,7 +471,7 @@ impl Whole {
         (whole, cx)
     }
 
-    fn close(self, cx: &mut VisualTestContext) {
+    pub fn close(self, cx: &mut VisualTestContext) {
         self.document
             .update(cx, |document, _| document.close())
             .unwrap();
@@ -481,7 +489,7 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
         ..preview::EMPTY
     };
     let source = "Ben’s vocal bus with a name that does not fit in the title";
-    let (whole, cx) = Whole::open(cx, Effect::Eq, &FAMILY, Some(source));
+    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Eq), &FAMILY, Some(source));
     let id: &'static str = format!("effect-{}", whole.slot.raw()).leak();
     let start = cx.debug_bounds(id).unwrap();
     let button = cx.debug_bounds("side-chain").unwrap();
@@ -506,7 +514,7 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
 /// Its clock takes what is held to the session, from where the others hear of it.
 #[gpui::test]
 fn the_window_of_a_song_tells_what_is_held_in_it(cx: &mut TestAppContext) {
-    let (whole, cx) = Whole::open(cx, Effect::Reverb, &example::REVERB, None);
+    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Reverb), &example::REVERB, None);
     let knob = cx.debug_bounds("knob-2").unwrap().center();
     cx.simulate_mouse_down(knob, MouseButton::Left, Modifiers::none());
     for _ in 0..3 {
@@ -524,7 +532,7 @@ fn the_window_of_a_song_tells_what_is_held_in_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tab_is_the_pedal_while_musical_typing_is_open(cx: &mut TestAppContext) {
-    let (whole, cx) = Whole::open(cx, Effect::Reverb, &example::REVERB, None);
+    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Reverb), &example::REVERB, None);
     let params = cx.read(|cx| {
         let panels = whole.shell.read(cx).effects.panels.read(cx);
         let panel = panels.get(whole.slot.raw()).unwrap().panel.read(cx);
