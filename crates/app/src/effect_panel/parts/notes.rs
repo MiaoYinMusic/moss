@@ -358,7 +358,11 @@ impl RenderOnce for Touch {
         });
         let edges = [(finger.read(cx).over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
-        let (moved, pressed) = (place.clone(), place.clone());
+        let seen = place.clone();
+        // As the keyboard below is drawn for this display.
+        let key_at =
+            move |at: Pos, w: &Window| made_for(w.scale_factor(), || keys.at(seen.get(), at));
+        let struck_at = key_at.clone();
         let lit = finger.clone();
         let light = move |to: Option<u8>, cx: &mut App| {
             lit.update(cx, |finger, cx| {
@@ -396,16 +400,14 @@ impl RenderOnce for Touch {
             .debug_selector(|| id.into())
             .size_full()
             .cursor_pointer()
-            .on_mouse_move(move |e, _, cx| {
-                light(keys.at(moved.get(), e.position).map(|(key, _)| key), cx)
-            })
+            .on_mouse_move(move |e, w, cx| light(key_at(e.position, w).map(|(key, _)| key), cx))
             .on_hover(move |is_over, _, cx| {
                 if !is_over {
                     left(None, cx);
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |e, _, cx| {
-                if let Some((key, depth)) = keys.at(pressed.get(), e.position) {
+            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                if let Some((key, depth)) = struck_at(e.position, w) {
                     cx.stop_propagation();
                     finger.update(cx, |finger, _| finger.down = Some(key));
                     play(key, Some(velocity(depth)), cx);
@@ -667,6 +669,79 @@ mod tests {
 
     fn bounds(width: f32) -> Rect {
         Rect::new(point(px(13.), px(9.)), size(px(width), px(24.)))
+    }
+
+    #[gpui::test]
+    fn the_key_under_the_pointer_is_the_key_that_plays(cx: &mut gpui::TestAppContext) {
+        use crate::effect_panel::tests::tap;
+
+        const KEYS: Keys = Keys {
+            from: 36,
+            count: 61,
+        };
+        const SCALE: f32 = 1.25;
+        struct Board(Rc<Cell<Option<u8>>>);
+
+        impl gpui::Render for Board {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let struck = self.0.clone();
+                let play = move |key, velocity: Option<u8>, _: &mut App| {
+                    if velocity.is_some() {
+                        struck.set(Some(key));
+                    }
+                };
+                div().w(px(400.)).h(px(60.)).child(Touch {
+                    id: "keys",
+                    keys: KEYS,
+                    cursor: None,
+                    play: Rc::new(play),
+                })
+            }
+        }
+
+        let struck = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| Board(struck.clone()));
+        cx.simulate_resize(size(px(480.), px(120.)));
+        cx.simulate_window_scale_factor_change(cx.window_handle(), SCALE);
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+        let b = cx.debug_bounds("keys").unwrap();
+        let mut sample = PathBuilder::fill();
+        rectangle(&mut sample, b);
+        let (_, sound) = filled(sample, Look::Sounds.colors(false), true).unwrap();
+        let lit = |key| {
+            let marks = Marks {
+                lit: vec![(key, Look::Sounds)],
+                ..Marks::default()
+            };
+            let shapes = made_for(SCALE, || KEYS.draw(b, &marks, true));
+            let shape = shapes.iter().find(|shape| shape.1 == sound).unwrap();
+            let corners = drawing::places(shape);
+            let span = |axis: fn(&Pos) -> Pixels| {
+                let ends = corners.iter().map(axis);
+                (ends.clone().min().unwrap(), ends.max().unwrap())
+            };
+            let (left, right) = span(|at| at.x);
+            let (top, bottom) = span(|at| at.y);
+            Rect::from_corners(point(left, top), point(right, bottom))
+        };
+        let painted: Vec<_> = (KEYS.from..KEYS.from + KEYS.count)
+            .map(|key| (key, lit(key)))
+            .collect();
+        let middle = |pixel: i32| px((pixel as f32 + 0.5) / SCALE);
+        let pixel = |at: Pixels| (f32::from(at) * SCALE).round() as i32;
+        for row in [pixel(b.top()) + 10, pixel(b.bottom()) - 2] {
+            for column in pixel(b.left())..pixel(b.right()) {
+                let at = point(middle(column), middle(row));
+                let seen = painted.iter().filter(|(_, bounds)| bounds.contains(&at));
+                let seen = seen.max_by_key(|(key, _)| sharp(*key)).map(|&(key, _)| key);
+                tap(cx, at);
+                assert_eq!(struck.take(), seen, "pixel {column}, {row}");
+            }
+        }
     }
 
     #[test]
