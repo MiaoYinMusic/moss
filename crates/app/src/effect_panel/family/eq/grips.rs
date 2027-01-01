@@ -29,10 +29,13 @@ fn amount(values: &BTreeMap<u16, f64>) -> f64 {
     if amount == 0. { 1. } else { amount }
 }
 
-/// This number as far as the band can go with it. A pull begins where one sees it.
-fn heard(values: &BTreeMap<u16, f64>, id: u16, kind: EqType) -> f64 {
-    let amount = amount(values);
-    kind.limited(value(values, id) * amount) / amount
+/// A Gain or a Range after a pull over so many dB of the picture. It begins where one sees the
+/// grip, and that is no further than the band can go.
+fn pulled(start: f64, db: f64, amount: f64, kind: EqType) -> f64 {
+    if db == 0. {
+        return start;
+    }
+    (kind.limited(start * amount) + db) / amount
 }
 
 fn vertical(band: EqBand, kind: EqType, slope: f64) -> Option<u16> {
@@ -66,16 +69,7 @@ impl Node {
             ids,
             was_off: get(band.on) == 0.,
             frequency: get(band.frequency),
-            up: up.map(|id| {
-                (
-                    id,
-                    if id == band.gain {
-                        heard(values, id, kind)
-                    } else {
-                        get(id)
-                    },
-                )
-            }),
+            up: up.map(|id| (id, get(id))),
             amount: amount(values),
             plot,
         }
@@ -135,7 +129,7 @@ impl Handle for Node {
             {
                 let db = plot.db(plot.y(0.) + pixels(travel.y));
                 let value = if id == band.gain {
-                    start + db / amount
+                    pulled(start, db, amount, kind)
                 } else {
                     start * 10_f64.powf(db / 20.)
                 };
@@ -166,12 +160,15 @@ pub(super) fn shoulder(values: &BTreeMap<u16, f64>, band: EqBand, side: usize, a
 }
 
 pub(super) fn range(values: &BTreeMap<u16, f64>, band: EqBand, plot: Plot, at: XY) -> Pull {
-    let start = heard(values, band.range, EqType::of(value(values, band.kind)));
+    let (start, kind) = (
+        value(values, band.range),
+        EqType::of(value(values, band.kind)),
+    );
     let amount = amount(values);
     let from = pos(at);
     Pull::to(RANGE.into(), vec![band.range], from, move |at| {
         let db = plot.db(plot.y(0.) + pixels(at.y - from.y));
-        vec![(band.range, start + db / amount)]
+        vec![(band.range, pulled(start, db, amount, kind))]
     })
 }
 

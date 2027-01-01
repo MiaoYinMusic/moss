@@ -228,10 +228,13 @@ impl Eq {
     }
 
     pub(super) fn heard(&self, shown: &Shown) -> Rc<Curves> {
-        let movement = match shown.is_on {
-            true => self.heard.movement(),
-            false => [0.; 8],
-        };
+        let mut movement = self.heard.movement();
+        for (movement, band) in movement.iter_mut().zip(BANDS) {
+            // The engine still says how far it had moved when somebody switched it off.
+            if !shown.is_on || shown.heard[&band.on] == 0. {
+                *movement = 0.;
+            }
+        }
         self.curves(0, shown.heard, shown.song.rate, movement)
     }
 

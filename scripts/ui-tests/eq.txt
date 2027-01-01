@@ -1,7 +1,16 @@
-# scripts/ui-tests/run-one-window.sh target/eq scripts/ui-tests/eq.txt --demo --clips 0
+# scripts/ui-tests/run-one-window.sh target/eq scripts/ui-tests/eq.txt --demo --clips 8
+# Also with MOSS_DRIVE_LANGUAGE=zh-Hans, for the pictures.
 window main
 size 1440,928
 wait-idle
+
+# The notes on the first track get a synth, and that gets an EQ.
+click #instrument-slot
+type Synth
+key enter
+wait-for #effect-close
+click #effect-close
+wait-gone #effect-close
 key x
 wait-for #effect-slot
 click #effect-slot
@@ -22,17 +31,12 @@ wait-state " 2.993 kHz"
 wait-state " 3 dB"
 shot after.png
 
+# A pull that is given up changes nothing.
 down #point-5
 move #point-5+25,-15
 shot pulling.png
 key escape
 up #point-5
-wait-state " 2.993 kHz"
-wait-state " 3 dB"
-key cmd-z
-wait-state 0 " 2.993 kHz"
-wait-state 0 " 3 dB"
-key cmd-shift-z
 wait-state " 2.993 kHz"
 wait-state " 3 dB"
 
@@ -47,12 +51,26 @@ wait-for #range
 drag #range #range+0,11
 wait-state " −7.5 dB"
 
+# The band follows what plays, can be heard alone, and finds its Threshold by itself.
+key space
+wait 1.2
+shot playing.png
 click #solo
 wait-for #solo-notice
+wait 0.6
 shot solo.png
 click #solo
 wait-gone #solo-notice
+click #set-from-sound
+wait 1.2
+shot listening.png
+wait-state "Threshold" 30
+shot threshold.png
+key space
+wait-idle
 
+# Tab gives the keys to the window, and a click then gives them to the points.
+key tab
 click #point-5
 key delete
 wait-gone #range

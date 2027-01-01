@@ -287,7 +287,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `delay` | 按音符拖动“时间”，拖动“反馈”，放弃一次拖动，再看“来回”的两行出现和消失。播放时墙会亮起来，“冻结”保持循环。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | time.png、pull.png、ping-1.png 到 ping-4.png、playing-1.png、held.png、low.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `drums` | 用鼠标敲鼓垫，拖衰减和一个层次，中途按 Esc，从鼓垫的菜单选声音再撤销，拷贝鼓垫，然后是“混音”、现场演奏和矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 跑 | loud.png、soft.png、pull.png、shape.png、menu.png、sounds.png、mix.png、playing.png、low.png |
-| `eq` | 选频段 5，拖动它的点，再拖一次然后取消，检查撤销和重做。拖 Q 和“范围”的手柄，开关“独奏”，再按 Delete 关掉频段 | before.png、after.png、pulling.png、q.png、solo.png、off.png |
+| `eq` | 拖动频段 5 的点，再拖一次然后放弃，接着拖 Q 和“范围”。播放时频段跟着声音动，“独奏”只放这一段，“根据声音设定”找到它的阈值。最后按 Delete 关掉频段。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | before.png、after.png、pulling.png、q.png、playing.png、solo.png、listening.png、threshold.png、off.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
 | `export` | 比较分轨文件，并轨中继续编辑，并轨前后声音相同 | dialog.png、bounced.png |
 | `export-names` | 用轨道编号、名称和自己的文字组合文件名，也在较矮的窗口里试。向同一个文件夹导出两次：第二次先显示新的名称，然后才写入 | names.png, template.png, low.png, taken.png |

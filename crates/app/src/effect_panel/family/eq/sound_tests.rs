@@ -131,7 +131,21 @@ fn a_band_that_follows_moves_its_curve_and_says_how_far(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_dot_stays_on_the_curve_that_automation_moves_aside(cx: &mut TestAppContext) {
+fn a_band_that_is_switched_off_has_no_gain_now(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    for (on, says) in [(1., true), (0., false)] {
+        let mut values = one_band();
+        values.push((BAND.on, on));
+        set(&panels, &values, cx);
+        let values = values.into_iter().collect();
+        tell(&panels, &playing(&values, &sounded(-20., -4.)), cx);
+        assert_eq!(homes::said(cx).contains("Now "), says);
+        assert_eq!(!drawn(&panel, STEMS, cx).1.is_empty(), says);
+    }
+}
+
+#[gpui::test]
+fn the_dot_follows_a_frequency_that_automation_moves(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);
     set(&panels, &one_band(), cx);
     let mut heard: BTreeMap<_, _> = one_band().into_iter().collect();

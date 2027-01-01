@@ -370,6 +370,10 @@ fn beyond_the_limits_of_the_engine_a_grip_still_follows_the_hand(cx: &mut TestAp
         let travel = points(0., 22.);
         values.extend(cx.read(|cx| drag(params.read(cx), travel, travel, &[])));
         near(place(&values).1, from.1 + 22., &format!("{own:?}"));
+
+        let back = cx.read(|cx| drag(params.read(cx), points(0., -22.), points(5., 0.), &[]));
+        let id = if is_range { BAND.range } else { BAND.gain };
+        assert!(back.contains(&(id, own.iter().find(|own| own.0 == id).unwrap().1)));
     }
 }
 

@@ -87,7 +87,7 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but pla
 
 ### The bands of an EQ
 
-Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a Notch or a Tilt. A new EQ begins with a low cut and a high cut that are off, two shelves and four bells. To show a band's settings below the graph, click its strip button or point. With the points in focus, Left and Right choose the band.
+Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a Notch or a Tilt. A new EQ begins with a low cut and a high cut that are off, two shelves and four bells. To show a band's settings below the graph, click its strip button or point. When Tab has reached the points, Left and Right choose the band.
 
 **Drag a point** sideways for Frequency and up or down for Gain, or for Q on a cut with Q. Dragging an off band turns it on. Drag either of the two Q grips sideways to change the width of the band. Press Esc during a drag to restore the old settings.
 
