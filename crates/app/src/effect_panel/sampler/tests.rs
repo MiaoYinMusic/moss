@@ -962,6 +962,17 @@ fn no_button_is_green_while_the_sampler_is_off(cx: &mut TestAppContext) {
         then: Some(|panel, _| panel.selection.learn = Some(ZoneId::from_raw(5))),
         ..Look::default()
     });
+    // A file that is on its way.
+    looks.push(Look {
+        open: second(None),
+        data: Some(|data| {
+            samples(data);
+            let view = &mut data.zones[1];
+            (view.samples, view.peaks) = (None, None);
+            view.state = moss_project_session::FileState::Loading(0.5);
+        }),
+        ..Look::default()
+    });
     looks.push(Look {
         open: second(None),
         data: Some(samples),

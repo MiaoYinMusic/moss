@@ -138,9 +138,12 @@ pub(in crate::effect_panel) fn no_button_is_green_while_off(
             let (panel, panels, cx) = open(device, family, *look, *layout, cx);
             let green = |cx: &mut VisualTestContext| {
                 paint(cx);
-                let lit = gpui::Background::from(Hsla::from(gpui::rgb(0x3c5130)));
+                // Behind what is lit, and the signals.
+                let greens = [0x3c5130, look::GREEN].map(|color| Hsla::from(gpui::rgb(color)));
+                let greens = greens.map(gpui::Background::from);
                 let quads = cx.update(|w, _| w.painted_quads());
-                quads.iter().filter(|quad| quad.background == lit).count()
+                let backgrounds = quads.iter().map(|quad| quad.background);
+                backgrounds.filter(|it| greens.contains(it)).count()
             };
             assert!(green(cx) > 1, "{device:?} has a lit button in {look:?}");
             let power = crate::effect_panel::tests::center(cx, "effect-power");

@@ -852,6 +852,29 @@ fn search_draws_its_ring_after_a_key_and_keeps_the_same_bounds(cx: &mut TestAppC
     assert_eq!(cx.debug_bounds("search-presets"), Some(search));
 }
 
+/// It saves the sound, which the bypass does not touch.
+#[gpui::test]
+fn save_is_green_also_while_the_device_is_off(cx: &mut TestAppContext) {
+    let sound = Sound {
+        device: Some(REVERB),
+        ..Sound::default()
+    };
+    let mut data = stand::data(REVERB, 7, sound);
+    data.bypassed = true;
+    let (_, cx) = open(cx, data, &reverb::REVERB, Layout::EFFECT, None);
+    click(cx, "preset-name");
+    click(cx, "preset-save-as");
+    let scale = cx.update(|w, _| w.scale_factor());
+    let save = center(cx, "preset-ok");
+    let lit = gpui::Background::from(gpui::Hsla::from(gpui::rgb(look::lit_field(true))));
+    let quads = cx.update(|w, _| w.painted_quads());
+    let is_save = |quad: &&gpui::Quad| {
+        let bounds = quad.bounds.map(|edge| px(edge.0 / scale));
+        quad.background == lit && bounds.contains(&save)
+    };
+    assert!(quads.iter().any(|quad| is_save(&quad)));
+}
+
 #[test]
 fn search_finds_a_preset_by_its_category_in_chinese() {
     const TEST: &str = concat!(

@@ -87,7 +87,7 @@ pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -
         }
         _ => {
             let (says, part) = waiting(view);
-            on_its_way(says, part)
+            on_its_way(says, part, !panel.data.bypassed)
         }
     };
     middle("file-state", says, words)
@@ -144,11 +144,13 @@ fn unreadable(why: &'static str, name: &str) -> (String, Vec<Div>) {
 }
 
 /// The name, a bar and the percent.
-fn on_its_way(says: String, part: f32) -> (String, Vec<Div>) {
+fn on_its_way(says: String, part: f32, on: bool) -> (String, Vec<Div>) {
     let part = part.clamp(0., 1.);
     let done = div().h_full().w(px(200. * part)).rounded_full();
     let bar = div().w(px(200.)).h(px(4.)).rounded_full();
-    let bar = bar.bg(rgba(0xffffff20)).child(done.bg(rgb(GREEN)));
+    let bar = bar
+        .bg(rgba(0xffffff20))
+        .child(done.bg(look::signal(on, GREEN)));
     let bar = bar.debug_selector(|| "file-bar".into());
     let percent = format!("{:.0} %", 100. * part);
     let label = format!("{says}, {percent}");
@@ -158,8 +160,9 @@ fn on_its_way(says: String, part: f32) -> (String, Vec<Div>) {
 /// With a sample there is a wave here.
 fn empty(panel: &Panel, says: &'static str, cx: &Context<Panel>) -> Vec<Div> {
     let add = stage::add_sample(panel, false, cx);
+    let color = look::signal(!panel.data.bypassed, GREEN);
     vec![
-        div().child(icon(Icon::Wave, 46., rgb(GREEN).into())),
+        div().child(icon(Icon::Wave, 46., color)),
         strong(says).text_size(px(12.)).mt(px(4.)),
         // As wide as its words.
         div().flex_none().mt(px(6.)).child(add),

@@ -299,7 +299,8 @@ fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Cont
 fn sensitivity(numbers: &Parameters) -> Div {
     let long = 90. * numbers.unit(SENSITIVITY);
     let line = div().absolute().left(px(5.)).bottom(px(1.)).h(px(2.));
-    let line = line.w(px(long)).rounded_full().bg(rgb(look::GREEN));
+    let line = line.w(px(long)).rounded_full();
+    let line = line.bg(look::signal(!numbers.is_off(), look::GREEN));
     div()
         .relative()
         .child(datum(numbers, SENSITIVITY))
