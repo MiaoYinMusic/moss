@@ -20,6 +20,16 @@ const LEVEL: usize = 2;
 pub const PAN: usize = 3;
 pub const START: usize = 4;
 
+/// The extrema of a source in the units used to move its targets.
+pub fn source_range(source: usize) -> (f64, f64) {
+    match source {
+        0..=RANDOM => (-1., 1.),
+        VELOCITY => (-1., 0.),
+        KEY => (-1., 67. / 60.),
+        _ => (0., 1.),
+    }
+}
+
 /// How far each source moves each target.
 #[derive(Default)]
 pub struct Amounts {
@@ -116,12 +126,7 @@ mod tests {
                     };
                     sources.level(&amounts)
                 };
-                let (low, high) = match source {
-                    0..=RANDOM => (-1., 1.),
-                    VELOCITY => (-1., 0.),
-                    KEY => (-1., 67. / 60.),
-                    _ => (0., 1.),
-                };
+                let (low, high) = source_range(source);
                 if source == RANDOM {
                     let all = (0..1000).map(|seed| level(0., seed));
                     assert!(all.into_iter().all(|x| (-24. ..=0.).contains(&x)));

@@ -20,7 +20,7 @@ pub struct View {
     /// Amp Env, Filter Env and Mod Env of the newest note.
     pub envelopes: [Passing; 3],
     /// What its two LFOs say, from -1 to 1.
-    pub lfos: [f32; 2],
+    pub lfos: [Swing; 2],
 }
 
 impl View {
@@ -34,22 +34,44 @@ impl View {
             voices: [None; _],
             count: 0,
             envelopes: [over; 3],
-            lfos: [0.; 2],
+            lfos: [Swing::SILENT; 2],
         }
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swing {
+    /// The smoothed level, including Fade In, from -1 to 1.
+    pub level: f32,
+    /// The phase in a pair of cycles. Once ends at 1.
+    pub way: f32,
+    /// How much of the level Fade In leaves, from 0 to 1.
+    pub fade: f32,
+    /// What the Random shape drew for this cycle, from -1 to 1.
+    pub random: f32,
+}
+
+impl Swing {
+    pub const SILENT: Self = Self {
+        level: 0.,
+        way: 0.,
+        fade: 0.,
+        random: 0.,
     };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seen {
     pub zone: ZoneId,
+    pub key: u8,
     /// Which one of its file it plays.
     pub frame: u32,
     /// With its envelope and its velocity.
     pub level: f32,
 }
 
-/// Four words for the zone, then the frame and the level. Behind the last note is a zone of 0.
-type Row = [AtomicU32; 6];
+/// Four words for the zone, then the frame, level and key. Behind the last note is a zone of 0.
+type Row = [AtomicU32; 7];
 
 #[derive(Default)]
 pub struct Shown {
@@ -60,7 +82,7 @@ pub struct Shown {
     count: AtomicU32,
     /// For each envelope its stage, its way and its level.
     envelopes: [[AtomicU32; 3]; 3],
-    lfos: [AtomicU32; 2],
+    lfos: [[AtomicU32; 4]; 2],
 }
 
 impl Shown {
@@ -79,6 +101,7 @@ impl Shown {
                 zone: ZoneId::from_raw(zone),
                 frame: row[4].load(Relaxed),
                 level: number(&row[5]),
+                key: row[6].load(Relaxed) as u8,
             })
         };
         Some(View {
@@ -92,7 +115,15 @@ impl Shown {
                     way: number(way),
                     level: number(level),
                 }),
-            lfos: self.lfos.each_ref().map(number),
+            lfos: self
+                .lfos
+                .each_ref()
+                .map(|[level, way, fade, random]| Swing {
+                    level: number(level),
+                    way: number(way),
+                    fade: number(fade),
+                    random: number(random),
+                }),
         })
     }
 
@@ -111,6 +142,7 @@ impl Shown {
             if let Some(seen) = seen {
                 row[4].store(seen.frame, Relaxed);
                 set(&row[5], seen.level);
+                row[6].store(seen.key.into(), Relaxed);
             }
         }
         self.count.store(view.count as u32, Relaxed);
@@ -119,8 +151,11 @@ impl Shown {
             set(way, envelope.way);
             set(level, envelope.level);
         }
-        for (cell, lfo) in self.lfos.iter().zip(view.lfos) {
-            set(cell, lfo);
+        for ([level, way, fade, random], lfo) in self.lfos.iter().zip(view.lfos) {
+            set(level, lfo.level);
+            set(way, lfo.way);
+            set(fade, lfo.fade);
+            set(random, lfo.random);
         }
         self.is_there.store(true, Release);
     }
