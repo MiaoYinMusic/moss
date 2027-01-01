@@ -63,4 +63,21 @@ click 700,728 ctrl-alt
 click 587,810
 key backspace
 wait-state 0 "note 61440+5760 key 53"
+key cmd-z
+wait-state "note 61440+5760 key 53"
+
+# The notes follow the splitter until you zoom. Both sliders are next to Snap.
+wait-for #roll-zoom-vertical
+shot roll-low.png
+drag #splitter #splitter+0,-270
+wait-idle
+shot roll-high.png
+drag #roll-zoom-vertical #roll-zoom-vertical+14,0
+drag #roll-zoom-horizontal #roll-zoom-horizontal+14,0
+wait-idle
+shot roll-sliders.png
+size 1120,508
+wait-gone #roll-zoom-horizontal
+wait-gone #roll-zoom-vertical
+shot roll-narrow.png
 quit

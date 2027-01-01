@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{MediaError, Peaks, Sound, Store};
 use moss_project_model::{
-    FileHash, FlexMode, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
+    Clip, FileHash, FlexMode, FlexPoint, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
 };
 use moss_time_stretch::{Method, Point, Transient};
 
@@ -62,6 +62,25 @@ pub struct Analysis {
     pub transients: Vec<Transient>,
     /// The mode that suits this sound.
     pub mode: FlexMode,
+}
+
+impl Analysis {
+    /// Where the attacks of the whole file begin for this region, and how strong they are.
+    pub fn hits_for(
+        &self,
+        project: &Project,
+        clip: &Clip,
+    ) -> impl Iterator<Item = (i64, f64)> + use<'_> {
+        // With Flex off, the markers stay, but the region plays from and to where they put its edges.
+        let is_off = (project.track(clip.track)).is_some_and(|track| track.flex.is_none());
+        let edges = project.flex_edges(clip).map(|(first, last)| {
+            let played = |edge: FlexPoint| if is_off { edge.heard_at } else { edge.frame };
+            [first.frame, last.frame, played(first), played(last)]
+        });
+        let edges = edges.unwrap_or_default();
+        let hits = self.transients.iter();
+        hits.map(move |hit| (hit.place_between(&edges), f64::from(hit.strength)))
+    }
 }
 
 enum Stretch {
@@ -1123,7 +1142,7 @@ fn name_of(project: &Project, file: FileHash) -> String {
 mod tests {
     use super::*;
     use crate::support::Rig;
-    use moss_project_model::{FlexMap, FlexPoint};
+    use moss_project_model::FlexMap;
 
     #[test]
     fn tuning_another_breath_reuses_the_first_and_matches_a_cold_render() {

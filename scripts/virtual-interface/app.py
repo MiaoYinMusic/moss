@@ -352,6 +352,12 @@ def output_line(state):
     return next(line for line in state.splitlines() if line.startswith("output "))
 
 
+def plays_elsewhere(state):
+    """No Output Device is an output with a problem."""
+    line = output_line(state)
+    return "Test Interface" not in line and line.endswith(" problem None")
+
+
 def pull_out_both(moss, count, form):
     """macOS once waited for itself here for good, and Moss for macOS."""
     choose_device(moss, "six-pairs")
@@ -368,13 +374,18 @@ def pull_out_both(moss, count, form):
     moss.device("remove", "six-pairs")
     name = moss.name + "-without"
     # Drawing alone can keep a busy virtual Mac from answering for a minute.
-    moss.do("wait 1", deadline=time.monotonic() + 90)
+    for _ in poll(time.monotonic() + 90):
+        state = moss.state(name)
+        if plays_elsewhere(state) and notices(state):
+            break
     if form == "recording":
         moss.do('wait-state "recording false" 10')
+    # A second notice would come now.
+    moss.do("wait 1")
     state = moss.state(name)
     moss.do("window main", "wait-idle")
     moss.save("shot", name)
-    require("Test Interface" not in output_line(state), "another output", output_line(state))
+    require(plays_elsewhere(state), "another output without a problem", output_line(state))
     require([message for message in notices(state) if "The input was disconnected" in message]
             == notices(state) != [], "only the notice about the disconnected input", notices(state))
     if form == "recording":

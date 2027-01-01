@@ -56,6 +56,29 @@ impl Viewport {
         self.track_height
     }
 
+    /// Whether the rows are as high and as far scrolled as in `other`.
+    pub fn has_rows_of(&self, other: Self) -> bool {
+        self.track_height == other.track_height && self.top == other.top
+    }
+
+    /// Rows that still are as in `was` become as in `now`. Returns whether they were.
+    pub fn rows_go_along(&mut self, was: Self, now: Self) -> bool {
+        let is_same = self.has_rows_of(was);
+        if is_same {
+            self.track_height = now.track_height;
+            self.top = now.top;
+        }
+        is_same
+    }
+
+    /// The time that still is as in `was` becomes as in `now`.
+    pub fn time_goes_along(&mut self, was: Self, now: Self) {
+        if self.ticks_per_px == was.ticks_per_px && self.left == was.left {
+            self.ticks_per_px = now.ticks_per_px;
+            self.left = now.left;
+        }
+    }
+
     pub fn x_of(&self, tick: f64) -> f32 {
         ((tick - self.left) / self.ticks_per_px) as f32
     }
@@ -165,10 +188,10 @@ impl Viewport {
     }
 
     /// How far it is zoomed in, from 0 to 1.
-    pub fn zoom_levels(&self) -> ZoomLevels {
+    pub fn zoom_levels(&self, heights: Range<f32>) -> ZoomLevels {
         let Range { start, end } = TICKS_PER_PX;
         let horizontal = 1.0 - (self.ticks_per_px / start).ln() / (end / start).ln();
-        let Range { start, end } = TRACK_HEIGHT;
+        let Range { start, end } = heights;
         ZoomLevels {
             horizontal: horizontal as f32,
             vertical: (self.track_height / start).ln() / (end / start).ln(),
@@ -176,13 +199,13 @@ impl Viewport {
     }
 
     /// The factors for [`zoom_at`](Self::zoom_at) and
-    /// [`zoom_tracks_at`](Self::zoom_tracks_at) that lead to `levels`.
-    pub fn factors_to(&self, levels: ZoomLevels) -> (f64, f32) {
-        let now = self.zoom_levels();
+    /// [`zoom_rows_at`](Self::zoom_rows_at) that lead to `levels`.
+    pub fn factors_to(&self, levels: ZoomLevels, heights: Range<f32>) -> (f64, f32) {
+        let row_range = (heights.end / heights.start).ln();
+        let now = self.zoom_levels(heights);
         let range = (TICKS_PER_PX.end / TICKS_PER_PX.start).ln();
         let horizontal = f64::from(levels.horizontal - now.horizontal) * range;
-        let range = (TRACK_HEIGHT.end / TRACK_HEIGHT.start).ln();
-        let vertical = (levels.vertical - now.vertical) * range;
+        let vertical = (levels.vertical - now.vertical) * row_range;
         (horizontal.exp(), vertical.exp())
     }
 
@@ -216,6 +239,11 @@ impl Viewport {
 pub struct FormerViews(Vec<Viewport>);
 
 impl FormerViews {
+    /// For a change that they all go along with, such as another size of the view.
+    pub fn for_each(&mut self, update: impl FnMut(&mut Viewport)) {
+        self.0.iter_mut().for_each(update);
+    }
+
     /// Call it after a zoom from `before` to `now`. Returns whether that changed the view.
     pub fn keep(&mut self, before: Viewport, now: Viewport) -> bool {
         let has_changed = before != now;
@@ -426,10 +454,10 @@ mod tests {
                 horizontal: level,
                 vertical: 1.0 - level,
             };
-            let (horizontal, vertical) = v.factors_to(wanted);
+            let (horizontal, vertical) = v.factors_to(wanted, TRACK_HEIGHT);
             v.zoom_at(0.0, horizontal, EXTENT);
             v.zoom_tracks_at(0.0, vertical, EXTENT);
-            let reached = v.zoom_levels();
+            let reached = v.zoom_levels(TRACK_HEIGHT);
             assert!((reached.horizontal - wanted.horizontal).abs() < 1e-3);
             assert!((reached.vertical - wanted.vertical).abs() < 1e-3);
         }

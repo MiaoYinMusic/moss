@@ -4,6 +4,7 @@ use super::*;
 use crate::ui_tests::MOUSE_COMMAND as CMD;
 mod controller_lane;
 mod ruler_zoom;
+mod size;
 mod zoom_tool;
 use gpui::{
     Entity, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext, VisualTestContext, div,
@@ -1122,7 +1123,8 @@ fn each_white_key_has_its_edge_on_every_display(cx: &mut TestAppContext) {
         r.roll.update(r.cx, |v, cx| {
             let factor = height / v.viewport.track_height();
             let extent = v.extent();
-            v.viewport.zoom_rows_at(150., factor, extent, KEY_HEIGHTS);
+            v.viewport
+                .zoom_rows_at(150., factor, extent, v.key_heights());
             cx.notify();
         });
         for step in 0..24 {
@@ -1169,6 +1171,8 @@ fn each_white_key_has_its_edge_on_every_display(cx: &mut TestAppContext) {
 #[gpui::test]
 fn each_note_is_there_on_every_display_however_small_it_is(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    r.cx.simulate_resize(size(px(1040.0), px(274.0)));
+    r.cx.run_until_parked();
     let velocity = 101;
     let notes = (0..100).map(|i| RollNote {
         hold: Default::default(),
@@ -1194,7 +1198,7 @@ fn each_note_is_there_on_every_display_however_small_it_is(cx: &mut TestAppConte
             v.viewport.zoom_at(0., 1e-9, extent);
             // Low rows that do not begin on whole pixels.
             let factor = 1.2 / v.viewport.track_height();
-            v.viewport.zoom_rows_at(0., factor, extent, KEY_HEIGHTS);
+            v.viewport.zoom_rows_at(0., factor, extent, v.key_heights());
             cx.notify();
         });
         r.cx.run_until_parked();
@@ -1213,12 +1217,14 @@ fn each_note_is_there_on_every_display_however_small_it_is(cx: &mut TestAppConte
 #[gpui::test]
 fn a_white_key_that_sounds_is_seen_however_low_it_is(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
+    r.cx.simulate_resize(size(px(1040.0), px(250.0)));
+    r.cx.run_until_parked();
     for scale in [1., 1.1, 1.25, 1.5, 2.] {
         let window = r.cx.window_handle();
         r.cx.simulate_window_scale_factor_change(window, scale);
         r.roll.update(r.cx, |v, _| {
             let extent = v.extent();
-            v.viewport.zoom_rows_at(0., 1e-9, extent, KEY_HEIGHTS);
+            v.viewport.zoom_rows_at(0., 1e-9, extent, v.key_heights());
         });
         for key in (36..84).filter(|&key| !black(key)) {
             r.roll

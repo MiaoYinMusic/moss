@@ -2,7 +2,7 @@
 use super::{Act, ActionContext, BounceRange, Position, Problem, Thing, TrackRef, Work, range};
 use crate::musical_input::{Length, position};
 use moss_project_model::{AudioSpan, Bars, FileHash, TempoMap, TrackId, TrackKind};
-use moss_project_session::{Analysis, FileState, SAMPLE_RATE, UnavailableAudio};
+use moss_project_session::{Analysis, FileState, SAMPLE_RATE, Transient, UnavailableAudio};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -289,16 +289,26 @@ impl Hits {
                     f - origin
                 } / span.speed
         };
-        let first = found.partition_point(|hit| {
-            let frame = hit.frame;
-            if span.reversed {
-                when(frame) >= high
+        // As for a region: if an edge cuts through an attack, the loudest moment counts. Backwards,
+        // it always does, because there the attack is the end of the sound.
+        let played = start..tempo.frames_at(span.end as f64);
+        let when = |hit: &Transient| {
+            let [at, loudest] = [hit.frame, hit.loudest].map(when);
+            if !span.reversed && played.contains(&at) && played.contains(&loudest) {
+                at
             } else {
-                when(frame) < low
+                loudest
+            }
+        };
+        let first = found.partition_point(|hit| {
+            if span.reversed {
+                when(hit) >= high
+            } else {
+                when(hit) < low
             }
         });
         for hit in &found[first..] {
-            let at = when(hit.frame);
+            let at = when(hit);
             if !(low..high).contains(&at) {
                 break;
             }

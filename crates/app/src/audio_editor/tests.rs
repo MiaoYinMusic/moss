@@ -98,6 +98,7 @@ impl<'a> Rig<'a> {
         let track = project.clip(DRUMS).unwrap().track;
         let hits = self.hits.iter().map(|frame| Transient {
             frame: *frame as u64,
+            loudest: *frame as u64 + 480,
             strength: 1.0,
         });
         let analysis = Arc::new(Analysis {
@@ -1122,6 +1123,41 @@ fn a_piece_of_a_region_shows_only_what_is_in_it(cx: &mut TestAppContext) {
         }
         assert_eq!(seen, hits);
     });
+}
+
+/// Up to 0.2.14, Moss has put it there.
+#[gpui::test]
+fn a_marker_on_the_loudest_moment_is_the_place_of_that_hit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let old = FlexPoint::new(36_480, 36_480);
+    rig.project.flex(DRUMS, &[old], "Add Flex Marker").unwrap();
+    rig.show(&[DRUMS]);
+    let hits = rig.read(|e| {
+        let region = e.region(DRUMS).unwrap();
+        region
+            .hits(&region.flex, region.whole())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(hits[1..4], [24_000, 36_480, 48_000]);
+}
+
+/// As for quantizing. Up to 0.2.14, Moss has sliced regions at the loudest moment.
+#[gpui::test]
+fn a_hit_is_shown_on_the_side_of_a_cut_where_it_is_loudest(cx: &mut TestAppContext) {
+    for (cut, shown) in [(36_240, &[36_480, 48_000][..]), (36_480, &[48_000])] {
+        let mut rig = Rig::new(cx);
+        let pieces = rig.project.slice_clip(DRUMS, &[cut]).unwrap();
+        rig.show(&pieces);
+        let [left, right] = [pieces[0], pieces[1]].map(|piece| {
+            rig.read(|e| {
+                let region = e.region(piece).unwrap();
+                let hits = region.hits(&region.flex, region.whole());
+                hits.collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(left, [12_000, 24_000], "{cut}");
+        assert_eq!(right[..shown.len()], *shown, "{cut}");
+    }
 }
 
 #[gpui::test]

@@ -77,7 +77,7 @@ Each category returns up to 100 entries. All share one `skip`. Add `region`, as 
 
 ## Transients and tempo
 
-In `read flex`, `items` lists flex markers and source frame numbers. After analysis, `hits` lists transients in the first pass, numbered from 1. As in quantization, a marker and transients within 20 ms on either side count as one. Each list returns up to 100 entries per page. `more` counts remaining markers and `more_hits` counts remaining hits. When either count is positive, pass the returned `skip` to continue both lists.
+In `read flex`, `items` lists flex markers and source frame numbers. After analysis, `hits` lists transients in the first pass, numbered from 1. As in quantization, a marker and transients within 20 ms on either side count as one. Hits stand at the start of their attack. If a cut goes through an attack, the hit belongs to the region in which it is loudest. Each list returns up to 100 entries per page. `more` counts remaining markers and `more_hits` counts remaining hits. When either count is positive, pass the returned `skip` to continue both lists.
 
 In `look` and `read project`, `bpm` gives the opening tempo. With multiple tempo points, `bpm_at_playhead` gives the current tempo at the playhead. Time signatures use `[bar, time signature]`. If a change shortens the preceding bar, Moss includes its actual length, as in `["3","3/4",{"previous_bar_length":"2 beats"}]`.
 
