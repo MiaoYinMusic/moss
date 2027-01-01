@@ -4,7 +4,7 @@ use super::heard::Heard;
 use super::shapes::{self, Numbers, Outline, Plan, Strike};
 use super::*;
 use crate::widgets::even_digits;
-use drawing::{Shape, below, filled, rounded, straight};
+use drawing::{Shape, below, edged, filled, rounded, straight};
 use family::live::{Alive, Job, Made, News, Picture, Wants};
 use gpui::{Background, Hsla, linear_color_stop, linear_gradient};
 use moss_project_session::drums::{velocity_gain, velocity_tone};
@@ -170,12 +170,9 @@ impl Beat {
                 let line = line.into_iter().flat_map(|[x, top, foot]| {
                     let ends = [top, foot].map(|y| b.origin + point(px(x), px(y)));
                     let dark = Hsla::from(rgb(0x0e1210)).opacity(0.8);
-                    [
-                        straight(&ends, 3.6, dark),
-                        straight(&ends, 1.2, rgb(0xffffff)),
-                    ]
+                    edged(&ends, 1.2, dark, rgb(0xffffff))
                 });
-                line.flatten().collect()
+                line.collect()
             }),
         }
     }

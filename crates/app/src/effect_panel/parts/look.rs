@@ -161,7 +161,7 @@ impl Way {
 /// The square around the bars of a grip. Like a bar, which is 5 thick, it has an odd number of points:
 /// GPUI rounds each distance to whole pixels, and with one pixel for a point a half would lift the bar
 /// from the line that it lies on.
-const AROUND_BARS: f32 = 25.;
+pub(in crate::effect_panel) const AROUND_BARS: f32 = 25.;
 
 /// The bars of a grip, with a dark edge around both of them and, in the hand, a green line around
 /// the edge.

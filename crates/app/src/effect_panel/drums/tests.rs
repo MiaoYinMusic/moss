@@ -647,6 +647,35 @@ fn decay_and_hold_stand_where_one_hears_them(cx: &mut TestAppContext) {
     assert!(of(hold + 0.08, hold + 0.105) < last * 0.7);
 }
 
+/// Each can be taken at its whole place, also where the two are close to each other.
+#[gpui::test]
+fn the_grips_of_hold_and_decay_never_cover_each_other(cx: &mut TestAppContext) {
+    const CLAP: usize = 2;
+    let (panels, cx) = open(cx, LARGE);
+    let chosen = Some(CLAP as u128);
+    let clap = Open {
+        chosen,
+        ..Open::default()
+    };
+    show(cx, &panels, clap);
+    let ids = knobs_of_pad(CLAP);
+    let mut values = new_kit();
+    values.insert(ids[Of::Decay as usize], 10.);
+    let mut is_close = false;
+    for step in 0..12 {
+        values.insert(ids[Of::Hold as usize], 7.3 * f64::from(step));
+        set(cx, &panels, &values);
+        paint(cx);
+        let grips = ["strike-hold", "strike-decay"].map(|key| cx.debug_bounds(key));
+        let [hold, decay] = grips.map(|grip| grip.expect("both grips"));
+        let apart = f32::from(decay.center().x - hold.center().x);
+        is_close |= (24. ..25.).contains(&apart);
+        let is_free = decay.left() >= hold.right() || decay.bottom() <= hold.top();
+        assert!(is_free, "{apart} apart: {hold:?}, {decay:?}");
+    }
+    assert!(is_close, "no step where they almost touch");
+}
+
 #[gpui::test]
 fn the_axis_waits_for_the_hand(cx: &mut TestAppContext) {
     for layout in SIZES {

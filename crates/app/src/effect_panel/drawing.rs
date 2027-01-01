@@ -301,6 +301,20 @@ pub(super) fn surface_and_line(line: &[Pos], b: Rect, color: Hsla) -> Vec<Shape>
         .collect()
 }
 
+/// A level or upright line with an edge on both sides, each as wide as the line. So the line stays
+/// in the middle of them on every display while it moves.
+pub(super) fn edged(
+    points: &[Pos],
+    width: f32,
+    edge: impl Into<Background>,
+    color: impl Into<Background>,
+) -> Vec<Shape> {
+    let width = f32::from(whole(px(width)));
+    let edge = straight(points, 3. * width, edge);
+    let line = straight(points, width, color);
+    edge.into_iter().chain(line).collect()
+}
+
 /// Where the pieces of a shape begin. GPUI shows them only as a text.
 #[cfg(test)]
 pub(super) fn places(shape: &Shape) -> Vec<Pos> {
@@ -328,8 +342,11 @@ mod tests {
     fn edges(ends: [(f32, f32); 2], width: f32, scale: f32) -> [f32; 2] {
         let points = ends.map(|(x, y)| point(px(x), px(y)));
         let shape = made_for(scale, || straight(&points, width, theme::text())).unwrap();
-        let is_level = ends[0].1 == ends[1].1;
-        let across = places(&shape).into_iter();
+        edges_of(&shape, ends[0].1 == ends[1].1, scale)
+    }
+
+    fn edges_of(shape: &Shape, is_level: bool, scale: f32) -> [f32; 2] {
+        let across = places(shape).into_iter();
         let across = across.map(|at| f32::from(if is_level { at.y } else { at.x }) * scale);
         [
             across.clone().fold(f32::MAX, f32::min),
@@ -390,6 +407,25 @@ mod tests {
             let line = edges([(at.into(), 10.), (at.into(), 90.)], 1.2, 1.);
             let middle = |[from, to]: [f32; 2]| 0.5 * (from + to);
             assert_eq!(middle(line), middle(grip.map(f32::from)), "at {at}");
+        }
+    }
+
+    /// The playhead of the Drums. Else its dark edge goes from one side to the other on its way.
+    #[test]
+    fn a_line_stays_in_the_middle_of_its_edge_while_it_moves() {
+        for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
+            for step in 0..100_u16 {
+                let x = px(30. + 0.07 * f32::from(step));
+                let ends = [10., 90.].map(|y| point(x, px(y)));
+                let line = || edged(&ends, 1.2, theme::text_dim(), theme::text());
+                let both = made_for(scale, line);
+                let [edge, line] = [0, 1].map(|n| edges_of(&both[n], false, scale));
+                let [left, right] = [line[0] - edge[0], edge[1] - line[1]];
+                assert!(
+                    left > 0.9 && (left - right).abs() < 0.01,
+                    "{left}, {right} at {x}, {scale}"
+                );
+            }
         }
     }
 
