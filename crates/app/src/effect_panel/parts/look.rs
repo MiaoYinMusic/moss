@@ -455,7 +455,7 @@ pub(super) fn dial(params: &Parameters, slot: &Slot, on: bool) -> Div {
     let others = params.hand(id).is_some();
     let turned = params.note(id).is_some_and(|note| note.turned);
     let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
-    let from = zero.unwrap_or(if turned { 1. } else { 0. });
+    let from = zero.unwrap_or(0.);
     let marks = if ring.large() {
         marks(p, zero)
     } else {
