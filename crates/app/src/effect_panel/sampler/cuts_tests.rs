@@ -492,7 +492,7 @@ fn a_cut_in_the_hand_is_only_a_picture(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
     type Leave = fn(&mut Stand, &mut VisualTestContext);
-    let leaves: [(Leave, bool); 7] = [
+    let leaves: [(Leave, bool); 8] = [
         (|_, _| {}, true),
         (|stand, cx| stand.set(cx, &[(MODE, CLASSIC)]), false),
         (|_, cx| click(cx, "preset-name"), false),
@@ -506,6 +506,13 @@ fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
         ),
         (
             |stand, cx| stand.change(cx, |data| data.zones[0].state = FileState::Damaged),
+            false,
+        ),
+        (
+            |stand, cx| {
+                let state = FileState::Unsupported("Audio files can't be read on Linux yet.");
+                stand.change(cx, |data| data.zones[0].state = state);
+            },
             false,
         ),
         (
