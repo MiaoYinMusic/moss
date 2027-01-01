@@ -3518,6 +3518,9 @@ msgstr "更新乐器输出"
 msgid "Instrument bypassed."
 msgstr "乐器已旁通。"
 
+msgid "Integrated"
+msgstr "完整"
+
 msgid "Interface Size"
 msgstr "界面大小"
 
@@ -3837,6 +3840,9 @@ msgstr "LFO 4"
 msgid "LFO To"
 msgstr "LFO 目标"
 
+msgid "LUFS"
+msgstr "LUFS"
+
 # With the English word, for whoever has chosen Chinese by mistake.
 msgid "Language"
 msgstr "语言 (Language)"
@@ -3996,6 +4002,9 @@ msgstr "电平"
 
 msgid "Lime"
 msgstr "青柠色"
+
+msgid "Limiter"
+msgstr "Limiter"
 
 msgctxt "search"
 msgid "Limiter"
@@ -4383,6 +4392,9 @@ msgstr "用于测量电平的片段"
 msgid "Measurement cancelled."
 msgstr "测量已取消。"
 
+msgid "Measures from here"
+msgstr "从这里开始测量"
+
 msgid "Media file error: {error}"
 msgstr "媒体文件出错：{error}"
 
@@ -4587,6 +4599,9 @@ msgstr "调制（{value}）"
 
 msgid "Modulation Rate"
 msgstr "调制速率"
+
+msgid "Momentary"
+msgstr "瞬间"
 
 msgid "Monitor Anyway"
 msgstr "仍要监听"
@@ -6867,6 +6882,9 @@ msgstr "报告问题…"
 msgid "Request at most 20,000 parameters at once."
 msgstr "一次最多请求 20,000 个参数。"
 
+msgid "Reset"
+msgstr "重置"
+
 msgid "Reset All"
 msgstr "全部还原"
 
@@ -7504,6 +7522,9 @@ msgstr "短促明亮的旋律"
 
 msgid "Short, clean drum loops"
 msgstr "短而干净的鼓循环"
+
+msgid "Short-Term"
+msgstr "短期"
 
 msgid "Shortens the room around drums"
 msgstr "缩短鼓周围的房间声"
@@ -9438,6 +9459,9 @@ msgstr "三连击"
 msgctxt "preset"
 msgid "Triplet Climb"
 msgstr "三连音攀升"
+
+msgid "True Peak"
+msgstr "真实峰值"
 
 msgid "True peak {peak} dBTP."
 msgstr "真峰值 {peak} dBTP。"

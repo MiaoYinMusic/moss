@@ -114,7 +114,6 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) const EFFECT: Self = Self::new(820., [212., 124., 72.], BrowserAt::Below);
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) const PLAIN: Self = Self::new(820., [292., 124., 0.], BrowserAt::Below);
     pub(super) const NARROW: Self = Self::new(560., [212., 124., 72.], BrowserAt::Below);
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]

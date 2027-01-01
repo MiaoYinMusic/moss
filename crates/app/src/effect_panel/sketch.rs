@@ -11,7 +11,6 @@ pub(super) enum Ink {
     Front,
     Behind,
     /// One of the window's own, as 0xrrggbbaa.
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     Own(u32),
 }
 

@@ -151,6 +151,10 @@ impl Ask for Bench {
         self.controls.latency()
     }
 
+    fn loudness(&self) -> Option<moss_effects::Loudness> {
+        self.controls.loudness()
+    }
+
     fn bars(&self) -> &Bars {
         &self.bars
     }
@@ -227,6 +231,47 @@ pub(in crate::effect_panel) fn drums(frame: i64) -> [f32; 2] {
         let bright = hiss - noise(frame - 1, side as i64);
         let sound = (snare.max(room)) * hiss + 0.5 * hat * bright;
         (f64::from(kick[side]) + sound).clamp(-1., 1.) as f32
+    })
+}
+
+/// A drum mix whose quieter stretches have a pad under them.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) fn mix(frame: i64) -> [f32; 2] {
+    const HITS: [(f64, f64); 16] = [
+        (0., -2.6),
+        (0.5, -10.),
+        (1., -3.2),
+        (1.5, -6.),
+        (2., -8.5),
+        (2.5, -4.2),
+        (3., -2.1),
+        (3.5, -11.),
+        (4., -2.8),
+        (4.5, -7.),
+        (5., -3.2),
+        (5.5, -10.),
+        (6., -4.8),
+        (6.5, -3.8),
+        (7., -2.4),
+        (7.5, -8.),
+    ];
+    let (since, level) = last(&HITS, beat_of(frame));
+    let time = frame as f64 / RATE;
+    let drum = 51. * since + 2. * (1. - (-since * 48.).exp());
+    // The sides are a quarter of a wave apart, so one of them is always near its peak.
+    let tone = |turns: f64, gain: f64| {
+        let (sin, cos) = (std::f64::consts::TAU * turns).sin_cos();
+        [sin * gain, cos * gain]
+    };
+    let parts = [
+        tone(drum, fall(since, level - 1.5, 61.)),
+        tone(110. * time, 0.06),
+        tone(164.81 * time, 0.03),
+    ];
+    let room = fall(since, level - 26., 44.);
+    std::array::from_fn(|side| {
+        let sound = parts.iter().map(|part| part[side]).sum::<f64>();
+        (sound + room * noise(frame, side as i64)) as f32
     })
 }
 

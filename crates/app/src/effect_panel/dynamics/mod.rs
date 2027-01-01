@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
 pub(super) mod compressor;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod limiter;
 #[cfg(test)]
 mod test_parts;
 
@@ -32,6 +34,8 @@ const AXIS: u32 = 0xa4a9ab; // The words along a picture.
 const COMING: u32 = 0xc2cbcc; // The line of what comes in.
 const LINE: u32 = 0xffffff13; // A line behind a picture.
 const GROUND: [u32; 2] = [0x97ea79, 0x42a578]; // Below what goes out, at its top and its foot.
+/// How strong the lines are of the pass before, and of a song that stands.
+const PAST_STRENGTH: f32 = 0.42;
 
 /// What the device has done to one slice, in dB. The output and the reduction are those of this
 /// input, also if they come later.
@@ -401,7 +405,7 @@ struct Signals<'a> {
 impl Signals<'_> {
     /// `is_now` is false for what was heard in the pass before, and at rest.
     fn shapes(&self, b: Rect, on: bool, is_now: bool) -> Vec<Shape> {
-        let strength = if is_now { 1. } else { 0.42 };
+        let strength = if is_now { 1. } else { PAST_STRENGTH };
         let tint = |color, alpha: f32| look::signal(on, color).opacity(alpha * strength);
         let ground = [tint(GROUND[0], 0.5), tint(GROUND[1], 0.04)];
         let mut shapes: Vec<_> = straight(self.input, 1.45, tint(COMING, 0.85))
