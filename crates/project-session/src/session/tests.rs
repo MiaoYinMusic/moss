@@ -11,6 +11,7 @@ use moss_project_model::{
 
 use super::free_folder;
 use crate::support::{Rig, TempFolder, difference, effect, instrument, peak};
+use crate::test_server::TestServer;
 use crate::{Session, SessionError};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
@@ -133,6 +134,25 @@ fn a_copy_cannot_replace_edits_made_while_it_was_written() {
 }
 
 #[test]
+fn a_copy_does_not_leave_a_share_that_began_while_it_was_written() {
+    let server = TestServer::start();
+    let mut rig = Rig::new("Anna");
+    rig.use_server(&server);
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+
+    rig.share().unwrap();
+    let mut copy = write().unwrap();
+    assert!(rig.finish_save_as(&mut copy).is_err());
+    drop(copy);
+    assert!(!path.exists());
+    assert_eq!(rig.path(), Some(old));
+    assert!(rig.sharing().invite.is_some());
+}
+
+#[test]
 fn a_copy_cannot_switch_back_to_an_alternative_left_while_it_was_written() {
     let mut rig = Rig::new("Anna");
     let old = rig.song();
@@ -185,6 +205,10 @@ fn a_first_save_keeps_the_song_open_if_temporary_media_cannot_be_copied_by_its_h
         panic!("accepted damaged media");
     };
     assert!(matches!(error, SessionError::Media(_)));
+    assert!(!path.exists());
+    assert!(rig.path().is_none());
+    // The second copy after an edit is as careful.
+    assert!(rig.save_as_without(&path, &BTreeSet::new()).is_err());
     assert!(!path.exists());
     assert!(rig.path().is_none());
     assert_eq!(std::fs::read(temporary).unwrap().as_slice(), b"damaged");

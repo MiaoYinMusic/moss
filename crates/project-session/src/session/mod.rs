@@ -193,6 +193,9 @@ impl SavingProject {
 pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
      project yet. Free some disk space, or save the project on another disk.";
 
+const CHANGED_MEANWHILE: &str =
+    "The project changed while Moss was copying it. Choose Save As again.";
+
 pub(crate) const STILL_WRITING: &str =
     "The last recording is still being written. Try again in a moment.";
 
@@ -710,23 +713,27 @@ impl Session {
         path: &Path,
         allow_missing: bool,
     ) -> Result<(), SessionError> {
-        self.save_as_without(path, (!allow_missing).then_some(&BTreeSet::new()))
+        let without = BTreeSet::new();
+        let plan = self.plan_save_as(path, (!allow_missing).then_some(&without), false)?;
+        self.save_at_once(plan)
     }
 
-    /// The same, if the person has agreed to leave out only these files. Nothing can change
-    /// before the copy is whole, but the caller waits for the disk.
+    /// Does all of [`prepare_save_as`](Self::prepare_save_as) at once. Nobody can edit before
+    /// the copy is whole, but the caller waits for the disk.
     pub fn save_as_without(
         &mut self,
         path: &Path,
-        without: Option<&BTreeSet<FileHash>>,
+        without: &BTreeSet<FileHash>,
     ) -> Result<(), SessionError> {
-        let plan = self.plan_save_as(path, without, false)?;
+        let plan = self.plan_save_as(path, Some(without), true)?;
+        self.save_at_once(plan)
+    }
+
+    fn save_at_once(&mut self, plan: SavingProject) -> Result<(), SessionError> {
         let mut copy = plan.write()?;
         match self.finish_save_as(&mut copy)? {
             true => Ok(()),
-            false => Err(SessionError::say(
-                "The project changed while Moss was copying it. Choose Save As again.",
-            )),
+            false => Err(SessionError::say(CHANGED_MEANWHILE)),
         }
     }
 
@@ -824,9 +831,12 @@ impl Session {
     /// unaccepted copy or the last temporary media of a first save.
     pub fn finish_save_as(&mut self, copy: &mut SavedProject) -> Result<bool, SessionError> {
         self.check_recordings()?;
+        // Whoever has come to the original since then would lose it without a question.
+        if self.sharing().invite != copy.sharing {
+            return Err(SessionError::say(CHANGED_MEANWHILE));
+        }
         if self.recording.is_waiting_for_disk(&mut self.core)
             || !self.core.editor.copy_is_current(&copy.project)
-            || self.sharing().invite != copy.sharing
             || self.recording.recovery_copy() != copy.recovery
             || !copy.media.iter().all(MediaStamp::is_current)
         {
