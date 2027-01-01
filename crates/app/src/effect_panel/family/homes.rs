@@ -125,6 +125,38 @@ pub(in crate::effect_panel) fn nothing_vanishes_without_retina(
     assert!(faults.is_empty(), "\n{}", faults.join("\n"));
 }
 
+/// In each of these looks some buttons are green, and none as soon as somebody switches the device
+/// off.
+pub(in crate::effect_panel) fn no_button_is_green_while_off(
+    device: Face,
+    family: &'static Family,
+    looks: &[Look],
+    cx: &mut TestAppContext,
+) {
+    for look in looks {
+        for layout in (family.sizes)(look.open) {
+            let (panel, panels, cx) = open(device, family, *look, *layout, cx);
+            let green = |cx: &mut VisualTestContext| {
+                paint(cx);
+                let lit = gpui::Background::from(Hsla::from(gpui::rgb(0x3c5130)));
+                let quads = cx.update(|w, _| w.painted_quads());
+                quads.iter().filter(|quad| quad.background == lit).count()
+            };
+            assert!(green(cx) > 1, "{device:?} has a lit button in {look:?}");
+            let power = crate::effect_panel::tests::center(cx, "effect-power");
+            cx.simulate_click(power, gpui::Modifiers::none());
+            assert_eq!(green(cx), 0, "{device:?} at once in {look:?}");
+            // Then the song says the same.
+            panels.update(cx, |panels, cx| {
+                let mut data = panel.read(cx).data.clone();
+                data.bypassed = true;
+                panels.set_data(vec![data], cx);
+            });
+            assert_eq!(green(cx), 0, "{device:?} in {look:?}");
+        }
+    }
+}
+
 fn vanished(
     device: Face,
     family: &'static Family,

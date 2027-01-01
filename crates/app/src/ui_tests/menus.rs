@@ -714,22 +714,6 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    let (track, _) = r.clip(MIDI);
-    r.open_midi_effect(track, MidiEffect::NoteRepeater);
-    let good_for = Face::Midi(MidiEffect::NoteRepeater).presets()[0].good_for();
-    assert!(!good_for.is_empty());
-    r.click_and_draw("instrument-presets");
-    let row = r.center("preset-0");
-    r.cx.simulate_mouse_move(row, None, Modifiers::default());
-    r.cx.executor().advance_clock(Duration::from_secs(1));
-    r.frames();
-    assert!(r.is_shown("preset-list"));
-    assert!(!r.is_shown(good_for));
-}
-
-#[gpui::test]
 fn the_controller_menu_hides_the_tooltip_of_its_button(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let region = r.at(BAR / 4, 0);

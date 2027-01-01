@@ -189,8 +189,6 @@ impl Panel {
             .on_mouse_down_out(cx.listener(|p, _, window, cx| p.close_menu(window, cx)))
             .children(presets.iter().enumerate().map(|(i, preset)| {
                 let name = preset_name(&preset.name);
-                let good_for = Some(preset.good_for()).filter(|text| !text.is_empty());
-                let good_for = good_for.map(|text| widgets::words::text("", text));
                 let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
@@ -199,7 +197,6 @@ impl Panel {
                     .items_center()
                     .cursor_pointer()
                     .id(("preset", i))
-                    .when_some(good_for, |row, text| row.tooltip(widgets::tip(text)))
                     .debug_selector(move || format!("preset-{i}"))
                     .accessibility_id(format!("preset-{i}"))
                     .rounded(px(4.))

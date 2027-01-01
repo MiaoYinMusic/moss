@@ -878,9 +878,8 @@ fn a_named_panel_button_has_an_accessible_role() {
     assert!(gpui::Element::a11y_role(&button).is_some());
 }
 
-#[gpui::test]
-fn every_number_has_one_home(cx: &mut TestAppContext) {
-    const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
+/// The page Sample in all its states.
+fn looks() -> Vec<Look> {
     let look = |open, values, data| Look {
         open,
         values,
@@ -927,9 +926,29 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
         ..of_slices
     }));
     looks.push(look(example::open(1), &[], example::slices));
+    looks
+}
+
+#[gpui::test]
+fn every_number_has_one_home(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
+    let mut looks = looks();
     looks.extend(modulation_tests::looks());
     looks.extend(zone_tests::looks());
     homes::every_number_has_one_home(TEST, FACE, &SAMPLER, &looks, cx);
+}
+
+#[gpui::test]
+fn nothing_of_the_page_sample_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(FACE, &SAMPLER, &looks(), cx);
+}
+
+#[gpui::test]
+fn no_button_is_green_while_the_sampler_is_off(cx: &mut TestAppContext) {
+    let mut looks = looks();
+    looks.extend(modulation_tests::looks().into_iter().take(1));
+    looks.extend(zone_tests::looks());
+    homes::no_button_is_green_while_off(FACE, &SAMPLER, &looks, cx);
 }
 
 #[gpui::test]

@@ -82,7 +82,7 @@ pub(super) struct Family {
 }
 
 impl Family {
-    /// None until a device has its new window.
+    /// None for the two synthesizers, whose windows are made otherwise.
     pub(super) fn of(face: Face) -> Option<&'static Self> {
         match face {
             Face::Fx(Effect::Eq) => Some(&eq::EQ),

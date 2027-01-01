@@ -409,27 +409,6 @@ fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
         Face::Midi(MidiEffect::Randomizer),
     ] {
         let family = Family::of(device).unwrap();
-        let (panels, cx) = example::tests::open_example(cx, device, family);
-        let green = |cx: &mut VisualTestContext| {
-            paint(cx);
-            let lit = gpui::Background::from(gpui::Hsla::from(gpui::rgb(0x3c5130)));
-            let quads = cx.update(|w, _| w.painted_quads());
-            quads.iter().filter(|quad| quad.background == lit).count()
-        };
-        assert!(green(cx) > 1, "{device:?} has a lit button");
-        let power = center(cx, "effect-power");
-        cx.simulate_click(power, Modifiers::none());
-        assert_eq!(green(cx), 0, "{device:?} at once");
-        // Then the song says the same.
-        panels.update(cx, |panels, cx| {
-            let sound = Sound {
-                device: Some(device),
-                ..Sound::default()
-            };
-            let mut data = preview::data(device, 7, sound);
-            data.bypassed = true;
-            panels.set_data(vec![data], cx);
-        });
-        assert_eq!(green(cx), 0, "{device:?}");
+        homes::no_button_is_green_while_off(device, family, &[homes::Look::default()], cx);
     }
 }
