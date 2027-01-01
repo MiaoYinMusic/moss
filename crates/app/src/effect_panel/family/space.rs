@@ -232,6 +232,29 @@ pub(super) fn level(name: &'static str, db: f32, on: bool) -> Div {
 /// Above 0 dB.
 const TOO_LOUD: u32 = 0xff8680;
 
+/// Says that Freeze holds a sound, at the right end of the stage.
+pub(super) fn held((x, y, w, _): Frame, on: bool) -> (Frame, Div) {
+    let word = div()
+        .text_right()
+        .text_size(px(13.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(signal(on, look::HELD_TEXT))
+        .child(t!("Held"));
+    ((x + w - 100., y + 43., 80., 16.), word)
+}
+
+/// How far the space steps back now, in the corner of the card of Ducking. Nothing below 0.05 dB.
+pub(super) fn reduction((x, y, w, _): Frame, db: f32) -> Option<(Frame, Div)> {
+    let says = parts::reduction::text(Some(db), true);
+    let number = word(says)
+        .text_right()
+        .text_color(signal(true, look::GOLD))
+        .font_weight(FontWeight::SEMIBOLD)
+        .font_features(widgets::even_digits());
+    (db >= 0.05).then_some(((x + w - 79., y + 7., 70., 16.), number))
+}
+
 /// The highest peak that one still sees: it falls 24 dB in a second, and 60 dB below full it is
 /// gone.
 #[derive(Default)]

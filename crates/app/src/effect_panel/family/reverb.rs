@@ -513,24 +513,11 @@ impl Alive for Reverb {
             let level = space::level(t!("Reverb Level"), db, true);
             ((left, top, right - left, high), level.size_full())
         });
-        let held = sounding.held.as_ref().map(|_| {
-            let held = div().text_right().text_size(px(13.)).line_height(px(16.));
-            let held = held.font_weight(gpui::FontWeight::BOLD);
-            let color = signal(shown.is_on, look::HELD_TEXT);
-            let frame = (x + room::HELD_END as f32 - 87., y + 43., 80., 16.);
-            (frame, held.text_color(color).child(t!("Held")))
-        });
-        let reduction = Some(sounding.reduction);
-        let reduction = reduction.filter(|reduction| *reduction >= 0.05 && shown.is_on);
-        let reduction = reduction.map(|reduction| {
-            let [.., (x, y, w, _)] = card_frames(layout);
-            let says = parts::reduction::text(Some(reduction), true);
-            let color = signal(true, look::GOLD);
-            let number = space::word(says).text_right().text_color(color);
-            let number = number.font_weight(gpui::FontWeight::SEMIBOLD);
-            let number = number.font_features(widgets::even_digits());
-            ((x + w - 79., y + 7., 70., 16.), number)
-        });
+        let held = sounding.held.as_ref();
+        let held = held.map(|_| space::held(stage, shown.is_on));
+        let [.., ducking] = card_frames(layout);
+        let reduction = shown.is_on.then_some(sounding.reduction);
+        let reduction = reduction.and_then(|db| space::reduction(ducking, db));
         space::CutAxis::words(stage)
             .chain(ruler)
             .chain(dry)
