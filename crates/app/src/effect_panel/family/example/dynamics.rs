@@ -124,6 +124,9 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 
 fn notice(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Option<Div> {
     let params = panel.parameters.read(cx);
+    if params.is_off() {
+        return None;
+    }
     let [listen, delta] = MONITORS.map(|id| params.value(id) != 0.);
     let says = match (listen, delta) {
         (false, false) => return None,

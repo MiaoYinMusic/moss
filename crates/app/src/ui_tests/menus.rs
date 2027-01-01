@@ -183,6 +183,8 @@ fn undo_gives_up_each_grip(
         })
     };
     let before = settings(&r);
+    let before_pulls =
+        r.cx.read(|cx| r.document.read(cx).session().history().len());
     for &(grip, (across, down)) in grips {
         let from = r.center(grip);
         let to = from + point(px(across), px(down));
@@ -200,6 +202,10 @@ fn undo_gives_up_each_grip(
         assert_eq!(settings(&r), before, "{grip} after the hand let go");
         let name = r.project(|p| p.track(track).unwrap().name.clone());
         assert_eq!(name, "Lead", "{grip}");
+        // Redo has nothing, either.
+        let steps =
+            r.cx.read(|cx| r.document.read(cx).session().history().len());
+        assert_eq!(steps, before_pulls, "{grip}");
     }
 }
 
@@ -962,15 +968,14 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
     let instruments = instruments.map(Face::Instrument);
     let midi = MidiEffect::ALL.map(Face::Midi);
-    let effects = Effect::ALL.iter().copied().map(Face::Fx);
-    let all = instruments.into_iter().chain(midi).chain(effects);
+    let all = instruments.into_iter().chain(midi);
     // In a new window they are in its browser, and that has tests of its own.
     for face in all.filter(|&face| !shows_settings(face)) {
         let slot = r.document.update(r.cx, |w, cx| {
             w.with_session(cx, |s| match face {
                 Face::Instrument(kind) => s.insert_instrument(track, kind).unwrap(),
                 Face::Midi(effect) => s.insert_midi_effect(track, effect, None).unwrap(),
-                Face::Fx(effect) => s.insert_effect(track, effect, None).unwrap(),
+                Face::Fx(_) => unreachable!("every effect has a browser"),
             })
         });
         let device = r.project(|p| p.slot(slot).unwrap().device.clone());

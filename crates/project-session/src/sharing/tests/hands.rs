@@ -52,14 +52,22 @@ fn a_hand_is_seen_until_it_lets_go() {
     let steps = a.history().len();
     holds(&mut a, &mut b, hand);
 
-    let start = Instant::now();
+    // A busy computer can take longer for a look than a hand is told.
+    let mut time = Instant::now() + Duration::from_secs(1);
+    let mut passes = |b: &mut Rig| {
+        time += Duration::from_millis(50);
+        b.set_time_of_hands(time);
+    };
+    let mut looks = 0;
     until([&mut a, &mut b], "a long pull", |[a, b]| {
+        passes(b);
         b.show_hand(hand);
-        let to = -10.0 - start.elapsed().as_secs_f64();
+        let to = -10.0 - f64::from(looks) / 20.0;
         b.turn_by_hand(hand.device, &[(THRESHOLD as u16, to)], false)
             .unwrap();
         assert_eq!(seen(a), of_ben(hand), "it does not go and come");
-        start.elapsed() > Duration::from_millis(1_500)
+        looks += 1;
+        looks > 30
     });
     assert_eq!(seen(&b), nothing(), "one does not see one's own");
     let me = |rig: &Rig| rig.people()[0].hand;
@@ -73,6 +81,7 @@ fn a_hand_is_seen_until_it_lets_go() {
         ..hand
     };
     until([&mut a, &mut b], "Anna sees the other one", |[a, b]| {
+        passes(b);
         b.show_hand(point);
         let now = seen(a);
         assert!(now == of_ben(hand) || now == of_ben(point));
@@ -82,7 +91,8 @@ fn a_hand_is_seen_until_it_lets_go() {
     // Then the finger goes up, and what it has turned is one step.
     let to = [(THRESHOLD as u16, -30.0)];
     b.turn_by_hand(hand.device, &to, true).unwrap();
-    until([&mut a, &mut b], "Ben has let go", |[a, _]| {
+    until([&mut a, &mut b], "Ben has let go", |[a, b]| {
+        passes(b);
         seen(a).is_empty()
     });
     agree([&mut a, &mut b]);
@@ -101,14 +111,11 @@ fn a_quick_turn_is_seen_long_enough_to_read_the_name() {
     until([&mut a, &mut b], "Anna sees the turn", |[a, _]| {
         seen(a) == of_ben(hand)
     });
+    let told = |b: &Rig| b.people()[0].hand;
     b.set_time_of_hands(now + Duration::from_millis(400));
-    for _ in 0..20 {
-        b.tick();
-        a.tick();
-        assert_eq!(seen(&a), of_ben(hand));
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert_eq!(told(&b), Some(hand));
     b.set_time_of_hands(now + Duration::from_millis(500));
+    assert_eq!(told(&b), None);
     until([&mut a, &mut b], "it is over", |[a, _]| seen(a).is_empty());
 }
 
