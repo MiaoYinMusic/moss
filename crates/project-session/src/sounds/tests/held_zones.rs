@@ -392,3 +392,24 @@ fn what_a_step_of_the_hand_costs() {
         );
     }
 }
+
+/// A mouse lets go of Play, and a key does not. So a second press is an end, too.
+#[test]
+fn a_second_press_of_play_ends_the_sample_in_each_mode() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, id, _) = quiet_loop(&mut rig);
+    let plays = |rig: &Rig| matches!(rig.core.preview, crate::sounds::Preview::Zone { .. });
+    for mode in [0., 1.] {
+        rig.turn_knobs(slot, &[(2040, Some(mode))]).unwrap();
+        rig.tick();
+        rig.preview_zone(id, true);
+        assert!(plays(&rig), "{mode}");
+        rig.preview_zone(id, true);
+        assert!(!plays(&rig), "{mode}");
+        rig.preview_zone(id, true);
+        rig.preview_zone(id, false);
+        assert_eq!(plays(&rig), mode == 1., "only Classic ends with the hand");
+        rig.stop_sample(None);
+    }
+}
+

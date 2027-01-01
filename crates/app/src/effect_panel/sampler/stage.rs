@@ -97,7 +97,6 @@ pub(super) fn square(sign: Icon, size: f32) -> Div {
     face.hover(|s| s.bg(rgb(0x414548))).child(sign)
 }
 
-/// A mouse holds the note as long as it is down. A key has no such end, so the next one ends it.
 pub(super) fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Stateful<Div> {
     let zone = view.id;
     let face = named(square(Icon::Play, 15.), "play-sample".into(), t!("Play"));
@@ -109,13 +108,11 @@ pub(super) fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> State
     })
 }
 
+/// The session knows what it plays: whether the sample ends when a mouse lets go, and that a second
+/// press ends it, because a key does not let go.
 pub(super) fn listen(panel: &mut Panel, zone: ZoneId, cx: &mut Context<Panel>) {
-    let was_held = panel.selection.held.take() == Some(zone);
-    // The others play to their end, and a second press stops them.
-    if !was_held && mode_now(panel, cx) == CLASSIC {
-        panel.selection.held = Some(zone);
-    }
-    cx.emit(PanelEvent::Preview(zone, !was_held));
+    panel.selection.held = Some(zone);
+    cx.emit(PanelEvent::Preview(zone, true));
 }
 
 /// Opens the sample and plays it to its end. A Classic loop needs the Play button.

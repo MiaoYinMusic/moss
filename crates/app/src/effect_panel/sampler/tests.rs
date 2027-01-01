@@ -1313,15 +1313,13 @@ fn play_sounds_as_long_as_it_is_held(cx: &mut TestAppContext) {
         paint(cx);
     }
     assert_eq!(name_in_focus(cx), t!("Play"));
-    for down in [true, false, true, false] {
-        cx.simulate_keystrokes("enter");
-        assert_eq!(stand.told(), [PanelEvent::Preview(zone, down)]);
-    }
-    // These play to their end, and Moss itself stops them at a second press.
-    stand.set(cx, &[(MODE, ONE_SHOT)]);
-    for _ in 0..2 {
-        cx.simulate_keystrokes("enter");
-        assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+    // Moss itself stops the sample then, whatever the mode.
+    for mode in [CLASSIC, ONE_SHOT] {
+        stand.set(cx, &[(MODE, mode)]);
+        for _ in 0..2 {
+            cx.simulate_keystrokes("enter");
+            assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+        }
     }
 }
 
@@ -1334,7 +1332,8 @@ pub(super) fn hear_mode(stand: &Stand, mode: f64, cx: &mut VisualTestContext) {
     cx.update(|w, cx| w.draw(cx).clear(cx));
 }
 
-/// The session starts a sample in the mode that is heard, so a loop needs its end.
+/// A loop needs its end, and a curve can have moved Mode since the window heard of it. So each press
+/// has one, and the session knows whether it stops the sample.
 #[gpui::test]
 fn play_and_the_loop_go_by_the_mode_that_is_heard(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
@@ -1359,8 +1358,7 @@ fn play_and_the_loop_go_by_the_mode_that_is_heard(cx: &mut TestAppContext) {
         cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
         assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
         let_go(cx, button);
-        let end = loops.then_some(PanelEvent::Preview(zone, false));
-        assert_eq!(stand.told(), Vec::from_iter(end));
+        assert_eq!(stand.told(), [PanelEvent::Preview(zone, false)]);
 
         // Nobody holds a sample that was chosen from the list.
         click(cx, "sample");

@@ -44,6 +44,8 @@ impl Session {
         }
     }
 
+    /// A hand presses Play of a sample or lets go of it. In Classic the sample ends with the hand,
+    /// else it plays to its end. Another press while it sounds ends it in each mode.
     pub fn preview_zone(&mut self, id: ZoneId, down: bool) {
         let held = match &self.core.preview {
             Preview::Zone {
@@ -60,7 +62,7 @@ impl Session {
             }
             return;
         }
-        if held == Some(false) || !self.recording.can_audition() {
+        if held.is_some() || !self.recording.can_audition() {
             self.stop_sample(None);
             return;
         }
