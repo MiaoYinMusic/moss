@@ -1124,5 +1124,58 @@ impl Request {
     }
 }
 
+#[cfg(test)]
+fn record(origin: &Path, build: u64) -> Record {
+    Record {
+        origin: origin.into(),
+        agent: "A".into(),
+        allowed: ["A".into()].into(),
+        keys: vec![],
+        when: 1,
+        build,
+        sha256: "01".repeat(32),
+        classes: vec![Class {
+            id: PluginId::clap("org.gain").to_string(),
+            clap_id: "org.gain".into(),
+            name: "Gain".into(),
+            vendor: "Me".into(),
+            version: "1".into(),
+            categories: "Fx".into(),
+        }],
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn settings_offer_the_trash_only_when_it_can_take_the_bundle(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::TempFolder;
+    use crate::settings::plugins_tab::{self, PluginsTab};
+
+    let dir = TempFolder::new("plugin-settings");
+    let mut home = Home::open(dir.path().join("Plug-ins")).unwrap();
+    let installed = record(&dir.path().join("Gain.clap"), 1);
+    fs::create_dir_all(installed.bundle(&home.root)).unwrap();
+    home.records.push(installed);
+    let mut library =
+        PluginLibrary::open_with_scanner(dir.path().join("cache"), vec![], |_| panic!("no scan"))
+            .unwrap();
+    home.refresh(&mut library);
+    cx.update(|cx| {
+        cx.set_global(home);
+        plugins_tab::share(library, cx);
+    });
+    let (tab, cx) = cx.add_window_view(|_, cx| PluginsTab::new(cx));
+    cx.simulate_resize(gpui::size(gpui::px(720.), gpui::px(560.)));
+    assert!(cx.debug_bounds("remove-plugin").is_none());
+    let row = cx.debug_bounds("plugin-0");
+    assert_eq!(row.is_some(), !cfg!(target_os = "linux"));
+    if let Some(row) = row {
+        cx.simulate_click(row.center(), Default::default());
+        cx.read(|cx| assert_eq!(tab.read(cx).marked(), ["Gain"]));
+    }
+    let offers_trash = cx.debug_bounds("remove-plugin").is_some();
+    assert_eq!(offers_trash, cfg!(target_os = "macos"));
+}
+
 #[cfg(all(test, unix))]
 mod tests;
