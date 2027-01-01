@@ -166,7 +166,7 @@ struct Readings {
 impl Readings {
     /// The device counts only the song, so what it says of all of it stays after a stop. The last
     /// seconds fall silent then, so those of the song are kept.
-    fn hear(&mut self, news: &News) -> bool {
+    fn hear(&mut self, news: &News, is_song: bool) -> bool {
         let mut next = *self;
         let read = news.ask.loudness();
         next.integrated = read.map(|read| read.integrated).filter(|db| db.is_finite());
@@ -174,7 +174,7 @@ impl Readings {
             .filter(|read| read.true_peak > 0.)
             .map(|read| 20. * f64::from(read.true_peak).log10());
         // A restart can be waiting on the audio thread while the old short readings are there.
-        if news.song.is_playing && next.peak.is_some() {
+        if is_song && next.peak.is_some() {
             next.short_term = read.map(|read| read.short_term).filter(|db| db.is_finite());
             next.momentary = read.map(|read| read.momentary).filter(|db| db.is_finite());
         }
@@ -237,7 +237,7 @@ impl Alive for Limiter {
         let history = self.pass.hear(news, |_| [0.; 2], output);
         let delta = news.heard.get(&DELTA).is_some_and(|value| *value != 0.);
         Wants {
-            pictures: self.readings.hear(news) || history,
+            pictures: self.readings.hear(news, self.pass.is_song()) || history,
             controls: std::mem::replace(&mut self.delta, delta) != delta,
         }
     }
@@ -269,8 +269,8 @@ impl Alive for Limiter {
         let mut pictures = self.pass.drawn(HISTORY, levels, &of, draw, on);
         pictures.push(ceiling(top, shown));
         let [_, loudness] = Layout::split(layout.knobs(), Some(CARDS));
-        let is_playing = shown.song.is_playing && on;
-        pictures.push(meter(loudness, self.readings, is_playing));
+        let is_song = self.pass.is_song() && on;
+        pictures.push(meter(loudness, self.readings, is_song));
         pictures
     }
 
@@ -344,12 +344,9 @@ fn meter_way(db: f64) -> f32 {
     (1. + db / 36.).clamp(0., 1.) as f32
 }
 
-fn meter((x, y, ..): Frame, readings: Readings, is_playing: bool) -> Picture {
-    let fill = readings
-        .momentary
-        .filter(|_| is_playing)
-        .map_or(0., meter_way);
-    let mark = readings.short_term.filter(|_| is_playing).map(meter_way);
+fn meter((x, y, ..): Frame, readings: Readings, is_song: bool) -> Picture {
+    let fill = readings.momentary.filter(|_| is_song).map_or(0., meter_way);
+    let mark = readings.short_term.filter(|_| is_song).map(meter_way);
     Picture {
         at: (x + 12., y + 96., 286., 6.),
         of: vec![f64::from(fill), f64::from(mark.unwrap_or(-1.))],
@@ -809,6 +806,20 @@ mod tests {
         });
         assert_eq!(shown_loudness(&panels, cx), song);
         assert_eq!(scale(&panels, cx), top);
+    }
+
+    #[gpui::test]
+    fn a_count_in_leaves_the_loudness_of_the_song_alone(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[]);
+        let mut bench = Bench::new(Effect::Limiter, &values(DEVICE, &[]));
+        panels.update(cx, |p, cx| bench.show(8., (&tone(-18.), None), 7, p, cx));
+        let song = shown_loudness(&panels, cx).0;
+        assert!(song.short_term.is_some() && song.momentary.is_some());
+        // Record is so soon after Stop that no picture came between them.
+        bench.count_in(48_000, &tone(-3.));
+        tell(&panels, &bench, cx);
+        assert_eq!(shown_loudness(&panels, cx).0, song);
+        assert!(state(&panels, cx, |_, own, _| own.pass.now.is_some()));
     }
 
     fn play_loud(panels: &Entity<Panels>, cx: &mut VisualTestContext) -> Bench {

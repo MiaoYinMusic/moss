@@ -917,3 +917,29 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
     fits("peak change", width("−96.0 dB", 25.), PEAK_CHANGE.2 - 100.);
     fits("correlation", width("−100", 12.) + 3., CORRELATION_VALUE.2);
 }
+
+#[gpui::test]
+fn the_song_begins_without_the_fan_of_the_count_in(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let fan = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+            let own = panel.own::<Gain>(cx);
+            let sides = own.bins.iter().filter(|&&bin| bin > 0.).count();
+            (own.is_live, sides)
+        })
+    };
+    let mut bench = bench(&[]);
+    tell(&panels, &bench, cx);
+    bench.count_in(4_096, &|frame| [tone(-6.)(frame)[0], 0.]);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (true, 1));
+    bench.count_in(9_600, &silence);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (false, 1));
+    bench.count_in(4_096, &|frame| [tone(-6.)(frame)[0], 0.]);
+    tell(&panels, &bench, cx);
+    bench.play(4_096, &|frame| [0., tone(-6.)(frame)[0]], None);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (true, 1));
+}

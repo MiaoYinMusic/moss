@@ -437,7 +437,6 @@ struct Gain {
     ear: Ear,
     /// Whether the bars, the fan and the correlation are those of now.
     is_live: bool,
-    was_playing: bool,
     readings: Readings,
     bins: [f64; BINS],
     /// When the fan was made.
@@ -451,7 +450,6 @@ impl Default for Gain {
             seen: 0,
             ear: Ear::default(),
             is_live: false,
-            was_playing: false,
             readings: Readings::default(),
             bins: [0.; BINS],
             shaped: None,
@@ -508,10 +506,10 @@ impl Gain {
         let old_bins = self.bins;
         let seen = self.seen;
         let slices = news.ask.slices(&mut self.seen);
+        let was_song = self.ear.is_song;
         let is_live = self.ear.hear(&slices, news);
         let was_live = std::mem::replace(&mut self.is_live, is_live);
-        let was_playing = std::mem::replace(&mut self.was_playing, news.song.is_playing);
-        let begins = news.song.is_playing && !was_playing;
+        let begins = self.ear.is_song && !was_song;
         self.new_highs |= begins;
         if begins || is_live && !was_live {
             self.bins.fill(0.);

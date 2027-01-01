@@ -101,20 +101,27 @@ fn sounds(came: &EffectSlice, later: &EffectSlice) -> bool {
 /// When the last sound was there. Somebody can play or speak while the song stands.
 #[derive(Default)]
 struct Ear {
+    /// Whether what sounds now is the song. In a count-in the transport already moves, but what
+    /// one plays there has no place in the song.
+    is_song: bool,
     heard: Option<Instant>,
 }
 
 impl Ear {
     /// Whether there is a moment of now: always while the song plays, also in a rest, and while
-    /// it stands as long as something sounds.
+    /// it stands or is counted in as long as something sounds.
     fn hear(&mut self, slices: &[(Option<f64>, EffectSlice)], news: &News) -> bool {
+        if let Some((at, _)) = slices.last() {
+            self.is_song = at.is_some();
+        }
+        self.is_song &= news.song.is_playing;
         // The engine gives slices of silence, too, and the first ones of a window are old.
         if let Some(behind) = (slices.iter().rev()).position(|(_, slice)| sounds(slice, slice)) {
             let ago = behind as f64 * EffectSlice::FRAMES as f64 / news.song.rate;
             self.heard = news.now.checked_sub(Duration::from_secs_f64(ago));
         }
         let is_near = |heard| news.now.saturating_duration_since(heard) < BETWEEN_BLOCKS;
-        news.song.is_playing || self.heard.is_some_and(is_near)
+        self.is_song || self.heard.is_some_and(is_near)
     }
 }
 
@@ -162,10 +169,7 @@ impl Pass {
         output: impl Fn(&Reading) -> f32,
     ) -> bool {
         let Song {
-            beat,
-            bpm,
-            rate,
-            is_playing,
+            beat, bpm, rate, ..
         } = news.song;
         let length = EffectSlice::FRAMES as f64;
         let late = (f64::from(news.ask.latency()) / length).round() as usize;
@@ -177,6 +181,7 @@ impl Pass {
         let mut now = None::<Now>;
         let slices = news.ask.slices(&mut self.seen);
         let is_live = self.ear.hear(&slices, news);
+        let is_song = self.ear.is_song;
         for (at, slice) in slices {
             let before = std::mem::replace(&mut self.before, slice.reduction);
             self.waiting.push_back((at, slice));
@@ -184,7 +189,7 @@ impl Pass {
                 let (at, came) = self.waiting.pop_front().expect("more than are late");
                 let reading = Reading::of(&came, &slice, before);
                 // Between two sounds of a song that stands, the last one is still now.
-                if at.is_some() || !is_playing && sounds(&came, &slice) {
+                if at.is_some() || !is_song && sounds(&came, &slice) {
                     let most = now.filter(|_| !is_first).map_or(0., |now| now.most);
                     now = Some(Now {
                         most: most.max(reading.reduction),
@@ -211,7 +216,7 @@ impl Pass {
             }
         }
         self.now = now.or(self.now).filter(|_| is_live);
-        if !is_playing {
+        if !is_song {
             is_new |= self.history.rest();
         }
         // Before it has heard anything, the place where the song will begin.
@@ -239,6 +244,11 @@ impl Pass {
     /// The highest that the detector has found in all that one still sees, in dB.
     pub fn highest_level(&self) -> Option<f32> {
         self.history.highest(KEY)
+    }
+
+    /// Whether what sounds now is the song, and no count-in.
+    pub fn is_song(&self) -> bool {
+        self.ear.is_song
     }
 
     /// What the detector finds now, in dB.
@@ -888,6 +898,32 @@ mod tests {
         assert!(level > SILENT, "the detector is already at rest");
         hear(&mut pass, &bench);
         assert_eq!(pass.now, None);
+    }
+
+    #[test]
+    fn a_count_in_shows_what_one_plays_and_then_nothing() {
+        let mut bench = compressor(&[(0, -30.), (1, 30.), (3, 0.1), (4, 5.)]);
+        let mut pass = Pass::default();
+        hear(&mut pass, &bench);
+        // Somebody plays until the count-in begins, and louder in it.
+        bench.stand(4_800, &tone(-24.));
+        hear(&mut pass, &bench);
+        bench.count_in(4_800, &tone(-6.));
+        assert!(hear(&mut pass, &bench));
+        let now = pass.now.unwrap();
+        assert!((now.level + 6.).abs() < 0.1 && now.reduction > 15.);
+        bench.count_in(9_600, &silence);
+        assert!(hear(&mut pass, &bench));
+        assert_eq!(pass.now, None);
+        assert!(runs(&pass).is_empty());
+        assert_eq!((pass.max, pass.highest_level()), (None, None));
+        bench.count_in(4_800, &tone(-6.));
+        bench.play(4_800, &silence, None);
+        hear(&mut pass, &bench);
+        assert!(pass.now.expect("the song plays").level < -100.);
+        let heard = runs(&pass);
+        let mut levels = heard.iter().flat_map(|(_, columns)| columns);
+        assert!(levels.all(|(_, levels)| levels[INPUT] < -100.));
     }
 
     #[test]
