@@ -241,25 +241,22 @@ impl Velocity {
     }
 
     fn keys(&self, state: State) -> Vec<u8> {
-        match state {
-            State::Example => self
-                .example
-                .last()
-                .into_iter()
-                .map(|pair| pair.key)
-                .collect(),
-            State::Playing => {
-                let notes = if self.strikes.held.is_empty() {
-                    &self.strikes.sounds
-                } else {
-                    &self.strikes.held
-                };
-                let mut keys: Vec<_> = notes.iter().map(|note| note.key).collect();
-                keys.sort_unstable();
-                keys
+        let notes = match state {
+            State::Example => {
+                return self
+                    .example
+                    .last()
+                    .into_iter()
+                    .map(|pair| pair.key)
+                    .collect();
             }
-            State::LastPlayed => self.group.1.iter().copied().collect(),
-        }
+            State::Playing if self.strikes.held.is_empty() => &self.strikes.sounds,
+            State::Playing => &self.strikes.held,
+            State::LastPlayed => &self.strikes.chord,
+        };
+        let mut keys: Vec<_> = notes.iter().map(|note| note.key).collect();
+        keys.sort_unstable();
+        keys
     }
 
     fn shown_key(&self, on: bool) -> u8 {

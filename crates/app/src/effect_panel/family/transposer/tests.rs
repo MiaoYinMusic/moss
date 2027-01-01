@@ -3,7 +3,7 @@
 use super::*;
 use family::homes::{self, Look};
 use gpui::{Modifiers, MouseButton, TestAppContext};
-use midi::bench::{Bench, held};
+use midi::bench::{Bench, held, staggered_chord};
 use midi::desk::{Desk, Hands};
 use moss_project_model::{Performance, PlayNote, UndoScope};
 
@@ -927,6 +927,23 @@ fn five_held_notes_are_four_pairs_and_a_number(cx: &mut TestAppContext) {
     let last = desk.own(row);
     assert_eq!(last.pairs, pairs);
     assert_eq!(last.more.as_deref(), Some("+1"));
+}
+
+#[gpui::test]
+fn last_played_shows_every_way_of_a_chord_with_staggered_strikes(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &[(BY, 12.)]);
+    desk.bench.play_with_keys(1.5, &staggered_chord());
+    desk.hear();
+    desk.own(|own| {
+        let state = own.state(true);
+        assert_eq!(state, State::LastPlayed);
+        let ways = own.ways(&own.map(), state);
+        let pairs = ways.iter().map(|way| (way.note.key, way.to));
+        assert_eq!(
+            pairs.collect::<Vec<_>>(),
+            [(60, Some(72)), (64, Some(76)), (67, Some(79))]
+        );
+    });
 }
 
 #[gpui::test]

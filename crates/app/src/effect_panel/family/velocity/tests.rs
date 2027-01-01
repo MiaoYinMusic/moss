@@ -3,7 +3,7 @@
 use super::*;
 use family::{homes, homes::Look};
 use gpui::{Modifiers, MouseButton, Pixels, TestAppContext};
-use midi::bench::{Bench, held};
+use midi::bench::{Bench, held, staggered_chord};
 use moss_effects::Kind;
 use moss_project_model::UndoScope;
 
@@ -658,6 +658,20 @@ fn a_late_key_joins_the_newest_chord_in_pitch_order() {
         );
     }
     assert_eq!(keys(&played), [60, 64, 67]);
+}
+
+#[gpui::test]
+fn last_played_shows_a_chord_with_staggered_strikes_in_pitch_order(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.bench.play_with_keys(1.5, &staggered_chord());
+    desk.hear();
+    desk.own(|own| {
+        let state = own.state(true);
+        assert_eq!(state, State::LastPlayed);
+        assert_eq!(own.keys(state), [60, 64, 67]);
+        let bars: Vec<_> = own.pairs(state).iter().map(|pair| pair.key).collect();
+        assert_eq!(bars, [60, 64, 67]);
+    });
 }
 
 #[gpui::test]

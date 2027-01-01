@@ -4,7 +4,7 @@ use super::*;
 use live::{Ask, News, Song};
 use moss_effects::Meters;
 use moss_project_model::{
-    KeySignature, MidiChain, MidiEffect, MidiLights, MidiPlayer, Performance, PlayNote,
+    KeySignature, MidiChain, MidiEffect, MidiInput, MidiLights, MidiPlayer, Performance, PlayNote,
     TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
 };
 use std::cell::Cell;
@@ -40,6 +40,21 @@ pub(in crate::effect_panel::family) fn held(key: u8, from: f64, to: f64) -> Play
         velocity: 100,
         hold: Default::default(),
     }
+}
+
+/// A chord played by hand, with small gaps between its strikes.
+#[cfg(test)]
+pub(in crate::effect_panel::family) fn staggered_chord() -> [(Ticks, MidiInput); 6] {
+    let beat = TICKS_PER_QUARTER;
+    [
+        (0, 60, 84),
+        (beat / 100, 64, 84),
+        (beat / 50, 67, 84),
+        (beat, 60, 0),
+        (beat, 64, 0),
+        (beat, 67, 0),
+    ]
+    .map(|(tick, key, velocity)| (tick, MidiInput::Key { key, velocity }))
 }
 
 #[cfg(feature = "capture")]
@@ -145,9 +160,13 @@ impl Bench {
 
     /// Plays until this beat.
     pub fn play_to(&mut self, beat: f64) {
+        self.play_with_keys(beat, &[]);
+    }
+
+    pub fn play_with_keys(&mut self, beat: f64, keys: &[(Ticks, MidiInput)]) {
         let score = self.score();
         let (until, lights) = (self.player_at(beat), Some(&self.lights));
-        (self.player).run_lit(&score, until, true, &[], lights, |_, _, _| {});
+        (self.player).run_lit(&score, until, true, keys, lights, |_, _, _| {});
         (self.beat, self.is_playing) = (beat, true);
     }
 

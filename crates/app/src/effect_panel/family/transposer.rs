@@ -423,14 +423,9 @@ impl Alive for Transposer {
                 corrected: setting.is_some_and(|setting| setting.corrects(note.key)),
             };
             held.insert(note.key, way);
-            if recent
-                .first_key_value()
-                .is_some_and(|(_, last)| last.note.tick != note.tick)
-            {
-                recent.clear();
-            }
             recent.insert(note.key, way);
         });
+        recent.retain(|_, way| strikes.chord.contains(&way.note));
         held.retain(|_, way| strikes.keeps(way.note));
         wants
     }

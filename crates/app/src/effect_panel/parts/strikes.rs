@@ -457,6 +457,25 @@ mod tests {
     }
 
     #[test]
+    fn last_played_keeps_only_the_keys_held_together_at_the_last_strike() {
+        let mut stand = Stand::new(&[]);
+        let mut strikes = open(&stand);
+        for (tick, key, velocity) in [
+            (0, 60, 100),
+            (Q, 62, 100),
+            (2 * Q, 60, 0),
+            (3 * Q, 64, 100),
+            (4 * Q, 62, 0),
+            (4 * Q, 64, 0),
+        ] {
+            stand.press(tick, key, velocity, false);
+            stand.picture(&mut strikes, None);
+        }
+        assert_eq!(strikes.state(), State::LastPlayed);
+        assert_eq!(keys(&strikes.chord), [62, 64]);
+    }
+
+    #[test]
     fn a_light_waits_until_it_is_heard() {
         let mut stand = Stand::new(&[(Q, 2 * Q, 60)]);
         let mut strikes = open(&stand);
