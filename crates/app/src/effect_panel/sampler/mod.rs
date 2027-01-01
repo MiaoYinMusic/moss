@@ -11,6 +11,8 @@ use parts::Frame;
 use parts::look::{Ring::*, Slot, knob_row_behind, named_knob_row};
 use parts::pages::{Pages, pages};
 
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+mod bench;
 #[cfg(feature = "capture")]
 pub(super) mod captures;
 mod controls;
@@ -35,6 +37,9 @@ mod wave;
 #[cfg(test)]
 mod wave_tests;
 mod zoom;
+
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(crate) use bench::measure;
 
 const LARGE: Layout = Layout::LARGE;
 const LOW: Layout = Layout::LOW;
@@ -98,6 +103,7 @@ fn is_low(layout: Layout) -> bool {
 
 /// Whether the envelopes do something when a key goes up.
 fn has_release(values: &BTreeMap<u16, f64>) -> bool {
+#[cfg(test)]
     values[&MODE] == CLASSIC || values[&GATE] != 0.
 }
 
