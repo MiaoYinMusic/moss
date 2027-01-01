@@ -122,10 +122,28 @@ expect(f"loop {OLD[0]}..{OLD[1]} ")
 hears(anna, "loud")
 anna.do("midi 60 0", "wait 1", "wait-state \"meter 0.00000 0.00000\"")
 
+print("5  The other ways of a loop, and one that Moss finds.")
+ROW = ["tab-60101-0", "tab-60101-2", "find-loop"]
+row = [place(anna, control) for control in ROW]
+found = loop(agree())
+for way in (2, 0, 1):
+    anna.do(f"click #tab-60101-{way}", "wait-idle", f"shot 5-way-{way}.png")
+    now = loop(agree())
+    assert (now is None) == (way == 0), now
+    assert [place(anna, control) for control in ROW] == row
+before = loop(agree())
+anna.do("click #find-loop")
+for _ in range(200):
+    found = loop(agree())
+    if found != before:
+        break
+assert found and found != before, found
+anna.do("wait-idle", "shot 5-found.png", "key cmd-z")
+expect("loop {}..{} ".format(*before))
 anna.do("click #tab-60101-0", "wait-idle")
 assert loop(agree()) is None
 
-print("5  Another sample, cut at its hits.")
+print("6  Another sample, cut at its hits.")
 anna.do("click #tab-2040-2", "drag-file 720,300 Hits.wav", "drop-file")
 for player in (anna, ben):
     for state in player.states():
@@ -148,26 +166,37 @@ for _ in range(100):
 assert [round(start / RATE, 1) for _, start, _ in cut] == [0, 0.5, 1, 1.5], cut
 keys = [key for key, _, _ in cut]
 assert keys == list(range(keys[0], keys[0] + 4)), cut
-anna.do("wait-idle", "shot 5-slices.png")
+anna.do("wait-idle", "shot 6-slices.png")
 
-print("6  She pulls a border and gives a slice another key.")
+print("7  She pulls a border and gives a slice another key.")
 anna.do("drag #border-2 #border-2+42,0", "wait-idle")
 pulled = slices(agree())
 assert 3000 < pulled[2][1] - cut[2][1] < 7000, pulled
 assert pulled[1][2] == pulled[2][1] and pulled[3] == cut[3], pulled
 anna.do("key cmd-z", "wait-idle")
 assert slices(agree()) == cut
-anna.do("key cmd-shift-z", "wait-idle", "click #learn-key", "wait-idle", "shot 6-learns.png",
+anna.do("key cmd-shift-z", "wait-idle", "click #learn-key", "wait-idle", "shot 7-learns.png",
         "midi 70 90", "midi 70 0")
 for _ in range(100):
     learned = slices(agree())
     if learned != pulled:
         break
 assert sorted(learned, key=lambda slice: slice[1]) == [*pulled[:2], (70, *pulled[2][1:]), pulled[3]], learned
-ben.do("wait-idle", "shot 6-ben.png")
+ben.do("wait-idle", "shot 7-ben.png")
+# A key of the computer plays too. C is the first one.
+anna.do("click #learn-key", "key cmd-k", "keydown a", "wait 0.2", "keyup a",
+        "key cmd-k", "wait-idle")
+played = slices(agree())
+changed = [new for new, old in zip(played, learned) if new != old]
+assert len(changed) == 1 and changed[0][0] % 12 == 0, played
 
-print("7  Closed and opened again the window shows the same, and nothing in the song has changed.")
+print("8  A low window, and the Sampler switched off.")
+anna.do("size 1120,508", "wait-idle", "shot 8-low.png", "size 1440,928", "click #effect-power")
+expect('slot "Sampler" of "everybody" settings none bypassed')
+anna.do("wait-idle", "shot 8-off.png", "click #effect-power", "wait-idle")
+
+print("9  Closed and opened again the window shows the same, and nothing in the song has changed.")
 before = agree()
 anna.do("click #effect-close", "click #instrument-slot", "wait-for #learn-key", "wait-idle",
-        "shot 7-again.png")
+        "shot 9-again.png")
 assert agree() == before
