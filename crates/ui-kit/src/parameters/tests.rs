@@ -554,3 +554,4 @@ fn hiding_a_field_does_not_focus_the_previous_control(cx: &mut TestAppContext) {
 mod hands;
 mod keyboard;
 mod lists;
+mod places;

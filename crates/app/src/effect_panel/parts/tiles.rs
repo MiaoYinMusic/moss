@@ -9,7 +9,7 @@ use crate::effect_panel::{Panel, instrument::named};
 use crate::widgets::Opening;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{Parameters, centered};
-use crate::widgets::words::Text;
+use crate::widgets::words::{self, Text};
 use gpui::{App, Context, CursorStyle, Div, Role, Stateful, Window, div, prelude::*, px, rgb};
 use gpui::{FontWeight, rgba};
 use std::cell::Cell;
@@ -28,6 +28,8 @@ pub(in crate::effect_panel) struct Tile {
     pub says: [u16; 2],
     /// How wide its picture is in its row, in a high window and in a low one.
     pub wide: [f32; 2],
+    /// Whether its name is so short that a narrow button has room for it in any language.
+    is_short: bool,
 }
 
 impl Tile {
@@ -36,12 +38,24 @@ impl Tile {
             name,
             says,
             wide: [156., 126.],
+            is_short: false,
         }
     }
 
     pub const fn wide(mut self, wide: [f32; 2]) -> Self {
         self.wide = wide;
         self
+    }
+
+    /// If both tiles of a column are so, the pictures and the knobs of a row get what is left.
+    pub const fn short(mut self) -> Self {
+        self.is_short = true;
+        self
+    }
+
+    /// "Play" is a part of the sound here and not a button, so it can have a word of its own.
+    fn says_name(&self) -> &'static str {
+        words::found("tile", self.name.0).unwrap_or_else(|| self.name.look_up())
     }
 }
 
@@ -58,15 +72,13 @@ fn is_low((_, _, _, height): Frame) -> bool {
 }
 
 impl Row {
-    fn new(part: u8, tile: &Tile, layout: Layout) -> Self {
+    fn new(part: u8, tiles: &[Tile; 4], layout: Layout) -> Self {
         let (x, y, _, h) = layout.cards();
         let low = is_low(layout.cards());
-        let (left, height, gap) = if low {
-            (156., 48., 6.)
-        } else {
-            (172., 68., 9.)
-        };
-        let wide = tile.wide[usize::from(low)];
+        let (height, gap) = if low { (48., 6.) } else { (68., 9.) };
+        let left = left_of_tabs(low) + columns(tiles, low).iter().sum::<f32>();
+        let left = left + if low { 6. } else { 9. };
+        let wide = tiles[usize::from(part)].wide[usize::from(low)];
         let picture = (x + left, y + (h - height) * 0.5, wide, height);
         let from = picture.0 + wide + gap;
         let rest = (from, y, cross(layout).0 - gap - from, h);
@@ -90,13 +102,30 @@ fn picture_of(tile: Frame) -> Frame {
     }
 }
 
-/// The button of a part in the row of another one.
-fn tab(layout: Layout, part: u8) -> Frame {
-    let (x, y, ..) = layout.cards();
-    let (left, top, [first, second], height) = match is_low(layout.cards()) {
-        true => (x + 6., y + 1., [62., 82.], 28.),
-        false => (x + 7., y + 14., [78., 78.], 30.),
+fn left_of_tabs(low: bool) -> f32 {
+    if low { 6. } else { 7. }
+}
+
+/// How wide the two columns of buttons in a row are.
+fn columns(tiles: &[Tile; 4], low: bool) -> [f32; 2] {
+    let is_short = |column: usize| tiles[column].is_short && tiles[column + 2].is_short;
+    let wide = match low {
+        true => [62., 82.],
+        false => [78., 78.],
     };
+    [0, 1].map(|column| match is_short(column) {
+        true => 60.,
+        false => wide[column],
+    })
+}
+
+/// The button of a part in the row of another one.
+fn tab(layout: Layout, tiles: &[Tile; 4], part: u8) -> Frame {
+    let (x, y, ..) = layout.cards();
+    let low = is_low(layout.cards());
+    let [first, second] = columns(tiles, low);
+    let (top, height) = if low { (y + 1., 28.) } else { (y + 14., 30.) };
+    let left = x + left_of_tabs(low);
     let top = top + 30. * f32::from(part / 2);
     match part % 2 {
         0 => (left, top, first, height),
@@ -161,15 +190,14 @@ pub(in crate::effect_panel) fn controls(
 ) -> Div {
     let (_, live) = panel.family.as_ref().expect("a family window");
     let live = live.read(cx);
-    let Some(tiles) = live.tiles() else {
+    let Some(tiles) = &live.tiles() else {
         return div();
     };
     let (part, seen) = live.change.seen();
     // Whoever draws a row knows its numbers. Nobody asks as long as the others hold nothing.
-    let held = |n: usize| panel.hands_in(|| drop(beside(Row::new(n as u8, &tiles[n], layout))), cx);
+    let held = |n: usize| panel.hands_in(|| drop(beside(Row::new(n as u8, tiles, layout))), cx);
     if panel.parameters.read(cx).is_asked() {
-        return div()
-            .children((0..tiles.len()).map(|n| beside(Row::new(n as u8, &tiles[n], layout))));
+        return div().children((0..tiles.len()).map(|n| beside(Row::new(n as u8, tiles, layout))));
     }
     let held = match panel.has_hands() {
         true => [0, 1, 2, 3].map(held),
@@ -189,11 +217,11 @@ pub(in crate::effect_panel) fn controls(
             }))
         }
         Some(part) => {
-            let row = Row::new(part, &tiles[usize::from(part)], layout);
+            let row = Row::new(part, tiles, layout);
             let tabs = tiles.iter().enumerate();
             let tabs = tabs.map(|(n, it)| {
                 let n = n as u8;
-                let at = tab(layout, n);
+                let at = tab(layout, tiles, n);
                 let dot = placed((at.2 - 8., 2., 6., 6.));
                 let dot = dot.child(look::hand_dot());
                 let button = button(panel, n, it, n == part, cx);
@@ -274,7 +302,7 @@ fn tile(
             .when(is_quiet, |line| line.opacity(0.45))
             .child(text)
     });
-    let name = tile.name.look_up();
+    let name = tile.says_name();
     let arrow = icon(Icon::ChevronRight, 12., rgb(INK).into());
     let face = div()
         .rounded(px(7.))
@@ -303,7 +331,7 @@ fn button(
     is_open: bool,
     cx: &Context<Panel>,
 ) -> Stateful<Div> {
-    let name = tile.name.look_up();
+    let name = tile.says_name();
     let face = centered()
         .rounded(px(5.))
         .cursor_pointer()
@@ -356,7 +384,7 @@ fn flat_knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
     };
     let name = line()
         .text_color(ink)
-        .child(look::drawn_name(params, id))
+        .child(look::name_in(params, slot))
         .children(look::automation(params, id, on))
         .children(look::hand_tag(params, id));
     let text = div()
@@ -401,10 +429,10 @@ pub(in crate::effect_panel) fn faces(
             div().child(face).children(picture)
         }));
     };
-    let row = Row::new(part, &tiles[usize::from(part)], layout);
+    let row = Row::new(part, tiles, layout);
     let light = OpenLight {
         id: "part-light",
-        places: [0, 1, 2, 3].map(|n| tab(layout, n)).into(),
+        places: [0, 1, 2, 3].map(|n| tab(layout, tiles, n)).into(),
         open: part.into(),
         on,
     };

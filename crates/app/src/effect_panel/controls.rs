@@ -359,7 +359,9 @@ impl Render for Panel {
             self.groups(cx)
         };
         let height = extent.height;
+        // The window of the Sampler shows it in its stage.
         let preview = self.preview.as_ref();
+        let preview = preview.filter(|_| self.sampler_family(cx).is_none());
         let mut body = self
             .parameters
             .read(cx)

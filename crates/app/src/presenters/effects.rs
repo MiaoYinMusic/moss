@@ -106,6 +106,8 @@ pub struct Effects {
     listening: BTreeMap<SlotId, ListeningJob>,
     /// The bands that one hears alone since the last frame, with the slots of their windows.
     solo: BTreeMap<u128, u16>,
+    /// What a Sampler does just now for its window. One at a time.
+    pub(super) order: Option<super::samples::Order>,
 }
 
 enum ListeningJob {
@@ -137,6 +139,7 @@ impl Effects {
             panels: cx.new(|_| Panels::default()),
             listening: BTreeMap::new(),
             solo: BTreeMap::new(),
+            order: None,
         }
     }
 
@@ -333,7 +336,10 @@ impl Effects {
             | PanelEvent::Zone(..)
             | PanelEvent::Slice(..)
             | PanelEvent::Remove(..)
-            | PanelEvent::Map(..) => session.keep_tried()?,
+            | PanelEvent::Map(..)
+            | PanelEvent::HoldZone(..)
+            | PanelEvent::HoldSlices(..)
+            | PanelEvent::Loop { .. } => session.keep_tried()?,
             PanelEvent::TryPreset { .. }
             | PanelEvent::Complain(..)
             | PanelEvent::KeepTried { .. }
@@ -343,6 +349,13 @@ impl Effects {
             | PanelEvent::StopSample(..)
             | PanelEvent::DropSamples(..)
             | PanelEvent::DropFile(..)
+            | PanelEvent::DropZones
+            // These keep it when they begin, in `Effects::order`.
+            | PanelEvent::AddSamples(..)
+            | PanelEvent::AddTurns(..)
+            | PanelEvent::ReplaceSample(..)
+            | PanelEvent::FindLoop(..)
+            | PanelEvent::MapByPitch(..)
             | PanelEvent::LetGo { .. }
             | PanelEvent::Undraw
             | PanelEvent::Bypass { .. }
@@ -383,10 +396,15 @@ impl Effects {
                 session.stop_sample(Some(SlotId::from_raw(slot)));
                 Ok(())
             }
-            PanelEvent::Slice(id, ref edit) => Ok(session
-                .edit(|e| e.edit_slices(id, edit.clone()))
-                .map(drop)?),
+            PanelEvent::Slice(id, ref edit) => session.edit_slices(id, edit.clone()),
             PanelEvent::Zone(id, z) => session.change_zone(id, z),
+            PanelEvent::HoldZone(id, z) => session.hold_zone(id, z),
+            PanelEvent::HoldSlices(id, ref edit) => session.hold_slices(id, edit),
+            PanelEvent::DropZones => {
+                session.let_go_of_zones();
+                Ok(())
+            }
+            PanelEvent::Loop { zone, way, release } => session.set_loop(zone, way, release),
             PanelEvent::Remove(id) => session.remove_zone(id),
             PanelEvent::Map(slot) => session.map_zones(SlotId::from_raw(slot), 36),
             _ => match event {
@@ -549,25 +567,26 @@ pub fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         Default::default()
     };
     let here = session.project().tempo().bpm_at(session.playhead()).get();
-    let zones = session
-        .zones(slot)
-        .map(|(id, &zone)| ZoneView {
-            analysis: session.analysis(zone.file),
-            tempo: (tempos.get(&zone.file)).map_or((here, false), |&bpm| (bpm, true)),
-            id,
-            zone,
-            has_old_loop: (session.project().sound(id)).is_some_and(|it| it.release.is_none()),
-            name: session
-                .editor()
-                .zone_name(id)
-                .unwrap_or(t!("Sample"))
-                .to_owned(),
-            samples: session.frames(zone.file),
-            peaks: session.peaks(zone.file),
-            state: session.file_state(zone.file),
-        })
-        .collect();
     let project = session.project();
+    let view = |sound: moss_project_model::Sound| ZoneView {
+        analysis: session.analysis(sound.zone.file),
+        tempo: (tempos.get(&sound.zone.file)).map_or((here, false), |&bpm| (bpm, true)),
+        id: sound.id,
+        zone: sound.zone,
+        bounce: sound.bounce,
+        release: sound.release,
+        turn_of: sound.turn_of,
+        name: session
+            .editor()
+            .zone_name(sound.id)
+            .unwrap_or(t!("Sample"))
+            .to_owned(),
+        samples: session.frames(sound.zone.file),
+        peaks: session.peaks(sound.zone.file),
+        state: session.file_state(sound.zone.file),
+    };
+    let sounds = project.sounds(slot).map(view);
+    let (zones, turns) = sounds.partition(|view| view.turn_of.is_none());
     let has_curve = |id: &u16| project.curve(Automated::Knob(slot, *id)).is_some();
     let ids = parameters(session, slot)
         .iter()
@@ -582,6 +601,7 @@ pub fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         slot: slot.raw(),
         effect,
         zones,
+        turns,
         track: project.track(found.track)?.name.clone(),
         side_chain: found
             .side_chain

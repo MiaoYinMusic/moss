@@ -31,6 +31,19 @@ pub struct Note {
     pub turned: bool,
     /// For the list of a choice.
     pub lines: Lines,
+    /// How far one arrow turns it, where its range says nothing about that, such as a place in a
+    /// file. The wheel turns it as far for each point.
+    pub step: Option<OwnStep>,
+    /// Where a number of the window itself goes back to, if that is not the same for each thing
+    /// that it can stand for, such as the end of a file.
+    pub usual: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnStep {
+    pub plain: f64,
+    /// With Shift.
+    pub fine: f64,
 }
 
 impl Note {

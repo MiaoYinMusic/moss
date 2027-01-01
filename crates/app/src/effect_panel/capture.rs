@@ -43,7 +43,7 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 13] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 14] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
@@ -57,6 +57,7 @@ const FAMILIES: [&[(&str, FamilyCapture)]; 13] = [
     family::delay::captures::ROWS,
     family::eq::captures::ROWS,
     family::reverb::captures::ROWS,
+    sampler::captures::ROWS,
 ];
 
 fn families() -> impl Iterator<Item = &'static (&'static str, FamilyCapture)> {
@@ -375,6 +376,7 @@ fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             slot: 1,
             effect: Face::Fx(effect),
             zones: vec![],
+            turns: vec![],
             track: "Glass Piano".into(),
             side_chain: None,
             bypassed: false,

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use moss_media_files::{Format, Sound, Store, write_wav};
-use moss_project_model::{FileHash, NewRecording, TrackId, TrackKind, Zone, project_file};
+use moss_project_model::{FileHash, NewRecording, TrackId, TrackKind, Zone, ZoneId, project_file};
 
 use super::background_task::{Signals, Task};
 use super::dropped_sample;
@@ -221,9 +221,20 @@ pub struct FileImport {
     track: Option<TrackId>,
     at: i64,
     project: Option<PathBuf>,
-    by: crate::AgentEdit,
+    /// `None` if a person has chosen the files in a window.
+    by: Option<crate::AgentEdit>,
     /// As long as this is there, nobody goes to another alternative.
     _is_under_way: Rc<()>,
+}
+
+/// What becomes of files for a Sampler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleUse {
+    /// They take turns with this sample.
+    Turns(ZoneId),
+    /// The first one comes in the place of this sample. Its keys and its sound stay, and its loop
+    /// goes, because that was in the old file.
+    Instead(ZoneId),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -263,12 +274,17 @@ impl FileImport {
         by: crate::AgentEdit,
     ) -> Self {
         let what = if midi { What::Midi } else { What::Audio };
-        Self::start_as(session, paths, track, at, what, by)
+        Self::start_as(session, paths, track, at, what, Some(by))
     }
 
     /// For [`Self::poll_zone`].
     pub fn start_sample(session: &crate::Session, path: PathBuf, by: crate::AgentEdit) -> Self {
-        Self::start_as(session, vec![path], None, 0, What::Sample, by)
+        Self::start_as(session, vec![path], None, 0, What::Sample, Some(by))
+    }
+
+    /// For [`Self::poll_samples`].
+    pub fn start_samples(session: &crate::Session, paths: Vec<PathBuf>) -> Self {
+        Self::start_as(session, paths, None, 0, What::Sample, None)
     }
 
     fn start_as(
@@ -277,7 +293,7 @@ impl FileImport {
         track: Option<TrackId>,
         at: i64,
         what: What,
-        by: crate::AgentEdit,
+        by: Option<crate::AgentEdit>,
     ) -> Self {
         let midi = what == What::Midi;
         let store = session.core.store.clone();
@@ -389,7 +405,7 @@ impl FileImport {
             let zone = audio.zone;
             let id = crate::session::job_edit(
                 &mut session.core.editor,
-                Some(&self.by),
+                self.by.as_ref(),
                 "Load Sample",
                 |e| match turn_of {
                     Some(first) => {
@@ -402,6 +418,51 @@ impl FileImport {
             )?;
             session.sounds.files.insert(audio.file, audio.sound);
             Ok(id)
+        }))
+    }
+
+    /// All of them in one step, or none.
+    pub fn poll_samples(
+        &self,
+        session: &mut crate::Session,
+        purpose: SampleUse,
+    ) -> Option<Result<(), SessionError>> {
+        let content = self.task.poll()?;
+        Some(content.and_then(|content| {
+            let Content::Audio(files) = content else {
+                return Err(SessionError::say("Choose an audio file."));
+            };
+            let (SampleUse::Turns(id) | SampleUse::Instead(id)) = purpose;
+            // Somebody can have removed it meanwhile, and another song has other samples.
+            let sound = session.project().sound(id);
+            let old = sound.filter(|_| session.path() == self.project);
+            let old = old.ok_or_else(|| {
+                SessionError::say("Choose a sample that is still in the project.")
+            })?;
+            let label = match purpose {
+                SampleUse::Turns(_) => "Load Sample",
+                SampleUse::Instead(_) => "Replace Sample",
+            };
+            let editor = &mut session.core.editor;
+            crate::session::job_edit(editor, self.by.as_ref(), label, |e| match purpose {
+                SampleUse::Turns(id) => files.iter().try_for_each(|(path, audio)| {
+                    let turn = old.zone.taking_turns(audio.zone);
+                    e.add_round_robin(id, turn, &file_name(path)).map(drop)
+                }),
+                SampleUse::Instead(id) => files.iter().take(1).try_for_each(|(path, audio)| {
+                    let zone = Zone {
+                        keys: old.zone.keys,
+                        velocities: old.zone.velocities,
+                        choke: old.zone.choke,
+                        ..old.zone.taking_turns(audio.zone)
+                    };
+                    e.replace_sample(id, zone, &file_name(path))
+                }),
+            })?;
+            for (_, audio) in files {
+                session.sounds.files.insert(audio.file, audio.sound);
+            }
+            Ok(())
         }))
     }
 
@@ -426,7 +487,7 @@ impl FileImport {
             }
             match content {
                 Content::Midi(path, song) => {
-                    session.place_midi(&path, self.at, song, Some(&self.by), remarks)
+                    session.place_midi(&path, self.at, song, self.by.as_ref(), remarks)
                 }
                 Content::Audio(files) => {
                     let track = self
@@ -434,7 +495,7 @@ impl FileImport {
                         .filter(|&id| session.core.track_kind(id) == Some(TrackKind::Audio));
                     let ids = crate::session::job_edit(
                         &mut session.core.editor,
-                        Some(&self.by),
+                        self.by.as_ref(),
                         "Import Audio",
                         |e| {
                             files

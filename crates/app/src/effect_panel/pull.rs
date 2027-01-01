@@ -8,17 +8,34 @@ use std::rc::Rc;
 type Changes = Vec<(u16, f64)>;
 
 /// Something in a picture that a hand pulls to turn knobs.
+#[derive(Clone)]
 pub(super) struct Pull {
     key: String,
     ids: Vec<u16>,
     grip: Grip,
+    with_option: Option<Place>,
     tip: Option<String>,
     is_knob: bool,
 }
 
+#[derive(Clone)]
 enum Grip {
     By([Option<(u16, f32)>; 2]),
-    To(Pos, Rc<dyn Fn(Pos) -> Changes>),
+    To(Place),
+}
+
+/// Where the grip is at the press, and what a place says.
+type Place = (Pos, Rc<dyn Fn(Pos) -> Changes>);
+
+fn to_place((from, value): Place) -> Box<Movement> {
+    Box::new(move |params, _, travel, held| {
+        let mut turns = held.to_vec();
+        for (id, value) in value(from + travel) {
+            turns.retain(|turn| turn.0 != id);
+            turns.push((id, params.parameter(id).clamp(value)));
+        }
+        turns
+    })
 }
 
 impl Pull {
@@ -34,6 +51,7 @@ impl Pull {
             key,
             ids,
             grip: Grip::By(ways),
+            with_option: None,
             tip: None,
             is_knob: false,
         }
@@ -50,14 +68,31 @@ impl Pull {
         Self {
             key,
             ids,
-            grip: Grip::To(from, Rc::new(value)),
+            grip: Grip::To((from, Rc::new(value))),
+            with_option: None,
             tip: None,
             is_knob: false,
         }
     }
 
+    /// Pressed with Option, its place says this instead.
+    pub(super) fn with_option(
+        mut self,
+        from: Pos,
+        value: impl Fn(Pos) -> Changes + 'static,
+    ) -> Self {
+        self.with_option = Some((from, Rc::new(value)));
+        self
+    }
+
     pub(super) fn says(mut self, tip: String) -> Self {
         self.tip = Some(tip);
+        self
+    }
+
+    /// The same on something else, such as the name of the grip.
+    pub(super) fn named(mut self, key: String) -> Self {
+        self.key = key;
         self
     }
 
@@ -69,6 +104,9 @@ impl Pull {
 }
 
 impl Handle for Pull {
+    fn other_drag(&self) -> Option<Box<Movement>> {
+        self.with_option.clone().map(to_place)
+    }
     fn key(&self) -> String {
         self.key.clone()
     }
@@ -84,17 +122,7 @@ impl Handle for Pull {
     fn drag(&self) -> Box<Movement> {
         let ways = match &self.grip {
             Grip::By(ways) => *ways,
-            Grip::To(from, value) => {
-                let (from, value) = (*from, value.clone());
-                return Box::new(move |params, _, travel, held| {
-                    let mut turns = held.to_vec();
-                    for (id, value) in value(from + travel) {
-                        turns.retain(|turn| turn.0 != id);
-                        turns.push((id, params.parameter(id).clamp(value)));
-                    }
-                    turns
-                });
-            }
+            Grip::To(place) => return to_place(place.clone()),
         };
         let mut units = [None; 2];
         Box::new(move |params, delta, _, held| {

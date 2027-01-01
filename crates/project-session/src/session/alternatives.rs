@@ -150,6 +150,7 @@ impl Session {
     fn leave_song(&mut self) -> Result<(), SessionError> {
         self.keep_tried()?;
         self.end_audition();
+        self.let_go_of_zones();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);
         self.sounds.end_parameter_rides(&mut self.core);

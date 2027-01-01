@@ -83,6 +83,7 @@ pub(in crate::effect_panel) fn data(effect: Face, slot: u128, sound: Sound) -> P
         slot,
         effect,
         zones: vec![],
+        turns: vec![],
         track: track.into(),
         side_chain: None,
         bypassed: false,

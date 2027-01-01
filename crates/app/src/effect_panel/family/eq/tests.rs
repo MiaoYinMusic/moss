@@ -40,6 +40,7 @@ fn looks() -> Vec<Look> {
                     ..Open::default()
                 },
                 values,
+                ..Look::default()
             })
         })
         .collect()

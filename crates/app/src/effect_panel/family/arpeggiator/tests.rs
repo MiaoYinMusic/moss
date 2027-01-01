@@ -28,6 +28,8 @@ fn looks() -> [Look; 3] {
     let look = |lane, values| Look {
         open: Place { lane, column: 0 }.open(Open::default()),
         values,
+        data: None,
+        then: None,
     };
     let long = &[(STEPS, 32.)][..];
     [

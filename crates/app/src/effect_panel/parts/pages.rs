@@ -5,6 +5,7 @@ use super::{Frame, look, placed};
 use crate::effect_panel::family::live::bounds;
 use crate::effect_panel::hands::Row;
 use crate::effect_panel::{Panel, Rect, instrument::named};
+use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{glide, light_at, parameters::centered, words::Text};
 use gpui::{
     App, Context, Div, Hsla, MouseButton, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -17,6 +18,8 @@ pub(in crate::effect_panel) struct Pages<'a> {
     /// What one chooses here, such as a lane. It is also the key of the stop for Tab.
     pub name: Text,
     pub names: Vec<SharedString>,
+    /// Before the names, one for each, or none at all.
+    pub signs: &'a [Icon],
     pub chosen: usize,
     /// Those with a dot behind their name, because something is on them.
     pub dots: &'a [usize],
@@ -56,6 +59,7 @@ pub(in crate::effect_panel) fn pages(
             .gap(px(5.))
             .cursor_pointer()
             .text_color(name_color(is_open, on))
+            .children((row.signs.get(n)).map(|&sign| icon(sign, 14., name_color(is_open, on))))
             .child(div().min_w_0().truncate().child(name.clone()))
             .children(row.dots.contains(&n).then_some(dot))
             .children(has_hand.then(look::hand_dot));

@@ -65,10 +65,12 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         "analyzer",
         n!("Analyzer"),
         Analyzer::ALL.map(Analyzer::name).into(),
-        own.analyzer as usize,
+        (own.analyzer as usize, None),
         |panel, item, cx| panel.tell(cx, |eq: &mut Eq| eq.analyzer = Analyzer::ALL[item]),
         cx,
     );
+    let chosen = SCALES.iter().position(|&db| db == own.scale);
+    let chosen = chosen.expect("an EQ scale");
     let scale = look::own_choice_named(
         panel,
         "scale",
@@ -76,10 +78,7 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         SCALES
             .map(|db| SharedString::from(t!("±{db} dB", db)))
             .into(),
-        SCALES
-            .iter()
-            .position(|&db| db == own.scale)
-            .expect("an EQ scale"),
+        (chosen, None),
         |panel, item, cx| panel.tell(cx, |eq: &mut Eq| eq.scale = SCALES[item]),
         cx,
     );
