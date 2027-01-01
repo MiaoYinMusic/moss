@@ -321,7 +321,7 @@ pub(in crate::effect_panel) struct Live {
 }
 
 /// The first of the pictures in tiles, behind those of `Alive::pictures`.
-const OF_TILES: usize = 1000;
+pub(in crate::effect_panel) const OF_TILES: usize = 1000;
 
 /// The preset and the thing in the window that a job is about.
 pub(super) type Subject = (String, u128);

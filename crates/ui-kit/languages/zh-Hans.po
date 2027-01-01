@@ -339,6 +339,9 @@ msgstr "已添加 {address}。要共享项目，请在项目窗口中点按“�
 msgid "Added {address}. To use it, choose it above."
 msgstr "已添加 {address}。要使用它，请在上方选取。"
 
+msgid "After Release"
+msgstr "释音后"
+
 msgid "After installing a plug-in, scan for new plug-ins."
 msgstr "安装插件后，请扫描新插件。"
 
@@ -2591,6 +2594,9 @@ msgstr "包络 3"
 msgid "Env Depth"
 msgstr "包络深度"
 
+msgid "Env Depth Is Zero"
+msgstr "包络深度为零"
+
 msgid "Equal"
 msgstr "等分"
 
@@ -2811,6 +2817,9 @@ msgstr "滤音器衰减"
 msgid "Filter Envelope"
 msgstr "滤音器包络"
 
+msgid "Filter Is Off"
+msgstr "滤音器已关闭"
+
 msgid "Filter Release"
 msgstr "滤音器释音"
 
@@ -2919,6 +2928,9 @@ msgstr "跟随速度"
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
+msgid "For One Shot and Slice"
+msgstr "单次和切片时有效"
+
 msgid "For {agent}: This has happened to {n} of its edits in all. {agent} gets the whole list when it goes on."
 msgstr "给 {agent} 的消息：它一共有 {n} 个编辑遇到了这种情况。{agent} 继续工作时会收到完整的列表。"
 
@@ -2936,6 +2948,13 @@ msgstr "格式"
 
 msgid "Forward"
 msgstr "前进"
+
+msgctxt "direction"
+msgid "Forward"
+msgstr "正向"
+
+msgid "Forward Loop Only"
+msgstr "仅正向循环可用"
 
 msgctxt "preset"
 msgid "Found Riff"
@@ -3012,6 +3031,9 @@ msgstr "噪声门"
 msgctxt "search"
 msgid "Gate"
 msgstr "噪声门 门限"
+
+msgid "Gate Is Off"
+msgstr "门控已关闭"
 
 msgctxt "preset"
 msgid "Gated Hall"
@@ -3672,6 +3694,9 @@ msgstr "6月"
 msgid "Keep Edit"
 msgstr "保留编辑"
 
+msgid "Keep Looping"
+msgstr "保持循环"
+
 msgid "Keep Recording"
 msgstr "保留录音"
 
@@ -4092,6 +4117,9 @@ msgstr "循环"
 msgid "Loop In"
 msgstr "循环开始"
 
+msgid "Loop Is Off"
+msgstr "循环已关闭"
+
 msgid "Loop Out"
 msgstr "循环结束"
 
@@ -4322,6 +4350,9 @@ msgstr "按音高映射"
 
 msgid "Map from C1"
 msgstr "从 C1 映射"
+
+msgid "Mapping"
+msgstr "映射"
 
 msgctxt "month"
 msgid "Mar"
@@ -5985,6 +6016,9 @@ msgstr "人声下面的背景音"
 msgid "Pads whose echoes become a room"
 msgstr "铺底的回声化成一个房间"
 
+msgid "Page"
+msgstr "页面"
+
 msgid "Pan"
 msgstr "声像"
 
@@ -6218,6 +6252,10 @@ msgstr "金属板"
 msgid "Play"
 msgstr "播放"
 
+msgctxt "tile"
+msgid "Play"
+msgstr "演奏"
+
 msgid "Play Alone"
 msgstr "单独播放"
 
@@ -6256,6 +6294,9 @@ msgstr "播放或停止所选音频文件"
 
 msgid "Play the part first."
 msgstr "请先播放这一段。"
+
+msgid "Play to End"
+msgstr "播放到结尾"
 
 msgid "Play together after this recording"
 msgstr "录完后一起播放"
@@ -9358,6 +9399,10 @@ msgstr "工具"
 msgid "Track"
 msgstr "轨道"
 
+msgctxt "filter"
+msgid "Track"
+msgstr "跟踪"
+
 msgid "Track Color…"
 msgstr "轨道颜色…"
 
@@ -11908,6 +11953,9 @@ msgstr[0] "{n} 个输入"
 msgid "{n} late plug-in block"
 msgid_plural "{n} late plug-in blocks"
 msgstr[0] "插件处理超时 {n} 块"
+
+msgid "{n} of {count}"
+msgstr "{n} / {count}"
 
 msgid "{n} plug-in"
 msgid_plural "{n} plug-ins"

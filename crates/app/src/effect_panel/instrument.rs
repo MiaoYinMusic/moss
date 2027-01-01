@@ -22,6 +22,38 @@ pub(super) struct Selection {
     wave: waveform::Wave,
 }
 
+/// Which sample is open after the song has changed: one that is new, or what is left of the one
+/// that was open. `None` is the first. What somebody else adds does not take the sample out of the
+/// hand.
+fn next_zone(
+    chosen: Option<ZoneId>,
+    [old, new]: [&[&ZoneView]; 2],
+    is_held: bool,
+) -> Option<ZoneId> {
+    let is_in = |all: &[&ZoneView], id| all.iter().any(|view| view.id == id);
+    let added = new.iter().filter(|view| !is_in(old, view.id));
+    let find = |id| old.iter().find(|view| view.id == id);
+    if let Some(added) = added.min_by_key(|view| view.zone.start)
+        && !is_held
+    {
+        let shown = chosen.and_then(find).or(old.first());
+        let is_kept = old.iter().all(|view| is_in(new, view.id));
+        if is_kept || shown.is_none_or(|view| !is_in(new, view.id)) {
+            return Some(added.id);
+        }
+    } else if let Some(id) = chosen
+        && !is_in(new, id)
+        && let Some(old) = find(id)
+    {
+        let has_its_start = |view: &&&ZoneView| {
+            let (old, zone) = (old.zone, view.zone);
+            zone.file == old.file && zone.start <= old.start && zone.end > old.start
+        };
+        return new.iter().find(has_its_start).map(|view| view.id);
+    }
+    chosen
+}
+
 /// A control that a script, a test and a screen reader find by its name.
 pub(super) fn named(
     control: Div,
@@ -252,41 +284,34 @@ impl Panel {
         self.cancel_hidden_cut(cx);
     }
 
-    pub(super) fn sync_zones(&mut self, zones: &[ZoneView]) {
-        let old = &self.data.zones;
-        let added = zones.iter().filter(|z| !old.iter().any(|s| s.id == z.id));
-        // What somebody else adds does not take the sample out of the hand.
-        let is_held = self.selection.trim.is_some() || self.slice_dragging();
-        if let Some(new) = added.min_by_key(|z| z.zone.start)
-            && !is_held
-        {
-            let selected = self
-                .selection
-                .zone
-                .and_then(|id| old.iter().find(|s| s.id == id))
-                .or_else(|| old.first());
-            if old.iter().all(|s| zones.iter().any(|z| z.id == s.id))
-                || selected.is_none_or(|s| !zones.iter().any(|z| z.id == s.id))
-            {
-                self.selection.zone = Some(new.id);
+    /// Before the window gets this data.
+    pub(super) fn sync_zones(&mut self, data: &PanelData, cx: &mut Context<Self>) {
+        if self.data.effect != Face::Instrument(Instrument::Sampler) {
+            return;
+        }
+        if self.family.is_none() {
+            let is_held = self.selection.trim.is_some() || self.slice_dragging();
+            let old = self.data.zones.iter().collect::<Vec<_>>();
+            let new = data.zones.iter().collect::<Vec<_>>();
+            self.selection.zone = next_zone(self.selection.zone, [&old, &new], is_held);
+            let selected = self.selection.zone.or(new.first().map(|view| view.id));
+            if self.selection.learn != selected {
+                self.selection.learn = None;
             }
-        } else if let Some(id) = self.selection.zone
-            && !zones.iter().any(|s| s.id == id)
-            && let Some(old) = old.iter().find(|s| s.id == id)
-        {
-            self.selection.zone = zones
-                .iter()
-                .find(|s| {
-                    s.zone.file == old.zone.file
-                        && s.zone.start <= old.zone.start
-                        && s.zone.end > old.zone.start
-                })
-                .map(|s| s.id);
+            return;
         }
-        let selected = self.selection.zone.or_else(|| zones.first().map(|z| z.id));
-        if self.selection.learn != selected {
-            self.selection.learn = None;
+        let now = sampler::sample(&self.data, self.open).map(|view| view.id);
+        let numbers = self.numbers.as_ref();
+        let is_held =
+            self.gesture.is_some() || numbers.is_some_and(|set| set.read(cx).in_hand().is_some());
+        let old = self.data.samples().collect::<Vec<_>>();
+        let new = data.samples().collect::<Vec<_>>();
+        let next = next_zone(now, [&old, &new], is_held);
+        if next != now {
+            // What is in the hand is no number of the sample that comes.
+            self.give_up_numbers(cx);
         }
+        self.open.chosen = next.map(ZoneId::raw);
     }
 
     /// Whether the Sampler listens when a key goes up.

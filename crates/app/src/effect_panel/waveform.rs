@@ -220,14 +220,15 @@ fn column(view: &ZoneView, from: f64, to: f64) -> (f32, f32) {
 
 impl ZoneView {
     /// On its button. What cannot be read here does not come later either.
-    pub(super) fn label(&self) -> String {
+    pub(in crate::effect_panel) fn label(&self) -> String {
         match self.state {
             FileState::Ready | FileState::Unsupported(_) => self.name.clone(),
             _ => t!("Waiting").into(),
         }
     }
 
-    fn frames(&self) -> u64 {
+    /// Of its whole file, or as many as one knows of it.
+    pub(in crate::effect_panel) fn frames(&self) -> u64 {
         self.samples
             .as_ref()
             .map_or_else(

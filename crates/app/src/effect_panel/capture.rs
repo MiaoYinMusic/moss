@@ -42,7 +42,7 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 9] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 10] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
@@ -52,6 +52,7 @@ const FAMILIES: [&[(&str, FamilyCapture)]; 9] = [
     examples::tiles::captures::ROWS,
     families::captures::ROWS,
     family::reverb::captures::ROWS,
+    sampler::captures::ROWS,
 ];
 
 fn families() -> impl Iterator<Item = &'static (&'static str, FamilyCapture)> {
@@ -255,16 +256,10 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
         return Ok(sound);
     }
     let files = InstrumentPresets::of(profile.folder());
-    if device == Face::Instrument(Instrument::Drums) {
-        let first = files
-            .all(device)
-            .into_iter()
-            .next()
-            .expect("Drums has factory presets");
-        return first.to_sound().map_err(|error| error.to_string());
-    }
     let Face::Fx(effect) = device else {
-        unreachable!("only the effect previews need preset files");
+        let first = files.all(device).into_iter().next();
+        let first = first.expect("one of our presets");
+        return first.to_sound().map_err(|error| error.to_string());
     };
     let mut person = profile.me().clone();
     person.name = "Anna".into();

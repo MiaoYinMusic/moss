@@ -79,6 +79,9 @@ mod parts;
 mod presets;
 mod pull;
 mod reveal;
+// It stays hidden until its other two pages are there.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod sampler;
 mod sketch;
 mod spectrum;
 mod wave;
@@ -978,6 +981,11 @@ struct Panel {
 impl EventEmitter<PanelEvent> for Panel {}
 
 impl PanelData {
+    /// The zones, and then the recordings that take turns with them.
+    fn samples(&self) -> impl Iterator<Item = &ZoneView> {
+        self.zones.iter().chain(&self.turns)
+    }
+
     fn sync_parameters(&mut self, p: &mut Parameters) -> bool {
         let changed = p.sync(&self.values, &self.automated);
         // Keep only extra data such as stored chords.
@@ -1379,7 +1387,7 @@ impl Panel {
             .take_if(|coming| is_over || coming.tables.is_none());
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
         if self.data != data || changed {
-            self.sync_zones(&data.zones);
+            self.sync_zones(&data, cx);
             self.data = data;
             self.zones_changed(cx);
             self.changed(cx);
