@@ -103,6 +103,47 @@ fn the_map_keeps_the_arrangement_safe_after_a_zone_is_removed_elsewhere(cx: &mut
 }
 
 #[gpui::test]
+fn delete_after_another_page_or_undo_leaves_the_region_alone(cx: &mut TestAppContext) {
+    let (mut rig, slot, clip, [first, second]) = mapped(cx);
+    let body = |id: ZoneId| -> &'static str { format!("mapping-zone-{}", id.raw()).leak() };
+    for page in ["Page-0", "Page-2"] {
+        // Tab remembers the tracks, and the keys went back there.
+        rig.press("tab", false);
+        rig.click_and_draw(body(first));
+        rig.click_and_draw(page);
+        rig.press("backspace", false);
+        assert!(rig.project(|p| p.clip(clip).is_some()), "{page}");
+        rig.click_and_draw("Page-1");
+    }
+    rig.document
+        .update(rig.cx, |w, cx| w.edit(cx, |e| e.remove_zone(second)))
+        .unwrap();
+    rig.tick();
+    rig.frames();
+    rig.click_and_draw(body(first));
+    rig.press("backspace", false);
+    rig.tick();
+    rig.frames();
+    assert_eq!(rig.project(|p| p.zones(slot).count()), 0);
+    rig.press("cmd-z", false);
+    rig.tick();
+    rig.frames();
+    assert_eq!(rig.project(|p| p.zones(slot).count()), 1);
+    rig.press("backspace", false);
+    assert!(rig.project(|p| p.clip(clip).is_some()));
+}
+
+#[gpui::test]
+fn delete_after_a_press_on_the_root_leaves_the_region_alone(cx: &mut TestAppContext) {
+    let (mut rig, _, clip, [first, _]) = mapped(cx);
+    rig.click_and_draw("mapping-root");
+    rig.press("backspace", false);
+    rig.tick();
+    assert!(rig.project(|p| p.clip(clip).is_some()));
+    assert!(rig.project(|p| p.zone(first).is_none()));
+}
+
+#[gpui::test]
 fn removing_the_last_zone_from_its_card_keeps_the_region_selected(cx: &mut TestAppContext) {
     let (mut rig, slot, clip, [first, _]) = mapped(cx);
     rig.document

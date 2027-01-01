@@ -65,6 +65,8 @@ pub(super) struct Stops {
     drawing: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
     drawn: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
     pub(super) before: Option<FocusHandle>,
+    /// Gets the keys if the stop that has them goes, in place of where they were before.
+    pub(super) home: Option<FocusHandle>,
     /// The choices that are drawn as a row, with each item in sight.
     pub(super) rows: RefCell<BTreeSet<u16>>,
     /// The numbers whose place reads its own keys.
@@ -85,6 +87,7 @@ impl Stops {
             drawing: RefCell::default(),
             drawn: RefCell::default(),
             before: None,
+            home: None,
             rows: RefCell::default(),
             own_keys: RefCell::default(),
             fields: RefCell::default(),
@@ -295,6 +298,12 @@ impl Parameters {
                 .any(|focus| focus.is_focused(w))
     }
 
+    /// A stop that is always there gets the keys if the one that has them goes. Otherwise a Delete
+    /// that was meant for it would reach the tracks.
+    pub fn set_home(&mut self, focus: FocusHandle) {
+        self.stops.home = Some(focus);
+    }
+
     /// Give the keys back to where Tab came from. A number that somebody still types is given up.
     pub fn leave(&mut self, w: &mut Window, cx: &mut App) {
         self.cancel_edit(w, cx);
@@ -398,7 +407,8 @@ impl Parameters {
                     && places.as_ref().is_none_or(|places| places.get() == 0)
                     && let Some(focus) = w.focused(cx)
                 {
-                    let before = state.stops.before.clone();
+                    let before = state.stops.home.as_ref().or(state.stops.before.as_ref());
+                    let before = before.cloned();
                     w.defer(cx, move |w, cx| {
                         // The window's fallback may already have focused an ancestor.
                         if places.map_or_else(|| !focus.is_rendered(w), |it| it.get() == 0) {

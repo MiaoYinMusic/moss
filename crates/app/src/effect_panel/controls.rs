@@ -281,7 +281,6 @@ impl Render for Panel {
         }
         self.open_asked_card(w, cx);
         self.layers.begin(w, cx);
-        sampler::mapping::keep_focus(self, w, cx);
         if let Some(dots) = &self.dots {
             dots.read(cx).forget();
         }

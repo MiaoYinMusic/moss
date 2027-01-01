@@ -1113,6 +1113,13 @@ impl Panel {
         .detach();
         let is_whole = matches!(data.effect, Face::Midi(_));
         let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
+        if data.effect == Face::Instrument(Instrument::Sampler) {
+            // A press in its pictures takes the keys from the tracks, and the page can change.
+            let home = parameters.read(cx).stop_focus(n!("Page").0, cx);
+            for set in [Some(&parameters), numbers.as_ref()].into_iter().flatten() {
+                set.update(cx, |p, _| p.set_home(home.clone()));
+            }
+        }
         let (draw, picture): (library::Draw, _) = match family {
             _ if data.effect == Face::Instrument(Instrument::WaveSynth) => {
                 (wave::preset_sketch, wave::PLACES.sizes.sketch)

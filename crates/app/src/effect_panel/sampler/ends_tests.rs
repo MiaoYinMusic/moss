@@ -13,6 +13,21 @@ use parts::look::VIOLET;
 
 const ID: u128 = 2;
 
+/// A step of the wheel with the keys for zooming.
+pub(super) fn zoom_at(at: Pos, cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(24.))),
+        modifiers: Modifiers {
+            alt: cfg!(target_os = "macos"),
+            control: true,
+            ..Modifiers::none()
+        },
+        touch_phase: gpui::TouchPhase::Started,
+        ..Default::default()
+    });
+}
+
 #[gpui::test]
 fn the_zoom_wheel_changes_the_view_at_each_grip_and_the_start_label(cx: &mut TestAppContext) {
     let (mut stand, cx) = stand(cx);
@@ -27,20 +42,23 @@ fn the_zoom_wheel_changes_the_view_at_each_grip_and_the_start_label(cx: &mut Tes
         look_at(&stand, frames as f64 * 0.5, 1., cx);
         let at = place(cx, selector.clone()).unwrap().center();
         let before = part(&stand, cx);
-        cx.simulate_event(gpui::ScrollEvent {
-            position: at,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(24.))),
-            modifiers: Modifiers {
-                alt: cfg!(target_os = "macos"),
-                control: true,
-                ..Modifiers::none()
-            },
-            touch_phase: gpui::TouchPhase::Started,
-            ..Default::default()
-        });
+        zoom_at(at, cx);
         paint(cx);
         assert!(part(&stand, cx).span < before.span, "{selector}");
         assert!(stand.told().is_empty(), "{selector}");
+    }
+}
+
+#[gpui::test]
+fn a_press_on_the_label_of_an_end_gives_it_the_keys(cx: &mut TestAppContext) {
+    let (stand, cx) = stand(cx);
+    for id in [START, END] {
+        let at = place(cx, format!("name-{id}")).unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        paint(cx);
+        let panel = stand.panel(cx);
+        let focused = cx.update(|w, cx| panel.read(cx).numbers(cx).focused(w));
+        assert_eq!(focused, Some(id));
     }
 }
 

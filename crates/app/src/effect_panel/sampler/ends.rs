@@ -106,7 +106,7 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
         } else {
             numbers
         };
-        label(grip, &scene, set, right, pull(grip, &now, own))
+        label(grip, &scene, set, right, pull(grip, &now, own), cx)
     });
     let first = now.slices.as_ref().map(|slices| slices.chosen);
     let first = first.filter(|n| *n == 0 && numbers.hand(BORDER).is_some());
@@ -243,7 +243,7 @@ fn closed_border(grip: &Grip, n: usize, id: ZoneId, pull: Pull, cx: &Context<Pan
     let face = named(free_grip(grip.way), format!("border-{n}"), says);
     let place = div().absolute().left(grip.at.x - px(12.));
     let place = place.top(grip.at.y - px(12.)).size(px(24.));
-    place.child(face.occlude().on_any_mouse_down(press))
+    place.child(face.block_mouse_except_scroll().on_any_mouse_down(press))
 }
 
 /// The middle of the name of the key that plays the first slice.
@@ -375,7 +375,14 @@ fn pull(grip: &Grip, now: &InHand, own: &Sounding) -> Pull {
 
 /// The name of a grip and its value, which one can type and turn. That of the fade and of a border
 /// is there while it is in a hand.
-fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -> Option<Name> {
+fn label(
+    grip: &Grip,
+    scene: &Scene,
+    set: &Parameters,
+    right: f32,
+    pull: Pull,
+    cx: &Context<Panel>,
+) -> Option<Name> {
     let id = grip.id;
     let y = match id {
         // The names of the keys have the upper row.
@@ -411,6 +418,8 @@ fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -
     let face = face.cursor(CursorStyle::ResizeLeftRight);
     let face = face.hover(|s| s.bg(gpui::rgba(0xffffff18)));
     let handle = set.handle(face, pull.named(format!("name-{id}"))).occlude();
+    let choose = cx.listener(move |panel, _: &MouseDownEvent, w, cx| choose(panel, id, w, cx));
+    let handle = handle.capture_any_mouse_down(choose);
     Some(Name {
         handle: Some(handle),
         ..says.within(row)
@@ -420,9 +429,7 @@ fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -
 /// Left and right go to the next of them, up and down move this one by a point, and with Shift by
 /// one sample.
 fn keys(face: Div, id: u16, at: Pos, cx: &Context<Panel>) -> Div {
-    let choose = cx.listener(move |panel, _: &MouseDownEvent, w, cx| {
-        choose(panel, id, w, cx);
-    });
+    let choose = cx.listener(move |panel, _: &MouseDownEvent, w, cx| choose(panel, id, w, cx));
     let key = cx.listener(move |panel, event: &KeyDownEvent, w, cx| {
         let Some(press) = Press::of(event, cx) else {
             return;

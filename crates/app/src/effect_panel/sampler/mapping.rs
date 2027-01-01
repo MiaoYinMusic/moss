@@ -295,22 +295,6 @@ pub(super) fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     zone::cards(panel, layout, cx)
 }
 
-/// The last zone takes the map, its card and the wave away, including their stops for Tab.
-pub(in crate::effect_panel) fn keep_focus(panel: &Panel, w: &mut Window, cx: &mut Context<Panel>) {
-    if !panel.data.zones.is_empty() || panel.sampler_family(cx).is_none() {
-        return;
-    }
-    let params = panel.parameters.read(cx);
-    if panel.numbers(cx).has_focus(w) || params.stop_focus(zone::REMOVE, cx).is_focused(w) {
-        let key = if panel.is_browsing() {
-            n!("Page").0
-        } else {
-            "add-first-sample"
-        };
-        params.stop_focus(key, cx).focus(w, cx);
-    }
-}
-
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let (_, live) = panel.family.as_ref().expect("the window of the Sampler");
     let shown = live.read(cx).shown();
@@ -807,7 +791,8 @@ fn grips(
                 })
                 .expect("visible keys");
             vec![(ROOT, f64::from(*key))]
-        });
+        })
+        .with_focus(FIELD);
         if !whole && (params.holds(ROOT) || has_hand(&[ROOT])) {
             words.push(
                 look::name(params, at, &[ROOT])
