@@ -384,7 +384,7 @@ impl Eq {
                 };
                 let heard = level.map(along).filter(|width| *width > 0.);
                 let at = b.origin + point(px(7. + along(threshold as f32)), px(19.));
-                let mark = Rect::centered_at(at, size(px(4.), px(8.)));
+                let mark = Rect::centered_at(at, size(px(6.), px(10.)));
                 let ink = match is_quiet {
                     true => Hsla::from(rgb(look::INK)).opacity(0.45),
                     false => look::signal(on, look::INK),
@@ -393,8 +393,8 @@ impl Eq {
                     look::datum_ground(b, is_quiet),
                     rail(160., rgb(0x141716).into()),
                     heard.and_then(|width| rail(width, look::signal(on, look::GREEN))),
-                    drawing::rounded(mark, px(2.), rgb(0x121414)),
-                    drawing::rounded(mark.inset(px(1.)), px(1.), ink),
+                    drawing::rounded(mark, px(3.), rgb(0x121414)),
+                    drawing::rounded(mark.inset(px(1.)), px(2.), ink),
                 ]
                 .into_iter()
                 .flatten()
