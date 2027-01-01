@@ -66,9 +66,9 @@ impl Stretch {
 ///
 /// All versions up to 0.2.13 look for this recipe. So a curve counts in it up to the end of the
 /// passage, and it says nothing about new sounds of the same devices. Only the hash of the last
-/// effect has these, what is heard behind the end, and which file has gone in if those versions
-/// would take another one. The others stay as those versions expect them where the print stands in
-/// for a newer one.
+/// effect has these, what is heard behind the end, the timing of an earlier side-chain input, and
+/// which file has gone in if those versions would take another one. The others stay as those
+/// versions expect them where the print stands in for a newer one.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrintKey {
     pub recipe: PrintRecipe,
@@ -657,7 +657,7 @@ impl Project {
             in_file.for_each(|(it, (_, old))| *it = *old);
         }
         let behind = origin.stretches.last().copied();
-        heard.extend(behind.and_then(|behind| self.clock_of_a_hold(passage, behind)));
+        heard.extend(behind.and_then(|behind| self.clock_behind(passage, behind.clock)));
         let is_marked = !effects.iter().map(|(_, hash)| hash).eq(&heard);
         if is_marked {
             let last = &mut effects.last_mut().ok_or(PrintKeyError::NotReady)?.1;
@@ -672,14 +672,15 @@ impl Project {
 
     /// Where the song plays on behind the end, its tempo and its time signatures do so, too. The
     /// recipe has them up to the end. `None` if none begins behind it.
-    fn clock_of_a_hold(&self, passage: &Passage, behind: PrintUntil) -> Option<[u8; 32]> {
-        if !behind.is_held() {
+    fn clock_behind(&self, passage: &Passage, end: Ticks) -> Option<[u8; 32]> {
+        if end <= passage.end {
             return None;
         }
-        let is_there = |at: Ticks| (passage.end..behind.begins).contains(&at);
-        let tempo = self.tempo.changes().filter(|it| is_there(it.0));
+        let tempo = self.tempo.changes_from(passage.end);
+        let tempo = tempo.take_while(|it| it.0 < end);
         let tempo = tempo.map(|(at, bpm)| (at - passage.start, bpm.get().to_bits()));
-        let signatures = self.bars().signatures().filter(|it| is_there(it.0));
+        let signatures = self.bars().signatures_from(passage.end);
+        let signatures = signatures.take_while(|it| it.0 < end);
         let signatures = signatures.map(|(at, it)| (at - passage.start, it.beats(), it.unit()));
         let clock: (Vec<_>, Vec<_>) = (tempo.collect(), signatures.collect());
         if clock.0.is_empty() && clock.1.is_empty() {
@@ -1088,6 +1089,7 @@ impl Project {
         let mut hash = Sha256::new();
         hash.update(b"side chain 1");
         hash.update(source.raw().to_le_bytes());
+        let receiving_bpm = stretch.behind.map(|_| self.tempo.bpm_at(start as f64));
         let tracks = self.inputs([source], |slot| self.hashed_side_chain(slot, hashed));
         for &id in &tracks {
             let t = self.track(id).ok_or(PrintKeyError::NotReady)?;
@@ -1098,6 +1100,23 @@ impl Project {
                 .map_err(PrintKeyError::SideChain)?;
             for (p, print) in passages {
                 hash.update((p.start - start).to_le_bytes());
+                if let Some(receiving_bpm) = receiving_bpm
+                    && p.start < start
+                {
+                    // The ticks alone do not tell how far the source file has played at `start`.
+                    let bpm = self.tempo.bpm_at(p.start as f64);
+                    let changes = self.tempo.changes_between(p.start, start);
+                    let count = changes.len();
+                    if bpm != receiving_bpm || count > 0 {
+                        hash.update(b"side chain lead-in");
+                        hash.update(bpm.get().to_le_bytes());
+                        hash.update((count as u64).to_le_bytes());
+                        for (tick, bpm) in changes {
+                            hash.update((tick - p.start).to_le_bytes());
+                            hash.update(bpm.get().to_le_bytes());
+                        }
+                    }
+                }
                 if let Some(print) = print {
                     hash.update(print.file.0);
                     hash.update(print.gain.to_le_bytes());

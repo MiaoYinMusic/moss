@@ -1587,6 +1587,31 @@ fn a_print_plan_ends_where_its_curves_stop() {
     }
 }
 
+#[test]
+fn a_later_tempo_leaves_the_input_release_of_a_side_chain_print_in_place() {
+    let mut e = editor();
+    e.set_bpm(Bpm::new(95.).unwrap()).unwrap();
+    let (track, clip) = notes(&mut e);
+    let key = e.add_track(TrackKind::Audio, "", None).unwrap();
+    let gate = e
+        .add_slot(track, Device::Plugin(support::effect()), None, None)
+        .unwrap();
+    e.set_side_chain(&[gate], Some(key)).unwrap();
+    let file = publish(&mut e, track, &clip);
+    let material = Fake::with_file(file, 100 + 3 * FRAMES_PER_BAR);
+    let plan = |e: &Editor| {
+        let project = e.project();
+        let job = project
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        let print = PrintPlan::new(project, &material, &job).unwrap();
+        (job.recipe, print.range, print.plan.tempo)
+    };
+    let before = plan(&e);
+    e.add_tempo_point(25 * BAR, Bpm::new(90.)).unwrap();
+    assert_eq!(plan(&e), before);
+}
+
 /// Anna's plug-in is behind a Reverb whose Freeze goes on. What counts for the print has to be in
 /// the plan: see `held_prints.rs` of the model.
 #[test]
@@ -1631,6 +1656,9 @@ fn a_print_plan_goes_on_for_thirty_seconds_during_a_hold() {
         let slower = [(0, 120.), (later[0], 90.)];
         e.add_points(Automated::Tempo, &slower).unwrap();
         e.set_signature(later[0], TimeSignature::new(3, 4)).unwrap();
+        let outside = BAR + 40 * second;
+        e.add_tempo_point(outside, Bpm::new(150.)).unwrap();
+        e.set_signature(outside, TimeSignature::new(5, 4)).unwrap();
 
         let p = e.project();
         let jobs = p.print_jobs(e.me(), |_| true, |_| true, |_, _| false);
@@ -1643,10 +1671,16 @@ fn a_print_plan_goes_on_for_thirty_seconds_during_a_hold() {
         assert_eq!(range, 0..until.range, "{what}");
         let goes_on = matches!(tail, Tail::Playing { may_return: true });
         assert_eq!(goes_on, is_on, "{what}");
-        // With a side chain, all strips have the whole clock of the song.
+        // With a side chain, the clock goes on even while sound dies away.
         let has_clock = is_on || is_steered;
         assert_eq!(plan.tempo.constant().is_none(), has_clock, "{what}");
         assert_eq!(plan.bars.signatures().count() > 1, has_clock, "{what}");
+        assert_eq!(
+            plan.tempo.bpm_at(outside as f64).get(),
+            if has_clock { 90. } else { 120. },
+            "{what}"
+        );
+        assert_eq!(plan.bars.signature_at(outside), None, "{what}");
         let strip = plan.tracks.iter().find(|strip| strip.key == key_of(kick));
         let starts = strip.map(|strip| strip.notes.iter().map(|note| note.start).collect());
         let heard = match is_on {

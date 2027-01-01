@@ -82,6 +82,53 @@ fn compare(
 }
 
 #[test]
+fn a_side_chain_print_knows_the_clock_until_its_tail_ends() {
+    let end = BAR + BEAT / 10 + 30 * SECOND;
+    for steered in [true, false] {
+        for at in [BAR, BAR + 1, BAR + 20 * SECOND, end - 1, end, end + BEAT] {
+            for signature in [false, true] {
+                let mut e = editor(0);
+                let track = one_bar_of_audio(&mut e, 1);
+                let slot = gate(&mut e, track);
+                if steered {
+                    let key = e.audio_track();
+                    e.set_side_chain(&[slot], Some(key)).unwrap();
+                }
+                let what = format!("steered {steered}, tick {at}, signature {signature}");
+                compare(&mut e, track, steered && at < end, &what, |e| {
+                    if signature {
+                        e.set_signature(at, TimeSignature::new(3, 4)).unwrap();
+                    } else {
+                        e.add_tempo_point(at, Bpm::new(90.)).unwrap();
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tempo_after_the_tail_does_not_move_the_end_of_a_side_chain_print() {
+    let mut e = editor(0);
+    e.set_bpm(Bpm::new(145.).unwrap()).unwrap();
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let end = BAR + 80;
+    e.trim_right(&[(clip, end)]).unwrap();
+    let slot = gate(&mut e, track);
+    let key = e.audio_track();
+    e.set_side_chain(&[slot], Some(key)).unwrap();
+
+    let job = jobs(&e).remove(0);
+    assert_eq!(job.passage.end, end);
+    let until = |e: &Editor| e.project().print_until(&job.passage, &job.segment, None);
+    let before = until(&e);
+    e.add_tempo_point(before.clock + BEAT, Bpm::new(90.)).unwrap();
+    assert_eq!(until(&e), before);
+    assert_eq!(jobs(&e)[0].recipe, job.recipe);
+}
+
+#[test]
 fn a_curve_twenty_seconds_behind_the_end_counts_only_during_a_hold() {
     for (effect, name, knob) in HOLDS {
         for is_on in [false, true] {
@@ -201,7 +248,7 @@ fn during_a_hold_the_clock_and_the_side_chain_go_on() {
                     e.chords(keys, at, BAR);
                 });
                 let bar = format!("{what}: a signature after {seconds} s");
-                compare(&mut e, track, counts, &bar, |e| {
+                compare(&mut e, track, (is_on || is_steered) && is_near, &bar, |e| {
                     e.set_signature(at, TimeSignature::new(3, 4)).unwrap();
                 });
             }
@@ -209,7 +256,7 @@ fn during_a_hold_the_clock_and_the_side_chain_go_on() {
             for (seconds, is_near) in [(32, false), (10, true)] {
                 let at = BAR + seconds * SECOND;
                 let tempo = format!("{what}: a tempo after {seconds} s");
-                compare(&mut e, track, is_on && is_near, &tempo, |e| {
+                compare(&mut e, track, (is_on || is_steered) && is_near, &tempo, |e| {
                     let points = [(0, 120.), (at, 90.)];
                     e.add_points(Automated::Tempo, &points).unwrap();
                 });
@@ -274,6 +321,7 @@ fn a_hold_that_is_over_before_the_end_does_not_let_the_song_go_on() {
             begins: BAR,
             range,
             until: range,
+            clock: BAR,
         };
         assert_eq!(until(&e), dies_away, "{name}");
         freeze(&mut e, slot, knob, true);
@@ -282,6 +330,7 @@ fn a_hold_that_is_over_before_the_end_does_not_let_the_song_go_on() {
             begins: end,
             range,
             until: end,
+            clock: end,
         };
         assert_eq!(until(&e), held, "{name}");
         e.bypass_slot(slot, true).unwrap();

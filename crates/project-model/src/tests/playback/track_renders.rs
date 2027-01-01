@@ -1600,6 +1600,50 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
     assert_eq!(older(&e, voice).is_some(), is_mac);
 }
 
+#[test]
+fn a_side_chain_print_knows_how_far_an_earlier_file_has_played() {
+    let mut e = editor(0);
+    let key = e.audio_track();
+    let clip = e.add_recording(key, two_bars(1), BAR, 0, "").unwrap();
+    e.trim_right(&[(clip, 2 * BAR)]).unwrap();
+    e.add_slot(key, plugin("Reverb", false), None, None).unwrap();
+    // The recording ends at bar 3, but the print still sounds at the receiving region.
+    assert_eq!(print(&mut e, 3), 1);
+    let track = e.audio_track();
+    let start = 2 * BAR + BEAT;
+    e.add_recording(track, two_bars(2), start, 0, "").unwrap();
+    let gate = e.add_slot(track, plugin("Gate", false), None, None).unwrap();
+    e.set_side_chain(&[gate], Some(key)).unwrap();
+    let job = |e: &Editor| {
+        jobs(e)
+            .into_iter()
+            .find(|job| job.passage.track == track)
+            .unwrap()
+    };
+    let before = job(&e);
+    e.add_tempo_point(BAR / 2, Bpm::new(90.)).unwrap();
+    e.add_tempo_point(BAR, Bpm::new(120.)).unwrap();
+    assert_eq!(job(&e).recipe, before.recipe);
+    publish(&mut e, &before, 4);
+    assert!(jobs(&e).is_empty());
+
+    // The same detector file has played longer when the receiving region starts.
+    e.add_points(Automated::Tempo, &[(2 * BAR, 90.), (start, 120.)])
+        .unwrap();
+    assert_eq!(exact(&e, key), [3]);
+    assert_eq!(exact(&e, track), [0]);
+    let after = job(&e);
+    assert_eq!(after.key.recipe, before.key.recipe);
+    assert_ne!(after.recipe, before.recipe);
+    publish(&mut e, &after, 5);
+    assert_eq!(exact(&e, track), [5]);
+
+    e.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(exact(&e, track), [4]);
+    e.redo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(exact(&e, track), [5]);
+}
+
 fn built_in(effect: u16, name: &str) -> Device {
     let name = name.to_owned();
     Device::BuiltIn(BuiltIn { effect, name })

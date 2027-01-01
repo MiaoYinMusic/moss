@@ -498,8 +498,8 @@ impl PrintPlan {
             return Some(Self {
                 plan: Plan {
                     tracks,
-                    tempo: project.tempo().clone(),
-                    bars: project.bars().clone(),
+                    tempo: project.tempo().before(until.clock),
+                    bars: project.bars().before(until.clock),
                     master_gain: 1.,
                 },
                 range: passage.start..until.range,
@@ -510,7 +510,7 @@ impl PrintPlan {
         // with the song stays where it is.
         let is_there = project.goes_with_the_song(passage);
         let first = (project.bars()).at(if is_there { 0 } else { passage.start });
-        let tempo = project.tempo().from(first.start, until.begins);
+        let tempo = project.tempo().from(first.start, until.clock);
         for clip in &mut clips {
             clip.start -= first.start;
             // Releases keep their seconds. The print clock has no changes
@@ -526,7 +526,7 @@ impl PrintPlan {
         let mut bars = Bars::default();
         bars.set(0, Some(first.signature));
         for (start, signature) in project.bars().signatures() {
-            if (first.start + 1..until.begins).contains(&start) {
+            if (first.start + 1..until.clock).contains(&start) {
                 bars.set(start - first.start, Some(signature));
             }
         }
