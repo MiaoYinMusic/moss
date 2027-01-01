@@ -3,7 +3,7 @@
 use super::*;
 use crate::effect_panel::pull::Pull;
 use crate::widgets::parameters::Parameters;
-use drawing::{Shape, made_for, spot};
+use drawing::{Shape, made_for, ringed_spot, spot};
 use gpui::{Canvas, RenderOnce, TextRun, canvas, rgba};
 use look::{DIM, GREEN, INK, signal};
 use midi::{PALE, STRONG, Sheet, bow, far_middle};
@@ -197,10 +197,11 @@ fn connection(sheet: Sheet, lower: Keys, route: Lit, bright: bool, on: bool) -> 
 
     let end = far_middle(lower, BELOW, to);
     let line = sheet.line(&bow(BETWEEN, [start, end]), width, color);
-    let foot = route
-        .lower
-        .and_then(|_| spot(sheet.at(end, BELOW.1 - 3.), 2.75, signal(on, PALE)));
-    line.into_iter().chain(foot).collect()
+    let foot = route.lower.map(|_| {
+        let at = sheet.at(end, BELOW.1 - 3.);
+        ringed_spot(at, 2.75, 1.5, signal(on, PALE))
+    });
+    line.into_iter().chain(foot.into_iter().flatten()).collect()
 }
 
 pub(super) fn ruler(by: i32, on: bool) -> Picture {

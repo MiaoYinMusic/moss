@@ -1,7 +1,7 @@
 //! The shared velocity scale, the two plots and the pictures in the cards.
 
 use super::*;
-use drawing::{Shape, edged, filled, spot};
+use drawing::{Shape, edged, filled, ringed_spot};
 use gpui::{FontWeight, linear_color_stop, linear_gradient, rgb, rgba};
 use look::{DIM, GREEN, INK, SILVER};
 use midi::{GRID, PALE, STRONG, Sheet, between_greens, says_keys};
@@ -77,10 +77,11 @@ pub(super) fn plot(touches: Rc<Touches>, shown: &Shown) -> Picture {
             }
             shapes.extend(sheet.line(&path, 2., signal(on, GREEN)));
             shapes.extend(center_axis(sheet, &touches.curve, center));
-            shapes.extend(touches.pairs.iter().enumerate().filter_map(|(n, &pair)| {
-                let (x, y) = limit_dot(n, pair, limits)?;
-                spot(sheet.at(x, y), 2.5, signal(on, PALE))
-            }));
+            let dots = touches.pairs.iter().enumerate();
+            let dots = dots.filter_map(|(n, &pair)| limit_dot(n, pair, limits));
+            shapes.extend(
+                dots.flat_map(|(x, y)| ringed_spot(sheet.at(x, y), 2.5, 1.5, signal(on, PALE))),
+            );
             shapes
         }),
     }
@@ -216,8 +217,7 @@ pub(super) fn key_track(shown: &Shown, strip: Frame) -> Picture {
             let mut line = edged(&points, 1.5, dark, white);
             if let Some(c) = ALL.place(b, 60) {
                 let at = point(c.center().x, mid);
-                line.extend(spot(at, 3., dark));
-                line.extend(spot(at, 2., white));
+                line.extend(ringed_spot(at, 2., 1., white));
             }
             line
         }),

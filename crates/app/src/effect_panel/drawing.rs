@@ -240,6 +240,17 @@ pub(super) fn spot(at: Pos, radius: f32, color: impl Into<Background>) -> Option
     Some((path.build().ok()?, color.into()))
 }
 
+/// The same with a dark ring around it, so it stands out from the lines that it lies on.
+pub(super) fn ringed_spot(
+    at: Pos,
+    radius: f32,
+    ring: f32,
+    color: impl Into<Background>,
+) -> Vec<Shape> {
+    let under = spot(at, radius + ring, gpui::rgb(0x101213));
+    under.into_iter().chain(spot(at, radius, color)).collect()
+}
+
 /// A surface with round corners that can be kept with the rest of the picture.
 pub(super) fn rounded(b: Rect, radius: Pixels, color: impl Into<Background>) -> Option<Shape> {
     let mut path = PathBuilder::fill();
