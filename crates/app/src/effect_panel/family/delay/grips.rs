@@ -157,11 +157,17 @@ pub(super) struct Place {
     loudness: Option<Loudness>,
 }
 
-/// The ends of the times on the floor, and the tops of the two echoes.
+/// The ends of the times on the floor, and the tops of the two echoes. A loop that Freeze holds is
+/// made already, so only Wet has a grip there.
 pub(super) fn places(scene: &Scene) -> Vec<Place> {
     let Scene { set, view, .. } = scene;
     let mut all = Vec::<Place>::new();
-    for side in 0..if set.value(DUAL) != 0. { 2 } else { 1 } {
+    let times = match (set.is_held, set.value(DUAL) != 0.) {
+        (true, _) => 0,
+        (_, false) => 1,
+        (_, true) => 2,
+    };
+    for side in 0..times {
         let x = view.x(set.first()[side]) as f32;
         let home = point(px(x), px(view.floor(side) as f32));
         all.push(Place {
@@ -178,6 +184,9 @@ pub(super) fn places(scene: &Scene) -> Vec<Place> {
         ("wet", WET, (0, 0), wet(set, *view)),
         ("feedback", FEEDBACK, late, feedback(set, *view, late)),
     ] {
+        if id == FEEDBACK && set.is_held {
+            continue;
+        }
         let own = set.after(side, passes);
         let ((x, y), _) = pictures::crest(&own, side, set, *view);
         let x = px(x.min(EDGE as f32 - 7.));
@@ -281,6 +290,10 @@ fn taken(walls: &Walls, view: View, dry: f64) -> Vec<Rect> {
         if high > 0. {
             all.push(live::bounds((START as f32 - 2., floor - high, 4., high)));
         }
+    }
+    if walls.is_held {
+        // The word that says so.
+        all.push(live::bounds((711., 41., 72., 24.)));
     }
     let words = words(walls, view, dry).into_iter();
     all.extend(words.map(|(frame, _)| live::bounds(frame)));

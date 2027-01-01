@@ -11,10 +11,10 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_audio_engine::Transport;
 use std::time::Instant;
 
-const DEVICE: Face = Face::Fx(Effect::Delay);
+pub(super) const DEVICE: Face = Face::Fx(Effect::Delay);
 
 /// A Delay with these numbers and else as it is when it is new.
-fn values(own: &[(u16, f64)]) -> BTreeMap<u16, f64> {
+pub(super) fn values(own: &[(u16, f64)]) -> BTreeMap<u16, f64> {
     let new = Effect::Delay.parameters().iter();
     let mut values: BTreeMap<_, _> = new.map(|p| (p.id, p.default)).collect();
     values.extend(own.iter().copied());
@@ -26,7 +26,7 @@ fn walls(own: &[(u16, f64)]) -> Walls {
 }
 
 /// All presets of ours, with these numbers changed.
-fn presets(own: &[(u16, f64)]) -> Vec<(String, BTreeMap<u16, f64>)> {
+pub(super) fn presets(own: &[(u16, f64)]) -> Vec<(String, BTreeMap<u16, f64>)> {
     let preset = |preset: &InstrumentPreset| {
         let mut all = values(&[]);
         all.extend(preset.to_sound().unwrap().knobs);
@@ -42,7 +42,7 @@ fn at_rest_view(walls: &Walls) -> View {
     View::new(walls.span_ms, walls.lanes.into())
 }
 
-fn open<'a>(
+pub(super) fn open<'a>(
     cx: &'a mut TestAppContext,
     family: &'static Family,
     own: &[(u16, f64)],
@@ -66,7 +66,7 @@ fn hear(panels: &Entity<Panels>, bpm: f64, cx: &mut VisualTestContext) {
     paint(cx);
 }
 
-fn paint(cx: &mut VisualTestContext) {
+pub(super) fn paint(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|w, cx| {
         w.refresh();
@@ -812,7 +812,7 @@ fn the_delay_rests(cx: &mut TestAppContext) {
         paint(cx);
         cx.read(|cx| {
             let (_, live) = panel.read(cx).family.as_ref().unwrap();
-            std::array::from_fn::<_, 7, _>(|n| live.read(cx).kept.times_made(n))
+            std::array::from_fn::<_, 10, _>(|n| live.read(cx).kept.times_made(n))
         })
     };
     let first = made(cx);
@@ -866,7 +866,7 @@ fn no_line_of_the_delay_is_thinner_than_a_pixel(cx: &mut TestAppContext) {
     let all = pictures::walls(walls, view, 0);
     let strokes = [
         pictures::ground(walls, view, 4.),
-        pictures::dry(100., view, true),
+        pictures::dry(88., view, gpui::white()),
         at_rest(walls, view, &all, true),
         pictures::falling(walls, None, view, true),
     ];

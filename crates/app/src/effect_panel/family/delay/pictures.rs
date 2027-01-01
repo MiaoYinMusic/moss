@@ -169,19 +169,22 @@ pub(super) fn dry_height(dry: f64, view: View) -> f64 {
     view.height() * (1. + decibels(dry / 100.) / 60.).clamp(0., 1.)
 }
 
-/// The dry sound, at 0 on the ruler in each lane.
-pub(super) fn dry(dry: f64, view: View, on: bool) -> Vec<Stroke> {
-    let high = dry_height(dry, view);
+/// The dry sound, at 0 on the ruler in each lane. As loud as a full one, in silver, or as it is
+/// now, in white.
+pub(super) fn dry(high: f64, view: View, color: impl Into<Hsla>) -> Vec<Stroke> {
+    let color = color.into();
     let bar = |&side: &usize| {
         let floor = view.floor(side);
         let ends = [floor, floor - high].map(|y| (START as f32, y as f32));
-        stroke(ends.into(), 2.5, Ink::One(signal(on, SILVER)))
+        stroke(ends.into(), 2.5, Ink::One(color))
     };
     view.sides().iter().filter(|_| high > 0.).map(bar).collect()
 }
 
 /// The wall of one echo.
 pub(super) struct Wall {
+    /// Its place in [`Walls::echoes`].
+    pub echo: usize,
     /// From 20 Hz in front to 20 kHz behind.
     pub edge: Vec<Point>,
     /// Where it stands on the floor: the ends of its edge.
@@ -211,17 +214,17 @@ const OTHERS: usize = 260;
 pub(super) fn walls(walls: &Walls, view: View, taken: usize) -> Vec<Wall> {
     let lean = view.lean(walls);
     let share = walls.share();
-    let echoes = walls.echoes.iter();
+    let echoes = walls.echoes.iter().enumerate();
     let mut seen: Vec<_> = echoes
-        .filter(|echo| view.sides().contains(&echo.side) && view.x(echo.ms) <= EDGE)
-        .map(|echo| (echo, walls.is_own(echo)))
+        .filter(|(_, echo)| view.sides().contains(&echo.side) && view.x(echo.ms) <= EDGE)
+        .map(|(n, echo)| (n, echo, walls.is_own(echo)))
         .collect();
-    seen.sort_by_key(|(echo, is_own)| (echo.side, *is_own));
+    seen.sort_by_key(|(_, echo, is_own)| (echo.side, *is_own));
     let each = |most: usize| most / seen.len().max(1);
     let budget = each(MOST_POINTS.saturating_sub(taken + OTHERS));
     let moving = each(MOST_MOVING - OTHERS);
 
-    let wall = |&(echo, is_own): &(&moss_effects::Echo, bool)| {
+    let wall = |&(n, echo, is_own): &(usize, &moss_effects::Echo, bool)| {
         let outline = view.outline(lean, [echo.low_hz, echo.high_hz]);
         let (x, floor) = (view.x(echo.ms), view.floor(echo.side));
         let points: Vec<_> = outline.of(echo.gain_db).collect();
@@ -260,6 +263,10 @@ pub(super) fn walls(walls: &Walls, view: View, taken: usize) -> Vec<Wall> {
         });
         let before = walls.own[echo.side].iter();
         let before = before.filter(|own| own.ms < echo.ms - 1e-6).count();
+        let darker = match walls.is_held {
+            true => 1.,
+            false => 0.42 + 0.58 * (-0.15 * before as f64).exp(),
+        };
         let across = if is_own {
             1.
         } else {
@@ -267,6 +274,7 @@ pub(super) fn walls(walls: &Walls, view: View, taken: usize) -> Vec<Wall> {
         };
         let (_, ground, _) = points[count - 1];
         Some(Wall {
+            echo: n,
             edge: at(1., 0.),
             feet: [(x, floor), (x + lean, floor - ground)].map(|(x, y)| (x as f32, y as f32)),
             inner: (1..=inner)
@@ -276,7 +284,7 @@ pub(super) fn walls(walls: &Walls, view: View, taken: usize) -> Vec<Wall> {
             after: after.collect(),
             is_thin: spare < inner * count + copies * (2 * count + 2),
             peak: peak as f32,
-            bright: (across * (0.42 + 0.58 * (-0.15 * before as f64).exp())) as f32,
+            bright: (across * darker) as f32,
         })
     };
     seen.iter().filter_map(wall).collect()
@@ -362,10 +370,61 @@ impl Wall {
     }
 }
 
+impl Wall {
+    /// What is added to that while its echo sounds, with a light from 0 to 1.
+    fn lit(&self, between: f32, light: f32) -> Vec<Stroke> {
+        let [(x, floor), (end, behind)] = self.feet;
+        let lean = end - x;
+        let color = |color: u32, strength: f32| Hsla::from(gpui::rgb(color)).opacity(strength);
+        let reach = 1.6 * (0.28 * between).min(12.);
+        let shine = [color(0xb8f78d, 0.46 * light), color(0x42af81, 0.)];
+        let shine = self.fade(reach, reach * (floor - behind) / lean, shine);
+        let ground = vec![
+            (x, floor),
+            (end, behind),
+            (end + reach, behind),
+            (x + reach, floor),
+        ];
+        // With a full light, the foot of the wall is at 55 %.
+        let rest = if lean < 14. { 0.45 } else { 0.35 } * self.bright;
+        let full = (0.55 - rest) / (1. - rest);
+        let face = [color(0xa5f17a, full * light), color(0x51d498, 0.)];
+        let face = self.fade(0., self.peak, face);
+        let ink = |strength: f32| {
+            let ends = [0xd7ffae, 0xa2efb4].map(|ink| color(ink, strength * light));
+            self.along(0., ends)
+        };
+        let lines = self.inner.iter().map(|(height, line)| {
+            let strength = 0.86 * (0.16 + 0.78 * height);
+            stroke(line.clone(), 1.15, ink(strength))
+        });
+        let surfaces = [
+            surface(ground, shine),
+            surface(self.surface(&self.edge, 0.), face),
+        ];
+        let edge = stroke(self.edge.clone(), 2., ink(1.));
+        surfaces.into_iter().chain(lines).chain([edge]).collect()
+    }
+}
+
+/// From one echo to the next, in points.
+fn between(walls: &Walls, view: View) -> f32 {
+    let between = [0, 1].map(|side| walls.round(side).0);
+    (between[0].min(between[1]) * view.speed) as f32
+}
+
+/// The light on the walls. `lights` has one from 0 to 1 for each of [`Walls::echoes`].
+pub(super) fn light(walls: &Walls, view: View, all: &[Wall], lights: &[f32]) -> Vec<Stroke> {
+    let between = between(walls, view);
+    let lit = all.iter().map(|wall| (wall, lights[wall.echo]));
+    let lit = lit.filter(|(_, light)| *light > 0.);
+    lit.flat_map(|(wall, light)| wall.lit(between, light))
+        .collect()
+}
+
 /// All walls while nothing sounds.
 pub(super) fn at_rest(walls: &Walls, view: View, all: &[Wall], on: bool) -> Vec<Stroke> {
-    let between = [0, 1].map(|side| walls.round(side).0);
-    let between = (between[0].min(between[1]) * view.speed) as f32;
+    let between = between(walls, view);
     all.iter()
         .flat_map(|wall| wall.at_rest(between, on))
         .collect()
@@ -403,6 +462,10 @@ pub(super) fn falling(walls: &Walls, other: Option<&Walls>, view: View, on: bool
             continue;
         };
         let pale = signal(on, PALE);
+        if walls.is_held {
+            all.push(stroke(line, 2.2, Ink::One(pale)));
+            continue;
+        }
         let from = last.0 - (last.0 - first.0) / 3.;
         let Some(next) = line.iter().skip(1).position(|point| point.0 >= from) else {
             continue;
@@ -422,7 +485,7 @@ pub(super) fn falling(walls: &Walls, other: Option<&Walls>, view: View, on: bool
 /// The small picture of Character. At the left how the machine bends a sound, against a straight
 /// line, and at the right one sway of Modulation. It is a sign and no measurement.
 pub(super) fn character(b: Rect, [machine, drive, sway]: [f64; 3], on: bool) -> Vec<Shape> {
-    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let h = f32::from(b.size.height);
     let middle = h / 2.;
     let bias = if machine == ANALOG { 0.12 } else { 0. };
     let bent = |x: f64| x / (1. + x * x).sqrt();
@@ -436,11 +499,7 @@ pub(super) fn character(b: Rect, [machine, drive, sway]: [f64; 3], on: bool) -> 
         let up = (curve(2. * way - 1.) / most) as f32;
         (4. + 40. * way as f32, middle - (middle - 3.) * up)
     });
-    let sway = (0..=80).map(|n| {
-        let way = n as f32 / 80.;
-        let up = (sway / 100.) as f32 * (std::f32::consts::TAU * way).sin();
-        (54. + (w - 58.) * way, middle - (middle - 3.) * up)
-    });
+    let sway = (0..=80).map(|n| on_the_sway(b, sway, n as f32 / 80.));
     let (bend, sway): (Vec<_>, Vec<_>) = (bend.collect(), sway.collect());
     let straight = signal(on, SILVER).opacity(0.6);
     shapes([
@@ -455,6 +514,19 @@ pub(super) fn character(b: Rect, [machine, drive, sway]: [f64; 3], on: bool) -> 
         ),
         line(b, &sway, 1.45, signal(on, TEAL)),
     ])
+}
+
+/// How far the one turn of Modulation in that picture has come, from 0 to 1.
+fn on_the_sway(b: Rect, sway: f64, way: f32) -> Point {
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let up = (sway / 100.) as f32 * (std::f32::consts::TAU * way).sin();
+    (54. + (w - 58.) * way, h / 2. - (h / 2. - 3.) * up)
+}
+
+/// Where Modulation is now.
+pub(super) fn sways(b: Rect, sway: f64, way: f32) -> Vec<Shape> {
+    let at = place(b)(on_the_sway(b, sway, way));
+    shapes([drawing::spot(at, 2.5, gpui::rgb(PALE))])
 }
 
 pub(super) fn count(strokes: &[Stroke]) -> usize {

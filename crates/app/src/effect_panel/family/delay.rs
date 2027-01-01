@@ -10,6 +10,7 @@ use moss_effects::{delay_echoes, delay_times};
 use moss_project_model::{TICKS_PER_QUARTER, Ticks};
 use parts::Frame;
 use sketch::{Ink, Sketch};
+use sounding::{QUIET_WHILE_HELD, Sounding};
 use std::cell::RefCell;
 use std::rc::Rc;
 use walls::{View, Walls};
@@ -18,6 +19,9 @@ use walls::{View, Walls};
 pub(in crate::effect_panel) mod captures;
 mod grips;
 mod pictures;
+mod sounding;
+#[cfg(test)]
+mod sounding_tests;
 #[cfg(test)]
 mod tests;
 mod walls;
@@ -192,6 +196,12 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     if is_zero(DUCKING) {
         quiet(DUCKING_RELEASE, t!("Works with Ducking"));
     }
+    if shown.meters.held {
+        let held = t!("No effect while the sound is held");
+        for id in QUIET_WHILE_HELD {
+            quiet(id, held);
+        }
+    }
     notes
 }
 
@@ -322,6 +332,7 @@ struct Delay {
     walls: RefCell<Vec<Rc<Walls>>>,
     /// How many quarters a bar of the song has where it stands.
     bar: f64,
+    sounding: Sounding,
 }
 
 impl Default for Delay {
@@ -329,6 +340,7 @@ impl Default for Delay {
         Self {
             walls: RefCell::default(),
             bar: 4.,
+            sounding: Sounding::default(),
         }
     }
 }
@@ -349,12 +361,19 @@ struct Scene {
 
 impl Delay {
     fn walls(&self, values: &BTreeMap<u16, f64>, song: Song) -> Rc<Walls> {
-        let bpm = tempo(song);
+        let held = self.sounding.held.as_ref();
+        let of_loop = held.map(|held| held.with(values));
+        let values = of_loop.as_ref().unwrap_or(values);
+        let (make, bpm): (fn(&_, _) -> _, _) = match held {
+            Some(held) => (Walls::held, held.bpm),
+            None => (Walls::new, tempo(song)),
+        };
         let of = Walls::of(values, bpm);
         let mut kept = self.walls.borrow_mut();
-        let walls = match kept.iter().position(|walls| walls.of == of) {
+        let is_it = |walls: &Rc<Walls>| walls.of == of && walls.is_held == held.is_some();
+        let walls = match kept.iter().position(is_it) {
             Some(n) => kept.remove(n),
-            None => Rc::new(Walls::new(values, bpm)),
+            None => Rc::new(make(values, bpm)),
         };
         kept.insert(0, walls.clone());
         kept.truncate(4);
@@ -400,7 +419,22 @@ impl Alive for Delay {
         let at = news.song.beat * TICKS_PER_QUARTER as f64;
         let bar = news.ask.bars().at(at as Ticks).signature.bar_length();
         let bar = bar as f64 / TICKS_PER_QUARTER as f64;
-        Wants::pictures(std::mem::replace(&mut self.bar, bar) != bar)
+        let is_other = std::mem::replace(&mut self.bar, bar) != bar;
+        // News can leave out what nobody has turned.
+        let all = Effect::Delay.parameters().iter();
+        let mut heard: BTreeMap<_, _> = all.map(|p| (p.id, p.default)).collect();
+        heard.extend(news.heard);
+        let news = News {
+            heard: &heard,
+            ..*news
+        };
+        let is_caught = self.sounding.catch(&news);
+        let walls = self.walls(&heard, news.song);
+        Wants {
+            pictures: self.sounding.hear(&news, &walls) || is_other || is_caught,
+            // A loop has no grips for what it is made of.
+            controls: is_caught,
+        }
     }
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
@@ -423,11 +457,34 @@ impl Alive for Delay {
         let machine = [CHARACTER, DRIVE, MODULATION].map(|id| shown.heard[&id]);
         let is_ducking = shown.heard[&DUCKING] != 0.;
         let seen = [view.speed, view.split];
-        let whole = [&heard.of[..], &seen, &[bar]].concat();
+        let is_held = f64::from(u8::from(heard.is_held));
+        let whole = [&heard.of[..], &seen, &[bar, is_held]].concat();
         let old = other.as_ref().map_or(Vec::new(), |it| it.of.clone());
         let ground = heard.clone();
         let echoes = heard.clone();
         let (strip, picture) = (strip(layout), small_picture(layout));
+        // What sounds is seen only while the device is on.
+        let sounding = on.then_some(&self.sounding);
+        let high = pictures::dry_height(dry, view);
+        let now = sounding.and_then(|it| it.dry.db());
+        let now = now.map_or(0., |db| {
+            pictures::dry_height(dry * 10_f64.powf(f64::from(db) / 20.), view)
+        });
+        let lights = sounding.map_or(Vec::new(), |it| it.lights(&heard));
+        let is_lit = lights.iter().any(|light| *light > 0.);
+        let lit = is_lit.then(|| (heard.clone(), lights));
+        let light = lit.iter().flat_map(|(_, lights)| lights);
+        let light = light.map(|light| f64::from(*light));
+        let light = light
+            .chain(whole.iter().copied().filter(|_| is_lit))
+            .collect();
+        let sway = shown.heard[&MODULATION];
+        let way = sounding.and_then(|it| it.way(shown.heard));
+        let way = way.map(|way| if shown.is_still { 0. } else { way });
+        let ducked = match sounding.filter(|_| is_ducking) {
+            Some(sounding) => sounding.ducked.line(strip.2, strip.3),
+            None => Vec::new(),
+        };
         vec![
             space::CutAxis::picture(stage, on),
             Picture {
@@ -442,7 +499,21 @@ impl Alive for Delay {
             Picture {
                 at: stage,
                 of: vec![dry, view.split],
-                draw: Box::new(move |b| pictures::drawn(b, &pictures::dry(dry, view, on))),
+                draw: Box::new(move |b| {
+                    let silver = look::signal(on, look::SILVER);
+                    pictures::drawn(b, &pictures::dry(high, view, silver))
+                }),
+            },
+            Picture {
+                at: stage,
+                of: if now > 0. {
+                    vec![now, view.split]
+                } else {
+                    Vec::new()
+                },
+                draw: Box::new(move |b| {
+                    pictures::drawn(b, &pictures::dry(now, view, gpui::rgb(look::INK)))
+                }),
             },
             Picture {
                 at: stage,
@@ -451,6 +522,17 @@ impl Alive for Delay {
                     let taken = pictures::beside(&echoes, view, bar);
                     let walls = pictures::walls(&echoes, view, taken);
                     pictures::drawn(b, &pictures::at_rest(&echoes, view, &walls, on))
+                }),
+            },
+            Picture {
+                at: stage,
+                of: light,
+                draw: Box::new(move |b| {
+                    let Some((walls, lights)) = &lit else {
+                        return Vec::new();
+                    };
+                    let all = pictures::walls(walls, view, pictures::beside(walls, view, bar));
+                    pictures::drawn(b, &pictures::light(walls, view, &all, lights))
                 }),
             },
             Picture {
@@ -467,11 +549,23 @@ impl Alive for Delay {
                 draw: Box::new(move |b| pictures::character(b, machine, on)),
             },
             Picture {
+                at: picture,
+                of: way.map_or(Vec::new(), |way| vec![sway, way.into()]),
+                draw: Box::new(move |b| {
+                    way.map_or(Vec::new(), |way| pictures::sways(b, sway, way))
+                }),
+            },
+            Picture {
                 at: strip,
-                of: vec![f64::from(u8::from(is_ducking))],
+                of: [f64::from(u8::from(is_ducking))]
+                    .into_iter()
+                    .chain(ducked.iter().flat_map(|&(x, y)| [x, y].map(f64::from)))
+                    .collect(),
                 draw: Box::new(move |b| {
                     let ground = is_ducking.then(|| look::ground(b)).flatten();
-                    ground.into_iter().collect()
+                    let line: Vec<_> = ducked.iter().copied().map(space::place(b)).collect();
+                    let line = parts::reduction::strip(&line, b.top(), on, true);
+                    ground.into_iter().chain(line).collect()
                 }),
             },
         ]
@@ -495,9 +589,20 @@ impl Alive for Delay {
         });
         let words = grips::words(&heard, view, shown.heard[&DRY]).into_iter();
         let words = words.map(|((left, top, w, h), word)| ((x + left, y + top, w, h), word));
+        let sounding = shown.is_on.then_some(&self.sounding);
+        let level = sounding.and_then(|it| it.level.db()).map(|db| {
+            let (left, top, _, high) = layout.stage_end();
+            let right = before_the_choices(layout) - 12.;
+            let level = space::level(t!("Delay Level"), db, true);
+            ((left, top, right - left, high), level.size_full())
+        });
+        let held = heard.is_held.then(|| space::held(stage, shown.is_on));
+        let [.., ducking] = card_frames(layout);
+        let reduction = sounding.and_then(|it| space::reduction(ducking, it.reduction));
         space::CutAxis::words(stage)
             .chain(marks)
             .chain(words)
+            .chain([level, held, reduction].into_iter().flatten())
             .collect()
     }
 }

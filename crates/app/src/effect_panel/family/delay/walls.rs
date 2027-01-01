@@ -13,6 +13,9 @@ pub(super) const EDGE: f64 = 785.;
 /// The ground of the only lane, and of the right one.
 const GROUND: f64 = 181.;
 
+/// So many rounds of a held loop are drawn at most. Of a shorter one only each second or third.
+const MOST_ROUNDS: usize = 48;
+
 /// What the walls are made of, without what does not move them.
 const MADE_OF: [u16; 16] = [
     SYNC, NOTE, TIME, FEEDBACK, PING_PONG, OFFSET, LOW_CUT, HIGH_CUT, WET, CHARACTER, DIFFUSION,
@@ -48,8 +51,10 @@ pub(super) struct Walls {
     pub echoes: Vec<Echo>,
     /// The falling line of each side goes over these.
     pub own: [Vec<Own>; 2],
-    /// What is left of the sound after so many passes.
-    corners: Vec<[f64; 2]>,
+    /// What the engine makes of the sound with each pass, apart from how loud it is.
+    passes: Vec<Echo>,
+    /// Freeze holds both loops, and nothing of them gets lost any more.
+    pub is_held: bool,
 }
 
 impl Walls {
@@ -71,8 +76,7 @@ impl Walls {
             FEEDBACK | WET | WIDTH | INPUT => 100.,
             _ => value(id),
         };
-        let passes = delay_echoes(&passes, bpm).into_iter();
-        let corners = passes.map(|echo| [echo.low_hz, echo.high_hz]).collect();
+        let passes = delay_echoes(&passes, bpm);
         let mut walls = Self {
             of: Self::of(values, bpm),
             values: values.clone(),
@@ -82,13 +86,24 @@ impl Walls {
             span_ms: 0.,
             echoes,
             own: [Vec::new(), Vec::new()],
-            corners,
+            passes,
+            is_held: false,
         };
         if walls.has_two_sides() && value(WIDTH) != 0. {
             walls.lanes = 2;
         }
         walls.own = [0, 1].map(|side| walls.own_of(side));
         walls.span_ms = walls.span();
+        walls
+    }
+
+    /// The same numbers while Freeze holds the sound: it goes around, always as loud as its first
+    /// echo, up to the end of the stage.
+    pub fn held(values: &BTreeMap<u16, f64>, bpm: f64) -> Self {
+        let mut walls = Self::new(values, bpm);
+        walls.is_held = true;
+        walls.own = [0, 1].map(|side| walls.rounds_of(side));
+        walls.echoes = walls.loops();
         walls
     }
 
@@ -169,26 +184,72 @@ impl Walls {
     pub fn after(&self, side: usize, passes: usize) -> Own {
         let (ms, each) = self.round(side);
         let back = self.value(FEEDBACK) * 0.01;
-        let last = self.corners.len() - 1;
-        let [low_hz, high_hz] = self.corners[passes.min(last)];
+        let ms = self.first()[side] + (passes / each) as f64 * ms;
+        let lost = if self.is_held { 0 } else { passes };
+        let pass = &self.passes[lost.min(self.passes.len() - 1)];
         Own {
-            ms: self.first()[side] + (passes / each) as f64 * ms,
+            ms,
             passes,
-            gain_db: self.first_db() + decibels(back.powi(passes as i32)),
-            low_hz,
-            high_hz,
+            gain_db: self.first_db() + decibels(back.powi(lost as i32)),
+            low_hz: pass.low_hz,
+            high_hz: pass.high_hz,
         }
+    }
+
+    /// The first pass that comes on this side.
+    fn first_pass(&self, side: usize) -> usize {
+        if self.is_ping_pong() { side } else { 0 }
     }
 
     fn own_of(&self, side: usize) -> Vec<Own> {
         let heard = self.echoes.iter().rev().find(|echo| echo.side == side);
         let end = heard.map_or(0., |echo| echo.ms + 1e-6);
-        let first = if self.is_ping_pong() { side } else { 0 };
-        (first..self.corners.len())
+        (self.first_pass(side)..self.passes.len())
             .step_by(self.round(side).1)
             .map(|passes| self.after(side, passes))
             .take_while(|own| own.ms <= end && own.gain_db > -60.)
             .collect()
+    }
+
+    /// The last moment that the stage shows.
+    pub fn end_ms(&self) -> f64 {
+        self.span_ms * (EDGE - START) / (REST - START)
+    }
+
+    /// The echoes of a held loop on its own side, and one more behind the edge for the line.
+    fn rounds_of(&self, side: usize) -> Vec<Own> {
+        let (ms, each) = self.round(side);
+        let count = ((self.end_ms() - self.first()[side]) / ms).ceil().max(0.) as usize;
+        let step = count.div_ceil(MOST_ROUNDS).max(1);
+        let rounds = (0..=count.next_multiple_of(step)).step_by(step);
+        let own = rounds.map(|round| self.after(side, self.first_pass(side) + round * each));
+        own.filter(|own| own.gain_db > -60.).collect()
+    }
+
+    /// Those, and what Width lets across of them.
+    fn loops(&self) -> Vec<Echo> {
+        let share = self.share();
+        let across = decibels((1. - share) / share);
+        let mut all = Vec::new();
+        for (side, own) in self.own.iter().enumerate() {
+            for own in own {
+                let echo = Echo {
+                    ms: own.ms,
+                    side,
+                    gain_db: own.gain_db,
+                    ..self.passes[0]
+                };
+                let other = Echo {
+                    side: 1 - side,
+                    gain_db: own.gain_db + across,
+                    ..echo
+                };
+                let is_seen = other.gain_db > -60. && !self.is_own(&other);
+                all.extend([echo].into_iter().chain(is_seen.then_some(other)));
+            }
+        }
+        all.sort_by(|a, b| a.ms.total_cmp(&b.ms));
+        all
     }
 
     /// Whether the side has this echo of its own. The others are what Width lets across.
