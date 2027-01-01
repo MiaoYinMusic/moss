@@ -1421,17 +1421,22 @@ mod tests {
         }
     }
 
+    fn looks() -> [Look; 2] {
+        [&[][..], &[(FILTER, 1.)]].map(|values| Look {
+            values,
+            ..Look::default()
+        })
+    }
+
     #[gpui::test]
     fn every_number_of_the_compressor_stands_once_in_its_window(cx: &mut TestAppContext) {
         const TEST: &str = "effect_panel::dynamics::compressor::tests::every_number_of_the_compressor_stands_once_in_its_window";
-        let looks = [
-            Look::default(),
-            Look {
-                values: &[(FILTER, 1.)],
-                ..Look::default()
-            },
-        ];
-        homes::every_number_has_one_home(TEST, DEVICE, &COMPRESSOR, &looks, cx);
+        homes::every_number_has_one_home(TEST, DEVICE, &COMPRESSOR, &looks(), cx);
+    }
+
+    #[gpui::test]
+    fn nothing_of_the_compressor_vanishes_without_retina(cx: &mut TestAppContext) {
+        homes::nothing_vanishes_without_retina(DEVICE, &COMPRESSOR, &looks(), cx);
     }
 
     /// The window of a test has no font. So a Latin letter counts as 0.6 of the size, which is more
