@@ -12,8 +12,11 @@ use crate::widgets::parameters::ms;
 use gpui::{FontWeight, SharedString, Stateful};
 use instrument::named;
 use instrument::waveform::slices::Way;
+use moss_project_model::slice_set;
 use moss_project_session::LoopWay;
 use parts::look::{DIM, INK, choice, datum, own_choice, sign_tabs, switch, tabs};
+use parts::notes::key_name;
+use std::collections::{HashMap, HashSet};
 
 /// A field or a button that has nothing to do here, and the same for a knob.
 const STILL: f32 = 0.45;
@@ -115,44 +118,76 @@ pub(super) fn listen(panel: &mut Panel, zone: ZoneId, cx: &mut Context<Panel>) {
     cx.emit(PanelEvent::Preview(zone, !was_held));
 }
 
-/// The samples of the list: the first recording of each that takes turns, and each file once if it
-/// is cut into slices.
-pub(super) fn listed(data: &PanelData, is_slicing: bool) -> Vec<&ZoneView> {
-    let mut all: Vec<&ZoneView> = Vec::new();
-    for view in &data.zones {
-        if !is_slicing || all.iter().all(|known| known.zone.file != view.zone.file) {
-            all.push(view);
-        }
+/// Opens the sample and plays it to its end. A Classic loop needs the Play button.
+pub(super) fn audition(panel: &mut Panel, id: ZoneId, cx: &mut Context<Panel>) {
+    let Some(view) = panel.data.zones.iter().find(|view| view.id == id) else {
+        return;
+    };
+    let loops = panel.value(MODE, cx) == CLASSIC && view.zone.sustain.is_some();
+    cuts::open(panel, id, cx);
+    panel.selection.held = None;
+    cx.emit(PanelEvent::StopSample(panel.data.slot));
+    if !loops {
+        cx.emit(PanelEvent::Preview(id, true));
     }
-    all
+}
+
+/// One line per zone or slice set, and which line contains the open zone.
+pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<&ZoneView>, usize) {
+    let mut all = Vec::new();
+    let mut seen = HashSet::new();
+    let mut chosen = 0;
+    for view in &data.zones {
+        if seen.contains(&view.id) {
+            continue;
+        }
+        if view.id == first {
+            chosen = all.len();
+        }
+        if is_slicing && view.turn_of.is_none() {
+            for (id, _) in slice_set(view.id, cuts::file_zones(data, view.zone.file)) {
+                seen.insert(id);
+                if id == first {
+                    chosen = all.len();
+                }
+            }
+        }
+        all.push(view);
+    }
+    (all, chosen)
+}
+
+fn names(all: &[&ZoneView]) -> Vec<SharedString> {
+    let mut counts = HashMap::new();
+    for view in all {
+        *counts.entry(view.name.as_str()).or_insert(0) += 1;
+    }
+    all.iter()
+        .map(|view| {
+            if counts[view.name.as_str()] > 1 {
+                format!("{}  {}", view.name, key_name(view.zone.root)).into()
+            } else {
+                view.name.clone().into()
+            }
+        })
+        .collect()
 }
 
 fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
     let is_slicing = panel.value(MODE, cx) == SLICE;
-    let all = listed(&panel.data, is_slicing);
-    let first = view.turn_of.unwrap_or(view.id);
-    let parent = panel.data.zones.iter().find(|known| known.id == first);
-    let file = parent.unwrap_or(view).zone.file;
-    let is_here = |known: &&ZoneView| match is_slicing {
-        true => known.zone.file == file,
-        false => known.id == first,
+    let (all, chosen) = listed(&panel.data, is_slicing, view.turn_of.unwrap_or(view.id));
+    let names = names(&all);
+    let now = if view.turn_of.is_some() && &*names[chosen] == all[chosen].name.as_str() {
+        view.name.clone().into()
+    } else {
+        names[chosen].clone()
     };
-    let chosen = all.iter().position(is_here).unwrap_or(0);
-    let names = all.iter().map(|view| view.name.clone().into()).collect();
     let ids: Vec<_> = all.iter().map(|view| view.id).collect();
     let (n, count) = (chosen + 1, all.len());
     let also: SharedString = t!("{n} of {count}", n, count).into();
     let choose = move |panel: &mut Panel, item: usize, cx: &mut Context<Panel>| {
-        let id = ids[item];
-        if panel.data.zones.iter().any(|view| view.id == id) {
-            let open = panel.open;
-            panel.show(
-                Open {
-                    chosen: Some(id.raw()),
-                    ..open
-                },
-                cx,
-            );
+        if let Some(id) = ids.get(item).copied() {
+            audition(panel, id, cx);
         }
     };
     let list = own_choice(
@@ -160,8 +195,7 @@ fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
         "sample",
         n!("Sample"),
         names,
-        // One of its recordings that take turns can be open.
-        (chosen, view.name.clone().into(), Some(also)),
+        (chosen, now, Some(also)),
         choose,
         cx,
     );

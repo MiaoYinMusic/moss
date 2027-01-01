@@ -6,7 +6,7 @@ use super::cuts::{
 use super::ends_tests::{escape, grip};
 use super::tests::{Stand, let_go, paint, place, pull};
 use super::*;
-use crate::effect_panel::tests::{center, click};
+use crate::effect_panel::tests::{center, click, double};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::SliceEdit::{self, *};
 use moss_project_model::{MIN_SLICE, SliceMapping};
@@ -256,6 +256,99 @@ fn the_arrows_go_through_the_slices(cx: &mut TestAppContext) {
         assert_eq!(stand.open(cx).chosen, Some(slice(n).raw()));
     }
     assert!(place(cx, "first-slice").is_some());
+}
+
+#[gpui::test]
+fn a_gap_leaves_both_sets_of_slices_openable(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 7);
+    stand.change(cx, |data| {
+        data.zones.remove(8);
+    });
+    let panel = stand.panel(cx);
+    cx.update(|w, cx| panel.update(cx, |panel, cx| ends::focus(panel, BORDER, w, cx)));
+    for (key, id) in [("right", slice(9)), ("left", slice(7))] {
+        paint(cx);
+        cx.simulate_keystrokes(key);
+        assert_eq!(stand.open(cx).chosen, Some(id.raw()));
+    }
+    assert!(stand.told().is_empty());
+
+    let wave = place(cx, "wave").unwrap();
+    let at = |slice: f32| {
+        point(
+            wave.left() + wave.size.width * (slice / 16.),
+            wave.bottom() - px(40.),
+        )
+    };
+    cx.simulate_click(at(9.5), Modifiers::none());
+    assert_eq!(stand.open(cx).chosen, Some(slice(9).raw()));
+    assert_eq!(
+        stand.told(),
+        [
+            PanelEvent::StopSample(stand.data.slot),
+            PanelEvent::Preview(slice(9), true),
+        ]
+    );
+    paint(cx);
+    click(cx, "sample");
+    paint(cx);
+    assert!(place(cx, "option-0").is_some());
+    assert!(place(cx, "option-1").is_some());
+    assert!(place(cx, "option-2").is_none());
+    let names = family::homes::said(cx);
+    assert!(names.contains("Dusty Break 92  C1"));
+    assert!(names.contains("Dusty Break 92  A1"));
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(slice(9).raw()));
+    stand.told();
+    cx.simulate_click(at(8.25), Modifiers::none());
+    assert_eq!(stand.open(cx).chosen, Some(slice(7).raw()));
+    assert!(stand.told().is_empty());
+}
+
+#[gpui::test]
+fn the_arrows_reach_overlapping_slices_with_the_same_start(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 0);
+    stand.change(cx, |data| {
+        data.zones.truncate(4);
+        data.zones[1].zone.start = 0;
+        data.zones[2].zone.start = 0;
+        data.zones[2].zone.end = 2 * HIT;
+        // File order is by bounds and ID even when the list of zones comes in another order.
+        data.zones.swap(1, 2);
+    });
+    stand.show(cx, example::open(1));
+    let panel = stand.panel(cx);
+    cx.update(|w, cx| panel.update(cx, |panel, cx| ends::focus(panel, BORDER, w, cx)));
+    for (key, id) in [
+        ("right", 1),
+        ("right", 2),
+        ("right", 3),
+        ("right", 3),
+        ("left", 2),
+        ("left", 1),
+        ("left", 0),
+        ("left", 0),
+    ] {
+        paint(cx);
+        cx.simulate_keystrokes(key);
+        assert_eq!(stand.open(cx).chosen, Some(slice(id).raw()));
+    }
+    assert!(stand.told().is_empty());
+    stand.show(cx, example::open(slice(2).raw()));
+    give(&stand, &[(CUT_BY, BY_PARTS)], cx);
+    stand.told();
+    // All three zones begin here. The open set gets the click first.
+    panel.update(cx, |panel, cx| cuts::press(panel, HIT as f64 / 2., cx));
+    assert_eq!(stand.open(cx).chosen, Some(slice(2).raw()));
+    assert_eq!(
+        stand.told(),
+        [
+            PanelEvent::StopSample(stand.data.slot),
+            PanelEvent::Preview(slice(2), true),
+        ]
+    );
 }
 
 #[gpui::test]
@@ -518,30 +611,36 @@ fn keys_in_no_order_are_custom(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_click_cuts_only_by_hand(cx: &mut TestAppContext) {
+fn a_click_auditions_a_slice_and_only_cuts_the_open_one_by_hand(cx: &mut TestAppContext) {
     let (stand, cx) = sliced(cx, 0);
     let wave = place(cx, "wave").unwrap();
     // In the middle of the seventh slice.
     let at = point(
         wave.left() + wave.size.width * (6.5 / 16.),
-        wave.bottom() - px(8.),
+        wave.bottom() - px(40.),
     );
     cx.simulate_click(at, Modifiers::none());
     paint(cx);
     assert_eq!(stand.open(cx).chosen, Some(slice(6).raw()));
-    let told = edits(stand.told());
-    let [(id, Insert(frame, SliceMapping::Chromatic))] = told[..] else {
+    let audition = [
+        PanelEvent::StopSample(stand.data.slot),
+        PanelEvent::Preview(slice(6), true),
+    ];
+    assert_eq!(stand.told(), audition);
+    cx.simulate_click(at, Modifiers::none());
+    paint(cx);
+    let told = stand.told();
+    let [PanelEvent::Slice(id, Insert(frame, SliceMapping::Chromatic))] = told[..] else {
         panic!("{told:?}");
     };
     assert_eq!(id, slice(6));
     assert!(frame.abs_diff(6 * HIT + HIT / 2) < 150, "{frame}");
     give(&stand, &[(CUT_BY, BY_PARTS)], cx);
     stand.told();
-    let next = at + point(wave.size.width * (1. / 16.), px(0.));
-    cx.simulate_click(next, Modifiers::none());
+    cx.simulate_click(at, Modifiers::none());
     paint(cx);
-    assert_eq!(stand.open(cx).chosen, Some(slice(7).raw()));
-    assert_eq!(stand.told(), []);
+    assert_eq!(stand.open(cx).chosen, Some(slice(6).raw()));
+    assert_eq!(stand.told(), audition);
 }
 
 #[gpui::test]

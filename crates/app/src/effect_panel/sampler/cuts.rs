@@ -11,6 +11,7 @@ use moss_project_model::{FileHash, MIN_SLICE, SliceEdit, SliceMapping, slice_map
 use moss_project_session::{SAMPLE_RATE as FRAMES, SliceBy};
 use parts::notes::key_name;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 pub(super) const CUT_BY: u16 = 60109;
@@ -162,12 +163,18 @@ pub(super) fn is_slicing(shown: &Shown) -> bool {
     shown.values.get(&MODE) == Some(&SLICE)
 }
 
+pub(super) fn file_zones(data: &PanelData, file: FileHash) -> impl Iterator<Item = Piece> + '_ {
+    data.zones
+        .iter()
+        .filter(move |view| view.turn_of.is_none() && view.zone.file == file)
+        .map(|view| (view.id, view.zone))
+}
+
 /// The slices of its file in turn, as the song has them. Outside of the mode Slice each sample
 /// stands alone.
 pub(super) fn set_of(shown: &Shown, view: &ZoneView) -> Vec<Piece> {
-    let all = shown.data.zones.iter().map(|view| (view.id, view.zone));
     let set = match is_slicing(shown) && view.turn_of.is_none() {
-        true => slice_set(view.id, all),
+        true => slice_set(view.id, file_zones(shown.data, view.zone.file)),
         false => Vec::new(),
     };
     if set.is_empty() {
@@ -323,6 +330,8 @@ pub(super) fn let_go(own: &Sounding, numbers: &BTreeMap<u16, f64>, shown: &Shown
 /// The slices as the hand has them now.
 pub(super) struct Slices {
     pub all: Vec<Piece>,
+    /// Borders of other sets of this file. They have no grips.
+    pub outside: Vec<u64>,
     /// Which of them is open.
     pub chosen: usize,
     /// See [`Cutting::goes`].
@@ -337,6 +346,13 @@ impl Slices {
             return None;
         }
         let mut all = set_of(shown, view);
+        let ids: HashSet<_> = all.iter().map(|piece| piece.0).collect();
+        let mut outside: Vec<_> = file_zones(shown.data, view.zone.file)
+            .filter(|(id, _)| !ids.contains(id))
+            .flat_map(|(_, zone)| [zone.start, zone.end])
+            .collect();
+        outside.sort_unstable();
+        outside.dedup();
         let mut chosen = place(&all, view.id);
         match turned {
             Turned::Zone(id, zone) => {
@@ -359,19 +375,26 @@ impl Slices {
             _ => {}
         }
         let goes = shown.own::<Sounding>().cutting.goes.get();
-        Some(Self { all, chosen, goes })
+        Some(Self {
+            all,
+            outside,
+            chosen,
+            goes,
+        })
     }
 
     /// From the beginning of the first one to the end of the last one.
     pub fn ends(&self) -> (u64, u64) {
         (self.all[0].1.start, self.all[self.all.len() - 1].1.end)
     }
+}
 
-    /// The one that has this frame, or the nearest.
-    fn at(&self, frame: u64) -> usize {
-        let after = self.all.partition_point(|piece| piece.1.start <= frame);
-        after.saturating_sub(1)
-    }
+fn order((id, zone): Piece) -> (u64, u64, ZoneId) {
+    (zone.start, zone.end, id)
+}
+
+fn contains((_, zone): Piece, frame: u64) -> bool {
+    (zone.start..zone.end).contains(&frame)
 }
 
 fn slide(all: &mut [Piece], at: usize, edit: &SliceEdit) {
@@ -390,14 +413,23 @@ fn slide(all: &mut [Piece], at: usize, edit: &SliceEdit) {
     }
 }
 
-/// Opens another slice of the file. Returns false if there is none.
+/// Steps through the file when a slice is open, stopping at either end.
 pub(super) fn open_beside(panel: &mut Panel, way: i8, cx: &mut Context<Panel>) -> bool {
-    let Some(slices) = slices(panel, cx) else {
+    let Some(view) = sample(&panel.data, panel.open)
+        .filter(|view| view.turn_of.is_none() && panel.value(MODE, cx) == SLICE)
+    else {
         return false;
     };
-    let last = slices.all.len() - 1;
-    let next = slices.chosen.saturating_add_signed(way.into()).min(last);
-    open(panel, slices.all[next].0, cx);
+    let here = order((view.id, view.zone));
+    let all = file_zones(&panel.data, view.zone.file).map(order);
+    let next = if way < 0 {
+        all.filter(|place| *place < here).max()
+    } else {
+        all.filter(|place| *place > here).min()
+    };
+    if let Some((_, _, id)) = next {
+        open(panel, id, cx);
+    }
     true
 }
 
@@ -427,21 +459,45 @@ pub(super) fn join(panel: &mut Panel, cx: &mut Context<Panel>) {
     cx.emit(PanelEvent::Slice(right, SliceEdit::Join));
 }
 
-/// A press on the wave opens the slice there. If one cuts by hand, it cuts it there.
+/// A press auditions the slice there. It can cut only the slice that was already open.
 pub(super) fn press(panel: &mut Panel, frame: f64, cx: &mut Context<Panel>) {
     let Some(slices) = slices(panel, cx) else {
         return;
     };
     let frame = frame.max(0.).round() as u64;
-    let (id, zone) = slices.all[slices.at(frame)];
-    open(panel, id, cx);
+    let chosen = slices.all[slices.chosen];
+    let all = || file_zones(&panel.data, chosen.1.file);
+    let piece = slices
+        .all
+        .iter()
+        .copied()
+        .find(|piece| contains(*piece, frame));
+    let piece = piece.or_else(|| {
+        all()
+            .filter(|piece| contains(*piece, frame))
+            .min_by_key(|piece| order(*piece))
+    });
+    let Some((id, zone)) = piece else {
+        let nearest = all().min_by_key(|piece| {
+            let (_, zone) = *piece;
+            let distance = frame.abs_diff(frame.clamp(zone.start, zone.end));
+            (distance, order(*piece))
+        });
+        if let Some((id, _)) = nearest {
+            open(panel, id, cx);
+        }
+        return;
+    };
     let cuts = WAYS.get(panel.numbers(cx).value(CUT_BY) as usize) == Some(&Way::Manual);
     let room = zone.start + MIN_SLICE..=zone.end.saturating_sub(MIN_SLICE);
-    if cuts && room.contains(&frame) {
+    if id == chosen.0 && cuts && room.contains(&frame) {
+        open(panel, id, cx);
         let order = panel.numbers(cx).value(ORDER) as usize;
         let map = ORDERS.get(order).copied().unwrap_or_default();
         panel.tell(cx, |own: &mut Sounding| own.cutting.is_by_hand());
         cx.emit(PanelEvent::Slice(id, SliceEdit::Insert(frame, map)));
+    } else {
+        stage::audition(panel, id, cx);
     }
 }
 

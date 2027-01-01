@@ -580,7 +580,7 @@ fn the_list_of_samples_names_what_it_opens(cx: &mut TestAppContext) {
     click(cx, "option-7");
     assert_eq!(stand.open(cx).chosen, Some(8));
     assert!(!homes::said(cx).contains("Felt Piano F3 mf 2"));
-    // Cut into slices, the list has each file once.
+    // In Slice, a recording that takes turns still points to its zone in the list.
     stand.change(cx, |data| {
         data.values.insert(MODE, SLICE);
     });
@@ -1184,7 +1184,7 @@ fn a_new_sample_is_open_at_once(cx: &mut TestAppContext) {
 fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
     let ids = |stand: &Stand, is_slicing| {
-        let all = stage::listed(&stand.data, is_slicing);
+        let (all, _) = stage::listed(&stand.data, is_slicing, ZoneId::from_raw(1));
         all.iter().map(|view| view.id.raw()).collect::<Vec<_>>()
     };
     assert_eq!(ids(&stand, false), [1, 2, 3, 4, 5, 6]);
@@ -1200,12 +1200,71 @@ fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
     // Three slices of one file.
     let file = stand.data.zones[0].zone.file;
     stand.change(cx, |data| {
-        for view in &mut data.zones[..3] {
+        for (n, view) in data.zones[..3].iter_mut().enumerate() {
             view.zone.file = file;
+            view.zone.start = n as u64 * 10_000;
+            view.zone.end = view.zone.start + 10_000;
         }
         data.values.insert(MODE, SLICE);
     });
     assert_eq!(ids(&stand, true), [1, 4, 5, 6]);
+}
+
+#[gpui::test]
+fn the_sample_list_plays_each_choice_until_the_next_one(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let slot = stand.data.slot;
+    let choose = |stand: &Stand, line, zone, cx: &mut VisualTestContext| {
+        click(cx, "sample");
+        paint(cx);
+        let at = center(cx, line);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        assert_eq!(stand.open(cx).chosen, Some(zone));
+        let events = stand.told();
+        let_go(cx, at);
+        assert!(
+            stand.told().is_empty(),
+            "mouse up must leave the sample playing"
+        );
+        events
+    };
+    let preview = |id| {
+        [
+            PanelEvent::StopSample(slot),
+            PanelEvent::Preview(ZoneId::from_raw(id), true),
+        ]
+    };
+    stand.told();
+    assert_eq!(choose(&stand, "option-0", 1, cx), preview(1));
+    assert_eq!(choose(&stand, "option-2", 3, cx), preview(3));
+    assert_eq!(choose(&stand, "option-2", 3, cx), preview(3));
+    assert_eq!(
+        choose(&stand, "option-1", 2, cx),
+        [PanelEvent::StopSample(slot)]
+    );
+    stand.set(cx, &[(MODE, ONE_SHOT)]);
+    assert_eq!(choose(&stand, "option-1", 2, cx), preview(2));
+}
+
+#[gpui::test]
+fn slices_with_one_name_show_their_keys_in_the_field_and_list(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::slices);
+    stand.set(cx, &[(MODE, ONE_SHOT)]);
+    stand.show(cx, example::open(1));
+    let (listed, chosen) = stage::listed(&stand.data, false, ZoneId::from_raw(1));
+    assert_eq!((listed.len(), chosen), (16, 0));
+    assert!(homes::said(cx).contains("Dusty Break 92  C1"));
+    click(cx, "sample");
+    paint(cx);
+    let said = homes::said(cx);
+    assert!(said.contains("Dusty Break 92  C1"));
+    assert!(said.contains("Dusty Break 92  E1"));
+    click(cx, "option-4");
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(5));
+    assert!(homes::said(cx).contains("Dusty Break 92  E1"));
 }
 
 #[gpui::test]
