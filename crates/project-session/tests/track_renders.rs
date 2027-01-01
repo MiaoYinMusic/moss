@@ -693,7 +693,7 @@ fn ask_for(anna: &mut Rig, track: TrackId) -> String {
     anna.notices()[count..].last().cloned().unwrap()
 }
 
-fn a_damaged_side_chain(has_older_print: bool) -> (Rig, (TrackId, ClipId), (TrackId, ClipId)) {
+fn bass_steered_by_kick() -> (Rig, (TrackId, ClipId), (TrackId, ClipId), SlotId) {
     let mut anna = Rig::new("Anna");
     let (bass, bass_clip) = sing(&mut anna, 1);
     let (kick, kick_clip) = sing_frames(&mut anna, 48_000);
@@ -707,7 +707,11 @@ fn a_damaged_side_chain(has_older_print: bool) -> (Rig, (TrackId, ClipId), (Trac
         e.set_side_chain(&[gate], Some(kick))
     })
     .unwrap();
+    (anna, (bass, bass_clip), (kick, kick_clip), eq)
+}
 
+fn a_damaged_side_chain(has_older_print: bool) -> (Rig, (TrackId, ClipId), (TrackId, ClipId)) {
+    let (mut anna, bass, (kick, kick_clip), eq) = bass_steered_by_kick();
     if has_older_print {
         let knob = Automated::Knob(eq, EqBand::of(2).frequency);
         let end = anna.project().passages(kick)[0].end;
@@ -735,7 +739,7 @@ fn a_damaged_side_chain(has_older_print: bool) -> (Rig, (TrackId, ClipId), (Trac
     anna.until("the damaged recording is found", |s| {
         s.file_state(file) == FileState::Damaged
     });
-    (anna, (bass, bass_clip), (kick, kick_clip))
+    (anna, bass, (kick, kick_clip))
 }
 
 fn check_render_with_a_damaged_side_chain(has_older_print: bool) {
@@ -800,6 +804,23 @@ fn render_for_others_names_the_side_chain_after_rendering_other_regions() {
     assert_eq!(
         said,
         "Choose Track > Render Track for Others on “Kick” before rendering “Bass”."
+    );
+}
+
+#[test]
+fn render_for_others_waits_while_its_side_chain_is_being_rendered() {
+    let (mut anna, (bass, _), (kick, _), _) = bass_steered_by_kick();
+    let count = anna.notices().len();
+    anna.render_track(kick).unwrap();
+    anna.render_track(bass).unwrap();
+    anna.until("both are rendered", |anna| anna.jobs().is_empty());
+    assert_eq!(
+        anna.notices()[count..],
+        [
+            "Waiting for the render or effect print of “Kick” to print “Bass” with its side chain.",
+            "“Kick” is rendered.",
+            "“Bass” is rendered."
+        ]
     );
 }
 
