@@ -116,7 +116,7 @@ impl Keys {
                         face(&mut faces, rect, [0x121514; 2]);
                     }
                     let outlines = outlines.get_or_insert_with(PathBuilder::fill);
-                    edge(outlines, rect, px(0.75));
+                    edge(outlines, rect, px(1.));
                 }
                 if marks.edges.contains(&key) {
                     let edges = edges.get_or_insert_with(PathBuilder::fill);
@@ -613,6 +613,7 @@ pub(in crate::effect_panel) fn ticks_note(ticks: f64, bpm: f64) -> Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect_panel::drawing;
 
     fn bounds(width: f32) -> Rect {
         Rect::new(point(px(13.), px(9.)), size(px(width), px(24.)))
@@ -698,6 +699,23 @@ mod tests {
         assert!(!has(&outside, 64, Look::Asleep, 0.));
 
         assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
+    }
+
+    /// Also on a display that has one pixel for a point.
+    #[test]
+    fn an_outline_is_a_whole_pixel_wide() {
+        let keys = Keys { from: 60, count: 1 };
+        let b = bounds(40.);
+        let marks = Marks {
+            range: Some((72, 84)),
+            ..Marks::default()
+        };
+        let outline = keys.draw(b, &marks, true);
+        let rect = keys.place(b, 60).unwrap();
+        let inner = drawing::places(&outline[0]).into_iter().map(|at| at.x);
+        let inner = inner.filter(|x| *x > rect.left() && *x < rect.center().x);
+        let inner = inner.reduce(Pixels::min).unwrap();
+        assert!(inner - rect.left() >= px(1.), "{inner:?}");
     }
 
     #[test]

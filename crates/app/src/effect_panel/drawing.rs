@@ -240,23 +240,24 @@ pub(super) fn surface_and_line(line: &[Pos], b: Rect, color: Hsla) -> Vec<Shape>
         .collect()
 }
 
+/// Where the pieces of a shape begin. GPUI shows them only as a text.
+#[cfg(test)]
+pub(super) fn places(shape: &Shape) -> Vec<Pos> {
+    let text = format!("{:?}", shape.0);
+    let pieces = text.split("p0: Point { x: ").skip(1);
+    let place = |piece: &str| {
+        let (x, rest) = piece.split_once(", y: ")?;
+        let (y, _) = rest.split_once(' ')?;
+        Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
+    };
+    pieces.filter_map(place).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::effect_panel::wave::envelope_for_test;
     use crate::widgets::envelope::Handle;
-
-    /// Where the pieces of a shape begin. GPUI shows them only as a text.
-    fn places(shape: &Shape) -> Vec<Pos> {
-        let text = format!("{:?}", shape.0);
-        let pieces = text.split("p0: Point { x: ").skip(1);
-        let place = |piece: &str| {
-            let (x, rest) = piece.split_once(", y: ")?;
-            let (y, _) = rest.split_once(' ')?;
-            Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
-        };
-        pieces.filter_map(place).collect()
-    }
 
     #[test]
     fn the_colors_below_a_low_line_go_as_far_as_those_below_a_high_one() {
