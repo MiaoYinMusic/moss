@@ -856,6 +856,35 @@ fn hit_analysis_waits_inside_the_job() {
 }
 
 #[test]
+fn a_hit_is_measured_on_the_side_of_a_cut_where_it_is_loudest() {
+    for (at_the_start, reversed) in [(false, false), (true, false), (true, true)] {
+        let mut s = Rig::new("Anna");
+        let (whole, found) = s.import_growing_hits(&[27_024, 51_024]);
+        let hit = found.transients[1];
+        // Up to 0.2.14, Moss has sliced at the loudest moment.
+        let cut = if at_the_start { hit.frame } else { hit.loudest };
+        let cuts = [cut as i64, 60_000];
+        let pieces = s.edit(|e| e.slice_clip(whole, &cuts)).unwrap();
+        if reversed {
+            s.edit(|e| e.set_region_reverse(&pieces[1..2], true))
+                .unwrap();
+        }
+        let mut d = ActionRunner::new("Band");
+        d.look(&s, &Pointing::default());
+        for region in ["r1", "r2"] {
+            let question = json!({"do":"measure","region":region,"each":"hit"});
+            let answer = job(&mut d, &mut s, question);
+            let rows = answer["rows"].as_array().map(Vec::len);
+            assert_eq!(
+                rows,
+                Some(1),
+                "{region}, {at_the_start}, {reversed}: {answer}"
+            );
+        }
+    }
+}
+
+#[test]
 fn starting_playback_in_the_middle_chases_the_held_chord() {
     let (_, mut s) = chord();
     let duration = std::time::Duration::from_millis(200);

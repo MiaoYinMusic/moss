@@ -155,19 +155,26 @@ impl AudioRegion {
         &all[start.min(end)..end]
     }
 
-    /// The hits that are heard in this part of the region.
-    fn hits(
-        &self,
-        map: &FlexMap,
+    /// The hits that are heard in this part of the region. A marker on an attack is its place: up
+    /// to 0.2.14, Moss has put it on the loudest moment.
+    fn hits<'a>(
+        &'a self,
+        map: &'a FlexMap,
         part: (f64, f64),
-    ) -> impl DoubleEndedIterator<Item = i64> + use<'_> {
+    ) -> impl DoubleEndedIterator<Item = i64> + use<'a> {
         let analysis = self.analysis.as_ref();
         let all = analysis.map_or(&[][..], |analysis| &analysis.transients);
         let (from, to) = self.inside(part);
         let (from, to) = (map.frame_at(from), map.frame_at(to));
         let start = all.partition_point(|hit| hit.frame as f64 <= from);
         let end = all.partition_point(|hit| (hit.frame as f64) < to);
-        all[start.min(end)..end].iter().map(|hit| hit.frame as i64)
+        all[start.min(end)..end].iter().map(|hit| {
+            let (frame, loudest) = (hit.frame as i64, hit.loudest as i64);
+            let points = map.points();
+            let next = points.get(points.partition_point(|point| point.frame < frame));
+            let marker = next.filter(|point| point.frame <= loudest);
+            marker.map_or(frame, |point| point.frame)
+        })
     }
 
     fn inside(&self, (from, to): (f64, f64)) -> (f64, f64) {

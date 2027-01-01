@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{MediaError, Peaks, Sound, Store};
 use moss_project_model::{
-    FileHash, FlexMode, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
+    Clip, FileHash, FlexMode, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
 };
 use moss_time_stretch::{Method, Point, Transient};
 
@@ -62,6 +62,26 @@ pub struct Analysis {
     pub transients: Vec<Transient>,
     /// The mode that suits this sound.
     pub mode: FlexMode,
+}
+
+impl Analysis {
+    /// Where the attacks of the whole file begin for this region, and how strong they are. If one
+    /// of its edges cuts through an attack, the loudest moment counts, so only one side has it. Up
+    /// to 0.2.14, Moss has cut regions there, and they keep their first hit.
+    pub fn hits_for(
+        &self,
+        project: &Project,
+        clip: &Clip,
+    ) -> impl Iterator<Item = (i64, f64)> + use<'_> {
+        let edges = project.flex_edges(clip);
+        let (first, last) = edges.map_or((0, i64::MAX), |(a, b)| (a.frame, b.frame));
+        self.transients.iter().map(move |hit| {
+            let (frame, loudest) = (hit.frame as i64, hit.loudest as i64);
+            let is_whole = first <= frame && loudest < last;
+            let at = if is_whole { frame } else { loudest };
+            (at, f64::from(hit.strength))
+        })
+    }
 }
 
 enum Stretch {
