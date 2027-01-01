@@ -1,14 +1,67 @@
-//! The resting looks of the Velocity window for `--capture`.
+//! The factory, playing and editing states of Velocity for `--capture`.
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare};
-use midi::bench::Bench;
+use gpui::{MouseButton, MouseUpEvent, PlatformInput};
+use midi::bench::{Bench, drag, held};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Velocity);
 const PLAIN: FamilyCapture = prepared(|panels, data, cx| softer(panels, data, &[], cx));
+// Curve 47 and 48 give the same height. Approaching from above chooses 48.
+const BEFORE: FamilyCapture = prepared(|p, d, cx| softer(p, d, &[(CURVE, 60.)], cx));
 
 pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-velocity", PLAIN),
+    (
+        "effect-velocity-playing",
+        prepared(|p, d, cx| play(p, d, &[], 4., cx)),
+    ),
+    (
+        "effect-velocity-last",
+        prepared(|p, d, cx| play(p, d, &[], 4.5, cx)),
+    ),
+    (
+        "effect-velocity-chord",
+        prepared(|p, d, cx| {
+            let slot = d.slot;
+            let mut bench = show(p, d, ("Softer Touch", &[(KEY_TRACK, 64.)]), cx);
+            bench.notes = [(60, 84), (64, 73), (67, 94)]
+                .map(|(key, velocity)| PlayNote {
+                    velocity,
+                    ..held(key, 0., 2.)
+                })
+                .into();
+            bench.play_to(0.5);
+            p.hear(slot, &bench.news(), cx);
+        }),
+    ),
+    ("effect-velocity-before", BEFORE),
+    (
+        "effect-velocity-pulled",
+        FamilyCapture {
+            input: Some(|p, w, cx| pull(p, w, cx, false)),
+            ..BEFORE
+        },
+    ),
+    (
+        "effect-velocity-after",
+        FamilyCapture {
+            input: Some(|p, w, cx| pull(p, w, cx, true)),
+            ..BEFORE
+        },
+    ),
+    (
+        "effect-velocity-crossed",
+        prepared(|p, d, cx| softer(p, d, &[(MINIMUM, 90.), (MAXIMUM, 40.)], cx)),
+    ),
+    (
+        "effect-velocity-close",
+        prepared(|p, d, cx| softer(p, d, &[(MINIMUM, 60.), (MAXIMUM, 70.)], cx)),
+    ),
+    (
+        "effect-velocity-pass-playing",
+        prepared(|p, d, cx| play(p, d, &[(HIGH, 48.)], 4., cx)),
+    ),
     (
         "effect-velocity-new",
         prepared(|panels, data, cx| {
@@ -98,6 +151,72 @@ fn show(
 
 fn softer(panels: &mut Panels, data: PanelData, own: &[(u16, f64)], cx: &mut Context<Panels>) {
     show(panels, data, ("Softer Touch", own), cx);
+}
+
+fn play(
+    panels: &mut Panels,
+    data: PanelData,
+    own: &[(u16, f64)],
+    beat: f64,
+    cx: &mut Context<Panels>,
+) {
+    let slot = data.slot;
+    let mut bench = show(panels, data, ("Softer Touch", own), cx);
+    let inputs = [
+        56, 118, 45, 96, 31, 60, 81, 121, 40, 66, 92, 106, 37, 68, 24, 84,
+    ];
+    bench.notes = inputs
+        .into_iter()
+        .enumerate()
+        .map(|(n, velocity)| {
+            let from = n as f64 * 0.25;
+            let duration = if n + 1 == inputs.len() { 0.5 } else { 0.125 };
+            PlayNote {
+                velocity,
+                ..held(60, from, from + duration)
+            }
+        })
+        .collect();
+    bench.play_to(beat);
+    panels.hear(slot, &bench.news(), cx);
+}
+
+fn pull(panels: &Entity<Panels>, w: &mut Window, cx: &mut App, released: bool) {
+    let window = panels.read(cx).get(1).expect("the window");
+    let panel = window.panel.read(cx);
+    let mut values = panel.parameters.read(cx).values().clone();
+    let key = panel.own::<Velocity>(cx).shown_key(true);
+    let at = |values: &BTreeMap<u16, f64>| pictures::velocity_y(touch(values, key, 64));
+    let before = at(&values);
+    let mut bench = Bench::new(MidiEffect::Velocity, &[]);
+    bench.values.clone_from(&values);
+    values.insert(CURVE, 48.);
+    let after = at(&values);
+    let x = pictures::curve_x(64);
+    cx.subscribe(panels, move |panels, event, cx| {
+        if let PanelEvent::Turn { knobs, .. } = event {
+            bench.values.extend(knobs.iter().copied());
+            panels.update(cx, |panels, cx| panels.hear(1, &bench.news(), cx));
+        }
+    })
+    .detach();
+    drag(panels, &[(x, before), (x, after)], w, cx);
+    if released {
+        let origin = panels
+            .read(cx)
+            .get(1)
+            .and_then(|window| window.origin)
+            .expect("the window has a place");
+        let event = MouseUpEvent {
+            position: origin + point(px(x), px(after)),
+            button: MouseButton::Left,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        w.dispatch_event(PlatformInput::MouseUp(event), cx);
+        w.refresh();
+        w.draw(cx).clear(cx);
+    }
 }
 
 fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {

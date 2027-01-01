@@ -2677,9 +2677,6 @@ msgstr "加入了服务器的人都能打开这个项目。"
 msgid "Example"
 msgstr "示例"
 
-msgid "Example input and output velocities"
-msgstr "示例的输入和输出力度"
-
 msgid "Exit"
 msgstr "退出"
 
@@ -3548,6 +3545,9 @@ msgstr "输入监听"
 
 msgid "Input Monitoring ({key})"
 msgstr "输入监听（{key}）"
+
+msgid "Input and output velocities"
+msgstr "输入和输出力度"
 
 msgid "Input monitoring was muted after a second at full level. Turn down the gain, then switch I or R of the track off and on again."
 msgstr "输入信号满电平超过一秒，输入监听已静音。请调低增益，然后将轨道的 I 或 R 关闭再打开。"

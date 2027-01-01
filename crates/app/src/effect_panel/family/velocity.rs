@@ -1,4 +1,4 @@
-//! Velocity at rest: the strikes and the transfer curve that the MIDI player gives.
+//! Velocity shows what each strike becomes and puts the transfer curve in the hand.
 
 use super::*;
 use live::{Picture, Wants};
@@ -6,8 +6,11 @@ use look::{Ring::*, Slot, signal};
 use moss_project_model::{MidiChain, MidiEffect, PlayNote, Ticks, touch};
 use parts::notes::{example_key, range_card, range_picture};
 use parts::says::say_off;
+use parts::strikes::{Down, State, Strikes};
 use parts::{Frame, heading, placed};
 use sketch::{Ink, Sketch};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 #[cfg(feature = "capture")]
@@ -27,6 +30,7 @@ const CENTER: u16 = 4322;
 const LOW: u16 = 4323;
 const HIGH: u16 = 4324;
 const RANGE: [u16; 2] = [LOW, HIGH];
+const KEPT: usize = 16;
 
 fn number(values: &BTreeMap<u16, f64>, id: u16) -> i32 {
     let knob = MidiEffect::Velocity
@@ -45,7 +49,7 @@ pub(in crate::effect_panel) const VELOCITY: Family = Family {
     sizes: |_| &[LAYOUT],
     title: |_, _, _| Vec::new(),
     aside: |_| None,
-    stage: |_, _, _| pictures::description(),
+    stage,
     cards,
     notes,
     live: || Box::new(Velocity::default()),
@@ -61,85 +65,71 @@ struct Pair {
     inside: bool,
 }
 
-#[derive(Default)]
-struct Touches {
-    pairs: Vec<Pair>,
-    /// Input and output at the key of the last pair.
-    curve: Vec<(u8, u8)>,
+fn key_range(values: &BTreeMap<u16, f64>) -> std::ops::RangeInclusive<u8> {
+    let [low, high] = RANGE.map(|id| number(values, id) as u8);
+    low..=high
 }
 
-impl Touches {
-    fn of(heard: &BTreeMap<u16, f64>) -> Self {
-        const STRIKES: [u8; 16] = [
-            106, 37, 68, 24, 84, 56, 118, 45, 96, 31, 60, 81, 121, 40, 66, 92,
-        ];
-        const OFFSETS: [i16; 16] = [-12, 0, 4, 7, -17, -5, 0, 12, -12, 4, 7, 16, -5, 0, 7, 19];
+fn example(heard: &BTreeMap<u16, f64>) -> Vec<Pair> {
+    const STRIKES: [u8; KEPT] = [
+        106, 37, 68, 24, 84, 56, 118, 45, 96, 31, 60, 81, 121, 40, 66, 92,
+    ];
+    const OFFSETS: [i16; KEPT] = [-12, 0, 4, 7, -17, -5, 0, 12, -12, 4, 7, 16, -5, 0, 7, 19];
 
-        // Nothing but its numbers counts, so the song has no say in it.
-        let chain = MidiChain::alone(MidiEffect::Velocity, heard);
-        let [low, high] = RANGE.map(|id| number(heard, id) as u8);
-        let root = example_key(low, high);
-        let tracks = number(heard, KEY_TRACK) != 0 && low <= high;
-        let key = |offset: i16| {
-            if tracks {
-                (i16::from(root) + offset).clamp(i16::from(low), i16::from(high)) as u8
-            } else {
-                root
+    let range = key_range(heard);
+    let (low, high) = (*range.start(), *range.end());
+    let root = example_key(low, high);
+    let tracks = number(heard, KEY_TRACK) != 0 && low <= high;
+    let key = |offset: i16| {
+        if tracks {
+            (i16::from(root) + offset).clamp(i16::from(low), i16::from(high)) as u8
+        } else {
+            root
+        }
+    };
+    let notes: [PlayNote; KEPT] = std::array::from_fn(|n| {
+        // Leave a gap so two strikes of the same key stay separate.
+        let start = 2 * n as Ticks;
+        PlayNote {
+            start,
+            end: start + 1,
+            key: key(OFFSETS[n]),
+            velocity: STRIKES[n],
+            hold: Default::default(),
+        }
+    });
+    let chain = MidiChain::alone(MidiEffect::Velocity, heard);
+    let mut played = chain.plays(&notes, 2 * KEPT as Ticks);
+    played.sort_by_key(|note| note.start);
+    debug_assert_eq!(notes.len(), played.len());
+    notes
+        .iter()
+        .zip(played)
+        .map(|(input, played)| {
+            debug_assert_eq!((input.start, input.key), (played.start, played.key));
+            Pair {
+                key: input.key,
+                input: input.velocity,
+                output: played.velocity,
+                inside: range.contains(&input.key),
             }
-        };
-        let inputs = OFFSETS.map(key).into_iter().zip(STRIKES);
-        let pairs = Self::play(&chain, inputs, low..=high);
-        let Some(last) = pairs.last() else {
-            return Self::default();
-        };
-        let key = last.key;
-        let all = Self::play(&chain, (1..=127).map(|input| (key, input)), low..=high);
-        let all: Vec<_> = all.iter().map(|pair| (pair.input, pair.output)).collect();
-        let curve = smoothed(&all);
-        Self { pairs, curve }
-    }
+        })
+        .collect()
+}
 
-    /// One note at a time, with a gap so two strikes of the same key stay separate.
-    fn play(
-        chain: &MidiChain,
-        inputs: impl IntoIterator<Item = (u8, u8)>,
-        range: std::ops::RangeInclusive<u8>,
-    ) -> Vec<Pair> {
-        let notes: Vec<_> = inputs
-            .into_iter()
-            .enumerate()
-            .map(|(n, (key, velocity))| {
-                let start = 2 * n as Ticks;
-                PlayNote {
-                    start,
-                    end: start + 1,
-                    key,
-                    velocity,
-                    hold: Default::default(),
-                }
-            })
-            .collect();
-        let until = notes.len() as Ticks * 2;
-        let mut played = chain.clone().plays(&notes, until);
-        played.sort_by_key(|note| note.start);
-        debug_assert_eq!(notes.len(), played.len());
-        notes
-            .iter()
-            .zip(played)
-            .map(|(input, played)| {
-                debug_assert_eq!((input.start, input.key), (played.start, played.key));
-                Pair {
-                    key: input.key,
-                    input: input.velocity,
-                    output: played.velocity,
-                    inside: range.contains(&input.key),
-                }
-            })
-            .collect()
+fn remember(played: &mut Vec<Pair>, group: &mut (Ticks, BTreeSet<u8>), tick: Ticks, pair: Pair) {
+    let (at, keys) = group;
+    // A loop can play the same keys again at the same tick.
+    if *at != tick || keys.contains(&pair.key) {
+        *at = tick;
+        keys.clear();
     }
-
-    fn last(&self) -> Option<Pair> {
-        self.pairs.last().copied()
+    let from = played.len().saturating_sub(keys.len());
+    let after = played[from..].partition_point(|old| old.key < pair.key);
+    keys.insert(pair.key);
+    played.insert(from + after, pair);
+    if played.len() > KEPT {
+        played.remove(0);
     }
 }
 
@@ -166,26 +156,194 @@ fn smoothed(all: &[(u8, u8)]) -> Vec<(u8, u8)> {
     }
     let mut points = vec![all[0]];
     for from in (0..all.len() - 1).step_by(APART) {
-        add(&all[from..=from + APART], &mut points);
+        let piece = &all[from..=from + APART];
+        if let Some(mid) = piece.iter().position(|&(input, _)| input == 64) {
+            // The grip at input 64 belongs on the line even between the usual points.
+            add(&piece[..=mid], &mut points);
+            add(&piece[mid..], &mut points);
+        } else {
+            add(piece, &mut points);
+        }
     }
     points
 }
 
-#[derive(Default)]
+struct Curve {
+    heard: BTreeMap<u16, f64>,
+    key: Option<u8>,
+    points: Rc<[(u8, u8)]>,
+}
+
+impl Curve {
+    fn key(heard: &BTreeMap<u16, f64>, key: u8) -> Option<u8> {
+        let range = key_range(heard);
+        // Outside the range the curve is the diagonal. Inside it the pitch only
+        // matters with Key Track.
+        range.contains(&key).then(|| {
+            if number(heard, KEY_TRACK) == 0 {
+                *range.start()
+            } else {
+                key
+            }
+        })
+    }
+
+    fn new(heard: &BTreeMap<u16, f64>, key: Option<u8>) -> Self {
+        let points: Rc<[(u8, u8)]> = match key {
+            Some(key) => {
+                let all: Vec<_> = (1..=127)
+                    .map(|input| (input, touch(heard, key, input)))
+                    .collect();
+                smoothed(&all).into()
+            }
+            None => Rc::from([(1, 1), (127, 127)]),
+        };
+        Self {
+            heard: heard.clone(),
+            key,
+            points,
+        }
+    }
+}
+
 struct Velocity {
-    /// What the strikes are made of.
-    of: Option<BTreeMap<u16, f64>>,
-    touches: Rc<Touches>,
+    heard: Option<BTreeMap<u16, f64>>,
+    example: Vec<Pair>,
+    played: Vec<Pair>,
+    group: (Ticks, BTreeSet<u8>),
+    strikes: Strikes,
+    curve: RefCell<Option<Curve>>,
+    curve_in_hand: Option<u8>,
+}
+
+impl Default for Velocity {
+    fn default() -> Self {
+        Self {
+            heard: None,
+            example: example(&BTreeMap::new()),
+            played: Vec::with_capacity(KEPT + 1),
+            group: (Ticks::MIN, BTreeSet::new()),
+            strikes: Strikes::new(1),
+            curve: RefCell::new(None),
+            curve_in_hand: None,
+        }
+    }
+}
+
+impl Velocity {
+    fn state(&self, on: bool) -> State {
+        if on {
+            self.strikes.state()
+        } else {
+            State::Example
+        }
+    }
+
+    fn pairs(&self, state: State) -> &[Pair] {
+        match state {
+            State::Example => &self.example,
+            State::Playing | State::LastPlayed => &self.played,
+        }
+    }
+
+    fn keys(&self, state: State) -> Vec<u8> {
+        match state {
+            State::Example => self
+                .example
+                .last()
+                .into_iter()
+                .map(|pair| pair.key)
+                .collect(),
+            State::Playing => {
+                let notes = if self.strikes.held.is_empty() {
+                    &self.strikes.sounds
+                } else {
+                    &self.strikes.held
+                };
+                let mut keys: Vec<_> = notes.iter().map(|note| note.key).collect();
+                keys.sort_unstable();
+                keys
+            }
+            State::LastPlayed => self.group.1.iter().copied().collect(),
+        }
+    }
+
+    fn shown_key(&self, on: bool) -> u8 {
+        self.pairs(self.state(on))
+            .last()
+            .map_or(60, |pair| pair.key)
+    }
+
+    fn curve_key(&self, shown: &Shown) -> u8 {
+        if shown.held == Some(CURVE)
+            && shown.before.is_some()
+            && let Some(key) = self.curve_in_hand
+        {
+            return key;
+        }
+        self.shown_key(shown.is_on)
+    }
+
+    fn curve(&self, shown: &Shown) -> Rc<[(u8, u8)]> {
+        let key = Curve::key(shown.heard, self.curve_key(shown));
+        let mut curve = self.curve.borrow_mut();
+        if curve
+            .as_ref()
+            .is_none_or(|old| old.heard != *shown.heard || old.key != key)
+        {
+            *curve = Some(Curve::new(shown.heard, key));
+        }
+        curve.as_ref().expect("the curve is ready").points.clone()
+    }
+
+    fn lit(&self, state: State) -> Option<Pair> {
+        let pair = self.played.last().copied()?;
+        (state == State::Playing
+            && self.strikes.held.contains(&Down {
+                key: pair.key,
+                velocity: pair.input,
+                tick: self.group.0,
+            }))
+        .then_some(pair)
+    }
 }
 
 impl Alive for Velocity {
+    fn holding(&mut self, grip: Option<u16>, on: bool) {
+        self.curve_in_hand =
+            (grip == Some(CURVE)).then(|| self.curve_in_hand.unwrap_or_else(|| self.shown_key(on)));
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
-        if self.of.as_ref() == Some(news.heard) {
-            return Wants::default();
+        let changed = self.heard.as_ref() != Some(news.heard);
+        if changed {
+            self.example = example(news.heard);
+            self.heard = Some(news.heard.clone());
         }
-        self.touches = Rc::new(Touches::of(news.heard));
-        self.of = Some(news.heard.clone());
-        Wants::pictures(true)
+        let range = key_range(news.heard);
+        let mut added = false;
+        let is_new = self.strikes.hear_each(news, |strike, _| {
+            let Some(out) = strike.out.first() else {
+                return;
+            };
+            let Down {
+                key,
+                velocity,
+                tick,
+            } = strike.note;
+            let pair = Pair {
+                key,
+                input: velocity,
+                output: out.velocity,
+                inside: range.contains(&key),
+            };
+            remember(&mut self.played, &mut self.group, tick, pair);
+            added = true;
+        });
+        Wants {
+            pictures: changed || is_new || added,
+            controls: changed || added,
+        }
     }
 
     fn grounds(&self, layout: Layout) -> Vec<Frame> {
@@ -193,26 +351,58 @@ impl Alive for Velocity {
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        let state = self.state(shown.is_on);
+        let pairs = self.pairs(state);
         let [keys, limits] = card_frames(layout);
-        let range = range_picture(shown, keys, RANGE, Vec::new());
+        let lit = self
+            .strikes
+            .sounds
+            .iter()
+            .filter(|_| shown.is_on)
+            .map(|note| note.key);
+        let range = range_picture(shown, keys, RANGE, lit.collect());
         let track = pictures::key_track(shown, range.at);
         vec![
-            pictures::plot(self.touches.clone(), shown),
+            pictures::plot(pairs, self.curve(shown), shown),
+            pictures::playing(self.lit(state)),
             range,
             track,
-            pictures::histogram(&self.touches, shown.is_on, limits),
+            pictures::histogram(pairs, shown.is_on, limits),
         ]
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         let mut words = pictures::axis_words();
-        if let Some(last) = self.touches.last() {
+        let state = self.state(shown.is_on);
+        if let Some(&last) = self.pairs(state).last() {
             words.push(pictures::readout(last, layout, shown.is_on));
-            words.push(pictures::example(last));
+            words.push(pictures::keys(state, &self.keys(state), last.inside));
         }
         words.extend(pictures::legends(shown.is_on));
         words
     }
+}
+
+fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
+    let (_, live) = panel.family.as_ref().expect("the Velocity window");
+    let shown = live.read(cx).shown();
+    let own = shown.own::<Velocity>();
+    let params = panel.parameters.read(cx);
+    pictures::description().child(pictures::grips(params, own, &shown))
+}
+
+fn curve_for(outputs: &[u8; 201], y: f32, before: i32) -> f64 {
+    let wanted = 1. + (228. - f64::from(y)) * 126. / 138.;
+    let distance = |output| (f64::from(output) - wanted).abs();
+    outputs
+        .iter()
+        .zip(-100_i32..=100)
+        .min_by(|&(a, bend_a), &(b, bend_b)| {
+            distance(*a)
+                .total_cmp(&distance(*b))
+                .then_with(|| bend_a.abs_diff(before).cmp(&bend_b.abs_diff(before)))
+        })
+        .map_or(f64::from(before), |(_, bend)| f64::from(bend))
 }
 
 /// Whether it makes a difference where the Center is.

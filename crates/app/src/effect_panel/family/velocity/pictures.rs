@@ -1,12 +1,14 @@
 //! The shared velocity scale, the two plots and the pictures in the cards.
 
 use super::*;
+use crate::effect_panel::pull::Pull;
 use drawing::{Shape, edged, filled, ringed_spot};
 use gpui::{FontWeight, linear_color_stop, linear_gradient, rgb, rgba};
 use look::{DIM, GREEN, INK, SILVER};
 use midi::{GRID, PALE, STRONG, Sheet, between_greens, says_keys};
 use parts::notes::ALL;
-use parts::strikes::State;
+use parts::tags::{Side, names};
+use std::cell::OnceCell;
 
 const HISTORY: Frame = (44., 90., 320., 138.);
 const CURVE_PLOT: Frame = (392., 90., 140., 138.);
@@ -20,7 +22,7 @@ pub(super) fn description() -> Div {
         placed(PLOT)
             .id("velocity-plots")
             .role(gpui::Role::Group)
-            .aria_label(t!("Example input and output velocities")),
+            .aria_label(t!("Input and output velocities")),
     )
 }
 
@@ -37,7 +39,7 @@ pub(super) fn curve_point(input: u8, output: u8) -> (f32, f32) {
 }
 
 /// Both plots share the limit lines. The keyboard and histogram have their own cache entries.
-pub(super) fn plot(touches: Rc<Touches>, shown: &Shown) -> Picture {
+pub(super) fn plot(pairs: &[Pair], curve: Rc<[(u8, u8)]>, shown: &Shown) -> Picture {
     let on = shown.is_on;
     let heard = |id| number(shown.heard, id) as u8;
     let limits = [heard(MINIMUM), heard(MAXIMUM)];
@@ -46,29 +48,26 @@ pub(super) fn plot(touches: Rc<Touches>, shown: &Shown) -> Picture {
         f64::from(limits[0]),
         f64::from(limits[1]),
         f64::from(center.unwrap_or(0)),
+        pairs.len() as f64,
     ];
-    for pair in &touches.pairs {
+    for pair in pairs {
         of.extend([pair.input, pair.output, u8::from(pair.inside)].map(f64::from));
     }
     of.extend(
-        touches
-            .curve
+        curve
             .iter()
             .flat_map(|&(x, y)| [f64::from(x), f64::from(y)]),
     );
+    let pairs = pairs.to_vec();
     Picture {
         at: PLOT,
         of,
         draw: Box::new(move |b| {
             let sheet = Sheet::new(b, PLOT, 532.);
             let mut shapes = grid(sheet);
-            history(&mut shapes, sheet, &touches.pairs, on);
-            let path: Vec<_> = touches
-                .curve
-                .iter()
-                .map(|&(x, y)| curve_point(x, y))
-                .collect();
-            if touches.curve.iter().any(|(input, output)| input != output) {
+            history(&mut shapes, sheet, &pairs, on);
+            let path: Vec<_> = curve.iter().map(|&(x, y)| curve_point(x, y)).collect();
+            if curve.iter().any(|(input, output)| input != output) {
                 shapes.extend(wedge(sheet, &path, on));
             }
             for limit in limits {
@@ -76,9 +75,10 @@ pub(super) fn plot(touches: Rc<Touches>, shown: &Shown) -> Picture {
                 shapes.extend(sheet.line(&[(44., y), (532., y)], 1.25, rgba(0xc4cbcaad)));
             }
             shapes.extend(sheet.line(&path, 2., signal(on, GREEN)));
-            shapes.extend(center_axis(sheet, &touches.curve, center));
-            let dots = touches.pairs.iter().enumerate();
-            let dots = dots.filter_map(|(n, &pair)| limit_dot(n, pair, limits));
+            shapes.extend(center_axis(sheet, &curve, center));
+            let dots = (KEPT - pairs.len()..)
+                .zip(&pairs)
+                .filter_map(|(n, &pair)| limit_dot(n, pair, limits));
             shapes.extend(
                 dots.flat_map(|(x, y)| ringed_spot(sheet.at(x, y), 2.5, 1.5, signal(on, PALE))),
             );
@@ -108,29 +108,63 @@ fn grid(sheet: Sheet) -> Vec<Shape> {
 }
 
 fn history(shapes: &mut Vec<Shape>, sheet: Sheet, pairs: &[Pair], on: bool) {
-    for (n, &pair) in pairs.iter().enumerate() {
-        let x = HISTORY.0 + n as f32 * 20.;
-        let newest = n + 1 == pairs.len();
-        let ink = rgb(if newest { INK } else { SILVER });
-        let top = velocity_y(pair.input);
-        shapes.extend(sheet.bar((x + 3., top, 2., FLOOR + 1. - top), 1., ink));
-        let color = between_greens(n as f32 / 15., on);
+    let first = KEPT - pairs.len();
+    for (n, &pair) in (first..).zip(pairs) {
+        let ink = rgb(if n + 1 == KEPT { INK } else { SILVER });
+        shapes.extend(sheet.bar(input_bar(n, pair), 1., ink));
+        let color = between_greens(n as f32 / (KEPT - 1) as f32, on);
         let bar = output_bar(n, pair);
         if pair.inside {
             shapes.extend(column(sheet, bar, color));
         } else {
-            let (x, y, w, h) = bar;
-            let right = x + w;
-            let foot = y + h;
-            for (a, b) in [
-                ((x, y), (right, y)),
-                ((x, y), (x, foot)),
-                ((right, y), (right, foot)),
-                ((x, foot), (right, foot)),
-            ] {
-                shapes.extend(sheet.line(&[a, b], 1., color));
-            }
+            shapes.extend(outline(sheet, bar, color));
         }
+    }
+}
+
+fn outline(sheet: Sheet, (x, y, w, h): Frame, color: Hsla) -> impl Iterator<Item = Shape> {
+    let right = x + w;
+    let foot = y + h;
+    [
+        ((x, y), (right, y)),
+        ((x, y), (x, foot)),
+        ((right, y), (right, foot)),
+        ((x, foot), (right, foot)),
+    ]
+    .into_iter()
+    .filter_map(move |(a, b)| sheet.line(&[a, b], 1., color))
+}
+
+fn input_bar(n: usize, pair: Pair) -> Frame {
+    let x = HISTORY.0 + n as f32 * 20. + 3.;
+    let top = velocity_y(pair.input);
+    (x, top, 2., FLOOR + 1. - top)
+}
+
+pub(super) fn playing(pair: Option<Pair>) -> Picture {
+    let of = pair
+        .map(|pair| [pair.input, pair.output, u8::from(pair.inside)].map(f64::from))
+        .map(Vec::from)
+        .unwrap_or_default();
+    Picture {
+        at: PLOT,
+        of,
+        draw: Box::new(move |b| {
+            let Some(pair) = pair else {
+                return Vec::new();
+            };
+            let sheet = Sheet::new(b, PLOT, 532.);
+            let color: Hsla = rgb(PALE).into();
+            let bar = output_bar(KEPT - 1, pair);
+            let mut shapes: Vec<_> = if pair.inside {
+                sheet.bar(bar, 1., color).into_iter().collect()
+            } else {
+                outline(sheet, bar, color).collect()
+            };
+            let (x, y) = curve_point(pair.input, pair.output);
+            shapes.extend(ringed_spot(sheet.at(x, y), 4., 1.5, color));
+            shapes
+        }),
     }
 }
 
@@ -224,10 +258,10 @@ pub(super) fn key_track(shown: &Shown, strip: Frame) -> Picture {
     }
 }
 
-pub(super) fn histogram(touches: &Touches, on: bool, (x, y, ..): Frame) -> Picture {
+pub(super) fn histogram(pairs: &[Pair], on: bool, (x, y, ..): Frame) -> Picture {
     let at = (x + 8., y + 28., 72., 36.);
     let mut bins = [0_u8; 16];
-    for pair in &touches.pairs {
+    for pair in pairs {
         bins[usize::from((pair.output - 1) / 8)] += 1;
     }
     Picture {
@@ -294,7 +328,7 @@ pub(super) fn legends(on: bool) -> [(Frame, Div); 2] {
     ]
 }
 
-pub(super) fn example(last: Pair) -> (Frame, Div) {
+pub(super) fn keys(state: State, keys: &[u8], inside: bool) -> (Frame, Div) {
     let at = (174., AXIS - 9., 190., 18.);
     let words = div()
         .h_full()
@@ -307,12 +341,10 @@ pub(super) fn example(last: Pair) -> (Frame, Div) {
             .whitespace_nowrap()
             .debug_selector(|| "velocity-pass-through".into())
     };
-    let words = words.children((!last.inside).then(pass)).child(says_keys(
-        State::Example,
-        &[last.key],
-        98.,
-        1,
-    ));
+    let (width, most) = if inside { (190., 3) } else { (98., 1) };
+    let words = words
+        .children((!inside).then(pass))
+        .child(says_keys(state, keys, width, most));
     (at, words)
 }
 
@@ -331,4 +363,136 @@ pub(super) fn readout(last: Pair, layout: Layout, on: bool) -> (Frame, Div) {
         .text_color(signal(on, GREEN))
         .child(format!("{} → {}", last.input, last.output));
     (at, text)
+}
+
+pub(super) fn grips(params: &Parameters, own: &Velocity, shown: &Shown) -> Div {
+    use look::Way::{Across, Up};
+
+    let canvas = (12., 80., 536., 176.);
+    let origin = point(px(canvas.0), px(canvas.1));
+    let at = |x, y| point(px(x), px(y));
+    let local = |mut rect: Rect| {
+        rect.origin -= origin;
+        rect
+    };
+    let setting = |id| params.parameter(id).clamp(params.value(id)).round() as u8;
+    let value_y = |id| velocity_y(setting(id));
+    let before = shown
+        .before
+        .filter(|_| params.holds(MAXIMUM) || params.holds(MINIMUM));
+    let limit_y = |id| before.map_or_else(|| value_y(id), |old| velocity_y(number(old, id) as u8));
+    let close = (limit_y(MAXIMUM) - limit_y(MINIMUM)).abs() < 24.;
+    let maximum = at(if close { 532. } else { 378. }, value_y(MAXIMUM));
+    let minimum = at(378., value_y(MINIMUM));
+
+    let center = at(curve_x(setting(CENTER)), AXIS);
+    let key = own.curve_key(shown);
+    let mid = touch(params.values(), key, 64);
+    let curve = at(curve_x(64), velocity_y(mid));
+    let center_pull = Pull::to("center".into(), vec![CENTER], center, |at| {
+        let value = 1. + (f32::from(at.x) - 392.) * 126. / 140.;
+        vec![(CENTER, f64::from(value.round()))]
+    });
+    let curve_pull = curve_pull(params, key, curve);
+
+    let mut taken = taken(own.pairs(own.state(shown.is_on)), &own.curve(shown));
+    let curve_side = if mid < 64 { Side::Right } else { Side::Left };
+    let mut tags = Vec::new();
+    for (id, at, side) in [
+        (MAXIMUM, maximum, Side::Left),
+        (MINIMUM, minimum, Side::Left),
+        (CENTER, center, Side::Left),
+        (CURVE, curve, curve_side),
+    ] {
+        let mut tag = look::name(params, at - origin, &[id]).side(side);
+        let held = tag.is_held || tag.hand.is_some();
+        if id == CURVE {
+            if tag.is_quiet && !held {
+                taken.push(Rect::centered_at(at, size(px(16.), px(16.))));
+                continue;
+            }
+            tag = tag.within(local(live::bounds(CURVE_PLOT)));
+        }
+        if !held {
+            tag.says[0].1.clear();
+        }
+        tags.push(tag);
+    }
+
+    let mut grips = [
+        (
+            MAXIMUM,
+            maximum,
+            Up,
+            limit_pull(MAXIMUM, "maximum", maximum),
+        ),
+        (
+            MINIMUM,
+            minimum,
+            Up,
+            limit_pull(MINIMUM, "minimum", minimum),
+        ),
+        (CENTER, center, Across, center_pull),
+        (CURVE, curve, Up, curve_pull),
+    ];
+    grips.sort_by_key(|(id, ..)| params.holds(*id));
+    let names = names(tags, taken.into_iter().map(local).collect()).size_full();
+    div()
+        .child(placed(canvas).child(names))
+        .children(grips.map(|(_, at, way, pull)| look::grip_at(params, at, way, pull)))
+}
+
+fn limit_pull(id: u16, name: &str, from: Pos) -> Pull {
+    Pull::to(name.into(), vec![id], from, move |at| {
+        let value = 1. + (228. - f32::from(at.y)) * 126. / 138.;
+        vec![(id, f64::from(value.round()))]
+    })
+}
+
+fn curve_pull(params: &Parameters, key: u8, from: Pos) -> Pull {
+    let values = params.values().clone();
+    let before = number(&values, CURVE);
+    let outputs = OnceCell::new();
+    Pull::to("curve".into(), vec![CURVE], from, move |at| {
+        let outputs = outputs.get_or_init(|| {
+            let mut values = values.clone();
+            std::array::from_fn(|n| {
+                values.insert(CURVE, n as f64 - 100.);
+                touch(&values, key, 64)
+            })
+        });
+        vec![(CURVE, curve_for(outputs, at.y.into(), before))]
+    })
+}
+
+fn taken(pairs: &[Pair], curve: &[(u8, u8)]) -> Vec<Rect> {
+    let mut taken: Vec<_> = (KEPT - pairs.len()..)
+        .zip(pairs)
+        .flat_map(|(n, &pair)| [input_bar(n, pair), output_bar(n, pair)].map(live::bounds))
+        .collect();
+    let diagonal = [(1, 1), (127, 127)];
+    for ends in diagonal.windows(2).chain(curve.windows(2)) {
+        let [a, b] = [ends[0], ends[1]];
+        let ((x0, y0), (x1, y1)) = (curve_point(a.0, a.1), curve_point(b.0, b.1));
+        let pieces = ((x1 - x0).max((y1 - y0).abs()) / 6.).ceil().max(1.) as usize;
+        for n in 0..pieces {
+            let part = n as f32 / pieces as f32;
+            let next = (n + 1) as f32 / pieces as f32;
+            let x = x0 + (x1 - x0) * part;
+            let edge = x0 + (x1 - x0) * next;
+            let y = y0 + (y1 - y0) * part;
+            let end = y0 + (y1 - y0) * next;
+            taken.push(live::bounds((
+                x - 1.,
+                y.min(end) - 1.,
+                edge - x + 2.,
+                (end - y).abs() + 2.,
+            )));
+        }
+    }
+    taken.extend(
+        [(46., 62.), (110., 62.), (174., 190.)]
+            .map(|(x, width)| live::bounds((x, AXIS - 9., width, 18.))),
+    );
+    taken
 }

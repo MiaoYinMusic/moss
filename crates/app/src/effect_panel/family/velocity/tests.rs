@@ -1,12 +1,15 @@
-//! The homes of Velocity's numbers and the examples that its player gives.
+//! Velocity's controls and the strikes and curves they show.
 
 use super::*;
 use family::{homes, homes::Look};
-use gpui::{Pixels, TestAppContext};
+use gpui::{Modifiers, MouseButton, Pixels, TestAppContext};
 use midi::bench::{Bench, held};
 use moss_effects::Kind;
+use moss_project_model::UndoScope;
 
 const DEVICE: Face = Face::Midi(MidiEffect::Velocity);
+/// A control lies on whole pixels, two for a point.
+const HALF: Pixels = px(0.5);
 const FRESH: Look = Look {
     open: Open {
         page: 0,
@@ -39,6 +42,13 @@ fn open(cx: &mut TestAppContext) -> Desk<'_> {
     Desk::open(cx, (MidiEffect::Velocity, &VELOCITY), &[])
 }
 
+fn play(desk: &mut Desk, key: u8, velocity: u8, from: f64, to: f64) {
+    desk.bench.notes.push(PlayNote {
+        velocity,
+        ..held(key, from, to)
+    });
+}
+
 #[gpui::test]
 fn every_number_of_velocity_has_one_place(cx: &mut TestAppContext) {
     const TEST: &str = concat!(
@@ -56,11 +66,15 @@ fn nothing_of_velocity_vanishes_without_retina(cx: &mut TestAppContext) {
     for look in LOOKS {
         desk.bench.values.clone_from(&usual);
         desk.set(look.values);
+        let beat = desk.bench.beat + 1.;
+        play(&mut desk, 60, 84, beat, beat + 0.5);
+        desk.play_to(beat + 0.25);
         desk.with_shown(|own, shown| {
             let pictures = own.pictures(shown, LAYOUT);
+            assert_eq!(pictures.len(), 5);
             for (n, picture) in pictures.into_iter().enumerate() {
                 let shapes = drawing::made_for(1., || (picture.draw)(live::bounds(picture.at)));
-                let is_track = n == 2;
+                let is_track = n == 3;
                 let has_track = look
                     .values
                     .iter()
@@ -123,7 +137,8 @@ fn the_pairs_and_the_curve_are_what_the_player_plays(cx: &mut TestAppContext) {
         desk.bench.values.clone_from(&usual);
         desk.bench.values.extend(knobs);
         desk.hear();
-        let (pairs, curve) = desk.own(|own| (own.touches.pairs.clone(), own.touches.curve.clone()));
+        let (pairs, curve) =
+            desk.with_shown(|own, shown| (own.pairs(State::Example).to_vec(), own.curve(shown)));
         let low = desk.bench.values[&LOW] as u8;
         let high = desk.bench.values[&HIGH] as u8;
         let root = example_key(low, high);
@@ -168,7 +183,7 @@ fn the_pairs_and_the_curve_are_what_the_player_plays(cx: &mut TestAppContext) {
             let off = (drawn - f32::from(output)).abs();
             assert!(off <= 1., "{name}, input {input}: {drawn} for {output}");
         }
-        for (input, output) in curve {
+        for &(input, output) in curve.iter() {
             assert_eq!(
                 output,
                 outputs[usize::from(input - 1)],
@@ -186,8 +201,7 @@ fn a_bar_at_a_limit_has_its_dot(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     desk.set(&[(MINIMUM, 36.), (MAXIMUM, 90.)]);
     let dots = desk.own(|own| {
-        own.touches
-            .pairs
+        own.pairs(State::Example)
             .iter()
             .enumerate()
             .filter_map(|(n, pair)| pictures::limit_dot(n, *pair, [36, 90]).map(|_| n))
@@ -203,8 +217,8 @@ fn a_strike_outside_passes_through(cx: &mut TestAppContext) {
     desk.set(&[(LOW, 90.), (HIGH, 20.), (FIXED, 31.), (MAXIMUM, 92.)]);
     assert!(desk.cx.debug_bounds("velocity-pass-through").is_some());
     desk.own(|own| {
-        assert_eq!(own.touches.pairs.len(), 16);
-        for (n, pair) in own.touches.pairs.iter().enumerate() {
+        assert_eq!(own.pairs(State::Example).len(), 16);
+        for (n, pair) in own.pairs(State::Example).iter().enumerate() {
             assert!(!pair.inside);
             assert_eq!(pair.output, pair.input);
             assert!(pictures::limit_dot(n, *pair, [1, 92]).is_none());
@@ -212,7 +226,7 @@ fn a_strike_outside_passes_through(cx: &mut TestAppContext) {
     });
     desk.set(&[(HIGH, 105.)]);
     assert!(desk.cx.debug_bounds("velocity-pass-through").is_none());
-    assert_eq!(desk.own(|own| own.touches.last().unwrap().output), 31);
+    assert_eq!(desk.own(|own| own.pairs(State::Example)[15].output), 31);
 }
 
 fn ends(id: u16) -> [f64; 2] {
@@ -296,7 +310,7 @@ fn all_numbers_at_both_ends_stay_in_the_stage(cx: &mut TestAppContext) {
                 let plots = own
                     .pictures(shown, LAYOUT)
                     .into_iter()
-                    .take(1)
+                    .take(2)
                     .map(|picture| picture.at);
                 for at in frames.chain(plots) {
                     assert!(inside(at), "{} {end}: {at:?}", parameter.name);
@@ -344,6 +358,11 @@ fn at_rest_it_draws_nothing(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     desk.rest();
     let before = desk.made();
+    desk.with_shown(|own, shown| {
+        let pictures = own.pictures(shown, LAYOUT);
+        assert_eq!(pictures.len(), 5);
+        assert!(pictures[1].of.is_empty());
+    });
     // The curve moves at input 1, below the softest example strike.
     desk.set(&[(MINIMUM, 2.)]);
     let after = desk.made();
@@ -375,7 +394,463 @@ fn the_example_uses_the_automated_value_in_the_song(cx: &mut TestAppContext) {
     effects::tell(&desk.rig, slot, effects::song(&desk.rig), |news| {
         assert_eq!(news.heard[&FIXED], 32.);
         assert!(velocity.hear(news, Open::default()).pictures);
-        assert_eq!(velocity.touches.last().unwrap().output, 32);
+        assert_eq!(velocity.pairs(State::Example)[15].output, 32);
         assert!(!velocity.hear(news, Open::default()).pictures);
     });
+}
+
+#[gpui::test]
+fn the_curve_stays_under_the_hand(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    play(&mut desk, 67, 64, 0., 2.);
+    desk.play_to(0.25);
+    let left = MouseButton::Left;
+    let none = Modifiers::none();
+    let parameters = desk.cx.read(|cx| desk.panel.read(cx).parameters.clone());
+    for scale in [50., 100., 200.] {
+        for track in [0., 64.] {
+            let before = -19.;
+            let settings = [(SCALE, scale), (KEY_TRACK, track), (CURVE, before)];
+            desk.set(&settings);
+            let mut bench = Bench::new(MidiEffect::Velocity, &settings);
+            let outputs: [u8; 201] = std::array::from_fn(|n| {
+                bench.values.insert(CURVE, n as f64 - 100.);
+                sound(&mut bench, [(67, 64)])[0]
+            });
+            let [low, high] = [outputs.iter().min(), outputs.iter().max()].map(|v| *v.unwrap());
+            let grip = desk.cx.debug_bounds("curve").unwrap().center();
+            let origin_y = grip.y - px(pictures::velocity_y(outputs[(before + 100.) as usize]));
+            desk.cx.simulate_mouse_down(grip, left, none);
+            desk.paint();
+            let chosen = |desk: &Desk| desk.cx.read(|cx| parameters.read(cx).value(CURVE));
+            for y in (90..=228).step_by(3) {
+                let at = point(grip.x, origin_y + px(y as f32));
+                desk.cx.simulate_mouse_move(at, left, none);
+                desk.paint();
+                let value = chosen(&desk);
+                assert_eq!(value.fract(), 0.);
+                bench.values.insert(CURVE, value);
+                let out = sound(&mut bench, [(67, 64)])[0];
+                let wanted = 1. + (228. - y as f32) * 126. / 138.;
+                assert!(
+                    (f32::from(out) - wanted.clamp(low.into(), high.into())).abs() <= 1.,
+                    "Scale {scale}, Key Track {track}, y {y}: {out}",
+                );
+            }
+            desk.cx.simulate_mouse_move(grip, left, none);
+            desk.paint();
+            assert_eq!(chosen(&desk), before);
+            desk.cx.simulate_mouse_up(grip, left, none);
+            desk.paint();
+        }
+    }
+    let mut outputs = [1; 201];
+    outputs[100..].fill(127);
+    assert_eq!(curve_for(&outputs, 159., -4), -4.);
+    assert_eq!(curve_for(&outputs, 159., 3), 3.);
+}
+
+#[gpui::test]
+fn a_grip_goes_in_whole_steps_and_is_one_step_to_undo(cx: &mut TestAppContext) {
+    let mut hands: midi::desk::Hands<'_, Velocity> =
+        midi::desk::Hands::open(cx, (MidiEffect::Velocity, &VELOCITY), |song, slot| {
+            song.rig.turn_knobs(slot, &[(DYNAMICS, Some(80.))]).unwrap();
+        });
+    let panels = hands.desk.effects.panels.clone();
+    for (id, grip, dx, dy) in [
+        (MAXIMUM, "maximum", 0., 27.3),
+        (MINIMUM, "minimum", 0., -29.3),
+        (CENTER, "center", 21.3, 0.),
+        (CURVE, "curve", 0., -27.3),
+    ] {
+        let value =
+            |hands: &midi::desk::Hands<'_, Velocity>| hands.desk.rig.knob(hands.slot, id).unwrap();
+        let before = value(&hands);
+        let steps = hands.history();
+        let from = hands.cx.debug_bounds(grip).unwrap().center();
+        let to = from + point(px(dx), px(dy));
+        hands.down(from, Modifiers::none());
+        hands.move_to(from + (to - from) * 0.5);
+        hands.move_to(to);
+        assert_ne!(value(&hands), before, "{grip}");
+        assert_eq!(value(&hands).fract(), 0., "{grip}");
+        assert_eq!(hands.history(), steps);
+        hands.up(to);
+        assert_eq!(hands.history(), steps + 1, "{grip}");
+        hands.undo(UndoScope::Everything);
+        assert_eq!(value(&hands), before, "{grip}");
+
+        let steps = hands.history();
+        let from = hands.cx.debug_bounds(grip).unwrap().center();
+        let to = from + point(px(dx), px(dy));
+        hands.down(from, Modifiers::none());
+        hands.move_to(to);
+        assert_ne!(value(&hands), before, "{grip}");
+        hands.cx.update(|_, cx| {
+            panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+        });
+        hands.settle();
+        hands.up(to);
+        assert_eq!(hands.history(), steps, "{grip}");
+        assert_eq!(value(&hands), before, "{grip}");
+    }
+}
+
+#[gpui::test]
+fn minimum_above_maximum_draws_what_comes_out(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let settings = [(MINIMUM, 90.), (MAXIMUM, 40.)];
+    desk.set(&settings);
+    let mut player = Bench::new(MidiEffect::Velocity, &settings);
+    let expected = sound(&mut player, [(60, 64)])[0];
+    assert_eq!(expected, 90);
+    play(&mut desk, 60, 64, 0., 2.);
+    desk.play_to(0.25);
+    desk.with_shown(|own, shown| {
+        let [pair] = own.pairs(own.state(shown.is_on)) else {
+            panic!("one strike is shown");
+        };
+        assert_eq!(pair.output, expected);
+        assert!(own.curve(shown).iter().all(|&(_, out)| out == expected));
+    });
+    let mut at = |grip| desk.cx.debug_bounds(grip).unwrap().center();
+    let (minimum, maximum) = (at("minimum"), at("maximum"));
+    assert_eq!(minimum.x, maximum.x);
+    assert!((maximum.y - minimum.y - px(50. * 138. / 126.)).abs() <= HALF);
+}
+
+#[gpui::test]
+fn the_grip_in_the_hand_keeps_its_side_when_the_limits_meet(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    for (minimum, maximum, to) in [(40., 90., 42), (60., 70., 112)] {
+        desk.set(&[(MINIMUM, minimum), (MAXIMUM, maximum)]);
+        let left = MouseButton::Left;
+        let none = Modifiers::none();
+        let from = desk.cx.debug_bounds("maximum").unwrap().center();
+        let dy = pictures::velocity_y(to) - pictures::velocity_y(maximum as u8);
+        let to = from + point(px(0.), px(dy));
+        desk.cx.simulate_mouse_down(from, left, none);
+        desk.paint();
+        desk.cx.simulate_mouse_move(to, left, none);
+        desk.paint();
+        let held = desk.cx.debug_bounds("maximum").unwrap().center();
+        assert_eq!(held.x, from.x);
+        assert!((held.y - to.y).abs() <= HALF);
+        desk.cx.simulate_mouse_up(to, left, none);
+        desk.paint();
+        let released = desk.cx.debug_bounds("maximum").unwrap().center();
+        assert_eq!((released.x - from.x).abs(), px(154.));
+    }
+}
+
+#[test]
+fn a_chord_is_a_pair_for_each_note() {
+    use live::{Ask, Song};
+    use moss_project_model::{MidiLights, MidiPlayer, Performance, TICKS_PER_QUARTER};
+
+    struct Track {
+        lights: MidiLights,
+        chain: MidiChain,
+    }
+    impl Ask for Track {
+        fn lights(&self) -> Option<&MidiLights> {
+            Some(&self.lights)
+        }
+        fn place(&self) -> Option<usize> {
+            Some(0)
+        }
+        fn chain(&self) -> Option<MidiChain> {
+            Some(self.chain.clone())
+        }
+    }
+
+    let settings = [(KEY_TRACK, 64.), (CURVE, -35.)];
+    let mut bench = Bench::new(MidiEffect::Velocity, &settings);
+    let inputs = [(60, 84), (64, 51), (67, 99)];
+    let output = sound(&mut bench, inputs);
+    let expected: Vec<_> = inputs
+        .into_iter()
+        .zip(output)
+        .map(|((key, input), output)| (key, input, output))
+        .collect();
+    let track = Track {
+        lights: MidiLights::default(),
+        chain: MidiChain::alone(MidiEffect::Velocity, &bench.values),
+    };
+    let notes = (0..8).flat_map(|n| {
+        inputs
+            .into_iter()
+            .rev()
+            .map(move |(key, velocity)| PlayNote {
+                velocity,
+                ..held(key, f64::from(n), f64::from(n) + 0.5)
+            })
+    });
+    let music = Performance {
+        notes: notes.collect(),
+        ..Performance::default()
+    };
+    let score = track.chain.clone().score(&music, [8 * TICKS_PER_QUARTER]);
+    let mut own = Velocity::default();
+    let hear = |own: &mut Velocity, beat| {
+        let news = News {
+            song: Song {
+                beat,
+                is_playing: true,
+                ..Song::default()
+            },
+            ask: &track,
+            ..News::quiet(&bench.values)
+        };
+        own.hear(&news, Open::default());
+    };
+    hear(&mut own, 0.);
+    let mut player = MidiPlayer::default();
+    let play_to = |player: &mut MidiPlayer, own: &mut Velocity, beat: f64| {
+        let until = ((beat + 0.05) * TICKS_PER_QUARTER as f64) as Ticks;
+        player.run_lit(&score, until, true, &[], Some(&track.lights), |_, _, _| {});
+        hear(own, beat);
+    };
+    let pairs = |own: &Velocity| {
+        own.pairs(own.state(true))
+            .iter()
+            .map(|p| (p.key, p.input, p.output))
+            .collect::<Vec<_>>()
+    };
+    play_to(&mut player, &mut own, 0.25);
+    assert_eq!(pairs(&own), expected);
+    assert_eq!(own.keys(State::Playing), [60, 64, 67]);
+    play_to(&mut player, &mut own, 0.75);
+    assert_eq!(own.keys(State::LastPlayed), [60, 64, 67]);
+
+    player.seek(&score, 0);
+    play_to(&mut player, &mut own, 0.25);
+    assert_eq!(pairs(&own), expected.repeat(2));
+    play_to(&mut player, &mut own, 7.25);
+    let all = expected.repeat(8);
+    assert_eq!(pairs(&own), all[all.len() - 16..]);
+}
+
+#[test]
+fn a_late_key_joins_the_newest_chord_in_pitch_order() {
+    let mut player = Bench::new(MidiEffect::Velocity, &[(KEY_TRACK, 64.)]);
+    let inputs = [(60, 60), (67, 67), (64, 64)];
+    let outputs = sound(&mut player, inputs);
+    let mut played = Vec::<Pair>::new();
+    let mut group = (Ticks::MIN, Default::default());
+    let keys = |pairs: &[Pair]| pairs.iter().map(|p| p.key).collect::<Vec<_>>();
+    for (n, ((key, input), output)) in inputs.into_iter().zip(outputs).enumerate() {
+        if n == 2 {
+            assert_eq!(keys(&played), [60, 67]);
+        }
+        remember(
+            &mut played,
+            &mut group,
+            0,
+            Pair {
+                key,
+                input,
+                output,
+                inside: true,
+            },
+        );
+    }
+    assert_eq!(keys(&played), [60, 64, 67]);
+}
+
+#[gpui::test]
+fn a_strike_stays_as_it_was_played_when_a_knob_turns(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let settings = [(CURVE, -35.)];
+    desk.set(&settings);
+    let mut player = Bench::new(MidiEffect::Velocity, &settings);
+    let before = sound(&mut player, [(60, 84)])[0];
+    play(&mut desk, 60, 84, 0., 0.5);
+    play(&mut desk, 60, 84, 1., 2.);
+    desk.play_to(0.25);
+    desk.set(&[(HIGH, 48.)]);
+    player.values.insert(HIGH, 48.);
+    let after = sound(&mut player, [(60, 84)])[0];
+    assert_ne!(before, after);
+    desk.play_to(1.25);
+    desk.own(|own| {
+        let [a, b] = own.pairs(State::Playing) else {
+            panic!("two strikes are shown");
+        };
+        assert_eq!((a.output, a.inside), (before, true));
+        assert_eq!((b.output, b.inside), (after, false));
+    });
+    assert!(desk.cx.debug_bounds("velocity-pass-through").is_some());
+}
+
+#[gpui::test]
+fn the_curve_is_made_anew_only_for_a_key_that_differs(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(HIGH, 72.)]);
+    for (n, key) in [60, 67, 80, 84, 67, 60, 67, 67].into_iter().enumerate() {
+        play(&mut desk, key, 84, n as f64, n as f64 + 0.5);
+    }
+    let curve = |desk: &Desk| desk.with_shown(|own, shown| own.curve(shown));
+    for (from, to, same) in [(0.25, 1.25, true), (2.25, 3.25, true), (3.25, 4.25, false)] {
+        desk.play_to(from);
+        let before = curve(&desk);
+        desk.play_to(to);
+        assert_eq!(Rc::ptr_eq(&before, &curve(&desk)), same);
+    }
+    let before = curve(&desk);
+    desk.set(&[(KEY_TRACK, 64.)]);
+    assert!(!Rc::ptr_eq(&before, &curve(&desk)));
+    for (beat, same) in [(5.25, false), (6.25, false), (7.25, true)] {
+        let before = curve(&desk);
+        desk.play_to(beat);
+        assert_eq!(Rc::ptr_eq(&before, &curve(&desk)), same);
+    }
+}
+
+#[gpui::test]
+fn the_hand_keeps_its_curve_while_other_keys_are_played(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let settings = [(KEY_TRACK, 64.), (CURVE, -35.)];
+    desk.set(&settings);
+    let mut player = Bench::new(MidiEffect::Velocity, &settings);
+    let outputs = sound(&mut player, [60, 75, 85].map(|key| (key, 64)));
+    for (n, key) in [60, 75, 85].into_iter().enumerate() {
+        play(&mut desk, key, 84, n as f64, n as f64 + 0.5);
+    }
+    desk.play_to(0.25);
+    let grip = |desk: &mut Desk| desk.cx.debug_bounds("curve").unwrap().center();
+    let start = grip(&mut desk);
+    let y = |out| start.y + px(pictures::velocity_y(out) - pictures::velocity_y(outputs[0]));
+    for (n, escape) in [false, true].into_iter().enumerate() {
+        let at = grip(&mut desk);
+        let old = desk.with_shown(|own, shown| own.curve(shown));
+        desk.cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        desk.paint();
+        desk.play_to(n as f64 + 1.25);
+        let held = desk.with_shown(|own, shown| own.curve(shown));
+        assert!(Rc::ptr_eq(&old, &held));
+        assert_eq!(grip(&mut desk), at);
+        if escape {
+            let to = at - point(px(0.), px(24.));
+            desk.cx
+                .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            desk.paint();
+            assert_ne!(grip(&mut desk).y, at.y);
+            desk.cx.update(|_, cx| {
+                desk.panels
+                    .update(cx, |panels, cx| assert!(panels.escape(cx)));
+            });
+            desk.paint();
+        }
+        desk.cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        desk.paint();
+        assert!((grip(&mut desk).y - y(outputs[n + 1])).abs() <= HALF);
+        let released = desk.with_shown(|own, shown| own.curve(shown));
+        assert!(!Rc::ptr_eq(&old, &released));
+    }
+}
+
+#[gpui::test]
+fn off_it_shows_the_example(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    play(&mut desk, 67, 84, 0., 2.);
+    desk.play_to(0.25);
+    assert_eq!(desk.own(|own| own.pairs(own.state(true)).len()), 1);
+    desk.cx.update(|_, cx| {
+        let mut data = desk.panel.read(cx).data.clone();
+        data.bypassed = true;
+        desk.panels
+            .update(cx, |panels, cx| panels.set_data(vec![data], cx));
+    });
+    desk.paint();
+    desk.with_shown(|own, shown| {
+        assert!(!shown.is_on);
+        let state = own.state(shown.is_on);
+        assert_eq!(state, State::Example);
+        assert_eq!(own.pairs(state).len(), 16);
+        assert_eq!(own.keys(state), [60]);
+        assert!(own.pictures(shown, LAYOUT)[1].of.is_empty());
+    });
+}
+
+#[gpui::test]
+fn only_the_light_goes_when_the_key_comes_up(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    play(&mut desk, 60, 84, 0., 0.5);
+    desk.play_to(0.25);
+    desk.with_shown(|own, shown| {
+        let pictures = own.pictures(shown, LAYOUT);
+        assert!(!pictures[1].of.is_empty());
+        assert_eq!(pictures[4].of.iter().sum::<f64>(), 1.);
+        let plot = &pictures[0];
+        let shapes = (plot.draw)(live::bounds(plot.at));
+        assert!(shapes.iter().any(|shape| {
+            let xs: Vec<_> = drawing::places(shape).iter().map(|p| p.x).collect();
+            xs.iter().min() == Some(&px(351.)) && xs.iter().max() == Some(&px(361.))
+        }));
+    });
+    let before = desk.made();
+    desk.play_to(0.75);
+    let after = desk.made();
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1], before[1] + 1);
+    assert_eq!(after[2], before[2] + 1);
+    assert_eq!(after[3..], before[3..]);
+    desk.with_shown(|own, shown| {
+        assert_eq!(own.state(shown.is_on), State::LastPlayed);
+        let pictures = own.pictures(shown, LAYOUT);
+        assert!(pictures[1].of.is_empty());
+        assert!((pictures[1].draw)(live::bounds(pictures[1].at)).is_empty());
+    });
+}
+
+#[gpui::test]
+fn the_names_that_fit_leave_the_bars_clear(cx: &mut TestAppContext) {
+    const TEST: &str = concat!(
+        "effect_panel::family::velocity::tests::",
+        "the_names_that_fit_leave_the_bars_clear",
+    );
+    if !crate::ui_tests::automation::in_each_language(TEST, &["en", "zh-Hans"]) {
+        return;
+    }
+    let mut desk = open(cx);
+    desk.set(&[(CURVE, -35.), (CENTER, 80.)]);
+    let origin = desk
+        .cx
+        .read(|cx| desk.panels.read(cx).get(7).unwrap().origin.unwrap());
+    let stage = live::bounds(LAYOUT.stage());
+    let bars = desk.own(|own| {
+        own.pairs(State::Example)
+            .iter()
+            .enumerate()
+            .flat_map(|(n, pair)| {
+                let x = 44. + 20. * n as f32;
+                [(x + 3., 2., pair.input), (x + 7., 10., pair.output)].map(|(x, w, v)| {
+                    let top = 228. - f32::from(v - 1) * 138. / 126.;
+                    live::bounds((x, top, w, 229. - top))
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    for (id, key) in [
+        (MAXIMUM, "maximum"),
+        (MINIMUM, "minimum"),
+        (CENTER, "center"),
+        (CURVE, "curve"),
+    ] {
+        let name = desk
+            .cx
+            .read(|cx| desk.panel.read(cx).parameters.read(cx).name(id));
+        let tag = format!("tag-{name}").leak();
+        assert!(desk.cx.debug_bounds(key).is_some());
+        if let Some(mut tag) = desk.cx.debug_bounds(tag) {
+            tag.origin -= origin;
+            assert!(stage.contains(&tag.origin) && stage.contains(&tag.bottom_right()));
+            assert!(bars.iter().all(|bar| !tag.intersects(bar)), "{name}");
+        } else {
+            assert_ne!(id, CENTER);
+        }
+    }
 }

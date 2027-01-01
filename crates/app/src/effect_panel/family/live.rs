@@ -266,6 +266,8 @@ pub(in crate::effect_panel) trait Alive: Any {
     fn hear(&mut self, _: &News, _: Open) -> Wants {
         Wants::default()
     }
+    /// The grip the hand has, also before its first movement and when it lets go.
+    fn holding(&mut self, _grip: Option<u16>, _on: bool) {}
     /// How much its pictures should show, by name, such as decibels or milliseconds, never 0.
     /// While a hand is on a grip, what is seen stays. After that it glides there.
     fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
@@ -407,6 +409,8 @@ impl Live {
         card: Option<&'static Card>,
         cx: &mut Context<Self>,
     ) {
+        self.alive
+            .holding(held.filter(|_| self.before.is_some()), !self.data.bypassed);
         let is_other = |old: Option<&'static Card>| match (old, card) {
             (Some(old), Some(card)) => !std::ptr::eq(old, card),
             (old, card) => old.is_some() != card.is_some(),
