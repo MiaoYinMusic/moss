@@ -420,6 +420,15 @@ fn a_curve_says_whether_auto_gain_works_and_a_band_moves(cx: &mut TestAppContext
     };
     assert_eq!(shown(1., [0., 0.]), [false, true]);
     assert_eq!(shown(0., [1., -6.]), [true, false]);
+
+    // Without another reason to draw the window again.
+    for range in [0., -6.] {
+        let heard = BTreeMap::from([(BAND.range, range)]);
+        panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
+        cx.run_until_parked();
+        let has_hint = cx.debug_bounds("side-chain-hint").is_some();
+        assert_eq!(has_hint, range == 0.);
+    }
 }
 
 #[gpui::test]
@@ -650,15 +659,30 @@ fn the_two_spectra_show_their_own_sound() {
     assert!((peak(after) / 1500. - 1.).abs() < 0.02);
 }
 
-/// Set from Sound is dim while the song stands.
-#[test]
-fn play_and_stop_draw_the_controls_again() {
-    let (mut eq, ask, values) = (Eq::default(), SoundAt::default(), BTreeMap::new());
-    for (is_playing, is_other) in [(false, false), (true, true), (true, false), (false, true)] {
-        let mut news = news(&values, &ask);
+#[gpui::test]
+fn set_from_sound_lights_up_with_play_and_is_dim_after_stop(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx);
+    set(&panels, &[(BAND.range, -6.)], cx);
+    let values = BTreeMap::new();
+    let mut face = |is_playing| {
+        let mut news = News::quiet(&values);
         news.song.is_playing = is_playing;
-        assert_eq!(eq.hear(&news, Open::default()).controls, is_other);
-    }
+        panels.update(cx, |p, cx| p.hear(SLOT, &news, cx));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("set-from-sound").unwrap();
+        cx.update(|w, _| {
+            let scale = w.scale_factor();
+            let is_it = |quad: &&gpui::Quad| {
+                quad.bounds.map(|edge| px(edge.0 / scale)).size == button.size
+                    && button.contains(&quad.bounds.center().map(|at| px(at.0 / scale)))
+            };
+            let quads = w.painted_quads();
+            quads.iter().find(is_it).unwrap().background
+        })
+    };
+    let (stands, plays) = (face(false), face(true));
+    assert_ne!(stands, plays);
+    assert_eq!(face(false), stands);
 }
 
 #[test]
