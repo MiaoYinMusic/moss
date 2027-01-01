@@ -18,6 +18,8 @@ pub(super) mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
 pub(super) mod chord;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
 #[cfg(test)]

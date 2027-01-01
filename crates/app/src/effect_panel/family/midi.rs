@@ -9,6 +9,8 @@ use parts::strikes::State;
 
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 #[cfg(test)]
 pub(super) mod desk;
 
