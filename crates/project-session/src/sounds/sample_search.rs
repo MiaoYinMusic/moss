@@ -9,7 +9,7 @@ use moss_time_stretch::steady_pitch;
 use super::background_task::Task;
 use super::dropped_sample::tune;
 use crate::sampler::{Loop, find_loop, steady_part};
-use crate::{AgentEdit, SAMPLE_RATE, Session, SessionError};
+use crate::{AgentEdit, FileState, SAMPLE_RATE, Session, SessionError};
 
 /// Whoever wants to know asks [`SampleSearch::poll`] until there is an answer.
 pub struct SampleSearch {
@@ -58,16 +58,39 @@ impl Session {
     }
 
     /// Puts each sample that has a pitch on the key of that pitch. It plays as far as the
-    /// middle between two of them. The others keep their keys. Recordings that take turns with
-    /// one of them get into tune with it.
+    /// middle between two of them. Unreadable samples and those without a pitch keep their keys.
+    /// Recordings that take turns with one of them get into tune with it.
     pub fn map_by_pitch(
         &self,
         slot: SlotId,
         by: Option<AgentEdit>,
     ) -> Result<SampleSearch, SessionError> {
-        let sounds = self.project().sounds_in_order(slot);
-        let samples = sounds.map(|it| Ok((it, self.loaded(&it.zone)?)));
-        let samples = samples.collect::<Result<Vec<_>, SessionError>>()?;
+        let name = |id| self.editor().zone_name(id).unwrap_or("Sample");
+        let mut samples = Vec::new();
+        let mut first_unheard = None;
+        for sound in self.project().sounds_in_order(slot) {
+            if let Some(frames) = self.zone_frames(&sound.zone) {
+                samples.push((sound, frames));
+            } else if matches!(
+                self.file_state(sound.zone.file),
+                FileState::OnDisk | FileState::Loading(_) | FileState::Downloading(_)
+            ) {
+                let name = name(sound.id);
+                return Err(SessionError::say(format!(
+                    "Wait until “{name}” has loaded."
+                )));
+            } else {
+                first_unheard.get_or_insert(sound.id);
+            }
+        }
+        if samples.is_empty()
+            && let Some(id) = first_unheard
+        {
+            let name = name(id);
+            return Err(SessionError::say(format!(
+                "No sample could be read. Check “{name}” and try again."
+            )));
+        }
         let task = Task::start(move |signals| {
             let count = samples.len() as f32;
             let of = |(i, (heard, samples)): (usize, (Sound, Arc<[f32]>))| {
@@ -88,9 +111,13 @@ impl Session {
     }
 
     fn loaded(&self, zone: &Zone) -> Result<Arc<[f32]>, SessionError> {
-        let samples = self.frames(zone.file);
-        let samples = samples.filter(|samples| samples.len() as u64 >= 2 * zone.end);
-        samples.ok_or_else(|| SessionError::say("Wait until the samples have loaded."))
+        self.zone_frames(zone)
+            .ok_or_else(|| SessionError::say("Wait until the samples have loaded."))
+    }
+
+    fn zone_frames(&self, zone: &Zone) -> Option<Arc<[f32]>> {
+        self.frames(zone.file)
+            .filter(|samples| zone.end <= samples.len() as u64 / 2)
     }
 }
 

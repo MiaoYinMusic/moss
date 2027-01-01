@@ -470,7 +470,7 @@ impl Act for Map {
     }
 }
 
-/// Listen to all samples of a Sampler. Each with a steady pitch gets its root and cents, and plays as far as the middle to the next root.
+/// Listen to the readable samples of a Sampler. Each with a steady pitch gets its root and cents, and plays as far as the middle to the next root.
 /// The others keep their keys. A round robin gets the cents that bring its pitch on the root of its zone. Send alone and poll job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -5556,6 +5556,9 @@ msgstr "这个版本没有更新说明。"
 msgid "No route to host (os error {n})"
 msgstr "无法到达对方的电脑（错误 {n}）"
 
+msgid "No sample could be read. Check “{name}” and try again."
+msgstr "没有可读取的采样。请检查“{name}”后再试。"
+
 msgid "No sessions on this server yet. Projects that are shared through it appear here."
 msgstr "这台服务器上还没有共享项目。通过它共享的项目会显示在这里。"
 
@@ -10122,6 +10125,9 @@ msgstr "请等插件之前的设置保存完，再试一次。"
 
 msgid "Wait until the samples have loaded."
 msgstr "请等采样载入完成。"
+
+msgid "Wait until “{name}” has loaded."
+msgstr "请等“{name}”加载完成。"
 
 msgid "Wait until “{name}” is imported."
 msgstr "请等待“{name}”导入完成。"
