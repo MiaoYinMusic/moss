@@ -922,6 +922,7 @@ mod tests {
         hear(&mut pass, &bench);
         assert!(pass.now.expect("the song plays").level < -100.);
         let heard = runs(&pass);
+        assert!(!heard.is_empty());
         let mut levels = heard.iter().flat_map(|(_, columns)| columns);
         assert!(levels.all(|(_, levels)| levels[INPUT] < -100.));
     }
