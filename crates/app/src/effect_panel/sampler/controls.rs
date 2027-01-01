@@ -470,6 +470,7 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
                     says: Some(says),
                     name,
                     whole_name,
+                    whole: true,
                     typed: if id == CHOKE {
                         Some(Rc::new(|text| {
                             text.trim().eq_ignore_ascii_case(t!("Off")).then_some(0.)
@@ -529,6 +530,17 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
                 _ => note,
             };
             all.insert(id, note);
+        }
+        for p in cuts::NUMBERS {
+            if matches!(
+                p.kind,
+                Kind::Range {
+                    unit: Unit::Count | Unit::Key,
+                    ..
+                }
+            ) {
+                all.entry(p.id).or_default().whole = true;
+            }
         }
     }
     all

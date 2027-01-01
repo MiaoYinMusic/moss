@@ -491,7 +491,7 @@ impl Parameters {
             }
             Kind::Switch => f64::from(u8::from(steps > 0.)),
             Kind::Choice(_) | Kind::List { .. } => item_beside(p, value, steps),
-            Kind::Range { .. } if self.whole => p.clamp(value + steps),
+            Kind::Range { .. } if self.is_whole(id) => p.clamp(value + steps),
             Kind::Range {
                 unit: Unit::Count | Unit::WholeSemitones,
                 ..

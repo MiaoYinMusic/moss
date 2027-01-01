@@ -277,8 +277,12 @@ impl Parameters {
         self.whole = true;
     }
 
+    fn is_whole(&self, id: u16) -> bool {
+        self.whole || self.note(id).is_some_and(|note| note.whole)
+    }
+
     fn rounded(&self, id: u16, value: f64) -> f64 {
-        if self.whole {
+        if self.is_whole(id) {
             let p = self.parameter(id);
             if matches!(p.kind, Kind::Range { .. }) {
                 return p.clamp(value.round());
@@ -775,7 +779,7 @@ impl Parameters {
                 .unwrap_or_else(|| p.to_unit(value));
             let unit = (unit + f64::from(dy / travel)).clamp(0., 1.);
             self.turn_once(id, p.from_unit(unit), cx);
-            if self.whole {
+            if self.is_whole(id) {
                 self.wheel_units.insert(id, unit);
             }
         }
