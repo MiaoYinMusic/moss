@@ -568,6 +568,31 @@ impl Session {
     ) -> Result<(), SessionError> {
         Ok(self.core.editor.set_midi_chord(slot, key, notes)?)
     }
+
+    /// Gives a voice of a Chord another interval, as a step that Cmd-Z takes back. A knob does the
+    /// same without one.
+    pub fn change_chord_voice(
+        &mut self,
+        slot: SlotId,
+        (id, value): (u16, f64),
+    ) -> Result<(), SessionError> {
+        const LABEL: &str = "Change Chord";
+        let there = self
+            .project()
+            .slot(slot)
+            .ok_or(EditError::NoSuchSlot(slot))?;
+        if there.device.midi_effect() != Some(crate::MidiEffect::Chord) {
+            return Err(EditError::WrongKind("choose a Chord slot").into());
+        }
+        let device = FactoryDevice::Midi(crate::MidiEffect::Chord);
+        let voice = device.parameter(id).filter(|_| (3011..=3016).contains(&id));
+        let voice = voice.ok_or_else(|| SessionError::say("There is no such knob."))?;
+        let knobs = [(id, Some(device.stored(voice, value)))];
+        self.drop_hold(slot, &[id]);
+        let write = |e: &mut Editor| write_as_a_whole(e, LABEL, slot, &knobs, None, None);
+        Ok(self.load_over_rides(LABEL, slot, |knob| knob == id, write)?)
+    }
+
     /// Draws steps of an arpeggiator. Until `finished`, only this computer plays them.
     pub fn draw_midi_steps(
         &mut self,
@@ -608,6 +633,26 @@ impl Session {
 mod tests {
     use super::*;
     use crate::support::Rig;
+
+    #[test]
+    fn changing_a_chord_voice_only_accepts_voices_and_limits_the_interval() {
+        use crate::MidiEffect::{Arpeggiator, Chord};
+        use moss_project_model::UndoScope;
+
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
+            .unwrap();
+        let other = rig.insert_midi_effect(track, Arpeggiator, None).unwrap();
+        let chord = rig.insert_midi_effect(track, Chord, None).unwrap();
+        assert!(rig.change_chord_voice(other, (3001, 2.)).is_err());
+        assert!(rig.change_chord_voice(chord, (4256, 120.)).is_err());
+        rig.change_chord_voice(chord, (3011, -100.)).unwrap();
+        assert_eq!(rig.setting(chord, 3011), Some(-24.));
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Change Chord");
+        assert_eq!(rig.setting(chord, 3011), Some(0.));
+        rig.close();
+    }
 
     #[test]
     fn a_curve_moves_the_heard_knob_and_a_hand_moves_both_readings() {

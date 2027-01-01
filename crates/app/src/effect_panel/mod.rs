@@ -231,6 +231,11 @@ pub enum PanelEvent {
         slot: u128,
         knobs: Vec<(u16, f64)>,
     },
+    /// A click on a key gives a voice of a Chord another interval, and Cmd-Z takes it back.
+    ChangeVoice {
+        slot: u128,
+        voice: (u16, f64),
+    },
     LoadPreset {
         slot: u128,
         preset: Box<InstrumentPreset>,

@@ -122,6 +122,28 @@ fn a_click_adds_a_voice_and_a_second_one_takes_it_away(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn undo_takes_back_one_voice_click_and_keeps_the_track_name(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[]);
+    let track = hands.desk.track;
+    hands
+        .desk
+        .rig
+        .edit(|e| e.rename_track(track, "Lead"))
+        .unwrap();
+    hands.settle();
+    for (key, voice, value) in [(71, 3, 11.), (64, 1, OFF)] {
+        let before = hands.voices();
+        let history = hands.history();
+        hands.click_below(key);
+        assert_eq!(hands.voices()[voice], value);
+        assert_eq!(hands.history(), history + 1);
+        hands.undo(UndoScope::Edits);
+        assert_eq!(hands.desk.rig.project().track(track).unwrap().name, "Lead");
+        assert_eq!(hands.voices(), before);
+    }
+}
+
 /// The picture is the same whoever has written the numbers.
 #[gpui::test]
 fn a_field_a_grip_and_an_agent_write_the_same(cx: &mut TestAppContext) {
@@ -359,6 +381,18 @@ fn one_builds_a_chord_with_the_keys_alone(cx: &mut TestAppContext) {
     };
     assert_eq!(voices(cx), [0., 4., 7., 12., OFF, OFF]);
     assert_eq!(name_in_focus(cx), "Output, D4, sounds, Voice 4");
+    whole.document.update(cx, |doc, _| {
+        assert_eq!(
+            doc.session_mut().undo(UndoScope::Edits).unwrap(),
+            "Change Chord"
+        );
+    });
+    frame(cx);
+    assert_eq!(voices(cx), [0., 4., 7., OFF, OFF, OFF]);
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    frame(cx);
+    assert_eq!(voices(cx), [0., 4., 7., 12., OFF, OFF]);
     // Delete takes one away and adds none, and the track stays.
     for _ in 0..2 {
         cx.simulate_keystrokes("backspace");

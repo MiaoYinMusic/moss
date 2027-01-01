@@ -710,10 +710,10 @@ fn press_below(panel: &mut Panel, key: u8, cx: &mut Context<Panel>) {
         }
         Ok(Some(((voice, to), _, false))) => {
             let interval = |to: u8| f64::from(to) - f64::from(pressed);
-            let turn = vec![(VOICES[voice], to.map_or(OFF, interval))];
-            panel
-                .parameters
-                .update(cx, |params, cx| params.set(turn, cx));
+            cx.emit(PanelEvent::ChangeVoice {
+                slot: panel.data.slot,
+                voice: (VOICES[voice], to.map_or(OFF, interval)),
+            });
         }
         Ok(None) | Err(_) => {}
     }
