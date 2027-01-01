@@ -5655,6 +5655,24 @@ fn sampler_panel_cannot_audition_or_record_notes_during_midi_recording() {
 }
 
 #[test]
+fn the_beginning_of_a_hit_behind_the_end_of_a_sample_is_no_slice() {
+    use moss_project_session::{Analysis, SliceBy, Transient};
+    let hit = |frame, loudest| Transient {
+        frame,
+        loudest,
+        strength: 1.,
+    };
+    let analysis = Analysis {
+        transients: vec![hit(10_000, 10_400), hit(47_700, 48_300)],
+        mode: moss_project_model::FlexMode::Slicing,
+    };
+    for (end, cuts) in [(48_000, vec![10_000]), (96_000, vec![10_000, 47_700])] {
+        let found = SliceBy::Transients(&analysis, 100).borders(0, end, 92);
+        assert_eq!(found.unwrap().0, cuts, "up to {end}");
+    }
+}
+
+#[test]
 fn sampler_slice_methods_keep_drum_frames_and_replay_the_loop() {
     use moss_project_model::{SliceEdit, SliceMapping};
     use moss_project_session::{Instrument, SliceBy};

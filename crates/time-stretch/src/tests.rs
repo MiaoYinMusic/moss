@@ -567,6 +567,95 @@ fn a_click_and_a_loud_hit_behind_a_quiet_one_keep_their_places() {
     }
 }
 
+/// A drum that is there at once and rings.
+fn ringing_hit(level: f32, decay_ms: f32) -> Vec<f32> {
+    let mut next = noise();
+    (0..200 * MS)
+        .map(|i| {
+            let strike = 0.5 * next() + 0.5 * sine(i, 190.);
+            level * strike * (-(i as f32) / (decay_ms * MS as f32)).exp()
+        })
+        .collect()
+}
+
+#[test]
+fn a_ghost_note_that_rings_does_not_take_the_marker_of_the_loud_hit() {
+    let start = 500 * MS;
+    for (name, loud) in [
+        ("sharp", ringing_hit(0.9, 30.)),
+        ("growing", growing_snare()),
+    ] {
+        for gap in [8, 10, 12, 14] {
+            for (level, decay) in [(0.03, 15.), (0.03, 60.), (0.1, 15.), (0.1, 60.)] {
+                let mut x = vec![0.; 2 * RATE];
+                add_hit(&mut x, start - gap * MS, &ringing_hit(level, decay));
+                add_hit(&mut x, start, &loud);
+                let hits = transients(&x, |_| true).unwrap();
+                assert_eq!(hits.len(), 1, "{hits:?}");
+                assert!(
+                    hits[0].frame.abs_diff(start as u64) <= (3 * MS) as u64,
+                    "{name}, {gap} ms behind a note of {level} that rings {decay} ms: {hits:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_clap_whose_strokes_ring_into_each_other_is_marked_at_the_first() {
+    let start = 500 * MS;
+    let mut next = noise();
+    for strokes in [
+        &[(0, 0.6, 8.), (6, 0.8, 40.)][..],
+        &[(0, 0.6, 8.), (8, 0.8, 40.)],
+        &[(0, 0.6, 20.), (10, 0.8, 40.)],
+        &[(0, 0.6, 8.), (7, 0.65, 8.), (14, 0.8, 40.)],
+    ] {
+        let mut x = vec![0.; 2 * RATE];
+        for &(gap, level, decay) in strokes {
+            let stroke: Vec<_> = (0..200 * MS)
+                .map(|i| level * next() * (-(i as f32) / (decay * MS as f32)).exp())
+                .collect();
+            add_hit(&mut x, start + gap * MS, &stroke);
+        }
+        let hits = transients(&x, |_| true).unwrap();
+        assert!(
+            hits[0].frame.abs_diff(start as u64) <= MS as u64,
+            "{strokes:?}: {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn a_soft_kick_over_the_noise_of_a_tape_is_marked_where_it_rises() {
+    let start = 500 * MS;
+    for (floor, offset) in [(0.004, 0.), (0.01, 0.), (0.0001, 0.004)] {
+        for click in [2, 4, 6] {
+            let mut next = noise();
+            let mut x: Vec<_> = (0..RATE)
+                .flat_map(|_| [floor * next() + offset; 2])
+                .collect();
+            let kick: Vec<_> = (0..300 * MS)
+                .map(|i| {
+                    let ms = i as f32 / MS as f32;
+                    0.6 * sine(i, 50.) * (ms / 4.).min(1.) * (-ms / 70.).exp()
+                })
+                .collect();
+            add_hit(&mut x, start, &kick);
+            let beater: Vec<_> = (0..10 * MS)
+                .map(|i| 0.5 * next() * (-(i as f32) / (2 * MS) as f32).exp())
+                .collect();
+            add_hit(&mut x, start + click * MS, &beater);
+            let hits = transients(&x, |_| true).unwrap();
+            let hit = hits.last().unwrap();
+            assert!(
+                hit.frame.abs_diff(start as u64) <= (2 * MS) as u64,
+                "noise {floor}, offset {offset}, beater after {click} ms: {hits:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn hits_stay_30_ms_apart_although_the_second_one_grows() {
     let first = 100 * MS;

@@ -289,11 +289,12 @@ impl Hits {
                     f - origin
                 } / span.speed
         };
-        // As for a region: if an edge cuts through an attack, the loudest moment counts.
+        // As for a region: if an edge cuts through an attack, the loudest moment counts. Backwards,
+        // it always does, because there the attack is the end of the sound.
         let played = start..tempo.frames_at(span.end as f64);
         let when = |hit: &Transient| {
             let [at, loudest] = [hit.frame, hit.loudest].map(when);
-            if played.contains(&at) && played.contains(&loudest) {
+            if !span.reversed && played.contains(&at) && played.contains(&loudest) {
                 at
             } else {
                 loudest

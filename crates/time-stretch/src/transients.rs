@@ -4,6 +4,10 @@ use super::{MS, Method, finite};
 
 /// A new sound stands out against the mean of so many milliseconds.
 const BASELINE_MS: usize = 12;
+/// What is so much stronger after such a pause (14 dB) is a hit of its own, although the quiet note
+/// in front of it still rings. Less is the next stroke of a clap, which stays in one piece.
+const PAUSE_MS: usize = 5;
+const MUCH_STRONGER: f32 = 5.;
 /// What rises for longer has no clear start. It is also less than the 20 ms
 /// within which a Flex marker holds a hit, so an older marker still does.
 const MAX_ATTACK_LEAD: usize = 15 * MS;
@@ -40,14 +44,26 @@ impl Level {
 struct Rise {
     start: u64,
     last: usize,
+    strongest: f32,
     /// The loudest before it, so that the cycles of a low note do not count as the hit.
     floor: Level,
     peak: Level,
     quiet: usize,
+    still: usize,
+    has_paused: bool,
+    /// Where it went on after its last pause, and how strong it was before.
+    again: (u64, f32),
 }
 
 impl Rise {
     fn has_fallen(&mut self, now: Level) -> bool {
+        // By 1 dB: the noise of a drum that rings goes up and down by less.
+        if now.high > 1.25 * self.peak.high || now.full > 1.25 * self.peak.full {
+            self.still = 0;
+        } else {
+            self.still += 1;
+        }
+        self.has_paused |= self.still >= PAUSE_MS;
         self.peak = self.peak.max(now);
         let is_down = |now: f64, floor: f64, peak: f64| now - floor <= 0.25 * (peak - floor);
         if is_down(now.high, self.floor.high, self.peak.high)
@@ -58,6 +74,18 @@ impl Rise {
             self.quiet = 0;
         }
         self.quiet >= 4
+    }
+
+    fn go_on(&mut self, i: usize, hit: &Transient) {
+        if self.has_paused {
+            self.again = (hit.frame, self.strongest);
+            (self.has_paused, self.still) = (false, 0);
+        }
+        if hit.strength > MUCH_STRONGER * self.again.1 {
+            self.start = self.again.0;
+        }
+        self.strongest = self.strongest.max(hit.strength);
+        self.last = i;
     }
 }
 
@@ -151,7 +179,8 @@ fn onset(
     }
     let energy = (rise - high).max(0.1 * rise) + (power - full).max(0.);
     Some(Transient {
-        frame: start as u64,
+        // Where there is noise and no silence, the lead of a soft sound says nothing.
+        frame: if sharp { start } else { edge } as u64,
         loudest: start as u64,
         strength: energy.sqrt().min(f32::MAX as f64) as f32,
     })
@@ -196,13 +225,17 @@ fn detect(
             continue;
         };
         let active = rise.get_or_insert(Rise {
-            start: hit.loudest,
+            start: hit.frame,
             last: i,
+            strongest: 0.,
             floor,
             peak: now.max(floor),
             quiet: 0,
+            still: 0,
+            has_paused: false,
+            again: (hit.frame, 0.),
         });
-        active.last = i;
+        active.go_on(i, &hit);
         strongest = strongest.max(hit.strength);
         // Choose the same hits even when their cuts move. Check spacing
         // again after replacement because candidates can go back in time.
@@ -216,6 +249,7 @@ fn detect(
             .last()
             .is_none_or(|last| hit.loudest >= last.loudest + spacing)
         {
+            hit.frame = hit.loudest;
             if hit.loudest.saturating_sub(active.start) <= MAX_ATTACK_LEAD as u64 {
                 hit.frame = hit.loudest.min(active.start);
             }
