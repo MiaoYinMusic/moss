@@ -228,10 +228,14 @@ fn beats_for(end: Ticks) -> f32 {
 }
 
 struct Repeater {
+    /// The chain of the song, without the numbers that a curve has now.
+    song: Option<MidiChain>,
     chain: MidiChain,
     example: Row,
     strikes: Strikes,
     played: Option<Row>,
+    /// The newest strike, which came while a grip was in the hand.
+    waiting: Option<Down>,
     pitched: bool,
     /// A grip is in the hand.
     is_held: bool,
@@ -246,10 +250,12 @@ impl Default for Repeater {
         let chain = MidiChain::alone(EFFECT, &heard);
         let example = Row::example(&chain, &heard);
         Self {
+            song: None,
             chain,
             example,
             strikes: Strikes::new(0),
             played: None,
+            waiting: None,
             pitched: false,
             is_held: false,
             pitch_in_hand: None,
@@ -303,6 +309,7 @@ impl Alive for Repeater {
     fn forget(&mut self) {
         self.strikes.forget();
         self.played = None;
+        self.waiting = None;
     }
 
     fn holding(&mut self, grip: Option<u16>, on: bool) {
@@ -314,12 +321,12 @@ impl Alive for Repeater {
     }
 
     fn hear(&mut self, news: &News, _: Open) -> Wants {
-        let chain = news
+        let song = news
             .ask
             .chain()
-            .unwrap_or_else(|| MidiChain::alone(EFFECT, news.heard))
-            .with_knobs(news.heard);
-        let mut newest = None;
+            .unwrap_or_else(|| MidiChain::alone(EFFECT, news.heard));
+        let chain = song.clone().with_knobs(news.heard);
+        let mut newest = self.waiting.take();
         let moved = self
             .strikes
             .hear_each(news, |strike, _| newest = Some(strike.note));
@@ -328,13 +335,18 @@ impl Alive for Repeater {
             self.example = Row::example(&chain, news.heard);
             self.chain = chain;
         }
+        // The echoes of a strike are fixed when it comes. A curve that goes on changes the next.
+        let edited = self.song.as_ref() != Some(&song);
+        self.song = Some(song);
         // Strikes keeps note-ons, so the live row keeps the example length from the strike.
-        // Under a hand the picture can light up again, but its grips have to stay.
+        // Under a hand the picture can light up again, but its grips have to stay. Another note
+        // waits until the hand lets go.
         let (held, row) = (self.is_held, self.row(self.state(true)).strike);
-        let newest = newest
-            .filter(|note: &Down| !held || (note.key, note.velocity) == (row.key, row.velocity));
+        let can_come = |note: &Down| !held || (note.key, note.velocity) == (row.key, row.velocity);
+        self.waiting = newest.filter(|note| !can_come(note));
+        let newest = newest.filter(can_come);
         let strike = newest.map(|note| (note.key, note.velocity, note.tick, self.example.length()));
-        let remake = self.played.as_ref().filter(|_| changed).map(|row| {
+        let remake = self.played.as_ref().filter(|_| edited).map(|row| {
             let strike = row.strike;
             (strike.key, strike.velocity, strike.start, row.length())
         });

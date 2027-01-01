@@ -218,7 +218,7 @@ Pull the Interval grip under the first echo or the Repeats grip at the end of th
 
 The left side shows sixteen example notes, then the last sixteen notes you play. The thin mark shows the input velocity. The bar beside it shows the resulting velocity and delay. A note left out by Chance is an outline. The latest note lights up while it sounds. The readout shows its delay and velocity change, or a dash if it was left out.
 
-On the right, pull Human Timing and Delay left or right, and Human Velocity and Random Velocity up or down. Human Timing only makes notes later. Its grip sits at the latest time Human Timing can add. Delay is shown in milliseconds. The same setting lasts longer at a slower tempo. Click the die for a new Seed.
+On the right, pull Human Timing and Delay left or right, and Human Velocity and Random Velocity up or down. Human Timing only makes notes later. Its grip sits at the latest time Human Timing can add. Delay is shown as a time in milliseconds or seconds. It follows the tempo, so the same setting lasts longer at a slower one. Click the die for a new Seed.
 
 ### Patterns and presets
 

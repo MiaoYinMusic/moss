@@ -577,6 +577,11 @@ pub(super) fn grips(params: &Parameters, row: &Row, plot: Plot, shown: &Shown) -
             vec![RATIO],
             ratio_at,
             move |hand| {
+                // Velocity Step alone can hold the echo at a limit. Then no place says a ratio.
+                let ends = [step, f64::from(velocity) + step].map(|v| v.clamp(1., 127.));
+                if ends[0] == ends[1] {
+                    return vec![(RATIO, ratio)];
+                }
                 let dy = f64::from((px(FLOOR) - hand.y) / px(1.));
                 let velocity_under_hand = 1. + dy * 126. / f64::from(FLOOR - plot.top);
                 let wanted = 100. * (velocity_under_hand - step) / f64::from(velocity);

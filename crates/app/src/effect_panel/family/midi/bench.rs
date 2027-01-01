@@ -24,6 +24,9 @@ pub(in crate::effect_panel::family) struct Bench {
     pub notes: Vec<PlayNote>,
     /// The key changes of this song, for the picture and the score.
     pub keys: Vec<(Ticks, KeySignature)>,
+    /// The chain of a song with curves. It is asked in place of `values`, which are then what the
+    /// curves have now.
+    pub song: Option<MidiChain>,
     /// How often the window has asked for the chain.
     pub asked: Cell<usize>,
     lights: MidiLights,
@@ -186,6 +189,7 @@ impl Bench {
             is_playing: false,
             notes: Vec::new(),
             keys: Vec::new(),
+            song: None,
             asked: Cell::new(0),
             lights: MidiLights::default(),
             player: MidiPlayer::default(),
@@ -223,7 +227,8 @@ impl Bench {
     }
 
     fn chain_of_song(&self) -> MidiChain {
-        let chain = MidiChain::alone(self.effect, &self.values);
+        let alone = || MidiChain::alone(self.effect, &self.values);
+        let chain = self.song.clone().unwrap_or_else(alone);
         self.keys
             .iter()
             .fold(chain, |chain, &(at, key)| chain.with_key_at(at, key))

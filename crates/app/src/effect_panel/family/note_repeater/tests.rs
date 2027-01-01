@@ -940,6 +940,10 @@ fn the_grips_stay_under_the_hand_while_other_keys_are_played(cx: &mut TestAppCon
     assert_eq!(desk.own(|own| own.state(true)), State::Example);
     desk.cx
         .simulate_mouse_up(ratio, MouseButton::Left, Modifiers::none());
+    // The note that was struck meanwhile is still held.
+    desk.play_to(0.7);
+    assert_eq!(desk.own(|own| own.row(State::Playing).strike.key), 64);
+    assert_eq!(desk.own(|own| own.state(true)), State::Playing);
     desk.bench.notes.push(PlayNote {
         start: 5 * BEAT / 2,
         end: 3 * BEAT,
@@ -948,6 +952,30 @@ fn the_grips_stay_under_the_hand_while_other_keys_are_played(cx: &mut TestAppCon
     desk.play_to(2.6);
     assert_eq!(desk.own(|own| own.state(true)), State::Playing);
     assert_ne!(places(&mut desk)[1], before[1]);
+}
+
+#[test]
+fn a_moving_curve_keeps_the_row_that_was_struck_until_an_edit() {
+    let knobs = [(REPEATS, 2.), (INTERVAL, 4.), (RATIO, 100.)];
+    let mut bench = Bench::new(EFFECT, &knobs);
+    bench.notes = vec![held(60, 0., 0.25)];
+    bench.song = Some(MidiChain::alone(EFFECT, &bench.values));
+    let mut own = Repeater::default();
+    own.hear(&bench.news(), Open::default());
+    bench.play_to(0.1);
+    own.hear(&bench.news(), Open::default());
+    let struck = own.row(State::Playing).clone();
+
+    bench.values.insert(INTERVAL, 7.);
+    bench.play_to(struck.at[0] as f64 / BEAT as f64);
+    own.hear(&bench.news(), Open::default());
+    assert_eq!(played(own.row(State::Playing)), played(&struck));
+    assert_eq!(own.lit(true), 1 << 1, "the first echo sounds");
+    assert_ne!(own.example.at, struck.at);
+
+    bench.song = Some(MidiChain::alone(EFFECT, &bench.values));
+    own.hear(&bench.news(), Open::default());
+    assert_eq!(own.row(State::Playing).at, own.example.at);
 }
 
 #[gpui::test]
@@ -971,8 +999,10 @@ fn a_number_goes_only_the_way_of_the_hand(cx: &mut TestAppContext) {
     assert_eq!(in_song(&hands, RATIO), 0.);
     set_in_song(&mut hands, RATIO, 70.);
     set_in_song(&mut hands, STEP, 127.);
-    pull_to(&mut hands, "velocity-ratio", 0., -1.);
-    assert_eq!(in_song(&hands, RATIO), 70.);
+    for dy in [-1., 1., 30.] {
+        pull_to(&mut hands, "velocity-ratio", 0., dy);
+        assert_eq!(in_song(&hands, RATIO), 70., "{dy}");
+    }
 
     // The row ends after four echoes, they would come too close.
     set_in_song(&mut hands, INTERVAL, 11.);

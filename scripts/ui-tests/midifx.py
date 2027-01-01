@@ -145,9 +145,9 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
     elif effect == "Note Repeater":
         anna.do(*choose_preset("Dotted Echo"))
         dotted = expect('knob "" "Repeats" 4\n')
-        anna.do("drag #repeats #repeats+60,0", "wait-idle")
+        anna.do("drag #repeats #repeats+90,0", "wait-idle")
         repeated = agree()
-        assert midi_number(repeated, effect, "Repeats") > 4, repeated
+        assert midi_number(repeated, effect, "Repeats") == 5, repeated
         anna.do("key cmd-z", "wait-idle")
         assert agree() == dotted
     elif effect == "Randomizer":

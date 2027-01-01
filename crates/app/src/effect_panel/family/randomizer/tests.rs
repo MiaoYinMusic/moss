@@ -733,24 +733,6 @@ fn columns_keep_the_last_sixteen_inputs_including_notes_left_out() {
 
 #[test]
 fn a_moving_curve_keeps_the_old_notes_until_a_device_edit() {
-    struct WithCurve<'a> {
-        bench: &'a Bench,
-        chain: MidiChain,
-    }
-    impl live::Ask for WithCurve<'_> {
-        fn chain(&self) -> Option<MidiChain> {
-            Some(self.chain.clone())
-        }
-
-        fn lights(&self) -> Option<&moss_project_model::MidiLights> {
-            live::Ask::lights(self.bench)
-        }
-
-        fn place(&self) -> Option<usize> {
-            Some(0)
-        }
-    }
-
     let mut editor = Editor::in_memory(Person {
         id: PersonId::from_raw(1),
         name: String::new(),
@@ -769,30 +751,21 @@ fn a_moving_curve_keeps_the_old_notes_until_a_device_edit() {
     let mut bench = Bench::new(EFFECT, &[]);
     bench.notes = vec![held(60, 0., 0.5)];
     let mut own = Randomizer::default();
-    let tell = |own: &mut Randomizer, editor: &Editor, bench: &Bench| {
+    let tell = |own: &mut Randomizer, editor: &Editor, bench: &mut Bench| {
         let project = editor.project();
-        let chain = project
-            .midi_chain_of(project.slot(slot).unwrap(), |_| None, None)
-            .unwrap();
-        let ask = WithCurve { bench, chain };
-        own.hear(
-            &News {
-                ask: &ask,
-                ..bench.news()
-            },
-            Open::default(),
-        )
+        bench.song = project.midi_chain_of(project.slot(slot).unwrap(), |_| None, None);
+        own.hear(&bench.news(), Open::default());
     };
-    tell(&mut own, &editor, &bench);
+    tell(&mut own, &editor, &mut bench);
     bench.play_to(0.25);
-    tell(&mut own, &editor, &bench);
+    tell(&mut own, &editor, &mut bench);
     let original = own.throws(State::Playing)[0].out;
     assert!(original.is_some());
     let answers = own.answers;
 
     bench.play_to(1.5);
     bench.values.insert(CHANCE, 0.);
-    tell(&mut own, &editor, &bench);
+    tell(&mut own, &editor, &mut bench);
     assert_eq!(own.state(true), State::LastPlayed);
     assert_eq!(own.throws(State::LastPlayed)[0].out, original);
     assert_eq!(own.answers, answers + 16);
@@ -803,7 +776,7 @@ fn a_moving_curve_keeps_the_old_notes_until_a_device_edit() {
     );
 
     editor.turn_knobs(slot, &[(SEED, Some(903.))]).unwrap();
-    tell(&mut own, &editor, &bench);
+    tell(&mut own, &editor, &mut bench);
     assert!(own.throws(State::LastPlayed)[0].out.is_some());
 }
 
