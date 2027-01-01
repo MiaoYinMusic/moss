@@ -177,7 +177,8 @@ pub struct ThresholdFromSound {
     by: Option<AgentEdit>,
 }
 
-/// What a band hears and how far that moves it. 2 is Amount.
+/// What a band hears, how far that moves it, and the number that the listening would replace. 2 is
+/// Amount.
 fn grip(session: &Session, slot: SlotId, band: u16) -> Option<Grip> {
     let ids = EqBand::of(band);
     let ids = [
@@ -187,6 +188,7 @@ fn grip(session: &Session, slot: SlotId, band: u16) -> Option<Grip> {
         ids.q,
         ids.channels,
         ids.range,
+        ids.threshold,
         2,
     ];
     let knobs = Effect::Eq.parameters().iter();

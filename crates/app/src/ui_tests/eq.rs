@@ -386,19 +386,19 @@ fn a_preset_ends_the_listening(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_band_that_hears_something_else_is_to_listen_again(cx: &mut TestAppContext) {
     let mut song = Song::new(-6., cx);
-    let before = song.thresholds();
     for (id, value) in [
         (FIFTH.kind, f64::from(EqType::LowShelf as u8)),
         (FIFTH.frequency, 3000.),
+        (FIFTH.threshold, -11.),
     ] {
         song.starts_listening();
         song.hear(5);
         song.turn(id, value);
-        let history = song.history();
+        let now = (song.thresholds(), song.history());
         let why = t!("Somebody changed the band while it listened. Set the Threshold again.");
-        assert!(song.said().contains(why));
+        assert!(song.said().contains(why), "{id}");
         song.hear(32);
-        assert_eq!((song.thresholds(), song.history()), (before, history));
+        assert_eq!((song.thresholds(), song.history()), now, "{id}");
         song.rig.click_and_draw("listening");
     }
 }
