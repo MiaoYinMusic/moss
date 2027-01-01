@@ -187,6 +187,9 @@ impl Project {
         for passage in &passages {
             hash.update(passage.start.to_le_bytes());
             hash.update(postcard::to_stdvec(&self.hashed_pieces(passage, Hashed::Now)?).ok()?);
+            if let Some(algorithm) = passage.slicing_algorithm() {
+                hash.update(algorithm);
+            }
             match &passage.sound {
                 // Another render of the same notes can be another performance.
                 PassageSound::Notes { version, .. } => {

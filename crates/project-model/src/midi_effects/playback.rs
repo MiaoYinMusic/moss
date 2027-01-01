@@ -1,7 +1,7 @@
 //! Process MIDI effects during playback.
 
 use super::{
-    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, Stage, arp,
+    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, MidiPage, Stage, arp,
     arpeggiator::TIED,
     chord,
     mapping::{Release, song_key},
@@ -402,6 +402,38 @@ impl MidiChain {
                 .retain(|c| c.kind != ControlKind::Controller(64));
         }
     }
+
+    /// What it makes of these notes until this time.
+    pub fn plays(self, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
+        self.plays_on(MidiPage::default(), None, notes, until)
+    }
+
+    /// What it makes of the held keys on this page. With a chord, the first effect counts on
+    /// from it if it is an arpeggiator, and the keys are already there as the page begins.
+    pub fn plays_on(
+        self,
+        page: MidiPage,
+        chord: Option<Ticks>,
+        notes: &[PlayNote],
+        until: Ticks,
+    ) -> Vec<PlayNote> {
+        let mut music = Performance::default();
+        music.notes.extend_from_slice(notes);
+        let mut player = MidiPlayer::default();
+        if let Some(chord) = chord
+            && self.stages.first().is_some_and(Stage::is_arp)
+        {
+            player.keys.began[0] = chord;
+            player.keys.count[0] = page.number;
+            player.goes_on = Some((page.from, 1));
+            for note in &mut music.notes {
+                note.start = page.from;
+            }
+        }
+        let mut played = self.events(&music, [until]).notes_with(player);
+        played.retain(|note| note.start < until);
+        played
+    }
 }
 
 #[cfg(test)]
@@ -432,9 +464,12 @@ impl MidiScore {
         &self.chain
     }
     pub fn notes(&self) -> Vec<PlayNote> {
+        self.notes_with(MidiPlayer::default())
+    }
+
+    fn notes_with(&self, mut player: MidiPlayer) -> Vec<PlayNote> {
         let mut notes: Vec<PlayNote> = Vec::new();
         let mut held = [None::<usize>; 128];
-        let mut player = MidiPlayer::default();
         let until = self.input.last().map_or(0, |(t, _)| t + 1);
         player.run(self, until, true, &[], |at, key, velocity| {
             let voice = &mut held[key as usize];
@@ -907,6 +942,15 @@ impl MidiPlayer {
         };
         let show = |passed, kind| lights.show(MidiLight { tick, passed, kind });
         show(0, MidiLightKind::Clear);
+        for (passed, stage) in score.chain.stages.iter().enumerate() {
+            if stage.is_arp() && self.sounds(passed) {
+                lights.show(MidiLight {
+                    tick: self.keys.began[passed],
+                    passed,
+                    kind: MidiLightKind::Begins,
+                });
+            }
+        }
         let voices = &self.voices[..(score.chain.stages.len() + 1) * 128];
         for (i, pair) in voices.iter().enumerate() {
             let velocity = latest(pair).velocity;
@@ -940,13 +984,9 @@ impl MidiPlayer {
             }
             touched |= bit;
         };
-        let show = |passed, kind| {
+        let show = |tick, passed, kind| {
             if let Some(lights) = lights {
-                lights.show(MidiLight {
-                    tick: at,
-                    passed,
-                    kind,
-                });
+                lights.show(MidiLight { tick, passed, kind });
             }
         };
         let mut work = 1;
@@ -972,11 +1012,11 @@ impl MidiPlayer {
                 && !self.overflow
             {
                 if let Some(Reverse(edge)) = self.pending.pop() {
-                    if self.edge(score, edge, &mut collect) {
+                    if self.edge(score, edge, &show, &mut collect) {
                         let (key, velocity) = (edge.key, edge.velocity);
                         let pair = &self.voices[index * 128 + usize::from(key)];
                         if velocity != 0 || pair[1 - edge.owner].velocity == 0 {
-                            show(index, MidiLightKind::Note { key, velocity });
+                            show(at, index, MidiLightKind::Note { key, velocity });
                         }
                     }
                     work += 1;
@@ -988,7 +1028,7 @@ impl MidiPlayer {
             if self.keys.next.get(index) == Some(&Some(at))
                 && let Some(step) = self.step(&score.chain, index, at)
             {
-                show(index, MidiLightKind::Step(step));
+                show(at, index, MidiLightKind::Step(step));
             }
         }
         if self.overflow {
@@ -1138,7 +1178,13 @@ impl MidiPlayer {
     }
 
     /// Whether it means anything: a release can belong to a strike that is gone.
-    fn edge(&mut self, score: &MidiScore, e: Edge, emit: &mut impl FnMut(Ticks, u8, u8)) -> bool {
+    fn edge(
+        &mut self,
+        score: &MidiScore,
+        e: Edge,
+        show: &impl Fn(Ticks, usize, MidiLightKind),
+        emit: &mut impl FnMut(Ticks, u8, u8),
+    ) -> bool {
         let i = e.stage;
         let pos = i * 128 + e.key as usize;
         let old = self.voices[pos][e.owner];
@@ -1191,6 +1237,10 @@ impl MidiPlayer {
                 if begins {
                     self.keys.began[i] = e.at;
                     self.keys.count[i] = 0;
+                }
+                // After a chain change the carried keys can come in behind its Clear.
+                if begins || (goes_on && !self.sounds(i)) {
+                    show(self.keys.began[i], i, MidiLightKind::Begins);
                 }
                 self.keys.down[e.owner][i] |= bit;
                 if begins || self.keys.next[i].is_none() {

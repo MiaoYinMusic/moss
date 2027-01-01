@@ -9,7 +9,7 @@ use gpui::{
     px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
-use moss_project_model::{Bars, MidiChain, MidiLights};
+use moss_project_model::{Bars, MidiChain, MidiLights, chord_start};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
@@ -175,7 +175,8 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub meters: Meters,
     pub is_on: bool,
     /// The zones, the name of the side chain, and what the place of this device asks of a preset.
-    /// Its `values` have only what the parameters do not know, such as the chord of a key.
+    /// Its `values` have only what the parameters do not know, such as the chord of a key. In a
+    /// window with `Own`, they have all that the song has.
     pub data: &'a PanelData,
     /// Its tempo makes milliseconds of a note value. The notes are asked again when it changes.
     pub song: Song,
@@ -189,6 +190,7 @@ pub(in crate::effect_panel) struct Shown<'a> {
     /// The card that lies over the stage.
     pub card: Option<&'static Card>,
     scales: &'a Scales,
+    alive: &'a (dyn Alive + 'static),
 }
 
 impl Shown<'_> {
@@ -197,6 +199,22 @@ impl Shown<'_> {
     pub fn scale(&self, name: &'static str) -> f32 {
         seen(self.scales, name)
     }
+
+    /// Whether it is the window that keeps a `T`. Of a device there can be several families.
+    pub fn has_own<T: Alive>(&self) -> bool {
+        let own: &dyn Any = self.alive;
+        own.is::<T>()
+    }
+
+    /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
+    pub fn own<T: Alive>(&self) -> &T {
+        own(self.alive)
+    }
+}
+
+fn own<'a, T: Alive>(alive: &'a (dyn Alive + 'static)) -> &'a T {
+    let own: &dyn Any = alive;
+    own.downcast_ref().expect("the `Alive` of this family")
 }
 
 fn seen(scales: &Scales, name: &'static str) -> f32 {
@@ -219,8 +237,7 @@ impl Panel {
     /// What this window keeps for itself: its [`Alive`]. Panics if that is no `T`.
     pub(in crate::effect_panel) fn own<'a, T: Alive>(&self, cx: &'a App) -> &'a T {
         let (_, live) = self.family.as_ref().expect("a family window");
-        let own: &dyn Any = &*live.read(cx).alive;
-        own.downcast_ref().expect("the `Alive` of this family")
+        own(&*live.read(cx).alive)
     }
 
     /// Changes that. The controls and the pictures are drawn again. Panics if it is no `T`.
@@ -251,6 +268,11 @@ pub(in crate::effect_panel) trait Alive: Any {
     fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
         Vec::new()
     }
+    /// Whether a scale waits until the hand lets go. One that answers no glides meanwhile, too, and
+    /// must not move what is in the hand.
+    fn waits(&self, _scale: &'static str, _: &Shown) -> bool {
+        true
+    }
     /// Returns the same number of pictures in the same order.
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture>;
     /// The cards that have pictures. Their faces lie below the pictures, and the controls of such
@@ -278,6 +300,10 @@ pub(in crate::effect_panel) trait Alive: Any {
         None
     }
 
+    /// A hand has let go of a number of `Family::own`, or has given up what it did there.
+    /// `numbers` are all of them, as the hand had them.
+    fn let_go(&self, _numbers: &BTreeMap<u16, f64>, _: &Shown, _is_kept: bool) {}
+
     /// What has to be made behind the window for these numbers. It is asked before each picture. One
     /// job runs at a time, and only the newest numbers wait for it, so a pull never makes a queue.
     /// Until [`Self::arrive`], draw what came last.
@@ -288,6 +314,11 @@ pub(in crate::effect_panel) trait Alive: Any {
 
     /// The choices whose field opens a card of this window and not a list.
     fn lists(&self) -> Option<(&'static [u16], &'static Card)> {
+        None
+    }
+
+    /// What is open after somebody has pressed this key on a real keyboard. `None` leaves it.
+    fn learns(&self, _: &Shown, _key: u8) -> Option<Open> {
         None
     }
 
@@ -321,7 +352,7 @@ pub(in crate::effect_panel) struct Live {
 }
 
 /// The first of the pictures in tiles, behind those of `Alive::pictures`.
-const OF_TILES: usize = 1000;
+pub(in crate::effect_panel) const OF_TILES: usize = 1000;
 
 /// The preset and the thing in the window that a job is about.
 pub(super) type Subject = (String, u128);
@@ -414,6 +445,24 @@ impl Live {
         }
     }
 
+    /// A hand has given this key a chord. The window shows it at once, and the next news say
+    /// whether the song has it.
+    pub(in crate::effect_panel) fn take_chord(
+        &mut self,
+        key: u8,
+        notes: &[u8],
+        cx: &mut Context<Self>,
+    ) {
+        for n in 0..6 {
+            let id = chord_start(key) + n;
+            match notes.get(usize::from(n)) {
+                Some(note) => self.heard.insert(id, (*note).into()),
+                None => self.heard.remove(&id),
+            };
+        }
+        cx.notify();
+    }
+
     /// Returns true when the notes of the controls can be different now, and what the window wants.
     pub(in crate::effect_panel) fn hear(
         &mut self,
@@ -444,12 +493,18 @@ impl Live {
     /// The controls and the pictures are two views. Whichever is drawn first moves the scales and
     /// the tiles, so that a grip and the picture below it have the same one in each frame.
     pub(in crate::effect_panel) fn move_scales(&self, w: &mut Window, cx: &App) {
-        for (name, goal) in self.alive.scales(&self.shown()) {
-            self.scales.at(name, goal, self.before.is_some(), w, cx);
+        let shown = self.shown();
+        for (name, goal) in self.alive.scales(&shown) {
+            let waits = self.before.is_some() && self.alive.waits(name, &shown);
+            self.scales.at(name, goal, waits, w, cx);
         }
         if self.tiles().is_some() {
             self.change.go(self.open.part, w, cx);
         }
+    }
+
+    pub(in crate::effect_panel) fn learns(&self, key: u8) -> Option<Open> {
+        self.alive.learns(&self.shown(), key)
     }
 
     pub(in crate::effect_panel) fn tiles(&self) -> Option<[Tile; 4]> {
@@ -470,7 +525,20 @@ impl Live {
             is_still: self.is_still,
             card: self.card,
             scales: &self.scales,
+            alive: &*self.alive,
         }
+    }
+
+    /// The same with another song, such as what it will be when a hand has let go.
+    pub(in crate::effect_panel) fn shown_of<'a>(&'a self, data: &'a PanelData) -> Shown<'a> {
+        Shown {
+            data,
+            ..self.shown()
+        }
+    }
+
+    pub(in crate::effect_panel) fn let_go(&self, numbers: &BTreeMap<u16, f64>, is_kept: bool) {
+        self.alive.let_go(numbers, &self.shown(), is_kept);
     }
 
     fn work(&mut self, cx: &mut Context<Self>) {

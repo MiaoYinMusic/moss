@@ -130,6 +130,7 @@ pub struct Parameters {
     own_lists: &'static [u16],
     places: Option<Places>,
     is_framed: bool,
+    is_off: bool,
     /// Those that get a control, while somebody wants to know it.
     asked: RefCell<Option<BTreeSet<u16>>>,
     origin: Rc<Cell<Pos>>,
@@ -211,6 +212,7 @@ impl Parameters {
             own_lists: &[],
             places: None,
             is_framed: false,
+            is_off: false,
             asked: RefCell::default(),
             origin: Rc::default(),
             view: cx.weak_entity(),
@@ -268,6 +270,15 @@ impl Parameters {
         self.put(id, value)
     }
 
+    /// The device is switched off. One can still turn everything.
+    pub fn set_off(&mut self, is_off: bool) {
+        self.is_off = is_off;
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.is_off
+    }
+
     /// Turn the ranges of this device in whole numbers.
     pub fn set_whole(&mut self) {
         self.whole = true;
@@ -320,7 +331,12 @@ impl Parameters {
 
     fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
         for &id in &ids {
-            self.put(id, self.rounded(id, self.parameter(id).default));
+            let own = self.note(id).and_then(|note| note.usual);
+            let p = self.parameter(id);
+            self.put(
+                id,
+                self.rounded(id, own.map_or(p.default, |own| p.clamp(own))),
+            );
         }
         cx.emit(Edit::Reset(ids));
         cx.notify();
@@ -348,15 +364,31 @@ impl Parameters {
     }
 
     fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.follow(Some(e), cx);
+    }
+
+    /// The picture below the hand has moved and the hand has not, as when what it pulls goes on
+    /// at the edge. The grip asks again what it stands for.
+    pub fn ask_grip(&mut self, cx: &mut Context<Self>) {
+        self.follow(None, cx);
+    }
+
+    fn follow(&mut self, e: Option<&MouseMoveEvent>, cx: &mut Context<Self>) {
         let Some(mut d) = self.drag.take() else {
             return;
         };
+        let again = MouseMoveEvent {
+            position: d.last,
+            ..MouseMoveEvent::default()
+        };
+        let is_again = e.is_none();
+        let e = e.unwrap_or(&again);
         let scale = if e.modifiers.shift { 0.1 } else { 1. };
         let delta = (e.position - d.last) * scale;
         d.last = e.position;
         d.distance += delta;
         let near_start = d.ring_start.is_some_and(|start| near(start, e.position));
-        if delta != Pos::default() && !near_start {
+        if (is_again || delta != Pos::default()) && !near_start {
             let mut turns = (d.movement)(self, delta, d.distance, &d.turns);
             for (id, value) in &mut turns {
                 *value = self.rounded(*id, *value);
@@ -428,11 +460,18 @@ impl Parameters {
             edit.editor.field.update(cx, |_, cx| {
                 cx.emit(widgets::text_field::TextFieldEvent::Cancelled)
             });
-        } else if let Some(drag) = self.drag.take() {
-            self.cancel_pull(drag, cx);
         } else {
-            return false;
+            return self.give_up_pull(cx);
         }
+        true
+    }
+
+    /// Gives up the knob or grip in the hand and restores its values.
+    pub fn give_up_pull(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        self.cancel_pull(drag, cx);
         true
     }
 
@@ -719,6 +758,13 @@ impl Parameters {
         if p.items().is_some() {
             let next = item_beside(p, value, f64::from(dy / px(1.)).signum());
             self.turn_once(id, next, cx);
+        } else if let Some(own) = self.note(id).and_then(|note| note.step) {
+            let step = if e.modifiers.shift {
+                own.fine
+            } else {
+                own.plain
+            };
+            self.turn_once(id, p.clamp(value + f64::from(dy / px(1.)) * step), cx);
         } else {
             let travel = px(if e.modifiers.shift { 6000. } else { 600. });
             let unit = self
@@ -830,7 +876,7 @@ mod keys;
 pub use keys::Press;
 
 mod notes;
-pub use notes::Note;
+pub use notes::{Note, OwnStep};
 
 mod text;
 pub use text::{ms, read_ms, value_of};

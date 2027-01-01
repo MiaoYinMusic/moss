@@ -3,7 +3,7 @@
 
 use super::own::{Own, Turned};
 use super::*;
-use crate::effect_panel::tests::{center, name_in_focus};
+use crate::effect_panel::tests::{center, double, name_in_focus};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::{Picture, Wants};
 use moss_effects::{Kind, Unit};
@@ -83,6 +83,15 @@ static CHORD: Family = Family {
             let stored = |id| shown.data.values.get(&(from + id - 1)).copied();
             VOICES.map(|id| (id, stored(id).unwrap_or(OFF))).into()
         },
+        about: |shown| {
+            let from = chord_start(chosen(shown.open));
+            shown
+                .data
+                .values
+                .range(from..from + 6)
+                .map(|(_, &pitch)| pitch)
+                .collect()
+        },
         turn: |numbers, shown| {
             let key = chosen(shown.open);
             let voices = numbers.values().filter(|&&key| key != OFF);
@@ -108,6 +117,7 @@ static TRANSPOSER: Family = Family {
             let at = if more == 0. { plain } else { more - 3. };
             [(MENU, at)].into()
         },
+        about: |_| Vec::new(),
         turn: |numbers, _| {
             let to = numbers[&MENU];
             let knobs = if to < 2. { [to, 0.] } else { [0., to + 3.] };
@@ -271,6 +281,21 @@ fn a_device_that_is_gone_gets_nothing_of_an_own_number(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_changed_chord_closes_its_field_and_shows_its_new_voice(cx: &mut TestAppContext) {
+    let song = data(MidiEffect::Chord, &stored(60, &[60, 64]));
+    let (panels, cx) = open(cx, song, &CHORD);
+    double(cx, "knob-2");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("field-2").is_some());
+
+    let song = data(MidiEffect::Chord, &stored(60, &[60, 69]));
+    panels.update(cx, |panels, cx| panels.set_data(vec![song], cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("field-2").is_none());
+    assert_eq!(numbers(cx, &panels)[&2], 69.);
+}
+
+#[gpui::test]
 fn a_menu_that_stands_for_two_knobs_turns_both_in_one_step(cx: &mut TestAppContext) {
     let song = data(MidiEffect::Transposer, &[(3021, 0.), (4289, 5.)]);
     let (panels, cx) = open(cx, song, &TRANSPOSER);
@@ -300,6 +325,83 @@ fn a_menu_that_stands_for_two_knobs_turns_both_in_one_step(cx: &mut TestAppConte
     panels.update(cx, |panels, cx| panels.set_values(7, &values, cx));
     cx.run_until_parked();
     assert_eq!(numbers(cx, &panels), [(MENU, 3.)].into());
+}
+
+/// Its Fade is that of the first sample, and its Reverse has nothing in between.
+static SAMPLE: Family = Family {
+    stage: |panel, _, cx| fields(panel, &FADE, cx),
+    notes: |_| BTreeMap::new(),
+    own: Some(Own {
+        parameters: || &OF_SAMPLE,
+        values: |shown| {
+            let zone = shown.data.zones[0].zone;
+            let fade = zone.crossfade as f64;
+            [(1, fade), (2, f64::from(u8::from(zone.reverse)))].into()
+        },
+        about: |_| Vec::new(),
+        turn: |numbers, shown| {
+            let ZoneView { id, mut zone, .. } = shown.data.zones[0];
+            let reverse = numbers[&2] != 0.;
+            if reverse != zone.reverse {
+                zone.reverse = reverse;
+                return Turned::Once(PanelEvent::Zone(id, zone));
+            }
+            zone.crossfade = numbers[&1] as u64;
+            Turned::Zone(id, zone)
+        },
+    }),
+    ..CHORD
+};
+const FADE: [u16; 2] = [1, 2];
+static OF_SAMPLE: [Parameter; 2] = [
+    Parameter::new(
+        1,
+        "Fade",
+        Kind::Range {
+            min: 0.,
+            mid: 500.,
+            max: 1000.,
+            unit: Unit::Factor,
+        },
+        0.,
+    ),
+    Parameter::new(2, "Reverse", Kind::Switch, 0.),
+];
+
+#[gpui::test]
+fn a_number_of_a_sample_is_heard_before_it_is_written(cx: &mut TestAppContext) {
+    let mut song = data(MidiEffect::Chord, &[]);
+    song.zones = vec![own_tests::zone()];
+    let id = song.zones[0].id;
+    let (panels, cx) = open(cx, song, &SAMPLE);
+    let mut events = cx.events(&panels);
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let at = center(cx, "knob-1");
+    let pull = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(at, left, none);
+        cx.simulate_mouse_move(at - point(px(0.), px(20.)), left, none);
+    };
+    pull(cx);
+    let Ok(PanelEvent::HoldZone(held, zone)) = events.try_recv() else {
+        panic!("one hears it");
+    };
+    assert!(held == id && zone.crossfade > 0);
+    cx.simulate_mouse_up(at, left, none);
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Zone(id, zone));
+
+    pull(cx);
+    assert!(matches!(events.try_recv(), Ok(PanelEvent::HoldZone(..))));
+    assert!(panels.update(cx, |panels, cx| panels.escape(cx)));
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::DropZones);
+    cx.simulate_mouse_up(at, left, none);
+    assert!(events.try_recv().is_err());
+
+    let reverse = center(cx, "knob-2");
+    cx.simulate_click(reverse, none);
+    let Ok(PanelEvent::Zone(_, zone)) = events.try_recv() else {
+        panic!("one step");
+    };
+    assert!(zone.reverse && events.try_recv().is_err());
 }
 
 #[gpui::test]

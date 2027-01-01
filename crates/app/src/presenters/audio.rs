@@ -292,9 +292,9 @@ fn suggested(session: &Session, track: TrackId, first: &[ClipId]) -> Result<Flex
     }
 }
 
-fn hits(analysis: &Analysis) -> Vec<i64> {
-    let hits = analysis.transients.iter();
-    hits.map(|hit| hit.frame as i64).collect()
+fn hits(project: &Project, clip: &Clip, analysis: &Analysis) -> Vec<i64> {
+    let hits = analysis.hits_for(project, clip);
+    hits.map(|(frame, _)| frame).collect()
 }
 
 /// The audio regions among these, with the places where something is struck. Leaves
@@ -337,7 +337,8 @@ pub fn quantizing(
     let struck = struck(session, clips)?;
     Ok(move |e: &mut Editor| {
         at_least_one(&struck, |(clip, analysis)| {
-            e.quantize_recording_with(clip.id, &hits(analysis), grid, analysis.mode, options)
+            let hits = hits(e.project(), clip, analysis);
+            e.quantize_recording_with(clip.id, &hits, grid, analysis.mode, options)
                 .map(drop)
         })
     })
@@ -351,7 +352,7 @@ pub fn slice(
 ) -> Result<Vec<ClipId>, SessionError> {
     let struck = match cuts {
         Cuts::Transients => (struck(session, clips)?.into_iter())
-            .map(|(clip, analysis)| (clip.id, hits(&analysis)))
+            .map(|(clip, analysis)| (clip.id, hits(session.project(), &clip, &analysis)))
             .collect(),
         Cuts::FlexMarkers => flexed(session.project(), clips),
     };

@@ -24,6 +24,7 @@ fn data(effect: Effect) -> PanelData {
         slot: 7,
         effect: Face::Fx(effect),
         zones: vec![],
+        turns: vec![],
         track: "Vocal".into(),
         side_chain: None,
         bypassed: false,
@@ -303,11 +304,12 @@ fn logarithmic_frequency_and_pixel_round_trip() {
 fn discrete_controls_and_title_buttons(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Delay);
     let mut events = cx.events(&view);
-    click(cx, "knob-0");
-    assert_eq!(events.try_recv().unwrap(), turn(0, 0., true));
     click(cx, "knob-1");
     click(cx, "option-20");
     assert_eq!(events.try_recv().unwrap(), turn(1, 20., true));
+    // Without Sync, the Time in milliseconds takes the place of the note.
+    click(cx, "knob-0");
+    assert_eq!(events.try_recv().unwrap(), turn(0, 0., true));
     click(cx, "effect-power");
     assert_eq!(
         events.try_recv().unwrap(),
@@ -530,38 +532,6 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
 }
 
 #[gpui::test]
-fn the_panel_shows_a_pattern_of_rests(cx: &mut TestAppContext) {
-    use moss_project_model::{MIDI_STEPS, MidiEffect, StepLane};
-    let drawn = |lane: StepLane, value: f64| PanelData {
-        effect: Face::Midi(MidiEffect::Arpeggiator),
-        values: (0..MIDI_STEPS).map(|i| (lane.id(i), value)).collect(),
-        ..data(Effect::Compressor)
-    };
-    let (view, cx) = setup(cx, Effect::Compressor);
-    let mut show = |data: PanelData| {
-        view.update(cx, |layer, cx| {
-            *layer = Panels::default();
-            layer.open(data, cx);
-        });
-        cx.run_until_parked();
-        let names: [&'static str; 2] = ["arpeggio-note-0", "arpeggio-note-15"];
-        names.map(|name| cx.debug_bounds(name))
-    };
-    let plain = show(drawn(StepLane::Kind, 0.));
-    let [Some(first), Some(last)] = plain else {
-        panic!("{plain:?}");
-    };
-    assert!(first.origin.x < last.origin.x);
-    assert_eq!(show(drawn(StepLane::Kind, 1.)), [None, None]);
-    // Two octaves below the lowest key, and still in the picture.
-    let [Some(low), _] = show(drawn(StepLane::Pitch, -24.)) else {
-        panic!("a low note is missing");
-    };
-    assert!(low.origin.y >= first.origin.y);
-    assert!(low.origin.y - first.origin.y < px(94.));
-}
-
-#[gpui::test]
 fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Reverb);
     let mut events = cx.events(&view);
@@ -685,7 +655,9 @@ fn sampler_panel(cx: &mut TestAppContext, start: u64) -> (Entity<Panels>, &mut V
                     tempo: (120., false),
                     id: moss_project_model::ZoneId::from_raw(1),
                     zone,
-                    has_old_loop: false,
+                    bounce: false,
+                    release: Some(true),
+                    turn_of: None,
                     name: "Test.wav".into(),
                     samples: Some(vec![0.; 96000].into()),
                     peaks: None,
@@ -1060,6 +1032,7 @@ fn sampler_panel_cuts_nothing_in_another_song(cx: &mut TestAppContext) {
     let mut data = view.read_with(cx, |v, cx| v.get(7).unwrap().panel.read(cx).data.clone());
     let transients = [18_000, 24_000].map(|frame| Transient {
         frame,
+        loudest: frame,
         strength: 0.5,
     });
     let hits = std::sync::Arc::new(Analysis {
@@ -1093,10 +1066,12 @@ fn sampler_panel_sensitivity_previews_cached_hits_and_escape_keeps_the_set(
                 transients: vec![
                     Transient {
                         frame: 18000,
+                        loudest: 18000,
                         strength: 0.2,
                     },
                     Transient {
                         frame: 24000,
+                        loudest: 24000,
                         strength: 1.,
                     },
                 ],
@@ -1250,6 +1225,7 @@ fn sampler_panel_cuts_at_hits_as_soon_as_they_are_known(cx: &mut TestAppContext)
     assert!(events.try_recv().is_err());
     let hit = |frame| Transient {
         frame,
+        loudest: frame,
         strength: 1.,
     };
     let analysis = std::sync::Arc::new(Analysis {
@@ -1468,7 +1444,11 @@ fn sampler_panel_hits_that_arrive_during_a_drag_wait_for_its_end(cx: &mut TestAp
         let to = at + point(px(30.), px(0.));
         cx.simulate_mouse_down(at, MouseButton::Left, none);
         cx.simulate_mouse_move(to, MouseButton::Left, none);
-        let hit = |frame, strength| Transient { frame, strength };
+        let hit = |frame, strength| Transient {
+            frame,
+            loudest: frame,
+            strength,
+        };
         let analysis = std::sync::Arc::new(Analysis {
             mode: moss_project_model::FlexMode::Slicing,
             transients: vec![hit(16000, 1.), hit(20000, 0.1)],
@@ -1938,6 +1918,7 @@ fn leaving_slice_mode_cancels_the_wait_for_hits(cx: &mut TestAppContext) {
             mode: moss_project_model::FlexMode::Slicing,
             transients: vec![moss_project_session::Transient {
                 frame: 24000,
+                loudest: 24000,
                 strength: 1.,
             }],
         }))

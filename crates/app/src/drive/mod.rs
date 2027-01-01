@@ -37,6 +37,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const WINDOW_LIMIT: Duration = Duration::from_secs(15);
 /// How long it looks for what a command should click.
 const TARGET_LIMIT: Duration = Duration::from_secs(3);
+/// How long `wait-idle` waits for two looks that show the same.
+const IDLE_LIMIT: Duration = Duration::from_secs(5);
 type Position = Point<Pixels>;
 /// With `--language settings`, Moss starts in the language that its profile names. It takes the
 /// computer for an English one.
@@ -517,6 +519,7 @@ enum Action<'a> {
     Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
     Motion(&'a str),
+    NewSampler,
     Midi(u8, u8),
     Size(Position),
     FullScreen,
@@ -693,6 +696,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             ensure!(is_known, "Use motion on, motion reduced or motion off.");
             Action::Motion(kind)
         }
+        "new-sampler" => Action::NewSampler,
         "midi" => {
             let (key, velocity): (u8, u8) = (word(&mut line)?.parse()?, word(&mut line)?.parse()?);
             ensure!(
@@ -1142,6 +1146,7 @@ impl Driver {
                 }
                 cx.set_reduce_motion(kind != "on");
             }),
+            Action::NewSampler => crate::effect_panel::open_the_new_sampler(),
             Action::Midi(key, velocity) => cx.update(|cx| {
                 let workspace = application::project(cx).context("Open a project first.")?;
                 let session = workspace.read(cx).session();
@@ -1264,18 +1269,27 @@ impl Driver {
     async fn wait_idle(&self, cx: &mut AsyncApp) -> Result<()> {
         // Meters and the playhead keep animating. Wait for input and
         // the layout of controls to settle, not for all painting to stop.
-        let mut previous = None;
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
+        let clock = cx.background_executor().clone();
+        let (mut previous, mut start) = (None, None);
+        loop {
+            // Two looks can lie further apart than the limit, and then a single change between
+            // them looks like one that goes on. So the last look begins after the limit.
+            let is_last = start.is_some_and(|start| clock.now() - start >= IDLE_LIMIT);
             let controls = self.look(cx).await?;
             let pending = self.update(cx, |w, _| w.has_pending_keystrokes())?;
-            let current = (cx.update(|cx| cx.windows()), controls);
-            if !pending && previous.as_ref() == Some(&current) {
+            let current = Some((cx.update(|cx| cx.windows()), controls));
+            let same = previous == current;
+            if same && !pending {
                 return Ok(());
             }
-            previous = Some(current);
+            if is_last {
+                ensure!(!same, "A key command still waits for its next key.");
+                bail!("Controls are still changing. Wait for a specific label instead.");
+            }
+            // The first look can take that long, too.
+            start.get_or_insert_with(|| clock.now());
+            previous = current;
         }
-        bail!("Controls are still changing. Wait for a specific label instead.")
     }
 
     async fn wait_for(
@@ -1346,9 +1360,12 @@ impl Driver {
         targets: [Target<'_>; N],
         cx: &mut AsyncApp,
     ) -> Result<[Position; N]> {
-        let start = Instant::now();
+        let clock = cx.background_executor().clone();
+        let mut start = None;
         loop {
             let controls = self.look(cx).await?;
+            // The first look can take longer than the limit.
+            let start = *start.get_or_insert_with(|| clock.now());
             let mut positions = [Position::default(); N];
             let mut missing = None;
             for (target, pos) in targets.iter().zip(&mut positions) {
@@ -1362,10 +1379,11 @@ impl Driver {
             let Some(target) = missing else {
                 return Ok(positions);
             };
-            let waited = start.elapsed();
+            let waited = clock.now() - start;
             ensure!(
                 waited < TARGET_LIMIT,
-                "Target {target:?} not found after {:.2} s. Check text output or use x,y.",
+                "Target {target:?} still not there {:.2} s after the first look. \
+                 Check text output or use x,y.",
                 waited.as_secs_f64()
             );
         }
@@ -1892,6 +1910,116 @@ mod tests {
         cx.executor().advance_clock(FRAME);
         cx.run_until_parked();
         assert_eq!(step.get(), 2);
+    }
+
+    /// Runs the lines in the start window and keeps what the last one has said.
+    fn spawn_lines(
+        lines: &'static [&'static str],
+        cx: &mut gpui::VisualTestContext,
+    ) -> Rc<RefCell<Option<Result<String, String>>>> {
+        let reply = Rc::new(RefCell::new(None));
+        let said = reply.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                for line in lines {
+                    let result = driver.execute(parse(line).unwrap(), cx).await;
+                    *said.borrow_mut() = Some(result.map_err(|error| error.to_string()));
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        reply
+    }
+
+    /// As if nothing had a turn for so long. `advance_clock` gives each timer one on the way.
+    fn stand_still(time: Duration, cx: &mut gpui::VisualTestContext) {
+        cx.dispatcher.scheduler().clock().advance(time);
+        cx.run_until_parked();
+    }
+
+    /// In a virtual Mac, the window can wait that long for its screen.
+    #[gpui::test]
+    fn a_first_look_that_takes_longer_than_the_limit_is_not_the_last(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = start_window(cx);
+        let idle = spawn_lines(&["wait-idle"], cx);
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), None, "there is nothing to compare it with");
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())));
+
+        let found = spawn_lines(&[r#"move "Continue""#], cx);
+        stand_still(2 * TARGET_LIMIT, cx);
+        assert_eq!(*found.borrow(), None, "it can come with the next picture");
+        let tab = cx.debug_bounds("join-invite").unwrap();
+        cx.simulate_click(tab.center(), Modifiers::default());
+        stand_still(2 * TARGET_LIMIT, cx);
+        assert_eq!(*found.borrow(), Some(Ok(String::new())));
+    }
+
+    #[gpui::test]
+    fn a_change_while_the_window_stood_still_is_not_one_that_goes_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = start_window(cx);
+        let idle = spawn_lines(&["wait-idle"], cx);
+        cx.update(|_, cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                gpui::AppContext::new(cx, |_| gpui::Empty)
+            })
+            .detach();
+        });
+        stand_still(2 * IDLE_LIMIT, cx);
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())), "both had it open");
+
+        let idle = spawn_lines(&["wait-idle"], cx);
+        stand_still(FRAME, cx);
+        cx.simulate_resize(gpui::size(px(900.), px(1100.)));
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), None, "one change, and a long time ago");
+        stand_still(FRAME, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())));
+    }
+
+    #[gpui::test]
+    fn a_wait_for_an_idle_window_ends_and_says_what_it_has_seen(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let reply = spawn_lines(&["wait-idle"], cx);
+        let (mut looks, mut wide) = (0, false);
+        while reply.borrow().is_none() {
+            assert!(looks < 1000, "it never ends");
+            wide = !wide;
+            let side = |is_long| px(if is_long { 1100. } else { 900. });
+            cx.simulate_resize(gpui::size(side(wide), side(!wide)));
+            stand_still(FRAME, cx);
+            looks += 1;
+        }
+        let waited = FRAME * looks;
+        assert!(
+            waited >= IDLE_LIMIT && waited < IDLE_LIMIT + 4 * FRAME,
+            "{waited:?}"
+        );
+        let error = reply.take().unwrap().unwrap_err();
+        assert!(error.starts_with("Controls are still changing."), "{error}");
+
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "f5 f6",
+                crate::commands::WhatsNew,
+                None,
+            )])
+        });
+        let reply = spawn_lines(&["key f5", "wait-idle"], cx);
+        for time in [FRAME, FRAME, IDLE_LIMIT, FRAME] {
+            stand_still(time, cx);
+        }
+        let error = reply.take().unwrap().unwrap_err();
+        assert!(error.starts_with("A key command still waits"), "{error}");
     }
 
     #[gpui::test]

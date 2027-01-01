@@ -49,6 +49,10 @@ use crate::{AudioConfig, vst3::bundle};
 /// How often the main thread looks for requests and lets the plugin work.
 const TICK: Duration = Duration::from_millis(10);
 
+/// Every how many ticks it looks whether the plugin has given this process a Dock icon,
+/// which makes once a second. macOS takes 0.05 to 0.3 ms to answer.
+const DOCK_TICKS: u32 = 100;
+
 /// How soon the audio thread notices that it should stop, at the latest.
 const STOP_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -119,6 +123,8 @@ struct Server {
     busy: Cell<bool>,
     /// Numbers of the windows that were visible at the last look.
     windows: RefCell<Vec<isize>>,
+    /// See [`leave_dock`](Self::leave_dock).
+    had_dock_icon: Cell<bool>,
 }
 
 impl Server {
@@ -155,6 +161,7 @@ impl Server {
             app: app.clone(),
             busy: Cell::new(false),
             windows: RefCell::default(),
+            had_dock_icon: Cell::default(),
         }));
         server.schedule_tick();
         app.run();
@@ -209,7 +216,10 @@ impl Server {
     }
 
     fn tick(&self) {
-        self.shared.heartbeat.fetch_add(1, Ordering::Relaxed);
+        let beat = self.shared.heartbeat.fetch_add(1, Ordering::Relaxed);
+        if beat.is_multiple_of(DOCK_TICKS) {
+            self.leave_dock();
+        }
         self.raise_new_windows();
         // Anything else could close what the plugin is using further up the stack.
         if self.busy.replace(true) {
@@ -354,6 +364,23 @@ impl Server {
     fn usage(&self) -> Usage {
         let audio = self.audio.borrow();
         Usage::now(audio.as_ref().map(|audio| audio.thread.as_pthread_t()))
+    }
+
+    /// Some plugins turn this process into an ordinary app, for example while they load
+    /// the Qt in them. The Dock would show Moss twice.
+    ///
+    /// Waits while a window of the plugin has the keyboard, which it might lose, and for a
+    /// second look. A window that has just opened gets the keyboard a moment later, and icons
+    /// that come and go within a second can pile up in the Dock (`Browser::DockHide` in Electron).
+    fn leave_dock(&self) {
+        let has_icon = !self.app.isActive()
+            && self.app.activationPolicy() == NSApplicationActivationPolicy::Regular;
+        if self.had_dock_icon.replace(has_icon) && has_icon {
+            self.app
+                .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            // If the plugin takes the next one at once, that stays for as long.
+            self.had_dock_icon.set(false);
+        }
     }
 
     /// Plugins open windows of their own, such as a licence dialog while loading.

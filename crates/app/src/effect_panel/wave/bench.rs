@@ -93,6 +93,7 @@ fn panels(page: Page, slots: u128, pairs: usize, cx: &mut Context<Panels>) -> Pa
             slot,
             effect: Face::Instrument(Instrument::WaveSynth),
             zones: vec![],
+            turns: vec![],
             track: "Lead".into(),
             side_chain: None,
             bypassed: false,

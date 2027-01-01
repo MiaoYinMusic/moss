@@ -246,8 +246,10 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         let session = w.session();
         let editor = session.editor();
+        let panels = self.effects.panels.read(cx);
         let can_undo = session.slot_tried().is_some()
-            || self.effects.panels.read(cx).is_coming(cx)
+            || panels.is_coming(cx)
+            || panels.has_hand(cx)
             || session.transport().recording
             || !session.recording().is_empty()
             || editor.undo_label(UndoScope::Edits).is_some();
@@ -256,6 +258,10 @@ impl ProjectWindow {
         let root = root
             .when(can_undo, |root| {
                 root.on_action(in_shell::<Undo>(cx, |this, cx| {
+                    // What a hand still pulls in a window of a device is the newest change.
+                    if (this.effects.panels).update(cx, |p, cx| p.give_up_hand(cx)) {
+                        return;
+                    }
                     this.timeline.update(cx, Timeline::cancel_before_history);
                     // A chosen preset that is not heard yet is given up before the song changes.
                     let was_coming = (this.effects.panels).update(cx, |p, cx| p.cancel_coming(cx));
@@ -270,6 +276,7 @@ impl ProjectWindow {
             })
             .when(can_redo, |root| {
                 root.on_action(in_shell::<Redo>(cx, |this, cx| {
+                    (this.effects.panels).update(cx, |p, cx| p.give_up_hand(cx));
                     this.timeline.update(cx, Timeline::cancel_before_history);
                     let before = this.document.read(cx).session().editor().history_len();
                     this.document.update(cx, |document, cx| document.redo(cx));

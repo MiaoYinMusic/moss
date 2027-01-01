@@ -650,8 +650,8 @@ impl Timeline {
     }
 
     pub fn set_zoom_levels(&mut self, levels: ZoomLevels, cx: &mut Context<Self>) {
-        let (horizontal, vertical) = self.viewport.factors_to(levels);
-        if levels.horizontal != self.viewport.zoom_levels().horizontal {
+        let (horizontal, vertical) = self.viewport.factors_to(levels, TRACK_HEIGHT);
+        if levels.horizontal != self.viewport.zoom_levels(TRACK_HEIGHT).horizontal {
             self.zoom_by(horizontal, cx);
         } else {
             self.zoom_tracks_by(vertical, cx);

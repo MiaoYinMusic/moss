@@ -12,6 +12,11 @@ use std::fmt::Write;
 pub(in crate::effect_panel) struct Look {
     pub open: Open,
     pub values: &'static [(u16, f64)],
+    /// What else the window needs to show them, such as the samples of a Sampler.
+    pub data: Option<fn(&mut PanelData)>,
+    /// What one has done in the open window, such as chosen another one of several grips that are
+    /// one stop for Tab.
+    pub then: Option<fn(&mut Panel, &mut Context<Panel>)>,
 }
 
 /// In each language and in each size, each number of the device and of `Family::own` has a knob, a
@@ -26,10 +31,35 @@ pub(in crate::effect_panel) fn every_number_has_one_home(
     looks: &[Look],
     cx: &mut TestAppContext,
 ) {
+    every_number_but(&[], test, device, family, looks, cx);
+}
+
+/// The same for a window that is not whole: `missing` have no home yet. As soon as one of them has
+/// one, it has to leave this list.
+pub(in crate::effect_panel) fn every_number_but(
+    missing: &[u16],
+    test: &str,
+    device: Face,
+    family: &'static Family,
+    looks: &[Look],
+    cx: &mut TestAppContext,
+) {
     if in_each_language(test, &["en", "zh-Hans"]) {
-        let faults = faults(device, family, looks, cx);
+        let faults = but(missing, device, family, faults(device, family, looks, cx));
         assert!(faults.is_empty(), "\n{}", faults.join("\n"));
     }
+}
+
+fn but(missing: &[u16], device: Face, family: &Family, mut faults: Vec<String>) -> Vec<String> {
+    for id in missing {
+        let name = name(device, family, *id);
+        let all = faults.len();
+        faults.retain(|fault| !fault.ends_with(&format!(": {name} has no home")));
+        if faults.len() == all {
+            faults.push(format!("{name} has a home and still stands in the list"));
+        }
+    }
+    faults
 }
 
 fn faults(
@@ -114,7 +144,10 @@ fn vanished(
                     // Anything else covers a pixel wherever it is.
                     let thin = (all.iter())
                         .filter(|it| it.at.size.width.min(it.at.size.height) * scale < px(1.));
-                    let lost = thin.filter(|it| !seen.iter().any(|at| it.is(at)));
+                    // A second line beside it does not stand for it.
+                    let count =
+                        |it: &Painted, of: &[Painted]| of.iter().filter(|at| it.is(at)).count();
+                    let lost = thin.filter(|it| count(it, &seen) < count(it, &all));
                     faults.extend(lost.map(|Painted { at, color, edge }| {
                         let (w, h) = (at.size.width, at.size.height);
                         let size = format!("{} × {}", layout.width, layout.height);
@@ -261,10 +294,18 @@ fn open<'a>(
         };
         let mut data = preview::data(device, SLOT, sound);
         data.values.extend(look.values.iter().copied());
+        if let Some(more) = look.data {
+            more(&mut data);
+        }
         let mut panels = Panels::default();
         panels.open_as(data, Some(family), cx);
         let panel = panels.get(SLOT).unwrap().panel.clone();
-        panel.update(cx, |panel, cx| panel.show(look.open, cx));
+        panel.update(cx, |panel, cx| {
+            panel.show(look.open, cx);
+            if let Some(then) = look.then {
+                then(panel, cx);
+            }
+        });
         panels
     });
     // The largest size that fits is this one.
@@ -309,8 +350,14 @@ impl Shown {
         let sets: Vec<_> = sets.iter().collect();
         let homes = sets.iter().map(|set| cx.read(|cx| set.read(cx).homes()));
         let mut homes: BTreeMap<_, _> = homes.flatten().collect();
-        let of_device: Vec<_> = device.parameters().iter().map(|knob| knob.id).collect();
-        show_hands(&panels, &of_device, cx);
+        let mut held: Vec<_> = device.parameters().iter().map(|knob| knob.id).collect();
+        // Nobody holds a number of the window that is a knob in truth.
+        let stands_alone = |id: &u16| {
+            !held.contains(id) && cx.read(|cx| panel.read(cx).knobs_of(*id, cx).is_empty())
+        };
+        let alone: Vec<_> = homes.keys().copied().filter(stands_alone).collect();
+        held.extend(alone);
+        show_hands(&panels, &held, cx);
         let is_nameless = |id: &u16| cx.debug_bounds(format!("hand-{id}").leak()).is_none();
         let without_name = homes.keys().copied().filter(is_nameless).collect();
         show_hands(&panels, &[], cx);
@@ -400,14 +447,15 @@ mod tests {
         every_number_has_one_home(TEST, GAIN, &WHOLE, &[Look::default()], cx);
     }
 
-    /// At 300.6 the thin one lies between the edges of two pixels, in both scales.
+    /// At 300.6 the thin one lies between the edges of two pixels, in both scales. The one below it
+    /// is there and does not stand for it.
     #[gpui::test]
     fn what_vanishes_without_retina_is_found(cx: &mut TestAppContext) {
         const THIN: Family = Family {
             sizes: |_| &[Layout::LARGE],
             stage: |_, _, _| {
-                let line = |x, high: f32| area(x, 300.6, 40., high).bg(gpui::rgb(0xff8040));
-                div().child(line(100., 0.3)).child(line(200., 1.))
+                let line = |y, high: f32| area(100., y, 40., high).bg(gpui::rgb(0xff8040));
+                div().child(line(300.6, 0.3)).child(line(302.6, 1.))
             },
             ..WHOLE
         };
@@ -436,6 +484,9 @@ mod tests {
             "900 × 672: 2 Stereo Width has no home",
         ];
         assert_eq!(faults, expected);
+        assert_eq!(but(&[2], GAIN, &FORGETS, faults.clone()), [""; 0]);
+        let late = "1 Balance has a home and still stands in the list";
+        assert_eq!(but(&[1, 2], GAIN, &FORGETS, faults), [late]);
     }
 
     #[gpui::test]
@@ -473,6 +524,7 @@ mod tests {
         own: Some(own::Own {
             parameters: || &PAIRS,
             values: |_| [(PAIR, 0.)].into(),
+            about: |_| Vec::new(),
             turn: |numbers, _| {
                 let to = numbers[&PAIR];
                 own::Turned::Knobs(vec![(1, to), (2, to)])
@@ -555,7 +607,9 @@ mod tests {
                         name,
                         names: (0..count).map(|n| n.to_string().into()).collect(),
                         chosen,
+                        signs: &[],
                         dots: &[],
+                        hands: &[],
                     };
                     let choose = |panel: &mut Panel, page: usize, cx: &mut Context<Panel>| {
                         let page = page as u8;
@@ -589,6 +643,7 @@ mod tests {
                 ..Open::default()
             },
             values,
+            ..Look::default()
         };
         let looks = [look(0, &[]), look(0, &[(0, 3.)]), look(1, &[])];
         assert_eq!(faults(GAIN, &SHARED, &looks, cx), [""; 0]);

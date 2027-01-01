@@ -30,13 +30,14 @@ mod export;
 mod file_overviews;
 pub(crate) mod freeze;
 mod frozen_tracks;
+mod held_zones;
 mod import;
 mod plugins;
 mod preview;
 mod sample_search;
 mod sampler;
 mod shared_renders;
-pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
+pub use sampler::{LoopWay, SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
 mod background_task;
 mod temporary_file;
 
@@ -75,8 +76,8 @@ use controls::Import;
 use export::bounce::Bouncing;
 pub use export::*;
 use frozen_tracks::FrozenTracks;
-pub use import::FileImport;
 use import::Imports;
+pub use import::{FileImport, SampleUse};
 pub use plugins::slots::BuildWait;
 use plugins::slots::Slots;
 pub(crate) use plugins::slots::still_looking_for;
@@ -584,10 +585,10 @@ impl Sounds {
                 job.name
             )));
         }
-        // They land when the agent asks for them, so nothing else here knows of them.
+        // They land when the agent or the window asks for them, so nothing else here knows of them.
         if Rc::strong_count(&self.pending_file_jobs) > 1 {
             return Err(SessionError::say(
-                "An agent is importing a file or listening to samples. Try again when that is done.",
+                "Moss is importing a file or listening to samples. Try again when that is done.",
             ));
         }
         Ok(())

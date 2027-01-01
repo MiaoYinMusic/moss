@@ -4,12 +4,23 @@ use super::{
     controls::Import,
     export::{Piece, Purpose, Request},
 };
+use crate::sampler::room_for_fade;
 use crate::{Instrument, LiveEvent, Session, SessionError, state::Core};
 use moss_project_model::{
-    ClipId, Device, EditError, Editor, NewNote, NewRecording, SlotId, SourceId, TrackId, TrackKind,
-    Zone, ZoneId,
+    ClipId, Device, EditError, Editor, NewNote, NewRecording, SliceEdit, SlotId, SourceId, TrackId,
+    TrackKind, Zone, ZoneId,
 };
-use std::path::Path;
+use std::{path::Path, time::Instant};
+
+/// Where a loop goes at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopWay {
+    /// There is none.
+    Off,
+    Forward,
+    /// Back and forth. It needs no fade.
+    Both,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleTarget {
@@ -53,8 +64,12 @@ impl Session {
             self.stop_sample(None);
             return;
         }
-        let project = self.project();
-        let (Some((slot, _)), Some(sound)) = (project.zone(id), project.sound(id)) else {
+        self.start_zone(id, false);
+    }
+
+    /// `follows` if a hand has pulled it while it was heard.
+    pub(super) fn start_zone(&mut self, id: ZoneId, follows: bool) {
+        let Some((slot, sound)) = self.zone_heard(id) else {
             return;
         };
         self.stop_file();
@@ -73,6 +88,9 @@ impl Session {
             slot,
             held: self.knob(slot, 2040).unwrap_or_default() == 0.,
             active,
+            sound,
+            since: Instant::now(),
+            follows,
         };
         self.core.engine.preview(Some(player));
     }
@@ -83,12 +101,10 @@ impl Session {
     pub fn add_zone(&mut self, slot: SlotId, zone: Zone) -> Result<ZoneId, SessionError> {
         Ok(self.core.editor.add_zone(slot, zone)?)
     }
+    /// A hand that held it lets go, also if this fails.
     pub fn change_zone(&mut self, id: ZoneId, zone: Zone) -> Result<(), SessionError> {
-        let slicing = self
-            .project()
-            .zone(id)
-            .and_then(|(slot, _)| self.knob(slot, 2040))
-            == Some(2.);
+        self.let_go_of_zones();
+        let slicing = self.is_slicing(id);
         Ok(Self::change_zone_in(
             &mut self.core.editor,
             id,
@@ -97,41 +113,71 @@ impl Session {
         )?)
     }
 
+    /// How a zone loops, in one step. `release` says whether the loop goes on after the key is up,
+    /// and `None` leaves that as it is.
+    pub fn set_loop(
+        &mut self,
+        id: ZoneId,
+        way: LoopWay,
+        release: Option<bool>,
+    ) -> Result<(), SessionError> {
+        self.let_go_of_zones();
+        let project = self.project();
+        let (Some((_, &zone)), Some(sound)) = (project.zone(id), project.sound(id)) else {
+            return Err(SessionError::say(
+                "Choose a sample that is still in the project.",
+            ));
+        };
+        let bounds = zone.sustain.unwrap_or((zone.start, zone.end));
+        let mut next = Zone {
+            sustain: (way != LoopWay::Off).then_some(bounds),
+            ..zone
+        };
+        if way != LoopWay::Forward {
+            next.crossfade = 0;
+        } else if sound.release.is_none() && release.is_some() {
+            // Its fade lay inside the loop so far, where there is always room.
+            let frames = self.frames(zone.file).map(|data| data.len() as u64 / 2);
+            let room = room_for_fade(frames.unwrap_or(zone.end), bounds);
+            next.crossfade = zone.crossfade.min(room);
+        }
+        Ok(self.core.editor.group("Edit Loop", |e| {
+            e.change_zone(id, next)?;
+            if way != LoopWay::Off {
+                e.set_loop_bounce(id, way == LoopWay::Both)?;
+            }
+            release.map_or(Ok(()), |on| e.set_loop_release(id, on))
+        })?)
+    }
+
+    /// The same for the slices of a file.
+    pub fn edit_slices(&mut self, id: ZoneId, edit: SliceEdit) -> Result<(), SessionError> {
+        self.let_go_of_zones();
+        Ok(self.edit(|e| e.edit_slices(id, edit)).map(drop)?)
+    }
+
+    pub(super) fn is_slicing(&self, id: ZoneId) -> bool {
+        let slot = self.project().zone(id).map(|(slot, _)| slot);
+        slot.and_then(|slot| self.knob(slot, 2040)) == Some(2.)
+    }
+
     pub fn change_zone_in(
         editor: &mut Editor,
         id: ZoneId,
         zone: Zone,
         slicing: bool,
     ) -> Result<(), EditError> {
-        let Some((_, &old)) = editor.project().zone(id) else {
-            return Err(EditError::Impossible(
-                "Choose a sample that is still in the project.",
-            ));
+        let project = editor.project();
+        let zones = project.pulled(id, zone, slicing)?;
+        let label = match slicing && project.cuts(id, zone) {
+            true => "Move Slice",
+            false => "Edit Sample",
         };
-        let is_turn = (editor.project().sound(id)).is_some_and(|sound| sound.turn_of.is_some());
-        let is_cut = old.file == zone.file && (old.start, old.end) != (zone.start, zone.end);
-        if slicing && is_cut && !is_turn {
-            let set = editor.slice_set(id)?;
-            let i = set.iter().position(|s| s.0 == id).unwrap();
-            return editor.group("Move Slice", |e| {
-                if old.start != zone.start && i > 0 {
-                    let (other, mut left) = set[i - 1];
-                    left.end = zone.start;
-                    check_width(left)?;
-                    check_width(zone)?;
-                    e.change_zone(other, left)?;
-                }
-                if old.end != zone.end && i + 1 < set.len() {
-                    let (other, mut right) = set[i + 1];
-                    right.start = zone.end;
-                    check_width(right)?;
-                    check_width(zone)?;
-                    e.change_zone(other, right)?;
-                }
-                e.change_zone(id, zone)
-            });
-        }
-        editor.change_zone(id, zone)
+        editor.group(label, |e| {
+            zones
+                .into_iter()
+                .try_for_each(|(id, zone)| e.change_zone(id, zone))
+        })
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), SessionError> {
         self.core.editor.remove_zone(id)?;
@@ -484,15 +530,6 @@ pub(super) fn finish(
 
 use moss_project_model::{MIN_SLICE, Project, SAMPLE_RATE};
 
-fn check_width(z: Zone) -> Result<(), EditError> {
-    if z.end.saturating_sub(z.start) < MIN_SLICE {
-        return Err(EditError::Impossible(
-            "Keep at least 1 ms on both sides of a slice border.",
-        ));
-    }
-    Ok(())
-}
-
 /// The tempo of each file that a region plays, in one pass.
 pub fn recorded_tempos(
     project: &Project,
@@ -602,6 +639,7 @@ impl SliceBy<'_> {
                     if hit.strength < threshold
                         || hit.frame < start + MIN_SLICE
                         || hit.frame > end.saturating_sub(MIN_SLICE)
+                        || hit.loudest >= end
                     {
                         continue;
                     }

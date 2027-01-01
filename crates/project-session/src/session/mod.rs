@@ -2189,6 +2189,7 @@ impl Session {
             add(&mut dirty, &core.editor.take_dirty());
         }
         self.refresh_tried(!dirty.is_empty());
+        self.check_held_zones();
         let core = &mut self.core;
         add(&mut self.unseen, &dirty);
         let before = std::mem::take(&mut self.unseen);
@@ -2210,6 +2211,7 @@ impl Session {
         };
         let news = self.sounds.tick(core, &around);
         self.recording.write_down(core, &mut self.sounds);
+        self.follow_held_preview();
         self.turn_waiting_parameters();
         self.unseen = self.core.editor.take_dirty();
         // A freeze can take effect while sounds ticks.

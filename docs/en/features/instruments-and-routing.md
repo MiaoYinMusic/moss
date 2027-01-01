@@ -181,9 +181,26 @@ Low Key and High Key limit Chord, Velocity, Note Repeater and Randomizer to a pa
 
 A good order is Chord, Arpeggiator, Note Repeater, Transposer, Velocity, Randomizer. Chord before a Transposer with Song Key plays the chords of the key. If nobody has [chosen a key](global-tracks.md#key-signatures), Song Key means C major.
 
+### Draw a pattern in the Arpeggiator
+
+The upper half shows the notes that come out, the lower half the steps that make them. Before you play you see an example of four keys. After that the window shows your keys, and the step that sounds lights up.
+
+- Choose a lane below the steps: Step, Velocity, Step Length, Pitch, Hits or Step Chance. Draw across it in one go. Hold ⇧ to give all steps the first value, or ⌥ to set them back.
+- Click the sign under a step to make it a rest or a note again, and drag to do the same with its neighbors. Right-click it for a tie, the whole chord, the lowest or the highest note.
+- Pull the end of the ruler to set Steps, and the end of a lane to give Velocity or Pitch a length of its own. Pull the second line above to set Swing.
+- One stroke is one step to undo. Esc while you draw gives back what was there.
+
+### Build a chord in the Chord
+
+Choose a key on the upper keyboard, then click keys on the lower one to build what it plays. A green key sounds. Click it again to take its voice away. There are up to six voices, each at most two octaves from the key. With Close and Bass or Open and Bass the lowest note is added by Voicing, so it has no voice to take away. Each click is one step to undo.
+
+On the right you see the same notes in time. Pull the last note to set Strum, and the grip beside the highest one to set Velocity Tilt.
+
+With Mode on Per Key, each key has a chord of its own. A dot marks the keys that have one. All others are silent. Choose a key with a click or play it on your MIDI keyboard, then click its notes below, here without the limit of two octaves. Store for Key takes what the six voices of Transpose make of this key. One chord is one step to undo. While a song plays, the key you edit stays open and has a green edge.
+
 ### Patterns and presets
 
-Every effect has presets, from 12 to 20. Hold the pointer over one in the menu to see what it’s good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.
+Every effect has presets, from 12 to 20. The list shows what each of them is good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.
 
 A pattern of the Arpeggiator has six lanes. Each step plays the next note, a rest, a tie, the whole chord, the lowest or the highest note. The other lanes set its velocity, Step Length, pitch, number of hits and Step Chance. Steps sets the length of the pattern. Velocity Steps and Pitch Steps give these lanes a length of their own, so accents move against the rhythm.
 

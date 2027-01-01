@@ -870,6 +870,53 @@ fn hit_analysis_waits_inside_the_job() {
 }
 
 #[test]
+fn a_hit_is_measured_on_the_side_of_a_cut_where_it_is_loudest() {
+    for (at_the_start, reversed) in [(false, false), (true, false), (true, true)] {
+        let mut s = Rig::new("Anna");
+        let (whole, found) = s.import_growing_hits(&[27_024, 51_024]);
+        let hit = found.transients[1];
+        // Up to 0.2.14, Moss has sliced at the loudest moment.
+        let cut = if at_the_start { hit.frame } else { hit.loudest };
+        let cuts = [cut as i64, 60_000];
+        let pieces = s.edit(|e| e.slice_clip(whole, &cuts)).unwrap();
+        if reversed {
+            s.edit(|e| e.set_region_reverse(&pieces[1..2], true))
+                .unwrap();
+        }
+        let mut d = ActionRunner::new("Band");
+        d.look(&s, &Pointing::default());
+        for region in ["r1", "r2"] {
+            let question = json!({"do":"measure","region":region,"each":"hit"});
+            let answer = job(&mut d, &mut s, question);
+            let rows = answer["rows"].as_array().map(Vec::len);
+            assert_eq!(
+                rows,
+                Some(1),
+                "{region}, {at_the_start}, {reversed}: {answer}"
+            );
+        }
+    }
+}
+
+/// Played backwards, the attack is the end of the sound.
+#[test]
+fn a_reversed_hit_is_measured_while_it_is_heard() {
+    let mut s = Rig::new("Anna");
+    let (clip, _) = s.import_growing_hits(&[27_024]);
+    let mut d = ActionRunner::new("Band");
+    d.look(&s, &Pointing::default());
+    let mut peak = |s: &mut Rig| {
+        let question = json!({"do":"measure","region":"r1","each":"hit"});
+        let answer = job(&mut d, s, question);
+        answer["rows"][0][3].as_f64()
+    };
+    let forwards = peak(&mut s).unwrap();
+    s.edit(|e| e.set_region_reverse(&[clip], true)).unwrap();
+    let backwards = peak(&mut s).expect("not silence");
+    assert!((forwards - backwards).abs() < 3., "{forwards} {backwards}");
+}
+
+#[test]
 fn starting_playback_in_the_middle_chases_the_held_chord() {
     let (_, mut s) = chord();
     let duration = std::time::Duration::from_millis(200);

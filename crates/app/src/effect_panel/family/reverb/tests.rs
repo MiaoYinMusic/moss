@@ -209,9 +209,9 @@ fn a_bus_that_only_gets_sends_says_where_dry_is(cx: &mut TestAppContext) {
     data.values = values(&[(DRY, 0.), (WET, 100.)]);
     panels.update(cx, |panels, cx| panels.set_data(vec![data], cx));
     hear(&panels, SONG, cx);
-    assert_eq!(quiet(cx), Some(from_the_track()));
+    assert_eq!(quiet(cx), Some(space::from_the_track()));
     let aside = cx.read(|cx| (REVERB.aside)(panel.read(cx)));
-    assert_eq!(aside, Some(from_the_track()));
+    assert_eq!(aside, Some(space::from_the_track()));
 }
 
 #[test]

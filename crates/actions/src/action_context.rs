@@ -326,8 +326,8 @@ impl ActionContext<'_> {
                 }
                 match checked[&clip.id].as_ref() {
                     Ok(found) => {
-                        timing.transients =
-                            found.transients.iter().map(|h| h.frame as i64).collect();
+                        let hits = found.hits_for(self.project(), clip);
+                        timing.transients = hits.map(|(frame, _)| frame).collect();
                         timing.mode = Some(found.mode);
                     }
                     Err(e) if e.is_early => return Err(e.clone()),
@@ -440,11 +440,7 @@ pub(crate) fn transients(
         .recording(clip.source)
         .ok_or_else(|| Problem::new("Choose a recording."))?;
     let found = analysis(hits, recording.file)?;
-    Ok(found
-        .transients
-        .iter()
-        .map(|h| (h.frame as i64, f64::from(h.strength)))
-        .collect())
+    Ok(found.hits_for(project, clip).collect())
 }
 
 /// The first pass, including just the parts of takes chosen for a comp.

@@ -477,8 +477,13 @@ impl ProjectWindow {
         }
         self.tell_views(&changed, cx);
         let effects = &mut self.effects;
-        self.document
-            .update(cx, |w, cx| effects.poll_listening(w.session_mut(), cx));
+        let problem = self.document.update(cx, |w, cx| {
+            effects.poll_listening(w.session_mut(), cx);
+            effects.poll_order(w.session_mut(), cx)
+        });
+        if let Some(problem) = problem {
+            self.complain(problem, cx);
+        }
         let shows_card = self.shows_card(cx);
         self.alternatives
             .update(cx, |pictures, cx| pictures.tick(&changed, shows_card, cx));
@@ -928,13 +933,21 @@ impl ProjectWindow {
                 });
                 crate::effect_panel::refresh_presets(cx);
             }
+            PanelEvent::AddSamples(..)
+            | PanelEvent::AddTurns(..)
+            | PanelEvent::ReplaceSample(..)
+            | PanelEvent::FindLoop(..)
+            | PanelEvent::MapByPitch(..) => self.order_samples(event.clone(), cx),
             PanelEvent::Complain(ref why) => {
                 self.document.update(cx, |w, cx| w.complain(why, cx));
             }
             // A held value is local. If it keeps a trial, the next tick reports that edit.
             PanelEvent::Turn {
                 finished: false, ..
-            } => self.document.update(cx, |w, cx| {
+            }
+            | PanelEvent::HoldZone(..)
+            | PanelEvent::HoldSlices(..)
+            | PanelEvent::DropZones => self.document.update(cx, |w, cx| {
                 if let Err(problem) = Effects::event(w.session_mut(), event) {
                     w.complain(problem, cx);
                 }
@@ -952,6 +965,35 @@ impl ProjectWindow {
             let data = effects::panel(session, SlotId::from_raw(slot));
             self.effects.answered(data, cx);
         }
+    }
+
+    /// What a Sampler's window orders and what takes its time. The files come from a dialog.
+    fn order_samples(&mut self, event: PanelEvent, cx: &mut Context<Self>) {
+        if self.effects.is_ordered(&event) {
+            return self.effects.end_order(cx);
+        }
+        if matches!(event, PanelEvent::FindLoop(..) | PanelEvent::MapByPitch(..)) {
+            return self.begin_order(&event, Vec::new(), cx);
+        }
+        let files = file_dialogs::open(file_dialogs::Wanted::Audio, cx);
+        cx.spawn(async move |this, cx| {
+            let result = files.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(paths) if paths.is_empty() => {}
+                Ok(paths) => this.begin_order(&event, paths, cx),
+                Err(problem) => this.complain(problem, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn begin_order(&mut self, event: &PanelEvent, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let effects = &mut self.effects;
+        self.document.update(cx, |w, cx| {
+            if !w.is_closed() {
+                w.bridge(cx, |session, cx| effects.order(session, event, files, cx));
+            }
+        });
     }
 
     pub fn region_event(&mut self, event: &RegionEvent, cx: &mut Context<Self>) {
@@ -2088,7 +2130,7 @@ impl ProjectWindow {
                     )
                     .child(self.mixing.mixer.clone().cached(full)),
             })
-            .child(edge)
+            .child(widgets::findable(edge, "splitter", ""))
     }
 
     fn drag_splitter(&mut self, y: Option<Pixels>, room: Pixels, cx: &mut Context<Self>) {

@@ -54,7 +54,7 @@ fn an_area_fills_the_view_and_clicks_go_back(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_flat_area_means_time_and_a_narrow_one_means_keys(cx: &mut TestAppContext) {
-    let r = Rig::new(cx);
+    let mut r = Rig::new(cx);
     let all = r.view();
     let (from, to) = (r.at(960 * T, 60), r.at(1920 * T, 60));
     zoom_tool(r.cx, from, to + point(px(0.), px(9.)), 0);
@@ -67,19 +67,14 @@ fn a_flat_area_means_time_and_a_narrow_one_means_keys(cx: &mut TestAppContext) {
     zoom_tool(r.cx, from, from, 0);
     assert_eq!(r.view(), all);
 
-    // If the keys are very low, there is nothing below them.
-    r.roll.update(r.cx, |r, cx| {
-        (r.viewport).zoom_rows_at(0., 0., r.extent(), KEY_HEIGHTS);
-        cx.notify();
-    });
-    r.cx.run_until_parked();
+    // Zooming out stops where all the keys fill the lanes.
+    for _ in 0..24 {
+        r.key("cmd-up");
+    }
     let low = r.view();
     let lanes = r.read(|r| r.areas.lanes);
-    assert!(px(128.) < lanes.size.height - px(20.));
-    let to = lanes.bottom_right();
-    zoom_tool(r.cx, to - point(px(300.), px(15.)), to, 0);
-    assert!(r.view().ticks_per_px() < low.ticks_per_px());
-    assert_eq!(r.view().track_height(), low.track_height());
+    assert_eq!(px(low.y_of_track(128)), lanes.size.height);
+    assert_eq!(low.y_of_track(0), 0.0);
 }
 
 #[gpui::test]

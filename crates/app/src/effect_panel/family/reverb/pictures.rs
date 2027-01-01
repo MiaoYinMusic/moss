@@ -1,21 +1,18 @@
 //! What is drawn of a Reverb: the landscape on the stage and the small pictures on two cards.
 
-use super::super::space::{FLOOR, floor, hertz, shapes};
+use super::super::space::{FLOOR, OLD, PALE, TEAL, floor, hertz, line, place, shapes};
 use super::room::{
     DRY_X, EDGE, End, HELD_END, LEAN, RIDGES, Ridge, Room, decibels, early_x, lift, mark, risen,
 };
 use super::*;
-use drawing::{Shape, below, filled, straight};
+use drawing::{Shape, below, filled};
 use gpui::{Background, linear_color_stop, linear_gradient};
 use look::{GREEN, SILVER, signal};
 use moss_effects::reverb_wash;
 
-const PALE: u32 = 0xc1f49a; // The front ridge and the rim.
-const TEAL: u32 = 0x49ab79; // The left ear.
 const FRONT: u32 = 0xade875; // From the ridges in front to those behind.
 const BEHIND: u32 = 0x39ad83;
 const UNDER_RIM: u32 = 0x112119;
-const OLD_RIM: u32 = 0xd6dcde;
 const CRESTS: [u32; 2] = [0x72cf89, 0xb6ed90]; // From a weak one to a strong one.
 
 /// A color on the way from one to the other.
@@ -32,16 +29,6 @@ fn fading(top: Hsla, foot: Hsla) -> Background {
         linear_color_stop(top, 0.),
         linear_color_stop(foot, 1.),
     )
-}
-
-/// `b` begins at the corner of the stage.
-fn place(b: Rect) -> impl Fn((f32, f32)) -> Pos {
-    move |(x, y)| b.origin + point(px(x), px(y))
-}
-
-fn line(b: Rect, places: &[(f32, f32)], width: f32, color: impl Into<Background>) -> Option<Shape> {
-    let points: Vec<_> = places.iter().copied().map(place(b)).collect();
-    straight(&points, width, color)
 }
 
 /// Where the marks of the ruler are, and what they say.
@@ -269,7 +256,7 @@ pub(super) fn rim(b: Rect, room: &Room, with: &With) -> Vec<Shape> {
         room.rim.iter().map(place).collect()
     };
     let old = with.other.as_ref().map(|room| {
-        let color = signal(on, OLD_RIM).opacity(0.88);
+        let color = signal(on, OLD).opacity(0.88);
         line(b, &places(room), 1.35, color)
     });
     let rim = places(room);

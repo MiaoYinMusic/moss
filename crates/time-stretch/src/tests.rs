@@ -458,6 +458,310 @@ fn stronger_attack_wins_and_quiet_hits_survive() {
     assert!(hits[2].strength > hits[3].strength);
 }
 
+fn growing_snare() -> Vec<f32> {
+    let mut next = noise();
+    (0..80 * MS)
+        .map(|i| {
+            let attack = (i as f32 / (10 * MS) as f32).min(1.);
+            let tail = i.saturating_sub(10 * MS) as f32 / MS as f32;
+            let strike = 0.7 * next() * (-tail / 2.).exp();
+            let body = 0.35 * sine(i, 190.) * (-tail / 12.).exp();
+            attack * (strike + body)
+        })
+        .collect()
+}
+
+fn add_hit(stereo: &mut [f32], start: usize, hit: &[f32]) {
+    let pairs = stereo[2 * start..2 * (start + hit.len())]
+        .as_chunks_mut::<2>()
+        .0;
+    for (pair, &sample) in pairs.iter_mut().zip(hit) {
+        pair[0] += sample;
+        pair[1] += sample;
+    }
+}
+
+#[test]
+fn a_hit_that_grows_is_marked_at_its_start() {
+    let starts = [100, 350, 600, 850].map(|ms| ms * MS);
+    let snare = growing_snare();
+    let mut next = noise();
+    for (name, mut x) in [
+        ("silence", vec![0.; 2 * RATE]),
+        (
+            "quiet noise",
+            (0..RATE).flat_map(|_| [0.005 * next(); 2]).collect(),
+        ),
+        (
+            "bass",
+            (0..RATE).flat_map(|i| [0.6 * sine(i, 55.); 2]).collect(),
+        ),
+    ] {
+        for start in starts {
+            add_hit(&mut x, start, &snare);
+        }
+        let hits = transients(&x, |_| true).unwrap();
+        // The bed itself starts at the beginning of the file.
+        let hits = &hits[hits.partition_point(|h| h.frame < (30 * MS) as u64)..];
+        assert_eq!(hits.len(), starts.len(), "{name}: {hits:?}");
+        for (hit, start) in hits.iter().zip(starts) {
+            assert!(
+                hit.frame.abs_diff(start as u64) <= MS as u64,
+                "{name}: {hit:?} at {start}"
+            );
+        }
+    }
+
+    let pluck: Vec<_> = (0..100 * MS)
+        .map(|i| {
+            let attack = (i as f32 / (4 * MS) as f32).min(1.);
+            let tail = i.saturating_sub(4 * MS) as f32 / MS as f32;
+            let string = 0.6 * sine(i, 110.) + 0.25 * sine(i, 220.) + 0.15 * sine(i, 330.);
+            0.7 * string * attack * (-tail / 20.).exp()
+        })
+        .collect();
+    let mut x = vec![0.; 2 * RATE];
+    add_hit(&mut x, starts[0], &pluck);
+    let hits = transients(&x, |_| true).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(
+        hits[0].frame.abs_diff(starts[0] as u64) <= MS as u64,
+        "{hits:?}"
+    );
+}
+
+#[test]
+fn a_click_and_a_loud_hit_behind_a_quiet_one_keep_their_places() {
+    let click = 50 * MS + MS / 2;
+    let quiet = 150 * MS;
+    let loud = quiet + 25 * MS;
+    // Close together, but the level falls in between.
+    let soon = 300 * MS;
+    let after = soon + 9 * MS;
+    for bass in [0., 0.3] {
+        let mut x: Vec<_> = (0..RATE).flat_map(|i| [bass * sine(i, 55.); 2]).collect();
+        x[2 * click] = 1.;
+        for (start, amplitude, decay) in [
+            (quiet, 0.12, 2.),
+            (loud, 0.8, 5.),
+            (soon, 0.05, 0.3),
+            (after, 0.8, 5.),
+        ] {
+            let mut next = noise();
+            let hit: Vec<_> = (0..25 * MS)
+                .map(|i| amplitude * next() * (-(i as f32) / (decay * MS as f32)).exp())
+                .collect();
+            add_hit(&mut x, start, &hit);
+        }
+        let hits = transients(&x, |_| true).unwrap();
+        // The bass itself starts at the beginning of the file.
+        let hits = &hits[hits.partition_point(|h| h.frame < (30 * MS) as u64)..];
+        assert_eq!(hits.len(), 3, "{bass}: {hits:?}");
+        assert_eq!(hits[0].frame, click as u64);
+        for (hit, start) in hits[1..].iter().zip([loud, after]) {
+            assert!(
+                hit.frame.abs_diff(start as u64) <= MS as u64,
+                "{bass}: {hits:?}"
+            );
+        }
+    }
+}
+
+/// A drum that is there at once and rings.
+fn ringing_hit(level: f32, decay_ms: f32) -> Vec<f32> {
+    let mut next = noise();
+    (0..200 * MS)
+        .map(|i| {
+            let strike = 0.5 * next() + 0.5 * sine(i, 190.);
+            level * strike * (-(i as f32) / (decay_ms * MS as f32)).exp()
+        })
+        .collect()
+}
+
+#[test]
+fn a_ghost_note_that_rings_does_not_take_the_marker_of_the_loud_hit() {
+    let start = 500 * MS;
+    for (name, loud) in [
+        ("sharp", ringing_hit(0.9, 30.)),
+        ("growing", growing_snare()),
+    ] {
+        for gap in [8, 10, 12, 14] {
+            for (level, decay) in [(0.03, 15.), (0.03, 60.), (0.1, 15.), (0.1, 60.)] {
+                let mut x = vec![0.; 2 * RATE];
+                add_hit(&mut x, start - gap * MS, &ringing_hit(level, decay));
+                add_hit(&mut x, start, &loud);
+                let hits = transients(&x, |_| true).unwrap();
+                assert_eq!(hits.len(), 1, "{hits:?}");
+                assert!(
+                    hits[0].frame.abs_diff(start as u64) <= (3 * MS) as u64,
+                    "{name}, {gap} ms behind a note of {level} that rings {decay} ms: {hits:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_clap_whose_strokes_ring_into_each_other_is_marked_at_the_first() {
+    let start = 500 * MS;
+    let mut next = noise();
+    for strokes in [
+        &[(0, 0.6, 8.), (6, 0.8, 40.)][..],
+        &[(0, 0.6, 8.), (8, 0.8, 40.)],
+        &[(0, 0.6, 20.), (10, 0.8, 40.)],
+        &[(0, 0.6, 8.), (7, 0.65, 8.), (14, 0.8, 40.)],
+    ] {
+        let mut x = vec![0.; 2 * RATE];
+        for &(gap, level, decay) in strokes {
+            let stroke: Vec<_> = (0..200 * MS)
+                .map(|i| level * next() * (-(i as f32) / (decay * MS as f32)).exp())
+                .collect();
+            add_hit(&mut x, start + gap * MS, &stroke);
+        }
+        let hits = transients(&x, |_| true).unwrap();
+        assert!(
+            hits[0].frame.abs_diff(start as u64) <= MS as u64,
+            "{strokes:?}: {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn a_soft_kick_over_the_noise_of_a_tape_is_marked_where_it_rises() {
+    let start = 500 * MS;
+    for (floor, offset) in [(0.004, 0.), (0.01, 0.), (0.0001, 0.004)] {
+        for click in [2, 4, 6] {
+            let mut next = noise();
+            let mut x: Vec<_> = (0..RATE)
+                .flat_map(|_| [floor * next() + offset; 2])
+                .collect();
+            let kick: Vec<_> = (0..300 * MS)
+                .map(|i| {
+                    let ms = i as f32 / MS as f32;
+                    0.6 * sine(i, 50.) * (ms / 4.).min(1.) * (-ms / 70.).exp()
+                })
+                .collect();
+            add_hit(&mut x, start, &kick);
+            let beater: Vec<_> = (0..10 * MS)
+                .map(|i| 0.5 * next() * (-(i as f32) / (2 * MS) as f32).exp())
+                .collect();
+            add_hit(&mut x, start + click * MS, &beater);
+            let hits = transients(&x, |_| true).unwrap();
+            let hit = hits.last().unwrap();
+            assert!(
+                hit.frame.abs_diff(start as u64) <= (2 * MS) as u64,
+                "noise {floor}, offset {offset}, beater after {click} ms: {hits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hits_stay_30_ms_apart_although_the_second_one_grows() {
+    let first = 100 * MS;
+    let mut x = vec![0.; 2 * RATE];
+    add_hit(&mut x, first, &[1.; 2 * MS]);
+    // Louder than the first one only when 30 ms have passed.
+    let second: Vec<_> = growing_snare().iter().map(|x| 0.3 * x).collect();
+    add_hit(&mut x, first + 24 * MS, &second);
+    let hits = transients(&x, |_| true).unwrap();
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert_eq!(hits[0].frame, first as u64);
+    assert_eq!(hits[1].frame, (first + 30 * MS) as u64, "{hits:?}");
+}
+
+#[test]
+fn a_slow_rise_is_not_marked_far_in_front() {
+    let check_lead = |hits: &[Transient]| {
+        assert!(!hits.is_empty());
+        for hit in hits {
+            assert!(
+                (hit.frame..=hit.frame + (15 * MS) as u64).contains(&hit.loudest),
+                "{hit:?}"
+            );
+        }
+        for pair in hits.windows(2) {
+            assert!(pair[1].frame >= pair[0].frame + (30 * MS) as u64);
+        }
+    };
+    let start = 100 * MS;
+    let mut x = vec![0.; 2 * RATE];
+    let mut next = noise();
+    let swell: Vec<_> = (0..120 * MS)
+        .map(|i| {
+            let ms = i as f32 / MS as f32;
+            let db = ms.min(60.) - 60.;
+            0.8 * next() * 10f32.powf(db / 20.) * (-(ms - 60.).max(0.) / 4.).exp()
+        })
+        .collect();
+    add_hit(&mut x, start, &swell);
+    let hits = transients(&x, |_| true).unwrap();
+    check_lead(&hits);
+    let peak = hits
+        .iter()
+        .max_by(|a, b| a.strength.total_cmp(&b.strength))
+        .unwrap();
+    assert_eq!(peak.frame, peak.loudest);
+    // The strongest hit is within the last 6 dB of the swell.
+    assert!(
+        peak.frame.abs_diff((start + 60 * MS) as u64) <= (6 * MS) as u64,
+        "{peak:?}"
+    );
+
+    for attack in [30, 80, 200] {
+        let duration = (attack + 75) * MS;
+        let chord: Vec<_> = (0..duration)
+            .map(|i| {
+                let saw = |hz: f32| 2. * (i as f32 * hz / RATE as f32).fract() - 1.;
+                let rise = (i as f32 / (attack * MS) as f32).min(1.);
+                let release = ((duration - i) as f32 / (15 * MS) as f32).min(1.);
+                0.18 * (saw(220.) + saw(277.18) + saw(329.63)) * rise * release
+            })
+            .collect();
+        x.fill(0.);
+        add_hit(&mut x, start, &chord);
+        check_lead(&transients(&x, |_| true).unwrap());
+    }
+
+    let duration = 150 * MS;
+    let vowel: Vec<_> = (0..duration)
+        .map(|i| {
+            let voice = sine(i, 160.) + 0.6 * sine(i, 640.) + 0.4 * sine(i, 1280.);
+            let rise = (i as f32 / (60 * MS) as f32).min(1.);
+            let release = ((duration - i) as f32 / (15 * MS) as f32).min(1.);
+            0.4 * voice * rise * release
+        })
+        .collect();
+    x.fill(0.);
+    add_hit(&mut x, start, &vowel);
+    check_lead(&transients(&x, |_| true).unwrap());
+}
+
+#[test]
+fn hits_that_grow_still_choose_slicing() {
+    let mut next = noise();
+    let hit: Vec<_> = (0..60 * MS)
+        .map(|i| {
+            let ms = i as f32 / MS as f32;
+            let rise = (ms / 10.).min(1.);
+            let strike = next() * (-(ms - 10.).max(0.) / 2.).exp();
+            let body = sine(i, 190.) * ((60. - ms) / 5.).min(1.);
+            0.6 * rise * (strike + body)
+        })
+        .collect();
+    let mut x = vec![0.; 2 * RATE];
+    for i in 0..4 {
+        add_hit(&mut x, (i * 250 + 100) * MS, &hit);
+    }
+    let mut hits = transients(&x, |_| true).unwrap();
+    assert_eq!(hits.len(), 4, "{hits:?}");
+    assert_eq!(method_for(&x, &hits), Method::Slicing);
+    for hit in &mut hits {
+        hit.loudest = hit.frame;
+    }
+    assert_eq!(method_for(&x, &hits), Method::Polyphonic);
+}
+
 #[test]
 fn drums_pad_voice_and_mix() {
     let mut next = noise();
@@ -541,6 +845,81 @@ fn slicing_moves_unmarked_hits_and_extends_only_the_tail() {
     assert!(gap.iter().all(|v| v.abs() <= 0.08));
     let fast = render(&x, &[], 2., Method::Slicing);
     assert_eq!(fast[14400], 1.);
+}
+
+#[test]
+fn a_slower_loop_keeps_each_attack_whole() {
+    let sixteenth = RATE * 60 / 100 / 4;
+    let snare = growing_snare();
+    let kick: Vec<_> = (0..snare.len())
+        .map(|i| 0.7 * sine(i + RATE / (4 * 60), 60.) * (-(i as f32) / (15 * MS) as f32).exp())
+        .collect();
+    let mut next = noise();
+    let hat: Vec<_> = (0..snare.len())
+        .map(|i| 0.35 * next() * (-(i as f32) / (3 * MS) as f32).exp())
+        .collect();
+    let groove: [&[&[f32]]; 8] = [
+        &[&kick],
+        &[&hat],
+        &[&snare],
+        &[&hat],
+        &[&kick, &hat],
+        &[&hat],
+        &[&snare, &hat],
+        &[&hat],
+    ];
+    let starts = (1..=groove.len()).map(|i| i * sixteenth);
+    let mut x = vec![0.; 2 * (groove.len() + 1) * sixteenth];
+    for (start, drums) in starts.clone().zip(groove) {
+        for drum in drums {
+            add_hit(&mut x, start, drum);
+        }
+    }
+
+    let speed = 0.95;
+    let y = render(&x, &[], speed, Method::Slicing);
+    let hits = transients(&x, |_| true).unwrap();
+    assert_eq!(hits.len(), groove.len(), "{hits:?}");
+    let output = |i: usize| (i as f64 / speed).round() as usize;
+    let mut quiet_from = 0;
+    for (start, hit) in starts.zip(hits) {
+        let cut = hit.frame as usize;
+        let heard = output(cut) + start - cut;
+        let expected = output(start);
+        assert!(heard.abs_diff(expected) <= MS, "{heard} vs {expected}");
+        same(
+            &x[2 * start..2 * (start + 40 * MS)],
+            &y[2 * heard..2 * (heard + 40 * MS)],
+        );
+        let early = y[2 * quiet_from..2 * (expected - MS)]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0., f32::max);
+        assert!(early <= 1e-6, "early attack at {start}, peak {early}");
+        quiet_from = heard + snare.len();
+    }
+}
+
+#[test]
+fn markers_of_an_older_moss_stay_and_keep_the_attack_with_them() {
+    let start = 350 * MS;
+    let marker = start + 9 * MS;
+    let moved = marker + 20 * MS;
+    let points = [
+        point((marker - 150 * MS) as i64, (marker - 150 * MS) as i64),
+        point(marker as i64, moved as i64),
+        point((marker + 150 * MS) as i64, (marker + 150 * MS) as i64),
+    ];
+    let mut x = vec![0.; 2 * RATE];
+    add_hit(&mut x, start, &growing_snare());
+    for speed in [1., 0.95] {
+        let y = render(&x, &points, speed, Method::Slicing);
+        let at = (moved as f64 / speed).round() as usize;
+        same(
+            &x[2 * start..2 * (marker + 40 * MS)],
+            &y[2 * (at - 9 * MS)..2 * (at + 40 * MS)],
+        );
+    }
 }
 
 fn largest_step(x: &[f32]) -> f32 {

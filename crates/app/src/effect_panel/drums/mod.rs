@@ -19,10 +19,10 @@ use parts::over::on_menu_key;
 use parts::pages::{Pages, pages};
 use parts::tiles::{Row, controls, knobs};
 
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-mod bench;
 #[cfg(feature = "capture")]
 pub(super) mod captures;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 mod grips;
 mod heard;
 mod live;
@@ -37,9 +37,6 @@ mod sounds;
 #[cfg(test)]
 mod tests;
 mod tiles;
-
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use bench::measure;
 
 /// The buttons of the pages stand beside the preset.
 const LARGE: Layout = Layout::LARGE.with_preset_width(289.);
@@ -158,7 +155,9 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         name: n!("View"),
         names: vec![t!("Pads").into(), t!("Mix").into()],
         chosen: panel.open.page.into(),
+        signs: &[],
         dots: &[],
+        hands: &[],
     };
     let open = |panel: &mut Panel, page: usize, cx: &mut Context<Panel>| {
         let open = panel.open;

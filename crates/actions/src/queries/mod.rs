@@ -1608,7 +1608,7 @@ impl ActionRunner {
                     let frames = crate::actions::flex_markers::hits(
                         p,
                         c,
-                        found.transients.iter().map(|t| t.frame as i64),
+                        found.hits_for(p, c).map(|(frame, _)| frame),
                     );
                     let all = list_numbers::frames(recording.file, frames.iter().copied());
                     told.page(c.id, List::Hit, &all, rows(skip));

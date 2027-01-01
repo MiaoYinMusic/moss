@@ -240,6 +240,12 @@ impl Parameters {
         }
     }
 
+    /// Gives the keys to the knob of this number, also if it is only drawn in the next picture.
+    /// Panics for an unknown parameter ID.
+    pub fn give_keys(&self, id: u16, w: &mut Window, cx: &mut App) {
+        self.stops.knobs[&id].focus(w, cx);
+    }
+
     fn pointer_focus(&self, focus: &FocusHandle, w: &mut Window, cx: &mut App) {
         // GPUI would give this stop focus even when the tracks still have the keys.
         w.prevent_default();
@@ -465,7 +471,11 @@ impl Parameters {
         let value = self.value(id);
         let steps = f64::from(steps * self.direction(id));
         let scale = if fine { 0.1 } else { 1. };
+        let own = self.note(id).and_then(|note| note.step);
         let next = match p.kind {
+            Kind::Range { .. } if let Some(own) = own => {
+                p.clamp(value + steps * if fine { own.fine } else { own.plain })
+            }
             Kind::Switch => f64::from(u8::from(steps > 0.)),
             Kind::Choice(_) | Kind::List { .. } => item_beside(p, value, steps),
             Kind::Range { .. } if self.whole => p.clamp(value + steps),
