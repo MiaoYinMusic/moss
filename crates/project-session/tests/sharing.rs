@@ -2973,11 +2973,23 @@ const HOUR: Duration = Duration::from_secs(3600);
 impl FarAway {
     /// The clock of the server is `ahead`. Whoever has just connected does not know that yet.
     fn new(ahead: Duration) -> Self {
+        Self::over(|address| {
+            let line = || Relay::with_fast_clock(address, ahead);
+            (line(), line())
+        })
+    }
+
+    fn delayed(guest: Duration, anna: Duration) -> Self {
+        Self::over(|address| {
+            (Relay::delayed(address, guest), Relay::delayed(address, anna))
+        })
+    }
+
+    fn over(lines: impl FnOnce(std::net::SocketAddr) -> (Relay, Relay)) -> Self {
         support::GOES_ON.set(moss_sharing::test_relay::pass);
         let folder = TempFolder::new("far-away");
         let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
-        let line = || Relay::with_fast_clock(server.address(), ahead);
-        let (line, her_line) = (line(), line());
+        let (line, her_line) = lines(server.address());
         let mut a = Rig::new("Anna");
         a.profile.set_tls_options(her_line.options());
         let address = her_line.address().to_string();
@@ -3066,6 +3078,89 @@ impl FarAway {
     }
 }
 
+#[test]
+fn a_listener_starts_in_step_even_when_the_first_clock_answer_is_late() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    timing::check(|| {
+        let mut in_step = true;
+        for one_way in [0, 20, 50, 100, 200] {
+            for hold in [false, true] {
+                in_step &= hear_at_start(Duration::from_millis(one_way), hold);
+            }
+        }
+        in_step
+    });
+}
+
+fn hear_at_start(latency: Duration, hold: bool) -> bool {
+    let mut far = FarAway::delayed(latency, Duration::ZERO);
+    let (track, slot) = far.a.add_instrument("Keys");
+    far.a
+        .edit(|editor| {
+            let clip = editor.add_midi_clip(track, 0, 64 * BAR, "")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            editor.add_notes(
+                source,
+                &[NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: 64 * BAR,
+                    key: 60,
+                    velocity: 100,
+                }],
+            )
+        })
+        .unwrap();
+    let mut b = far.person("Ben");
+    b.join(&invite(&far.a));
+    agree(&mut far.a, &mut b);
+    until([&mut far.a, &mut b], "both have the instrument", |rigs| {
+        rigs.iter()
+            .all(|rig| rig.slot_state(slot).status == SlotStatus::Ready)
+    });
+    far.line.cut(true);
+    until([&mut far.a, &mut b], "Ben is offline", |[_, b]| {
+        is_offline(b)
+    });
+    far.a.until("Anna knows the time of the server", |_| {
+        moss_sharing::test_relay::clock_error().is_some_and(|it| it < Duration::from_millis(5))
+    });
+    far.anna_plays();
+    far.a.until("Anna hears the song", |a| {
+        a.take_meters().levels.iter().any(|&level| level > 0.01)
+    });
+    b.follow(true);
+    if hold {
+        far.line.hold(Some(Held::Pong));
+    }
+
+    let start = Instant::now();
+    far.line.cut(false);
+    if hold {
+        until([&mut far.a, &mut b], "the first Pong is held", |_| {
+            far.line.has_reached_hold()
+        });
+        let held_since = Instant::now();
+        until([&mut far.a, &mut b], "the first Pong is late", |[_, b]| {
+            assert!(!b.transport().playing);
+            held_since.elapsed() >= Duration::from_millis(160)
+        });
+        far.line.hold(None);
+    }
+    until([&mut far.a, &mut b], "Ben hears the song", |[_, b]| {
+        b.take_meters().levels.iter().any(|&level| level > 0.01)
+    });
+    assert_eq!(b.follow_state().leader, Some(far.a.editor().me()));
+    let elapsed = start.elapsed();
+    let apart = distance(&[&mut far.a, &mut b]);
+    eprintln!(
+        "one way {latency:?}, held first answer {hold}: audio detected at {elapsed:?}, {apart:.1} ms apart"
+    );
+    apart < 50.0
+}
+
 /// The server repeats its last command to whoever connects, and then says who is there and what
 /// time it is.
 #[test]
@@ -3112,24 +3207,76 @@ fn who_comes_back_joins_who_plays_also_if_the_presence_is_late() {
     }
 }
 
+#[test]
+fn a_returning_listener_waits_for_the_clock_before_jumping_to_a_new_play() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let mut far = FarAway::new(Duration::ZERO);
+    let mut b = far.person("Ben");
+    b.join(&invite(&far.a));
+    agree(&mut far.a, &mut b);
+    far.a.follow(true);
+    b.follow(true);
+    b.play_from(40 * BAR);
+    play_together(&mut far.a, &mut b, 40 * BAR, 60 * BAR);
+    assert_eq!(b.follow_state().leader, Some(b.editor().me()));
+
+    far.line.cut(true);
+    until([&mut far.a, &mut b], "Ben is offline", |[_, b]| {
+        is_offline(b)
+    });
+    let anna = far.a.editor().me();
+    far.a.play_from(400 * BAR);
+    far.a.until("Anna plays at the new place", |a| {
+        a.follow_state().leader == Some(anna) && a.playhead() > 400.1 * BAR as f64
+    });
+    far.arrives(&mut b, Held::Pong);
+    until([&mut far.a, &mut b], "Ben has the new command", |[_, b]| {
+        b.follow_state().leader == Some(anna) && far.line.has_reached_hold()
+    });
+    let before = b.playhead();
+    until([&mut far.a, &mut b], "Ben's playhead advances", |[_, b]| {
+        b.playhead() != before
+    });
+    assert!(b.transport().playing && b.playhead() < (400 * BAR) as f64);
+
+    far.line.hold(None);
+    play_together(&mut far.a, &mut b, 400 * BAR, 420 * BAR);
+}
+
 /// Anna has lost the line, too, and is back later than the others.
 #[test]
 fn who_is_back_before_who_plays_joins_her_then() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    for is_back in [false, true] {
-        let mut far = FarAway::new(Duration::ZERO);
-        let mut rig = far.ben_or_cleo(is_back);
-        far.anna_plays();
-        far.her_line.cut(true);
-        far.a.until("Anna notices", is_offline);
-        far.arrives(&mut rig, Held::Room);
-        rig.follow(true);
-        far.holds(&mut rig, None);
-        assert!(!person(&rig, "Anna").is_online && !rig.transport().playing);
-        far.her_line.cut(false);
-        play_together(&mut far.a, &mut rig, 40 * BAR, 60 * BAR);
+    for delay in [Duration::ZERO, Duration::from_millis(100)] {
+        for is_back in [false, true] {
+            let mut far = FarAway::delayed(delay, delay);
+            let mut rig = far.ben_or_cleo(is_back);
+            far.anna_plays();
+            far.her_line.cut(true);
+            far.a.until("Anna notices", is_offline);
+            far.arrives(&mut rig, Held::Room);
+            rig.follow(true);
+            far.line.hold(None);
+            let anna = far.a.editor().me();
+            until(
+                [&mut far.a, &mut rig],
+                "the last Play arrives without Anna",
+                |[_, rig]| {
+                    rig.follow_state().leader == Some(anna)
+                        && rig
+                            .people()
+                            .iter()
+                            .any(|person| person.id == anna && !person.is_online)
+                },
+            );
+            assert!(!rig.transport().playing);
+            far.her_line.cut(false);
+            play_together(&mut far.a, &mut rig, 40 * BAR, 60 * BAR);
+        }
     }
 }
 
@@ -3400,19 +3547,25 @@ fn a_play_that_takes_two_seconds_to_arrive_is_followed() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let mut far = FarAway::new(Duration::ZERO);
-    let mut b = far.person("Ben");
-    far.arrives(&mut b, Held::Room);
-    far.a.follow(true);
-    until([&mut far.a, &mut b], "Ben is in", |[_, b]| is_in(b));
-    far.a.play_from(40 * BAR);
-    let start = Instant::now();
-    until([&mut far.a, &mut b], "nothing arrives", |_| {
-        start.elapsed() > Duration::from_secs(2)
-    });
-    assert!(far.a.transport().playing && !b.transport().playing);
-    far.holds(&mut b, None);
-    play_together(&mut far.a, &mut b, 40 * BAR, 60 * BAR);
+    for delay in [Duration::ZERO, Duration::from_millis(100)] {
+        let mut far = FarAway::delayed(delay, delay);
+        let mut b = far.person("Ben");
+        far.arrives(&mut b, Held::Room);
+        far.a.follow(true);
+        until([&mut far.a, &mut b], "Ben is in", |[_, b]| is_in(b));
+        far.a.play_from(40 * BAR);
+        until([&mut far.a, &mut b], "Anna's Play is held", |_| {
+            far.line.has_reached_hold()
+        });
+        let start = Instant::now();
+        until([&mut far.a, &mut b], "Play is two seconds late", |[_, b]| {
+            assert!(!b.transport().playing);
+            start.elapsed() > Duration::from_secs(2)
+        });
+        assert!(far.a.transport().playing);
+        far.line.hold(None);
+        play_together(&mut far.a, &mut b, 40 * BAR, 60 * BAR);
+    }
 }
 
 /// She presses the button when the command is there, but not yet who plays it.

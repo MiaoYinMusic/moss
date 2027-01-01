@@ -62,6 +62,8 @@ pub(super) struct SharedPlayback {
     pub keep_playback_private: bool,
     /// The last one, also if nobody follows it here.
     pub command: Option<Command>,
+    /// A replacement Play received before the clock on a new connection.
+    waiting_for_clock: Option<Command>,
     /// This computer does what the command says.
     is_in_step: bool,
     start: Option<Start>,
@@ -142,7 +144,7 @@ impl SharedPlayback {
 
     /// Who has given the last command.
     pub fn leader(&self) -> Option<PersonId> {
-        let command = self.command.as_ref()?;
+        let command = self.waiting_for_clock.or(self.command)?;
         Some(PersonId::from_bytes(command.controller))
     }
 
@@ -182,7 +184,7 @@ impl SharedPlayback {
     /// nobody plays, it goes on waiting: their lines may have broken, too, and they come back. So
     /// does what I play while the others do not have its tempo yet.
     pub fn decide(&mut self, core: &mut Core, client: &Client, others: bool) {
-        if !self.is_undecided {
+        if !self.is_undecided || self.waiting_for_clock.is_some() {
             return;
         }
         if self.plays(client, others) {
@@ -273,6 +275,7 @@ impl SharedPlayback {
     }
 
     fn tell(&mut self, core: &Core, client: Option<&Client>, playing: bool, tick: Ticks) -> bool {
+        self.waiting_for_clock = None;
         self.is_undecided = false;
         let client = client.filter(|_| self.is_following && !core.transport.recording);
         if let Some(client) = client {
@@ -306,7 +309,7 @@ impl SharedPlayback {
         let has_tempo = self.playing_tempo.as_ref() == Some(tempo)
             || self.tempo_of_others.as_ref() == Some(tempo);
         let has_cycle = core.transport.active_cycle() == cycle_of(&command);
-        if has_tempo && has_cycle || self.is_undecided {
+        if has_tempo && has_cycle || self.is_undecided || self.waiting_for_clock.is_some() {
             return;
         }
         match client {
@@ -372,6 +375,7 @@ impl SharedPlayback {
             self.is_in_step
                 && !self.is_undecided
                 && self.pending.is_none()
+                && self.waiting_for_clock.is_none()
                 && core.transport.playing
                 && command.playing
         })
@@ -403,6 +407,19 @@ impl SharedPlayback {
         if self.command == Some(command) {
             return;
         }
+        if command.playing
+            && self.is_in_step
+            && self.is_following
+            && core.transport.playing
+            && !core.transport.recording
+            && self.pending.is_none()
+            && !client.knows_time()
+        {
+            self.waiting_for_clock = Some(command);
+            core.changed.sharing = true;
+            return;
+        }
+        self.waiting_for_clock = None;
         let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
         let old = self.command.replace(command).filter(|_| self.is_in_step);
         core.changed.sharing = true;
@@ -491,6 +508,12 @@ impl SharedPlayback {
             }
             return;
         };
+        if let Some(command) = self.waiting_for_clock {
+            if !client.knows_time() {
+                return;
+            }
+            self.handle(core, client, command);
+        }
         // Also covers leaving to record, waiting and a replacement client.
         client.set_in_room(self.needs_priority());
         self.tick_at(
@@ -609,6 +632,7 @@ impl SharedPlayback {
 
     /// What was sent last may be lost. Then this computer does it alone.
     pub fn connection_lost(&mut self, core: &mut Core) {
+        self.waiting_for_clock = None;
         if let Some(pending) = self.pending.take() {
             let start = self.start.take().filter(|start| !start.plays_on);
             self.is_in_step = false;
@@ -874,6 +898,30 @@ mod tests {
             server_time_us: now - 10 * SECOND,
             ..playing_at(beat)
         }
+    }
+
+    #[test]
+    fn stop_replaces_a_play_waiting_for_the_clock() {
+        let (mut rig, play) = far_into_the_song();
+        let session: &mut crate::Session = &mut rig;
+        let client = session.sharing.client.as_ref().unwrap();
+        let room = &mut session.sharing.room;
+        let next = Command {
+            beat: 100.,
+            number: play.number + 1,
+            ..play
+        };
+        room.waiting_for_clock = Some(next);
+        assert!(room.play_to_restore(&session.core).is_none());
+        let stop = Command {
+            playing: false,
+            number: next.number + 1,
+            ..next
+        };
+        room.handle(&mut session.core, client, stop);
+        room.tick(&mut session.core, Some(client), false);
+        assert!(!session.core.transport.playing);
+        assert_eq!(room.command, Some(stop));
     }
 
     fn hear(session: &mut crate::Session, event: Event) {
