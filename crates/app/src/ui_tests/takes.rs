@@ -2020,7 +2020,7 @@ fn flatten_and_merge_selects_results_from_midi_and_audio_folders(cx: &mut TestAp
     let midi = f.rig.document.update(f.rig.cx, |w, cx| {
         let midi = w
             .edit(cx, |e| {
-                let track = e.project().clip(MIDI).unwrap().track;
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
                 let passes = [60, 62].map(|key| NewMidiTake {
                     start: 8 * BAR,
                     end: 9 * BAR,
