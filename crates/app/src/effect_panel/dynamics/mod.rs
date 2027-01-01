@@ -294,7 +294,7 @@ fn beats(bars: &Bars, from: i64) -> Vec<Beat> {
     // A bar comes before the beats beside it.
     let mut worded = Vec::<Ticks>::new();
     for is_bar in [true, false] {
-        for &tick in places.range(start.max(0)..end) {
+        for &tick in places.range(start.max(0)..end.max(0)) {
             let bar = bars.at(tick);
             let is_beat = (tick - bar.start) % bar.signature.beat_length() == 0;
             let has_room = (worded.iter()).all(|other| (tick - other).abs() >= TICKS_PER_QUARTER);
@@ -747,6 +747,8 @@ mod tests {
         assert_eq!(words(3, 2, 0)[..3], halves);
         // Before the song begins there is no bar to name.
         assert!(words(4, 4, -8).is_empty());
+        // Two bars of five quarters can count in.
+        assert!(words(5, 4, -16).is_empty());
     }
 
     #[test]
