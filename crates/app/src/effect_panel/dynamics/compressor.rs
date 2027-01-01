@@ -45,7 +45,7 @@ const TIMES: [u16; 7] = [
 
 /// Every picture shows 60 dB, with a line every 12.
 const SEEN: f32 = 60.;
-const STEPS: u8 = 5;
+const EVERY: f32 = 12.;
 /// At this Range or above nothing is held back.
 const NO_RANGE: f64 = 60.;
 /// The slope of the highest Ratio, 30:1.
@@ -346,14 +346,14 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let inputs = [48_u8, 24, 0].map(|db| {
         let middle = x + w * (1. - f32::from(db) / SEEN);
         placed((middle - 24., y + h + 7., 48., 16.))
-            .child(axis_word(level_word(f32::from(db))).text_center())
+            .child(axis_word(level_word(-f32::from(db))).text_center())
     });
     let (x, y, w, h) = plots.example;
     let example = axis_word(t!("Example"))
         .text_center()
         .text_color(rgb(look::INK));
     div()
-        .children(level_words(plots.history, SEEN, STEPS))
+        .children(level_words(plots.history, (0., SEEN), EVERY))
         .children(inputs)
         .child(placed((x, y + h + 7., w, 16.)).child(example))
         .child(grips(params, layout))
@@ -566,11 +566,12 @@ impl Alive for Compressor {
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
         let plots = Plots::of(layout);
-        let sixth = |n: u8| (f32::from(n) / f32::from(STEPS), false);
-        let mut pictures = self.pass.pictures(plots.history, SEEN, STEPS, shown);
+        let lines = || grid_lines(0., SEEN, EVERY);
+        let uprights = steps(0., SEEN, EVERY).map(|(_, way)| (1. - way, false));
+        let mut pictures = self.pass.pictures(plots.history, SEEN, EVERY, shown);
         pictures.push(range(plots.history, shown));
-        pictures.push(grid(plots.example, Vec::new(), STEPS));
-        pictures.push(grid(plots.curve, (0..=STEPS).map(sixth).collect(), STEPS));
+        pictures.push(grid(plots.example, Vec::new(), lines()));
+        pictures.push(grid(plots.curve, uprights.collect(), lines()));
         pictures.push(example_picture(plots.example, shown));
         pictures.push(curve(plots.curve, shown));
         let level = self.pass.level().filter(|level| *level >= -SEEN);

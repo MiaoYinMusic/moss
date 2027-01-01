@@ -28,6 +28,7 @@ pub(super) const FREQUENCY: u16 = 22;
 
 const AXIS: u32 = 0xa4a9ab; // The words along a picture.
 const COMING: u32 = 0xc2cbcc; // The line of what comes in.
+const LINE: u32 = 0xffffff13; // A line behind a picture.
 const GROUND: [u32; 2] = [0x97ea79, 0x42a578]; // Below what goes out, at its top and its foot.
 
 /// What the device has done to one slice, in dB. The output and the reduction are those of this
@@ -152,22 +153,39 @@ impl Pass {
         self.max = None;
     }
 
+    /// The highest that the detector has found in all that one still sees, in dB.
+    pub fn highest_level(&self) -> Option<f32> {
+        self.history.highest(KEY)
+    }
+
     /// What the detector has found last, in dB, while the song plays.
     pub fn level(&self) -> Option<f32> {
         self.level
     }
 
-    /// The lines behind the history, its eight beats and the line of now: always ten. `seen` is how
-    /// many dB one sees, with a line at each of the `steps`.
-    pub fn pictures(&self, plot: Frame, seen: f32, steps: u8, shown: &Shown) -> Vec<Picture> {
-        let (x, y, w, h) = plot;
+    /// The lines behind the history, its eight beats and the line of now: always ten. One sees
+    /// `seen` dB from 0 down, with a line `every` so many.
+    pub fn pictures(&self, plot: Frame, seen: f32, every: f32, shown: &Shown) -> Vec<Picture> {
         let on = shown.is_on;
         let has_key = shown.data.side_chain.is_some();
-        let lines = self.beats.iter().map(|beat| (beat.at, beat.opens_bar));
-        let draw = move |piece: &Piece<4>, b| trace(piece, b, seen, on, has_key);
+        let draw = move |piece: &Piece<4>, b: Rect| trace(piece, b, seen, on, has_key);
         let of = [f64::from(seen), f64::from(u8::from(has_key))];
-        let mut pictures = vec![grid(plot, lines.collect(), steps)];
-        pictures.extend(self.history.pieces(plot, &of, draw));
+        self.drawn(plot, grid_lines(0., seen, every), &of, draw, on)
+    }
+
+    /// The same for a window that has other lines there. `of` is all that `draw` depends on.
+    pub fn drawn(
+        &self,
+        plot: Frame,
+        levels: Vec<(f32, u32)>,
+        of: &[f64],
+        draw: impl Fn(&Piece<4>, Rect) -> Vec<Shape> + Clone + 'static,
+        on: bool,
+    ) -> Vec<Picture> {
+        let (x, y, w, h) = plot;
+        let uprights = self.beats.iter().map(|beat| (beat.at, beat.opens_bar));
+        let mut pictures = vec![grid(plot, uprights.collect(), levels)];
+        pictures.extend(self.history.pieces(plot, of, draw));
         let head = self.history.head();
         let ink = look::signal(on, look::INK);
         pictures.push(Picture {
@@ -298,20 +316,36 @@ fn tag(says: impl Into<SharedString>, color: Hsla) -> Div {
         .text_color(color)
 }
 
-/// The levels at the left of a picture whose top is 0 dB.
-fn level_words((x, y, _, h): Frame, seen: f32, steps: u8) -> impl Iterator<Item = Div> {
-    (0..=steps).map(move |n| {
-        let way = f32::from(n) / f32::from(steps);
-        let at = (x - 47., y + way * h - 8., 40., 16.);
-        placed(at).child(axis_word(level_word(way * seen)).text_right())
+/// The levels of a picture that have a line or a word, one `every` so many dB, each with its way
+/// from the top at 0 to the foot at 1.
+fn steps(top: f32, seen: f32, every: f32) -> impl Iterator<Item = (f32, f32)> {
+    // A scale that glides can miss its end by a hair.
+    let first = (top / every + 0.001).floor() as i32;
+    let last = ((top - seen) / every - 0.001).ceil() as i32;
+    (last..=first).rev().map(move |n| {
+        let db = n as f32 * every;
+        (db, down(db - top, seen))
     })
 }
 
-/// A level below 0 dB. Only 0 has its unit.
-fn level_word(below: f32) -> String {
-    match below.round() {
+/// The levels at the left of a picture that shows `seen` dB from its top on.
+fn level_words(
+    (x, y, _, h): Frame,
+    (top, seen): (f32, f32),
+    every: f32,
+) -> impl Iterator<Item = Div> {
+    steps(top, seen, every).map(move |(db, way)| {
+        let at = (x - 47., y + way * h - 8., 40., 16.);
+        placed(at).child(axis_word(level_word(db)).text_right())
+    })
+}
+
+/// Only 0 has its unit.
+fn level_word(db: f32) -> String {
+    match db.round() {
         0. => t!("{db} dB", db = 0),
-        below => format!("−{below}"),
+        db if db > 0. => format!("+{db}"),
+        db => format!("−{}", -db),
     }
 }
 
@@ -325,22 +359,28 @@ fn level(b: Rect, y: Pixels, width: f32, color: impl Into<Hsla>) -> Option<Shape
     straight(&ends, width, color.into())
 }
 
-/// The lines behind a picture: `steps` spaces from the top to the ground, and upright ones from 0
-/// to 1 of the width, the bright ones with `true`.
-fn grid(at: Frame, uprights: Vec<(f32, bool)>, steps: u8) -> Picture {
+/// The usual lines of a picture, for [`grid`].
+fn grid_lines(top: f32, seen: f32, every: f32) -> Vec<(f32, u32)> {
+    let ways = steps(top, seen, every).map(|(_, way)| (way, LINE));
+    ways.collect()
+}
+
+/// The lines behind a picture: levels from 0 at the top to 1 at the ground, each with its color,
+/// and upright ones from 0 to 1 of the width, the bright ones with `true`.
+fn grid(at: Frame, uprights: Vec<(f32, bool)>, levels: Vec<(f32, u32)>) -> Picture {
     let numbers = uprights
         .iter()
         .flat_map(|&(x, is_bright)| [f64::from(x), f64::from(u8::from(is_bright))]);
+    let heights = (levels.iter()).flat_map(|&(way, color)| [f64::from(way), f64::from(color)]);
     Picture {
         at,
-        of: numbers.chain([f64::from(steps)]).collect(),
+        of: numbers.chain(heights).collect(),
         draw: Box::new(move |b| {
-            let levels = (0..=steps).filter_map(|n| {
-                let way = f32::from(n) / f32::from(steps);
-                level(b, b.top() + b.size.height * way, 1., rgba(0xffffff13))
+            let levels = (levels.iter()).filter_map(|&(way, color)| {
+                level(b, b.top() + b.size.height * way, 1., rgba(color))
             });
             let uprights = uprights.iter().filter_map(|&(x, is_bright)| {
-                let color = if is_bright { 0xffffff3b } else { 0xffffff13 };
+                let color = if is_bright { 0xffffff3b } else { LINE };
                 upright(b, b.left() + b.size.width * x, 1., rgba(color))
             });
             levels.chain(uprights).collect()
