@@ -8,6 +8,7 @@ use live::News;
 pub(in crate::effect_panel::family) fn arpeggiator() -> Case {
     Case {
         face: Face::Midi(MidiEffect::Arpeggiator),
+        sound: Sound::default,
         open: Open::default(),
         pulled: (arpeggiator::SWING, 60., 10.),
         heard: || Box::new(song(MidiEffect::Arpeggiator, &[57, 60, 64])),
@@ -17,6 +18,7 @@ pub(in crate::effect_panel::family) fn arpeggiator() -> Case {
 pub(in crate::effect_panel::family) fn chord() -> Case {
     Case {
         face: Face::Midi(MidiEffect::Chord),
+        sound: Sound::default,
         open: Open::default(),
         pulled: (chord::STRUM, 480., 400.),
         heard: || Box::new(song(MidiEffect::Chord, &[60])),

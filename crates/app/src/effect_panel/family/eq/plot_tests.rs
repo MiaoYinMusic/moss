@@ -92,13 +92,13 @@ fn a_side_band_has_a_line_of_its_own() {
     );
 
     values.insert(side.gain, -9.);
-    curves.update(&values, RATE);
+    curves.update(&values, RATE, [0.; 8]);
     let centre = x(value(&values, side.frequency));
     let at_centre = |line: &Line| line.iter().find(|point| point.0 == centre).unwrap().1;
     assert!(at_centre(&curves.sums[0].1) < -5.);
     assert_eq!(at_centre(&curves.sums[1].1), 3.);
     values.insert(side.on, 0.);
-    curves.update(&values, RATE);
+    curves.update(&values, RATE, [0.; 8]);
     assert_eq!(curves.sums.len(), 1);
 }
 
@@ -116,7 +116,7 @@ fn only_the_turned_band_is_sampled_again() {
     );
 
     values.insert(a.threshold, -30.);
-    curves.update(&values, 0.);
+    curves.update(&values, 0., [0.; 8]);
     let same =
         |a: &Option<Rc<_>>, b: &Option<Rc<_>>| Rc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap());
     assert!(!same(&first.bands[2].line, &curves.bands[2].line));
@@ -125,23 +125,47 @@ fn only_the_turned_band_is_sampled_again() {
 
     let turned = curves.clone();
     values.insert(0, 2.);
-    curves.update(&values, 0.);
+    curves.update(&values, 0., [0.; 8]);
     assert!(same(&turned.bands[2].line, &curves.bands[2].line));
     assert_ne!(turned.sums, curves.sums);
 
     values.insert(2, 70.);
-    curves.update(&values, 0.);
+    curves.update(&values, 0., [0.; 8]);
     assert!(!same(&turned.bands[3].line, &curves.bands[3].line));
     let with_amount = curves.clone();
-    curves.update(&values, 96_000.);
+    curves.update(&values, 96_000., [0.; 8]);
     assert!(!same(&with_amount.bands[3].line, &curves.bands[3].line));
 
     let with_rate = curves.clone();
     values.insert(u16::MAX, 1.);
     for _ in 0..10 {
-        curves.update(&values, 96_000.);
+        curves.update(&values, 96_000., [0.; 8]);
     }
     assert!(same(&with_rate.bands[3].line, &curves.bands[3].line));
+}
+
+#[test]
+fn only_the_band_that_moves_needs_new_samples() {
+    let values = super::cost::bands();
+    let mut curves = Curves::new(&values, RATE);
+    let mut movement = [-4.; 8];
+    curves.update(&values, RATE, movement);
+    let before = curves.clone();
+    movement[4] = -6.;
+    curves.update(&values, RATE, movement);
+    for i in 0..8 {
+        assert_eq!(
+            std::ptr::eq(before.line(i).unwrap(), curves.line(i).unwrap()),
+            i != 4
+        );
+        assert!(Rc::ptr_eq(
+            before.bands[i].travel.as_ref().unwrap(),
+            curves.bands[i].travel.as_ref().unwrap()
+        ));
+    }
+    assert_ne!(before.sums[0].1, curves.sums[0].1);
+    assert_eq!(before.sums[1].1, curves.sums[1].1);
+    assert_eq!(before.sums[2].1, curves.sums[2].1);
 }
 
 #[test]
@@ -220,7 +244,8 @@ fn no_shape_leaves_the_plot() {
                     for chosen in 0..8 {
                         shapes.extend(pictures::bands(stage, &curves, plot, chosen, true));
                     }
-                    shapes.extend(pictures::setting(stage, &curves, &flat, plot));
+                    let different = pictures::different(&curves, &flat, None);
+                    shapes.extend(pictures::setting(stage, &curves, &different, plot));
                     shapes.extend(pictures::sums(stage, &curves, plot, true));
                     shapes.extend(pictures::letter_discs(
                         stage,
@@ -295,6 +320,10 @@ fn a_curve_on_a_side_band_leaves_the_line_of_its_knobs() {
     let side = |gain| Curves::new(&[(band.channels, 4.), (band.gain, gain)].into(), 48_000.);
     let (set, heard, plot) = (side(6.), side(-6.), Plot { scale_db: 12. });
     let stage = Rect::new(point(px(0.), px(0.)), size(px(796.), px(292.)));
-    assert!(pictures::setting(stage, &set, &set, plot).is_empty());
-    assert!(!pictures::setting(stage, &set, &heard, plot).is_empty());
+    assert!(
+        pictures::setting(stage, &set, &pictures::different(&set, &set, None), plot).is_empty()
+    );
+    assert!(
+        !pictures::setting(stage, &set, &pictures::different(&set, &heard, None), plot).is_empty()
+    );
 }

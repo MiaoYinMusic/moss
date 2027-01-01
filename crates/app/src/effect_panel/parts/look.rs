@@ -993,18 +993,27 @@ pub(in crate::effect_panel) fn monitor(
     name: Text,
 ) -> Stateful<Div> {
     let quiet = is_quiet(params, id);
-    let (face, ink) = match params.value(id) != 0. {
-        true => (gold(quiet), NOTICE_INK),
-        false => (button(false, quiet), INK),
-    };
-    let face = face
+    let face = monitor_face(params.value(id) != 0., quiet, shape, name.look_up())
         .gap(px(6.))
         .children(params.place(id))
-        .children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
-        .child(name.look_up())
         .children(automation(params, id, true))
         .children(hand_on_corner(params, id));
     params.knob(face, id)
+}
+
+pub(in crate::effect_panel) fn monitor_face(
+    on: bool,
+    quiet: bool,
+    shape: Option<Icon>,
+    name: &'static str,
+) -> Div {
+    let (face, ink) = if on {
+        (gold(quiet), NOTICE_INK)
+    } else {
+        (button(false, quiet), INK)
+    };
+    face.children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
+        .child(name)
 }
 
 /// A button that does something once and is no number, such as Reset. It fills the width around it.
@@ -1030,9 +1039,7 @@ pub(in crate::effect_panel) fn action_with(
     cx: &Context<Panel>,
 ) -> Stateful<Div> {
     let name = name.look_up();
-    let face = button(false, is_quiet)
-        .children(shape.map(|shape| icon(shape, 14., field_color(INK, is_quiet))))
-        .child(name);
+    let face = monitor_face(false, is_quiet, shape, name);
     let face = named(face, key.into(), name).h(px(24.));
     panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
 }

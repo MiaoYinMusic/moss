@@ -6,7 +6,7 @@ use super::*;
 use crate::effect_panel::spectrum::Spectrum;
 use drawing::Shape;
 use gpui::{FontWeight, SharedString, rgba};
-use moss_effects::EqChannels;
+use moss_effects::{EqChannels, EqCurve};
 use parts::Frame;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -24,6 +24,25 @@ const NOBODY_LISTENS: f32 = -120.;
 const BETWEEN_BLOCKS: Duration = Duration::from_millis(150);
 /// How many dB the upper half of the plot has.
 const SCALE: &str = "scale";
+
+pub(in crate::effect_panel) fn alone(panel: &Panel, cx: &App) -> Option<u16> {
+    (panel.solo && solo_refusal(panel, cx).is_none()).then(|| number(chosen(panel.open)))
+}
+
+pub(super) fn solo_refusal(panel: &Panel, cx: &App) -> Option<&'static str> {
+    let band = chosen(panel.open);
+    let (_, live) = panel.family.as_ref().expect("an EQ family window");
+    let heard = live.read(cx).shown().heard;
+    if panel.data.bypassed {
+        Some(t!("The EQ is off. Turn it on first."))
+    } else if heard[&band.on] == 0. {
+        Some(t!("The band is off. Turn the band on first."))
+    } else if EqType::of(heard[&band.kind]) == EqType::Tilt {
+        Some(t!("A Tilt has no range to hear alone"))
+    } else {
+        None
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Analyzer {
@@ -125,6 +144,16 @@ impl Heard {
         (self.is_live && level > NOBODY_LISTENS).then_some(level)
     }
 
+    /// How far the sound moves each band now, in dB.
+    fn movement(&self) -> [f64; 8] {
+        let bands = self.bands.filter(|_| self.is_live).unwrap_or_default();
+        let movement = bands.map(|(_, moved)| f64::from(moved));
+        match movement.iter().any(|db| db.abs() >= plot::LEAST_MOVEMENT) {
+            true => movement,
+            false => [0.; 8],
+        }
+    }
+
     /// Whether a picture is different.
     pub(super) fn hear(&mut self, news: &News, analyzer: Analyzer) -> bool {
         let mut samples = [[0.; SAMPLES]; 2];
@@ -154,7 +183,10 @@ impl Heard {
             || (self.sounded).is_some_and(|last| news.now.duration_since(last) < BETWEEN_BLOCKS);
         let bands = news.ask.bands();
         is_other |= std::mem::replace(&mut self.is_live, is_live) != is_live;
-        is_other | (std::mem::replace(&mut self.bands, bands) != bands)
+        let levels = |bands: Option<[(f32, f32); 8]>| bands.map(|bands| bands.map(|band| band.0));
+        is_other |= levels(self.bands) != levels(bands);
+        self.bands = bands;
+        is_other
     }
 }
 
@@ -165,6 +197,8 @@ pub(super) struct Eq {
     pub(super) heard: Heard,
     /// The curves that are heard, and those of the knobs.
     curves: RefCell<[Option<Rc<Curves>>; 2]>,
+    /// The response that the shoulders of a band ride on. It stands still while a hand has one.
+    ride: RefCell<Option<(usize, EqCurve)>>,
 }
 
 impl Default for Eq {
@@ -174,26 +208,49 @@ impl Default for Eq {
             scale: 12,
             heard: Heard::default(),
             curves: RefCell::default(),
+            ride: RefCell::default(),
         }
     }
 }
 
 impl Eq {
-    fn curves(&self, which: usize, values: &BTreeMap<u16, f64>, shown: &Shown) -> Rc<Curves> {
-        let rate = shown.song.rate;
+    fn curves(
+        &self,
+        which: usize,
+        values: &BTreeMap<u16, f64>,
+        rate: f64,
+        movement: [f64; 8],
+    ) -> Rc<Curves> {
         let kept = &mut self.curves.borrow_mut()[which];
         let curves = kept.get_or_insert_with(|| Rc::new(Curves::new(values, rate)));
-        Rc::make_mut(curves).update(values, rate);
+        Rc::make_mut(curves).update(values, rate, movement);
         curves.clone()
     }
 
     pub(super) fn heard(&self, shown: &Shown) -> Rc<Curves> {
-        self.curves(0, shown.heard, shown)
+        let movement = match shown.is_on {
+            true => self.heard.movement(),
+            false => [0.; 8],
+        };
+        self.curves(0, shown.heard, shown.song.rate, movement)
     }
 
     /// Where the knobs are, and so the grips.
     pub(super) fn set(&self, shown: &Shown) -> Rc<Curves> {
-        self.curves(1, shown.values, shown)
+        self.curves(1, shown.values, shown.song.rate, [0.; 8])
+    }
+
+    pub(super) fn places(&self, shown: &Shown, set: &Curves, plot: Plot, n: usize) -> plot::Places {
+        let mut ride = self.ride.borrow_mut();
+        if shown.held != Some(BANDS[n].q) {
+            let heard = self.heard(shown);
+            *ride = (heard.movement[n] != 0.).then(|| (n, heard.response.clone()));
+        }
+        let ride = ride
+            .as_ref()
+            .filter(|(band, _)| *band == n)
+            .map(|(_, curve)| curve);
+        plot::places(set, ride, plot, n, shown.before.zip(shown.held))
     }
 
     fn level(&self, shown: &Shown) -> Option<f32> {
@@ -211,8 +268,17 @@ pub(super) fn plot(shown: &Shown) -> Plot {
 }
 
 impl Alive for Eq {
-    fn hear(&mut self, news: &News, _: Open) -> Wants {
-        Wants::pictures(self.heard.hear(news, self.analyzer))
+    fn hear(&mut self, news: &News, open: Open) -> Wants {
+        let before = self.heard.movement();
+        let is_other = self.heard.hear(news, self.analyzer);
+        let after = self.heard.movement();
+        // The caption writes one place behind the point, and a tenth of a dB is less than a point
+        // for the shoulders.
+        let written = |movement: [f64; 8]| (movement[index(chosen(open))] * 10.).round();
+        Wants {
+            pictures: is_other || before != after,
+            controls: written(before) != written(after),
+        }
     }
 
     fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
@@ -235,8 +301,24 @@ impl Alive for Eq {
             let numbers = numbers.map(|(_, value)| *value);
             numbers.chain([scale, shown.song.rate]).collect::<Vec<_>>()
         };
-        let whole = of(shown.heard);
-        let is_moved = heard.sums != set.sums;
+        let mut whole = of(shown.heard);
+        whole.extend(heard.movement);
+        let selected = (heard.movement != [0.; 8]).then(|| {
+            let channel = set.bands[n].channels;
+            set.sums
+                .iter()
+                .find(|sum| sum.0 == channel)
+                .map_or(EqChannels::Stereo, |sum| sum.0)
+        });
+        let different = pictures::different(&set, &heard, selected);
+        let setting = if different.contains(&true) {
+            of(shown.values)
+                .into_iter()
+                .chain(different.iter().map(|&yes| f64::from(u8::from(yes))))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let is_live = self.heard.is_live();
         let levels = self.heard.levels();
@@ -260,7 +342,7 @@ impl Alive for Eq {
 
         // From the point of the chosen band as far as the sound can move it, and from each point
         // that has made room to where its numbers say.
-        let places = plot::places(&set, plot, n, shown.before.zip(shown.held));
+        let places = plot::places(&set, None, plot, n, shown.before.zip(shown.held));
         let leads = (0..8)
             .filter(|&i| places.points[i] != places.owns[i])
             .map(|band| {
@@ -280,8 +362,11 @@ impl Alive for Eq {
             .filter(|range| range.at != range.end)
             .map(|range| (rgba(0xd7dad988).into(), range.at, range.end, 1.));
         let stems: Vec<_> = leads.chain(travel).chain(aside).collect();
+        let dot = heard
+            .now(n)
+            .map(|db| (places.owns[n].0, plot.y(db).clamp(plot::TOP, plot::BOTTOM)));
 
-        let [surfaces, moved, sums] = [(); 3].map(|()| heard.clone());
+        let surfaces = heard.clone();
         vec![
             Picture {
                 at: stage,
@@ -297,18 +382,15 @@ impl Alive for Eq {
             },
             Picture {
                 at: stage,
-                of: match is_moved {
-                    true => [of(shown.values), whole.clone()].concat(),
-                    false => Vec::new(),
-                },
-                draw: Box::new(move |b| pictures::setting(b, &set, &moved, plot)),
+                of: setting,
+                draw: Box::new(move |b| pictures::setting(b, &set, &different, plot)),
             },
             Picture {
                 at: stage,
                 of: whole,
                 draw: Box::new(move |b| {
                     let discs = pictures::letter_discs(b, &letters);
-                    let sums = pictures::sums(b, &sums, plot, on);
+                    let sums = pictures::sums(b, &heard, plot, on);
                     sums.into_iter().chain(discs).collect()
                 }),
             },
@@ -328,11 +410,13 @@ impl Alive for Eq {
                             f64::from(*width),
                         ]
                     })
+                    .chain(dot.into_iter().flat_map(|(x, y)| [x, y, n as f64]))
                     .collect(),
                 draw: Box::new(move |b| {
                     let stem =
                         |&(ink, from, to, width): &_| pictures::stem(b, [from, to], width, ink);
-                    stems.iter().filter_map(stem).collect()
+                    let dot = dot.and_then(|at| pictures::movement(b, at, color(n, on)));
+                    stems.iter().filter_map(stem).chain(dot).collect()
                 }),
             },
             self.threshold(shown, layout),

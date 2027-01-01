@@ -4,6 +4,7 @@ use super::*;
 use crate::widgets::icons::Icon;
 use crate::widgets::parameters::{Lines, name_of, value_of};
 use gpui::rgb;
+pub(in crate::effect_panel) use live::alone;
 use live::{Analyzer, Eq};
 use moss_effects::{EqBand, EqType};
 use std::rc::Rc;
@@ -12,6 +13,8 @@ mod caption;
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) mod captures;
 mod controls;
+#[cfg(any(test, all(feature = "offscreen", feature = "capture")))]
+pub(super) mod cost;
 mod grips;
 #[cfg(test)]
 mod grips_tests;
@@ -20,6 +23,8 @@ mod pictures;
 mod plot;
 #[cfg(test)]
 mod plot_tests;
+#[cfg(test)]
+mod sound_tests;
 #[cfg(test)]
 mod tests;
 
@@ -72,7 +77,7 @@ pub(in crate::effect_panel) const EQ: Family = Family {
     own: None,
 };
 
-fn chosen(open: Open) -> EqBand {
+pub(in crate::effect_panel) fn chosen(open: Open) -> EqBand {
     match open.chosen {
         Some(n @ 1..=8) => EqBand::of(n as u16),
         _ => BANDS[4],

@@ -403,12 +403,116 @@ fn analyzer_and_scale_survive_escape_without_editing_the_song(cx: &mut TestAppCo
     assert!(events.try_recv().is_err());
 }
 
+#[gpui::test]
+fn the_solo_notice_ends_eight_points_before_analyzer(cx: &mut TestAppContext) {
+    const TEST: &str =
+        "effect_panel::family::eq::tests::the_solo_notice_ends_eight_points_before_analyzer";
+    if !crate::ui_tests::automation::in_each_language(TEST, &["en", "zh-Hans"]) {
+        return;
+    }
+    let (panels, panel, cx) = open(cx);
+    set(&panels, &[(BAND.on, 1.)], cx);
+    click(cx, "solo");
+    paint(cx);
+    let notice = cx.debug_bounds("solo-notice").unwrap();
+    let analyzer = cx.debug_bounds("analyzer-label").unwrap();
+    let preset = cx.debug_bounds("preset-next").unwrap();
+    assert_eq!(notice.right() + px(8.), analyzer.left());
+    assert!((notice.center().y - analyzer.center().y).abs() <= px(1.));
+    assert_eq!(notice.size.height, px(24.));
+    assert!(preset.right() < notice.left());
+
+    let params = cx.read(|cx| panel.read(cx).parameters.clone());
+    cx.update(|w, cx| w.blur(cx));
+    let mut before = String::new();
+    for _ in 0..100 {
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        paint(cx);
+        let name = crate::effect_panel::tests::name_in_focus(cx);
+        if name == t!("Solo {n}", n = 5) {
+            assert_eq!(before, t!("Next Preset"));
+            cx.simulate_keystrokes("enter");
+            paint(cx);
+            assert!(cx.debug_bounds("solo-notice").is_none());
+            return;
+        }
+        before = name;
+    }
+    panic!("Tab did not reach the Solo notice");
+}
+
+#[gpui::test]
+fn long_listening_reasons_fit_inside_the_card(cx: &mut TestAppContext) {
+    const TEST: &str =
+        "effect_panel::family::eq::tests::long_listening_reasons_fit_inside_the_card";
+    if !crate::ui_tests::automation::in_each_language(TEST, &["en", "zh-Hans"]) {
+        return;
+    }
+    let (panels, _, cx) = open(cx);
+    let card = cx.debug_bounds("eq-card").unwrap();
+    for why in [
+        t!(
+            "You switched alternatives while the EQ was listening. Set the Threshold again in this alternative."
+        ),
+        t!(
+            "The band has heard nothing. Play a part with sound, while the EQ is on and its track is not frozen."
+        ),
+    ] {
+        panels.update(cx, |p, cx| {
+            p.set_listening(SLOT, Some(Listening::Failed(why.into())), cx);
+        });
+        paint(cx);
+        let message = cx.debug_bounds("listening").unwrap();
+        assert_eq!(message.top(), card.top() + px(4.));
+        assert_eq!(message.right(), card.left() + px(645.));
+        assert_eq!(message.size.width, px(260.));
+        assert!(message.bottom() <= card.bottom(), "{message:?} in {card:?}");
+        assert!(homes::said(cx).contains(why));
+    }
+}
+
+#[gpui::test]
+fn listening_progress_fits_in_the_button(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::family::eq::tests::listening_progress_fits_in_the_button";
+    if !crate::ui_tests::automation::in_each_language(TEST, &["en", "zh-Hans"]) {
+        return;
+    }
+    let (panels, _, cx) = open(cx);
+    let action = cx.debug_bounds("set-from-sound").unwrap();
+    panels.update(cx, |p, cx| {
+        p.set_listening(SLOT, Some(Listening::Heard(2, 3)), cx)
+    });
+    paint(cx);
+    assert_eq!(cx.debug_bounds("set-from-sound"), Some(action));
+    let progress = "2 / 3 s";
+    let run = gpui::TextRun {
+        len: progress.len(),
+        font: gpui::Font {
+            weight: gpui::FontWeight::SEMIBOLD,
+            ..widgets::font()
+        },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let width = cx.update(|w, _| {
+        w.text_system()
+            .shape_line(progress.clone().into(), px(11.), &[run], None)
+            .width
+    });
+    assert!(width <= action.size.width - px(10.));
+    let said = homes::said(cx);
+    assert!(said.contains(&progress));
+    assert!(said.contains(t!("Set from Sound")));
+}
+
 #[derive(Default)]
-struct SoundAt {
-    before: Vec<f32>,
-    after: Vec<f32>,
-    bands: Option<[(f32, f32); 8]>,
-    asked: RefCell<Vec<&'static str>>,
+pub(super) struct SoundAt {
+    pub before: Vec<f32>,
+    pub after: Vec<f32>,
+    pub bands: Option<[(f32, f32); 8]>,
+    pub asked: RefCell<Vec<&'static str>>,
 }
 
 impl Ask for SoundAt {
@@ -430,13 +534,13 @@ impl Ask for SoundAt {
     }
 }
 
-fn sine(hz: f32) -> Vec<f32> {
+pub(super) fn sine(hz: f32) -> Vec<f32> {
     (0..4096_u16)
         .map(|n| 0.5 * (TAU * hz * f32::from(n) / 48_000.).sin())
         .collect()
 }
 
-fn news<'a>(heard: &'a BTreeMap<u16, f64>, ask: &'a dyn Ask) -> News<'a> {
+pub(super) fn news<'a>(heard: &'a BTreeMap<u16, f64>, ask: &'a dyn Ask) -> News<'a> {
     let mut news = News::quiet(heard);
     news.song.rate = 48_000.;
     News { ask, ..news }
@@ -639,12 +743,12 @@ fn an_eq_behind_another_window_still_gets_news(cx: &mut TestAppContext) {
 }
 
 /// The number of each picture, as `pictures` gives them.
-const AFTER: usize = 1;
-const BEFORE: usize = 2;
-const THRESHOLD: usize = 7;
+pub(super) const AFTER: usize = 1;
+pub(super) const BEFORE: usize = 2;
+pub(super) const THRESHOLD: usize = 7;
 
 #[gpui::test]
-fn at_rest_nothing_is_made_again(cx: &mut TestAppContext) {
+fn the_spectra_and_detector_can_change_without_a_new_curve(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);
     let live = cx.read(|cx| panel.read(cx).family.as_ref().unwrap().1.clone());
     let mut before = [0; THRESHOLD + 1];
@@ -662,7 +766,8 @@ fn at_rest_nothing_is_made_again(cx: &mut TestAppContext) {
     let values = [(BAND.frequency, 3_200.), (BAND.range, -6.), (601, 6_000.)];
     set(&panels, &values, cx);
     made(cx);
-    let more = [&values[..], &[(BAND.threshold, -40.)]].concat();
+    // Nothing here is as loud as that, so the band hears the sound but does not follow it.
+    let more = [&values[..], &[(BAND.threshold, -1.)]].concat();
     set(&panels, &more, cx);
     assert_eq!(made(cx), [THRESHOLD], "a Threshold moves no line");
 

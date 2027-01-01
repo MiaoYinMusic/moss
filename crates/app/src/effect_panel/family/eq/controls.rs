@@ -45,8 +45,21 @@ pub(super) fn title(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Place
 
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let own = panel.own::<Eq>(cx);
-    let (_, y, ..) = layout.stage_end();
+    let (start, y, ..) = layout.stage_end();
     let right = layout.width - 24.;
+    let label_end = right - 238.;
+    let solo = alone(panel, cx).map(|n| {
+        look::notice(
+            panel,
+            "solo-notice",
+            t!("Solo {n}", n).into(),
+            |panel, cx| {
+                panel.solo = false;
+                cx.notify();
+            },
+            cx,
+        )
+    });
     let analyzer = look::own_choice(
         panel,
         "analyzer",
@@ -73,12 +86,19 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let (x, top, ..) = layout.stage();
     div()
         .child(
-            area(right - 316., y + 3., 78., 24.)
+            area(start, y + 3., label_end - start, 24.)
                 .flex()
                 .items_center()
                 .justify_end()
-                .text_color(theme::text_dim())
-                .child(t!("Analyzer")),
+                .gap(px(8.))
+                .children(solo)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme::text_dim())
+                        .debug_selector(|| "analyzer-label".into())
+                        .child(t!("Analyzer")),
+                ),
         )
         .child(area(right - 230., y + 3., 134., 24.).child(analyzer))
         .child(area(right - 88., y + 7., 1., 16.).child(look::divider().size_full()))
@@ -184,6 +204,7 @@ pub(super) fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let field = |x, y, w, id| area(x, y, w, 24.).child(look::datum(params, id));
     div().child(
         look::open_card(layout.knobs(), n!("EQ"))
+            .debug_selector(|| "eq-card".into())
             .child(identity(panel, band, cx))
             .child(dial(140., 0., 92., 124., band.frequency, Ring::Large))
             .child(gain)
@@ -208,7 +229,18 @@ pub(super) fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             )
             .when(!kind.is_cut(), |card| {
                 card.child(area(324., 27., 1., 70.).child(look::divider().size_full()))
-            }),
+            })
+            .children(
+                panel
+                    .listening
+                    .as_ref()
+                    .filter(|message| matches!(message, Listening::Failed(_)))
+                    .map(|message| {
+                        area(385., 4., 260., 24.)
+                            .h_auto()
+                            .child(look::message(panel, message, cx))
+                    }),
+            ),
     )
 }
 
@@ -236,15 +268,7 @@ fn identity(panel: &Panel, band: EqBand, cx: &Context<Panel>) -> Div {
             .parameters
             .update(cx, |p, cx| p.apply(id, Press::Click, at, w, cx));
     });
-    let solo = look::action_with(
-        panel,
-        "solo",
-        n!("Solo"),
-        false,
-        Some(Icon::Headphones),
-        |_, _| {},
-        cx,
-    );
+    let solo = solo_switch(panel, cx);
     let list = |id, y| area(0., y, 126., 24.).child(look::wide_choice(params, id));
     area(7., 17., 126., 90.)
         .child(
@@ -267,6 +291,26 @@ fn identity(panel: &Panel, band: EqBand, cx: &Context<Panel>) -> Div {
         )
         .child(list(band.kind, 33.))
         .child(list(band.channels, 66.))
+}
+
+fn solo_switch(panel: &Panel, cx: &Context<Panel>) -> gpui::Stateful<Div> {
+    let key = "solo";
+    let on = alone(panel, cx).is_some();
+    let why = live::solo_refusal(panel, cx);
+    let name = t!("Solo");
+    let face = look::monitor_face(on, why.is_some(), Some(Icon::Headphones), name);
+    let face = instrument::named(face, key.into(), name)
+        .role(gpui::Role::Switch)
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .when_some(why, |face, why| face.tooltip(widgets::tip(why)));
+    panel.pressed(face, key, cx, |panel, _, _, cx| {
+        panel.solo = !panel.solo && live::solo_refusal(panel, cx).is_none();
+        cx.notify();
+    })
 }
 
 fn slopes(params: &Parameters, id: u16) -> Div {
@@ -311,14 +355,39 @@ fn dynamics(panel: &Panel, layout: Layout, band: EqBand, cx: &Context<Panel>) ->
     let (x, y, ..) = layout.knobs();
     let (dx, dy, w, h) = detector_frame(layout);
     let (tx, ty, tw, th) = threshold_frame(layout);
-    let set = look::action(
-        panel,
-        "set-from-sound",
-        n!("Set from Sound"),
-        true,
-        |_, _| {},
-        cx,
-    );
+    let key = "set-from-sound";
+    let name = n!("Set from Sound");
+    let set = match panel.listening {
+        Some(Listening::Heard(n, all)) => {
+            let progress = SharedString::from(format!("{n} / {all} s"));
+            look::running(
+                panel,
+                key,
+                name,
+                progress.clone(),
+                |panel, cx| {
+                    cx.emit(PanelEvent::StopListening {
+                        slot: panel.data.slot,
+                    });
+                },
+                cx,
+            )
+            .aria_value(progress)
+        }
+        _ => look::action(
+            panel,
+            key,
+            name,
+            quiet,
+            |panel, cx| {
+                cx.emit(PanelEvent::SetThreshold {
+                    slot: panel.data.slot,
+                    band: number(chosen(panel.open)),
+                });
+            },
+            cx,
+        ),
+    };
     div()
         .absolute()
         .inset_0()

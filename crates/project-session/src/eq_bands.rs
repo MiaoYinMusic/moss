@@ -174,10 +174,10 @@ pub struct ThresholdFromSound {
     by: Option<AgentEdit>,
 }
 
-/// Seconds of the song that it listens to.
-const LISTENS: f64 = 3.0;
-
 impl ThresholdFromSound {
+    /// Seconds of the song that it listens to.
+    pub const SECONDS: u8 = 3;
+
     /// `band` is from 1 to 8.
     pub fn start(
         session: &Session,
@@ -238,7 +238,7 @@ impl ThresholdFromSound {
 
     /// From 0 to 1.
     pub fn progress(&self) -> f32 {
-        (self.played / (LISTENS * SAMPLE_RATE)).min(1.0) as f32
+        (self.played / (f64::from(Self::SECONDS) * SAMPLE_RATE)).min(1.0) as f32
     }
 
     /// The new Threshold in dB, as soon as it has heard enough or the song stands still.

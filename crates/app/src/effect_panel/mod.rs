@@ -239,6 +239,11 @@ pub enum PanelEvent {
     MatchLoudness {
         slot: u128,
     },
+    /// An EQ listens to a band's detector to set its Threshold.
+    SetThreshold {
+        slot: u128,
+        band: u16,
+    },
     /// It gives that up, or its message has been read.
     StopListening {
         slot: u128,
@@ -330,6 +335,11 @@ impl Panels {
     pub fn open(&mut self, data: PanelData, cx: &mut Context<Self>) {
         let family = Family::of(data.effect);
         self.open_as(data, family, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_eq(&mut self, data: PanelData, cx: &mut Context<Self>) {
+        self.open_as(data, Some(&family::eq::EQ), cx);
     }
 
     fn open_as(
@@ -525,6 +535,9 @@ impl Panels {
                 p.let_go(false, cx);
                 p.close_card(false, cx);
                 p.stop_waiting(cx);
+                if std::mem::take(&mut p.solo) {
+                    cx.notify();
+                }
             });
         }
     }
@@ -656,6 +669,14 @@ impl Panels {
                 }
             });
         }
+    }
+
+    /// Every window that asks to hear a band alone, even behind other windows.
+    pub fn solo_bands(&self, cx: &App) -> BTreeMap<u128, u16> {
+        self.stack
+            .iter()
+            .filter_map(|f| Some((f.slot, family::eq::alone(f.panel.read(cx), cx)?)))
+            .collect()
     }
 
     /// What the older monitors take in and give out now.
@@ -919,6 +940,8 @@ struct Panel {
     /// Why the last press did nothing.
     refused: Option<&'static str>,
     listening: Option<Listening>,
+    /// Whether this window wants to hear its chosen EQ band alone.
+    solo: bool,
     layers: parts::over::Layers,
 }
 
@@ -1115,6 +1138,7 @@ impl Panel {
             menu: None,
             refused: None,
             listening: None,
+            solo: false,
             layers: parts::over::Layers::new(cx),
         };
         panel.follow_family(cx);
@@ -1221,6 +1245,14 @@ impl Panel {
         if (open.page, open.chosen) != (self.open.page, self.open.chosen) {
             self.close_card(true, cx);
         }
+        if self.data.effect == Face::Fx(Effect::Eq)
+            && self.listening.is_some()
+            && family::eq::chosen(open) != family::eq::chosen(self.open)
+        {
+            cx.emit(PanelEvent::StopListening {
+                slot: self.data.slot,
+            });
+        }
         self.open = open;
         self.follow_family(cx);
         self.sync_numbers(cx);
@@ -1318,6 +1350,9 @@ impl Panel {
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
         self.sync_amounts(&mut data, cx);
+        if data.bypassed {
+            self.solo = false;
+        }
         // Whatever has ended the trial also ends the wait for the one chosen after it.
         let is_over = self.data.is_tried && !data.is_tried;
         self.loading

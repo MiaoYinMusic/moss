@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use gpui::{App, AppContext, Entity};
-use moss_effects::Loudness;
+use moss_effects::{EqBand, EqType, Loudness};
 use moss_project_model::{
     Automated, Bars, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
 };
+use moss_project_session::eq_bands::ThresholdFromSound;
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
@@ -106,7 +107,45 @@ pub struct Effects {
     pub panels: Entity<Panels>,
     sound: Vec<f32>,
     /// The jobs that listen to the song for a window. Each ends with its window.
-    listening: BTreeMap<SlotId, MatchLoudness>,
+    listening: BTreeMap<SlotId, ListeningJob>,
+    /// The bands that one hears alone since the last frame, with the slots of their windows.
+    solo: BTreeMap<u128, u16>,
+}
+
+enum ListeningJob {
+    MatchLoudness(MatchLoudness),
+    ThresholdFromSound {
+        job: ThresholdFromSound,
+        band: u16,
+        kind: Option<EqType>,
+    },
+}
+
+impl ListeningJob {
+    /// In whole seconds, so that its window is drawn once in each.
+    fn heard(&self) -> Listening {
+        let (progress, all) = match self {
+            Self::MatchLoudness(job) => (job.progress(), MatchLoudness::SECONDS),
+            Self::ThresholdFromSound { job, .. } => (job.progress(), ThresholdFromSound::SECONDS),
+        };
+        Listening::Heard((progress * f32::from(all)) as u8, all)
+    }
+
+    fn poll(&mut self, session: &mut Session, slot: SlotId) -> Option<Result<(), SessionError>> {
+        match self {
+            Self::MatchLoudness(job) => job.poll(session).map(|result| result.map(drop)),
+            Self::ThresholdFromSound { job, band, kind } => {
+                if eq_kind(session, slot, *band) != *kind {
+                    return Some(Ok(()));
+                }
+                job.poll(session).map(|result| result.map(drop))
+            }
+        }
+    }
+}
+
+fn eq_kind(session: &Session, slot: SlotId, band: u16) -> Option<EqType> {
+    session.knob(slot, EqBand::of(band).kind).map(EqType::of)
 }
 
 impl Effects {
@@ -115,6 +154,7 @@ impl Effects {
             panels: cx.new(|_| Panels::default()),
             sound: vec![0.0; FRAMES],
             listening: BTreeMap::new(),
+            solo: BTreeMap::new(),
         }
     }
 
@@ -219,6 +259,14 @@ impl Effects {
                     .update(cx, |panels, cx| panels.hear(raw, news, cx));
             });
         }
+        let solo = self.panels.read(cx).solo_bands(cx);
+        for (&slot, &band) in &solo {
+            session.listen_to_band(SlotId::from_raw(slot), Some(band));
+        }
+        for &slot in self.solo.keys().filter(|slot| !solo.contains_key(*slot)) {
+            session.listen_to_band(SlotId::from_raw(slot), None);
+        }
+        self.solo = solo;
         self.panels.update(cx, |panels, cx| {
             panels.set_meters(
                 |slot| {
@@ -234,13 +282,38 @@ impl Effects {
 
     /// Starts Match Loudness for this slot.
     pub fn match_loudness(&mut self, session: &Session, slot: SlotId, cx: &mut App) {
-        let shown = match MatchLoudness::start(session, slot, None) {
+        let job = MatchLoudness::start(session, slot, None).map(ListeningJob::MatchLoudness);
+        self.start_listening(slot, job, cx);
+    }
+
+    /// Starts Set from Sound for the chosen band.
+    pub fn set_threshold(&mut self, session: &Session, slot: SlotId, band: u16, cx: &mut App) {
+        let job = ThresholdFromSound::start(session, slot, band, None).map(|job| {
+            ListeningJob::ThresholdFromSound {
+                job,
+                band,
+                kind: eq_kind(session, slot, band),
+            }
+        });
+        self.start_listening(slot, job, cx);
+    }
+
+    fn start_listening(
+        &mut self,
+        slot: SlotId,
+        job: Result<ListeningJob, SessionError>,
+        cx: &mut App,
+    ) {
+        let shown = match job {
             Ok(job) => {
-                let shown = heard(&job);
+                let shown = job.heard();
                 self.listening.insert(slot, job);
                 shown
             }
-            Err(why) => failed(&why),
+            Err(why) => {
+                self.listening.remove(&slot);
+                failed(&why)
+            }
         };
         show(&self.panels, slot, Some(shown), cx);
     }
@@ -258,9 +331,9 @@ impl Effects {
             if !panels.read(cx).is_open(slot.raw()) {
                 return false;
             }
-            let result = job.poll(session);
+            let result = job.poll(session, slot);
             let shown = match &result {
-                None => Some(heard(job)),
+                None => Some(job.heard()),
                 Some(result) => result.as_ref().err().map(failed),
             };
             show(panels, slot, shown, cx);
@@ -304,6 +377,7 @@ impl Effects {
             | PanelEvent::Bypass { .. }
             | PanelEvent::RestartLoudness { .. }
             | PanelEvent::MatchLoudness { .. }
+            | PanelEvent::SetThreshold { .. }
             | PanelEvent::StopListening { .. }
             | PanelEvent::SideChain { .. }
             | PanelEvent::OpenMenu { .. }
@@ -457,12 +531,6 @@ impl Effects {
             },
         }
     }
-}
-
-/// In whole seconds, so that its window is drawn once in each.
-fn heard(job: &MatchLoudness) -> Listening {
-    let all = MatchLoudness::SECONDS;
-    Listening::Heard((job.progress() * f32::from(all)) as u8, all)
 }
 
 fn failed(why: &SessionError) -> Listening {

@@ -66,13 +66,12 @@ pub(super) struct Band {
     pub centre: f64,
     pub line: Option<Rc<Line>>,
     pub travel: Option<Rc<Line>>,
+    moving: Option<Rc<Line>>,
+    steps: u16,
 }
 
 impl Band {
-    fn sample(set: &EqCurve, values: &BTreeMap<u16, f64>, band: usize, dense: bool) -> Self {
-        let ids = BANDS[band];
-        let centre = x(value(values, ids.frequency));
-        let steps = if dense { 112 } else { 156 };
+    fn line(curve: &EqCurve, band: usize, centre: f64, steps: u16) -> Rc<Line> {
         let at = |i| {
             let u = 2. * f64::from(i) / f64::from(steps) - 1.;
             let edge = if u < 0. {
@@ -82,16 +81,21 @@ impl Band {
             };
             (centre + u.signum() * edge * u * u).clamp(LEFT, RIGHT)
         };
-        let sample = |curve: &EqCurve| {
-            Rc::new(
-                (0..=steps)
-                    .map(|i| {
-                        let x = at(i);
-                        (x, curve.band(band, hz(x)))
-                    })
-                    .collect(),
-            )
-        };
+        Rc::new(
+            (0..=steps)
+                .map(|i| {
+                    let x = at(i);
+                    (x, curve.band(band, hz(x)))
+                })
+                .collect(),
+        )
+    }
+
+    fn sample(set: &EqCurve, values: &BTreeMap<u16, f64>, band: usize, dense: bool) -> Self {
+        let ids = BANDS[band];
+        let centre = x(value(values, ids.frequency));
+        let steps = if dense { 112 } else { 156 };
+        let sample = |curve: &EqCurve| Self::line(curve, band, centre, steps);
         let travel = (value(values, ids.on) != 0. && set.range(band) != 0.).then(|| {
             let mut moved = [0.; 8];
             moved[band] = set.range(band);
@@ -103,13 +107,21 @@ impl Band {
             centre,
             line: set.is_heard(band).then(|| sample(set)),
             travel,
+            moving: None,
+            steps,
         }
     }
 }
 
+/// With less than that, in dB, a band stands where its knobs are.
+pub(super) const LEAST_MOVEMENT: f64 = 0.05;
+
 #[derive(Clone)]
 pub(super) struct Curves {
     pub set: EqCurve,
+    /// The same while the sound moves the bands so far, in dB.
+    pub response: EqCurve,
+    pub movement: [f64; 8],
     pub bands: [Band; 8],
     pub sums: Vec<(EqChannels, Line)>,
     pub values: BTreeMap<u16, f64>,
@@ -124,7 +136,9 @@ impl Curves {
         let bands = std::array::from_fn(|i| Band::sample(&set, values, i, dense));
         let sums = sum_lines(&set, &bands, channels, dense);
         Self {
+            response: set.clone(),
             set,
+            movement: [0.; 8],
             bands,
             sums,
             values: values.clone(),
@@ -133,32 +147,54 @@ impl Curves {
         }
     }
 
-    /// Whether the new numbers changed the basis of a picture.
-    pub(super) fn update(&mut self, values: &BTreeMap<u16, f64>, rate: f64) -> bool {
-        if self.rate == rate && &self.values == values {
-            return false;
+    /// Samples again what other numbers or another movement make different.
+    pub(super) fn update(&mut self, values: &BTreeMap<u16, f64>, rate: f64, movement: [f64; 8]) {
+        if self.rate == rate && self.movement == movement && &self.values == values {
+            return;
         }
         let changed = |id| value(&self.values, id) != value(values, id);
         let all = self.rate != rate || changed(AMOUNT);
         let turned = BANDS.map(|band| all || band.ids().into_iter().any(changed));
-        if !turned.contains(&true) && !changed(OUTPUT_GAIN) {
+        let is_moved = movement != self.movement;
+        if turned.contains(&true) || changed(OUTPUT_GAIN) {
+            self.set = curve(values, rate);
+            self.full_sums.take();
+        } else if !is_moved {
             self.values.clone_from(values);
-            return false;
+            return;
         }
 
-        self.set = curve(values, rate);
+        self.response = self.set.moved(movement);
         let (channels, dense) = sums_of(&self.set, values);
-        // A band that kept its knobs can keep its samples when another changes the density.
-        for (i, turned) in turned.into_iter().enumerate() {
-            if turned {
-                self.bands[i] = Band::sample(&self.set, values, i, dense);
+        for (i, band) in self.bands.iter_mut().enumerate() {
+            // A band that kept its knobs can keep its samples when another changes the density.
+            if turned[i] {
+                *band = Band::sample(&self.set, values, i, dense);
+            }
+            if turned[i] || movement[i] != self.movement[i] {
+                band.moving = (movement[i] != 0. && self.response.is_heard(i))
+                    .then(|| Band::line(&self.response, i, band.centre, band.steps));
             }
         }
-        self.sums = sum_lines(&self.set, &self.bands, channels, dense);
-        self.full_sums.take();
+        self.sums = sum_lines(&self.response, &self.bands, channels, dense);
+        self.movement = movement;
         self.values.clone_from(values);
         self.rate = rate;
-        true
+    }
+
+    /// Where the sound holds a band now, in dB. `None` if that is where its knobs are.
+    pub(super) fn now(&self, band: usize) -> Option<f64> {
+        (self.movement[band].abs() >= LEAST_MOVEMENT).then(|| self.response.gain(band))
+    }
+
+    /// How a band sounds now. `None` if nobody hears it.
+    pub(super) fn line(&self, band: usize) -> Option<&Line> {
+        let lines = &self.bands[band];
+        if self.movement[band] == 0. {
+            lines.line.as_deref()
+        } else {
+            lines.moving.as_deref()
+        }
     }
 
     pub(super) fn full_sums(&self) -> &[Line] {
@@ -409,6 +445,7 @@ fn range_offset(end: Pos, points: &[Pos; 8], shoulders: &[Option<Pos>; 2]) -> f6
 /// The same places for the controls and the lines that lead to them.
 pub(super) fn places(
     curves: &Curves,
+    ride: Option<&EqCurve>,
     plot: Plot,
     chosen: usize,
     press: Option<(&BTreeMap<u16, f64>, u16)>,
@@ -418,6 +455,8 @@ pub(super) fn places(
     let points = apart(owns, chosen);
     let band = BANDS[chosen];
     let kind = curves.bands[chosen].kind;
+    let y_on = |curve: &EqCurve, x| plot.y(curve.band(chosen, hz(x))).clamp(TOP, BOTTOM);
+    let ride_on = |(x, y)| (x, ride.map_or(y, |curve| y_on(curve, x)));
     let pressed = press.map(|(values, id)| {
         let set = curve(values, curves.rate);
         let points = apart(centres(values, &set, plot), chosen);
@@ -430,6 +469,11 @@ pub(super) fn places(
     let has_shoulders = !kind.is_cut()
         && has_q(band, kind, value(values, band.slope))
         && (state(values, set, chosen) == Node::Heard || holding_range);
+    let resting = if has_shoulders && pressed.is_none() {
+        resting_shoulders(values, set, plot, chosen, &points).1
+    } else {
+        [None; 2]
+    };
     let shoulders = if !has_shoulders {
         [None; 2]
     } else if let Some((before, id, _, _, d, shoulders)) = &pressed {
@@ -442,18 +486,16 @@ pub(super) fn places(
                 return None;
             }
             let x = x.clamp(LEFT, RIGHT);
-            let y = if *id == band.q {
-                from.map(|(_, y)| y)
+            if *id == band.q
+                && let Some(from) = from
+            {
+                Some((x, ride_on(from).1))
             } else {
-                None
-            };
-            Some((
-                x,
-                y.unwrap_or_else(|| plot.y(set.band(chosen, hz(x))).clamp(TOP, BOTTOM)),
-            ))
+                Some((x, y_on(ride.unwrap_or(set), x)))
+            }
         })
     } else {
-        resting_shoulders(values, set, plot, chosen, &points).1
+        resting.map(|at| at.map(ride_on))
     };
     let can_move = value(values, band.on) != 0. && kind.can_move() && value(values, AMOUNT) > 0.;
     let range = range_db
@@ -468,7 +510,7 @@ pub(super) fn places(
                     range_offset((points[chosen].0, y), points, shoulders)
                 }
                 Some(_) => 0.,
-                None => range_offset(end, &points, &shoulders),
+                None => range_offset(end, &points, &resting),
             };
             RangePlace {
                 at: ((middle + dx).clamp(LEFT, RIGHT), end.1),

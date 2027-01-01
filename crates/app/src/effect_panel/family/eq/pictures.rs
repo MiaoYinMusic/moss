@@ -135,7 +135,7 @@ pub(super) fn bands(b: Rect, curves: &Curves, plot: Plot, chosen: usize, on: boo
     for (i, band) in curves.bands.iter().enumerate() {
         let ink = color(i, on);
         let selected = chosen == i;
-        if let Some(line) = &band.line {
+        if let Some(line) = curves.line(i) {
             let points: Vec<_> = line
                 .iter()
                 .map(|&(x, db)| place(b, (x, plot.y(db).clamp(TOP, BOTTOM))))
@@ -160,7 +160,7 @@ pub(super) fn bands(b: Rect, curves: &Curves, plot: Plot, chosen: usize, on: boo
         if let Some(travel) = &band.travel {
             outline(&mut shapes, b, travel, plot, 1.3, ink.opacity(0.62));
         }
-        if let Some(line) = band.line.as_ref().filter(|_| selected) {
+        if let Some(line) = curves.line(i).filter(|_| selected) {
             outline(&mut shapes, b, line, plot, 1.4, ink.opacity(0.85));
         }
     }
@@ -193,11 +193,20 @@ pub(super) fn sums(b: Rect, curves: &Curves, plot: Plot, on: bool) -> Vec<Shape>
     shapes
 }
 
+pub(super) fn different(set: &Curves, heard: &Curves, channel: Option<EqChannels>) -> Vec<bool> {
+    set.sums
+        .iter()
+        .map(|sum| channel.is_none_or(|channel| channel == sum.0) && !heard.sums.contains(sum))
+        .collect()
+}
+
 /// The sums of the knobs, where a curve makes others of them.
-pub(super) fn setting(b: Rect, set: &Curves, heard: &Curves, plot: Plot) -> Vec<Shape> {
+pub(super) fn setting(b: Rect, set: &Curves, different: &[bool], plot: Plot) -> Vec<Shape> {
     let mut shapes = Vec::new();
-    for (_, line) in set.sums.iter().filter(|sum| !heard.sums.contains(sum)) {
-        response(&mut shapes, b, line, plot, 1.4, gpui::white().opacity(0.55));
+    for ((_, line), &is_different) in set.sums.iter().zip(different) {
+        if is_different {
+            response(&mut shapes, b, line, plot, 1.4, gpui::white().opacity(0.55));
+        }
     }
     shapes
 }
@@ -252,6 +261,10 @@ pub(super) fn letter_discs(b: Rect, letters: &[(Place, EqChannels)]) -> Vec<Shap
 pub(super) fn stem(b: Rect, ends: [Place; 2], width: f32, ink: Hsla) -> Option<Shape> {
     let ends = ends.map(|(x, y)| (x.clamp(LEFT, RIGHT), y.clamp(TOP, BOTTOM)));
     (ends[0] != ends[1]).then(|| axis(b, ends, width, ink))?
+}
+
+pub(super) fn movement(b: Rect, at: Place, ink: Hsla) -> Option<Shape> {
+    drawing::spot(place(b, at), 3.4, ink)
 }
 
 fn response(shapes: &mut Vec<Shape>, b: Rect, line: &[Place], plot: Plot, width: f32, ink: Hsla) {

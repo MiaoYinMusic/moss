@@ -19,6 +19,7 @@ const WARM: usize = PACE;
 
 pub(in crate::effect_panel) struct Case {
     pub face: Face,
+    pub sound: fn() -> Sound,
     pub open: Open,
     /// The number that the hand pulls, where it begins, and how far it goes to both sides.
     pub pulled: (u16, f64, f64),
@@ -48,6 +49,7 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "chord" => midi::cost::chord(),
         "compressor" => dynamics::cost::compressor(),
         "drums" => drums::cost::drums(),
+        "eq" => eq::cost::measure::case(),
         _ => return None,
     };
     let renderer = gpui_platform::current_headless_renderer();
@@ -80,7 +82,7 @@ fn row(
     renderer: &SharedRenderer,
     cx: &mut gpui::HeadlessAppContext,
 ) -> anyhow::Result<()> {
-    let data = |slot| preview::data(case.face, slot, Sound::default());
+    let data = |slot| preview::data(case.face, slot, (case.sound)());
     let window = cx.open_window(WINDOW, |_, cx| {
         cx.new(|cx| {
             let mut panels = Panels::default();

@@ -53,7 +53,7 @@ fn exercise(
         last = travel;
         let mut values = settings.values.clone();
         values.extend(turns.iter().copied());
-        settings.update(&values, RATE);
+        settings.update(&values, RATE, [0.; 8]);
         visit(&settings, delta);
     }
 }
@@ -78,20 +78,25 @@ fn each_grip_of_the_eq_stays_under_the_hand(cx: &mut TestAppContext) {
             cx.read(|cx| {
                 let params = params.read(cx);
                 for (i, band) in BANDS.into_iter().enumerate() {
-                    let at = plot::places(&original, plot, i, None);
+                    let at = plot::places(&original, None, plot, i, None);
                     let (x, _) = at.points[i];
                     let name = format!("{preset}, band {}, ±{scale_db} dB", i + 1);
                     let node = Node::new(&values, band, plot);
                     exercise(params, &original, node.drag(), true, |settings, dx| {
                         let shown =
-                            plot::places(settings, plot, i, Some((&values, band.frequency)));
+                            plot::places(settings, None, plot, i, Some((&values, band.frequency)));
                         near(shown.points[i].0, (x + dx).clamp(LEFT, RIGHT), &name);
                     });
 
                     if let Some(&id) = node.ids().get(1) {
                         exercise(params, &original, node.drag(), false, |settings, dy| {
-                            let shown =
-                                plot::places(settings, plot, i, Some((&values, band.frequency)));
+                            let shown = plot::places(
+                                settings,
+                                None,
+                                plot,
+                                i,
+                                Some((&values, band.frequency)),
+                            );
                             let start = value(&values, id);
                             let number = value(&settings.values, id);
                             let p = params.parameter(id);
@@ -131,7 +136,8 @@ fn each_grip_of_the_eq_stays_under_the_hand(cx: &mut TestAppContext) {
                         let Some((x, y)) = tip else { continue };
                         let pull = grips::shoulder(&values, band, side, (x, y));
                         exercise(params, &original, pull.drag(), true, |settings, dx| {
-                            let shown = plot::places(settings, plot, i, Some((&values, band.q)));
+                            let shown =
+                                plot::places(settings, None, plot, i, Some((&values, band.q)));
                             let (now_x, now_y) =
                                 shown.shoulders[side].expect("the shoulder in the hand");
                             let q = value(&settings.values, band.q);
@@ -154,7 +160,7 @@ fn each_grip_of_the_eq_stays_under_the_hand(cx: &mut TestAppContext) {
                         let pull = grips::range(&values, band, plot, range.at);
                         exercise(params, &original, pull.drag(), false, |settings, dy| {
                             let shown =
-                                plot::places(settings, plot, i, Some((&values, band.range)));
+                                plot::places(settings, None, plot, i, Some((&values, band.range)));
                             let now = shown.range.expect("the Range in the hand");
                             near(now.at.0, range.at.0, &name);
                             let value = value(&settings.values, band.range);
@@ -190,19 +196,20 @@ fn the_caption_covers_no_point_and_no_curve(cx: &mut TestAppContext) {
                     numbers.extend(cx.read(|cx| {
                         node.drag()(params.read(cx), points(18., -20.), points(18., -20.), &[])
                     }));
-                    settings.update(&numbers, RATE);
+                    settings.update(&numbers, RATE, [0.; 8]);
                 }
                 params.update(cx, |p, _| {
                     p.sync(&numbers, &Default::default());
                 });
                 let places = plot::places(
                     &settings,
+                    None,
                     plot,
                     i,
                     pulled.then_some((&values, band.frequency)),
                 );
-                let width =
-                    cx.read(|cx| Caption::new(params.read(cx), &settings, band, true, 0.).width());
+                let width = cx
+                    .read(|cx| Caption::new(params.read(cx), &settings, band, true, None).width());
                 cases += 1;
                 let taken = caption::taken(&settings, &places, plot, i);
                 let paths = caption::paths(&settings, i);

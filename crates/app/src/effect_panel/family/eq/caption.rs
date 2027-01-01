@@ -16,13 +16,12 @@ struct Word {
 pub(super) struct Caption(Vec<Word>);
 
 impl Caption {
-    // The sound's movement is already in dB with Amount in it.
     pub(super) fn new(
         params: &Parameters,
         curves: &Curves,
         band: EqBand,
         on: bool,
-        moved: f64,
+        now: Option<f64>,
     ) -> Self {
         let i = index(band);
         let kind = curves.bands[i].kind;
@@ -46,9 +45,9 @@ impl Caption {
             let says = format!("{} {}", params.name(band.q), params.says(band.q));
             add(says, ink, None);
         }
-        if moved.abs() >= 0.05 {
+        if let Some(now) = now {
             add(t!("Now").into(), hue, None);
-            add(decibels((gain + moved).clamp(-30., 30.)), ink, Some(50.));
+            add(decibels(now), ink, Some(50.));
         }
         if let Some(name) = [band.frequency, band.gain, band.q]
             .into_iter()

@@ -192,13 +192,14 @@ pub(super) fn threshold(params: &Parameters, band: EqBand) -> Option<Stateful<Di
 pub(super) fn points(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
     let (_, live) = panel.family.as_ref().expect("a family window");
     let shown = live.read(cx).shown();
-    let set = panel.own::<Eq>(cx).set(&shown);
+    let eq = panel.own::<Eq>(cx);
+    let set = eq.set(&shown);
     let band = chosen(panel.open);
     let n = index(band);
     let plot = live::plot(&shown);
-    let places = plot::places(&set, plot, n, shown.before.zip(shown.held));
+    let places = eq.places(&shown, &set, plot, n);
     let params = panel.parameters.read(cx);
-    let caption = Caption::new(params, &set, band, shown.is_on, 0.);
+    let caption = Caption::new(params, &set, band, shown.is_on, eq.heard(&shown).now(n));
     let width = caption.width();
     let obstacles = caption::taken(&set, &places, plot, n);
     let caption_at = caption::caption_place(

@@ -886,7 +886,8 @@ impl ProjectWindow {
         // Who tries a preset knows that a number for the knobs of before is of no use.
         if let PanelEvent::StopListening { slot }
         | PanelEvent::TryPreset { slot, .. }
-        | PanelEvent::LoadPreset { slot, .. } = *event
+        | PanelEvent::LoadPreset { slot, .. }
+        | PanelEvent::Preset(slot, _) = *event
         {
             self.effects.stop_listening(SlotId::from_raw(slot), cx);
         }
@@ -895,6 +896,12 @@ impl ProjectWindow {
                 let (effects, slot) = (&mut self.effects, SlotId::from_raw(slot));
                 self.document
                     .update(cx, |w, cx| effects.match_loudness(w.session(), slot, cx));
+            }
+            PanelEvent::SetThreshold { slot, band } => {
+                let (effects, slot) = (&mut self.effects, SlotId::from_raw(slot));
+                self.document.update(cx, |w, cx| {
+                    effects.set_threshold(w.session(), slot, band, cx)
+                });
             }
             PanelEvent::StopListening { .. } => {}
             PanelEvent::DropSamples(ref files) => {

@@ -8,6 +8,7 @@ use family::cost::{Case, Heard, PACE};
 pub(in crate::effect_panel) fn compressor() -> Case {
     Case {
         face: Face::Fx(Effect::Compressor),
+        sound: Sound::default,
         open: Open::default(),
         pulled: (0, -24., 12.),
         heard: || Box::new(Bench::new(Effect::Compressor, &BTreeMap::new())),

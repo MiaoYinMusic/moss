@@ -99,6 +99,11 @@ impl<K: Eq + Hash> Kept<K> {
         self.0.get(&key).map_or(0, |picture| picture.times_made)
     }
 
+    #[cfg(test)]
+    pub(super) fn shapes(&self, key: K) -> &[Shape] {
+        &self.0[&key].shapes
+    }
+
     /// Paints what is kept of a picture, and makes it again only if its bounds, its numbers or the
     /// display change.
     pub(super) fn paint(

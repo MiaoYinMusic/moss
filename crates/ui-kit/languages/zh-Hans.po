@@ -93,6 +93,9 @@ msgstr "起音"
 msgid "A 6 dB/oct cut has no Q"
 msgstr "斜率为 6 dB/oct 的截频没有 Q"
 
+msgid "A Tilt has no range to hear alone"
+msgstr "倾斜没有可以单独聆听的频率范围"
+
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 
@@ -7889,6 +7892,9 @@ msgstr "连接中断了（错误 {n}）"
 
 msgid "Solo"
 msgstr "独奏"
+
+msgid "Solo {n}"
+msgstr "独奏 {n}"
 
 msgid "Solos over a blues. Set Root"
 msgstr "布鲁斯上的独奏。请设定“根音”"
