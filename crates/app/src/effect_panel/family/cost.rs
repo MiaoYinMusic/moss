@@ -233,7 +233,7 @@ fn row(
     Ok(())
 }
 
-fn says(name: &str, times: impl Iterator<Item = Duration>) -> String {
+pub(in crate::effect_panel) fn says(name: &str, times: impl Iterator<Item = Duration>) -> String {
     let mut times: Vec<_> = times.map(|time| time.as_secs_f64() * 1e3).collect();
     if times.is_empty() {
         return String::new();
