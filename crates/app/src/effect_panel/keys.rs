@@ -109,6 +109,10 @@ impl Panel {
         }
         self.is_browsing()
             && !sampler::zone::rows_have_focus(self, w, cx)
+            && !(matches!(key.key.as_str(), "left" | "right")
+                && w.context_stack()
+                    .iter()
+                    .any(|it| it.contains("PanelArrows")))
             && self.preset_key(event, w, cx)
     }
 
