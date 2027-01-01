@@ -36,16 +36,17 @@ pub(in crate::effect_panel) fn page(show: &str) -> Case {
     sampler(page, fill, 1., false)
 }
 
+const ROUTES: [(u16, f64); 5] = [
+    (7001, 10.),
+    (7010, 1.),
+    (7012, 6.),
+    (7031, 24.),
+    (7041, 12.),
+];
+
 fn routes(data: &mut PanelData) {
     samples(data);
-    let routes = [
-        (7001, 10.),
-        (7010, 1.),
-        (7012, 6.),
-        (7031, 24.),
-        (7041, 12.),
-    ];
-    data.values.extend(routes);
+    data.values.extend(ROUTES);
 }
 
 pub(in crate::effect_panel) fn moving() -> impl Iterator<Item = (&'static str, Case)> {
@@ -186,9 +187,13 @@ impl Heard for Played {
                 random: 0.,
             }; 2];
         }
+        let heard = match self.page {
+            MODULATION => BTreeMap::from(ROUTES),
+            _ => BTreeMap::new(),
+        };
         hear(&News {
             ask: &sounds,
-            ..News::quiet(&BTreeMap::new())
+            ..News::quiet(&heard)
         });
     }
 }
