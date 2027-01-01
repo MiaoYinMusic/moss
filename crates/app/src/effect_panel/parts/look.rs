@@ -46,7 +46,8 @@ const GREY: u32 = 0xc2c7c8; // Signals when bypassed.
 pub(in crate::effect_panel) const GREEN: u32 = 0x8cc860; // Rings and pictures.
 pub(in crate::effect_panel) const GOLD: u32 = 0xe6b840; // Automation dots and preset stars.
 pub(super) const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
-pub(super) const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+const LIT_OFF: u32 = 0x494e50; // The same when bypassed.
 const NOTICE: u32 = 0xedc456; // Behind the words that one hears something else than the sound.
 const NOTICE_HOVER: u32 = 0xf3d07a; // The same under the pointer.
 const NOTICE_INK: u32 = 0x171510; // These words.
@@ -59,6 +60,11 @@ const STAGE_SHADOW: u32 = 0x00000077; // Inside the stage.
 /// Use for signals, including gold and violet, so bypass has one palette.
 pub(in crate::effect_panel) fn signal(on: bool, color: u32) -> Hsla {
     rgb(if on { color } else { GREY }).into()
+}
+
+/// Behind what is lit or open.
+pub(super) fn lit_field(on: bool) -> u32 {
+    if on { LIT_FIELD } else { LIT_OFF }
 }
 
 fn gradient([top, bottom]: [u32; 2]) -> Background {
@@ -921,8 +927,9 @@ pub(in crate::effect_panel) fn switch_with(
 ) -> Stateful<Div> {
     let is_lit = params.value(id) != 0.;
     let quiet = is_quiet(params, id);
-    let color = field_color(button_ink(is_lit, quiet), quiet);
-    let face = button(is_lit, quiet)
+    let (face, ink) = button_of(params, is_lit, quiet);
+    let color = field_color(ink, quiet);
+    let face = face
         .children(params.place(id))
         .children(shape.map(|shape| icon(shape, 16., color)))
         .child(name.look_up())
@@ -1025,11 +1032,11 @@ fn some_tabs_of(
     params
         .each_item_of(frame, id, count, |label, is_lit| {
             let dot = automation(params, id, true).filter(|_| is_lit);
-            let face = size(button(is_lit, quiet));
+            let (face, ink) = button_of(params, is_lit, quiet);
+            let face = size(face);
             let face = match sign(item.replace(item.get() + 1)) {
                 Some(sign) => {
-                    let color = field_color(button_ink(is_lit, quiet), quiet);
-                    let face = face.child(icon(sign, 16., color));
+                    let face = face.child(icon(sign, 16., field_color(ink, quiet)));
                     let over = div().absolute().inset_0().id((label, usize::from(id)));
                     face.child(over.tooltip(tip(label)))
                 }
@@ -1176,6 +1183,21 @@ fn button(is_lit: bool, quiet: bool) -> Div {
         true => push_button(ink, LIT_FIELD, LIT_FIELD, quiet),
         false => push_button(ink, FIELD, HOVER, quiet),
     }
+}
+
+/// The same for a number of the device, which has no green while the device is off. Returns the
+/// color of its words, too.
+fn button_of(params: &Parameters, is_lit: bool, quiet: bool) -> (Div, u32) {
+    let is_grey = is_lit && params.is_off();
+    let ink = match is_grey && !quiet {
+        true => GREY,
+        false => button_ink(is_lit, quiet),
+    };
+    let face = match is_grey {
+        true => push_button(ink, LIT_OFF, LIT_OFF, quiet),
+        false => button(is_lit, quiet),
+    };
+    (face, ink)
 }
 
 fn gold(quiet: bool) -> Div {

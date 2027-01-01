@@ -354,3 +354,36 @@ fn a_round_grip_turns_its_number(cx: &mut TestAppContext) {
     let moved = cx.debug_bounds("gain-width").unwrap();
     assert!((moved.top() - grip.top() + px(10.)).abs() < px(0.5));
 }
+
+/// The power button, tabs and switches are all on the same green while it is on.
+#[gpui::test]
+fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
+    for device in [
+        Face::Fx(Effect::Delay),
+        Face::Fx(Effect::Reverb),
+        Face::Fx(Effect::Compressor),
+        Face::Instrument(Instrument::Drums),
+        Face::Midi(MidiEffect::Arpeggiator),
+        Face::Midi(MidiEffect::Chord),
+    ] {
+        let family = Family::of(device).unwrap();
+        let (panels, cx) = example::tests::open_example(cx, device, family);
+        let green = |cx: &mut VisualTestContext| {
+            paint(cx);
+            let lit = gpui::Background::from(gpui::Hsla::from(gpui::rgb(0x3c5130)));
+            let quads = cx.update(|w, _| w.painted_quads());
+            quads.iter().filter(|quad| quad.background == lit).count()
+        };
+        assert!(green(cx) > 1, "{device:?} has a lit button");
+        panels.update(cx, |panels, cx| {
+            let sound = Sound {
+                device: Some(device),
+                ..Sound::default()
+            };
+            let mut data = preview::data(device, 7, sound);
+            data.bypassed = true;
+            panels.set_data(vec![data], cx);
+        });
+        assert_eq!(green(cx), 0, "{device:?}");
+    }
+}

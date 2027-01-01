@@ -1184,10 +1184,18 @@ impl Panel {
             running: None,
             layers: parts::over::Layers::new(cx),
         };
+        panel.follow_power(cx);
         panel.follow_family(cx);
         panel.sync_numbers(cx);
         panel.follow_rings(cx);
         panel
+    }
+
+    /// The buttons of a device that is off are grey.
+    fn follow_power(&self, cx: &mut App) {
+        for set in self.sets() {
+            set.update(cx, |set, _| set.set_off(self.data.bypassed));
+        }
     }
 
     fn leave(&self, cx: &mut App) -> Left {
@@ -1417,6 +1425,7 @@ impl Panel {
                 .update(self.parameters.read(cx).values(), self.rate);
         }
         self.check_gesture(cx);
+        self.follow_power(cx);
         self.follow_family(cx);
         self.follow(cx);
         cx.notify();

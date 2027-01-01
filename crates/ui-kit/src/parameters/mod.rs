@@ -130,6 +130,7 @@ pub struct Parameters {
     own_lists: &'static [u16],
     places: Option<Places>,
     is_framed: bool,
+    is_off: bool,
     /// Those that get a control, while somebody wants to know it.
     asked: RefCell<Option<BTreeSet<u16>>>,
     origin: Rc<Cell<Pos>>,
@@ -211,6 +212,7 @@ impl Parameters {
             own_lists: &[],
             places: None,
             is_framed: false,
+            is_off: false,
             asked: RefCell::default(),
             origin: Rc::default(),
             view: cx.weak_entity(),
@@ -266,6 +268,15 @@ impl Parameters {
             return false;
         }
         self.put(id, value)
+    }
+
+    /// The device is switched off. One can still turn everything.
+    pub fn set_off(&mut self, is_off: bool) {
+        self.is_off = is_off;
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.is_off
     }
 
     /// Turn the ranges of this device in whole numbers.
