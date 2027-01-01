@@ -205,6 +205,7 @@ fn head(panel: &Panel, cx: &Context<Panel>) -> Div {
         name: n!("Sounds"),
         names: vec![t!("Sounds").into(), t!("Kits").into()],
         chosen: usize::from(panel.has_card(&KITS)),
+        signs: &[],
         dots: &[],
     };
     let open = |panel: &mut Panel, page: usize, cx: &mut Context<Panel>| {

@@ -16,6 +16,7 @@ use gpui::{
     point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -727,14 +728,14 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
 }
 
 /// The same for a choice that is no parameter, such as the scale of a picture. `choose` gets the
-/// number of the item.
+/// number of the item. `also` stands dim behind the chosen name, such as how many there are.
 #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 pub(in crate::effect_panel) fn own_choice(
     panel: &Panel,
     key: &'static str,
     name: Text,
     items: Vec<SharedString>,
-    chosen: usize,
+    (chosen, also): (usize, Option<SharedString>),
     choose: impl Fn(&mut Panel, usize, &mut Context<Panel>) + 'static,
     cx: &Context<Panel>,
 ) -> Div {
@@ -742,8 +743,15 @@ pub(in crate::effect_panel) fn own_choice(
     let face = field(FIELD, 10., false)
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .hover(|s| s.bg(rgb(HOVER)))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(now.clone()))
-        .child(icon(Icon::TriangleDown, 11., rgb(INK).into()));
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(now.clone()),
+        )
+        .children(also.map(|also| div().flex_none().text_color(rgb(DIM)).child(also)))
+        .child(icon(Icon::TriangleDown, 11., rgb(INK).into()).flex_none());
     let face = named(face, key.into(), name.look_up()).aria_value(now);
     let view = cx.weak_entity();
     let list = List {
@@ -883,25 +891,58 @@ fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
 
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, 4., |button| button.flex_1())
+    tabs_of(params, id, 4., |_| None, |button| button.flex_1())
+}
+
+/// The same with a sign in the place of a name, such as the curve of a filter. The pointer and a
+/// reader learn the name.
+pub(in crate::effect_panel) fn sign_tabs(
+    params: &Parameters,
+    id: u16,
+    signs: &[Option<Icon>],
+) -> Div {
+    tabs_of(
+        params,
+        id,
+        4.,
+        |item| signs[item],
+        |button| button.flex_1().px_0(),
+    )
 }
 
 /// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
 pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, 2., |button| button.w(px(24.)).px_0())
+    tabs_of(params, id, 2., |_| None, |button| button.w(px(24.)).px_0())
 }
 
-fn tabs_of(params: &Parameters, id: u16, gap: f32, size: impl Fn(Div) -> Div) -> Div {
+fn tabs_of(
+    params: &Parameters,
+    id: u16,
+    gap: f32,
+    sign: impl Fn(usize) -> Option<Icon>,
+    size: impl Fn(Div) -> Div,
+) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
         .relative()
         .flex()
         .gap(px(gap))
         .children(params.place(id));
+    let item = Cell::new(0);
     params
         .each_item(frame, id, |label, is_lit| {
             let dot = automation(params, id, true).filter(|_| is_lit);
-            size(button(is_lit, quiet)).child(label).children(dot)
+            let face = size(button(is_lit, quiet));
+            let face = match sign(item.replace(item.get() + 1)) {
+                Some(sign) => {
+                    let color = field_color(button_ink(is_lit, quiet), quiet);
+                    let face = face.child(icon(sign, 16., color));
+                    let over = div().absolute().inset_0().id((label, usize::from(id)));
+                    face.child(over.tooltip(tip(label)))
+                }
+                None => face.child(label),
+            };
+            face.children(dot)
         })
         .children(hand_on_corner(params, id))
 }

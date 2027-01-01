@@ -68,6 +68,10 @@ icons! {
     Autopunch = r##"<path d="M7 5H3.5v14H7M17 5h3.5v14H17"/><circle fill="#000" stroke="none" cx="12" cy="12" r="4.2"/>"##;
     Metronome = r##"<path d="M9.6 4h4.8l3.3 16H6.3zM7.4 15.2h9.2M12 15.2l6.5-8.7"/>"##;
     // Instruments.
+    Mapping = r##"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m6-14v14M3 10h18"/>"##;
+    LowPass = r##"<path stroke-width="2" d="M2.5 7h9q4 0 6.5 7l1.5 4"/>"##;
+    BandPass = r##"<path stroke-width="2" d="M4.5 18l3-7.5q2-4.5 4.5-4.5t4.5 4.5l3 7.5"/>"##;
+    HighPass = r##"<path stroke-width="2" d="M21.5 7h-9q-4 0-6.5 7l-1.5 4"/>"##;
     Sine = r##"<path stroke-width="2" d="M2 12q5-16 10 0t10 0"/>"##;
     Pads = r##"<path stroke-width="2" d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>"##;
     // Tools and tracks.

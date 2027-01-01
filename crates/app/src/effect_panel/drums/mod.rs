@@ -158,6 +158,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         name: n!("View"),
         names: vec![t!("Pads").into(), t!("Mix").into()],
         chosen: panel.open.page.into(),
+        signs: &[],
         dots: &[],
     };
     let open = |panel: &mut Panel, page: usize, cx: &mut Context<Panel>| {
