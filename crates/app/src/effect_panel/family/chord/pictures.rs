@@ -205,7 +205,7 @@ impl Plot {
             let [from, to] = colors.map(|color| color.opacity(alpha));
             let fill =
                 linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
-            shapes.push(sheet.block((x, y, w, h), 2., fill));
+            shapes.push(sheet.bar((x, y, w, h), 2., fill));
             if let Some(back) = self.stroke.back.get(n) {
                 let at = sheet.at(self.x(*back), self.y(n));
                 shapes.push(spot(at, 2., green(TEAL, 1.)));
@@ -427,7 +427,7 @@ fn plots(own: &Chords, shown: &Shown) -> [Picture; 2] {
         of: of_shine.chain([on.into()]).map(f64::from).collect(),
         draw: Box::new(move |b| {
             let bars = shine.iter().copied();
-            let bars = bars.map(|bar| sheet(b).block(bar, 1., signal(on, 0xf0ffe0)));
+            let bars = bars.map(|bar| sheet(b).bar(bar, 1., signal(on, 0xf0ffe0)));
             bars.flatten().collect()
         }),
     };

@@ -11,8 +11,9 @@ macro_rules! case {
         Case {
             face: Face::Fx($effect),
             open: Open::default(),
+            sound: Sound::default(),
             pulled: $pulled,
-            heard: || Box::new(Bench::new($effect, &BTreeMap::new())),
+            heard: |sound| Box::new(Bench::new($effect, &sound.knobs)),
         }
     };
 }
@@ -45,6 +46,10 @@ impl Heard for Bench {
         };
         let hits = |n: i64| [hit(n), hit((n - 20).max(0))];
         self.play(RATE as usize / PACE, &hits, None);
+    }
+
+    fn pull(&mut self, id: u16, value: f64) {
+        self.controls.set(id, value);
     }
 
     fn tell(&self, hear: &mut dyn FnMut(&News)) {

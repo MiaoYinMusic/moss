@@ -9,10 +9,7 @@ pub use library::{install as install_presets, refresh as refresh_presets};
 pub use preview::SamplePreview;
 pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use {
-    family::cost::measure, family::delay::measure as measure_delay,
-    wave::measure as measure_wave_synth,
-};
+pub(crate) use {family::cost::measure, wave::measure as measure_wave_synth};
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
