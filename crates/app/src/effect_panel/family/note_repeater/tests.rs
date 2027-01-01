@@ -706,6 +706,21 @@ fn the_staircase_stays_until_the_hand_lets_go(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn one_point_on_the_pitch_is_a_few_semitones(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(STEP, 0.), (RATIO, 100.)]);
+    for (repeats, pitch) in [(16., 24.), (16., 12.), (8., 12.), (8., -12.)] {
+        set_in_song(&mut hands, REPEATS, repeats);
+        set_in_song(&mut hands, PITCH, pitch);
+        pull_to(&mut hands, "pitch", 0., f32::signum(pitch as f32));
+        let pulled = in_song(&hands, PITCH);
+        assert!(
+            pulled != pitch && (pulled - pitch).abs() <= 3.,
+            "{repeats} repeats, from {pitch} to {pulled}"
+        );
+    }
+}
+
+#[gpui::test]
 fn an_echo_lights_up_when_its_time_has_come(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     let strike = held(60, 0.5, 0.775);

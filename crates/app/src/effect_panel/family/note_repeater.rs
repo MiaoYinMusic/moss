@@ -185,6 +185,7 @@ impl Row {
         let key = i16::from(self.strike.key);
         self.echoes
             .iter()
+            .filter(|echo| echo.has_key())
             .map(|echo| (echo.key - key).abs())
             .max()
             .unwrap_or(0)
