@@ -1246,6 +1246,47 @@ fn a_white_key_that_sounds_is_seen_however_low_it_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn each_velocity_is_there_on_every_display_however_near_the_notes_are(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let velocity = 101;
+    // As far zoomed out as possible, a point is a bar. At 125 %, 0.8 of it is a pixel.
+    for every in [BAR / 4, BAR * 4 / 5] {
+        let notes = (1..=1_000).map(|i| RollNote {
+            hold: Default::default(),
+            id: i as u128,
+            start: i * every,
+            length: 240 * T,
+            key: 60,
+            velocity,
+        });
+        r.set(Some(RollContent {
+            region: (0, 1_000 * BAR),
+            offset: 0,
+            notes: notes.collect(),
+            ..content()
+        }));
+        for scale in [1., 1.1, 1.25, 1.5, 2.] {
+            let window = r.cx.window_handle();
+            r.cx.simulate_window_scale_factor_change(window, scale);
+            r.cx.run_until_parked();
+            r.roll.update(r.cx, |v, cx| {
+                let extent = v.extent();
+                v.viewport.zoom_at(0., 1e-9, extent);
+                cx.notify();
+            });
+            r.cx.run_until_parked();
+            let top = r.read(|v| f32::from(v.areas.strip.top())) * scale;
+            let quads = r.cx.update(|window, _| window.painted_quads());
+            let there = quads.iter().filter(|q| {
+                let is_stem = q.background.as_solid() == Some(paint::color(velocity));
+                is_stem && q.bounds.top().0 >= top && q.bounds.size.width.0 >= 1.
+            });
+            assert_eq!(there.count(), 1_000, "every {every} ticks at {scale}");
+        }
+    }
+}
+
+#[gpui::test]
 fn painting_tracks_hover_and_the_half_open_sounding_interval(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let count = |r: &mut Rig, color: Hsla| {

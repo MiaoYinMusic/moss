@@ -865,11 +865,9 @@ impl PianoRoll {
         let height = (area.size.height * f32::from(n.velocity) / 127.0).max(px(2.0));
         let y = area.bottom() - height;
         let bg = color(n.velocity);
-        rect(
-            window,
-            Rect::new(point(x - width / 2.0, y), size(width, height)),
-            bg,
-        );
+        let stem = Rect::new(point(x - width / 2.0, y), size(width, height));
+        // As thin as a pixel, and between two it could still be lost.
+        rect(window, at_least_a_pixel(window, stem), bg);
         if selected || spacing >= px(4.0) {
             rect(
                 window,
