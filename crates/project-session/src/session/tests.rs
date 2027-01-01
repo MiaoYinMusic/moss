@@ -108,7 +108,7 @@ fn a_written_copy_only_becomes_the_open_project_when_accepted() {
             .contains(&file)
     );
 
-    rig.finish_save_as(&mut copy).unwrap();
+    assert!(rig.finish_save_as(&mut copy).unwrap());
     assert_eq!(rig.path(), Some(path));
     assert!(old.is_dir());
 }
@@ -123,7 +123,7 @@ fn a_copy_cannot_replace_edits_made_while_it_was_written() {
 
     rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
     let mut copy = write().unwrap();
-    assert!(rig.finish_save_as(&mut copy).is_err());
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
 
     assert!(!path.exists());
@@ -143,7 +143,7 @@ fn a_copy_cannot_switch_back_to_an_alternative_left_while_it_was_written() {
     let mut copy = write().unwrap();
 
     rig.open_alternative(ChangeId::MAIN).unwrap();
-    assert!(rig.finish_save_as(&mut copy).is_err());
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert!(!path.exists());
     assert_eq!(rig.path(), Some(old));
@@ -166,7 +166,7 @@ fn a_first_save_copies_temporary_media_before_the_song_moves() {
             .unwrap()
             .contains(&media)
     );
-    rig.finish_save_as(&mut copy).unwrap();
+    assert!(rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert_eq!(rig.path(), Some(song));
     assert!(!temporary.exists());
@@ -223,7 +223,7 @@ fn a_copy_of_one_untitled_song_cannot_replace_another() {
     let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
-    assert!(other.finish_save_as(&mut copy).is_err());
+    assert!(!other.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert!(!path.exists());
     assert!(other.path().is_none());
@@ -243,7 +243,7 @@ fn a_copy_is_refused_if_the_media_folder_was_replaced_while_it_was_written() {
     std::fs::rename(&files, old.join("Earlier files")).unwrap();
     std::fs::create_dir(&files).unwrap();
     let media = rig.core.store.put_bytes(b"new sound", "wav").unwrap();
-    assert!(rig.finish_save_as(&mut copy).is_err());
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert_eq!(rig.path(), Some(old));
     assert!(rig.core.store.contains(&media));

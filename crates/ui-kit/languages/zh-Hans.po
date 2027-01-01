@@ -4820,9 +4820,6 @@ msgstr "Moss 仍在查找“{plugin}”。请稍后再试。"
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
 
-msgid "Moss is still waiting for the original disk. Choose Save As again."
-msgstr "Moss 仍在等待原项目的磁盘响应。请重新选择“保存为…”。"
-
 msgid "Moss is still working on “{name}”. Wait until it is finished, or cancel it."
 msgstr "Moss 还在处理“{name}”。请等待完成，或者将它取消。"
 

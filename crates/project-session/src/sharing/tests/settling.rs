@@ -584,7 +584,7 @@ fn save_as_after_stop_sharing_still_checks_a_restored_recording() {
     assert_eq!(b.missing_files().nobody, [file].into());
 
     let write = b.prepare_save_as(&copy, &[file].into()).unwrap();
-    b.finish_save_as(&mut write().unwrap()).unwrap();
+    assert!(b.finish_save_as(&mut write().unwrap()).unwrap());
     assert_eq!(b.path(), Some(copy));
 }
 
@@ -605,7 +605,7 @@ fn save_as_only_goes_without_the_files_that_were_accepted() {
 
     without.insert(file);
     let write = b.prepare_save_as(&copy, &without).unwrap();
-    b.finish_save_as(&mut write().unwrap()).unwrap();
+    assert!(b.finish_save_as(&mut write().unwrap()).unwrap());
     assert_eq!(b.path(), Some(copy));
     assert_eq!(spans(&b, slow)[0].0, BAR);
 }

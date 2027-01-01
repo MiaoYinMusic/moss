@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Entity, Global, Menu, Pixels, Point, Size, Task,
-    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, Global, Menu, Pixels, Point, Size,
+    Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px,
+    size,
 };
 use moss_project_model::{
     Alternative, ChangeId, Editor, FileHash, ProjectFolder, demo, project_file::FileId,
@@ -1009,6 +1010,7 @@ pub fn save_project_as(
         w.change(cx, |session| session.prepare_save_as(path, without))
     });
     let Some(write) = write else { return };
+    let (path, without) = (path.to_owned(), without.clone());
     cx.global_mut::<Application>().copying = Some(SavingAs::default());
     document.update(cx, |w, cx| {
         w.saving_as = true;
@@ -1018,17 +1020,24 @@ pub fn save_project_as(
         let written = cx.background_spawn(async move { write() }).await;
         let saved = match written {
             Ok(mut copy) => {
-                let saved = cx.update(|cx| {
-                    document.update(cx, |w, cx| {
-                        if w.is_closed() || w.change(cx, |s| s.finish_save_as(&mut copy)).is_none()
-                        {
-                            return false;
-                        }
-                        remember(w.session(), cx);
-                        true
-                    })
-                });
+                let finish = |w: &mut Workspace, cx: &mut Context<Workspace>| {
+                    (!w.is_closed()).then(|| w.change(cx, |s| s.finish_save_as(&mut copy)))?
+                };
+                let saved = cx.update(|cx| document.update(cx, finish));
+                // It makes room for the next one.
                 cx.background_spawn(async move { drop(copy) }).await;
+                let again = |w: &mut Workspace, cx: &mut Context<Workspace>| {
+                    // Somebody has edited the song meanwhile, and can go on with that for ever.
+                    let save = |s: &mut Session| s.save_as_without(&path, Some(&without));
+                    (!w.is_closed()).then(|| w.change(cx, save))?
+                };
+                let saved = match saved {
+                    Some(false) => cx.update(|cx| document.update(cx, again)).is_some(),
+                    saved => saved.is_some(),
+                };
+                if saved {
+                    cx.update(|cx| remember(document.read(cx).session(), cx));
+                }
                 saved
             }
             Err(problem) => {
@@ -5425,6 +5434,26 @@ mod tests {
         perform_and_wait(StartEvent::Open { path }, cx);
         assert_eq!(open_project_name(cx).as_deref(), Some("Copy"));
         assert!(tracks(cx).iter().any(|name| name == "Voice"));
+    }
+
+    #[gpui::test]
+    fn an_edit_during_save_as_does_not_hold_it_up(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let path = rig.folder().join("Copy.moss");
+        cx.update(|cx| {
+            let document = project(cx).unwrap().clone();
+            save_project_as(document, &path, &BTreeSet::new(), cx);
+        });
+        add_track("Later", cx);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Copy"));
+        assert!(tracks(cx).iter().any(|name| name == "Later"));
+        cx.update(close_project);
+        cx.run_until_parked();
+        perform_and_wait(StartEvent::Open { path }, cx);
+        assert!(tracks(cx).iter().any(|name| name == "Later"));
     }
 
     #[gpui::test]

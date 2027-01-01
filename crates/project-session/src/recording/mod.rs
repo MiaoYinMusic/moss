@@ -1948,17 +1948,10 @@ impl Recording {
         self.written.extend(self.copies.finish(core, for_edits));
     }
 
-    pub(crate) fn check_copies_before_moving(
-        &mut self,
-        core: &mut Core,
-    ) -> Result<(), SessionError> {
+    /// Whether the original disk still has to answer for what was recorded.
+    pub(crate) fn is_waiting_for_disk(&mut self, core: &mut Core) -> bool {
         self.written.extend(self.copies.poll_flush(core));
-        if self.copies.is_flushing() {
-            return Err(SessionError::say(
-                "Moss is still waiting for the original disk. Choose Save As again.",
-            ));
-        }
-        Ok(())
+        self.copies.is_flushing()
     }
 
     pub(crate) fn unconfirmed_audio(&self) -> Vec<FileHash> {
