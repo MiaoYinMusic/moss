@@ -73,6 +73,7 @@ assert ducked == bounce("solo.wav")
 both("key s")
 
 ben.do("click " + ben.slot(2, "effect-slot", 1), 'wait-for "Gate"', 'click "Gate"', "wait-idle")
+ben.do("wait-for #gate-0")
 connect(ben)
 ben.do("move 350,428", "shot gate.png", "click #effect-close")
 gated = bounce("gate.wav")

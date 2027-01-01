@@ -220,14 +220,6 @@ impl Effects {
             });
         }
         self.panels.update(cx, |panels, cx| {
-            panels.set_meters(
-                |slot| {
-                    session
-                        .effect_meters(SlotId::from_raw(slot))
-                        .unwrap_or_default()
-                },
-                cx,
-            );
             panels.set_waves(|slot| session.instrument_shown(SlotId::from_raw(slot)), cx);
         });
     }

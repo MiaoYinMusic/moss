@@ -419,7 +419,6 @@ pub(super) const EXAMPLE_METERS: Meters = Meters {
 };
 
 pub(super) fn readings(panels: &mut Panels, cx: &mut App) {
-    panels.set_meters(|_| EXAMPLE_METERS, cx);
     let heard = BTreeMap::new();
     let news = News {
         meters: EXAMPLE_METERS,

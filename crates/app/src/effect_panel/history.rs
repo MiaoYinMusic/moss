@@ -199,7 +199,6 @@ impl<const N: usize> History<N> {
 }
 
 pub(super) struct Piece<const N: usize> {
-    #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
     pub number: usize,
     pub resting: bool,
     pass: u64,

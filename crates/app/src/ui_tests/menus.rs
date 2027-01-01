@@ -43,14 +43,10 @@ impl Rig<'_> {
     }
 
     fn open_delay(&mut self) -> moss_project_model::SlotId {
-        self.open_effect(Effect::Delay)
-    }
-
-    fn open_effect(&mut self, effect: Effect) -> moss_project_model::SlotId {
         let slot = self.document.update(self.cx, |w, cx| {
             w.with_session(cx, |s| {
                 let track = TrackId::from_raw(2);
-                s.insert_effect(track, effect, None).unwrap()
+                s.insert_effect(track, Effect::Delay, None).unwrap()
             })
         });
         self.shell.update(self.cx, |s, cx| {
@@ -287,15 +283,15 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    r.open_effect(Effect::Gate);
+    let mut r = file_drag::project(cx);
+    file_drag::open_panel(&mut r, Instrument::Sampler);
     r.click_and_draw("instrument-presets");
     let row = r.center("preset-0");
     r.cx.simulate_mouse_move(row, None, Modifiers::default());
     r.cx.executor().advance_clock(Duration::from_secs(1));
     r.frames();
     assert!(r.is_shown("preset-list"));
-    assert!(!r.is_shown("Kick drum without the rest of the kit"));
+    assert!(!r.is_shown("Any sample on the keys"));
 }
 
 #[gpui::test]

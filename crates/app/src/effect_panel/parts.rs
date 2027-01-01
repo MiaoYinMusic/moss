@@ -20,7 +20,6 @@ pub(super) mod notes;
 pub(super) mod over;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod pages;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod reduction;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod strikes;

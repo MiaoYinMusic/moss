@@ -16,11 +16,8 @@ pub(super) mod bench;
 pub(super) mod compressor;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(super) mod cost;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod gain;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod gate;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod limiter;
 #[cfg(test)]
 mod test_parts;
