@@ -17,6 +17,9 @@ const BOTTOM: f32 = 221.;
 const MIDDLE: f32 = (TOP + BOTTOM) / 2.;
 const FLOOR: f32 = 226.;
 const AXIS: f32 = 242.;
+/// The dark ring around a dot, and how far a dot reaches with it.
+const DOT_RING: f32 = 1.5;
+const DOT: f32 = 2.75 + DOT_RING;
 const MARKS: [u8; 5] = [1, 32, 64, 96, 127];
 
 #[derive(Clone, Copy)]
@@ -160,7 +163,7 @@ pub(super) fn plot(throws: &[Throw], state: State, shown: &Shown) -> Picture {
             };
             for (n, (x, y)) in field.dots(&throws[..dots]) {
                 let color = between_greens(n as f32 / 15., on);
-                shapes.extend(ringed_spot(sheet.at(x, y), 3.5, 1.5, color));
+                shapes.extend(ringed_spot(sheet.at(x, y), DOT - DOT_RING, DOT_RING, color));
             }
             shapes
         }),
@@ -200,7 +203,7 @@ pub(super) fn playing(
             };
             let sheet = Sheet::new(b, PLOT, 536.);
             let color: Hsla = rgb(PALE).into();
-            let mut shapes = ringed_spot(sheet.at(x, y), 5., 1.5, color);
+            let mut shapes = ringed_spot(sheet.at(x, y), 4.25, DOT_RING, color);
             if let Some(bar) = bar {
                 if pass {
                     shapes.extend(sheet.outline(bar, color));
@@ -615,7 +618,7 @@ pub(super) fn grips(params: &Parameters, throws: &[Throw], shown: &Shown, field:
     taken.extend(
         field
             .dots(throws)
-            .map(|(_, (x, y))| (x - 5., y - 5., 10., 10.)),
+            .map(|(_, (x, y))| (x - DOT, y - DOT, 2. * DOT, 2. * DOT)),
     );
     let taken = taken.into_iter().map(|frame| {
         let mut rect = live::bounds(frame);
