@@ -173,8 +173,8 @@ impl Alive for Gate {
     }
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
-        let levels = Levels::of(shown.values);
-        vec![(SEEN, levels.span())]
+        let spans = [shown.values, shown.heard].map(|values| Levels::of(values).span());
+        vec![(SEEN, spans[0].max(spans[1]))]
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {

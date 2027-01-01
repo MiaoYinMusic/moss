@@ -143,6 +143,25 @@ fn the_strip_says_open_only_where_nothing_is_taken_away() {
     }
 }
 
+#[test]
+fn the_dot_shows_one_moment_and_the_number_the_most() {
+    let mut bench = Bench::new(Effect::Gate, &values(&[(THRESHOLD, -20.), (RANGE, 18.)]));
+    let mut pass = Pass::default();
+    let hear = |bench: &Bench, pass: &mut Pass| {
+        bench.tell(|news| pass.hear(news, |reading| reading.output));
+    };
+    hear(&bench, &mut pass);
+    bench.play(9_600, &tone(-40.), None);
+    bench.play(9_600, &tone(-12.), None);
+    hear(&bench, &mut pass);
+    let (level, reduction) = pass.moment.unwrap();
+    assert!(
+        (level + 12.).abs() < 0.1 && reduction < 0.1,
+        "{level} {reduction}"
+    );
+    assert!((pass.now.unwrap() - 18.).abs() < 0.1);
+}
+
 fn green(changes: &[(u16, f64)], sound: &BenchSound, key: Option<&BenchSound>) -> Vec<f32> {
     let mut bench = Bench::new(Effect::Gate, &values(changes));
     let mut gate = Gate::default();
@@ -228,17 +247,19 @@ fn a_low_threshold_shows_108_decibels(cx: &mut TestAppContext) {
     }
     assert_eq!(seen(cx), 108.);
     assert_eq!(every(seen(cx)), 18.);
-    let bench = Bench::new(
-        Effect::Gate,
-        &values(&[(THRESHOLD, -20.), (HYSTERESIS, 12.)]),
-    );
-    panels.update(cx, |panels, cx| bench.tell(|news| panels.hear(7, news, cx)));
-    cx.read(|cx| {
-        let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
-        let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
-        assert_eq!(shown.heard[&THRESHOLD], -20.);
-        assert_eq!(Gate::default().scales(&shown), [(SEEN, 108.)]);
-    });
+    // A curve can go there, too, and a line that one hears may not stand below the picture.
+    for (stands, curve, seen) in [(-58., -20., 108.), (-20., -58., 108.), (-20., -30., 72.)] {
+        set(&panels, &[(THRESHOLD, stands), (HYSTERESIS, 12.)], cx);
+        let heard = values(&[(THRESHOLD, curve), (HYSTERESIS, 12.)]);
+        let bench = Bench::new(Effect::Gate, &heard);
+        panels.update(cx, |panels, cx| bench.tell(|news| panels.hear(7, news, cx)));
+        cx.read(|cx| {
+            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            assert_eq!(shown.heard[&THRESHOLD], curve);
+            assert_eq!(Gate::default().scales(&shown), [(SEEN, seen)]);
+        });
+    }
     let edge = values(&[(THRESHOLD, -58.), (HYSTERESIS, 2.)]);
     assert_eq!(Levels::of(&edge).span(), 72.);
     assert_eq!([every(89.9), every(90.1)], [12., 18.]);

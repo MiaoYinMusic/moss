@@ -106,8 +106,8 @@ pub(super) struct Pass {
     now: Option<f32>,
     /// And since somebody has cleared it.
     max: Option<f32>,
-    /// What the detector has found last, while the song plays.
-    level: Option<f32>,
+    /// What the detector has found last, and what was taken away then, while the song plays.
+    moment: Option<(f32, f32)>,
 }
 
 impl Pass {
@@ -123,7 +123,7 @@ impl Pass {
         let length = EffectSlice::FRAMES as f64;
         let late = (f64::from(news.ask.latency()) / length).round() as usize;
         let quarters = length / rate * bpm / 60.;
-        let before = (self.now, self.max, self.level);
+        let before = (self.now, self.max, self.moment);
         let mut is_new = false;
         // The first answer is from before the window was open. Only its end is now.
         let is_first = !std::mem::replace(&mut self.has_asked, true);
@@ -148,7 +148,7 @@ impl Pass {
                 is_new |= self.history.add(at, levels);
                 let until_now = most.filter(|_| !is_first).unwrap_or(0.);
                 most = Some(until_now.max(reading.reduction));
-                self.level = Some(reading.level);
+                self.moment = Some((reading.level, reading.reduction));
             }
         }
         if let Some(most) = most.filter(|_| !is_first) {
@@ -157,7 +157,7 @@ impl Pass {
         if is_playing {
             self.now = most.or(self.now);
         } else {
-            (self.now, self.level) = (None, None);
+            (self.now, self.moment) = (None, None);
             is_new |= self.history.rest();
         }
         // Before it has heard anything, the place where the song will begin.
@@ -165,7 +165,7 @@ impl Pass {
         let beats = beats(news.ask.bars(), from);
         let has_other_beats = self.beats != beats;
         self.beats = beats;
-        is_new || has_other_beats || before != (self.now, self.max, self.level)
+        is_new || has_other_beats || before != (self.now, self.max, self.moment)
     }
 
     /// Max begins anew.
@@ -180,7 +180,7 @@ impl Pass {
 
     /// What the detector has found last, in dB, while the song plays.
     pub fn level(&self) -> Option<f32> {
-        self.level
+        self.moment.map(|(level, _)| level)
     }
 
     /// The lines behind the history, its eight beats and the line of now: always ten. One sees

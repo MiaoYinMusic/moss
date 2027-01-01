@@ -403,10 +403,7 @@ pub(super) fn transfer(at: Frame, shown: &Shown, small: bool) -> Picture {
 /// The detector and the gain that go with it. Both disappear when the song stands.
 pub(super) fn point_at(at: Frame, shown: &Shown, pass: &Pass) -> Picture {
     let seen = shown.scale(SEEN);
-    let reading = pass
-        .level()
-        .zip(pass.now)
-        .filter(|_| shown.is_on && shown.song.is_playing);
+    let reading = pass.moment.filter(|_| shown.is_on && shown.song.is_playing);
     let mut of = Vec::new();
     if let Some((key, reduction)) = reading {
         of.extend([f64::from(key), f64::from(reduction), f64::from(seen)]);
