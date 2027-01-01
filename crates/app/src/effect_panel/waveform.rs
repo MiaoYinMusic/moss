@@ -9,42 +9,63 @@ use moss_project_session::sampler::room_for_fade;
 use std::cell::{Cell, OnceCell};
 
 #[path = "slices.rs"]
-mod slices;
+pub(in crate::effect_panel) mod slices;
 
-const WIDTH: f64 = 838.;
+pub(in crate::effect_panel) const WIDTH: f64 = 838.;
 const PAD: f32 = 20.;
 /// With room below it for the row that cuts, or for the handles of a loop.
 const HEIGHT: f32 = 120.;
 const TALL: f32 = 156.;
 const CUT_WIDTH: f32 = 106.;
 
-#[derive(Clone, Copy, Default)]
-struct View {
-    first: f64,
-    span: f64,
-    frames: u64,
+/// The part of a file that a window shows, `WIDTH` points wide.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::effect_panel) struct View {
+    pub(in crate::effect_panel) first: f64,
+    pub(in crate::effect_panel) span: f64,
+    pub(in crate::effect_panel) frames: u64,
     gain: f32,
     /// Of the wave on screen. It shrinks for the rows below it.
     height: f32,
 }
 
 impl View {
+    pub(in crate::effect_panel) fn whole(frames: u64) -> Self {
+        Self {
+            first: 0.,
+            span: frames as f64,
+            frames,
+            gain: 1.,
+            height: HEIGHT,
+        }
+    }
+    pub(in crate::effect_panel) fn is_whole(self) -> bool {
+        self.span >= self.frames as f64
+    }
+    /// How many points a frame is from the left end.
+    pub(in crate::effect_panel) fn along(self, frame: f64) -> f32 {
+        ((frame - self.first) * WIDTH / self.span) as f32
+    }
+    /// The frame that is so many points from there.
+    pub(in crate::effect_panel) fn frame_at(self, x: f32) -> f64 {
+        self.first + f64::from(x) * self.span / WIDTH
+    }
     fn x(self, frame: u64) -> f32 {
-        PAD + ((frame as f64 - self.first) * WIDTH / self.span) as f32
+        PAD + self.along(frame as f64)
     }
     fn thumb(self) -> f64 {
         (WIDTH * self.span / self.frames as f64).max(14.)
     }
-    fn pan(&mut self, first: f64) {
+    pub(in crate::effect_panel) fn pan(&mut self, first: f64) {
         self.first = first.clamp(0., self.frames as f64 - self.span);
     }
-    fn zoom(&mut self, fraction: f64, factor: f64) {
+    pub(in crate::effect_panel) fn zoom(&mut self, fraction: f64, factor: f64) {
         let old = self.span;
         self.span = (old / factor.max(0.01)).max(100.).min(self.frames as f64);
         self.pan(self.first + (old - self.span) * fraction.clamp(0., 1.));
     }
     fn fit(&mut self, z: Zone) {
-        if self.span < self.frames as f64 {
+        if !self.is_whole() {
             self.span = self.frames as f64;
             self.first = 0.;
         } else {
@@ -62,7 +83,27 @@ pub(super) struct Wave {
     left: Cell<Pixels>,
     focus: OnceCell<FocusHandle>,
     following: bool,
-    scroll: Option<(std::time::Instant, bool)>,
+    wheel: Wheel,
+}
+
+/// Whether the wheel zooms. What a hand has begun goes on like that until it ends, also if the key
+/// for it is up meanwhile.
+#[derive(Clone, Copy, Default)]
+pub(in crate::effect_panel) struct Wheel(Option<(std::time::Instant, bool)>);
+
+impl Wheel {
+    pub(in crate::effect_panel) fn zooms(&mut self, e: &ScrollEvent) -> bool {
+        let zooms = match self.0 {
+            Some((at, zooms))
+                if at.elapsed().as_millis() < 150 && e.touch_phase != gpui::TouchPhase::Started =>
+            {
+                zooms
+            }
+            _ => widgets::wheel_zooms(e.modifiers),
+        };
+        self.0 = Some((std::time::Instant::now(), zooms));
+        zooms
+    }
 }
 
 impl Wave {
@@ -87,7 +128,7 @@ pub(super) enum Handle {
 use Handle::*;
 
 #[derive(Clone, Copy)]
-pub(super) struct Trim {
+pub(in crate::effect_panel) struct Trim {
     pub id: ZoneId,
     pub initial: Zone,
     pub preview: Zone,
@@ -102,7 +143,7 @@ pub(super) struct Trim {
 }
 
 impl Trim {
-    pub fn new(id: ZoneId, z: Zone, handle: Handle, e: &MouseDownEvent) -> Self {
+    pub(super) fn new(id: ZoneId, z: Zone, handle: Handle, e: &MouseDownEvent) -> Self {
         Self {
             id,
             initial: z,
@@ -116,6 +157,30 @@ impl Trim {
             has_old_loop: false,
         }
     }
+    /// What becomes of a sample if a hand moves one of its ends, or one of its loop, by so many
+    /// frames. `together` takes the other end along.
+    pub(in crate::effect_panel) fn moved(
+        view: &ZoneView,
+        end: usize,
+        together: bool,
+        delta: i64,
+    ) -> Zone {
+        let mut trim = Self {
+            id: view.id,
+            initial: view.zone,
+            preview: view.zone,
+            handle: Marker(end),
+            origin: Pos::default(),
+            together,
+            shifting_set: false,
+            first: 0.,
+            frames: view.frames(),
+            has_old_loop: view.has_old_loop(),
+        };
+        trim.shift(delta);
+        trim.preview
+    }
+
     fn shift(&mut self, delta: i64) {
         let frames = self.frames.max(self.initial.end);
         let mut z = self.initial;
@@ -198,7 +263,8 @@ impl Trim {
     }
 }
 
-fn column(view: &ZoneView, from: f64, to: f64) -> (f32, f32) {
+/// The lowest and the highest sample of these frames.
+pub(in crate::effect_panel) fn column(view: &ZoneView, from: f64, to: f64) -> (f32, f32) {
     if let Some(samples) = &view.samples
         && to - from < 256.
     {
@@ -408,13 +474,7 @@ impl Panel {
             range
         };
         if wave.file.replace(Some(z.file)) != Some(z.file) || wave.view.get().frames != frames {
-            wave.view.set(View {
-                first: 0.,
-                frames,
-                span: frames as f64,
-                gain: 1.,
-                height: HEIGHT,
-            });
+            wave.view.set(View::whole(frames));
         }
         let mut v = wave.view.get();
         v.height = if z.sustain.is_some() || self.slicing(id, cx) {
@@ -622,17 +682,7 @@ impl Panel {
                     return;
                 }
                 let wave = &mut p.selection.wave;
-                let zoom = match wave.scroll {
-                    Some((at, zoom))
-                        if at.elapsed().as_millis() < 150
-                            && e.touch_phase != gpui::TouchPhase::Started =>
-                    {
-                        zoom
-                    }
-                    _ => widgets::wheel_zooms(e.modifiers),
-                };
-                wave.scroll = Some((std::time::Instant::now(), zoom));
-                if zoom {
+                if wave.wheel.zooms(e) {
                     let way = f64::from(widgets::wheel_zoom(e));
                     wave.zoom(e.position.x, (way * 0.01).exp());
                 } else {
@@ -835,13 +885,7 @@ mod tests {
         };
         assert_eq!(column(&data, 24000., 24001.), (0., 0.25));
         assert_eq!(column(&data, 24001., 24002.), (-0.75, 0.));
-        let mut v = View {
-            frames: 48000,
-            span: 48000.,
-            first: 0.,
-            gain: 1.,
-            height: HEIGHT,
-        };
+        let mut v = View::whole(48000);
         v.zoom(0.5, 1000.);
         assert_eq!((v.first, v.span), (23950., 100.));
         assert_eq!(columns(&data, v).nth(419), Some((0., 0.25)));
