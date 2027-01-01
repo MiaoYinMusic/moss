@@ -45,6 +45,23 @@ fn open(cx: &mut TestAppContext) -> Desk<'_> {
     Desk::open(cx, (EFFECT, &RANDOMIZER), &[])
 }
 
+#[test]
+fn the_preset_line_fits_even_when_notes_are_left_out_or_saturate() {
+    for (size, knobs, edge) in [
+        ((82., 24.), [(CHANCE, 0.), (DELAY, 0.)], 23.4),
+        ((40., 14.), [(CHANCE, 100.), (DELAY, 960.)], 0.6),
+    ] {
+        let picture = sketch(&BTreeMap::from(knobs), size);
+        let places: Vec<_> = picture.places().collect();
+        assert_eq!(places.len(), 16);
+        assert!(places.iter().any(|&(_, y)| (y - edge).abs() < 0.001));
+        for (x, y) in places {
+            assert!((0.599..=size.0 - 0.599).contains(&x), "{x}");
+            assert!((0.599..=size.1 - 0.599).contains(&y), "{y}");
+        }
+    }
+}
+
 #[gpui::test]
 fn every_number_of_the_randomizer_has_one_place(cx: &mut TestAppContext) {
     const TEST: &str = concat!(

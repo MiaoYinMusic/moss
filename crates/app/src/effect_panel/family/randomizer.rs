@@ -486,6 +486,9 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 
 fn sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
     let dice = Dice::new(MidiChain::alone(EFFECT, values), values, || {});
+    let inset = 0.6;
+    let width = (width - 2. * inset).max(0.);
+    let height = (height - 2. * inset).max(0.);
     let places = dice
         .throws
         .into_iter()
@@ -497,8 +500,8 @@ fn sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
                     + shown_ticks(out.delay) / 192.
             });
             (
-                width * n as f32 / 15.,
-                height * (1. - sum.clamp(-1., 1.)) / 2.,
+                inset + width * n as f32 / 15.,
+                inset + height * (1. - sum.clamp(-1., 1.)) / 2.,
             )
         })
         .collect();
