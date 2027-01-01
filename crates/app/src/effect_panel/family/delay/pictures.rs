@@ -182,8 +182,6 @@ pub(super) fn dry(dry: f64, view: View, on: bool) -> Vec<Stroke> {
 
 /// The wall of one echo.
 pub(super) struct Wall {
-    /// When it sounds.
-    pub ms: f64,
     /// From 20 Hz in front to 20 kHz behind.
     pub edge: Vec<Point>,
     /// Where it stands on the floor: the ends of its edge.
@@ -269,7 +267,6 @@ pub(super) fn walls(walls: &Walls, view: View, taken: usize) -> Vec<Wall> {
         };
         let (_, ground, _) = points[count - 1];
         Some(Wall {
-            ms: echo.ms,
             edge: at(1., 0.),
             feet: [(x, floor), (x + lean, floor - ground)].map(|(x, y)| (x as f32, y as f32)),
             inner: (1..=inner)

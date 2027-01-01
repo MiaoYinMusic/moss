@@ -410,7 +410,9 @@ fn no_wall_begins_before_its_time() {
         let all = pictures::walls(&walls, view, 0);
         assert!(!all.is_empty());
         for wall in all {
-            let x = view.x(wall.ms) as f32;
+            let (x, _) = wall.feet[0];
+            let times = walls.echoes.iter().map(|echo| view.x(echo.ms) as f32);
+            assert!(times.into_iter().any(|time| time == x), "{name}: {x}");
             for stroke in wall.at_rest(100., true) {
                 let left = stroke.points.iter().map(|point| point.0);
                 let left = left.fold(f32::MAX, f32::min);

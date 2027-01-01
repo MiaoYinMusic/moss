@@ -97,6 +97,7 @@ impl Walls {
     }
 
     /// The same with another number.
+    #[cfg(test)]
     pub fn with(&self, id: u16, value: f64) -> Self {
         let mut values = self.values.clone();
         values.insert(id, value);
@@ -218,9 +219,8 @@ impl Walls {
         let needed = 1.075 * last.max(second).max(right);
         let fitting = |all: &[f64], unit: f64| {
             let fits = all.iter().map(|length| length * unit);
-            fits.clone()
-                .find(|length| *length >= needed)
-                .or(fits.last())
+            let longest = fits.clone().next_back();
+            fits.clone().find(|length| *length >= needed).or(longest)
         };
         let whole = 240_000. / self.bpm;
         let span = match self.is_synced() {
