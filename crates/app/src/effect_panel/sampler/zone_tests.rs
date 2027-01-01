@@ -499,7 +499,7 @@ fn map_commands_send_events_and_a_second_press_ends_the_search(cx: &mut TestAppC
     cx.simulate_keystrokes("enter down enter");
     paint(cx);
     let search = PanelEvent::MapByPitch(7);
-    assert_eq!(stand.told(), [search.clone()]);
+    assert_eq!(stand.told(), std::slice::from_ref(&search));
     stand.panels.update(cx, |panels, cx| {
         panels.set_running(
             7,
@@ -529,7 +529,7 @@ fn add_reports_its_progress_and_a_second_press_ends_it(cx: &mut TestAppContext) 
     let (stand, cx) = map(cx, LARGE, 17, example::piano);
     let event = PanelEvent::AddTurns(ZoneId::from_raw(8));
     click(cx, "add-turns");
-    assert_eq!(stand.told(), [event.clone()]);
+    assert_eq!(stand.told(), std::slice::from_ref(&event));
     stand.panels.update(cx, |panels, cx| {
         panels.set_running(
             7,
