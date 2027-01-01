@@ -181,11 +181,19 @@ impl Strikes {
                 velocity: note.velocity,
                 hold: Default::default(),
             };
-            let chain = chain.as_ref().and_then(Option::as_ref);
-            let out = chain.map(|chain| chain.clone().plays(&[alone], end));
+            let chain = chain.clone().flatten().map(|chain| {
+                // While the song stands, the clock of the keyboard goes on without its key.
+                let key = chain.song_key(if news.song.is_playing {
+                    note.tick
+                } else {
+                    playhead
+                });
+                chain.with_key_at(note.tick, key)
+            });
+            let out = chain.clone().map(|chain| chain.plays(&[alone], end));
             let out = out.unwrap_or_default();
             let strike = Strike { note, out };
-            each(&strike, chain);
+            each(&strike, chain.as_ref());
             self.last.push(strike);
         }
         self.last.drain(..self.last.len().saturating_sub(KEPT));
@@ -260,7 +268,8 @@ mod tests {
     use super::*;
     use crate::effect_panel::{Ask, Song};
     use moss_project_model::{
-        MidiChain, MidiEffect, MidiInput, MidiLights, MidiPlayer, MidiScore, Performance,
+        KeySignature, MidiChain, MidiEffect, MidiInput, MidiLights, MidiPlayer, MidiScore,
+        Performance,
     };
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -295,6 +304,10 @@ mod tests {
         /// key.
         fn new(notes: &[(Ticks, Ticks, u8)]) -> Self {
             let chain = MidiChain::alone(MidiEffect::Transposer, &BTreeMap::from([(3020, 12.)]));
+            Self::with(chain, notes)
+        }
+
+        fn with(chain: MidiChain, notes: &[(Ticks, Ticks, u8)]) -> Self {
             let notes = notes.iter().map(|&(start, end, key)| PlayNote {
                 start,
                 end,
@@ -492,6 +505,21 @@ mod tests {
         assert!(stand.picture(&mut strikes, None));
         assert_eq!(keys(&strikes.held), [60]);
         assert_eq!(stand.asked.get(), asked);
+    }
+
+    #[test]
+    fn a_strike_while_the_song_stands_meets_the_key_of_that_place() {
+        let in_song_key = BTreeMap::from([(4289, 1.)]);
+        let chain = MidiChain::alone(MidiEffect::Transposer, &in_song_key)
+            .with_key_at(Q, KeySignature::parse("F# major").unwrap());
+        let mut stand = Stand::with(chain, &[]);
+        let mut strikes = open(&stand);
+        stand.player.stand(Some(0));
+        // The clock of the keyboard has long gone past the next key.
+        stand.press(8 * Q, 66, 100, false);
+        stand.picture(&mut strikes, None);
+        assert_eq!(keys(&strikes.sounds), [65]);
+        assert_eq!(strikes.last[0].out[0].key, 65);
     }
 
     #[test]

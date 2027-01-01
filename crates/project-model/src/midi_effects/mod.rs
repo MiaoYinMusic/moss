@@ -699,7 +699,7 @@ impl MidiChain {
         }
     }
 
-    /// Add a key change to a chain made without a song.
+    /// The same where the song changes to this key at this tick.
     pub fn with_key_at(mut self, at: Ticks, key: KeySignature) -> Self {
         self.keys.set(at, Some(Some(key)));
         self
