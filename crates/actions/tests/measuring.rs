@@ -6,6 +6,7 @@ use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
 use moss_project_model::ClipId;
 use moss_project_session::{Format, LiveEvent};
 use serde_json::{Value, json};
+use std::time::Duration;
 use support::Rig;
 
 fn perform(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
@@ -122,6 +123,46 @@ fn an_export_has_the_numbers_of_measure() {
     let silent = job(&mut d, &mut s, json!({"do":"export","from":"6","to":"7"}));
     let nothing = json!([{"loudness_lufs":null,"true_peak_dbtp":null}]);
     assert_eq!(silent["levels"], nothing);
+}
+/// Somebody clicks Reset in the window of the Limiter, plays the whole song and stops once.
+#[test]
+fn a_limiter_counts_a_song_with_a_stop_as_measure_does() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    // 12 bars of 2 seconds: soft, loud, and in between.
+    let notes: Vec<Value> = (0..48)
+        .flat_map(|beat| {
+            let at = format!("{}.{}", 1 + beat / 4, 1 + beat % 4);
+            let velocity = [30, 120, 70][beat / 16];
+            let key = move |key| json!([at, "1/8", key, velocity]);
+            ["C2", "G3", "E4"].map(key)
+        })
+        .collect();
+    perform(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_region","track":"Pad","at":"1","length":"12 bars","notes":notes},
+            {"do":"add_effect","track":"Stereo Out","effect":"Limiter","knobs":{"Input Gain":12}}
+        ]),
+    )
+    .unwrap();
+    s.tick();
+    let mut slots = s.project().slots_in_use().map(|slot| slot.id);
+    let slot = slots.find(|&slot| s.effect_loudness(slot).is_some());
+    let slot = slot.expect("the Limiter");
+    s.play_from(0);
+    s.restart_effect_loudness(slot);
+    s.play_for(Duration::from_millis(13_300));
+    s.stop();
+    s.play_for(Duration::from_secs(5));
+    s.play();
+    s.play_for(Duration::from_millis(10_700));
+    let counted = s.effect_loudness(slot).unwrap().integrated;
+    s.stop();
+    let measured = job(&mut d, &mut s, json!({"do":"measure","from":"1","to":"13"}));
+    let measured = measured["loudness_lufs"].as_f64().unwrap();
+    assert!((counted - measured).abs() < 0.2, "{counted} and {measured}");
 }
 #[test]
 fn midi_region_explains_the_track_range() {
