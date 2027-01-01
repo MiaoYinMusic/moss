@@ -1533,6 +1533,12 @@ msgstr "在饱满的混音里更清楚"
 msgid "Click"
 msgstr "节拍器"
 
+msgid "Click a key below to add a note"
+msgstr "点击下方琴键添加音符"
+
+msgid "Click keys to build the chord"
+msgstr "点击琴键构建和弦"
+
 msgid "Click the star of a plug-in to add it here."
 msgstr "点按插件旁的星标，把它添加到这里。"
 
@@ -5326,6 +5332,9 @@ msgstr "没有模板"
 msgid "No Tracks"
 msgstr "没有轨道"
 
+msgid "No Voices"
+msgstr "没有声部"
+
 msgctxt "preset"
 msgid "No Whispers"
 msgstr "不要太轻"
@@ -5344,6 +5353,9 @@ msgstr "没有找到音频插件。"
 
 msgid "No changes yet."
 msgstr "还没有更改。"
+
+msgid "No chord on {key}, it is silent"
+msgstr "{key} 没有和弦，不发声"
 
 msgid "No connection could be made because the target machine actively refused it. (os error {n})"
 msgstr "连接被拒绝（错误 {n}）"
@@ -7652,6 +7664,9 @@ msgctxt "preset"
 msgid "Six Strings"
 msgstr "六根弦"
 
+msgid "Six Voices at Most"
+msgstr "最多六个声部"
+
 msgctxt "preset"
 msgid "Sixth Below in Key"
 msgstr "调内下六度"
@@ -9373,6 +9388,9 @@ msgstr "嗵嗵鼓"
 msgid "Tone"
 msgstr "音色"
 
+msgid "Too Far for a Voice"
+msgstr "超出声部范围"
+
 msgid "Too many files are open. Close other apps and try again."
 msgstr "打开的文件过多。请关闭其他 App，然后再试一次。"
 
@@ -10093,6 +10111,9 @@ msgstr "开启闪避时生效"
 
 msgid "Works with Random, Shuffled or Chance"
 msgstr "仅对“随机”“打乱”或“几率”起作用"
+
+msgid "Works with every Voicing but As Set"
+msgstr "排列选“按设定”以外的选项时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"
@@ -11066,6 +11087,9 @@ msgstr "其他人"
 
 msgid "sound can go into a bus or the main output, not into another track"
 msgstr "声音可以送到总线或主输出，不能送到其他轨道"
+
+msgid "sounds"
+msgstr "发声"
 
 msgctxt "what"
 msgid "such class"

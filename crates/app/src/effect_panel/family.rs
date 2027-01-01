@@ -18,6 +18,8 @@ pub(super) mod arpeggiator;
 pub(super) mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod chord;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
 #[cfg(test)]
