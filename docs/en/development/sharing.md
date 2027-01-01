@@ -128,7 +128,9 @@ If the server restarts with an empty room, someone who is still following the la
 
 `PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A first join needs the numbered introduction and all earlier history before Moss can send a tempo correction to the room. This also applies when a copy is closed and reopened during its first join. After that, a listener can send a new command for a tempo edit made outside the room. An edit of the tempo can still wait for the disk of whoever makes it, and then the room hears of the new tempo only together with the edit. If Play or a jump starts the room while another person is on Together, Moss sends the waiting edits through the local tempo edit needed for that start. Cycle playback wraps using the received range and locally elapsed seconds.
 
-Whoever changes the tempo or the cycle without a connection plays on where they are. When the connection is back, they go where the room is if somebody still plays there, and the room’s cycle counts. If the others have pressed Stop meanwhile, they stop, too. If nobody else is there any more, the room goes on from their place. One case still takes the others along: the last command was theirs, and the tempo at its start beat is another one now.
+Whoever changes the tempo or the cycle without a connection plays on where they are. When the connection is back, they go where the room is if somebody still plays there, and the room’s cycle counts. If the others have pressed Stop meanwhile, they stop, too. If nobody else plays, the room goes on from their place.
+
+Someone playing Alone who chooses Together joins the room’s playback, or brings in their own if nobody else plays. If the tempo at the room command’s start beat differs, they keep playing at their own place and wait for a matching command or tempo. While catching up, they leave tempo corrections to the people already playing in the room.
 
 ## Voice calls
 
