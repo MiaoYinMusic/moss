@@ -27,7 +27,7 @@ impl State {
     pub fn word(self) -> &'static str {
         match self {
             Self::Example => t!("Example"),
-            Self::Playing => t!("Playing"),
+            Self::Playing => t!("Playing" as midi_effect),
             Self::LastPlayed => t!("Last Played"),
         }
     }
@@ -439,6 +439,22 @@ mod tests {
 
     fn keys(notes: &[Down]) -> Vec<u8> {
         notes.iter().map(|note| note.key).collect()
+    }
+
+    #[test]
+    fn chinese_distinguishes_playing_notes_from_playing_the_song() {
+        const TEST: &str = concat!(
+            "effect_panel::parts::strikes::tests::",
+            "chinese_distinguishes_playing_notes_from_playing_the_song"
+        );
+        if !crate::ui_tests::automation::in_each_language(TEST, &["zh-Hans"]) {
+            return;
+        }
+        assert_eq!(State::Playing.word(), "演奏中");
+        assert_eq!(t!("Playing"), "播放中");
+        assert!(t!("Click a key below to add a note").starts_with("点按下方琴键"));
+        assert!(t!("Click keys below to set Own Notes").starts_with("点按下方琴键"));
+        assert!(t!("Click keys to build the chord").starts_with("点按琴键"));
     }
 
     #[test]

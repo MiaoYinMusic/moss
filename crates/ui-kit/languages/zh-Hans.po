@@ -1570,13 +1570,13 @@ msgid "Click"
 msgstr "节拍器"
 
 msgid "Click a key below to add a note"
-msgstr "点击下方琴键添加音符"
+msgstr "点按下方琴键添加音符"
 
 msgid "Click keys below to set Own Notes"
-msgstr "点击下方琴键自定音"
+msgstr "点按下方琴键自定音"
 
 msgid "Click keys to build the chord"
-msgstr "点击琴键构建和弦"
+msgstr "点按琴键构建和弦"
 
 msgid "Click the star of a plug-in to add it here."
 msgstr "点按插件旁的星标，把它添加到这里。"
@@ -6492,6 +6492,10 @@ msgstr "播放会晚一点点开始，这样大家才能同时开始。"
 
 msgid "Playing"
 msgstr "播放中"
+
+msgctxt "midi_effect"
+msgid "Playing"
+msgstr "演奏中"
 
 msgid "Playing alone"
 msgstr "正在单独播放"
