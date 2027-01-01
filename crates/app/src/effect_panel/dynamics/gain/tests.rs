@@ -1,7 +1,7 @@
 //! Compare the Gain window with a device and use its controls in a test window.
 
 use super::bench::Bench;
-use super::test_parts::{self, paint, parameters, peak, room, tone, values, width};
+use super::test_parts::{self, paint, parameters, peak, room, silence, tone, values, width};
 use super::*;
 use crate::effect_panel::family::homes::{self, Look};
 use crate::effect_panel::tests::center;
@@ -275,6 +275,8 @@ fn the_highest_begin_anew_with_play_and_not_with_a_loop() {
     let stopped = own.readings.high.unwrap();
     assert!((db(stopped[0]) - peak(&last)).abs() < 1e-6);
     assert!((db(stopped[1]) - peak(&last)).abs() < 1e-6);
+    bench.stand(9_600, &silence);
+    assert!(hear(&mut own, &bench));
     assert_eq!(own.readings.bars, [[0.; 2]; 2]);
     assert_eq!(own.readings.correlation, None);
     assert!(!hear(&mut own, &bench));
@@ -629,6 +631,87 @@ fn what_does_nothing_is_quiet_and_says_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn live_gain_moves_the_bars_fan_and_correlation_and_keeps_the_song_peaks(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let live = cx.read(|cx| {
+        let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+        panel.family.as_ref().unwrap().1.clone()
+    });
+    let picture = |cx: &mut VisualTestContext| {
+        paint(cx);
+        cx.read(|cx| {
+            let live = live.read(cx);
+            (
+                live.kept.made_of(1),
+                live.kept.made_of(2),
+                live.kept.made_of(4)[0],
+            )
+        })
+    };
+    let mut bench = bench(&[]);
+    for _ in 0..2 {
+        bench.play(4_096, &tone(-18.), None);
+        tell(&panels, &bench, cx);
+    }
+    let (_, song_fan, _) = picture(cx);
+    assert_eq!(song_fan[BINS], 1.);
+    let high = cx.read(|cx| live.read(cx).shown().own::<Gain>().readings.high.unwrap());
+    assert!(high.into_iter().all(|peak| (db(peak) + 18.).abs() < 0.1));
+    // The pair ring has one second of capture left after the last request.
+    bench.stand(48_000 + 9_600, &silence);
+    tell(&panels, &bench, cx);
+    let (_, resting_fan, resting_correlation) = picture(cx);
+    assert_eq!(&resting_fan[..BINS], &song_fan[..BINS]);
+    assert_eq!(resting_fan[BINS], 0.5);
+
+    let tone = tone(-6.);
+    let sound = move |frame| {
+        let sample = tone(frame)[0];
+        [sample, -0.5 * sample]
+    };
+    bench.stand(4_096, &sound);
+    tell(&panels, &bench, cx);
+    let (bars, fan, _) = picture(cx);
+    assert!(
+        bars.chunks_exact(2)
+            .all(|pair| pair[0] > pair[1] && pair[1] > 0.)
+    );
+    assert_eq!(&fan[..BINS], &[0.; BINS]);
+    bench.stand(4_096, &sound);
+    tell(&panels, &bench, cx);
+    let (_, live_fan, correlation) = picture(cx);
+    assert!(live_fan[..BINS].iter().any(|&bin| bin > 0.));
+    assert_eq!(live_fan[BINS], 1.);
+    assert!((correlation + 1.).abs() < 1e-6);
+    cx.read(|cx| {
+        let shown = live.read(cx).shown();
+        let own = shown.own::<Gain>();
+        assert!(own.is_live && !shown.song.is_playing);
+        assert_eq!(own.readings.high, Some(high));
+    });
+
+    bench.stand(9_600, &silence);
+    tell(&panels, &bench, cx);
+    let (bars, fan, correlation) = picture(cx);
+    assert_eq!(bars[..4], [0.; 4]);
+    assert_eq!(&fan[..BINS], &live_fan[..BINS]);
+    assert_eq!(fan[BINS], 0.5);
+    assert_eq!(correlation, resting_correlation);
+    cx.read(|cx| {
+        let shown = live.read(cx).shown();
+        let own = shown.own::<Gain>();
+        assert!(!own.is_live);
+        assert_eq!(own.readings.correlation, None);
+        assert_eq!(own.readings.high, Some(high));
+    });
+    for _ in 0..10 {
+        bench.stand(1_440, &silence);
+        let (_, wants) = live.update(cx, |live, cx| bench.tell(|news| live.hear(news, cx)));
+        assert!(!wants.pictures);
+    }
+}
+
+#[gpui::test]
 fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx, &[]);
     let live = cx.read(|cx| {
@@ -657,11 +740,11 @@ fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
         tell(&panels, &bench, cx);
     }
     assert_ne!(made(cx), expected);
-    bench.stand(480, &tone(0.));
+    bench.stand(9_600, &silence);
     tell(&panels, &bench, cx);
     let stopped = made(cx);
     for _ in 0..10 {
-        bench.stand(480, &tone(0.));
+        bench.stand(480, &silence);
         tell(&panels, &bench, cx);
         assert_eq!(made(cx), stopped);
     }
