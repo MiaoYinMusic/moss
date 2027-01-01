@@ -2,7 +2,9 @@
 
 use super::{
     MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, Stage, arp,
-    arpeggiator::TIED, chord, mapping::song_key, transpose,
+    arpeggiator::TIED, chord,
+    mapping::{Release, song_key},
+    transpose,
 };
 use crate::{ControlKind, Performance, PlayNote, Ticks};
 use std::{
@@ -55,8 +57,8 @@ pub(super) struct Voice {
     /// Index plus one of the next earlier strike, or zero.
     pub(super) older: u16,
     pub velocity: u8,
-    /// How many echoes a repeater has taken for this strike.
-    pub copies: u8,
+    /// The pitches and delays chosen at the strike, before any later settings edit.
+    pub(super) release: Release,
     /// The key of the song for this strike in a Transposer, from [`song_key`].
     pub song: u8,
 }
@@ -271,6 +273,27 @@ pub struct MidiPlayer {
 impl MidiChain {
     pub fn has_arp(&self) -> bool {
         self.stages.iter().any(Stage::is_arp)
+    }
+
+    fn same_stages(&self, other: &Self) -> bool {
+        self.stages
+            .iter()
+            .map(|stage| (stage.slot, stage.effect))
+            .eq(other.stages.iter().map(|stage| (stage.slot, stage.effect)))
+    }
+
+    /// Keep gates and echoes for settings edits in the same rack and song context.
+    pub fn keeps_timing_of(&self, other: &Self) -> bool {
+        self.same_stages(other)
+            && self.stages.iter().any(|s| {
+                matches!(s.effect, MidiEffect::Arpeggiator | MidiEffect::NoteRepeater)
+            })
+            && self.bars == other.bars
+            && self.tempo == other.tempo
+            // A turn of More Scales can start or stop reading the song's keys.
+            && (self.keys == other.keys
+                || !self.stages.iter().any(Stage::can_hear_key)
+                || !other.stages.iter().any(Stage::can_hear_key))
     }
 
     /// Whether each strike makes all of its notes at once, and the same ones at any time.
@@ -508,13 +531,6 @@ impl MidiPlayer {
     /// far their arpeggios have got. Otherwise each movement of a knob would begin a strum, the
     /// echoes and the last line again.
     pub fn carry_on(&mut self, new: &MidiScore, old: &Self, before: &MidiScore) {
-        let effects = |score: &MidiScore| {
-            let mut all = [None; MAX_MIDI_FX];
-            for (effect, stage) in all.iter_mut().zip(&score.chain.stages) {
-                *effect = Some(stage.effect);
-            }
-            all
-        };
         // Two chains can come before a block is played.
         let mut carried = old.carried.unwrap_or_else(|| {
             let stages = (0..before.chain.stages.len()).filter(|&i| old.holds(LIVE, i..i + 2));
@@ -530,7 +546,7 @@ impl MidiPlayer {
                 },
             }
         });
-        if effects(new) != effects(before) {
+        if !new.chain.same_stages(&before.chain) {
             carried.stages = 0;
         }
         self.carried = Some(carried);
@@ -636,8 +652,7 @@ impl MidiPlayer {
                 self.keys.count[keep_from..].copy_from_slice(&old.count[keep_from..]);
             }
             let jump = |pos: usize, v: &mut Voice| {
-                // Keep strike order across a loop. Mapped notes need their original song tick
-                // to reproduce their release.
+                // Keep strike order across a loop where the two players share a pitch.
                 let stage = pos / 128;
                 let arp = old.next.get(stage).is_some_and(Option::is_some);
                 if arp || stage == score.chain.stages.len() {
@@ -711,7 +726,7 @@ impl MidiPlayer {
         let voices = self.voices.iter().flatten().filter(|v| v.velocity != 0);
         self.keys.owed = voices
             .chain(self.overlaps.iter().flat_map(|overlaps| &overlaps.voices))
-            .map(|v| usize::from(v.copies))
+            .map(|v| v.release.owed())
             .sum();
     }
 
@@ -719,8 +734,8 @@ impl MidiPlayer {
         self.pending.len()
     }
 
-    /// Continue with an edited score on the same clock and chain. Only
-    /// chase if the region input before this block actually changed.
+    /// Continue with an edited score on the same clock and a compatible chain.
+    /// Only chase if the region input before this block actually changed.
     pub fn follow(&mut self, score: &MidiScore, from: Ticks, sounding: u128) {
         let cursor = score.input.partition_point(|e| e.0 < from);
         let prefix = cursor.checked_sub(1).map_or(0, |i| score.prefixes[i]);
@@ -739,6 +754,15 @@ impl MidiPlayer {
             MAX_MIDI_FX + 1
         };
         self.reposition(score, from, true, Some(from), sounding, keep_from);
+    }
+
+    /// Move the next grid check after a settings edit. Already queued edges keep their times.
+    pub fn retime(&mut self, score: &MidiScore, from: Ticks) {
+        for i in 0..score.chain.stages.len() {
+            if self.keys.next[i].is_some() {
+                self.keys.next[i] = Some(self.strike(&score.chain, i, from));
+            }
+        }
     }
 
     pub fn plan_keys(&self) -> impl Iterator<Item = (u8, Ticks)> + '_ {
@@ -991,10 +1015,16 @@ impl MidiPlayer {
 
     fn release(&mut self, score: &MidiScore, at: Ticks, emit: &mut impl FnMut(Ticks, u8, u8)) {
         self.sounding(score, |key, _| emit(at, key, 0));
-        let Keys { cursor, played, .. } = self.keys;
+        let Keys {
+            cursor,
+            played,
+            prefix,
+            ..
+        } = self.keys;
         self.reset();
         self.keys.cursor = cursor;
         self.keys.played = played;
+        self.keys.prefix = prefix;
     }
 
     fn input(
@@ -1130,7 +1160,7 @@ impl MidiPlayer {
             velocity: e.velocity,
             token: e.token,
             older: 0,
-            copies: 0,
+            release: Release::default(),
             song: 0,
         };
         let keep = e.strike
@@ -1180,10 +1210,8 @@ impl MidiPlayer {
                 }
             }
         } else if let Some(s) = s {
-            // Re-evaluate a note's mapping at its original strike, even if
-            // automation has since changed the key or delay.
             if old.velocity != 0 && !keep {
-                self.map(&score.chain, e, old, false);
+                self.unmap(e, old);
             }
             if e.strike {
                 self.keys.serial += 1;
@@ -1191,7 +1219,7 @@ impl MidiPlayer {
                 if s.can_hear_key() {
                     voice.song = song_key(score.chain.keys.at(self.stands.unwrap_or(start)));
                 }
-                voice.copies = self.map(&score.chain, e, voice, true);
+                voice.release = self.map(&score.chain, e, voice);
             }
         } else if e.age.0 == 0 {
             let other = self.voices[pos][1 - e.owner].velocity != 0;
@@ -1226,7 +1254,7 @@ impl MidiPlayer {
             }
         }
         if chain.stages.get(e.stage).is_some_and(|s| !s.is_arp()) {
-            self.map(chain, e, if newest { old } else { earlier }, false);
+            self.unmap(e, if newest { old } else { earlier });
         }
     }
 }

@@ -2178,7 +2178,7 @@ fn held_keys_go_on_when_a_knob_turns() {
     let mut between = |from: Ticks, to: Ticks| from + rng.below((to - from) as u64) as Ticks;
     let mut count = 0;
     for (i, score) in strange_scores(600).enumerate() {
-        // There, a turn ends the step that sounds, as it always has.
+        // A replacement player cannot keep an arpeggio's scheduled steps.
         if score.has_arp() {
             continue;
         }
@@ -2200,6 +2200,47 @@ fn held_keys_go_on_when_a_knob_turns() {
         count += plain.len();
     }
     assert!(count > 1000, "{count}");
+}
+
+#[test]
+fn a_release_keeps_the_pitch_and_delay_of_its_strike_after_an_edit() {
+    for (effect, old, new) in [
+        (Chord, &[(4256, 480)][..], &[(3012, 3)][..]),
+        (Transposer, &[(3020, 12)][..], &[(3020, -12)][..]),
+        (Randomizer, &[(3052, 960)][..], &[(4384, 0)][..]),
+        (
+            NoteRepeater,
+            &[(3043, 4), (4353, 80)][..],
+            &[(3043, -4), (4353, 130)][..],
+        ),
+    ] {
+        let score = |knobs| chain(vec![stage(effect, knobs)]).score(&Performance::default(), []);
+        let old = score(old);
+        let new = score(new);
+        let hear = |after: &MidiScore| {
+            let mut player = MidiPlayer::default();
+            let mut heard = Vec::new();
+            let mut emit = |at, key, velocity| heard.push((at, key, velocity));
+            player.run(
+                &old,
+                Q / 32,
+                false,
+                &[press(0, 60, 100), press(0, 64, 100)],
+                &mut emit,
+            );
+            player.run(
+                after,
+                2 * Q,
+                false,
+                &[press(Q / 16, 60, 0), press(Q / 8, 64, 0)],
+                emit,
+            );
+            heard
+        };
+        let before = hear(&old);
+        assert!(before.iter().any(|&(_, _, velocity)| velocity == 0));
+        assert_eq!(hear(&new), before, "{effect:?}");
+    }
 }
 
 #[test]
