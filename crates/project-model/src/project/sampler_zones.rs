@@ -398,7 +398,7 @@ impl Editor {
             if old.bounce {
                 e.set_loop_bounce(id, false)?;
             }
-            if old.release == Some(false) {
+            if old.release != Some(true) {
                 e.set_loop_release(id, true)?;
             }
             e.write_zone(id, "Replace Sample", Field::NAME, name.into())
