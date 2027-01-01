@@ -123,8 +123,7 @@ pub(super) fn keep_former(folder: &ProjectFolder, invite: &Invite) -> Result<(),
         .map_err(|error| SessionError::Io(NOT_SAVED, error))
 }
 
-/// After this, not even a power failure brings back the invitation from before. Without it, and
-/// on Windows, that can happen after the server there has been told, perhaps on another disk.
+/// Sync both invitation files and their names before asking the old server to retire the project.
 pub(super) fn flush(folder: &ProjectFolder) -> std::io::Result<()> {
     for path in [former(folder), folder.path().join("local")] {
         project_file::sync(&path)?;

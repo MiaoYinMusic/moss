@@ -33,6 +33,8 @@ pub use effects::{
 };
 pub use moss_project_model::MidiEffect;
 mod error;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 mod match_loudness;
 pub use match_loudness::MatchLoudness;
 mod midi_files;

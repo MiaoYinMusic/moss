@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::file_sync::with_full_sync_error;
+#[cfg(target_os = "macos")]
+use crate::project_file;
 use crate::project_file::{REFUSED, links::symlink};
 use crate::project_folder::REFUSED_LOCAL_READ;
 use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
@@ -66,6 +70,26 @@ fn open(path: &Path) -> Editor {
     let (editor, repaired) = Editor::open(path, person(1)).unwrap();
     assert_eq!(repaired, None);
     editor
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_safety_copy_is_synced_when_the_disk_needs_an_ordinary_flush() {
+    let scratch = Scratch::new("safety-copy");
+    let path = scratch.0.join("voice.caf");
+    fs::write(&path, b"voice").unwrap();
+    with_full_sync_error(ErrorKind::Unsupported, || project_file::sync(&path)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"voice");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_is_synced_when_the_disk_needs_an_ordinary_flush() {
+    let scratch = Scratch::new("sync-names");
+    with_full_sync_error(ErrorKind::Unsupported, || {
+        project_file::sync_folder(&scratch.0)
+    })
+    .unwrap();
 }
 
 #[test]

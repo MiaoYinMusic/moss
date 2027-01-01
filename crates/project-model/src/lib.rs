@@ -24,6 +24,8 @@ pub mod demo;
 mod edit;
 mod editor;
 pub mod file_name;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 mod history;
 mod midi_effects;
 mod project_folder;

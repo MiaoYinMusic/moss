@@ -4,6 +4,9 @@ use super::*;
 use std::f64::consts::TAU;
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
+use crate::file_sync::with_full_sync_error;
+
 #[cfg(windows)]
 #[path = "../../test-support/links.rs"]
 mod links;
@@ -153,6 +156,53 @@ fn float_wav_preserves_samples_and_progress_can_cancel() {
     assert!(read > 0 && read < samples.len());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wav_export_uses_an_ordinary_flush_when_needed() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.wav");
+    let samples = [0.25, -0.25];
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        write_wav(&path, &samples, RATE, 2, Format::Float32)
+    })
+    .unwrap();
+    assert_eq!(load(&path).samples.as_ref(), &samples);
+
+    let before = fs::read(&path).unwrap();
+    let failed = with_full_sync_error(io::ErrorKind::StorageFull, || {
+        write_wav(&path, &[0.0; 4], RATE, 2, Format::Float32)
+    });
+    assert!(
+        matches!(failed, Err(MediaError::Io(error)) if error.kind() == io::ErrorKind::StorageFull)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_midi_export_uses_an_ordinary_flush_when_needed() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.mid");
+    let song = midi_file::Song {
+        division: 480,
+        tempos: vec![(0, 500_000)],
+        ..Default::default()
+    };
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        midi_file::write(&path, &song)
+    })
+    .unwrap();
+    assert_eq!(midi_file::read(&path).unwrap(), song);
+
+    let new = tmp.path("new.mid");
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        midi_file::write_new(&new, &song)
+    })
+    .unwrap();
+    assert_eq!(midi_file::read(&new).unwrap(), song);
+}
+
 #[test]
 fn recording_is_complete_before_and_after_finish() {
     let tmp = Temp::new();
@@ -177,6 +227,24 @@ fn recording_is_complete_before_and_after_finish() {
     assert_eq!(finished.samples.as_ref(), samples);
     assert_eq!(peaks, *finished.peaks);
     assert!(Recorder::create(&path, RATE, 2).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_recording_finishes_when_the_disk_needs_an_ordinary_flush() {
+    let tmp = Temp::new();
+    let path = tmp.path("take.caf");
+    let samples = stereo(64);
+    let mut recorder = Recorder::create(&path, RATE, 2).unwrap();
+    recorder.append(&samples).unwrap();
+    let peaks = with_full_sync_error(io::ErrorKind::Unsupported, || recorder.finish()).unwrap();
+    assert_eq!(
+        &fs::read(&path).unwrap()[56..64],
+        &(4 + samples.len() as i64 * 4).to_be_bytes()
+    );
+    let sound = load(&path);
+    assert_eq!(sound.samples.as_ref(), samples.as_slice());
+    assert_eq!(peaks, *sound.peaks);
 }
 
 #[test]
@@ -478,6 +546,19 @@ fn an_m4a_file_has_the_length_the_place_and_the_level() {
     assert!(write_m4a(&missing, &[0.0; 2], RATE, |_| true).is_err());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn an_m4a_export_uses_an_ordinary_flush_when_needed() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.m4a");
+    let samples = music(1_000, RATE);
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        write_m4a(&path, &samples, RATE, |_| true)
+    })
+    .unwrap();
+    assert_eq!(load(&path).samples.len(), samples.len());
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn m4a_is_refused_where_it_cannot_be_written() {
@@ -722,6 +803,19 @@ fn store_hashes_exact_bytes_deduplicates_and_detects_corruption() {
     assert!(store.put_file(&folder).is_err());
     assert!(!store.contains(&Hash([0; 32])));
     assert!(!store.verify(&Hash([0; 32])).unwrap());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_imported_audio_file_is_stored_when_the_disk_needs_an_ordinary_flush() {
+    let tmp = Temp::new();
+    let source = tmp.path("take.wav");
+    write_wav(&source, &stereo(64), RATE, 2, Format::Float32).unwrap();
+    let store = Store::open(tmp.path("files")).unwrap();
+    let hash =
+        with_full_sync_error(io::ErrorKind::Unsupported, || store.put_file(&source)).unwrap();
+    let stored = store.path(&hash).unwrap();
+    assert_eq!(fs::read(stored).unwrap(), fs::read(source).unwrap());
 }
 
 #[test]

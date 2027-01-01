@@ -237,7 +237,8 @@ impl Sharing {
         if let Some(folder) = core.editor.folder()
             && let Some(old) = invite::left_behind(folder)
             && (!is_from_here(core, &old)
-                || local_server::retire(&core.profile, &old.project).is_ok())
+                || (invite::flush(folder).is_ok()
+                    && local_server::retire(&core.profile, &old.project).is_ok()))
         {
             invite::forget_former(folder);
         }

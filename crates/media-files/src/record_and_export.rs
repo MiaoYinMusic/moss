@@ -4,7 +4,7 @@ use std::fs::{File, Metadata};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::{MediaError, Peaks, Pending, check_rate};
+use crate::{MediaError, Peaks, Pending, check_rate, file_sync};
 
 pub(crate) fn validate(samples: &[f32], channels: usize) -> Result<(), MediaError> {
     if channels == 0 || !samples.len().is_multiple_of(channels) {
@@ -132,7 +132,7 @@ impl Recorder {
         self.check_take()?;
         self.file.seek(SeekFrom::Start(56))?;
         self.file.write_all(&self.data_size.to_be_bytes())?;
-        self.file.sync_all()?;
+        file_sync::sync(&self.file)?;
         Ok(self.peaks)
     }
 }
@@ -295,7 +295,7 @@ pub fn write_wav_with(
     }
     out.flush()?;
     drop(out);
-    temp.file.sync_all()?;
+    file_sync::sync(&temp.file)?;
     temp.publish(path)?;
     Ok(clipped)
 }

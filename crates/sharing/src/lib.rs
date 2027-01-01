@@ -10,6 +10,8 @@ mod change_log;
 mod client;
 mod clock_correction;
 mod connection;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 mod files;
 mod history_cut;
 #[cfg(test)]

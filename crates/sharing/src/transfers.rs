@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::wire::{Reply, Request, invalid};
-use crate::{CHUNK_SIZE, Event, Hash, files, hex};
+use crate::{CHUNK_SIZE, Event, Hash, file_sync, files, hex};
 
 const WINDOW: u64 = 8;
 
@@ -902,7 +902,7 @@ fn write_download(
         if let Some(hook) = before_sync {
             hook();
         }
-        part.file.sync_all()?;
+        file_sync::sync(&part.file)?;
         if stop.load(Ordering::Acquire) {
             break;
         }
@@ -1459,6 +1459,53 @@ mod tests {
             }
         }
         assert!(t.request().is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_download_is_published_when_the_disk_needs_an_ordinary_flush() {
+        use crate::file_sync::with_full_sync_error;
+
+        let temp = crate::tests::Temp::new();
+        let hash = Sha256::digest(b"x").into();
+        let path = temp.0.join(hex(&hash));
+        let download = |error| {
+            let (chunks, replies) = mpsc::channel();
+            chunks
+                .send((
+                    Reply::Chunk {
+                        hash,
+                        total: 1,
+                        offset: 0,
+                        bytes: vec![b'x'],
+                    },
+                    1,
+                ))
+                .unwrap();
+            drop(chunks);
+            with_full_sync_error(error, || {
+                write_download(
+                    &temp.0,
+                    hash,
+                    &AtomicBool::new(false),
+                    replies,
+                    |_| Ok(()),
+                    None,
+                    None,
+                )
+            })
+        };
+
+        assert!(matches!(
+            download(io::ErrorKind::StorageFull),
+            Err(error) if error.kind() == io::ErrorKind::StorageFull
+        ));
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+        assert!(matches!(
+            download(io::ErrorKind::Unsupported).unwrap(),
+            Event::FileReady { hash: saved, path: published } if saved == hash && published == path
+        ));
+        assert_eq!(fs::read(path).unwrap(), b"x");
     }
 
     #[test]

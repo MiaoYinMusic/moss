@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use moss_project_model::{ChangeId, Editor, FolderLock, Person, PersonId, SlotId, project_file};
 
-use crate::{FavoritesFile, SessionError, plugin_favorites};
+use crate::{FavoritesFile, SessionError, file_sync, plugin_favorites};
 use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
 
 const MAX_SERVERS: usize = 16;
@@ -482,7 +482,7 @@ impl Profile {
             }
             let mut file = project_file::create_new(&new)?;
             file.write_all(data.encode().as_bytes())?;
-            file.sync_all()?;
+            file_sync::sync(&file)?;
             project_file::replace(&new, &self.folder.join(FILE))
         };
         write().map_err(|error| SessionError::Io("The profile could not be saved", error))
@@ -648,6 +648,20 @@ fn unused_name(folder: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::support::TempFolder;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_profile_keeps_the_server_port_without_a_full_flush() {
+        use crate::file_sync::with_full_sync_error;
+
+        let folder = TempFolder::new("profile");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        with_full_sync_error(io::ErrorKind::Unsupported, || profile.set_server_port(4777)).unwrap();
+        drop(profile);
+
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.server_port(), Some(4777));
+    }
 
     /// It has copies of all open files, until it runs.
     #[test]

@@ -59,6 +59,8 @@ Each Mac merges documents and renders audio locally.
 
 **At the entry point, nobody waits for a place either.** When more than 128 connections have not said yet what they want, the one goes that has been silent for longest. At most 12 invitations and keys are looked up on the disk at once, and none of somebody who has gone meanwhile. Those that the network process passes on have places of their own: 96 through the relay and 128 of the older kind.
 
+On macOS, the server uses ordinary sync for invitations, its log and files when its disk cannot do a full flush. Data can still be in the disk’s cache when the server confirms a write.
+
 ## Who is where
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.
@@ -88,7 +90,7 @@ In Main, People also uses `knows_only_main` to identify the releases that play t
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
 
-**An edit goes out when the disk here has it.** So a power cut takes nothing that the others already have. On an SSD, the first edit after a pause waits a few milliseconds, and those right after it up to a quarter of a second. If the disk has not answered after two seconds, or if somebody begins to play together in a tempo that still waits, the edit goes out all the same, and then a power cut can still take it here. See [Until the disk has the take](recording.md#until-the-disk-has-the-take).
+**An edit waits for the local disk to confirm it.** On an SSD, the first edit after a pause waits a few milliseconds, and those right after it up to a quarter of a second. If the disk has not answered after two seconds, or if somebody begins to play together in a tempo that still waits, the edit goes out all the same. A power cut can still take the edit here if it went out before sync or if the disk only did ordinary sync and still had it in its cache. See [Until the disk has the take](recording.md#until-the-disk-has-the-take).
 
 **Offline edits keep the server’s time.** Edits carry timestamps corrected to the server’s clock, because the later one wins. Each computer keeps the last correction for each server in its settings folder. The project never contains it. Moss applies it from the first edit after opening a project offline and measures again on reconnect. The server’s time goes on while its computer sleeps. If someone sets the clock of that computer, the server follows only after a restart.
 

@@ -1509,6 +1509,48 @@ fn the_place_that_the_project_has_left_is_closed_at_the_next_start() {
     });
 }
 
+#[test]
+fn the_old_invitation_stays_until_the_new_one_can_be_synced() {
+    let mut rig = Rig::new("Anna");
+    let old = moss_sharing::Invite {
+        address: moss_sharing::Address::Local("127.0.0.1:8443".parse().unwrap()),
+        project: [1; 16],
+        secret: [2; 32],
+    };
+    let new = moss_sharing::Invite {
+        address: "relay.moss.test:8443".parse().unwrap(),
+        project: [3; 16],
+        secret: [4; 32],
+    };
+    let former_project = super::local_server::folder_of(rig.profile.folder(), &old.project);
+    fs::create_dir_all(&former_project).unwrap();
+    let key = former_project.join("key");
+    fs::write(&key, old.secret).unwrap();
+
+    let local = rig.song().join("local");
+    let other = rig.folder().join("other");
+    let session: &mut Session = &mut rig;
+    let folder = session.core.editor.folder_mut().unwrap();
+    super::invite::keep_former(folder, &old).unwrap();
+    super::invite::remember(folder, &new).unwrap();
+    // Opening the project read `local` before the new link prevents syncing it.
+    fs::hard_link(&local, &other).unwrap();
+    session.sharing.open(&mut session.core);
+    assert!(key.exists());
+    assert_eq!(
+        super::invite::left_behind(session.core.editor.folder().unwrap()),
+        Some(old)
+    );
+
+    fs::remove_file(other).unwrap();
+    rig.open();
+    assert!(!key.exists());
+    assert_eq!(
+        super::invite::left_behind(rig.core.editor.folder().unwrap()),
+        None
+    );
+}
+
 /// Anna shares from this Mac and has chosen a server. She and Ben have moved the sections at the
 /// same moment. His edit has to go, and his Moss waits with that as long as he records.
 fn crossed(

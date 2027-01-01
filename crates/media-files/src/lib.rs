@@ -4,6 +4,8 @@
 #[cfg_attr(not(target_os = "macos"), path = "decode_audio_linux.rs")]
 mod decode_audio;
 mod file_store;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 pub mod midi_file;
 mod peaks;
 mod record_and_export;

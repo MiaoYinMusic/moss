@@ -1530,6 +1530,36 @@ fn every_change_is_synced_before_anybody_is_told() {
     assert_eq!(log.syncs, 2, "syncs before a new change is confirmed");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_keeps_its_history_without_a_full_flush() {
+    use crate::file_sync::with_full_sync_error;
+    use io::ErrorKind::{StorageFull, Unsupported};
+
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let mut log = with_full_sync_error(Unsupported, || change_log::Log::open(&path)).unwrap();
+    let batch = [change(1)];
+    let failed = with_full_sync_error(StorageFull, || log.append(&batch));
+    assert_eq!(failed.unwrap_err().kind(), StorageFull);
+    assert_eq!(log.count(), 0);
+    assert_eq!(
+        with_full_sync_error(Unsupported, || log.append(&batch)).unwrap(),
+        [1]
+    );
+    drop(log);
+
+    let saved = fs::read(&path).unwrap();
+    let tail = [0; 3];
+    let mut damaged = saved.clone();
+    damaged.extend(tail);
+    fs::write(&path, damaged).unwrap();
+    let reopened = with_full_sync_error(Unsupported, || change_log::Log::open(&path)).unwrap();
+    assert_eq!(reopened.count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    assert_eq!(fs::read(path.with_extension("damaged-1")).unwrap(), tail);
+}
+
 #[test]
 fn repeated_greetings_and_shutdown_with_an_incomplete_hello() {
     let temp = Temp::new();
@@ -1727,6 +1757,30 @@ fn cancelled_verification_leaves_the_partial_upload_for_restart() {
         store.put(hash, 5, 5, vec![], &OPEN).unwrap(),
         Reply::Uploaded(_)
     ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_upload_is_published_when_the_disk_needs_an_ordinary_flush() {
+    use crate::file_sync::with_full_sync_error;
+    use io::ErrorKind::{StorageFull, Unsupported};
+
+    let temp = Temp::new();
+    let store = files::Store::new(temp.0.clone(), Arc::new(AtomicBool::new(false)));
+    let hash = Sha256::digest(b"audio").into();
+    let failed = with_full_sync_error(StorageFull, || {
+        store.put(hash, 5, 0, b"audio".to_vec(), &OPEN)
+    });
+    assert_eq!(failed.unwrap_err().kind(), StorageFull);
+    assert!(!store.exists(hash).unwrap());
+    let offered = store.offer(hash, 5, &OPEN).unwrap();
+    assert!(matches!(offered, Reply::Resume(saved, 5) if saved == hash));
+    let resumed = with_full_sync_error(Unsupported, || store.put(hash, 5, 5, Vec::new(), &OPEN));
+    assert!(matches!(
+        resumed.unwrap(),
+        Reply::Uploaded(saved) if saved == hash
+    ));
+    assert_eq!(fs::read(temp.0.join(hex(&hash))).unwrap(), b"audio");
 }
 
 #[test]

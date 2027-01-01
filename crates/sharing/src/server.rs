@@ -18,8 +18,8 @@ use crate::storage_limits::{self, Purpose, StorageLimits};
 use crate::voice_chat;
 use crate::wire::{self, BAD_INVITE, Hello, Reply, Request, invalid};
 use crate::{
-    Id, ListedSession, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, PlaybackCommand, files, hex,
-    valid_listing,
+    Id, ListedSession, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, PlaybackCommand, file_sync, files,
+    hex, valid_listing,
 };
 
 const QUEUE: usize = 128;
@@ -373,11 +373,19 @@ impl Drop for ClosedProject {
 /// As [`ClosedProject::retire`], in the folder of a server that does not run.
 pub fn retire_project(root: &Path, project: Id) -> io::Result<()> {
     let folder = root.join(hex(&project));
+    let moved = folder.join("key.moved");
     // Without its key, nobody can join it or claim its files.
-    match fs::rename(folder.join("key"), folder.join("key.moved")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result.and_then(|()| storage_limits::sync_folder(&folder)),
+    match fs::rename(folder.join("key"), &moved) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // A previous attempt may have renamed the key before directory sync failed.
+            if !moved.try_exists()? {
+                return Ok(());
+            }
+        }
+        Err(e) => return Err(e),
     }
+    storage_limits::sync_folder(&folder)
 }
 
 impl Drop for Server {
@@ -694,7 +702,7 @@ impl ProjectSlot {
             let temp = folder.join("key.tmp");
             let mut file = File::create(&temp)?;
             space.grow(key.len() as u64, None, || file.write_all(&key))?;
-            file.sync_all()?;
+            file_sync::sync(&file)?;
             space.publish(&temp, &path)?;
             *cached = Some(key);
         }
@@ -972,7 +980,7 @@ fn write_listing(
     let mut file = options.open(&temp)?;
     let result = space
         .grow(bytes.len() as u64, None, || file.write_all(&bytes))
-        .and_then(|_| file.sync_all())
+        .and_then(|_| file_sync::sync(&file))
         .and_then(|_| space.replace_listing(&path, Some(&temp)));
     if result.is_err() {
         let _ = space.replace_listing(&temp, None);
@@ -1984,6 +1992,43 @@ mod tests {
             },
             seen: 0,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_saves_and_retires_an_invitation_without_a_full_flush() {
+        use crate::file_sync::with_full_sync_error;
+        use io::ErrorKind::{StorageFull, Unsupported};
+
+        let temp = crate::tests::Temp::new();
+        let hello = hello();
+        let folder = temp.0.join(hex(&hello.project));
+        let slot = ProjectSlot::default();
+        let space = StorageLimits::default();
+        let authorize = || slot.authorize(&folder, &space, &hello, || Ok(()));
+        assert_eq!(
+            with_full_sync_error(StorageFull, authorize).unwrap_err().kind(),
+            StorageFull
+        );
+        assert!(!folder.join("key").exists());
+        assert!(with_full_sync_error(Unsupported, authorize).unwrap());
+
+        with_full_sync_error(Unsupported, || {
+            write_listing(&folder, &space, &hello.secret, Some("Song"))
+        })
+        .unwrap();
+        assert_eq!(read_listing(&folder).unwrap().unwrap().1, "Song");
+
+        let retire = || retire_project(&temp.0, hello.project);
+        for _ in 0..2 {
+            assert_eq!(
+                with_full_sync_error(StorageFull, retire).unwrap_err().kind(),
+                StorageFull
+            );
+            assert!(folder.join("key.moved").exists());
+        }
+        with_full_sync_error(Unsupported, retire).unwrap();
+        assert!(!folder.join("key").exists());
     }
 
     #[test]

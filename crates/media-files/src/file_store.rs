@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use sha2::{Digest, Sha256};
 
-use crate::{MediaError, Pending};
+use crate::{MediaError, Pending, file_sync};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Hash(pub [u8; 32]);
@@ -171,7 +171,7 @@ impl Store {
     }
 
     fn publish(&self, temp: Pending, hash: Hash, ext: &str) -> Result<(), MediaError> {
-        temp.file.sync_all()?;
+        file_sync::sync(&temp.file)?;
         // Serialize just the final lookup and rename. Identical bytes may
         // arrive concurrently with different extensions. A crash releases
         // the advisory lock when the kernel closes this descriptor.

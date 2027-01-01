@@ -1,7 +1,7 @@
-//! The safety copy of a take goes when the disk has confirmed that the take is in the song. So
-//! a power cut never takes both. In a shared song, all other edits wait for that, too, before the
-//! others get them, so that a power cut takes nothing here that they have. But they do not wait
-//! longer than two seconds, nor when somebody begins to play in a new tempo.
+//! The safety copy of a take goes when the disk has confirmed that the take is in the song. On a
+//! disk that only supports ordinary sync, a power cut can still take what is in the disk's cache.
+//! In a shared song, all other edits also wait for the disk before the others get them. They wait
+//! up to two seconds, or until somebody begins to play in a new tempo.
 //!
 //! A thread waits for that, and about once a second also for the copies of a recording that runs.
 //! What is written to that disk meanwhile waits, too, for the rest of it, also an edit or Stop:
