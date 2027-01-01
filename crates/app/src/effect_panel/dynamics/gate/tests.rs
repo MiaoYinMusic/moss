@@ -506,7 +506,11 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
     }
     let (start, _, notice_width, _) = notice_frame(LAYOUT);
     let state_width = reduction_frame(LAYOUT).0 - 8. - (start + notice_width);
-    for word in [t!("Open" as gate), t!("Closed" as gate), t!("Ducking" as gate)] {
+    for word in [
+        t!("Open" as gate),
+        t!("Closed" as gate),
+        t!("Ducking" as gate),
+    ] {
         fits(width(word, 15.), state_width, word);
     }
     let notice = width(t!("Everyone hears the detector"), 11.) + 50.;
