@@ -128,7 +128,7 @@ impl Waves {
         view: &ZoneView,
         wide: f32,
     ) -> Option<Columns> {
-        let peaks = view.peaks.as_ref()?;
+        let (peaks, samples) = view.peaks.as_ref().zip(view.samples.as_ref())?;
         if !matches!(view.state, FileState::Ready | FileState::OnDisk) {
             return None;
         }
@@ -156,19 +156,30 @@ impl Waves {
             return Some(known.clone());
         }
         let level = peaks.level_for(length / count / 4);
-        // No block over the end, because the next hit of the same file may begin there.
+        // A block that lies over an end has a part of the next or the last hit of the file in it,
+        // so there the samples themselves say how loud it is.
         let block = peaks.block(level);
-        let seen = if end < peaks.frames() {
+        let first = start.next_multiple_of(block);
+        let last = if end < peaks.frames() {
             end / block * block
         } else {
             end
         };
+        let one_by_one = |a: usize, b: usize| {
+            let samples = samples.get(2 * a..2 * b).unwrap_or_default();
+            samples.iter().fold(0_f32, |most, it| most.max(it.abs()))
+        };
         let mut values: Vec<_> = (0..count)
             .map(|i| {
                 let a = start + length * i / count;
-                let b = (start + length * (i + 1) / count).min(seen);
-                let (lo, hi) = peaks.range(level, a..b.max(a + 1).min(end));
-                (-lo).max(hi)
+                let b = start + length * (i + 1) / count;
+                let (from, to) = (a.max(first), b.min(last));
+                if from >= to {
+                    return one_by_one(a, b);
+                }
+                let (lo, hi) = peaks.range(level, from..to);
+                let edges = one_by_one(a, from).max(one_by_one(to, b));
+                (-lo).max(hi).max(edges)
             })
             .collect();
         let loudest = values.iter().copied().fold(0., f32::max);

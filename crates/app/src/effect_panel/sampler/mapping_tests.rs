@@ -581,6 +581,37 @@ fn a_zone_shows_nothing_of_its_neighbour_in_the_same_file(cx: &mut TestAppContex
     }
 }
 
+/// Peaks stand for 256 frames or more, and a hit beside a zone can lie in the same ones.
+#[gpui::test]
+fn a_silent_zone_shows_no_hit_that_lies_beside_it(cx: &mut TestAppContext) {
+    use moss_project_session::Peaks;
+    let (stand, _) = open_map(cx, LARGE, example::kit, 7);
+    let mut view = stand.data.zones[0].clone();
+    for (hit, zone) in [
+        (90, 100..200),
+        (210, 100..200),
+        (990, 1_000..9_000),
+        (9_010, 1_000..9_000),
+    ] {
+        let mut samples = vec![0.; 2 * 20_000];
+        samples[2 * hit] = 1.;
+        let mut peaks = Peaks::new();
+        peaks.append(&samples).unwrap();
+        view.samples = Some(samples.into());
+        view.peaks = Some(Arc::new(peaks));
+        (view.zone.start, view.zone.end) = (zone.start, zone.end);
+        for wide in [8., 60.] {
+            let wave = art::Waves::default().of(&view, wide).unwrap().values;
+            assert!(wave.iter().all(|it| *it == 0.), "{hit} at {wide}: {wave:?}");
+        }
+        // A hit inside is seen, also in the same block.
+        view.zone.start = hit as u64 - 10;
+        view.zone.end = zone.end.max(hit as u64 + 10);
+        let wave = art::Waves::default().of(&view, 8.).unwrap().values;
+        assert!(wave.contains(&1.), "{hit}: {wave:?}");
+    }
+}
+
 fn fade_lines(stand: &Stand, cx: &VisualTestContext, picture_at: usize) -> Vec<drawing::Shape> {
     let ink: gpui::Background = look::signal(true, 0xabc698).into();
     picture(stand, cx, picture_at)
