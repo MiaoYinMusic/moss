@@ -32,3 +32,15 @@ pub(in crate::effect_panel) fn say_off(note: &mut Note, off: f64, value: f64) {
     }
     note.typed = Some(Rc::new(move |text| is_off(text.trim()).then_some(off)));
 }
+
+/// The lowest level of a Gain is silence, which can also be typed.
+pub(in crate::effect_panel) fn say_silence(note: &mut Note, value: f64) {
+    if value == -96. {
+        note.says = Some(t!("{db} dB", db = "−∞"));
+    }
+    note.typed = Some(Rc::new(|text| {
+        let text = text.trim().to_ascii_lowercase();
+        let text = text.strip_suffix("db").unwrap_or(&text).trim_end();
+        matches!(text, "-inf" | "−inf" | "-∞" | "−∞").then_some(-96.)
+    }));
+}

@@ -1787,6 +1787,9 @@ msgstr "珊瑚色"
 msgid "Correct Pitch"
 msgstr "修正音高"
 
+msgid "Correlation"
+msgstr "相关性"
+
 msgid "Could not establish TLS with {host}. The local network may be blocking the connection. Check the network and server address."
 msgstr "无法与 {host} 建立 TLS 连接。本地网络可能阻止了连接。请检查网络和服务器地址。"
 
@@ -3053,6 +3056,9 @@ msgctxt "preset"
 msgid "Gentle Top"
 msgstr "柔和上限"
 
+msgid "Gets quieter in mono"
+msgstr "单声道播放时音量会变小"
+
 msgid "Getting the last settings of the plug-ins…"
 msgstr "正在获取插件的最后设置…"
 
@@ -3228,6 +3234,9 @@ msgstr "和声小调"
 msgctxt "preset"
 msgid "Harp Sweep"
 msgstr "竖琴扫弦"
+
+msgid "Has no effect in Mono"
+msgstr "单声道时不起作用"
 
 msgctxt "preset"
 msgid "Hat Doubles"
@@ -3573,8 +3582,14 @@ msgstr "参数值无效"
 msgid "Invalid settings"
 msgstr "设置无效"
 
+msgid "Invert L"
+msgstr "反转左声道"
+
 msgid "Invert Left"
 msgstr "反转左声道"
+
+msgid "Invert R"
+msgstr "反转右声道"
 
 msgid "Invert Right"
 msgstr "反转右声道"
@@ -5195,6 +5210,9 @@ msgstr "需要处理"
 msgid "Needs a newer Moss"
 msgstr "需要更高版本的 Moss"
 
+msgid "Needs both channels"
+msgstr "需要两个声道"
+
 msgid "Network"
 msgstr "网络"
 
@@ -6119,6 +6137,9 @@ msgstr "已暂停   {done} / {total} 个插件包"
 
 msgid "Peak"
 msgstr "峰值"
+
+msgid "Peak Change"
+msgstr "峰值变化"
 
 msgid "Pedal Hat"
 msgstr "踏板踏钹"

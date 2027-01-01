@@ -366,3 +366,32 @@ pub(in crate::effect_panel) fn voice(frame: i64) -> [f32; 2] {
     let all = words.fold([breath; 2], |sum, x| [sum[0] + x[0], sum[1] + x[1]]);
     all.map(|x| x as f32)
 }
+
+/// Two plucked sounds with a common middle and a little more level on the left.
+#[cfg(feature = "capture")]
+pub(super) fn guitars(frame: i64) -> [f32; 2] {
+    const PARTIALS: [f64; 12] = [6., 3., 9., 4., 18., 25., 35., 49., 68., 95., 129., 181.];
+    const PERIOD: usize = 2048;
+    static BLOCK: std::sync::OnceLock<[[f32; 2]; PERIOD]> = std::sync::OnceLock::new();
+    let block = BLOCK.get_or_init(|| {
+        let samples: [[f64; 2]; PERIOD] = std::array::from_fn(|frame| {
+            let turn = std::f64::consts::TAU * frame as f64 / PERIOD as f64;
+            let mut pair = [0.; 2];
+            for (i, partial) in PARTIALS.into_iter().enumerate() {
+                let phase = (i * i) as f64 * 1.7;
+                let amplitude = 0.91_f64.powi((i / 2) as i32);
+                pair[i % 2] += amplitude * (turn * partial + phase).sin();
+            }
+            let [mid, side] = pair;
+            let side = 0.464 * side;
+            [mid - side, mid + side]
+        });
+        let most = samples.iter().fold([0_f64; 2], |[l, r], &[a, b]| {
+            [l.max(a.abs()), r.max(b.abs())]
+        });
+        let gain = fall(0., -1.8, 0.);
+        let trim = [gain / most[0], 0.94 * gain / most[1]];
+        samples.map(|[l, r]| [(l * trim[0]) as f32, (r * trim[1]) as f32])
+    });
+    block[frame.rem_euclid(PERIOD as i64) as usize]
+}
