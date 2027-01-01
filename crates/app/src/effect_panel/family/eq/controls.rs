@@ -309,6 +309,10 @@ fn solo_switch(panel: &Panel, cx: &Context<Panel>) -> gpui::Stateful<Div> {
         .when_some(why, |face, why| face.tooltip(widgets::tip(why)));
     panel.pressed(face, key, cx, |panel, _, _, cx| {
         panel.solo = !panel.solo && live::solo_refusal(panel, cx).is_none();
+        if panel.solo {
+            let slot = panel.data.slot;
+            cx.emit(PanelEvent::Solo { slot });
+        }
         cx.notify();
     })
 }

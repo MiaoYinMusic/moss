@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use gpui::{App, AppContext, Entity};
-use moss_effects::{EqBand, EqType, Loudness};
+use moss_effects::Loudness;
 use moss_project_model::{
     Automated, Bars, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
 };
@@ -110,11 +110,7 @@ pub struct Effects {
 
 enum ListeningJob {
     MatchLoudness(MatchLoudness),
-    ThresholdFromSound {
-        job: ThresholdFromSound,
-        band: u16,
-        kind: Option<EqType>,
-    },
+    ThresholdFromSound(ThresholdFromSound),
 }
 
 impl ListeningJob {
@@ -122,26 +118,17 @@ impl ListeningJob {
     fn heard(&self) -> Listening {
         let (progress, all) = match self {
             Self::MatchLoudness(job) => (job.progress(), MatchLoudness::SECONDS),
-            Self::ThresholdFromSound { job, .. } => (job.progress(), ThresholdFromSound::SECONDS),
+            Self::ThresholdFromSound(job) => (job.progress(), ThresholdFromSound::SECONDS),
         };
         Listening::Heard((progress * f32::from(all)) as u8, all)
     }
 
-    fn poll(&mut self, session: &mut Session, slot: SlotId) -> Option<Result<(), SessionError>> {
+    fn poll(&mut self, session: &mut Session) -> Option<Result<(), SessionError>> {
         match self {
             Self::MatchLoudness(job) => job.poll(session).map(|result| result.map(drop)),
-            Self::ThresholdFromSound { job, band, kind } => {
-                if eq_kind(session, slot, *band) != *kind {
-                    return Some(Ok(()));
-                }
-                job.poll(session).map(|result| result.map(drop))
-            }
+            Self::ThresholdFromSound(job) => job.poll(session).map(|result| result.map(drop)),
         }
     }
-}
-
-fn eq_kind(session: &Session, slot: SlotId, band: u16) -> Option<EqType> {
-    session.knob(slot, EqBand::of(band).kind).map(EqType::of)
 }
 
 impl Effects {
@@ -277,13 +264,8 @@ impl Effects {
 
     /// Starts Set from Sound for the chosen band.
     pub fn set_threshold(&mut self, session: &Session, slot: SlotId, band: u16, cx: &mut App) {
-        let job = ThresholdFromSound::start(session, slot, band, None).map(|job| {
-            ListeningJob::ThresholdFromSound {
-                job,
-                band,
-                kind: eq_kind(session, slot, band),
-            }
-        });
+        let job = ThresholdFromSound::start(session, slot, band, None)
+            .map(ListeningJob::ThresholdFromSound);
         self.start_listening(slot, job, cx);
     }
 
@@ -320,7 +302,7 @@ impl Effects {
             if !panels.read(cx).is_open(slot.raw()) {
                 return false;
             }
-            let result = job.poll(session, slot);
+            let result = job.poll(session);
             let shown = match &result {
                 None => Some(job.heard()),
                 Some(result) => result.as_ref().err().map(failed),
@@ -364,6 +346,7 @@ impl Effects {
             | PanelEvent::LetGo { .. }
             | PanelEvent::Undraw
             | PanelEvent::Bypass { .. }
+            | PanelEvent::Solo { .. }
             | PanelEvent::RestartLoudness { .. }
             | PanelEvent::MatchLoudness { .. }
             | PanelEvent::SetThreshold { .. }

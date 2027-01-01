@@ -4,6 +4,7 @@ use moss_effects::{Effect, EqBand, EqChannels, EqCurve, EqType};
 use moss_project_model::{Automated, ChangeId, EditError, Editor, Project, Slot, SlotId};
 
 use crate::effects::effect_of;
+use crate::match_loudness::Grip;
 use crate::session::job_edit;
 use crate::{AgentEdit, SAMPLE_RATE, Session, SessionError};
 
@@ -170,8 +171,26 @@ pub struct ThresholdFromSound {
     loudest: Option<f32>,
     /// Where the song was at the last call, and what has played since the first one, in frames.
     at: f64,
+    seeks: u64,
     played: f64,
+    grip: Option<Grip>,
     by: Option<AgentEdit>,
+}
+
+/// What a band hears and how far that moves it. 2 is Amount.
+fn grip(session: &Session, slot: SlotId, band: u16) -> Option<Grip> {
+    let ids = EqBand::of(band);
+    let ids = [
+        ids.on,
+        ids.kind,
+        ids.frequency,
+        ids.q,
+        ids.channels,
+        ids.range,
+        2,
+    ];
+    let knobs = Effect::Eq.parameters().iter();
+    Grip::of(session, slot, knobs.filter(|knob| ids.contains(&knob.id)))
 }
 
 impl ThresholdFromSound {
@@ -197,7 +216,9 @@ impl ThresholdFromSound {
             alternative: session.core.editor.alternative(),
             loudest: None,
             at: place(session),
+            seeks: session.core.engine.seeks(),
             played: 0.0,
+            grip: grip(session, slot, band),
             by,
         })
     }
@@ -248,20 +269,30 @@ impl ThresholdFromSound {
                 "You switched alternatives while the EQ was listening. Set the Threshold again in this alternative.",
             )));
         }
+        let range = match Self::range(session, self.slot, self.band) {
+            Ok(range) => range,
+            Err(error) => return Some(Err(error)),
+        };
+        // What it has heard of other settings would be wrong for these.
+        if grip(session, self.slot, self.band) != self.grip {
+            return Some(Err(SessionError::say(
+                "Somebody changed the band while it listened. Set the Threshold again.",
+            )));
+        }
         let at = place(session);
-        // A cycle goes back.
-        self.played += (at - self.at).max(0.0);
+        let seeks = session.core.engine.seeks();
+        // A seek plays nothing between the two positions. A cycle goes back.
+        if seeks == self.seeks {
+            self.played += (at - self.at).max(0.0);
+        }
         self.at = at;
+        self.seeks = seeks;
         if let Some(level) = session.loudest_in_band(self.slot, self.band) {
             self.loudest = Some(self.loudest.map_or(level, |loudest| loudest.max(level)));
         }
         if self.progress() < 1.0 && session.transport().playing {
             return None;
         }
-        let range = match Self::range(session, self.slot, self.band) {
-            Ok(range) => range,
-            Err(error) => return Some(Err(error)),
-        };
         let Some(loudest) = self.loudest else {
             return Some(Err(SessionError::say(
                 "The band has heard nothing. Play a part with sound, while the EQ is on and its track is not frozen.",

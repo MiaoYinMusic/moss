@@ -234,6 +234,10 @@ pub enum PanelEvent {
     MatchLoudness {
         slot: u128,
     },
+    /// An EQ plays its chosen band alone now.
+    Solo {
+        slot: u128,
+    },
     /// An EQ listens to a band's detector to set its Threshold.
     SetThreshold {
         slot: u128,
@@ -354,8 +358,10 @@ impl Panels {
         let left = left.map(|(_, left)| left).unwrap_or_default();
         let panel = cx.new(|cx| Panel::new(data, left, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
-            if let PanelEvent::Close { slot } = *event {
-                this.close(slot, cx);
+            match *event {
+                PanelEvent::Close { slot } => this.close(slot, cx),
+                PanelEvent::Solo { slot } => this.end_solo_besides(slot, cx),
+                _ => {}
             }
             cx.emit(event.clone());
         })
@@ -661,7 +667,18 @@ impl Panels {
         }
     }
 
-    /// Every window that asks to hear a band alone, even behind other windows.
+    /// Of two bands of two devices, one behind the other, often nothing would be left.
+    fn end_solo_besides(&self, slot: u128, cx: &mut App) {
+        for f in self.stack.iter().filter(|f| f.slot != slot) {
+            f.panel.update(cx, |p, cx| {
+                if std::mem::take(&mut p.solo) {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// The window that asks to hear a band alone, even behind other windows.
     pub fn solo_bands(&self, cx: &App) -> BTreeMap<u128, u16> {
         self.stack
             .iter()

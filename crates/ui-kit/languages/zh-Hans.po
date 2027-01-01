@@ -7933,6 +7933,9 @@ msgstr "某人"
 msgid "Somebody changed the Compressor while it listened. Match the loudness again."
 msgstr "有人在 Compressor 聆听时改了它的设置。请重新匹配响度。"
 
+msgid "Somebody changed the band while it listened. Set the Threshold again."
+msgstr "聆听时有人改动了这个频段。请重新设定阈值。"
+
 msgid "Somebody else has edited the song at the same moment as you, and Moss could not put both together: {error}. Check that the music is where it belongs."
 msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{error}。请检查音乐是否在正确的位置。"
 

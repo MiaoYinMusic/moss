@@ -95,10 +95,12 @@ impl<'a> Song<'a> {
         let samples = self.rig.advance(millis);
         // Only the part after the engine's crossfade counts.
         samples
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .skip(samples.len() / 4)
-            .fold([0.; 2], |[left, right], sample| {
-                [left.max(sample[0].abs()), right.max(sample[1].abs())]
+            .fold([0.; 2], |[a, b], [left, right]| {
+                [a.max(left.abs()), b.max(right.abs())]
             })
     }
 
@@ -384,7 +386,65 @@ fn a_preset_ends_the_listening(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn another_band_or_type_ends_the_listening_without_a_word(cx: &mut TestAppContext) {
+fn a_band_that_hears_something_else_is_to_listen_again(cx: &mut TestAppContext) {
+    let mut song = Song::new(-6., cx);
+    let before = song.thresholds();
+    for (id, value) in [
+        (FIFTH.kind, f64::from(EqType::LowShelf as u8)),
+        (FIFTH.frequency, 3000.),
+    ] {
+        song.starts_listening();
+        song.hear(5);
+        song.turn(id, value);
+        let history = song.history();
+        let why = t!("Somebody changed the band while it listened. Set the Threshold again.");
+        assert!(song.said().contains(why));
+        song.hear(32);
+        assert_eq!((song.thresholds(), song.history()), (before, history));
+        song.rig.click_and_draw("listening");
+    }
+}
+
+#[gpui::test]
+fn what_a_seek_leaves_out_has_not_been_heard(cx: &mut TestAppContext) {
+    let mut song = Song::new(-6., cx);
+    let before = song.thresholds();
+    song.starts_listening();
+    song.hear(5);
+    song.rig
+        .document
+        .update(song.rig.cx, |w, _| w.session_mut().seek(8 * BAR));
+    song.hear(5);
+    assert!(song.said().contains("/ 3 s"));
+    assert_eq!(song.thresholds(), before);
+    song.hear(28);
+    song.is_idle();
+    assert_ne!(song.thresholds(), before);
+}
+
+#[gpui::test]
+fn a_solo_ends_that_of_another_eq(cx: &mut TestAppContext) {
+    let mut song = Song::new(0., cx);
+    song.solo();
+    let first = song.eq;
+    song.eq = song.rig.document.update(song.rig.cx, |w, cx| {
+        w.change(cx, |s| {
+            let track = s.project().slot(first).unwrap().track;
+            s.insert_effect(track, Effect::Eq, None)
+        })
+        .unwrap()
+    });
+    song.open();
+    song.rig.click_and_draw("band-7");
+    song.rig.click_and_draw("solo");
+    song.frame();
+    let alone = song.rig.shell(|shell| shell.effects.panels.clone());
+    let alone = song.rig.cx.read(|cx| alone.read(cx).solo_bands(cx));
+    assert_eq!(alone, [(song.eq.raw(), 7)].into());
+}
+
+#[gpui::test]
+fn another_band_ends_the_listening_without_a_word(cx: &mut TestAppContext) {
     let mut song = Song::new(-6., cx);
     let before = song.thresholds();
     song.starts_listening();
@@ -393,15 +453,6 @@ fn another_band_or_type_ends_the_listening_without_a_word(cx: &mut TestAppContex
     song.is_idle();
     song.hear(32);
     assert_eq!(song.thresholds(), before);
-
-    song.starts_listening();
-    song.hear(5);
-    song.turn(FOURTH.kind, f64::from(EqType::LowShelf as u8));
-    song.is_idle();
-    let history = song.history();
-    song.hear(32);
-    song.is_idle();
-    assert_eq!((song.thresholds(), song.history()), (before, history));
 
     song.turn(FOURTH.range, 0.);
     song.rig.click_and_draw("set-from-sound");
