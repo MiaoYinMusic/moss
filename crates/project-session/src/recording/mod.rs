@@ -118,7 +118,7 @@ pub(crate) struct Recording {
     is_unheard: bool,
     /// The selected track, if the user was told that it is frozen.
     told_frozen: Option<TrackId>,
-    was_playing: bool,
+    stops: u64,
 
     monitor: input_monitoring::Monitoring,
     input: Option<AudioInput>,
@@ -294,9 +294,9 @@ impl Recording {
     /// Hands what was played since the last time to the recording. Call it before the
     /// transport stops: what is down then is let go.
     pub fn hear(&mut self, core: &Core) {
-        let was_playing = std::mem::replace(&mut self.was_playing, core.transport.playing);
-        if was_playing && !core.transport.playing {
-            self.release_keys();
+        if self.stops != core.stops {
+            self.stops = core.stops;
+            self.hands.values_mut().for_each(HeldMidiInput::let_go);
         }
         let heard = core.engine.heard_at(core.engine.host_time());
         if !self.waits_for_punch(core, heard) {
@@ -332,10 +332,6 @@ impl Recording {
         // The note beside a voice is written again whenever the music jumps.
         let audio = (audio.iter()).flat_map(|take| [note_of(&take.path), take.path.clone()]);
         self.copies.sync(core, notes.chain(audio).collect());
-    }
-
-    pub fn release_keys(&mut self) {
-        self.hands.values_mut().for_each(HeldMidiInput::let_go);
     }
 
     /// One bit for each key.
@@ -1910,7 +1906,7 @@ impl Recording {
             self.input = None;
         }
         // From here on it can take long, and nobody could stop the music.
-        core.engine.stop();
+        core.stop_engine();
     }
 
     /// The project closes. Ends the recording and the music, and waits for the file of the

@@ -70,6 +70,8 @@ pub(super) struct SharedPlayback {
     start: Option<Start>,
     /// Only the latest command matters. The server can drop earlier echoes.
     pending: Option<Pending>,
+    /// An echo of a cancelled Play can still arrive after Stop times out.
+    cancelled_play: Option<i64>,
     /// Since when the position or the tempo here is another one.
     wrong_since: Option<Instant>,
     /// The tempo that somebody else has set. They tell the room about it.
@@ -245,6 +247,11 @@ impl SharedPlayback {
     }
 
     pub fn stop(&mut self, core: &mut Core, client: Option<&Client>) -> bool {
+        if let Some(pending) = &self.pending
+            && pending.play.is_some()
+        {
+            self.cancelled_play = Some(pending.server_time_us);
+        }
         let here = core.engine.playhead().max(0.0).round() as Ticks;
         let is_told = self.tell(core, client, false, here);
         if is_told {
@@ -397,6 +404,9 @@ impl SharedPlayback {
     /// The last command, however old, which the server repeats to whoever connects before it says
     /// who is there. Nobody starts for it before [`Self::decide`].
     pub fn handle_repeated(&mut self, core: &mut Core, client: &Client, command: Command) {
+        if self.is_cancelled_play(core, &command) {
+            return;
+        }
         let has_to_wait = match core.transport.playing {
             // Who has been in the room before goes where it has gone meanwhile.
             true => self.is_undecided && !self.is_in_step,
@@ -417,7 +427,7 @@ impl SharedPlayback {
     pub fn handle(&mut self, core: &mut Core, client: &Client, command: Command) {
         // After an interruption, the server repeats the last one. Meanwhile I may
         // have stopped, for example.
-        if self.command == Some(command) {
+        if self.command == Some(command) || self.is_cancelled_play(core, &command) {
             return;
         }
         if command.playing
@@ -448,6 +458,12 @@ impl SharedPlayback {
         if self.is_following && !core.transport.recording {
             self.obey(core, client.server_time_us(), old);
         }
+    }
+
+    fn is_cancelled_play(&self, core: &Core, command: &Command) -> bool {
+        command.playing
+            && self.cancelled_play == Some(command.server_time_us)
+            && PersonId::from_bytes(command.controller) == core.editor.me()
     }
 
     /// `old` is the command that was followed until now.
@@ -867,6 +883,22 @@ mod tests {
         assert!(session.listening().is_none());
         assert!(session.play_file(file, 0).is_err());
         assert!(session.transport().playing);
+    }
+
+    #[test]
+    fn a_play_echo_after_stop_times_out_does_not_restart_playback() {
+        let mut rig = connected();
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        session.play_from(ticks(8.));
+        let play = my_answer(session, true);
+        session.stop();
+        let room = &mut session.sharing.room;
+        room.pending.as_mut().unwrap().until = Instant::now();
+        room.tick(&mut session.core, None, false);
+        assert!(room.pending.is_none());
+        hear(session, Event::Room(play));
+        assert!(!session.transport().playing);
     }
 
     #[test]

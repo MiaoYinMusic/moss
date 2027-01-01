@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::action_context::{ActionContext, Pointing};
-use crate::collaborator_changes::with_sharing;
+use crate::collaborator_changes::{ANSWER_OVERHEAD_BYTES, with_sharing};
 use crate::jobs::{Jobs, Local, Work};
 use crate::list_numbers::{ListNumbers, Numbering};
 use crate::queries::{StepNumber, is_step, person};
@@ -24,6 +24,10 @@ use crate::{Problem, actions};
 
 /// More than this is no plan but a mistake.
 const MOST_ACTIONS: usize = 500;
+/// Leave room for the envelope and for what others did.
+const ANSWER_REPORT_BYTES: usize = crate::MAX_ANSWER_BYTES - ANSWER_OVERHEAD_BYTES;
+/// Enough for a short status once the edits have already been committed.
+const LOCAL_REPORT_BYTES: usize = 128;
 /// Answers that are kept for a request that comes a second time.
 const REMEMBERED: usize = 100;
 /// What an undo in part names of what it left.
@@ -73,7 +77,12 @@ impl Last {
 
     /// The edits are made by now, so `done` tells what goes wrong. The first failure is
     /// the end, because the rest builds on it.
-    fn run(self, jobs: &Jobs, session: &mut Session, names: &mut ShortIds, done: &mut Value) {
+    fn run(
+        self,
+        done: &mut Value,
+        mut answer_bytes: usize,
+        mut prepare: impl FnMut(&[TrackId], Local, &mut Value) -> Result<(), Problem>,
+    ) {
         let mut failed = None;
         for (at, tracks, local) in self.0 {
             let report = &mut done[at];
@@ -81,14 +90,65 @@ impl Last {
                 Some(number) => Err(Problem::new(format!(
                     "not done, because action {number} has failed"
                 ))),
-                None => jobs.prepare(session, &tracks, local, names, report),
+                None => prepare(&tracks, local, report),
             };
             if let Err(problem) = result {
                 report["error"] = json!(problem.text);
                 failed.get_or_insert(at + 1);
             }
+            answer_bytes -= LOCAL_REPORT_BYTES;
+            let size = report.to_string().len() + 1;
+            if answer_bytes + size <= ANSWER_REPORT_BYTES {
+                answer_bytes += size;
+            } else {
+                *report = json!({"local":true,"truncated":true});
+                if failed.is_some() {
+                    report["error"] =
+                        json!("Could not prepare the tracks. Read their current settings.");
+                }
+                answer_bytes += report.to_string().len() + 1;
+            }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn large_local_reports_leave_room_for_the_step_and_other_results() {
+    let mut answer = json!({
+        "step":7,"done":[{"track":"t1"},{"local":true},{"local":true},{"local":true}]
+    });
+    let mut last = Last::default();
+    for at in 1..=3 {
+        last.0.push((
+            at,
+            Vec::new(),
+            Local::Arm {
+                on: true,
+                linked: true,
+            },
+        ));
+    }
+    let used = ANSWER_REPORT_BYTES - 64;
+    let moved: Vec<_> = (3..23)
+        .map(|n| json!({"track":format!("t{n}"),"armed":true}))
+        .collect();
+    let mut replies = [
+        Ok(json!([{"track":"t2","armed":true}])),
+        Ok(json!(moved)),
+        Err(Problem::new("Could not arm ".repeat(100))),
+    ]
+    .into_iter();
+    last.run(&mut answer["done"], used, |_, _, report| {
+        report["moved_with"] = replies.next().unwrap()?;
+        Ok(())
+    });
+    assert_eq!(answer["step"], 7);
+    assert_eq!(answer["done"][0]["track"], "t1");
+    assert_eq!(answer["done"][1]["moved_with"][0]["track"], "t2");
+    assert_eq!(answer["done"][2], json!({"local":true,"truncated":true}));
+    assert_eq!(answer["done"][3]["truncated"], true);
+    assert!(answer["done"][3]["error"].is_string());
 }
 
 impl Request {
@@ -599,11 +659,12 @@ impl ActionRunner {
                                 report["left_out"] = json!(stage.left_out);
                             }
                             crate::tidy_reply(&mut report);
-                            // Leave room for the envelope and for what others did,
-                            // see [`Self::others`]. A repeated operation on
-                            // many objects can exceed the wire even with short names.
-                            answer_bytes+=report.to_string().len()+1;
-                            if answer_bytes>crate::MAX_ANSWER_BYTES-16*1024 {
+                            answer_bytes += if last.0.last().is_some_and(|(at, ..)| *at == number) {
+                                LOCAL_REPORT_BYTES
+                            } else {
+                                report.to_string().len() + 1
+                            };
+                            if answer_bytes > ANSWER_REPORT_BYTES {
                                 return Err(EditError::Impossible("the answer is too large. Send fewer actions or choose fewer regions"));
                             }
                             reports.push(report);
@@ -698,12 +759,11 @@ impl ActionRunner {
                     self.shared.live.borrow_mut().insert(step);
                     self.steps.insert(step);
                 }
-                last.run(
-                    &self.shared.jobs.borrow(),
-                    session,
-                    &mut names,
-                    &mut answer["done"],
-                );
+                last.run(&mut answer["done"], answer_bytes, |tracks, local, report| {
+                    self.shared.jobs.borrow().prepare(
+                        session, tracks, local, &mut names, report,
+                    )
+                });
                 *self.names() = names;
                 self.numbers.learn(told);
                 if request.id.is_some() {

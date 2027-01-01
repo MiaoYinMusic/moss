@@ -88,6 +88,63 @@ fn flatten_merges_fader_travel_and_steps_or_changes_nothing() {
 }
 
 #[test]
+fn flatten_keeps_both_sides_of_a_volume_jump() {
+    for folder_jumps in [false, true] {
+        for earlier in [false, true] {
+            let mut e = editor(0);
+            let a = e.audio_track();
+            let f = e.create_track_stack(&[a], Folder, "").unwrap();
+            let (moves, stands) = if folder_jumps { (f, a) } else { (a, f) };
+            let mut points = vec![(1_000, -59.), (1_000, 0.), (2_000, -6.)];
+            if earlier {
+                points.insert(0, (0, -59.));
+            }
+            e.add_points(Volume(moves), &points).unwrap();
+            e.set_volume(stands, -1.).unwrap();
+            let before = e.project().clone();
+            let old = e.project().curve(Volume(moves)).unwrap().clone();
+            assert_eq!(old.at(999.5), -59.);
+            assert_eq!(old.at(1_000.), 0.);
+            e.flatten_track_stack(f).unwrap();
+            let new = e.project().curve(Volume(a)).unwrap();
+            for tick in [0., 500., 999.5, 1_000., 1_500., 2_000.] {
+                assert!((new.at(tick) - (old.at(tick) - 1.)).abs() < 0.02, "{tick}");
+            }
+            let flattened = e.project().clone();
+            e.undo(Edits).unwrap();
+            assert_eq!(e.project(), &before);
+            e.redo(Edits).unwrap();
+            assert_eq!(e.project(), &flattened);
+        }
+    }
+}
+
+#[test]
+fn flatten_does_not_make_a_jump_at_a_single_volume_point() {
+    let mut e = editor(0);
+    let a = e.audio_track();
+    let f = e.create_track_stack(&[a], Folder, "").unwrap();
+    e.set_volume(f, -1.).unwrap();
+    e.add_points(Volume(a), &[(0, 0.), (1_000, -5.), (2_000, -10.)])
+        .unwrap();
+    e.flatten_track_stack(f).unwrap();
+    let curve = e.project().curve(Volume(a)).unwrap();
+    assert_eq!(curve.points().len(), 3);
+}
+
+#[test]
+fn flatten_refuses_an_overload_before_a_volume_jump() {
+    let mut e = editor(0);
+    let a = e.audio_track();
+    let f = e.create_track_stack(&[a], Folder, "").unwrap();
+    e.set_volume(f, 6.).unwrap();
+    e.add_points(Volume(a), &[(1_000, 6.), (1_000, 0.)]).unwrap();
+    let before = e.project().clone();
+    assert!(e.flatten_track_stack(f).is_err());
+    assert_eq!(e.project(), &before);
+}
+
+#[test]
 fn flatten_keeps_the_bends_if_only_one_fader_moves() {
     let bend = |by| crate::Bend::new(by).unwrap();
     for folder_moves in [false, true] {

@@ -112,12 +112,11 @@ impl HeldMidiInput {
             .is_some_and(|v| *v > 0.)
     }
 
-    /// The engine does the same when it stops: the keys and the pedals that are
-    /// still down are not heard any more. A wheel stays where it is.
+    /// Match the engine's release of live MIDI when it stops.
     pub fn let_go(&mut self) {
         self.keys.clear();
         self.controls.retain(|kind, _| match kind {
-            ControlKind::Controller(number) => !(64..=69).contains(number),
+            ControlKind::Controller(number) => !matches!(*number, 1 | 64..=69),
             ControlKind::PitchBend | ControlKind::Pressure | ControlKind::Parameter { .. } => false,
         });
     }

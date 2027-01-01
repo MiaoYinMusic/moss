@@ -1690,8 +1690,10 @@ impl ProjectWindow {
                     .update(cx, |panel, _| panel.close(w.session_mut()));
             });
         } else if side == Side::Audio {
-            self.audio_panel
-                .update(cx, |panel, cx| panel.sync(None, cx));
+            self.audio_panel.update(cx, |panel, cx| {
+                panel.remember_focus(window, cx);
+                panel.sync(None, cx);
+            });
         }
         match self.layout.side == Some(side) {
             true => self.layout.toggle_side(),
@@ -2352,8 +2354,10 @@ impl Render for ProjectWindow {
         if self.is_playing(cx) || self.timeline.read(cx).bench.is_some() {
             cx.on_next_frame(window, Self::next_frame);
         }
-        self.audio_panel
-            .update(cx, |panel, cx| panel.remember_focus(window, cx));
+        if self.timeline.read(cx).dialog.is_none() {
+            self.audio_panel
+                .update(cx, |panel, cx| panel.remember_focus(window, cx));
+        }
         let room = window.viewport_size().height - px(BARS_HEIGHT);
         let full = StyleRefinement::default().size_full();
         let tracks = div()

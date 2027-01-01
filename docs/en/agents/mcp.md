@@ -68,6 +68,8 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 
 During playback, the playhead must be in range. The song continues from there. From rest, Moss plays the range once and returns the playhead to its original position. If you omit the range when starting from rest and the active cycle overlaps the take, only that part plays.
 
+If another take is already playing, Moss lets it play while it prepares the requested take. If the new take cannot play, the first can finish as usual.
+
 The audition ends at the end of that range or when the cycle repeats, whichever comes first. Send `{"action":"stop_audition"}` to end it sooner. If there’s no audition, nothing happens. Moss refuses both audition commands while the person listens to a take with the speaker button. Play, stop, seek and cycle changes still end a held audition.
 
 `{"action":"set_punch_range","from":"3","to":"5","on":true}` sets [Autopunch](../guide/key-commands.md#autopunch) from bar 3 up to bar 5. The setting stays in effect until you change it. Give both positions together, with `to` at least one tick after `from`. `on` defaults to `true`. If a range is set, `{"action":"set_punch_range"}` turns it on. Add `"on":false` to turn it off. Use `look` to check the range and switch without changing them. The same limits apply as for `cycle`. It starts no playback, ends no audition and adds no undo step.

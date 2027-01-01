@@ -1069,7 +1069,7 @@ fn a_silenced_agent_audition_runs_to_the_end_of_its_range_and_returns() {
 }
 
 #[test]
-fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
+fn the_reason_for_silence_is_given() {
     let (mut rig, clip, id) = notes();
     let track = rig.project().clip(clip).unwrap().track;
     let other = rig
@@ -1087,7 +1087,7 @@ fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
         refusal(&mut rig),
         "“Keys” is muted. Unmute it to hear the take."
     );
-    assert!(rig.auditioned_take().is_none());
+    rig.end_audition();
     assert_eq!(rig.playhead(), (2 * BAR) as f64);
     rig.edit(|e| e.mute_tracks(&[track], false)).unwrap();
     rig.edit(|e| e.mute_clips(&[clip], true)).unwrap();
@@ -1142,6 +1142,78 @@ fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
             " yet. Try again when its file has arrived."
         )
     );
+}
+
+#[test]
+fn a_missing_take_leaves_the_previous_take_playing() {
+    let (mut rig, clip, first) = audio();
+    let track = rig.project().clip(clip).unwrap().track;
+    let second = take(&rig, clip, 1);
+    put(&mut rig, track, FileHash([5; 32]), Q, Q + BAR);
+    let missing = take(&rig, clip, 2);
+    let rest = 2 * BAR;
+    rig.seek(rest);
+    rig.local_transport(Audition::Take(clip, first, None))
+        .unwrap();
+    levels(&rig.advance(MOMENT), 0.125);
+    let before = rig.playhead();
+    let error = rig
+        .local_transport(Audition::Take(clip, missing, None))
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Try again when its file has arrived.")
+    );
+    assert_eq!(rig.auditioned_take().unwrap().take, first);
+    assert_eq!(rig.playhead(), before);
+    levels(&rig.advance(MOMENT), 0.125);
+
+    rig.local_transport(Audition::Take(clip, second, None))
+        .unwrap();
+    assert_eq!(rig.auditioned_take().unwrap().take, second);
+    levels(&rig.advance(MOMENT), 0.375);
+    rig.stop();
+    assert_eq!(rig.playhead(), rest as f64);
+}
+
+#[test]
+fn a_take_that_fails_to_prepare_leaves_the_previous_take_playing() {
+    let (mut rig, clip, first) = audio();
+    let track = rig.project().clip(clip).unwrap().track;
+    let slow = recording(&rig, "slow.wav", [0.5, 0.]);
+    let current = recording(&rig, "current.wav", [0.25, 0.]);
+    rig.edit(|e| e.set_tempo_at(0, Bpm::new(40.).unwrap()))
+        .unwrap();
+    let slow_clip = put(&mut rig, track, slow, 8 * BAR, 9 * BAR);
+    rig.edit(|e| e.set_follow_tempo(&[slow_clip], true))
+        .unwrap();
+    rig.edit(|e| e.set_tempo_at(0, Bpm::new(400.).unwrap()))
+        .unwrap();
+    put(&mut rig, track, current, 8 * BAR, 9 * BAR);
+    let slow_take = take(&rig, slow_clip, 0);
+    rig.until("the original is ready", |s| {
+        s.file_state(slow) == FileState::Ready && s.file_state(current) == FileState::Ready
+    });
+    for stop in [true, false] {
+        rig.local_transport(Audition::Take(clip, first, None))
+            .unwrap();
+        rig.local_transport(Audition::Take(slow_clip, slow_take, None))
+            .unwrap();
+        assert_eq!(rig.auditioned_take().unwrap().take, first);
+        if stop {
+            rig.local_transport(Audition::StopAudition).unwrap();
+            rig.tick();
+            assert!(rig.auditioned_take().is_none());
+        }
+    }
+    support::wait_for_message([&mut rig], "the stretch failed", |[s]| {
+        s.notices()
+            .iter()
+            .any(|text| text.contains("could not stretch the audio"))
+    });
+    assert_eq!(rig.auditioned_take().unwrap().take, first);
+    assert!(rig.auditioned_take().unwrap().is_playing);
 }
 
 #[test]
@@ -1531,6 +1603,65 @@ fn a_new_cycle_of_the_room_ends_the_private_run_and_holds_for_the_next_play() {
     });
     local.advance(6 * MOMENT);
     assert!((0.0..Q as f64).contains(&local.playhead()));
+}
+
+#[test]
+fn stop_cancels_shared_play_while_a_take_is_heard_from_rest() {
+    let (mut local, clip, id) = notes();
+    let mut remote = share(&mut local);
+    local.follow(true);
+    remote.follow(true);
+    let rest = 2 * BAR;
+    remote.seek(rest);
+    until([&mut local, &mut remote], "both at rest", |[a, b]| {
+        a.playhead() == rest as f64 && b.follow_state().leader == Some(b.editor().me())
+    });
+
+    local.play_from(Q);
+    // Until the next tick, the running session cannot have heard its own command.
+    assert!(!local.transport().playing);
+    local.audition_take(clip, id, None, true).unwrap();
+    assert!(local.auditioned_take().unwrap().is_playing);
+    local.stop();
+    assert!(local.auditioned_take().is_none());
+    assert_eq!(local.playhead(), rest as f64);
+    until([&mut local, &mut remote], "Stop has reached both sides", |[a, b]| {
+        let leader = Some(a.editor().me());
+        a.follow_state().leader == leader
+            && b.follow_state().leader == leader
+            && !a.transport().playing
+            && !b.transport().playing
+            && b.playhead() == rest as f64
+    });
+    assert!(!remote.transport().playing);
+}
+
+#[test]
+fn stop_cancels_shared_play_while_a_file_is_heard_from_rest() {
+    let (mut local, _, _) = audio();
+    let file = recording(&local, "first.wav", [0.125, 0.]);
+    let mut remote = share(&mut local);
+    local.follow(true);
+    remote.follow(true);
+    let rest = 2 * BAR;
+    remote.seek(rest);
+    until([&mut local, &mut remote], "both at rest", |[a, b]| {
+        a.playhead() == rest as f64 && b.follow_state().leader == Some(b.editor().me())
+    });
+
+    local.play_from(Q);
+    local.play_file(file, 0).unwrap();
+    assert!(local.listening().is_some());
+    local.stop();
+    assert!(local.listening().is_none());
+    until([&mut local, &mut remote], "Stop has reached both sides", |[a, b]| {
+        let leader = Some(a.editor().me());
+        a.follow_state().leader == leader
+            && b.follow_state().leader == leader
+            && !a.transport().playing
+            && !b.transport().playing
+            && b.playhead() == rest as f64
+    });
 }
 
 #[test]

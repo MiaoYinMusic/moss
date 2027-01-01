@@ -373,6 +373,8 @@ pub(crate) struct Core {
     /// Goes up whenever a playback begins somewhere by a command. A correction
     /// that keeps a shared playback in step is none, other than for `jumps`.
     pub starts: u64,
+    /// Counts releases of live MIDI, including when stopping from rest.
+    pub stops: u64,
     /// A key already down at Play begins here, even if the first tick comes late.
     pub started_at: Ticks,
     /// Parts say here what is different; the next `tick` returns it.

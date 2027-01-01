@@ -14,6 +14,7 @@ use moss_project_model::{
 };
 
 use crate::automation::TINY;
+use crate::playback_plan::{Need, Planner, TakePlan};
 use crate::session::DISK_FULL;
 use crate::sharing::lead;
 use crate::state::Core;
@@ -41,6 +42,17 @@ pub(crate) struct TakeAudition {
     jumps: u64,
     /// The last place that was heard. If playback is before it, the cycle has jumped.
     here: f64,
+}
+
+pub(crate) struct ReplacementTake {
+    run: TakeAudition,
+    pub needs: Vec<Need>,
+}
+
+struct PreparedTake {
+    run: TakeAudition,
+    tracks: BTreeSet<TrackId>,
+    plan: TakePlan,
 }
 
 fn place(clip: &Clip) -> (TrackId, Ticks, Ticks, Loop, Ticks) {
@@ -120,7 +132,28 @@ impl Session {
         range: Option<(Ticks, Ticks)>,
         is_held: bool,
     ) -> Result<(), SessionError> {
-        self.end_audition();
+        let prepared = self.prepare_take(clip, take, range, is_held)?;
+        let needs = self.preparation_needs(&prepared);
+        let ready = self.sounds.is_settled(&needs)?;
+        if !is_held && !ready && self.core.audition.is_some_and(|run| run.info.is_playing) {
+            self.replacement_take = Some(ReplacementTake {
+                run: prepared.run,
+                needs,
+            });
+            self.update_needs();
+        } else {
+            self.install_take(prepared, ready);
+        }
+        Ok(())
+    }
+
+    fn prepare_take(
+        &mut self,
+        clip: ClipId,
+        take: TakeId,
+        range: Option<(Ticks, Ticks)>,
+        is_held: bool,
+    ) -> Result<PreparedTake, SessionError> {
         if self.transport().recording {
             return Err(SessionError::say("Stop recording to listen to a take."));
         }
@@ -130,7 +163,7 @@ impl Session {
         }
         let (project, dirty) = self.try_take(clip, take)?;
         let region = project.clip(clip).expect("just chose its take");
-        let here = self.playhead();
+        let here = self.resting_playhead();
         let rest = (!self.transport().playing).then_some(here.round() as Ticks);
         let range = self.audition_range(&project, region, range);
         let at = if rest.is_some() { range.0 as f64 } else { here };
@@ -146,8 +179,6 @@ impl Session {
                 "Playback is outside this take. Stop it, or move the playhead into the take.",
             ));
         }
-        self.stop_file();
-        self.planner.try_take(&project, &dirty, &self.sounds);
         let run = TakeAudition {
             info: AuditionedTake {
                 clip,
@@ -162,17 +193,27 @@ impl Session {
             jumps: self.core.jumps,
             here,
         };
+        let plan = Planner::prepare_take(&project, &dirty, &self.sounds);
+        Ok(PreparedTake { run, tracks, plan })
+    }
+
+    fn preparation_needs(&self, take: &PreparedTake) -> Vec<Need> {
+        self.planner
+            .audition_needs(take.run.place.0, take.run.info.range, Some(&take.plan))
+    }
+
+    fn install_take(&mut self, PreparedTake { run, tracks, plan }: PreparedTake, ready: bool) {
+        self.end_audition();
+        self.stop_file();
+        self.planner.set_take_plan(plan);
         self.core.audition = Some(run);
         self.core.audition_tracks = tracks;
         self.core.changed.transport = true;
-        if let Err(error) = self.start_when_ready(run) {
-            self.end_audition();
-            return Err(error);
-        }
-        if !self.planner.hearing_take {
+        if ready {
+            self.start_take(run);
+        } else {
             self.update_needs();
         }
-        Ok(())
     }
 
     fn try_take(&mut self, clip: ClipId, take: TakeId) -> Result<(Project, Dirty), SessionError> {
@@ -271,6 +312,14 @@ impl Session {
 
     /// Restore the real plan before another command can start the engine.
     pub fn end_audition(&mut self) {
+        let had_replacement = self.replacement_take.take().is_some();
+        if had_replacement && self.core.audition.is_none() {
+            return self.update_needs();
+        }
+        self.end_current_take();
+    }
+
+    fn end_current_take(&mut self) {
         let Some(run) = self.core.audition.take() else {
             return;
         };
@@ -285,8 +334,7 @@ impl Session {
             // The room can announce Play before it actually starts the engine.
             if !core.transport.playing || !moved {
                 self.recording.hear(core);
-                self.recording.release_keys();
-                core.engine.stop();
+                core.stop_engine();
             }
             core.engine.set_loop(core.transport.active_cycle());
         }
@@ -309,6 +357,16 @@ impl Session {
     }
 
     pub(crate) fn check_audition(&mut self, changed: bool) {
+        self.check_current_take(changed);
+        if let Some(replacement) = self.replacement_take.take()
+            && let Err(error) = self.check_replacement(replacement, changed)
+        {
+            self.core.notice(error);
+            self.update_needs();
+        }
+    }
+
+    fn check_current_take(&mut self, changed: bool) {
         let Some(mut run) = self.core.audition else {
             return;
         };
@@ -321,19 +379,25 @@ impl Session {
         run.here = here;
         self.core.audition = Some(run);
         let moved = self.core.jumps != run.jumps;
-        let ended = if run.rest.is_some() {
-            self.transport().playing || moved || (run.info.is_playing && outside)
-        } else {
-            !self.transport().playing || (!run.info.is_held && (moved || outside || back))
-        };
-        if ended {
+        let from_rest = run.rest.is_some();
+        let changed_transport = from_rest == self.transport().playing
+            || moved && (from_rest || !run.info.is_held);
+        if changed_transport {
             return self.end_audition();
+        }
+        let finished = if from_rest {
+            run.info.is_playing && outside
+        } else {
+            !run.info.is_held && (outside || back)
+        };
+        if finished {
+            return self.end_current_take();
         }
         if changed && let Err(error) = self.replan_take(run) {
             if !run.info.is_playing {
                 self.core.notice(error);
             }
-            return self.end_audition();
+            return self.end_current_take();
         }
         if !run.info.is_playing
             && let Err(error) = self.start_when_ready(run)
@@ -343,34 +407,84 @@ impl Session {
         }
     }
 
+    fn check_replacement(
+        &mut self,
+        take: ReplacementTake,
+        changed: bool,
+    ) -> Result<(), SessionError> {
+        if !changed && self.core.audition.is_some() && !self.sounds.is_settled(&take.needs)? {
+            self.check_wait(take.run)?;
+            self.replacement_take = Some(take);
+            return Ok(());
+        }
+
+        let info = take.run.info;
+        let mut prepared = self.prepare_take(info.clip, info.take, Some(info.range), false)?;
+        Self::check_place(take.run, prepared.run.place)?;
+        prepared.run.since = take.run.since;
+        let needs = self.preparation_needs(&prepared);
+        let ready = self.sounds.is_settled(&needs)?;
+        if !ready {
+            self.check_wait(prepared.run)?;
+        }
+        if !ready && self.core.audition.is_some() {
+            self.replacement_take = Some(ReplacementTake {
+                run: prepared.run,
+                needs,
+            });
+            self.update_needs();
+        } else {
+            self.install_take(prepared, ready);
+        }
+        Ok(())
+    }
+
     fn replan_take(&mut self, run: TakeAudition) -> Result<(), SessionError> {
         let (project, dirty) = self.try_take(run.info.clip, run.info.take)?;
         let clip = project.clip(run.info.clip).expect("just chose its take");
-        if place(clip) != run.place {
+        Self::check_place(run, place(clip))?;
+        self.core.audition_tracks = self.check_takes(&project, &dirty, clip, run.info.take)?;
+        let plan = Planner::prepare_take(&project, &dirty, &self.sounds);
+        self.planner.set_take_plan(plan);
+        Ok(())
+    }
+
+    fn check_place(
+        run: TakeAudition,
+        place: (TrackId, Ticks, Ticks, Loop, Ticks),
+    ) -> Result<(), SessionError> {
+        if place != run.place {
             return Err(SessionError::say(
                 "The region moved. Listen to it in its new place.",
             ));
         }
-        self.core.audition_tracks = self.check_takes(&project, &dirty, clip, run.info.take)?;
-        self.planner.try_take(&project, &dirty, &self.sounds);
         Ok(())
     }
 
-    fn start_when_ready(&mut self, mut run: TakeAudition) -> Result<(), SessionError> {
-        let needs = self.planner.audition_needs(run.place.0, run.info.range);
+    fn start_when_ready(&mut self, run: TakeAudition) -> Result<(), SessionError> {
+        let needs = self.planner.audition_needs(run.place.0, run.info.range, None);
         if !self.sounds.is_settled(&needs)? {
-            if run.since.elapsed() < Duration::from_secs(30) {
-                return Ok(());
-            }
-            let project = self.project();
-            let name = project
-                .clip(run.info.clip)
-                .and_then(|clip| project.takes_of(clip))
-                .map_or("Take", |folder| folder.name_of(Choice::Take(run.info.take)));
-            return Err(SessionError::say(format!(
-                "“{name}” could not be prepared in time. Try again."
-            )));
+            return self.check_wait(run);
         }
+        self.start_take(run);
+        Ok(())
+    }
+
+    fn check_wait(&self, run: TakeAudition) -> Result<(), SessionError> {
+        if run.since.elapsed() < Duration::from_secs(30) {
+            return Ok(());
+        }
+        let project = self.project();
+        let name = project
+            .clip(run.info.clip)
+            .and_then(|clip| project.takes_of(clip))
+            .map_or("Take", |folder| folder.name_of(Choice::Take(run.info.take)));
+        Err(SessionError::say(format!(
+            "“{name}” could not be prepared in time. Try again."
+        )))
+    }
+
+    fn start_take(&mut self, mut run: TakeAudition) {
         run.info.is_playing = true;
         self.core.audition = Some(run);
         self.core.changed.transport = true;
@@ -384,6 +498,5 @@ impl Session {
             core.engine.seek(run.info.range.0);
             core.engine.play();
         }
-        Ok(())
     }
 }

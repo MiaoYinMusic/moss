@@ -386,7 +386,13 @@ fn lanes(project: &Project, tracks: &[&Track], width: Ticks) -> Vec<Lane> {
                 notes: Vec::new(),
             };
             if note_count < MOST_NOTES {
-                region.notes = small_notes(&notes, start - clip.source_start, (start, end), width);
+                region.notes = small_notes(
+                    &notes,
+                    start - clip.source_start,
+                    (start, end),
+                    width,
+                    MOST_NOTES - note_count,
+                );
                 note_count += region.notes.len();
             }
             regions.push(region);
@@ -411,6 +417,7 @@ fn small_notes(
     offset: Ticks,
     (start, end): (Ticks, Ticks),
     width: Ticks,
+    limit: usize,
 ) -> Vec<[f32; 3]> {
     let keys = notes.iter().map(|note| note.key);
     let (Some(low), Some(high)) = (keys.clone().min(), keys.max()) else {
@@ -428,7 +435,7 @@ fn small_notes(
         let middle = (f32::from(high - note.key) + 0.5) / rows;
         Some([part(from, width), part(to, width), middle])
     });
-    notes.collect()
+    notes.take(limit).collect()
 }
 
 /// `None` behind the last lane.
@@ -594,6 +601,37 @@ mod tests {
         let regions = || others.iter().flat_map(|lane| &lane.regions);
         assert_eq!(regions().map(|it| it.notes.len()).sum::<usize>(), 8_000);
         assert!(regions().any(|it| it.notes.is_empty()));
+    }
+
+    #[test]
+    fn one_region_cannot_use_more_than_the_remaining_notes() {
+        let mut rig = Rig::new("Dense");
+        rig.edit(|e| {
+            let track = midi_track(e, "Keys")?;
+            for (bar, count) in [(0, 1), (1, MOST_NOTES), (2, 1)] {
+                let clip = e.add_midi_clip(track, bar * BAR, BAR, "")?;
+                let source = e.project().clip(clip).unwrap().source;
+                let notes: Vec<_> = (0..count)
+                    .map(|i| NewNote {
+                        start: (i / 128) as Ticks * BAR / 100,
+                        length: BAR / 32,
+                        key: (i % 128) as u8,
+                        velocity: 100,
+                        hold: Default::default(),
+                    })
+                    .collect();
+                e.add_notes(source, &notes)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let picture = Picture::of(rig.project(), None);
+        let counts: Vec<_> = picture.lanes[0]
+            .regions
+            .iter()
+            .map(|region| region.notes.len())
+            .collect();
+        assert_eq!(counts, [1, MOST_NOTES - 1, 0]);
     }
 
     #[test]

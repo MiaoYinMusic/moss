@@ -278,7 +278,7 @@ fn an_audition_follows_the_comp_curve_from_the_first_plan_through_edits() {
     e.take_dirty();
     let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
     assert!(tried.curve(knob).is_none());
-    planner.try_take(&tried, &dirty, &fake);
+    planner.set_take_plan(Planner::prepare_take(&tried, &dirty, &fake));
     planner.hearing_take = true;
 
     let parameters = |planner: &mut Planner, e: &Editor| {
@@ -327,9 +327,9 @@ fn a_track_borrowing_the_instrument_keeps_its_own_curve_during_an_audition() {
     plan(&mut planner, &e, &fake);
     e.take_dirty();
     let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
-    planner.try_take(&tried, &dirty, &fake);
+    planner.set_take_plan(Planner::prepare_take(&tried, &dirty, &fake));
     planner.hearing_take = true;
-    assert!(planner.instead.contains_key(&other));
+    assert!(planner.instead.0.contains_key(&other));
 
     e.add_points(knob, &[(2 * BAR, 0.7)]).unwrap();
     planner.forget(&e.take_dirty(), &[], &[]);
@@ -460,10 +460,10 @@ fn listening_to_a_take_downloads_nothing() {
     let mut planner = Planner::default();
     let mut dirty = Dirty::default();
     dirty.tracks.insert(track);
-    planner.try_take(editor.project(), &dirty, &material);
+    planner.set_take_plan(Planner::prepare_take(editor.project(), &dirty, &material));
     assert!(planner.needs(0).is_empty());
     material.here.insert(file);
-    planner.try_take(editor.project(), &dirty, &material);
+    planner.set_take_plan(Planner::prepare_take(editor.project(), &dirty, &material));
     assert_eq!(planner.needs(0).len(), 1);
 }
 
@@ -503,7 +503,7 @@ fn trying_a_take_reuses_the_other_track_and_brings_back_the_original_plan() {
     let folder = e.project().takes_of(e.project().clip(id).unwrap()).unwrap();
     let first = moss_project_model::Choice::Take(folder.takes[0].id);
     let (project, dirty) = e.preview(|e| e.choose_take(id, first)).unwrap();
-    planner.try_take(&project, &dirty, &material);
+    planner.set_take_plan(Planner::prepare_take(&project, &dirty, &material));
     planner.hearing_take = true;
     let during = plan(&mut planner, &e, &material);
     assert_eq!(strip(&before, voice).notes[0].key, 62);
