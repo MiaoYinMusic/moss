@@ -61,7 +61,8 @@ pub use edit::{
     Step, Stroke, begins_behind, passed_controls,
 };
 pub use editor::{
-    Clock, EditError, Editor, Kept, Landed, Look, ReadAlternative, Settled, ToSettle,
+    Clock, EditError, Editor, Kept, Landed, Look, ProjectCopy, ReadAlternative, Settled, ToSettle,
+    WrittenProject,
 };
 pub use history::{
     HistoryEntry, HistoryObject, HistorySlot, HistoryWrites, LeftOut, StepAction, UndoScope,

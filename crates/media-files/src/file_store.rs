@@ -161,13 +161,31 @@ impl Store {
         }
         let temp = Pending::new(&self.folder)?;
         let hash = copy_hash(&mut source, &temp.file)?;
+        self.publish_copy(temp, hash, path)?;
+        Ok(hash)
+    }
+
+    /// Restores a file under its expected hash. Returns whether it was published.
+    pub fn restore_file(&self, hash: &Hash, path: &Path) -> Result<bool, MediaError> {
+        if self.verify(hash)? {
+            return Ok(false);
+        }
+        let mut source = File::open(path)?;
+        let temp = Pending::new(&self.folder)?;
+        if copy_hash(&mut source, &temp.file)? != *hash {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        self.publish_copy(temp, *hash, path)?;
+        Ok(true)
+    }
+
+    fn publish_copy(&self, temp: Pending, hash: Hash, path: &Path) -> Result<(), MediaError> {
         let ext = path
             .extension()
             .and_then(|s| s.to_str())
             .filter(|s| valid_extension(s))
             .unwrap_or("bin");
-        self.publish(temp, hash, ext)?;
-        Ok(hash)
+        self.publish(temp, hash, ext)
     }
 
     fn publish(&self, temp: Pending, hash: Hash, ext: &str) -> Result<(), MediaError> {

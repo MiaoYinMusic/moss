@@ -48,7 +48,7 @@ use moss_audio_engine::{
 use moss_midi_input::InputId;
 use moss_project_model::{
     ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project, Ticks,
-    TrackId, TrackKind, UndoScope,
+    TrackId, TrackKind, UndoScope, project_file,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview, TestedInput};
@@ -61,7 +61,7 @@ use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::{AudioTake, note_of};
 use keyboards::Played;
 use moss_audio_engine::PlanNote;
-use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
+use notes::{Beginning, CopiedDiary, DiaryCopy, HeldMidiInput, NoteTake, Unsaved};
 use punch::Punch;
 use recovery::Unfinished;
 pub(crate) use recovery::is_left_in;
@@ -1789,17 +1789,38 @@ impl Recording {
         &self.interrupted
     }
 
-    /// The project is a copy now. What was interrupted goes with it, and the old one
-    /// keeps its own.
-    pub fn project_moved(&mut self, core: &Core) {
+    pub(crate) fn recovery_copy(&self) -> RecoveryCopy {
+        RecoveryCopy {
+            interrupted: self
+                .interrupted
+                .iter()
+                .map(|take| take.path.clone())
+                .collect(),
+            finishing: self
+                .finishing
+                .audio
+                .iter()
+                .map(|take| take.path.clone())
+                .collect(),
+            diaries: self.finishing.notes.iter().map(NoteTake::diary_copy).collect(),
+        }
+    }
+
+    /// Keep the old paths for interrupted recordings that could not be copied.
+    pub(crate) fn project_moved(&mut self, path: &Path, copied: CopiedRecovery) {
         self.copies.song_moved();
-        let Some(folder) = core.unfinished_folder() else {
-            return;
-        };
-        for recording in &mut self.interrupted {
-            // If this fails, the old place is still right.
-            if let Ok(path) = recovery::copy(&recording.path, &folder) {
-                recording.path = path;
+        for (take, copied) in self.interrupted.iter_mut().zip(copied.interrupted) {
+            if let Some(path) = copied {
+                take.path = path;
+            }
+        }
+        let folder = path.join(UNFINISHED);
+        for take in &mut self.finishing.audio {
+            take.path = folder.join(take.path.file_name().unwrap_or_default());
+        }
+        for (take, diary) in self.finishing.notes.iter_mut().zip(copied.diaries) {
+            if let Some(diary) = diary {
+                take.use_diary(diary);
             }
         }
     }
@@ -1928,6 +1949,20 @@ impl Recording {
         self.written.extend(self.copies.finish(core, for_edits));
     }
 
+    pub(crate) fn check_copies_before_moving(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        self.written.extend(self.copies.poll_flush(core));
+        if self.copies.is_flushing() {
+            return Err(SessionError::say(
+                "Moss is still waiting for the original disk. Choose Save As again.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn unconfirmed_audio(&self) -> Vec<FileHash> {
+        self.copies.unconfirmed_audio().collect()
+    }
+
     /// ⌘S has worked.
     pub fn disk_is_well(&mut self) {
         self.copies.disk_is_well();
@@ -1945,6 +1980,53 @@ impl Recording {
                     .map(|_| format!("the recording on “{}”", take.track_name))
             })
             .collect()
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RecoveryCopy {
+    interrupted: Vec<PathBuf>,
+    finishing: Vec<PathBuf>,
+    diaries: Vec<Option<DiaryCopy>>,
+}
+
+pub(crate) struct CopiedRecovery {
+    interrupted: Vec<Option<PathBuf>>,
+    diaries: Vec<Option<CopiedDiary>>,
+}
+
+impl RecoveryCopy {
+    pub fn has_files(&self) -> bool {
+        !self.interrupted.is_empty()
+            || !self.finishing.is_empty()
+            || self.diaries.iter().any(Option::is_some)
+    }
+
+    pub fn write(&self, path: &Path) -> std::io::Result<CopiedRecovery> {
+        let folder = path.join(UNFINISHED);
+        if !self.finishing.is_empty() || self.diaries.iter().any(Option::is_some) {
+            project_file::directory(&folder)?;
+        }
+        for from in &self.finishing {
+            recovery::copy(from, &folder)?;
+        }
+        let diaries = self
+            .diaries
+            .iter()
+            .map(|diary| diary.as_ref().map(|diary| diary.write(&folder)).transpose())
+            .collect::<std::io::Result<_>>()?;
+        let interrupted: Vec<_> = self
+            .interrupted
+            .iter()
+            .map(|from| recovery::copy(from, &folder).ok())
+            .collect();
+        if !self.finishing.is_empty()
+            || self.diaries.iter().any(Option::is_some)
+            || interrupted.iter().any(Option::is_some)
+        {
+            project_file::if_possible(project_file::sync_folder(&folder))?;
+        }
+        Ok(CopiedRecovery { interrupted, diaries })
     }
 }
 

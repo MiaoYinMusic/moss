@@ -71,6 +71,7 @@ pub struct Application {
     alternatives: Vec<(bool, Alternative)>,
     /// The names of those that are not written yet.
     saving: Vec<String>,
+    copying: Option<SavingAs>,
     project: Option<(WindowHandle<ProjectWindow>, Entity<Workspace>)>,
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
     profile_notice: Option<String>,
@@ -85,6 +86,11 @@ pub struct Application {
 }
 
 impl Global for Application {}
+
+#[derive(Default)]
+struct SavingAs {
+    after: Option<Box<dyn FnOnce(&mut App)>>,
+}
 
 enum PendingOpen {
     Chooser { to_join: bool },
@@ -230,6 +236,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         templates: Vec::new(),
         alternatives: Vec::new(),
         saving: Vec::new(),
+        copying: None,
         project: None,
         start: None,
         profile_notice: None,
@@ -325,7 +332,7 @@ pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
 
 impl Application {
     fn is_opening(&self) -> bool {
-        self.is_busy || self.checking.is_some()
+        self.is_busy || self.checking.is_some() || self.copying.is_some()
     }
 
     /// Forgets the song that is being looked at, and the one chosen meanwhile.
@@ -996,6 +1003,69 @@ pub fn remember(session: &Session, cx: &App) {
     .detach();
 }
 
+pub fn save_project_as(document: Entity<Workspace>, path: &Path, allow_missing: bool, cx: &mut App) {
+    if project(cx) != Some(&document) || cx.global::<Application>().is_opening() {
+        return;
+    }
+    let write = document.update(cx, |w, cx| {
+        w.change(cx, |session| session.prepare_save_as(path, allow_missing))
+    });
+    let Some(write) = write else { return };
+    cx.global_mut::<Application>().copying = Some(SavingAs::default());
+    document.update(cx, |w, cx| {
+        w.saving_as = true;
+        cx.notify();
+    });
+    cx.spawn(async move |cx| {
+        let written = cx.background_spawn(async move { write() }).await;
+        let saved = match written {
+            Ok(mut copy) => {
+                let saved = cx.update(|cx| {
+                    document.update(cx, |w, cx| {
+                        if w.is_closed() || w.change(cx, |s| s.finish_save_as(&mut copy)).is_none() {
+                            return false;
+                        }
+                        remember(w.session(), cx);
+                        true
+                    })
+                });
+                cx.background_spawn(async move { drop(copy) }).await;
+                saved
+            }
+            Err(problem) => {
+                cx.update(|cx| {
+                    if !document.read(cx).is_closed() {
+                        document.update(cx, |w, cx| w.complain(problem, cx));
+                    }
+                });
+                false
+            }
+        };
+        cx.update(|cx| {
+            document.update(cx, |w, cx| {
+                w.saving_as = false;
+                cx.notify();
+            });
+            let program = cx.global_mut::<Application>();
+            let copying = program.copying.take().unwrap();
+            if !saved {
+                program.pending_open = None;
+            } else if let Some(then) = copying.after {
+                then(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn after_save_as(cx: &mut App, then: impl FnOnce(&mut App) + 'static) -> bool {
+    let Some(copying) = cx.global_mut::<Application>().copying.as_mut() else {
+        return false;
+    };
+    copying.after = Some(Box::new(then));
+    true
+}
+
 // ---- templates -----------------------------------------------------------------
 
 /// How often a copy that waits for files looks whether they are here.
@@ -1084,11 +1154,21 @@ pub fn save_template(
             _ if copy.is_outdated() => None,
             Ok(false) => None,
             Ok(true) => {
+                cx.update(|cx| {
+                    document.update(cx, |w, cx| {
+                        w.templates_writing += 1;
+                        cx.notify();
+                    });
+                });
                 let written = cx.background_spawn(async move { copy.write(replace) });
-                written
-                    .await
-                    .transpose()
-                    .map(|result| result.map_err(|error| words::say(&error.to_string())))
+                let saved = written.await.transpose();
+                cx.update(|cx| {
+                    document.update(cx, |w, cx| {
+                        w.templates_writing -= 1;
+                        cx.notify();
+                    });
+                });
+                saved.map(|result| result.map_err(|error| words::say(&error.to_string())))
             }
             Err(why) => Some(Err(t!(
                 "The template “{name}” was not saved. {why}",
@@ -1530,6 +1610,9 @@ fn place([x, y, width, height]: [f32; 4], cx: &App) -> Option<WindowBounds> {
 
 /// File > Close, and the red button. Shows the start window instead.
 pub fn close_project(cx: &mut App) {
+    if after_save_as(cx, close_project) {
+        return;
+    }
     ask_to_leave(Leaving::Close, cx, |cx| {
         let program = cx.global_mut::<Application>();
         if program.project.is_some() && !program.is_busy {
@@ -1742,6 +1825,9 @@ fn close_session(cx: &mut App) -> Result<Option<String>, String> {
 
 /// Moss > Quit, also from a plugin window.
 pub fn quit(cx: &mut App) {
+    if after_save_as(cx, quit) {
+        return;
+    }
     ask_to_end(Leaving::Quit, cx, quit_now);
 }
 
@@ -1756,6 +1842,9 @@ pub fn restart(cx: &mut App) {
 }
 
 fn restart_as(is_update: bool, cx: &mut App) {
+    if after_save_as(cx, move |cx| restart_as(is_update, cx)) {
+        return;
+    }
     ask_to_end(Leaving::Restart, cx, move |cx| {
         let path = project(cx).and_then(|workspace| workspace.read(cx).session().path());
         let options = cx.global::<Application>().args.for_restart(path);
@@ -4960,6 +5049,55 @@ mod tests {
         cx.simulate_new_path_selection(move |folder| Some(folder.join(name)));
         cx.run_until_parked();
         cx.pending_prompt().map(|(question, _)| question)
+    }
+
+    #[gpui::test]
+    fn closing_during_save_as_waits_for_the_copy(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        add_track("Voice", cx);
+        let path = rig.folder().join("Copy.moss");
+        cx.update(|cx| {
+            let document = project(cx).unwrap().clone();
+            save_project_as(document.clone(), &path, false, cx);
+            assert!(document.read(cx).saving_as);
+            close_project(cx);
+            assert!(!document.read(cx).is_closed());
+        });
+        cx.run_until_parked();
+        assert!(path.join("changes.log").is_file());
+        assert!(rig.folder().join("Song.moss").join("changes.log").is_file());
+        assert!(start_window(cx).is_some());
+        assert_eq!(open_project_name(cx), None);
+        perform_and_wait(StartEvent::Open { path }, cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Copy"));
+        assert!(tracks(cx).iter().any(|name| name == "Voice"));
+    }
+
+    #[gpui::test]
+    fn closing_during_a_failed_save_as_keeps_the_song_open(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let path = rig.folder().join("Taken.moss");
+        std::fs::create_dir(&path).unwrap();
+        let file = path.join("Keep");
+        std::fs::write(&file, b"belongs to somebody else").unwrap();
+        cx.update(|cx| {
+            let document = project(cx).unwrap().clone();
+            save_project_as(document.clone(), &path, false, cx);
+            assert!(document.read(cx).saving_as);
+            close_project(cx);
+            assert!(!document.read(cx).is_closed());
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        assert!(newest_notice(cx).contains("exists already"));
+        assert_eq!(
+            std::fs::read(file).unwrap().as_slice(),
+            b"belongs to somebody else"
+        );
     }
 
     /// Lets this much time pass for the wait. No file comes meanwhile.

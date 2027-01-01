@@ -16,7 +16,7 @@ use super::keyboards::Played;
 use recovery_log::{KindText, MidiRecoveryLog};
 
 mod recovery_log;
-pub(super) use recovery_log::read;
+pub(super) use recovery_log::{CopiedDiary, DiaryCopy, read};
 
 /// Somebody who plays this much before the recording begins means its beginning.
 pub(super) const EARLY: Ticks = TICKS_PER_QUARTER / 4;

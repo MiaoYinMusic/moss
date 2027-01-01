@@ -87,6 +87,8 @@ pub struct Workspace {
     /// The first click of a double click has already collapsed the selection.
     before_name_click: Option<(TrackId, Vec<TrackId>)>,
     pub notices: Notices,
+    pub(crate) saving_as: bool,
+    pub(crate) templates_writing: usize,
     /// My step that undo has just refused, and the alternative.
     blocked_undo: Option<(ChangeId, ChangeId)>,
     /// Of closed stacks. Filled when somebody asks. `refresh`, `select` and `with_session`
@@ -176,6 +178,8 @@ impl Workspace {
             selected: HashSet::new(),
             before_name_click: None,
             notices: Notices::default(),
+            saving_as: false,
+            templates_writing: 0,
             blocked_undo: None,
             overviews: RefCell::default(),
             locked: HashMap::new(),

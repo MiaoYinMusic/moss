@@ -185,8 +185,7 @@ impl SafetyCopies {
     /// Goes on with it. Returns the files that were missing in the project until now. Call it
     /// when all edits of a tick are written, because the next ones wait for the flush.
     pub fn look(&mut self, core: &mut Core, is_shared: bool) -> Vec<FileHash> {
-        let result = self.flushing.as_ref().and_then(|it| it.task.poll());
-        let found = result.map(|result| self.ended(core, result));
+        let mut found = self.poll_flush(core);
         self.look_for_edits(core);
         if !is_shared && self.landed.is_empty() && self.flushing.is_none() {
             // Nobody waits for them. Once there is a take, somebody can share the song before the
@@ -198,7 +197,6 @@ impl SafetyCopies {
             let is_time = self.edits_at <= now || self.answers_at_once(core);
             self.start(core, is_shared && is_time);
         }
-        let mut found = found.unwrap_or_default();
         if self.answers_at_once(core) {
             found.extend(self.wait(core));
         }
@@ -285,9 +283,19 @@ impl SafetyCopies {
         self.waiting.iter_mut().for_each(|(_, until)| *until = 0);
     }
 
-    #[cfg(test)]
     pub fn is_flushing(&self) -> bool {
         self.flushing.is_some()
+    }
+
+    pub fn unconfirmed_audio(&self) -> impl Iterator<Item = FileHash> + '_ {
+        self.landed
+            .iter()
+            .filter_map(|take| take.copy.as_ref().and(take.file))
+    }
+
+    pub fn poll_flush(&mut self, core: &mut Core) -> Vec<FileHash> {
+        let result = self.flushing.as_ref().and_then(|it| it.task.poll());
+        result.map_or_else(Vec::new, |result| self.ended(core, result))
     }
 
     /// Whether the last flush that has begun is about all of them.

@@ -1225,6 +1225,9 @@ impl ProjectWindow {
     }
 
     pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.read(cx).saving_as {
+            return;
+        }
         let panel = projects::save_as_panel(self.document.read(cx).session(), cx);
         // Choosing it again ends the wait of the last time.
         self.saving_as = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1248,18 +1251,14 @@ impl ProjectWindow {
                     return;
                 }
                 application::ask_to_leave(application::Leaving::SaveAs, cx, move |cx| {
-                    document.update(cx, |w, cx| {
-                        let save = |s: &mut Session| {
-                            // Another one can have gone missing while the question was open.
-                            let MissingFiles { coming, nobody, .. } = s.missing_files();
-                            let mut missing = coming.union(&nobody);
-                            let as_it_is = missing.all(|file| without.contains(file));
-                            s.save_as_confirmed(&path, as_it_is)
-                        };
-                        if !w.is_closed() && w.change(cx, save).is_some() {
-                            application::remember(w.session(), cx);
-                        }
-                    });
+                    let w = document.read(cx);
+                    if w.is_closed() {
+                        return;
+                    }
+                    // Another one can have gone missing while the question was open.
+                    let MissingFiles { coming, nobody, .. } = w.session().missing_files();
+                    let as_it_is = coming.union(&nobody).all(|file| without.contains(file));
+                    application::save_project_as(document, &path, as_it_is, cx);
                 });
             });
         }));
@@ -2125,8 +2124,13 @@ impl ProjectWindow {
     /// it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let w = self.document.read(cx);
-        let notice = w.notices.banner()?;
-        let offer = notice.offer.clone().filter(|offer| w.is_open(offer));
+        let progress = if w.saving_as {
+            Some(t!("Copying project…"))
+        } else if w.templates_writing != 0 {
+            Some(t!("Saving template…"))
+        } else {
+            None
+        };
         let globals = self.timeline.read(cx).globals.height();
         let top = BANNER_TOP + globals;
         let top = match self.shows_bubble() {
@@ -2139,8 +2143,6 @@ impl ProjectWindow {
         };
         let right = self.layout.side.map_or(0.0, Side::width);
         let banner = div()
-            .debug_selector(|| "notice".into())
-            .occlude()
             .max_w(px(620.0))
             .min_w_0()
             .flex()
@@ -2149,15 +2151,24 @@ impl ProjectWindow {
             .pl_3()
             .pr_1()
             .py_1()
-            .floating()
-            .when(notice.is_problem, |d| d.border_color(theme::alarm()))
-            .child(widgets::text("notice-text", notice.with_breaks()).py(px(2.0)))
-            .children(offer.map(|offer| self.offer_button("", offer, cx)))
-            .child(
-                widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
-                    this.document.update(cx, Workspace::dismiss_notice);
-                })),
-            );
+            .floating();
+        let banner = if let Some(progress) = progress {
+            banner.pr_3().child(widgets::text("save-progress", progress).py(px(2.0)))
+        } else {
+            let notice = w.notices.banner()?;
+            let offer = notice.offer.clone().filter(|offer| w.is_open(offer));
+            banner
+                .debug_selector(|| "notice".into())
+                .occlude()
+                .when(notice.is_problem, |d| d.border_color(theme::alarm()))
+                .child(widgets::text("notice-text", notice.with_breaks()).py(px(2.0)))
+                .children(offer.map(|offer| self.offer_button("", offer, cx)))
+                .child(
+                    widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
+                        this.document.update(cx, Workspace::dismiss_notice);
+                    })),
+                )
+        };
         Some(
             div()
                 .absolute()

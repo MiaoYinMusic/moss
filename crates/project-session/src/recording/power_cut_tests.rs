@@ -720,6 +720,34 @@ fn save_as_waits_for_the_disk_and_leaves_no_copies_behind() {
 }
 
 #[test]
+fn save_as_keeps_the_original_while_a_disk_retry_is_pending() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    player.record();
+    player.stop();
+    player.disk.answer(false);
+    player.disk.answer(false);
+    let original = player.rig.song();
+    let path = player.rig.folder().join("Copy.moss");
+    let write = player.rig.prepare_save_as(&path, false).unwrap();
+    let mut copy = write().unwrap();
+
+    let session = &mut *player.rig;
+    session.recording.copies.disk_is_well();
+    session.recording.look_at_copies(&mut session.core, false);
+    assert!(session.recording.copies.is_flushing());
+    let result = session.finish_save_as(&mut copy);
+    player.disk.let_go();
+
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Moss is still waiting for the original disk. Choose Save As again."
+    );
+    drop(copy);
+    assert_eq!(player.rig.path(), Some(original));
+    assert!(!path.exists());
+}
+
+#[test]
 fn what_the_disk_says_to_the_new_song_is_not_about_the_old_one() {
     let mut player = Player::new(What::Band, How::Straight);
     player.record();
@@ -2286,7 +2314,7 @@ fn a_new_song_keeps_its_temporary_files_until_the_disk_has_it() {
         let mut rig = Rig::untitled("Anna");
         rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
             .unwrap();
-        let temporary = rig.core.temporary.clone().unwrap();
+        let temporary = rig.core.temporary.as_ref().unwrap().path.clone();
         let disk = Held::by(&mut rig);
         disk.answer(is_done);
         let song = rig.song();
@@ -2322,7 +2350,7 @@ fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
     }
     for next in [Next::Save, Next::SaveAs, Next::Close] {
         let mut rig = Rig::untitled("Anna");
-        let temporary = rig.core.temporary.clone().unwrap();
+        let temporary = rig.core.temporary.as_ref().unwrap().path.clone();
         let files = [&b"a voice"[..], b"a guitar", b"a drum"];
         let files = files.map(|file| rig.core.store.put_bytes(file, "caf").unwrap());
         let refused = rig.core.store.path(&files[1]).unwrap();

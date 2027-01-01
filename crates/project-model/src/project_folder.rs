@@ -258,7 +258,7 @@ pub struct Local {
 }
 
 /// The part of [`Local`] that a copy of the project gets, too.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     window: Vec<u8>,
     window_extra: Vec<u8>,
@@ -724,33 +724,61 @@ impl ProjectFolder {
     /// A new folder with the same files, these changes, and no invitation. Confirm the copy before
     /// opening its resources. For a first save, the caller confirms the log with the temporary media.
     pub(crate) fn copy_from<'a, T, E: From<FolderError>>(
-        source: Option<&Self>,
+        source: Option<(&Path, &Local)>,
         path: &Path,
         person: PersonId,
         changes: impl Iterator<Item = &'a Change>,
         open: ChangeId,
-        prepare: impl FnOnce(&Self) -> Result<T, E>,
-    ) -> Result<(Self, T), E> {
+        has_extra: bool,
+        prepare: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<(Self, T, project_file::FileId), E> {
         let error = |error| FolderError::Io(path.to_owned(), error);
-        let mut copy = Self::create(path, source.map_or(person, |from| from.local.person))?;
+        let mut copy = Self::create(path, source.map_or(person, |(_, local)| local.person))?;
         let rollback = copy.rollback_creation();
+        let files = copy.files();
         let copied = (|| {
-            if let Some(source) = source {
-                copy_files(&source.files(), &copy.files()).map_err(error)?;
-                copy.update_local(|local| local.set_settings(source.local.settings()))
+            let files_id = project_file::id_at(&files).map_err(error)?;
+            if let Some((from, original)) = source {
+                copy_files(from, &files).map_err(error)?;
+                copy.update_local(|local| local.set_settings(original.settings()))
                     .map_err(error)?;
             }
             let mut copy = copy.with_changes(changes, open)?;
-            if source.is_some() {
+            if source.is_some() || (has_extra && open != ChangeId::MAIN) {
                 copy.flush().map_err(error)?;
             }
-            let prepared = prepare(&copy)?;
-            Ok((copy, prepared))
+            let extra = prepare(&mut copy)?;
+            if has_extra {
+                // The log must already name the alternative for which these files are kept.
+                project_file::if_possible(project_file::sync_folder(path)).map_err(error)?;
+                if source.is_none() && open == ChangeId::MAIN {
+                    copy.flush().map_err(error)?;
+                }
+            }
+            Ok((copy, extra, files_id))
         })();
         if copied.is_err() {
             rollback();
         }
         copied
+    }
+
+    pub(crate) fn check_copy(&self) -> io::Result<()> {
+        if Self::log_file_id_at(&self.path)? != self.log_file_id {
+            return Err(io::Error::other(
+                "The project changed while Moss was copying it. Choose Save As again.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_copy_files(&self, id: project_file::FileId) -> io::Result<()> {
+        if project_file::id_at(&self.files())? != id {
+            return Err(io::Error::other(
+                "The project changed while Moss was copying it. Choose Save As again.",
+            ));
+        }
+        Ok(())
     }
 
     fn with_changes<'a>(

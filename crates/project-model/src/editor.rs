@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,8 @@ use crate::conflicts::Looked;
 use crate::history::{History, Step};
 use crate::project::id::random_session;
 use crate::project::value::Birth;
-use crate::project_folder::{FolderError, LogState, Logged, ProjectFolder, last_open};
+use crate::project_file::FileId;
+use crate::project_folder::{FolderError, Local, LogState, Logged, ProjectFolder, last_open};
 mod frozen;
 mod landing;
 mod others;
@@ -36,6 +37,80 @@ pub struct ReadAlternative {
     editor: Box<Editor>,
     /// Whatever was written after this is missing here.
     read: LogState,
+}
+
+/// The inputs to Save As that a worker can own.
+pub struct ProjectCopy {
+    path: PathBuf,
+    source: Option<(PathBuf, Local)>,
+    stamp: CopyStamp,
+    changes: Vec<Change>,
+    titles: Vec<Change>,
+}
+
+#[derive(PartialEq, Eq)]
+struct CopyStamp {
+    folder: Option<FileId>,
+    person: PersonId,
+    session: u64,
+    open: ChangeId,
+    changes: usize,
+}
+
+/// Keeps the destination locked until the editor accepts it. Dropping an unaccepted copy
+/// removes the folder if it still belongs to this attempt.
+pub struct WrittenProject<T> {
+    written: Option<(ProjectFolder, T)>,
+    files: FileId,
+    stamp: CopyStamp,
+    titles: Vec<Change>,
+}
+
+impl<T> WrittenProject<T> {
+    pub fn parts_mut(&mut self) -> (&mut ProjectFolder, &mut T) {
+        let (folder, extra) = self.written.as_mut().expect("the copy has not been kept yet");
+        (folder, extra)
+    }
+}
+
+impl ProjectCopy {
+    pub fn write<T, E: From<FolderError>>(
+        self,
+        has_extra: bool,
+        prepare: impl FnOnce(&mut ProjectFolder) -> Result<T, E>,
+    ) -> Result<WrittenProject<T>, E> {
+        let source = self
+            .source
+            .as_ref()
+            .map(|(files, local)| (files.as_path(), local));
+        let (folder, extra, files) = ProjectFolder::copy_from(
+            source,
+            &self.path,
+            self.stamp.person,
+            self.changes.iter().chain(&self.titles),
+            self.stamp.open,
+            has_extra,
+            prepare,
+        )?;
+        Ok(WrittenProject {
+            written: Some((folder, extra)),
+            files,
+            stamp: self.stamp,
+            titles: self.titles,
+        })
+    }
+}
+
+impl<T> Drop for WrittenProject<T> {
+    fn drop(&mut self) {
+        if let Some((folder, extra)) = self.written.take()
+            && folder.check_copy_files(self.files).is_ok()
+        {
+            let rollback = folder.rollback_creation();
+            drop((folder, extra));
+            rollback();
+        }
+    }
 }
 
 /// An open project: what it contains, its history, and all the edits.
@@ -986,33 +1061,74 @@ impl Editor {
         path: &Path,
         prepare: impl FnOnce(&ProjectFolder) -> Result<T, E>,
     ) -> Result<T, E> {
+        let mut copy = self.prepare_copy(path)?.write(false, |folder| prepare(folder))?;
+        self.keep_copy(&mut copy).map_err(Into::into)
+    }
+
+    pub fn prepare_copy(&mut self, path: &Path) -> Result<ProjectCopy, FolderError> {
         let failed = |error| FolderError::Io(path.to_owned(), io::Error::other(error));
         self.between_gestures().map_err(failed)?;
-        let name = path.file_stem().and_then(|s| s.to_str());
-        let names = match name {
+        let titles = match path.file_stem().and_then(|s| s.to_str()) {
             Some(name) => self.titles(name).map_err(failed)?,
             None => Vec::new(),
         };
         let all = self.alternatives.with(&self.history.steps);
-        let changes = all.map(|it| it.change).chain(&names);
-        let open = self.alternatives.open;
-        let (folder, prepared) = ProjectFolder::copy_from(
-            self.folder.as_ref(),
-            path,
-            self.me,
-            changes,
-            open,
-            prepare,
-        )?;
+        Ok(ProjectCopy {
+            path: path.to_owned(),
+            source: self
+                .folder
+                .as_ref()
+                .map(|from| (from.files(), from.local().clone())),
+            stamp: self.copy_stamp(),
+            changes: all.map(|it| it.change.clone()).collect(),
+            titles,
+        })
+    }
+
+    fn copy_stamp(&self) -> CopyStamp {
+        CopyStamp {
+            folder: self.folder.as_ref().map(ProjectFolder::log_file_id),
+            person: self.me,
+            session: self.session,
+            open: self.alternative(),
+            changes: self.history.steps.len() + self.alternatives.count(),
+        }
+    }
+
+    pub fn copy_is_current<T>(&self, copy: &WrittenProject<T>) -> bool {
+        self.between_gestures().is_ok() && self.copy_stamp() == copy.stamp
+    }
+
+    pub fn keep_copy<T>(&mut self, copy: &mut WrittenProject<T>) -> Result<T, FolderError> {
+        let (folder, _) = copy.written.as_ref().expect("the copy is only kept once");
+        let error = |why| FolderError::Io(folder.path().to_owned(), why);
+        if !self.copy_is_current(copy) {
+            return Err(error(io::Error::other(
+                "The project changed while Moss was copying it. Choose Save As again.",
+            )));
+        }
+        folder.check_copy().map_err(error)?;
+        folder.check_copy_files(copy.files).map_err(error)?;
+        if let Some(source) = &self.folder {
+            let settings = source.local().settings();
+            let (folder, _) = copy.parts_mut();
+            if settings != folder.local().settings() {
+                let path = folder.path().to_owned();
+                folder
+                    .update_local(|local| local.set_settings(settings))
+                    .map_err(|why| FolderError::Io(path, why))?;
+            }
+        }
+        let (folder, extra) = copy.written.take().unwrap();
         self.folder = Some(folder);
         let mut touched = Vec::new();
-        for change in names {
+        for change in std::mem::take(&mut copy.titles) {
             self.add(change, &mut touched);
         }
         self.show(touched, false);
         self.forget_numbers();
         self.has_left_server = false;
-        Ok(prepared)
+        Ok(extra)
     }
 
     /// What gives a copy its name in each alternative. These are no edits, because they have to be

@@ -220,9 +220,16 @@ pub(super) fn copy(path: &Path, folder: &Path) -> io::Result<PathBuf> {
     let copy = folder.join(path.file_name().unwrap_or_default());
     // The note first: a file without one has no place in the project.
     let note = note_of(path);
-    if note.symlink_metadata().is_ok() {
-        project_file::copy(&note, &note_of(&copy))?;
+    match note.symlink_metadata() {
+        Ok(_) => {
+            let copied_note = note_of(&copy);
+            project_file::copy(&note, &copied_note)?;
+            project_file::sync(&copied_note)?;
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     project_file::copy(path, &copy)?;
+    project_file::sync(&copy)?;
     Ok(copy)
 }

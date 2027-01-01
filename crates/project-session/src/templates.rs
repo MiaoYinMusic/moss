@@ -26,7 +26,7 @@ use moss_project_model::project_file::{FileId, id_at, rename_folder};
 
 use crate::session::{check_media_folder, settings_lost};
 use crate::sounds::{SettingsWait, Task};
-use crate::state::media_hash;
+use crate::state::{TemporaryMedia, media_hash};
 use crate::{Session, SessionError, SharingStatus};
 
 const FOLDER: &str = "Templates";
@@ -267,6 +267,7 @@ pub struct TemplateCopy {
     pub lost_settings: String,
     /// The folder of the project that has its files.
     files: PathBuf,
+    _temporary: Option<Arc<TemporaryMedia>>,
     /// The same folder.
     store: Store,
     /// Those that the others were still sending. Moss gets them as long as this copy is there.
@@ -483,6 +484,7 @@ impl Session {
             snapshot,
             lost_settings: lost.join(" "),
             files,
+            _temporary: self.core.temporary.clone(),
             store: self.core.store.clone(),
             awaited,
             number: None,
@@ -502,7 +504,9 @@ impl Session {
 
     fn files(&self) -> PathBuf {
         let folder = self.core.editor.folder().map(|folder| folder.files());
-        folder.or(self.core.temporary.clone()).unwrap_or_default()
+        folder
+            .or_else(|| self.core.temporary.as_ref().map(|media| media.path.clone()))
+            .unwrap_or_default()
     }
 }
 
@@ -511,7 +515,31 @@ mod tests {
     use moss_project_model::TrackKind;
 
     use super::*;
-    use crate::support::{TempFolder, effect};
+    use crate::support::{Rig, TempFolder, effect};
+
+    #[test]
+    fn a_template_can_copy_untitled_media_after_the_song_closes() {
+        let mut rig = Rig::untitled("Anna");
+        let settings = rig.core.store.put_bytes(b"Gain settings", "bin").unwrap();
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.edit(|e| e.add_slot(track, effect().into(), None, Some(FileHash(settings.0))))
+            .unwrap();
+        let rock = rig.template("Rock").unwrap();
+        let copy = rig.copy_for(&rock).unwrap();
+        let source = rig.core.temporary.as_ref().unwrap().path.clone();
+        rig.close();
+
+        assert!(source.is_dir());
+        let written = std::thread::spawn(move || copy.write(false))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(written, Some(rock.clone()));
+        assert!(Store::open(rock.path.join("files")).unwrap().contains(&settings));
+        assert!(!source.exists());
+    }
 
     #[test]
     fn a_song_stays_when_somebody_else_opens_it_first() {

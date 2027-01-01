@@ -90,6 +90,158 @@ fn save_as_goes_on_with_the_copy() {
 }
 
 #[test]
+fn a_written_copy_only_becomes_the_open_project_when_accepted() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let file = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+
+    let write = rig.prepare_save_as(&path, false).unwrap();
+    assert!(!path.exists());
+    let mut copy = std::thread::spawn(write).join().unwrap().unwrap();
+    assert_eq!(rig.path(), Some(old.clone()));
+    assert!(moss_media_files::Store::open(path.join("files")).unwrap().contains(&file));
+
+    rig.finish_save_as(&mut copy).unwrap();
+    assert_eq!(rig.path(), Some(path));
+    assert!(old.is_dir());
+}
+
+#[test]
+fn a_copy_cannot_replace_edits_made_while_it_was_written() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, false).unwrap();
+
+    rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+    let mut copy = write().unwrap();
+    assert!(rig.finish_save_as(&mut copy).is_err());
+    drop(copy);
+
+    assert!(!path.exists());
+    assert_eq!(rig.path(), Some(old));
+    rig.open();
+    assert_eq!(rig.project().bpm().get(), 90.0);
+}
+
+#[test]
+fn a_copy_cannot_switch_back_to_an_alternative_left_while_it_was_written() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let slow = rig.new_alternative("Slow").unwrap();
+    let write = rig.prepare_save_as(&path, false).unwrap();
+    let mut copy = write().unwrap();
+
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert!(rig.finish_save_as(&mut copy).is_err());
+    drop(copy);
+    assert!(!path.exists());
+    assert_eq!(rig.path(), Some(old));
+    assert_eq!(rig.editor().alternative(), ChangeId::MAIN);
+    rig.open_alternative(slow).unwrap();
+}
+
+#[test]
+fn a_first_save_copies_temporary_media_before_the_song_moves() {
+    let mut rig = Rig::untitled("Anna");
+    let song = rig.song();
+    let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+    let temporary = rig.core.store.path(&media).unwrap();
+    let write = rig.prepare_save_as(&song, false).unwrap();
+    let mut copy = write().unwrap();
+
+    assert!(rig.path().is_none() && temporary.is_file());
+    assert!(moss_media_files::Store::open(song.join("files")).unwrap().contains(&media));
+    rig.finish_save_as(&mut copy).unwrap();
+    drop(copy);
+    assert_eq!(rig.path(), Some(song));
+    assert!(!temporary.exists());
+}
+
+#[test]
+fn a_first_save_keeps_the_song_open_if_temporary_media_cannot_be_copied_by_its_hash() {
+    let mut rig = Rig::untitled("Anna");
+    let path = rig.song();
+    let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+    let temporary = rig.core.store.path(&media).unwrap();
+    std::fs::write(&temporary, b"damaged").unwrap();
+    let write = rig.prepare_save_as(&path, false).unwrap();
+
+    let Err(error) = write() else {
+        panic!("accepted damaged media");
+    };
+    assert!(matches!(error, SessionError::Media(_)));
+    assert!(!path.exists());
+    assert!(rig.path().is_none());
+    assert_eq!(std::fs::read(temporary).unwrap().as_slice(), b"damaged");
+}
+
+#[test]
+fn a_first_save_keeps_temporary_media_if_the_destination_media_folder_is_replaced() {
+    let mut rig = Rig::untitled("Anna");
+    let song = rig.song();
+    let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+    let temporary = rig.core.store.path(&media).unwrap();
+    let write = rig.prepare_save_as(&song, false).unwrap();
+    let mut copy = write().unwrap();
+
+    let files = song.join("files");
+    std::fs::rename(&files, song.join("Earlier files")).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    let replacement = files.join("Keep");
+    std::fs::write(&replacement, b"another file").unwrap();
+
+    assert!(rig.finish_save_as(&mut copy).is_err());
+    drop(copy);
+    assert!(rig.path().is_none());
+    assert!(temporary.is_file());
+    assert!(replacement.is_file());
+}
+
+#[test]
+fn a_copy_of_one_untitled_song_cannot_replace_another() {
+    let mut rig = Rig::untitled("Anna");
+    let editor = Editor::in_memory(rig.profile.me().clone());
+    let mut other = Session::with_editor(editor, rig.setup()).unwrap();
+    rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+    other.edit(|e| e.set_bpm(Bpm::new(100.0).unwrap())).unwrap();
+    let path = rig.song();
+    let write = rig.prepare_save_as(&path, false).unwrap();
+    let mut copy = write().unwrap();
+
+    assert!(other.finish_save_as(&mut copy).is_err());
+    drop(copy);
+    assert!(!path.exists());
+    assert!(other.path().is_none());
+    assert_eq!(other.project().bpm().get(), 100.0);
+}
+
+#[test]
+fn a_copy_is_refused_if_the_media_folder_was_replaced_while_it_was_written() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, false).unwrap();
+    let mut copy = write().unwrap();
+
+    let files = old.join("files");
+    std::fs::rename(&files, old.join("Earlier files")).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    let media = rig.core.store.put_bytes(b"new sound", "wav").unwrap();
+    assert!(rig.finish_save_as(&mut copy).is_err());
+    drop(copy);
+    assert_eq!(rig.path(), Some(old));
+    assert!(rig.core.store.contains(&media));
+    assert!(!path.exists());
+}
+
+#[test]
 fn the_demo_becomes_a_project_with_its_files() {
     let rig = Rig::without_project("Anna");
     let editor = Editor::in_memory(rig.profile.me().clone());

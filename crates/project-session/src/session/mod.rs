@@ -3,27 +3,28 @@
 pub(crate) mod alternatives;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use moss_audio_engine::{Engine, EngineError, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
     Automated, ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field,
-    FileHash, HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks,
-    TrackId, TrackKind, UndoScope, project_file,
+    FileHash, FolderError, HistoryEntry, InputChannels, Outcome, Project, ProjectCopy, ProjectFolder,
+    SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope, WrittenProject, project_file,
 };
 
 use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
-use crate::recording::Recording;
+use crate::recording::{CopiedRecovery, Recording, RecoveryCopy};
 use crate::sharing::{MissingFiles, Sharing};
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
-    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TrackState,
-    file_hash, key_of,
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TemporaryMedia,
+    TrackState, file_hash, key_of, media_hash,
 };
 use crate::voice_chat::Call;
 use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
@@ -77,7 +78,109 @@ pub struct Session {
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
     /// The folder of a new song before its first save, until the disk has confirmed that one.
-    saved_from: Option<PathBuf>,
+    saved_from: Option<Arc<TemporaryMedia>>,
+}
+
+struct SavingProject {
+    project: ProjectCopy,
+    source: Option<PathBuf>,
+    path: PathBuf,
+    alternatives: Vec<ChangeId>,
+    recovery: RecoveryCopy,
+    unconfirmed_audio: Vec<FileHash>,
+    sharing: Option<String>,
+    not_settled: Vec<(ChangeId, String)>,
+    temporary: Option<Arc<TemporaryMedia>>,
+    media: Vec<MediaStamp>,
+    background: bool,
+}
+
+/// A copy on disk whose source session has yet to go on in it.
+pub struct SavedProject {
+    project: WrittenProject<(Store, CopiedRecovery)>,
+    path: PathBuf,
+    recovery: RecoveryCopy,
+    sharing: Option<String>,
+    not_settled: Vec<(ChangeId, String)>,
+    freeze_error: Option<io::Error>,
+    first_save: Option<Vec<FileHash>>,
+    media: Vec<MediaStamp>,
+    _temporary: Option<Arc<TemporaryMedia>>,
+}
+
+/// Finished recordings and renders are published by adding or replacing directory entries.
+struct MediaStamp {
+    path: PathBuf,
+    version: Option<(project_file::FileId, SystemTime)>,
+}
+
+impl MediaStamp {
+    fn read(path: PathBuf) -> Self {
+        let version = Self::version(&path);
+        Self { path, version }
+    }
+
+    fn version(path: &Path) -> Option<(project_file::FileId, SystemTime)> {
+        let id = project_file::id_at(path).ok()?;
+        let modified = path.symlink_metadata().ok()?.modified().ok()?;
+        Some((id, modified))
+    }
+
+    fn is_current(&self) -> bool {
+        Self::version(&self.path) == self.version
+    }
+}
+
+impl SavingProject {
+    fn write(self) -> Result<SavedProject, SessionError> {
+        if self.background && let Some(source) = &self.source {
+            check_media_tree(&source.join("files"))?;
+        }
+        let mut project = self.project.write(self.recovery.has_files(), |folder| {
+            let store = open_store(&folder.files())?;
+            let recovery = self
+                .recovery
+                .write(folder.path())
+                .map_err(|error| FolderError::Io(folder.path().to_owned(), error))?;
+            for file in self.unconfirmed_audio {
+                if !store.verify(&media_hash(file))? {
+                    return Err(SessionError::Io(
+                        "The recording could not be recovered",
+                        io::ErrorKind::InvalidData.into(),
+                    ));
+                }
+            }
+            Ok((store, recovery))
+        })?;
+        let freeze_error = self
+            .source
+            .as_ref()
+            .and_then(|from| freeze::copy_all(from, &self.path, self.alternatives).err());
+        let first_save = if let Some(from) = self.temporary.as_ref().filter(|_| self.background) {
+            let (folder, (store, _)) = project.parts_mut();
+            let mut written = Vec::new();
+            project_file::check_directory(&from.path)
+                .map_err(|why| FolderError::Io(from.path.clone(), why))?;
+            copy_missing(&from.path, store, &mut written)?;
+            project_file::if_possible(project_file::sync_folder(&folder.files()))
+                .and_then(|()| folder.flush())
+                .map_err(|why| FolderError::Io(folder.path().to_owned(), why))?;
+            Some(written)
+        } else {
+            None
+        };
+        Ok(SavedProject {
+            project,
+            path: self.path,
+            recovery: self.recovery,
+            sharing: self.sharing,
+            not_settled: self.not_settled,
+            freeze_error,
+            first_save,
+            media: self.media,
+            _temporary: self.temporary,
+        })
+    }
 }
 
 pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
@@ -399,7 +502,7 @@ impl Session {
             Some(folder) => (folder.files(), None),
             None => {
                 let temporary = temporary_folder();
-                (temporary.clone(), Some(temporary))
+                (temporary.clone(), Some(Arc::new(TemporaryMedia::new(temporary))))
             }
         };
         let store = open_store(&files)?;
@@ -561,7 +664,12 @@ impl Session {
     fn flush_song(&mut self) -> Result<(), SessionError> {
         let failed = |error| SessionError::Io("The project could not be saved", error);
         if let Some(temporary) = self.saved_from.clone() {
-            self.copy_missing(&temporary).map_err(|error| match error {
+            copy_missing(
+                &temporary.path,
+                &self.core.store,
+                &mut self.recording.written,
+            )
+            .map_err(|error| match error {
                 MediaError::Io(error) => failed(error),
                 error => error.into(),
             })?;
@@ -576,29 +684,8 @@ impl Session {
             project_file::if_possible(synced).map_err(failed)?;
         }
         folder.flush().map_err(failed)?;
-        if let Some(temporary) = self.saved_from.take() {
-            remove_temporary(&temporary);
-        }
+        self.saved_from = None;
         Ok(())
-    }
-
-    /// The editor knows only the files of a folder of its own. One that cannot be copied is no
-    /// reason to leave out the others.
-    fn copy_missing(&mut self, from: &Path) -> Result<(), MediaError> {
-        let from = Store::open(from)?;
-        let mut result = Ok(());
-        for file in from.list()? {
-            if !self.core.store.contains(&file)
-                && let Some(path) = from.path(&file)
-            {
-                match self.core.store.put_file(path) {
-                    // What needs it can have looked for it already.
-                    Ok(_) => self.recording.written.push(file_hash(file)),
-                    Err(error) => result = Err(error),
-                }
-            }
-        }
-        result
     }
 
     /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
@@ -608,13 +695,39 @@ impl Session {
         path: &Path,
         allow_missing: bool,
     ) -> Result<(), SessionError> {
+        let plan = self.plan_save_as(path, allow_missing, false)?;
+        let mut copy = plan.write()?;
+        self.finish_save_as(&mut copy)
+    }
+
+    /// Prepares the same operation as [`save_as_confirmed`](Self::save_as_confirmed).
+    /// The returned work can run on another thread. The session stays in the source
+    /// project until [`finish_save_as`](Self::finish_save_as) accepts the result.
+    pub fn prepare_save_as(
+        &mut self,
+        path: &Path,
+        allow_missing: bool,
+    ) -> Result<impl FnOnce() -> Result<SavedProject, SessionError> + Send + use<>, SessionError> {
+        let plan = self.plan_save_as(path, allow_missing, true)?;
+        Ok(move || plan.write())
+    }
+
+    fn plan_save_as(
+        &mut self,
+        path: &Path,
+        allow_missing: bool,
+        background: bool,
+    ) -> Result<SavingProject, SessionError> {
         if !allow_missing {
             self.check_incoming()?;
         }
         self.check_recordings()?;
-        // The model copies the whole tree, including files outside the store index.
         if let Some(folder) = self.core.editor.folder() {
-            check_media_tree(&folder.files())?;
+            if background {
+                check_media_folder(&folder.files())?;
+            } else {
+                check_media_tree(&folder.files())?;
+            }
         }
         self.stop_file();
         // The others get it with the original. In the copy, everything counts as done.
@@ -631,14 +744,69 @@ impl Session {
         // This song stays behind, and nobody asks the disk for it any more.
         self.finish_copies();
         // If this fails, a take that the disk has refused must still wait here.
-        let rest = self.core.editor.last_outgoing();
-        let before = self.core.place().map(Path::to_owned);
-        let store = self
+        self.core.editor.write_waiting();
+        let source = self.path();
+        let temporary = self
             .core
-            .editor
-            .save_as_with(path, |folder| open_store(&folder.files()))?;
+            .temporary
+            .clone()
+            .or_else(|| self.saved_from.clone());
+        let alternatives: Vec<_> = self.alternatives().into_iter().map(|it| it.id).collect();
+        let media = if background {
+            let files = self.core.editor.folder().map(ProjectFolder::files);
+            let freeze = source.iter().flat_map(|from| {
+                alternatives.iter().map(move |&id| freeze::folder_in(from, id))
+            });
+            files.into_iter()
+                .chain(temporary.iter().map(|from| from.path.clone()))
+                .chain(freeze)
+                .map(MediaStamp::read)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let editor = &mut self.core.editor;
+        Ok(SavingProject {
+            project: editor.prepare_copy(path)?,
+            source,
+            path: path.to_owned(),
+            alternatives,
+            recovery: self.recording.recovery_copy(),
+            unconfirmed_audio: self.recording.unconfirmed_audio(),
+            sharing: self.sharing().invite,
+            not_settled,
+            temporary,
+            media,
+            background,
+        })
+    }
+
+    /// A stale or failed result leaves the original open. Drop the result on a worker
+    /// to remove an unaccepted copy or the last temporary media of a first save.
+    pub fn finish_save_as(&mut self, copy: &mut SavedProject) -> Result<(), SessionError> {
+        self.check_recordings()?;
+        self.recording.check_copies_before_moving(&mut self.core)?;
+        if !self.core.editor.copy_is_current(&copy.project)
+            || self.sharing().invite != copy.sharing
+            || self.recording.recovery_copy() != copy.recovery
+            || !copy.media.iter().all(MediaStamp::is_current)
+        {
+            return Err(SessionError::say(
+                "The project changed while Moss was copying it. Choose Save As again.",
+            ));
+        }
+        let editor = &mut self.core.editor;
+        let rest = if editor.is_written() {
+            editor.outgoing().to_vec()
+        } else {
+            Vec::new()
+        };
+        let (store, recovery) = editor.keep_copy(&mut copy.project)?;
+        let path = &copy.path;
+        self.stop_file();
+        self.recording.project_moved(path, recovery);
         self.sharing.send_last(&mut self.core, rest);
-        for (id, why) in not_settled {
+        for (id, why) in std::mem::take(&mut copy.not_settled) {
             let why = why.trim_end_matches('.');
             self.core.notice(self.in_place(
                 Some(id),
@@ -649,9 +817,7 @@ impl Session {
                 ),
             ));
         }
-        if let Some(from) = before
-            && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
-        {
+        if let Some(error) = copy.freeze_error.take() {
             self.core.notice(format!(
                 "Some tracks are not frozen in the copy, because their files could not be \
                  copied: {error}."
@@ -660,13 +826,20 @@ impl Session {
         self.core.store = store;
         // The first save can have failed, too.
         self.saved_from = self.core.temporary.take().or(self.saved_from.take());
-        if self.saved_from.is_some() && self.flush_song().is_err() {
+        let confirmed = match copy.first_save.take() {
+            Some(mut written) => {
+                self.recording.written.append(&mut written);
+                self.saved_from = None;
+                true
+            }
+            None => self.saved_from.is_none() || self.flush_song().is_ok(),
+        };
+        if !confirmed {
             self.core.notice(
                 "The disk did not confirm the new project. Check the disk, and then save the \
                  project again.",
             );
         }
-        self.recording.project_moved(&self.core);
         // Of a project that was on no disk, they are only here.
         if let Err(error) = self.core.remember_inputs() {
             self.core.notice(error.to_string());
@@ -729,10 +902,11 @@ impl Session {
         }
         self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
-        if let Some(temporary) = self.core.temporary.take() {
-            remove_temporary(&temporary);
-        }
+        self.core.temporary = None;
         let refused = refused.into_iter().chain(self.flush_song().err());
+        if let Some(temporary) = &self.saved_from {
+            temporary.keep();
+        }
         told.extend(refused.map(|error| error.to_string()));
         if !lost.is_empty() {
             told.push(format!(
@@ -2237,6 +2411,26 @@ fn open_store(folder: &Path) -> Result<Store, SessionError> {
     Ok(Store::open(folder)?)
 }
 
+/// The editor knows only the files of a folder of its own. One that cannot be copied is no
+/// reason to leave out the others.
+fn copy_missing(from: &Path, store: &Store, written: &mut Vec<FileHash>) -> Result<(), MediaError> {
+    let from = Store::open(from)?;
+    let mut result = Ok(());
+    for file in from.list()? {
+        let restored = from
+            .path(&file)
+            .ok_or_else(|| MediaError::Io(io::ErrorKind::NotFound.into()))
+            .and_then(|path| store.restore_file(&file, &path));
+        match restored {
+            // What needs it can have looked for it already.
+            Ok(true) => written.push(file_hash(file)),
+            Ok(false) => {}
+            Err(error) => result = Err(error),
+        }
+    }
+    result
+}
+
 pub(crate) fn check_media_folder(folder: &Path) -> Result<(), SessionError> {
     match folder.symlink_metadata() {
         Ok(entry) if entry.is_symlink() => Err(SessionError::say(
@@ -2266,11 +2460,6 @@ fn free_folder(parent: &Path, next: &AtomicU64) -> PathBuf {
             return path;
         }
     }
-}
-
-fn remove_temporary(folder: &Path) {
-    // What is left there does no harm; macOS clears it some day.
-    let _ = std::fs::remove_dir_all(folder);
 }
 
 fn add(to: &mut Dirty, more: &Dirty) {

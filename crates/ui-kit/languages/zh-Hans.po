@@ -1771,6 +1771,9 @@ msgstr[0] "将 {n} 个段落拷贝到  {position}"
 msgid "Copy {n} Sections"
 msgstr "拷贝 {n} 个段落"
 
+msgid "Copying project…"
+msgstr "正在拷贝项目…"
+
 msgid "Coral"
 msgstr "珊瑚色"
 
@@ -4808,6 +4811,9 @@ msgstr "Moss 仍在查找“{plugin}”。请稍后再试。"
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
 
+msgid "Moss is still waiting for the original disk. Choose Save As again."
+msgstr "Moss 仍在等待原项目的磁盘响应。请重新选择“保存为…”。"
+
 msgid "Moss is still working on “{name}”. Wait until it is finished, or cancel it."
 msgstr "Moss 还在处理“{name}”。请等待完成，或者将它取消。"
 
@@ -7159,6 +7165,9 @@ msgstr "保存项目"
 msgid "Saved the template “{name}”."
 msgstr "已保存模板“{name}”。"
 
+msgid "Saving template…"
+msgstr "正在保存模板…"
+
 msgid "Saw"
 msgstr "锯齿波"
 
@@ -8719,6 +8728,9 @@ msgstr "配置文件无法保存"
 
 msgid "The profile was damaged, and Moss has made a new one. In projects that you have shared, you are now another person. The old file is {path}."
 msgstr "配置文件已损坏，Moss 新建了一个。在你共享过的项目里，你现在是另一个人。旧文件是 {path}。"
+
+msgid "The project changed while Moss was copying it. Choose Save As again."
+msgstr "拷贝期间项目已更改。请重新选择“保存为…”。"
 
 msgid "The project changed. Export the MIDI file again."
 msgstr "项目已更改。请重新导出 MIDI 文件。"

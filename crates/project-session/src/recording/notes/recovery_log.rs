@@ -28,7 +28,9 @@ use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
-use moss_project_model::{ControlKind, Editor, OverlappingMidi, SourceId, Ticks, TrackId};
+use moss_project_model::{
+    ControlKind, Editor, OverlappingMidi, SourceId, Ticks, TrackId, project_file,
+};
 
 use super::{BEFORE, Beginning, HeldMidiInput, Move, NoteTake, Place, Punch, SHORTEST};
 use crate::recording::audio_take::new_name;
@@ -49,6 +51,40 @@ pub(super) struct MidiRecoveryLog {
     moves: usize,
     /// Stroke, pass and whether its attack is already in the log.
     pending: Vec<(usize, usize, bool)>,
+}
+
+pub(crate) struct CopiedDiary {
+    file: File,
+    path: PathBuf,
+    length: u64,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct DiaryCopy {
+    from: PathBuf,
+    length: u64,
+    end: String,
+}
+
+impl DiaryCopy {
+    pub fn write(&self, folder: &Path) -> io::Result<CopiedDiary> {
+        let mut bytes = project_file::read(&self.from)?;
+        if (bytes.len() as u64) < self.length {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        // A failed write can leave a partial line. The rest is still in memory.
+        bytes.truncate(self.length as usize);
+        bytes.extend_from_slice(self.end.as_bytes());
+        let path = folder.join(self.from.file_name().unwrap_or_default());
+        let mut file = project_file::create_new(&path)?;
+        file.write_all(&bytes)?;
+        project_file::sync(&path)?;
+        Ok(CopiedDiary {
+            file,
+            path,
+            length: bytes.len() as u64,
+        })
+    }
 }
 
 impl MidiRecoveryLog {
@@ -200,11 +236,7 @@ impl NoteTake {
             self.write_keys(punch.right);
             self.write_moves(punch.right);
         }
-        let Place { pass, mut tick } = self.now;
-        if self.punch.is_some() && pass > 0 {
-            // An older reader would release the pedal in the gap.
-            tick = tick.max(self.left(pass));
-        }
+        let now = self.diary_end();
         let MidiRecoveryLog {
             file, length, news, ..
         } = &mut self.diary;
@@ -212,7 +244,6 @@ impl NoteTake {
         if let Some(rides) = &mut self.rides {
             rides.write_down(None, news, self.now.pass, self.now.tick);
         }
-        let now = format!("now = {pass} {tick}\n");
         let text = [&**news, &now].concat();
         // What an error has left half written is written again at the same place.
         file.seek(SeekFrom::Start(*length))?;
@@ -220,6 +251,30 @@ impl NoteTake {
         *length += text.len() as u64;
         news.clear();
         Ok(())
+    }
+
+    fn diary_end(&self) -> String {
+        let Place { pass, mut tick } = self.now;
+        if self.punch.is_some() && pass > 0 {
+            // An older reader would release the pedal in the gap.
+            tick = tick.max(self.left(pass));
+        }
+        format!("now = {pass} {tick}\n")
+    }
+
+    pub(in crate::recording) fn diary_copy(&self) -> Option<DiaryCopy> {
+        Some(DiaryCopy {
+            from: self.path()?.to_owned(),
+            length: self.diary.length,
+            end: self.diary.news.clone() + &self.diary_end(),
+        })
+    }
+
+    pub(in crate::recording) fn use_diary(&mut self, copy: CopiedDiary) {
+        let CopiedDiary { file, path, length } = copy;
+        self.diary.file = Some((file, path));
+        self.diary.length = length;
+        self.diary.news.clear();
     }
 
     /// Where the file is, if there is one.
