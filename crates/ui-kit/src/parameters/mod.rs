@@ -757,7 +757,7 @@ impl Parameters {
             return;
         }
         cx.stop_propagation();
-        if self.held(id) || p.kind == Kind::Switch {
+        if self.drag.is_some() || self.held(id) || p.kind == Kind::Switch {
             return;
         }
         let value = self.value(id);
