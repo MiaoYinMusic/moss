@@ -721,7 +721,8 @@ impl Timeline {
         };
         let is_own = drag.button == MouseButton::Right;
         // On the Mac GPUI makes the release of the left button one of this button if ⌃ is held.
-        if !is_own && !drag.modifiers.control {
+        let is_control_release = cfg!(target_os = "macos") && drag.modifiers.control;
+        if !is_own && !is_control_release {
             return;
         }
         let opens_menu = is_own && !drag.has_moved;

@@ -3037,17 +3037,50 @@ fn a_fine_drag_ends_while_control_is_still_held(cx: &mut TestAppContext) {
     let lane = r.pan_lane();
     r.add_points(PAN, &[(0, 1.), (8 * BEAT, -1.)]);
     let old = r.points(PAN);
+    let (button, modifiers) = if cfg!(target_os = "macos") {
+        (MouseButton::Right, Modifiers::default())
+    } else {
+        (MouseButton::Left, Modifiers::control())
+    };
     for beat in [8, 4] {
         let from = r.on_line(lane, beat * BEAT);
         let to = from - point(px(0.), px(20.));
         r.drag_moves(from, to, Modifiers::control());
-        (r.cx).simulate_mouse_up(to, MouseButton::Right, Modifiers::default());
+        r.cx.simulate_mouse_up(to, button, modifiers);
         assert!(r.timeline(|t| t.gesture.is_none()), "at beat {beat}");
         assert_ne!(r.points(PAN), old);
         assert_eq!(r.shell(|s| s.open_popup), None);
         r.press("cmd-z", false);
         assert_eq!(r.points(PAN), old);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_right_button_does_not_end_a_fine_bend(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.bend_course(PAN, &[(0, -1., 0.5), (8 * BEAT, 1., 0.)]);
+    let old = r.points(PAN);
+    let dot = r.dots(lane)[0];
+    let halfway = dot - point(px(0.), px(10.));
+    let end = dot - point(px(0.), px(20.));
+    let fine = Modifiers::control();
+    r.drag_moves(dot, halfway, fine);
+    let halfway_bend = r.shown(lane)[0].bend.get();
+    assert!(halfway_bend > old[0].bend.get());
+    r.cx.simulate_mouse_down(halfway, MouseButton::Right, fine);
+    r.cx.simulate_mouse_up(halfway, MouseButton::Right, fine);
+    assert!(r.timeline(|t| t.gesture.is_some()));
+    assert_eq!(r.points(PAN), old);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    r.cx.simulate_mouse_move(end, MouseButton::Left, fine);
+    r.cx.simulate_mouse_up(end, MouseButton::Left, fine);
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    assert!(r.bends(PAN)[0] > halfway_bend);
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), old);
 }
 
 #[gpui::test]
