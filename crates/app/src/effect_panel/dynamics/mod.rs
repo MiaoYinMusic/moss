@@ -3,13 +3,14 @@
 
 use super::*;
 use drawing::{Shape, shaded_below, straight};
-use family::live::{Picture, Shown};
+use family::live::{BETWEEN_BLOCKS, Picture, SILENT, Shown};
 use gpui::{FontWeight, SharedString, Stateful, rgb, rgba};
 use history::{History, Piece};
 use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks};
 use moss_project_session::EffectSlice;
 use parts::{Frame, placed};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
@@ -91,7 +92,48 @@ const OUTPUT: usize = 1;
 const REDUCTION: usize = 2;
 const KEY: usize = 3;
 
-/// What a device has done since its window was opened first.
+/// `later` is the slice in which the sound of the first one comes out.
+fn sounds(came: &EffectSlice, later: &EffectSlice) -> bool {
+    came.input.max(came.level).max(later.output) > SILENT
+}
+
+/// When the last sound was there. Somebody can play or speak while the song stands.
+#[derive(Default)]
+struct Ear {
+    heard: Option<Instant>,
+}
+
+impl Ear {
+    /// Whether there is a moment of now: always while the song plays, also in a rest, and while
+    /// it stands as long as something sounds.
+    fn hear(&mut self, slices: &[(Option<f64>, EffectSlice)], news: &News) -> bool {
+        // The engine gives slices of silence, too, and the first ones of a window are old.
+        if let Some(behind) = (slices.iter().rev()).position(|(_, slice)| sounds(slice, slice)) {
+            let ago = behind as f64 * EffectSlice::FRAMES as f64 / news.song.rate;
+            self.heard = news.now.checked_sub(Duration::from_secs_f64(ago));
+        }
+        let is_near = |heard| news.now.saturating_duration_since(heard) < BETWEEN_BLOCKS;
+        news.song.is_playing || self.heard.is_some_and(is_near)
+    }
+}
+
+/// What one hears now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Now {
+    /// The most that was taken away since the last picture.
+    pub most: f32,
+    /// What the detector has found last, and what was taken away then.
+    pub level: f32,
+    pub reduction: f32,
+}
+
+/// As a number says it. Less is not seen in a picture either.
+fn tenths(db: f32) -> i32 {
+    (db * 10.).round() as i32
+}
+
+/// What a device has done since its window was opened first. The moment of now is there for all
+/// that one hears. The rest counts only what the song plays, because nothing else has a place.
 #[derive(Default)]
 pub(super) struct Pass {
     seen: u64,
@@ -103,18 +145,17 @@ pub(super) struct Pass {
     /// The reduction of the last slice that came out.
     before: f32,
     beats: Vec<Beat>,
-    /// The most that was taken away since the last picture, while the song plays.
-    now: Option<f32>,
-    /// And since somebody has cleared it.
+    ear: Ear,
+    now: Option<Now>,
+    /// The most that was taken away since somebody has cleared it.
     max: Option<f32>,
-    /// What the detector has found last, and what was taken away then, while the song plays.
-    moment: Option<(f32, f32)>,
 }
 
 impl Pass {
+    /// `foot` is the lowest level in dB where the window shows what the detector finds, and
     /// `output` is what the line of the output shows for a reading. True if a picture or a word
-    /// changes. What sounds while the song stands counts for nothing.
-    pub fn hear(&mut self, news: &News, output: impl Fn(&Reading) -> f32) -> bool {
+    /// changes.
+    pub fn hear(&mut self, news: &News, foot: f32, output: impl Fn(&Reading) -> f32) -> bool {
         let Song {
             beat,
             bpm,
@@ -124,18 +165,33 @@ impl Pass {
         let length = EffectSlice::FRAMES as f64;
         let late = (f64::from(news.ask.latency()) / length).round() as usize;
         let quarters = length / rate * bpm / 60.;
-        let before = (self.now, self.max, self.moment);
+        let before = self.seen_of_now(foot);
         let mut is_new = false;
         // The first answer is from before the window was open. Only its end is now.
         let is_first = !std::mem::replace(&mut self.has_asked, true);
-        let mut most = None::<f32>;
-        for (at, slice) in news.ask.slices(&mut self.seen) {
+        let mut now = None::<Now>;
+        let slices = news.ask.slices(&mut self.seen);
+        let is_live = self.ear.hear(&slices, news);
+        for (at, slice) in slices {
             let before = std::mem::replace(&mut self.before, slice.reduction);
             self.waiting.push_back((at, slice));
             while self.waiting.len() > late {
                 let (at, came) = self.waiting.pop_front().expect("more than are late");
-                let Some(at) = at else { continue };
                 let reading = Reading::of(&came, &slice, before);
+                // Between two sounds of a song that stands, the last one is still now.
+                if at.is_some() || sounds(&came, &slice) {
+                    let most = now.filter(|_| !is_first).map_or(0., |now| now.most);
+                    now = Some(Now {
+                        most: most.max(reading.reduction),
+                        level: reading.level,
+                        reduction: reading.reduction,
+                    });
+                }
+                let Some(at) = at else { continue };
+                if !is_first {
+                    let max = self.max.unwrap_or(0.).max(reading.reduction);
+                    self.max = Some(max);
+                }
                 // Two slices beside each other, and room for a change of the tempo.
                 let is_jump = |last| at < last || at - last > 2.5 * quarters;
                 if self.last.replace(at).is_some_and(is_jump) {
@@ -147,18 +203,10 @@ impl Pass {
                 levels[REDUCTION] = reading.reduction;
                 levels[KEY] = reading.level;
                 is_new |= self.history.add(at, levels);
-                let until_now = most.filter(|_| !is_first).unwrap_or(0.);
-                most = Some(until_now.max(reading.reduction));
-                self.moment = Some((reading.level, reading.reduction));
             }
         }
-        if let Some(most) = most.filter(|_| !is_first) {
-            self.max = Some(self.max.map_or(most, |max| max.max(most)));
-        }
-        if is_playing {
-            self.now = most.or(self.now);
-        } else {
-            (self.now, self.moment) = (None, None);
+        self.now = now.or(self.now).filter(|_| is_live);
+        if !is_playing {
             is_new |= self.history.rest();
         }
         // Before it has heard anything, the place where the song will begin.
@@ -166,7 +214,16 @@ impl Pass {
         let beats = beats(news.ask.bars(), from);
         let has_other_beats = self.beats != beats;
         self.beats = beats;
-        is_new || has_other_beats || before != (self.now, self.max, self.moment)
+        is_new || has_other_beats || before != self.seen_of_now(foot)
+    }
+
+    /// What changes in the window with [`Self::now`] and Max. Noise below the foot moves nothing.
+    fn seen_of_now(&self, foot: f32) -> (Option<[i32; 3]>, Option<i32>) {
+        let now = self.now.map(|now| {
+            let level = now.level.max(foot);
+            [now.most, level, now.reduction].map(tenths)
+        });
+        (now, self.max.map(tenths))
     }
 
     /// Max begins anew.
@@ -179,9 +236,9 @@ impl Pass {
         self.history.highest(KEY)
     }
 
-    /// What the detector has found last, in dB, while the song plays.
+    /// What the detector finds now, in dB.
     pub fn level(&self) -> Option<f32> {
-        self.moment.map(|(level, _)| level)
+        self.now.map(|now| now.level)
     }
 
     /// The lines behind the history, its eight beats and the line of now: always ten. One sees
@@ -236,9 +293,9 @@ impl Pass {
         })
     }
 
-    /// What stands in the history as long as it is empty, with its middle here.
+    /// What stands in the history until something sounds, with its middle here.
     pub fn nothing_yet(&self, (x, y): (f32, f32)) -> Option<(Frame, Div)> {
-        let is_empty = self.history.head().is_none();
+        let is_empty = self.history.head().is_none() && self.ear.heard.is_none();
         let says = tag(t!("No Input Yet"), rgb(AXIS).into());
         let row = div().flex().justify_center().child(says);
         is_empty.then_some(((x - 60., y - 8., 120., 16.), row))
@@ -258,7 +315,7 @@ impl Pass {
             .text_color(look::signal(is_on, look::GOLD))
             .child(max);
         let (x, y, w, h) = max_frame(layout);
-        let reduction = parts::reduction::number(self.now, is_on).text_center();
+        let reduction = parts::reduction::number(self.now.map(|now| now.most), is_on).text_center();
         [
             (reduction_frame(layout), reduction),
             ((x + w - 69., y, 65., h), max),
@@ -621,7 +678,7 @@ fn notice(panel: &Panel, cx: &Context<Panel>) -> Option<Stateful<Div>> {
 #[cfg(test)]
 mod tests {
     use super::bench::{Bench, bars_of};
-    use super::test_parts::tone;
+    use super::test_parts::{silence, tone};
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -651,7 +708,7 @@ mod tests {
     }
 
     fn hear(pass: &mut Pass, bench: &Bench) -> bool {
-        bench.tell(|news| pass.hear(news, |reading| reading.output))
+        bench.tell(|news| pass.hear(news, -120., |reading| reading.output))
     }
 
     fn compressor(values: &[(u16, f64)]) -> Bench {
@@ -702,6 +759,8 @@ mod tests {
         // It stands, and goes on a little later.
         bench.stand(4_800, &loud);
         assert!(hear(&mut pass, &bench), "the lines are quiet now");
+        bench.stand(9_600, &silence);
+        hear(&mut pass, &bench);
         bench.at += 6_000;
         bench.play(3_000, &loud, None);
         hear(&mut pass, &bench);
@@ -760,17 +819,17 @@ mod tests {
         let (loud, quiet) = (tone(-6.), tone(-50.));
         bench.play(24_000, &loud, None);
         hear(&mut pass, &bench);
-        assert!(pass.now.unwrap() > 15.);
+        assert!(pass.now.unwrap().most > 15.);
         assert_eq!(pass.max, None, "that was before the window was open");
         bench.play(4_800, &loud, None);
         hear(&mut pass, &bench);
         let most = pass.max.unwrap();
-        assert!((most - pass.now.unwrap()).abs() < 0.5 && most > 15.);
+        assert!((most - pass.now.unwrap().most).abs() < 0.5 && most > 15.);
         for _ in 0..4 {
             bench.play(24_000, &quiet, None);
             hear(&mut pass, &bench);
         }
-        assert!(pass.now.unwrap() < 0.1);
+        assert!(pass.now.unwrap().most < 0.1);
         assert!(pass.max.unwrap() >= most);
         pass.clear_max();
         assert_eq!(pass.max, None);
@@ -780,16 +839,47 @@ mod tests {
     }
 
     #[test]
-    fn what_sounds_while_the_song_stands_counts_for_nothing() {
-        let mut bench = compressor(&[(0, -30.), (1, 30.)]);
+    fn a_live_tone_changes_now_and_leaves_the_song_readings_alone() {
+        let mut bench = compressor(&[(0, -30.), (1, 30.), (3, 0.1), (4, 5.)]);
         let mut pass = Pass::default();
-        let loud = tone(-6.);
         hear(&mut pass, &bench);
-        bench.stand(48_000, &loud);
+        bench.play(24_000, &tone(-12.), None);
+        assert!(hear(&mut pass, &bench));
+        bench.stand(4_800, &silence);
         hear(&mut pass, &bench);
-        assert!(runs(&pass).is_empty());
-        assert_eq!((pass.now, pass.max, pass.level()), (None, None, None));
+        assert!(pass.now.is_some());
+        bench.stand(9_600, &silence);
+        assert!(hear(&mut pass, &bench));
+        assert!(pass.now.is_none());
+        let song = (runs(&pass), pass.max, pass.highest_level());
+        assert!(!song.0.is_empty() && song.1.is_some() && song.2.is_some());
+
+        bench.stand(9_600, &tone(-3.));
+        assert!(hear(&mut pass, &bench));
+        let now = pass.now.unwrap();
+        assert!((now.level + 3.).abs() < 0.1 && now.reduction > 20.);
+        assert_eq!(pass.level(), Some(now.level));
+        assert!(now.most > song.1.unwrap());
+        assert_eq!((runs(&pass), pass.max, pass.highest_level()), song);
+
+        bench.stand(9_600, &silence);
+        assert!(hear(&mut pass, &bench));
+        assert!(pass.now.is_none());
         assert!(!hear(&mut pass, &bench));
+    }
+
+    #[test]
+    fn the_first_reading_shows_live_sound_only_while_it_is_recent() {
+        for is_recent in [false, true] {
+            let mut bench = compressor(&[]);
+            bench.stand(9_600, &tone(-6.));
+            if !is_recent {
+                bench.stand(9_600, &silence);
+            }
+            let mut pass = Pass::default();
+            hear(&mut pass, &bench);
+            assert_eq!(pass.now.is_some(), is_recent);
+        }
     }
 
     #[test]

@@ -232,9 +232,10 @@ struct Limiter {
 
 impl Alive for Limiter {
     fn hear(&mut self, news: &News, _: Open) -> Wants {
-        let history = self
-            .pass
-            .hear(news, |reading| reading.level - reading.reduction);
+        // No picture shows the level of now.
+        let history = self.pass.hear(news, f32::INFINITY, |reading| {
+            reading.level - reading.reduction
+        });
         let delta = news.heard.get(&DELTA).is_some_and(|value| *value != 0.);
         Wants {
             pictures: self.readings.hear(news) || history,
@@ -408,7 +409,7 @@ fn sketch(values: &Values, (w, h): (f32, f32)) -> Sketch {
 pub(in crate::effect_panel) mod captures {
     use super::*;
     use crate::effect_panel::capture::FamilyCapture;
-    use bench::{Bench, mix, preset};
+    use bench::{Bench, guitars, mix, preset};
 
     const PLAIN: FamilyCapture = FamilyCapture::new(Face::Fx(Effect::Limiter), LAYOUT, &LIMITER);
     const PLAYING: FamilyCapture = FamilyCapture {
@@ -439,7 +440,21 @@ pub(in crate::effect_panel) mod captures {
                 prepare: Some(|panels, data, cx| {
                     let (slot, mut bench) = prepare(panels, data, &[], &[], cx);
                     bench.show(7.98, (&mix, None), slot, panels, cx);
-                    bench.stand(480, &mix);
+                    bench.stand(9_600, &|_| [0.; 2]);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-limiter-live",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let (slot, mut bench) = prepare(panels, data, &[(CEILING, -8.)], &[], cx);
+                    bench.show(7.98, (&mix, None), slot, panels, cx);
+                    bench.stand(9_600, &|_| [0.; 2]);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                    bench.stand(4_800, &guitars);
                     bench.tell(|news| panels.hear(slot, news, cx));
                 }),
                 ..PLAIN
@@ -547,7 +562,9 @@ pub(in crate::effect_panel) mod captures {
 #[cfg(test)]
 mod tests {
     use super::bench::Bench;
-    use super::test_parts::{self, paint, parameters, peak, room, tone, tone_at, values, width};
+    use super::test_parts::{
+        self, paint, parameters, peak, room, silence, tone, tone_at, values, width,
+    };
     use super::*;
     use crate::effect_panel::family::homes::{self, Look};
     use crate::effect_panel::tests::{center, click};
@@ -753,6 +770,48 @@ mod tests {
         assert!(bar(cx)[0] > 0.);
     }
 
+    #[gpui::test]
+    fn live_limiting_shows_reduction_and_leaves_the_song_readings_alone(cx: &mut TestAppContext) {
+        let changes = [(INPUT_GAIN, 0.), (CEILING, -12.)];
+        let (panels, cx) = open(cx, &changes);
+        let mut bench = Bench::new(Effect::Limiter, &values(DEVICE, &changes));
+        panels.update(cx, |p, cx| bench.show(8., (&tone(-18.), None), 7, p, cx));
+        paint(cx);
+        settle(cx);
+        let song = shown_loudness(&panels, cx);
+        let Readings {
+            integrated,
+            short_term,
+            momentary,
+            peak,
+        } = song.0;
+        assert!(
+            [integrated, short_term, momentary, peak]
+                .into_iter()
+                .all(|db| db.is_some())
+        );
+        assert_eq!(song.1, Some(0.));
+        let highest = state(&panels, cx, |_, own, _| own.pass.highest_level().unwrap());
+        let top = scale(&panels, cx);
+
+        bench.stand(9_600, &silence);
+        tell(&panels, &bench, cx);
+        assert!(state(&panels, cx, |_, own, _| own.pass.now.is_none()));
+        // This much input would also raise the top of the scale if it entered the history.
+        bench.stand(48_000, &tone(4.));
+        tell(&panels, &bench, cx);
+        paint(cx);
+        settle(cx);
+        assert!(cx.debug_bounds("reduction").is_some());
+        state(&panels, cx, |_, own, _| {
+            let now = own.pass.now.unwrap();
+            assert!(now.level > 3. && now.most > 14.);
+            assert_eq!(own.pass.highest_level(), Some(highest));
+        });
+        assert_eq!(shown_loudness(&panels, cx), song);
+        assert_eq!(scale(&panels, cx), top);
+    }
+
     fn play_loud(panels: &Entity<Panels>, cx: &mut VisualTestContext) -> Bench {
         let mut bench = Bench::new(Effect::Limiter, &values(DEVICE, &[(CEILING, -14.)]));
         panels.update(cx, |p, cx| bench.show(7., (&tone(-7.), None), 7, p, cx));
@@ -849,11 +908,11 @@ mod tests {
         bench.play(1_600, &tone(-18.), None);
         tell(&panels, &bench, cx);
         assert_eq!(made(cx), [2, HEAD]);
-        bench.stand(1_600, &tone(-16.));
+        bench.stand(9_600, &silence);
         tell(&panels, &bench, cx);
         assert!(made(cx).contains(&HEAD));
         for _ in 0..10 {
-            bench.stand(1_600, &tone(-16.));
+            bench.stand(1_600, &silence);
             tell(&panels, &bench, cx);
             assert!(made(cx).is_empty());
         }

@@ -1,6 +1,6 @@
 //! The sound that the EQ window hears, and the controls that follow it.
 
-use super::super::live::{Picture, Wants};
+use super::super::live::{BETWEEN_BLOCKS, Picture, SILENT, Wants};
 use super::plot::{Curves, Plot};
 use super::*;
 use crate::effect_panel::spectrum::Spectrum;
@@ -9,19 +9,15 @@ use gpui::{FontWeight, SharedString, rgba};
 use moss_effects::{EqChannels, EqCurve};
 use parts::Frame;
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const SAMPLES: usize = 4096;
 /// As many of them end with the sound that is heard now.
 const NEWEST: usize = 480;
 /// The level at the bottom of the plot, where a spectrum ends.
 const FLOOR: f32 = -72.;
-/// The peak below which nobody plays anything.
-const SILENT: f32 = 0.001;
 /// What the engine says of a band that listens to nothing.
 const NOBODY_LISTENS: f32 = -120.;
-/// The longest time between two blocks of sound, with some room. Pictures come more often.
-const BETWEEN_BLOCKS: Duration = Duration::from_millis(150);
 /// How many dB the upper half of the plot has.
 const SCALE: &str = "scale";
 

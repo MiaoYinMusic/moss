@@ -19,7 +19,12 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The peak below which nobody plays anything. The levels of the tracks end there, too.
+pub(in crate::effect_panel) const SILENT: f32 = 0.001;
+/// The longest time between two blocks of sound, with some room. Pictures come more often.
+pub(in crate::effect_panel) const BETWEEN_BLOCKS: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Song {

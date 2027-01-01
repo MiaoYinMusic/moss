@@ -400,22 +400,22 @@ pub(super) fn transfer(at: Frame, shown: &Shown, small: bool) -> Picture {
     }
 }
 
-/// The detector and the gain that go with it. Both disappear when the song stands.
+/// The detector and the gain that go with it. Both disappear when nothing sounds.
 pub(super) fn point_at(at: Frame, shown: &Shown, pass: &Pass) -> Picture {
     let seen = shown.scale(SEEN);
-    let reading = pass.moment.filter(|_| shown.is_on && shown.song.is_playing);
+    let reading = pass.now.filter(|_| shown.is_on);
     let mut of = Vec::new();
-    if let Some((key, reduction)) = reading {
-        of.extend([f64::from(key), f64::from(reduction), f64::from(seen)]);
+    if let Some(now) = reading {
+        of.extend([now.level, now.reduction, seen].map(f64::from));
     }
     Picture {
         at,
         of,
         draw: Box::new(move |b| {
-            let Some((key, reduction)) = reading else {
+            let Some(now) = reading else {
                 return Vec::new();
             };
-            let (key, out) = (f64::from(key), f64::from(key - reduction));
+            let (key, out) = (f64::from(now.level), f64::from(now.level - now.reduction));
             let at = transfer_place(b, seen, (key, out));
             let inner = inset(b, px(6.));
             let at = point(

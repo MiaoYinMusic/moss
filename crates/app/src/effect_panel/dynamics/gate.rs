@@ -138,9 +138,12 @@ impl Levels {
     }
 
     fn span(self) -> f32 {
-        if self.close < -60. { 108. } else { 72. }
+        if self.close < -60. { DEEP } else { 72. }
     }
 }
+
+/// How many dB one sees at most.
+const DEEP: f32 = 108.;
 
 fn every(seen: f32) -> f32 {
     if seen > 90. { 18. } else { 12. }
@@ -161,7 +164,7 @@ impl Alive for Gate {
         let listen = news.heard.get(&LISTEN).is_some_and(|value| *value != 0.);
         let controls = std::mem::replace(&mut self.listen, listen) != listen;
         Wants {
-            pictures: self.pass.hear(news, |reading| {
+            pictures: self.pass.hear(news, -DEEP, |reading| {
                 if listen {
                     reading.input - reading.begins
                 } else {
@@ -209,7 +212,7 @@ impl Alive for Gate {
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         let plots = Plots::of(layout);
         let (x, y, w, h) = plots.history;
-        let mut words = status_words(layout, shown, self.pass.now);
+        let mut words = status_words(layout, shown, self.pass.now.map(|now| now.most));
         words.extend(self.pass.beat_words(plots.history));
         words.push(legend(plots.history, shown));
         let seen = shown.scale(SEEN);
@@ -253,7 +256,7 @@ fn notice_frame(layout: Layout) -> Frame {
 }
 
 fn status_words(layout: Layout, shown: &Shown, reduction: Option<f32>) -> Vec<(Frame, Div)> {
-    let reduction = reduction.filter(|_| shown.is_on && shown.song.is_playing);
+    let reduction = reduction.filter(|_| shown.is_on);
     let frame = reduction_frame(layout);
     let (number, y, _, h) = frame;
     let listening = shown.is_on && shown.heard[&LISTEN] != 0.;

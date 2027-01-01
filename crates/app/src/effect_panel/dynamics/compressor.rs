@@ -551,7 +551,7 @@ impl Alive for Compressor {
             _ => unmonitored(&heard, reading),
         };
         Wants {
-            pictures: self.pass.hear(news, output),
+            pictures: self.pass.hear(news, -SEEN, output),
             controls,
         }
     }
@@ -825,7 +825,7 @@ fn threshold(layout: Layout, shown: &Shown) -> Picture {
 pub(in crate::effect_panel) mod captures {
     use super::*;
     use crate::effect_panel::capture::{FamilyCapture, open_list};
-    use bench::{Bench, Sound, drums, kick, preset, voice};
+    use bench::{Bench, Sound, drums, guitars, kick, preset, voice};
 
     const PLAIN: FamilyCapture =
         FamilyCapture::new(Face::Fx(Effect::Compressor), LAYOUT, &COMPRESSOR);
@@ -960,7 +960,24 @@ pub(in crate::effect_panel) mod captures {
                     let mut bench = Bench::new(Effect::Compressor, &data.values);
                     panels.set_data(vec![data], cx);
                     bench.show(7.98, (&drums, None), slot, panels, cx);
-                    bench.stand(480, &drums);
+                    bench.stand(9_600, &|_| [0.; 2]);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-compressor-live",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let data = preset(data, ("Drum Bus", "Drums"), &[(RATIO, 4.)]);
+                    let slot = data.slot;
+                    let mut bench = Bench::new(Effect::Compressor, &data.values);
+                    panels.set_data(vec![data], cx);
+                    bench.show(7.98, (&drums, None), slot, panels, cx);
+                    bench.stand(9_600, &|_| [0.; 2]);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                    bench.stand(9_600, &guitars);
                     bench.tell(|news| panels.hear(slot, news, cx));
                 }),
                 ..PLAIN
@@ -1047,7 +1064,7 @@ pub(in crate::effect_panel) mod captures {
 #[cfg(test)]
 mod tests {
     use super::bench::{Bench, RATE, drums, kick};
-    use super::test_parts::{paint, parameters, peak, room, tone, width};
+    use super::test_parts::{paint, parameters, peak, room, silence, tone, width};
     use super::*;
     use crate::effect_panel::family::homes::{self, Look};
     use crate::effect_panel::tests::{center, click};
@@ -1181,6 +1198,43 @@ mod tests {
     const ALL: usize = 20;
 
     #[gpui::test]
+    fn the_reduction_and_both_dots_follow_a_live_tone_until_it_stops(cx: &mut TestAppContext) {
+        let changes = [(THRESHOLD, -24.), (ATTACK, 1.), (KNEE, 0.)];
+        let (panels, cx) = open(cx, &changes);
+        let mut bench = Bench::new(Effect::Compressor, &values(&changes));
+        let show = |bench: &Bench, cx: &mut VisualTestContext| {
+            panels.update(cx, |p, cx| bench.tell(|news| p.hear(7, news, cx)));
+            paint(cx);
+            assert!(cx.debug_bounds("reduction").is_some());
+            cx.read(|cx| {
+                let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+                let live = panel.family.as_ref().unwrap().1.read(cx);
+                assert!(!live.shown().song.is_playing);
+                let number = panel
+                    .own::<Compressor>(cx)
+                    .pass
+                    .now
+                    .as_ref()
+                    .map(|now| now.most);
+                let dots = [POINT, SMALL_POINT]
+                    .map(|id| (!live.kept.shapes(id).is_empty()).then(|| live.kept.made_of(id)[0]));
+                (number, dots)
+            })
+        };
+        let mut before = 0.;
+        for db in [-12., -6.] {
+            bench.stand(9_600, &tone(db));
+            let (number, dots) = show(&bench, cx);
+            let reduction = number.unwrap();
+            assert!(reduction > before + 2.);
+            before = reduction;
+            assert!(dots.into_iter().all(|dot| (dot.unwrap() - db).abs() < 0.1));
+        }
+        bench.stand(9_600, &silence);
+        assert_eq!(show(&bench, cx), (None, [None; 2]));
+    }
+
+    #[gpui::test]
     fn only_the_beat_of_now_is_drawn_again_and_at_rest_nothing(cx: &mut TestAppContext) {
         let (panels, cx) = open(cx, &[]);
         let live = cx.read(|cx| {
@@ -1222,11 +1276,11 @@ mod tests {
         bench.play(1_600, &tone(-20.), None);
         tell(&bench, cx);
         assert_eq!(made(cx), [2, HEAD, POINT, SMALL_POINT]);
-        bench.stand(1_600, &tone(-12.));
+        bench.stand(9_600, &silence);
         tell(&bench, cx);
         assert_eq!(made(cx), all);
         for _ in 0..10 {
-            bench.stand(1_600, &tone(-12.));
+            bench.stand(1_600, &silence);
             tell(&bench, cx);
             assert!(made(cx).is_empty());
         }
