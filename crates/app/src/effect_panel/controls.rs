@@ -399,13 +399,16 @@ impl Render for Panel {
             .text_size(px(12.))
             .text_color(theme::text())
             .line_height(px(16.))
-            .when(self.amounts.is_some(), |d| {
-                d.capture_any_mouse_down(cx.listener(|p, e, w, cx| {
-                    if p.press_arc(e, w, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-            })
+            .when(
+                self.amounts.is_some() || self.sampler_family(cx).is_some(),
+                |d| {
+                    d.capture_any_mouse_down(cx.listener(|p, e, w, cx| {
+                        if p.press_arc(e, w, cx) || sampler::press_arc(p, e, w, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                },
+            )
             .child(self.title(family_title, cx))
             .child(body)
             .when(layout.is_none(), |panel| {

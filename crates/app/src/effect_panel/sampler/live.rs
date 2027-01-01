@@ -21,6 +21,8 @@ pub(super) struct Sounding {
     /// edge, because the keys would go with it.
     pub stays: Cell<Option<u16>>,
     pub cutting: Cutting,
+    /// The route that Tab returns to on the Modulation page.
+    pub route: Cell<Option<u16>>,
     heard: Heard,
     outlines: Outlines,
 }
@@ -32,6 +34,7 @@ impl Default for Sounding {
             end: Cell::new(START),
             stays: Cell::default(),
             cutting: Cutting::default(),
+            route: Cell::default(),
             heard: Heard::default(),
             outlines: Outlines::default(),
         }
@@ -94,7 +97,7 @@ impl Alive for Sounding {
         match shown.open.page {
             SAMPLE => {}
             MAPPING => return mapping::pictures(shown, &self.heard.0, layout),
-            _ => return modulation::pictures(shown, &self.heard.0, layout),
+            _ => return modulation::pictures(shown, &self.heard.0, &self.heard.1, layout),
         }
         let Some(now) = seen(shown) else {
             return Vec::new();
@@ -115,6 +118,14 @@ impl Alive for Sounding {
         let mut words = scene.words();
         words.extend(names.into_iter().flatten());
         words
+    }
+
+    fn arcs(&self, shown: &Shown) -> Vec<family::live::RingArc> {
+        if shown.open.page == SAMPLE {
+            matrix::arcs(shown)
+        } else {
+            Vec::new()
+        }
     }
 
     /// The other pages have cards of their own.

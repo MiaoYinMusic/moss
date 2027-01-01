@@ -76,7 +76,85 @@ const LET_GO: FamilyCapture = FamilyCapture {
     ..PLAIN
 };
 
+const MODULATION_PAGE: Open = Open {
+    page: MODULATION,
+    part: None,
+    chosen: Some(2),
+};
+
+const fn modulation_page(prepare: Prepare) -> FamilyCapture {
+    FamilyCapture {
+        layout: LARGE_PAGE,
+        ..large(prepare)
+    }
+}
+
+const fn small_modulation(capture: FamilyCapture) -> FamilyCapture {
+    FamilyCapture {
+        layout: LOW_PAGE,
+        ..capture
+    }
+}
+
+const MODS: FamilyCapture = modulation_page(|panels, data, cx| {
+    choir(panels, data, MODULATION_PAGE, &[], cx);
+});
+const MODS_PLAYING: FamilyCapture = modulation_page(|panels, data, cx| {
+    choir(panels, data, MODULATION_PAGE, &[], cx);
+    play_modulation(panels, cx);
+});
+
 pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
+    ("effect-sampler-modulation", MODS),
+    ("effect-sampler-small-modulation", small_modulation(MODS)),
+    ("effect-sampler-modulation-playing", MODS_PLAYING),
+    (
+        "effect-sampler-small-modulation-playing",
+        small_modulation(MODS_PLAYING),
+    ),
+    (
+        "effect-sampler-modulation-sync",
+        modulation_page(|panels, data, cx| {
+            let sync = [
+                (2060, 5.),
+                (2062, 1.),
+                (2063, 13.),
+                (2064, 2.),
+                (2072, 1.),
+                (2073, 14.),
+                (2074, 1.),
+                (2075, 1800.),
+            ];
+            choir(panels, data, MODULATION_PAGE, &sync, cx);
+            play_modulation(panels, cx);
+        }),
+    ),
+    (
+        "effect-sampler-modulation-presets",
+        FamilyCapture {
+            browse: true,
+            ..MODS
+        },
+    ),
+    (
+        "effect-sampler-modulation-hand",
+        modulation_page(|panels, data, cx| {
+            choir(panels, data, MODULATION_PAGE, &[], cx);
+            let hands = [7001, 2061, 2071, 2055].map(|id| ((1, id), "Anna".into()));
+            panels.set_hands(hands.into(), cx);
+        }),
+    ),
+    (
+        "effect-sampler-modulation-off",
+        modulation_page(|panels, mut data, cx| {
+            data.bypassed = true;
+            choir(panels, data, MODULATION_PAGE, &[], cx);
+        }),
+    ),
+    (
+        "effect-sampler-arcs",
+        large(|panels, data, cx| choir(panels, data, second(None), &[], cx)),
+    ),
     ("effect-sampler-pull-1", BEFORE),
     ("effect-sampler-pull-2", IN_THE_HAND),
     ("effect-sampler-pull-3", LET_GO),
@@ -228,6 +306,95 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         }),
     ),
 ];
+
+/// Verse Choir is the design's sound, built from Slow Pad and the example's invented samples.
+fn choir(
+    panels: &mut Panels,
+    mut data: PanelData,
+    open: Open,
+    settings: &[(u16, f64)],
+    cx: &mut Context<Panels>,
+) {
+    samples(&mut data);
+    let presets = FACE.presets();
+    let own = presets.iter().find(|preset| preset.name == "Verse Choir");
+    let preset = own.or_else(|| presets.iter().find(|preset| preset.name == "Slow Pad"));
+    data.sound = preset.unwrap().to_sound().unwrap();
+    if own.is_none() {
+        data.sound.name = "Verse Choir".into();
+        data.sound.knobs.extend([
+            (7000, 0.15),
+            (7001, 10.),
+            (7013, 12.),
+            (7023, 85.),
+            (7024, 4.),
+            (7031, 24.),
+            (7044, -12.),
+            (7061, 30.),
+            (7072, -6.),
+        ]);
+    }
+    data.values.extend(&data.sound.knobs);
+    data.values.extend(settings.iter().copied());
+    panels.set_data(vec![data], cx);
+    let panel = panels.get(1).unwrap().panel.clone();
+    panel.update(cx, |panel, cx| panel.show(open, cx));
+}
+
+fn play_modulation(panels: &mut Panels, cx: &mut Context<Panels>) {
+    use moss_audio_engine::{NoteEvent, NoteKind, Transport};
+    use moss_project_model::Sound as Recording;
+    use std::time::Instant;
+
+    let panel = panels.get(1).unwrap().panel.clone();
+    let reading = panel.read(cx);
+    let zone = &reading.data.zones[1];
+    let key = zone.zone.root;
+    let sample = (
+        Recording::new(zone.id, zone.zone),
+        zone.samples.as_ref().unwrap().clone(),
+    );
+    let values = reading.parameters.read(cx).values().clone();
+    let knobs: Vec<_> = values.iter().map(|(&id, &value)| (id, value)).collect();
+    let rate = moss_project_session::SAMPLE_RATE;
+    let (mut player, controls) = moss_project_session::sampler::create(rate, &knobs, vec![sample]);
+    controls.sampler_shown();
+    let note = [NoteEvent {
+        offset: 0,
+        key,
+        kind: NoteKind::On { velocity: 1. },
+    }];
+    let mut transport = Transport {
+        playing: true,
+        bpm: 120.,
+        position_beats: 16.,
+        time_signature: (4, 4),
+        bar_start_beats: 16.,
+        bar: 4,
+        position_samples: (8. * rate) as i64,
+        continuous_samples: 0,
+        loop_beats: None,
+    };
+    for step in 0..16 {
+        let events = if step == 0 { &note[..] } else { &[] };
+        let [mut left, mut right] = [[0.; 256]; 2];
+        player.process(&transport, events, Instant::now(), &mut left, &mut right);
+        transport.position_samples += 256;
+        transport.position_beats += 512. / rate;
+    }
+    let plays = heard::Plays(controls.sampler_shown().unwrap());
+    let news = News {
+        ask: &plays,
+        song: Song {
+            beat: transport.position_beats,
+            bpm: 120.,
+            rate,
+            is_playing: true,
+        },
+        ..News::quiet(&values)
+    };
+    panels.hear(1, &news, cx);
+}
 
 fn slow_pad(panels: &mut Panels, mut data: PanelData, open: Open, cx: &mut Context<Panels>) {
     samples(&mut data);

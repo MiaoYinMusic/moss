@@ -146,13 +146,8 @@ pub(super) fn let_go(cx: &mut VisualTestContext, at: Pos) {
     paint(cx);
 }
 
-/// Those of the pages Mapping and Modulation. Whoever gives one of them a home takes it away here.
-const OF_THE_OTHER_PAGES: &[u16] = &[
-    2048, 2055, 2056, 2057, 2058, 2060, 2061, 2062, 2063, 2064, 2065, 2070, 2071, 2072, 2073, 2074,
-    2075, 7000, 7001, 7002, 7003, 7004, 7010, 7011, 7012, 7013, 7014, 7020, 7021, 7022, 7023, 7024,
-    7030, 7031, 7032, 7033, 7040, 7041, 7042, 7044, 7052, 7053, 7060, 7061, 7062, 7064, 7070, 7071,
-    7072,
-];
+/// Layer Fade will have its home on the Mapping page.
+const OF_THE_OTHER_PAGES: &[u16] = &[2048];
 
 #[gpui::test]
 fn every_number_has_one_home(cx: &mut TestAppContext) {
@@ -203,6 +198,7 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
         ..of_slices
     }));
     looks.push(look(example::open(1), &[], example::slices));
+    looks.extend(modulation_tests::looks());
     homes::every_number_but(OF_THE_OTHER_PAGES, TEST, FACE, &SAMPLER, &looks, cx);
 }
 

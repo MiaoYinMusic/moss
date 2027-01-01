@@ -31,7 +31,10 @@ mod heard;
 mod heard_tests;
 mod live;
 mod mapping;
+mod matrix;
 mod modulation;
+#[cfg(test)]
+mod modulation_tests;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -195,6 +198,7 @@ fn of_the_sound(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let values = shown.values;
     let mut notes = controls::notes(shown);
+    modulation::notes(shown, &mut notes);
     let names = [
         (AMP_ENV[0], t!("Attack")),
         (AMP_HOLD, t!("Hold")),
@@ -239,4 +243,42 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         quiet(&[GATE], t!("For One Shot and Slice"));
     }
     notes
+}
+
+/// Opens the route named by an arc while leaving the current sample selected.
+pub(super) fn press_arc(
+    panel: &mut Panel,
+    event: &MouseDownEvent,
+    w: &mut Window,
+    cx: &mut Context<Panel>,
+) -> bool {
+    if event.button != MouseButton::Left
+        || panel.open.page != SAMPLE
+        || panel.sampler_family(cx).is_none()
+        || panel.menu.is_some()
+        || panel.parameters.read(cx).has_menu()
+    {
+        return false;
+    }
+    let Some(route) = panel
+        .dots
+        .as_ref()
+        .and_then(|dots| dots.read(cx).arc_at(event.position))
+    else {
+        return false;
+    };
+    if panel.is_browsing() {
+        panel.reset_browser(cx);
+    }
+    matrix::choose(panel, route, cx);
+    panel.show(
+        Open {
+            page: MODULATION,
+            part: None,
+            ..panel.open
+        },
+        cx,
+    );
+    matrix::focus(panel, route, w, cx);
+    true
 }

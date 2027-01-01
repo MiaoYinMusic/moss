@@ -3874,8 +3874,44 @@ msgstr "左右偏移"
 msgid "LFO 1"
 msgstr "LFO 1"
 
+msgid "LFO 1 Fade In"
+msgstr "LFO 1 渐强"
+
+msgid "LFO 1 Mode"
+msgstr "LFO 1 模式"
+
+msgid "LFO 1 Note"
+msgstr "LFO 1 音符"
+
+msgid "LFO 1 Rate"
+msgstr "LFO 1 速率"
+
+msgid "LFO 1 Shape"
+msgstr "LFO 1 波形"
+
+msgid "LFO 1 Sync"
+msgstr "LFO 1 同步"
+
 msgid "LFO 2"
 msgstr "LFO 2"
+
+msgid "LFO 2 Fade In"
+msgstr "LFO 2 渐强"
+
+msgid "LFO 2 Mode"
+msgstr "LFO 2 模式"
+
+msgid "LFO 2 Note"
+msgstr "LFO 2 音符"
+
+msgid "LFO 2 Rate"
+msgstr "LFO 2 速率"
+
+msgid "LFO 2 Shape"
+msgstr "LFO 2 波形"
+
+msgid "LFO 2 Sync"
+msgstr "LFO 2 同步"
 
 msgid "LFO 3"
 msgstr "LFO 3"
@@ -12137,6 +12173,9 @@ msgstr "因为 {computer} 太忙，录音中有 {seconds} 秒没有声音。请�
 msgid "{source} to {target}"
 msgstr "{source} 到 {target}"
 
+msgid "{source} {value}"
+msgstr "{source} {value}"
+
 msgctxt "why"
 msgid "{thing} at bar {bar} has changed with the sections"
 msgstr "第 {bar} 小节的 {thing} 随段落改变了"
@@ -12191,6 +12230,9 @@ msgstr "{tonic}小调"
 
 msgid "{track} selected"
 msgstr "已选择 {track}"
+
+msgid "{value} %"
+msgstr "{value} %"
 
 msgid "{value} st"
 msgstr "{value} 半音"

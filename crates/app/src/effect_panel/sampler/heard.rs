@@ -1,5 +1,5 @@
 //! What sounds just now: where each note is in its sample, which slices play, and where the
-//! envelopes of the newest note are.
+//! envelopes and LFOs of the newest note are.
 
 use super::wave::{Outline, Scene, bright, place_of, seen};
 use super::*;
@@ -14,11 +14,11 @@ const SOUNDS: [u32; 2] = [0x69984e, 0x396632];
 const EDGE: u32 = 0xe4ffc9;
 
 /// What a window of the Sampler shows of that.
-pub(super) struct Heard(pub View);
+pub(super) struct Heard(pub View, pub modulation::Motion);
 
 impl Default for Heard {
     fn default() -> Self {
-        Self(View::SILENT)
+        Self(View::SILENT, modulation::Motion::default())
     }
 }
 
@@ -28,10 +28,15 @@ impl Heard {
         let now = news.ask.sampler().unwrap_or(View::SILENT);
         let old = std::mem::replace(&mut self.0, now);
         match open.page {
-            // The LFOs go on without a note, and nothing here shows them.
-            SAMPLE => (old.voices, old.envelopes) != (now.voices, now.envelopes),
+            SAMPLE => {
+                let notes = |view: View| {
+                    view.voices
+                        .map(|voice| voice.map(|it| (it.zone, it.frame, it.level)))
+                };
+                (notes(old), old.envelopes) != (notes(now), now.envelopes)
+            }
             MAPPING => mapping::is_new(&old, &now),
-            _ => modulation::is_new(&old, &now),
+            _ => self.1.hear(news, &old, &now),
         }
     }
 
@@ -114,6 +119,7 @@ pub(super) fn notes(all: &[(u128, u32, f32)]) -> View {
     for (voice, (zone, frame, level)) in view.voices.iter_mut().zip(all) {
         *voice = Some(Seen {
             zone: ZoneId::from_raw(*zone),
+            key: 60,
             frame: *frame,
             level: *level,
         });
