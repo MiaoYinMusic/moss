@@ -740,10 +740,7 @@ fn save_as_keeps_the_original_while_a_disk_retry_is_pending() {
     let result = session.finish_save_as(&mut copy);
     player.disk.let_go();
 
-    assert_eq!(
-        result.unwrap_err().to_string(),
-        "Moss is still waiting for the original disk. Choose Save As again."
-    );
+    assert!(!result.unwrap(), "the original waits for its disk");
     drop(copy);
     assert_eq!(player.rig.path(), Some(original));
     assert!(!path.exists());

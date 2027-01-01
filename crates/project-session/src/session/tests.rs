@@ -11,6 +11,7 @@ use moss_project_model::{
 
 use super::free_folder;
 use crate::support::{Rig, TempFolder, difference, effect, instrument, peak};
+use crate::test_server::TestServer;
 use crate::{Session, SessionError};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
@@ -108,7 +109,7 @@ fn a_written_copy_only_becomes_the_open_project_when_accepted() {
             .contains(&file)
     );
 
-    rig.finish_save_as(&mut copy).unwrap();
+    assert!(rig.finish_save_as(&mut copy).unwrap());
     assert_eq!(rig.path(), Some(path));
     assert!(old.is_dir());
 }
@@ -123,13 +124,32 @@ fn a_copy_cannot_replace_edits_made_while_it_was_written() {
 
     rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
     let mut copy = write().unwrap();
-    assert!(rig.finish_save_as(&mut copy).is_err());
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
 
     assert!(!path.exists());
     assert_eq!(rig.path(), Some(old));
     rig.open();
     assert_eq!(rig.project().bpm().get(), 90.0);
+}
+
+#[test]
+fn a_copy_does_not_leave_a_share_that_began_while_it_was_written() {
+    let server = TestServer::start();
+    let mut rig = Rig::new("Anna");
+    rig.use_server(&server);
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+
+    rig.share().unwrap();
+    let mut copy = write().unwrap();
+    assert!(rig.finish_save_as(&mut copy).is_err());
+    drop(copy);
+    assert!(!path.exists());
+    assert_eq!(rig.path(), Some(old));
+    assert!(rig.sharing().invite.is_some());
 }
 
 #[test]
@@ -143,7 +163,7 @@ fn a_copy_cannot_switch_back_to_an_alternative_left_while_it_was_written() {
     let mut copy = write().unwrap();
 
     rig.open_alternative(ChangeId::MAIN).unwrap();
-    assert!(rig.finish_save_as(&mut copy).is_err());
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert!(!path.exists());
     assert_eq!(rig.path(), Some(old));
@@ -166,7 +186,7 @@ fn a_first_save_copies_temporary_media_before_the_song_moves() {
             .unwrap()
             .contains(&media)
     );
-    rig.finish_save_as(&mut copy).unwrap();
+    assert!(rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert_eq!(rig.path(), Some(song));
     assert!(!temporary.exists());
@@ -185,6 +205,10 @@ fn a_first_save_keeps_the_song_open_if_temporary_media_cannot_be_copied_by_its_h
         panic!("accepted damaged media");
     };
     assert!(matches!(error, SessionError::Media(_)));
+    assert!(!path.exists());
+    assert!(rig.path().is_none());
+    // The second copy after an edit is as careful.
+    assert!(rig.save_as_without(&path, &BTreeSet::new()).is_err());
     assert!(!path.exists());
     assert!(rig.path().is_none());
     assert_eq!(std::fs::read(temporary).unwrap().as_slice(), b"damaged");
@@ -223,7 +247,7 @@ fn a_copy_of_one_untitled_song_cannot_replace_another() {
     let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
-    assert!(other.finish_save_as(&mut copy).is_err());
+    assert!(!other.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert!(!path.exists());
     assert!(other.path().is_none());
@@ -243,7 +267,7 @@ fn a_copy_is_refused_if_the_media_folder_was_replaced_while_it_was_written() {
     std::fs::rename(&files, old.join("Earlier files")).unwrap();
     std::fs::create_dir(&files).unwrap();
     let media = rig.core.store.put_bytes(b"new sound", "wav").unwrap();
-    assert!(rig.finish_save_as(&mut copy).is_err());
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
     drop(copy);
     assert_eq!(rig.path(), Some(old));
     assert!(rig.core.store.contains(&media));

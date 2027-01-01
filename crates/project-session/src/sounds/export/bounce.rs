@@ -1473,7 +1473,7 @@ mod tests {
             let (reported, progress) = sync_channel(0);
             let (resume, waiting) = sync_channel(0);
             let task = Task::start(move |signals| {
-                for fraction in [0.0, 0.8, 0.801, 1.0] {
+                for fraction in [0.0, 0.8, 0.801, 0.80101, 1.0] {
                     assert!(signals.report(fraction));
                     reported.send(()).unwrap();
                     waiting.recv().unwrap();
@@ -1490,15 +1490,16 @@ mod tests {
             });
             rig.sounds.bouncing.front_mut().unwrap().step = Step::Writing(task, 0.4);
             let mut previous = 0.0;
-            for update in 0..4 {
+            for update in 0..5 {
                 progress.recv_timeout(PATIENCE).unwrap();
                 let changed = rig.tick();
-                assert!(changed.jobs);
+                // Nobody sees less than a thousandth, and each one draws the window again.
+                assert_eq!(changed.jobs, update != 3);
                 let fraction = rig.bounce_jobs().next().unwrap().1.fraction.unwrap();
                 if update == 0 {
                     assert_eq!(fraction, BEFORE_PUBLISH * 0.4);
                 }
-                if update == 3 {
+                if update == 4 {
                     assert_eq!(fraction, BEFORE_PUBLISH);
                 }
                 assert!(fraction > previous && fraction < 1.0, "{fraction}");
@@ -1506,7 +1507,7 @@ mod tests {
                 assert!(!path.exists());
                 assert!(rig.take_finished_job(id).is_none());
                 previous = fraction;
-                if update == 3 && !publish {
+                if update == 4 && !publish {
                     fs::create_dir(&path).unwrap();
                 }
                 resume.send(()).unwrap();
