@@ -529,3 +529,23 @@ fn another_mode_takes_the_border_out_of_the_hand(cx: &mut TestAppContext) {
         assert_eq!(stand.told(), []);
     }
 }
+
+#[gpui::test]
+fn the_border_of_the_lowest_key_uses_a_minus_sign(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 4);
+    stand.change(cx, |data| {
+        let zone = &mut data.zones[4].zone;
+        (zone.root, zone.keys) = (0, (0, 0));
+    });
+    assert_eq!(stand.own_value(SLICE_KEY, cx), 0.);
+    let tip = stand.read(cx, |panel, cx| {
+        panel.numbers(cx).note(BORDER).unwrap().tip.clone()
+    });
+    let wanted = t!(
+        "Slice {n} of {count}, {key}",
+        n = 5,
+        count = 16,
+        key = "C−2"
+    );
+    assert_eq!(tip.as_deref(), Some(wanted.as_str()));
+}
