@@ -14,8 +14,7 @@ use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
 };
 use moss_project_session::{
-    Changed, Effect, EffectSlice, Hand, Instrument, MatchLoudness, Session, SessionError, drums,
-    sampler,
+    Changed, EffectSlice, Hand, Instrument, MatchLoudness, Session, SessionError, drums, sampler,
 };
 use moss_ui_kit::words;
 
@@ -24,8 +23,6 @@ use crate::effect_panel::{
     shows_settings,
 };
 
-/// How much of the sound a spectrum is made of.
-const FRAMES: usize = 4096;
 /// As many as an effect keeps.
 const SLICES: usize = 1023;
 
@@ -105,7 +102,6 @@ impl Ask for Asked<'_> {
 
 pub struct Effects {
     pub panels: Entity<Panels>,
-    sound: Vec<f32>,
     /// The jobs that listen to the song for a window. Each ends with its window.
     listening: BTreeMap<SlotId, ListeningJob>,
     /// The bands that one hears alone since the last frame, with the slots of their windows.
@@ -152,7 +148,6 @@ impl Effects {
     pub fn new(cx: &mut App) -> Self {
         Self {
             panels: cx.new(|_| Panels::default()),
-            sound: vec![0.0; FRAMES],
             listening: BTreeMap::new(),
             solo: BTreeMap::new(),
         }
@@ -244,12 +239,6 @@ impl Effects {
             self.panels.update(cx, |panels, cx| {
                 panels.set_values(slot.raw(), &values, cx);
                 panels.set_tempo(slot.raw(), song.bpm, cx);
-                if face == Face::Fx(Effect::Eq)
-                    && !shows_settings(face)
-                    && session.effect_output(slot, &mut self.sound) == FRAMES
-                {
-                    panels.set_sound(slot.raw(), &self.sound, SAMPLE_RATE, cx);
-                }
             });
         }
         let listening = self.panels.update(cx, |panels, cx| panels.listening(cx));

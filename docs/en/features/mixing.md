@@ -48,7 +48,7 @@ See Instruments and routing for [side chains](instruments-and-routing.md#side-ch
 
 ## Built-in effects
 
-Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. Their panels open in the project window. A live spectrum appears behind the EQ curve.
+Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. Their panels open in the project window.
 
 Choose **Presets** in the panel header of an EQ to set all of its knobs for a purpose, such as a lead voice, a kick or a hum of the mains. Hold the pointer over a preset to see what it is good for. The side chain stays. On the sound it is meant for, a preset is about as loud as no EQ. In presets with a Range, the Threshold suits a track with peaks of about −6 dBFS. On a quieter track, turn it down.
 
@@ -87,10 +87,16 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but pla
 
 ### The bands of an EQ
 
-Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a Notch or a Tilt. A new EQ begins with a low cut and a high cut that are off, two shelves and four bells. Click a band to see the rest of its settings on the right.
+Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a Notch or a Tilt. A new EQ begins with a low cut and a high cut that are off, two shelves and four bells. To show a band's settings below the graph, click its strip button or point. With the points in focus, Left and Right choose the band.
+
+**Drag a point** sideways for Frequency and up or down for Gain, or for Q on a cut with Q. Dragging an off band turns it on. Drag either of the two Q grips sideways to change the width of the band. Press Esc during a drag to restore the old settings.
+
+**Analyzer** shows the input spectrum as a line and the output as a shaded area. Choose **Before**, **After** or **Before and After**. **Scale** sets the graph to ±6, ±12 or ±24 dB. The thick curve shows what you hear. When automation or the sound moves a band, a thin curve stays where the knobs are. On a band that follows the sound, **Now** shows its current gain.
 
 - **Channels** limits a band to Left, Right, Mid or Side, for example to cut the low notes only at the sides.
-- **Range** lets a bell or a shelf follow the sound. The louder its own frequencies are, the further the band moves, up to the whole Range. A Range below 0 dB turns a sharp or booming note down only while it is there. Threshold sets how loud that is. Attack and Release set how fast the band moves.
+- **Range** lets a bell or a shelf follow the sound. The louder its own frequencies are, the further the band moves, up to the whole Range. A Range below 0 dB turns a sharp or booming note down only while it is there. Set a Range with its knob, then drag the grip at its end up or down to adjust it.
+- **Threshold** sets the level at which the band begins to move. Drag its mark along the meter. Attack and Release set how fast the band moves. While the song plays, press **Set from Sound** on a band with a Range to listen for three seconds and set its Threshold.
+- **Solo** lets you hear the selected band alone. Press Solo again or close the notice in the graph to hear the whole EQ.
 - **Side Chain** in the header lets another track move the bands that have a Range. The bass can make room for the kick at 60 Hz only.
 - **Auto Gain** makes up for the loudness that the bands add or take, so that you hear their tone and not their level. It follows the knobs, not the sound, and counts on the spectrum of a full mix. On a single voice or a bass, a few dB can remain.
 - **Amount** scales the Gain of bells, shelves and tilts and the Range of bells and shelves. At 0% only cuts and notches remain. At 200% Gain and Range double up to the band's limits.

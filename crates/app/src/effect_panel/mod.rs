@@ -57,7 +57,6 @@ impl PartialEq for ZoneView {
 mod drawing;
 mod drums;
 mod dynamics;
-mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
@@ -100,7 +99,6 @@ use family::{Family, Layout};
 pub use hands::Hands;
 use paint::Monitor;
 use parts::look;
-use spectrum::SpectrumView;
 use widgets::parameters::{Edit, Note, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
 
@@ -335,11 +333,6 @@ impl Panels {
     pub fn open(&mut self, data: PanelData, cx: &mut Context<Self>) {
         let family = Family::of(data.effect);
         self.open_as(data, family, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_eq(&mut self, data: PanelData, cx: &mut Context<Self>) {
-        self.open_as(data, Some(&family::eq::EQ), cx);
     }
 
     fn open_as(
@@ -702,25 +695,6 @@ impl Panels {
             panel.update(cx, |p, cx| p.hear(view(slot), cx));
         }
     }
-
-    /// A snapshot of the most recent output, oldest sample first.
-    pub fn set_sound(&mut self, slot: u128, sound: &[f32], sample_rate: f64, cx: &mut App) {
-        if let Some(f) = self.get(slot)
-            && f.effect == Face::Fx(Effect::Eq)
-        {
-            f.panel.update(cx, |p, cx| {
-                if (8000.0..=384000.).contains(&sample_rate) && sample_rate != p.rate {
-                    p.rate = sample_rate;
-                    p.changed(cx);
-                }
-                if let Some(spectrum) = &p.spectrum {
-                    spectrum.update(cx, |s, cx| {
-                        s.update(sound, p.rate, std::time::Instant::now(), cx)
-                    });
-                }
-            });
-        }
-    }
 }
 
 /// Which of these windows, the front one last, get a new picture now: the front one, and of those
@@ -746,12 +720,11 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
         Face::Instrument(Instrument::Drums)
-        | Face::Fx(Effect::Compressor | Effect::Reverb | Effect::Delay) => {
+        | Face::Fx(Effect::Eq | Effect::Compressor | Effect::Reverb | Effect::Delay) => {
             unreachable!("its family has the size")
         }
     };
@@ -896,7 +869,6 @@ impl Render for Panels {
 struct Panel {
     data: PanelData,
     preview: Option<SamplePreview>,
-    rate: f64,
     parameters: Entity<Parameters>,
     /// Those of `Family::own`.
     numbers: Option<Entity<Parameters>>,
@@ -914,10 +886,6 @@ struct Panel {
     /// Title controls and width as drawn by this cached view.
     title_frames: Vec<Rect>,
     title_width: Pixels,
-    spectrum: Option<Entity<SpectrumView>>,
-    curves: eq::Curves,
-    /// The band of an EQ whose other knobs are shown, from 0 on.
-    band: usize,
 
     selection: Selection,
     wave: wave::Open,
@@ -987,12 +955,7 @@ impl Panel {
             alive,
         } = left;
         let parameters = cx.new(|cx| {
-            let mut p = Parameters::new(
-                data.effect.parameters(),
-                (family.is_none() && data.effect == Face::Fx(Effect::Eq))
-                    .then_some(eq::choice_position),
-                cx,
-            );
+            let mut p = Parameters::new(data.effect.parameters(), cx);
             if matches!(data.effect, Face::Midi(_)) {
                 // The song keeps no fractions of them.
                 p.set_whole();
@@ -1029,8 +992,6 @@ impl Panel {
             }
             _ => None,
         };
-        let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
-            .then(|| cx.new(|_| SpectrumView::default()));
         let is_whole = matches!(data.effect, Face::Midi(_));
         let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
         let (draw, picture): (library::Draw, _) = match family {
@@ -1081,7 +1042,7 @@ impl Panel {
         });
         let amounts = rings.is_some().then(|| {
             let amounts = cx.new(|cx| {
-                let mut p = Parameters::new(wave::amounts(), None, cx);
+                let mut p = Parameters::new(wave::amounts(), cx);
                 p.sync(&wave::amounts_of(&data.wave), &data.automated);
                 p
             });
@@ -1098,15 +1059,9 @@ impl Panel {
             .detach();
             amounts
         });
-        let rate = 48000.;
-        let mut curves = eq::Curves::default();
-        if spectrum.is_some() {
-            curves.update(parameters.read(cx).values(), rate);
-        }
         let panel = Self {
             data,
             preview: None,
-            rate,
             monitor,
             family,
             open,
@@ -1116,9 +1071,6 @@ impl Panel {
             is_watching: false,
             title_frames: Vec::new(),
             title_width: px(0.),
-            spectrum,
-            curves,
-            band: 2,
             parameters,
             numbers,
             selection: Selection::default(),
@@ -1323,15 +1275,6 @@ impl Panel {
             .when_some(self.monitor.clone(), |d, m| {
                 d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
             })
-            .when_some(self.spectrum.clone(), |d, s| {
-                d.child(area(10., 69., 720., 162.).bg(theme::lcd()).rounded(px(6.)))
-                    .child(
-                        eq::plot_area()
-                            .debug_selector(|| "spectrum".into())
-                            .bg(theme::lcd())
-                            .child(s.cached(full)),
-                    )
-            })
     }
 
     /// What lies above the controls.
@@ -1377,10 +1320,6 @@ impl Panel {
             {
                 cx.emit(PanelEvent::edit(self.data.slot, edit));
             }
-        }
-        if self.data.effect == Face::Fx(Effect::Eq) {
-            self.curves
-                .update(self.parameters.read(cx).values(), self.rate);
         }
         self.check_gesture(cx);
         self.follow_family(cx);

@@ -3,11 +3,15 @@
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Input, Prepare, open_list};
 use crate::effect_panel::dynamics::bench::{Bench, RATE};
+use gpui::{MouseMoveEvent, MouseUpEvent, PlatformInput};
 use std::f64::consts::TAU;
 
 const DEVICE: Face = Face::Fx(Effect::Eq);
 const PLAIN: FamilyCapture = FamilyCapture::new(DEVICE, LAYOUT, &EQ);
 const VOCALS: FamilyCapture = preset(|panels, data, cx| vocals(panels, data, &[], cx));
+const BEFORE_PULL: FamilyCapture = preset(pull_before);
+const PULL_FROM: (f64, f64) = (240., -11.);
+const PULL_TO: (f64, f64) = (300., -8.);
 
 /// Band 5 takes down what is sharp in a voice.
 const SHARP: [(u16, f64); 4] = [(501, 3200.), (503, 2.), (508, -6.), (509, -33.)];
@@ -34,6 +38,24 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
             choose(panels, slot, 1, cx);
         }),
     ),
+    ("effect-eq-pull-before", BEFORE_PULL),
+    (
+        "effect-eq-pulled",
+        FamilyCapture {
+            input: Some(|panels, w, cx| {
+                pull(panels, w, cx);
+            }),
+            ..BEFORE_PULL
+        },
+    ),
+    (
+        "effect-eq-pull-after",
+        FamilyCapture {
+            input: Some(pull_after),
+            ..BEFORE_PULL
+        },
+    ),
+    ("effect-eq-solo", preset(solo)),
     (
         "effect-eq-notch",
         preset(|panels, data, cx| vocals(panels, data, &[(505, 5.), (503, 10.)], cx)),
@@ -145,10 +167,104 @@ fn choose(panels: &Panels, slot: u128, band: u128, cx: &mut App) {
     });
 }
 
+fn pull_before(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    let slot = data.slot;
+    // Band 5 takes the place of the low bell in the reference picture.
+    let own = [
+        (301, 3200.),
+        (302, 0.),
+        (303, 2.),
+        (308, -6.),
+        (309, -33.),
+        (501, PULL_FROM.0),
+        (502, PULL_FROM.1),
+        (503, 1.2),
+        (508, 0.),
+        (509, -24.),
+        (510, 10.),
+        (511, 120.),
+    ];
+    load(panels, data, "Vocal Clear", &own, cx);
+    choose(panels, slot, 5, cx);
+    sing(panels, slot, true, cx);
+}
+
+fn pull(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) -> Pos {
+    let (at, to) = {
+        let floating = panels.read(cx).get(1).expect("the window");
+        let panel = floating.panel.read(cx);
+        let (left, top, ..) = panel.layout(w).expect("its layout").stage();
+        let (_, live) = panel.family.as_ref().expect("a family window");
+        let shown = live.read(cx).shown();
+        let eq = panel.own::<Eq>(cx);
+        let band = index(chosen(panel.open));
+        let plot = live::plot(&shown);
+        let (x, y) = eq.places(&shown, &eq.set(&shown), plot, band).points[band];
+        let at = floating.origin.expect("the window has been placed")
+            + point(px(left + x as f32), px(top + y as f32));
+        let dx = plot::x(PULL_TO.0) - plot::x(PULL_FROM.0);
+        let dy = plot.y(PULL_TO.1) - plot.y(PULL_FROM.1);
+        (at, at + point(px(dx as f32), px(dy as f32)))
+    };
+    w.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+        cx,
+    );
+    w.refresh();
+    w.draw(cx).clear(cx);
+    w.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..MouseMoveEvent::default()
+        }),
+        cx,
+    );
+    to
+}
+
+fn pull_after(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let to = pull(panels, w, cx);
+    w.refresh();
+    w.draw(cx).clear(cx);
+    w.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: to,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+        cx,
+    );
+}
+
+fn solo(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    let slot = data.slot;
+    load(panels, data, "Vocal Clear", &SHARP, cx);
+    choose(panels, slot, 5, cx);
+    let panel = panels.get(slot).expect("the window").panel.clone();
+    panel.update(cx, |panel, cx| {
+        panel.solo = true;
+        cx.notify();
+    });
+    sing(panels, slot, true, cx);
+}
+
 fn sing(panels: &mut Panels, slot: u128, goes_on: bool, cx: &mut App) {
     let panel = panels.get(slot).expect("the window").panel.read(cx);
     let mut bench = Bench::new(Effect::Eq, panel.parameters.read(cx).values());
-    bench.show(3.2, (&voice, None), slot, panels, cx);
+    let quarters = if alone(panel, cx).is_some() {
+        bench.controls.listen(Some(index(chosen(panel.open))));
+        1. // The listen request lasts one second.
+    } else {
+        3.2
+    };
+    bench.show(quarters, (&voice, None), slot, panels, cx);
     if !goes_on {
         for _ in 0..8 {
             bench.stand(1600, &|_| [0.; 2]);

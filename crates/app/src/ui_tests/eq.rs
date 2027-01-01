@@ -79,7 +79,7 @@ impl<'a> Song<'a> {
             .cx
             .read(|cx| effects::panel(self.rig.document.read(cx).session(), slot).unwrap());
         let panels = self.rig.shell(|shell| shell.effects.panels.clone());
-        panels.update(self.rig.cx, |panels, cx| panels.open_eq(data, cx));
+        panels.update(self.rig.cx, |panels, cx| panels.open(data, cx));
         self.rig.frames();
     }
 

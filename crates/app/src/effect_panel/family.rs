@@ -6,7 +6,6 @@ use super::*;
 use live::{Alive, Shown};
 
 pub(super) mod delay;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod eq;
 pub(super) mod gesture;
 pub(super) mod live;
@@ -82,6 +81,7 @@ impl Family {
     /// None until a device has its new window.
     pub(super) fn of(face: Face) -> Option<&'static Self> {
         match face {
+            Face::Fx(Effect::Eq) => Some(&eq::EQ),
             Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
             Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
             Face::Fx(Effect::Delay) => Some(&delay::DELAY),

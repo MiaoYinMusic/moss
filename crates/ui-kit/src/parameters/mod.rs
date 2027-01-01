@@ -11,7 +11,6 @@ use std::rc::Rc;
 
 type Pos = Point<Pixels>;
 type Values = BTreeMap<u16, f64>;
-type ChoicePosition = fn(u16, f32) -> (f32, f32);
 type Changes = Vec<(u16, f64)>;
 /// Where the rings and the fields of numbers were drawn last, for somebody who draws on them.
 pub type Places = Rc<RefCell<BTreeMap<u16, Place>>>;
@@ -126,7 +125,6 @@ pub struct Parameters {
     watching: bool,
     /// The person is in another app. A list stays open meanwhile.
     is_away: bool,
-    choice_position: Option<ChoicePosition>,
     own_lists: &'static [u16],
     places: Option<Places>,
     is_framed: bool,
@@ -179,13 +177,8 @@ fn unknown(id: u16) -> ! {
 }
 
 impl Parameters {
-    /// A custom menu position leaves a choice field free to drag or double-click.
     /// Panics if two parameters have the same ID.
-    pub fn new(
-        catalog: &'static [Parameter],
-        choice_position: Option<ChoicePosition>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(catalog: &'static [Parameter], cx: &mut Context<Self>) -> Self {
         let mut values = Values::new();
         for p in catalog {
             assert!(
@@ -207,7 +200,6 @@ impl Parameters {
             choices: None,
             watching: false,
             is_away: false,
-            choice_position,
             own_lists: &[],
             places: None,
             is_framed: false,
@@ -468,11 +460,6 @@ impl Parameters {
                     cx,
                 );
             }
-        } else if drag.key.is_none()
-            && drag.turns.is_empty()
-            && self.parameter(id).items().is_some()
-        {
-            self.open_choices(id, cx);
         }
         if let Some(edit) = self.finish(true) {
             cx.emit(edit);
@@ -492,7 +479,7 @@ impl Parameters {
         self.choices = Some(Choices {
             of: Of::Knob(id),
             keys: MenuKeys::at(self.parameter(id).item(self.value(id))),
-            field: field.filter(|_| self.choice_position.is_none()),
+            field,
         });
     }
 

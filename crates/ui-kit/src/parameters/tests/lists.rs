@@ -63,7 +63,7 @@ impl Render for Fields {
 fn open(cx: &mut TestAppContext, at: Pos) -> (Entity<Fields>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let params = cx.new(|cx| {
-            let mut p = Parameters::new(TABLE, None, cx);
+            let mut p = Parameters::new(TABLE, cx);
             p.say_places();
             p
         });
@@ -415,7 +415,7 @@ fn a_number_is_typed_below_its_grip_or_above_it_and_in_the_panel(cx: &mut TestAp
         (388., 288.),
     ] {
         let (_, cx) = cx.add_window_view(|_, cx| {
-            let params = cx.new(|cx| Parameters::new(TABLE, None, cx));
+            let params = cx.new(|cx| Parameters::new(TABLE, cx));
             cx.observe(&params, |_, _, cx| cx.notify()).detach();
             Grip(params, point(px(x), px(y)))
         });

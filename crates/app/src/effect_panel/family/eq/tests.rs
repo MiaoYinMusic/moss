@@ -4,10 +4,9 @@ use super::live::Heard;
 use super::*;
 use crate::effect_panel::dynamics::bench::Bench;
 use crate::effect_panel::family::ask_tests::Desk;
-use crate::effect_panel::family::example::tests::open_example;
-use crate::effect_panel::tests::{click, double};
+use crate::effect_panel::tests::{center, click, double};
 use crate::presenters::effects::{self, Effects};
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 use homes::Look;
 use moss_project_model::UndoScope;
 use std::cell::RefCell;
@@ -57,7 +56,17 @@ pub(super) fn paint(cx: &mut VisualTestContext) {
 pub(super) fn open(
     cx: &mut TestAppContext,
 ) -> (Entity<Panels>, Entity<Panel>, &mut VisualTestContext) {
-    let (panels, cx) = open_example(cx, DEVICE, &EQ);
+    let (panels, cx) = cx.add_window_view(|_, cx| {
+        let sound = Sound {
+            device: Some(DEVICE),
+            ..Sound::default()
+        };
+        let data = preview::data(DEVICE, SLOT, sound);
+        let mut panels = Panels::default();
+        panels.open(data, cx);
+        panels
+    });
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
     let panel = cx.read(|cx| panels.read(cx).get(SLOT).unwrap().panel.clone());
     paint(cx);
     (panels, panel, cx)
@@ -746,6 +755,33 @@ fn an_eq_behind_another_window_still_gets_news(cx: &mut TestAppContext) {
 pub(super) const AFTER: usize = 1;
 pub(super) const BEFORE: usize = 2;
 pub(super) const THRESHOLD: usize = 7;
+
+#[gpui::test]
+fn the_spectra_and_type_list_scroll_with_the_eq(cx: &mut TestAppContext) {
+    let (_, panel, cx) = open(cx);
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 420.)));
+    paint(cx);
+    click(cx, "knob-505");
+    paint(cx);
+    let live = cx.read(|cx| panel.read(cx).family.as_ref().unwrap().1.clone());
+    let spectra = |cx: &VisualTestContext| {
+        cx.read(|cx| [BEFORE, AFTER].map(|i| live.read(cx).kept.bounds(i).unwrap().origin))
+    };
+    let before = spectra(cx);
+    let field = center(cx, "knob-505");
+    let option = center(cx, "option-0");
+    let at = center(cx, "point-5") + point(px(40.), px(48.));
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ..Default::default()
+    });
+    paint(cx);
+    let movement = center(cx, "knob-505") - field;
+    assert!(movement.y < px(0.));
+    assert_eq!(spectra(cx), before.map(|at| at + movement));
+    assert_eq!(center(cx, "option-0"), option + movement);
+}
 
 #[gpui::test]
 fn the_spectra_and_detector_can_change_without_a_new_curve(cx: &mut TestAppContext) {

@@ -32,7 +32,7 @@ impl Panel {
     ) -> Option<Entity<Parameters>> {
         let own = family.own.as_ref()?;
         let numbers = cx.new(|cx| {
-            let mut numbers = Parameters::new((own.parameters)(), None, cx);
+            let mut numbers = Parameters::new((own.parameters)(), cx);
             if is_whole {
                 numbers.set_whole();
             }

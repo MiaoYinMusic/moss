@@ -661,9 +661,6 @@ msgstr "抒情歌，以及人声后面的和弦"
 msgid "Ballads. Steps back while somebody sings"
 msgstr "抒情歌，有人唱时自动退后"
 
-msgid "Band"
-msgstr "频段"
-
 msgid "Band 1"
 msgstr "频段 1"
 
@@ -3036,9 +3033,6 @@ msgstr "增益"
 
 msgid "Gain  {db} dB"
 msgstr "增益  {db} dB"
-
-msgid "Gain / Slope"
-msgstr "增益 / 斜率"
 
 msgid "Gain tool. Drag an audio region up or down to change its volume"
 msgstr "增益工具。上下拖移音频片段来更改它的音量"

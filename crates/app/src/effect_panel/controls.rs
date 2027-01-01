@@ -277,7 +277,7 @@ impl Panel {
             .when(!family, |header| header.children(self.preset_button(cx)))
             .children(self.wave_header(cx).into_iter().flatten())
             .when(
-                !family && matches!(self.data.effect, Face::Fx(Effect::Gate | Effect::Eq)),
+                !family && self.data.effect == Face::Fx(Effect::Gate),
                 |header| header.child(self.side_chain(cx)),
             )
             // Before Close, because Tab goes from left to right.
@@ -355,8 +355,6 @@ impl Render for Panel {
             } else {
                 body.children(self.card(layout, cx))
             }
-        } else if self.data.effect == Face::Fx(Effect::Eq) {
-            self.eq(cx)
         } else {
             self.groups(cx)
         };

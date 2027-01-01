@@ -1375,7 +1375,7 @@ mod tests {
     #[gpui::test]
     fn numbers_keep_their_shares_of_a_field_whatever_they_say(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+            let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), cx));
             cx.observe(&p, |_, _, cx| cx.notify()).detach();
             Shared(p)
         });
@@ -1415,7 +1415,7 @@ mod tests {
     fn a_half_of_a_field_can_be_a_list_that_opens_there(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let p = cx.new(|cx| {
-                let mut p = Parameters::new(Effect::Compressor.parameters(), None, cx);
+                let mut p = Parameters::new(Effect::Compressor.parameters(), cx);
                 p.say_places();
                 p
             });
@@ -1478,7 +1478,7 @@ mod tests {
     fn controls(cx: &mut TestAppContext) -> (Entity<Parameters>, &mut VisualTestContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let p = cx.new(|cx| {
-                let mut p = Parameters::new(Effect::Reverb.parameters(), None, cx);
+                let mut p = Parameters::new(Effect::Reverb.parameters(), cx);
                 let note = Note {
                     quiet: Some(t!("Bypassed")),
                     says: Some(t!("Off").into()),
@@ -1618,7 +1618,7 @@ mod tests {
     #[gpui::test]
     fn knobs_stand_in_a_part_of_a_card_as_in_a_row(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, cx| {
-            RowAndCard(cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx)))
+            RowAndCard(cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), cx)))
         });
         let mut at = |id| cx.debug_bounds(id).unwrap();
         for (row, card) in [("knob-2", "knob-1"), ("knob-3", "knob-9")] {
@@ -1629,7 +1629,7 @@ mod tests {
 
     #[gpui::test]
     fn a_grip_says_its_names_and_values(cx: &mut TestAppContext) {
-        let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+        let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), cx));
         cx.read(|cx| {
             let p = p.read(cx);
             let pull = Pull::new("tail".into(), Some((2, 20.)), Some((1, 20.)));

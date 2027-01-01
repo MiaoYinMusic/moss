@@ -78,6 +78,7 @@ print("2  Turn two EQ bands together")
 menu(anna, anna.slot(1, "effect-slot"), "EQ")
 assert 'slot "EQ"' in strip(agree(), "Drums")
 ben.do('click "EQ"')
+together("click #band-3", "click #band-4")
 together("drag #knob-302 #knob-302+0,-10 500", "drag #knob-402 #knob-402+0,15 500")
 bands = ['knob "Band 3" "Gain" 3 dB', 'knob "Band 4" "Gain" −4.5 dB']
 eq = strip(agree(), "Drums")
@@ -164,6 +165,7 @@ together("click " + anna.slot(9, "output-slot"), "click " + ben.slot(10, "output
 both('wait-for "New Bus"')
 together('click "Bus 3"', 'click "Bus 2"')
 both('click "EQ"')
+together("click #band-5", "click #band-6")
 together("drag #knob-502 #knob-502+0,-10 400", "drag #knob-602 #knob-602+0,10 400")
 both("click #effect-close")
 anna_gain = 'knob "Band 5" "Gain" 3 dB'

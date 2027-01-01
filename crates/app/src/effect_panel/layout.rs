@@ -22,7 +22,7 @@ impl Panel {
                 .child(params.row(area(12., 190., 496., 78.), &[0, 1, 5]))
                 .child(params.row(area(12., 272., 496., 78.), &[2, 3, 4, 24, 26]))
                 .child(params.row(area(12., 354., 496., 78.), &[12, 21, 22, 23])),
-            // The Compressor has its window in `dynamics`, Reverb and Delay have theirs in `family`.
+            // These effects have family windows.
             Face::Fx(Effect::Eq | Effect::Compressor | Effect::Reverb | Effect::Delay) => body,
         }
     }

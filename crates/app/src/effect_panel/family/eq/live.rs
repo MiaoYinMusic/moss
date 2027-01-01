@@ -85,7 +85,7 @@ impl Default for Tap {
     fn default() -> Self {
         let columns = plot::spaced(450).map(plot::hz).collect();
         Self {
-            spectrum: Spectrum::new(columns, FLOOR, Some(1. / 6.)),
+            spectrum: Spectrum::new(columns, FLOOR, 1. / 6.),
             samples: Vec::new(),
         }
     }

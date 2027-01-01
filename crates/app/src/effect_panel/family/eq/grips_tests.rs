@@ -7,7 +7,7 @@ use super::plot_tests::presets;
 use super::tests::{BAND, POINTS, SLOT, open, paint, set, turn};
 use super::*;
 use crate::effect_panel::family::ask_tests::Desk;
-use crate::effect_panel::tests::{center, click, name_in_focus};
+use crate::effect_panel::tests::{center, click, double, name_in_focus};
 use crate::presenters::effects::{self, Effects};
 use crate::widgets::parameters::{Handle, Movement};
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
@@ -60,7 +60,7 @@ fn exercise(
 
 #[gpui::test]
 fn each_grip_of_the_eq_stays_under_the_hand(cx: &mut TestAppContext) {
-    let params = cx.update(|cx| cx.new(|cx| Parameters::new(Effect::Eq.parameters(), None, cx)));
+    let params = cx.update(|cx| cx.new(|cx| Parameters::new(Effect::Eq.parameters(), cx)));
     for (preset, values) in presets() {
         for (scale_db, amount) in [
             (12., value(&values, AMOUNT)),
@@ -179,7 +179,7 @@ fn each_grip_of_the_eq_stays_under_the_hand(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_caption_covers_no_point_and_no_curve(cx: &mut TestAppContext) {
-    let params = cx.update(|cx| cx.new(|cx| Parameters::new(Effect::Eq.parameters(), None, cx)));
+    let params = cx.update(|cx| cx.new(|cx| Parameters::new(Effect::Eq.parameters(), cx)));
     let mut found = 0;
     let mut cases = 0;
     let plot = Plot { scale_db: 12. };
@@ -290,20 +290,20 @@ fn pulling_a_band_that_is_off_turns_it_on_and_escape_turns_it_off_again(cx: &mut
     let to = at + points(30., -20.);
     drag(cx, to);
     let PanelEvent::Turn {
-        knobs,
+        knobs: preview,
         finished: false,
         ..
     } = events.try_recv().unwrap()
     else {
         panic!("preview")
     };
-    assert!(knobs.contains(&(BAND.on, 1.)));
+    assert!(preview.contains(&(BAND.on, 1.)));
     assert!(
-        knobs
+        preview
             .iter()
             .any(|&(id, v)| id == BAND.frequency && v > 1500.)
     );
-    assert!(knobs.iter().any(|&(id, v)| id == BAND.gain && v > 0.));
+    assert!(preview.iter().any(|&(id, v)| id == BAND.gain && v > 0.));
     panels.update(cx, |p, cx| assert!(p.escape(cx)));
     paint(cx);
     let PanelEvent::LetGo { knobs, .. } = events.try_recv().unwrap() else {
@@ -318,6 +318,27 @@ fn pulling_a_band_that_is_off_turns_it_on_and_escape_turns_it_off_again(cx: &mut
         assert_eq!(p.value(BAND.frequency), 1500.);
         assert_eq!(p.value(BAND.gain), 0.);
     });
+    let at = press(cx, "point-5");
+    let to = at + points(30., -20.);
+    drag(cx, to);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        PanelEvent::Turn {
+            slot: SLOT,
+            knobs: preview.clone(),
+            finished: false,
+        }
+    );
+    up(cx, to);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        PanelEvent::Turn {
+            slot: SLOT,
+            knobs: preview,
+            finished: true,
+        }
+    );
+    assert!(events.try_recv().is_err());
 }
 
 #[gpui::test]
@@ -652,6 +673,95 @@ fn a_point_wheel_turns_frequency_and_each_axis_stays_written_until_release(
         }
     );
     assert_eq!(cx.read(|cx| chosen(panel.read(cx).open)), BAND);
+}
+
+#[gpui::test]
+fn double_clicking_a_point_types_its_frequency(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    double(cx, "point-5");
+    paint(cx);
+    assert!(cx.debug_bounds("field-501").is_some());
+    assert!(events.try_recv().is_err());
+    cx.simulate_input("3.2 kHz");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        events.try_recv().unwrap(),
+        turn(SLOT, BAND.frequency, 3200.)
+    );
+}
+
+#[gpui::test]
+fn a_horizontal_band_drag_leaves_a_collaborators_q_alone(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let notch = f64::from(EqType::Notch as u8);
+    let cut = f64::from(EqType::HighCut as u8);
+    let usual = EqType::HighCut.usual_q();
+    set(&panels, &[(BAND.kind, notch), (BAND.q, 10.)], cx);
+    let mut events = cx.events(&panels);
+    let start = press(cx, "point-5");
+    let frequency = |event, finished| {
+        let PanelEvent::Turn {
+            knobs,
+            finished: done,
+            ..
+        } = event
+        else {
+            panic!("expected a turn");
+        };
+        assert_eq!(done, finished);
+        assert_eq!(knobs.len(), 1);
+        assert_eq!(knobs[0].0, BAND.frequency);
+        knobs[0].1
+    };
+    drag(cx, start + points(15., 0.));
+    let first = frequency(events.try_recv().unwrap(), false);
+    set(&panels, &[(BAND.kind, cut), (BAND.q, usual)], cx);
+    let end = start + points(30., 0.);
+    drag(cx, end);
+    let second = frequency(events.try_recv().unwrap(), false);
+    assert!(second > first && first > 1500.);
+    up(cx, end);
+    assert_eq!(frequency(events.try_recv().unwrap(), true), second);
+    cx.read(|cx| {
+        let params = panel.read(cx).parameters.read(cx);
+        assert_eq!(params.value(BAND.kind), cut);
+        assert_eq!(params.value(BAND.q), usual);
+    });
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_vertical_band_drag_keeps_turning_gain_when_it_comes_back(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    let start = press(cx, "point-5");
+    set(&panels, &[(BAND.frequency, 300.), (BAND.q, 1.5)], cx);
+    cx.read(|cx| {
+        let params = panel.read(cx).parameters.read(cx);
+        assert_eq!(params.value(BAND.frequency), 1500.);
+        assert_eq!(params.value(BAND.q), 1.5);
+    });
+    drag(cx, start + points(0., -22.));
+    let gain = |event| {
+        let PanelEvent::Turn {
+            knobs,
+            finished: false,
+            ..
+        } = event
+        else {
+            panic!("expected a preview");
+        };
+        assert_eq!(knobs.len(), 1);
+        assert_eq!(knobs[0].0, BAND.gain);
+        knobs[0].1
+    };
+    assert_eq!(gain(events.try_recv().unwrap()), 3.);
+    drag(cx, start);
+    assert_eq!(gain(events.try_recv().unwrap()), 0.);
+    up(cx, start);
+    assert_eq!(events.try_recv().unwrap(), turn(SLOT, BAND.gain, 0.));
+    assert!(events.try_recv().is_err());
 }
 
 #[gpui::test]
