@@ -224,14 +224,15 @@ fn a_sound_that_was_tried_is_one_step_when_it_is_kept() {
         rig.turn_by_hand(slot, &[(sound, n)], false).unwrap();
     }
     assert_eq!(rig.editor().history().len(), steps);
-    rig.change_pad(slot, &[(sound, 8.)]).unwrap();
+    rig.change_knobs("Change Pad", slot, &[(sound, 8.)])
+        .unwrap();
     assert_eq!(rig.held_knobs().count(), 0);
     let knobs = |rig: &Rig| rig.project().slot(slot).unwrap().knobs.clone();
     assert_eq!(knobs(&rig).get(&sound), Some(&8.));
     assert_eq!(rig.editor().history().len(), steps + 1);
     rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(stands(&rig, slot), new);
-    assert!(rig.change_pad(slot, &[(9999, 1.)]).is_err());
+    assert!(rig.change_knobs("Change Pad", slot, &[(9999, 1.)]).is_err());
 }
 
 #[test]

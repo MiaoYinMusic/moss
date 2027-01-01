@@ -184,9 +184,11 @@ pub enum PanelEvent {
         effect: &'static str,
         place: usize,
     },
-    /// Gives a pad of the Drums another sound, with one number or with all of them.
-    ChangePad {
+    /// Writes these knobs in one step that Cmd-Z takes back, unlike a turn: another sound for a
+    /// pad, another scale.
+    ChangeKnobs {
         slot: u128,
+        label: &'static str,
         knobs: Vec<(u16, f64)>,
     },
     LoadPreset {

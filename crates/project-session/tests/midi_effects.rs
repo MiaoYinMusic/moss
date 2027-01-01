@@ -90,6 +90,38 @@ fn synth(sound: &'static str, effects: &[Loaded], strikes: Vec<Strike>, decibels
     }
 }
 
+#[test]
+fn a_group_of_midi_knobs_is_one_edit_and_undo_leaves_a_later_turn() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = rig.insert_midi_effect(track, Transposer, None).unwrap();
+    let numbers = |rig: &Rig| [3021, 4289, 4291].map(|id| rig.knob(slot, id).unwrap());
+    let before = numbers(&rig);
+    let steps = rig.editor().history_len();
+    assert!(
+        rig.change_knobs("Change Scale", slot, &[(3021, 2.), (9999, 1.)])
+            .is_err()
+    );
+    assert_eq!(numbers(&rig), before);
+    assert_eq!(rig.editor().history_len(), steps);
+
+    rig.change_knobs(
+        "Change Scale",
+        slot,
+        &[(3021, 2.), (4289, 2.), (4291, -10.)],
+    )
+    .unwrap();
+    assert_eq!(numbers(&rig), [2., 2., 0.]);
+    assert_eq!(rig.editor().history_len(), steps + 1);
+
+    rig.turn_knobs(slot, &[(3020, Some(7.))]).unwrap();
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Change Scale");
+    assert_eq!(numbers(&rig), before);
+    assert_eq!(rig.knob(slot, 3020), Some(7.));
+}
+
 /// What an effect alone makes of these notes in the first bar.
 fn plays(rig: &Rig, slot: SlotId, notes: &[PlayNote]) -> Vec<PlayNote> {
     rig.midi_chain_of(slot).unwrap().plays(notes, BAR)
