@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 
+use moss_effects::EqBand;
 use moss_project_model::{
     FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, SlotId, TimeSignature, UndoScope,
 };
@@ -150,6 +151,107 @@ fn undo_and_redo_give_up_a_device_pull_before_changing_the_song(cx: &mut TestApp
     assert_eq!(track_name(&mut r), "Lead");
     press(&mut r, "cmd-z");
     assert_eq!(track_name(&mut r), original);
+}
+
+/// Pulls each grip and presses Undo before the hand lets go. The song is then as before the pull,
+/// with the edit that came before it.
+fn undo_gives_up_each_grip(
+    effect: Effect,
+    knobs: &[(u16, f64)],
+    grips: &[(&'static str, (f32, f32))],
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    let track = TrackId::from_raw(2);
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.insert_effect(track, effect, None).unwrap())
+    });
+    r.edit(|e| {
+        let knobs: Vec<_> = knobs.iter().map(|&(id, v)| (id, Some(v))).collect();
+        e.turn_knobs(slot, &knobs).unwrap();
+        e.rename_track(track, "Lead").unwrap();
+    });
+    r.shell
+        .update(r.cx, |shell, cx| shell.open_plugin(slot, cx));
+    r.frames();
+    let settings = |r: &Rig| {
+        let knobs = Face::Fx(effect).parameters().iter();
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            let values = knobs.map(|knob| (knob.id, session.setting(slot, knob.id)));
+            values.collect::<Vec<_>>()
+        })
+    };
+    let before = settings(&r);
+    for &(grip, (across, down)) in grips {
+        let from = r.center(grip);
+        let to = from + point(px(across), px(down));
+        r.drag_moves(from, to, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_ne!(settings(&r), before, "{grip} turns nothing");
+        r.press("cmd-z", false);
+        r.tick();
+        r.frames();
+        assert_eq!(settings(&r), before, "{grip} after Undo");
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_eq!(settings(&r), before, "{grip} after the hand let go");
+        let name = r.project(|p| p.track(track).unwrap().name.clone());
+        assert_eq!(name, "Lead", "{grip}");
+    }
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_eq(cx: &mut TestAppContext) {
+    // The window shows band 5 first. Band 7 is off, and its pull turns it on.
+    let (fifth, seventh) = (EqBand::of(5), EqBand::of(7));
+    let knobs = [
+        (fifth.on, 1.),
+        (fifth.gain, 3.),
+        (fifth.range, -6.),
+        (seventh.on, 0.),
+    ];
+    let grips = [
+        ("point-5", (30., -20.)),
+        ("q-right", (-10., 0.)),
+        ("range", (0., 12.)),
+        ("threshold-mark", (20., 0.)),
+        ("point-7", (-20., -20.)),
+    ];
+    undo_gives_up_each_grip(Effect::Eq, &knobs, &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_limiter(cx: &mut TestAppContext) {
+    let grips = [("limiter-0", (0., -20.)), ("limiter-1", (0., 20.))];
+    undo_gives_up_each_grip(Effect::Limiter, &[(0, 4.), (1, -6.)], &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_gate(cx: &mut TestAppContext) {
+    // The line that closes lies below the one that opens.
+    let knobs = [(1, 12.), (5, 30.), (2, 5.), (3, 100.), (4, 100.)];
+    let grips = [
+        ("gate-0", (0., -10.)),
+        ("gate-1", (0., 10.)),
+        ("gate-5", (0., 10.)),
+        ("gate-2", (10., 0.)),
+        ("gate-3", (10., 0.)),
+        ("gate-4", (10., 0.)),
+    ];
+    undo_gives_up_each_grip(Effect::Gate, &knobs, &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_gain(cx: &mut TestAppContext) {
+    let grips = [
+        ("gain-balance", (15., 0.)),
+        ("gain-width-left", (10., 0.)),
+        ("gain-width-right", (-10., 0.)),
+    ];
+    undo_gives_up_each_grip(Effect::Gain, &[], &grips, cx);
 }
 
 #[gpui::test]
