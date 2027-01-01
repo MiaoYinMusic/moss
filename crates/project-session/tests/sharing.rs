@@ -19,7 +19,7 @@ use moss_midi_input::Message;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
     Automated, Bpm, ChangeId, Choice, Chord, Clip, ClipId, Control, ControlKind, Device, FileHash,
-    KeySignature, NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section,
+    KeySignature, Loop, NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section,
     SongSectionId, StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::eq_bands::take_band;
@@ -3331,30 +3331,26 @@ fn a_listener_starts_in_step_even_when_the_first_clock_answer_is_late() {
 
 fn hear_at_start(latency: Duration, hold: bool) -> bool {
     let mut far = FarAway::delayed(latency, Duration::ZERO);
-    let (track, slot) = far.a.add_instrument("Keys");
+    let frames = 48_000;
+    let file = add_file(&mut far.a, 1, frames);
     far.a
         .edit(|editor| {
-            let clip = editor.add_midi_clip(track, 0, 64 * BAR, "")?;
-            let source = editor.project().clip(clip).unwrap().source;
-            editor.add_notes(
-                source,
-                &[NewNote {
-                    hold: Default::default(),
-                    start: 0,
-                    length: 64 * BAR,
-                    key: 60,
-                    velocity: 100,
-                }],
-            )
+            let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
+            let clip = editor.add_recording(track, recording(file, frames), 0, 0, "Take")?;
+            editor.loop_clips(&[clip], Loop::Until(64 * BAR))
         })
         .unwrap();
     let mut b = far.person("Ben");
     b.join(&invite(&far.a));
     agree(&mut far.a, &mut b);
-    until([&mut far.a, &mut b], "both have the instrument", |rigs| {
-        rigs.iter()
-            .all(|rig| rig.slot_state(slot).status == SlotStatus::Ready)
-    });
+    until(
+        [&mut far.a, &mut b],
+        "both can play the recording",
+        |rigs| {
+            rigs.iter()
+                .all(|rig| rig.file_state(file) == FileState::Ready)
+        },
+    );
     far.line.cut(true);
     until([&mut far.a, &mut b], "Ben is offline", |[_, b]| {
         is_offline(b)
@@ -4879,16 +4875,16 @@ fn a_file_goes_along_that_only_the_history_needs() {
         a.profile.set_server("", "").unwrap();
         other.share().unwrap();
         choose(&a, &relay);
-        if is_stopped {
-            a.stop_sharing().unwrap();
-        }
-        a.close();
         let file = record(&mut b, 6, 1000);
         b.undo(UndoScope::Edits).unwrap();
         b.until("the server has it", |b| {
             b.sharing().unsent == 0 && b.sharing().uploads == Some(0)
         });
         let seen = b.editor().seen();
+        if is_stopped {
+            a.stop_sharing().unwrap();
+        }
+        a.close();
         b.close();
         a.open();
         if is_stopped {
