@@ -11,7 +11,7 @@ use moss_audio_engine::host_time_from_nanos;
 use moss_midi_input::Message;
 use moss_project_model::{
     AllSongs, Automated, Bpm, ChangeId, ChangeKind, ClipId, OverlappingMidi, PersonId, Project,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackKind,
+    ProjectFolder, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind,
 };
 
 use super::capture_tests::send;
@@ -1698,6 +1698,51 @@ fn save_as_asks_the_disk_for_what_a_full_one_has_refused() {
     wait_for_message([&mut carla], "she has it", |[carla]| {
         music(carla.project()) == song
     });
+}
+
+#[test]
+fn save_as_keeps_what_the_original_disk_refuses_in_the_copy() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    cross(&mut player, &mut carla);
+    let before = music(carla.project());
+    let ben = player.rig.editor().me();
+    let log = player.rig.song().join("changes.log");
+    let original = fs::read(&log).unwrap();
+    let copy = player.rig.folder().join("Copy.moss");
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    player.rig.tick();
+    assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+    let refused: Vec<_> = player.rig.editor().outgoing().iter().map(|c| c.id).collect();
+    assert!(!refused.is_empty());
+    let settled = music(player.rig.project());
+    assert_ne!(settled, before);
+    player.disk.let_go();
+    player.rig.save_as_confirmed(&copy, true).unwrap();
+
+    let saved = ProjectFolder::glance(&copy).unwrap();
+    assert!(!saved.is_damaged);
+    assert_eq!(music(&saved.project), settled);
+    assert_eq!(fs::read(log).unwrap(), original);
+
+    wait_for_message([&mut carla], "Ben has left the original", |[carla]| {
+        carla
+            .people()
+            .iter()
+            .any(|person| person.id == ben && !person.is_online)
+    });
+    // The server can announce that Ben left before Carla has read all his edits.
+    carla.edit(|e| e.rename_project("Carla's Song")).unwrap();
+    wait_for_message([&mut carla], "the rename has come back", |[carla]| {
+        carla.editor().unsent().next().is_none()
+    });
+    let leaked = carla
+        .editor()
+        .history()
+        .into_iter()
+        .find(|entry| refused.contains(&entry.id));
+    assert_eq!(leaked, None, "Carla got a change the original disk refused");
+    assert_eq!(music(carla.project()), before);
 }
 
 /// Both join regions in “Slow”, one of them in both joins, and go back to Main. The server has
