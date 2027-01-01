@@ -21,6 +21,7 @@ fn data() -> PanelData {
         slot: SLOT,
         effect: Face::Instrument(Instrument::WaveSynth),
         zones: vec![],
+        turns: vec![],
         track: "Lead".into(),
         side_chain: None,
         bypassed: false,

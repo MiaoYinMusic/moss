@@ -1,5 +1,6 @@
-"""Two players edit one arpeggio, compare bounces, write its notes and undo."""
+"""Two players edit one arpeggio and a chord, compare bounces, write the notes and undo."""
 import math
+import re
 import struct
 
 
@@ -31,6 +32,12 @@ def bounce(name):
     return left, right
 
 
+def choose_preset(name):
+    """In the browser of the window, which takes the keys."""
+    return ("click #preset-name", "wait-for #shelf-favorites", "type " + name, "key enter",
+            "wait-idle", "key enter", "wait-for #preset-next", "wait-idle")
+
+
 together("size 1440,928", "size 1440,928")
 (anna.folder / "riff.mid").write_bytes(chord())
 anna.do("key enter", "choose riff.mid", "key cmd-i")
@@ -38,10 +45,20 @@ expect('"Line" Instrument')
 anna.do("wait-idle", "shot start.png")
 anna.do("click 300,872", "key enter", 'click "Instrument"', "type Synth", "key enter",
         "wait-idle", "click #effect-close", "click #midi-fx-add", "shot menu.png",
-        "type Arpeggiator", "key enter", "wait-idle", "click #instrument-presets",
-        "click #preset-2", "move 410,158", "shot Arpeggiator.png", "click #effect-close")
+        "type Arpeggiator", "key enter", "wait-idle", *choose_preset("Pendulum"),
+        "move 410,158", "shot Arpeggiator.png")
 before = expect('slot "Arpeggiator" of "everybody"')
-ben.do("click 300,872", "click #midi-fx-slot", "click #knob-3001", "shot rate.png",
+ben.do("click 300,872", "click #midi-fx-slot", "wait-for #pattern")
+# Anna draws one line over the first five steps, and Ben has it, too.
+anna.do("drag #pattern+-345,-50 #pattern+-161,-10", "wait-idle", "shot drawn.png")
+drawn = expect("    fields {4064: ")
+ben.do("wait-idle", "shot drawn.png")
+steps = re.search(r"    fields \{(.*)\}", drawn)[1].split(", ")
+values = [float(step.split(": ")[1]) for step in steps]
+assert len(values) == 5 and values == sorted(values, reverse=True) and values[0] > values[4], drawn
+anna.do("key cmd-z", "click #effect-close")
+assert expect('slot "Arpeggiator" of "everybody"') == before
+ben.do("click #knob-3001", "shot rate.png",
        'click "1/8"', "click #effect-close", "double 504,873", "wait-idle",
        "click #roll-pencil", "click 620,763", "click #roll-Q-Strength", "key cmd-a",
        "type 75", "key enter", "move 410,158", "shot notes.png")
@@ -87,8 +104,15 @@ anna.do("click #region-more")
 for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer"):
     anna.do("click #midi-fx-add", "type " + effect, "key enter", "wait-idle")
     if effect == "Chord":
-        anna.do("click #instrument-presets", "click #preset-2", "click #store-chord")
+        anna.do(*choose_preset("Slow Harp"), "move 410,158", "shot harp.png",
+                'click "Per Key"', "wait-for #store-chord", "click #store-chord")
         expect('knob "" "Mode" Per Key')
+        stored = expect("    fields {3460: 60.0, 3461: 64.0, 3462: 67.0, 3463: 71.0, 3464: 74.0, ")
+        # C3 is in the middle of the keys, and E3 two keys behind it.
+        anna.do("click #keys-below+38,24")
+        expect("    fields {3460: 60.0, 3461: 67.0, 3462: 71.0, 3463: 74.0, 3464: 79.0}")
+        anna.do("key cmd-z", "wait-idle")
+        assert agree() == stored
     anna.do("move 410,158", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
     expect(f'slot "{effect}" of "everybody"')
 anna.do('drag "Chord" "Arpeggiator" 420', "wait-idle", "shot moved.png")

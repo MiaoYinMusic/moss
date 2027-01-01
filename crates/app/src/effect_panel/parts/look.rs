@@ -16,6 +16,7 @@ use gpui::{
     point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -45,7 +46,8 @@ const GREY: u32 = 0xc2c7c8; // Signals when bypassed.
 pub(in crate::effect_panel) const GREEN: u32 = 0x8cc860; // Rings and pictures.
 pub(in crate::effect_panel) const GOLD: u32 = 0xe6b840; // Automation dots and preset stars.
 pub(super) const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
-pub(super) const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+const LIT_OFF: u32 = 0x494e50; // The same when bypassed.
 const NOTICE: u32 = 0xedc456; // Behind the words that one hears something else than the sound.
 const NOTICE_HOVER: u32 = 0xf3d07a; // The same under the pointer.
 const NOTICE_INK: u32 = 0x171510; // These words.
@@ -58,6 +60,11 @@ const STAGE_SHADOW: u32 = 0x00000077; // Inside the stage.
 /// Use for signals, including gold and violet, so bypass has one palette.
 pub(in crate::effect_panel) fn signal(on: bool, color: u32) -> Hsla {
     rgb(if on { color } else { GREY }).into()
+}
+
+/// Behind what is lit or open.
+pub(super) fn lit_field(on: bool) -> u32 {
+    if on { LIT_FIELD } else { LIT_OFF }
 }
 
 fn gradient([top, bottom]: [u32; 2]) -> Background {
@@ -132,6 +139,8 @@ pub(in crate::effect_panel) fn lit<E: Styled>(card: E) -> E {
 #[derive(Clone, Copy)]
 pub(in crate::effect_panel) enum Way {
     Across,
+    /// The same, smaller, where many stand in a row.
+    Fine,
     Up,
     Both,
     /// To all sides as well, with a round face.
@@ -151,7 +160,7 @@ fn grip_color(held: bool, other_hand: bool, quiet: bool) -> Hsla {
 impl Way {
     fn cursor(self) -> CursorStyle {
         match self {
-            Self::Across => CursorStyle::ResizeLeftRight,
+            Self::Across | Self::Fine => CursorStyle::ResizeLeftRight,
             Self::Up => CursorStyle::ResizeUpDown,
             Self::Both | Self::Round => CursorStyle::OpenHand,
         }
@@ -168,6 +177,7 @@ pub(in crate::effect_panel) const AROUND_BARS: f32 = 25.;
 fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
     let bars: &[_] = match way {
         Way::Across => &[(5., 16.)],
+        Way::Fine => &[(4., 10.)],
         Way::Up => &[(16., 5.)],
         Way::Both => &[(5., 16.), (16., 5.)],
         Way::Round => &[(8., 8.)],
@@ -204,6 +214,7 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
 pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -> Name {
     Name {
         at,
+        ids: ids.to_vec(),
         says: (ids.iter())
             .map(|&id| (params.name(id).to_owned(), params.says(id)))
             .collect(),
@@ -256,6 +267,13 @@ pub(in crate::effect_panel) fn grip_at(params: &Parameters, at: Pos, way: Way, p
     grip(params, at, way, pull, target)
 }
 
+/// The same face, 24 points wide, for something whose number is another one until a hand takes it,
+/// such as the border of a slice that is not open.
+pub(in crate::effect_panel) fn free_grip(way: Way) -> Div {
+    let face = grip_face(way, grip_color(false, false, false), false);
+    face.cursor(way.cursor()).group("picture-grip")
+}
+
 /// The same for a line in a picture that is so long and begins at `start`. One can pull all of it,
 /// 7.5 points to each side, and `at` on it stand the bars. With `Way::Up` it lies, with `Way::Across`
 /// it stands.
@@ -269,7 +287,7 @@ pub(in crate::effect_panel) fn line_grip(
 ) -> Div {
     let half = px(7.5);
     let target = match way {
-        Way::Across => (start.x - half, start.y, 2. * half, px(length)),
+        Way::Across | Way::Fine => (start.x - half, start.y, 2. * half, px(length)),
         _ => (start.x, start.y - half, px(length), 2. * half),
     };
     grip(params, at, way, pull, target)
@@ -464,10 +482,14 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .text_size(px(if large { 12. } else { 11. }))
         .text_color(ink)
         .when(large, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(drawn_name(params, id))
+        .child(name_in(params, slot))
         .children(automation(params, id, on))
         .children(hand_tag(params, id));
-    let dial = centered().w_full().flex_1().child(dial(params, slot, on));
+    let dial = centered()
+        .w_full()
+        .flex_1()
+        .pr(px(2. * slot.left))
+        .child(dial(params, slot, on));
     let value = centered()
         .h(px(17.))
         .text_size(px(if large { 14. } else { 12. }))
@@ -486,11 +508,21 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
 }
 
 pub(super) fn drawn_name(params: &Parameters, id: u16) -> Div {
+    named_as(id, params.name(id))
+}
+
+/// The same for a knob, whose place can have a shorter name.
+pub(super) fn name_in(params: &Parameters, slot: &Slot) -> Div {
+    let name = slot.short.unwrap_or_else(|| params.name(slot.id));
+    named_as(slot.id, name)
+}
+
+fn named_as(id: u16, name: &'static str) -> Div {
     div()
         .min_w_0()
         .truncate()
         .debug_selector(move || format!("name-{id}"))
-        .child(params.name(id))
+        .child(name)
 }
 
 /// How wide a knob with its name is where a button stands beside it.
@@ -503,6 +535,8 @@ pub(in crate::effect_panel) struct Slot {
     is_level: bool,
     leads: bool,
     width: Option<f32>,
+    left: f32,
+    short: Option<&'static str>,
     beside: Vec<AnyElement>,
 }
 
@@ -514,6 +548,8 @@ impl Slot {
             is_level: false,
             leads: false,
             width: None,
+            left: 0.,
+            short: None,
             beside: Vec::new(),
         }
     }
@@ -532,6 +568,20 @@ impl Slot {
 
     pub fn wide(mut self, points: f32) -> Self {
         self.width = Some(points);
+        self
+    }
+
+    /// Its ring stands so far left of the middle, and the button at the right end. The name and
+    /// the value get the whole slot, for a long one such as "1/16 D 187.5 ms".
+    pub fn ring_left(mut self, points: f32) -> Self {
+        self.left = points;
+        self
+    }
+
+    /// What stands beside a ring that has no room for the whole name. The pointer and a reader
+    /// still learn that one.
+    pub fn short(mut self, name: &'static str) -> Self {
+        self.short = Some(name);
         self
     }
 
@@ -566,14 +616,26 @@ pub(in crate::effect_panel) fn named_knob_row(
     on: bool,
     slots: impl IntoIterator<Item: Into<Slot>>,
 ) -> Stateful<Div> {
+    knob_row_behind(80., frame, name, params, on, slots)
+}
+
+/// The same with a short name in so many points, where five knobs need the room.
+pub(in crate::effect_panel) fn knob_row_behind(
+    wide: f32,
+    frame: Frame,
+    name: Text,
+    params: &Parameters,
+    on: bool,
+    slots: impl IntoIterator<Item: Into<Slot>>,
+) -> Stateful<Div> {
     let lead = centered()
         .relative()
-        .w(px(80.))
+        .w(px(wide))
         .h_full()
         .flex_none()
         .px(px(8.))
         .child(heading(name.look_up()).min_w_0().truncate())
-        .child(line_before().left(px(79.)));
+        .child(line_before().left(px(wide - 1.)));
     lit_card(frame, name)
         .flex()
         .child(lead)
@@ -618,6 +680,7 @@ pub(super) fn cell(slot: Slot, dial: Div) -> Div {
     let Slot {
         ring,
         width,
+        left,
         beside,
         ..
     } = slot;
@@ -629,14 +692,18 @@ pub(super) fn cell(slot: Slot, dial: Div) -> Div {
     if beside.is_empty() {
         return cell.child(dial);
     }
+    let buttons = div().flex_none().flex().flex_col().gap(px(4.)).occlude();
+    if left > 0. {
+        let end = centered().absolute().top_0().bottom_0().right(px(8.));
+        return cell.child(dial).child(end.child(buttons.children(beside)));
+    }
     // The dial keeps room for its name. What the eye sees is centered: the ring, the gap and the
     // buttons.
     let edge = (DIAL - ring.diameter()) * 0.5;
     let gap = if ring.large() { 18. } else { 9. };
     let dial = div().flex_none().w(px(DIAL)).h_full().child(dial);
-    let buttons = div().flex_none().flex().flex_col().gap(px(4.));
     cell.child(dial.ml(px(-edge)).mr(px(gap - edge)))
-        .child(buttons.occlude().children(beside))
+        .child(buttons.children(beside))
 }
 
 pub(in crate::effect_panel) fn detail_card(
@@ -687,9 +754,19 @@ pub(in crate::effect_panel) fn ground(b: super::Rect) -> Option<Shape> {
 }
 
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
+    datum_with(params, id, 6., 4.)
+}
+
+/// The same where a row of them has little room.
+pub(in crate::effect_panel) fn narrow_datum(params: &Parameters, id: u16) -> Div {
+    datum_with(params, id, 4., 2.)
+}
+
+fn datum_with(params: &Parameters, id: u16, inset: f32, gap: f32) -> Div {
     let p = params.parameter(id);
     let quiet = is_quiet(params, id);
-    let face = field(DATUM, 6., quiet)
+    let face = field(DATUM, inset, quiet)
+        .gap(px(gap))
         .children(params.place(id))
         .justify_between()
         .when(matches!(p.kind, Kind::Range { .. }), |d| {
@@ -733,14 +810,13 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
 }
 
 /// The same for a choice that is no parameter, such as the scale of a picture. `choose` gets the
-/// number of the item.
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
+/// number of the item. `also` stands dim behind the chosen name, such as how many there are.
 pub(in crate::effect_panel) fn own_choice(
     panel: &Panel,
     key: &'static str,
     name: Text,
     items: Vec<SharedString>,
-    chosen: usize,
+    (chosen, also): (usize, Option<SharedString>),
     choose: impl Fn(&mut Panel, usize, &mut Context<Panel>) + 'static,
     cx: &Context<Panel>,
 ) -> Div {
@@ -748,8 +824,15 @@ pub(in crate::effect_panel) fn own_choice(
     let face = field(FIELD, 10., false)
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .hover(|s| s.bg(rgb(HOVER)))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(now.clone()))
-        .child(icon(Icon::TriangleDown, 11., rgb(INK).into()));
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(now.clone()),
+        )
+        .children(also.map(|also| div().flex_none().text_color(rgb(DIM)).child(also)))
+        .child(icon(Icon::TriangleDown, 11., rgb(INK).into()).flex_none());
     let face = named(face, key.into(), name.look_up()).aria_value(now);
     let view = cx.weak_entity();
     let list = List {
@@ -844,8 +927,9 @@ pub(in crate::effect_panel) fn switch_with(
 ) -> Stateful<Div> {
     let is_lit = params.value(id) != 0.;
     let quiet = is_quiet(params, id);
-    let color = field_color(button_ink(is_lit, quiet), quiet);
-    let face = button(is_lit, quiet)
+    let (face, ink) = button_of(params, is_lit, quiet);
+    let color = field_color(ink, quiet);
+    let face = face
         .children(params.place(id))
         .children(shape.map(|shape| icon(shape, 16., color)))
         .child(name.look_up())
@@ -889,25 +973,76 @@ fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
 
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, 4., |button| button.flex_1())
+    tabs_of(params, id, 4., |_| None, |button| button.flex_1())
+}
+
+/// The same, each as wide as its word. Nobody can choose those from `count` on, and one sees them
+/// only while they are chosen, such as Custom.
+pub(in crate::effect_panel) fn tabs_to_choose(params: &Parameters, id: u16, count: usize) -> Div {
+    let size = |button: Div| button.flex_none().px(px(9.));
+    some_tabs_of(params, id, count, 4., |_| None, size)
+}
+
+/// The same with a sign in the place of a name, such as the curve of a filter. The pointer and a
+/// reader learn the name.
+pub(in crate::effect_panel) fn sign_tabs(
+    params: &Parameters,
+    id: u16,
+    signs: &[Option<Icon>],
+) -> Div {
+    tabs_of(
+        params,
+        id,
+        4.,
+        |item| signs[item],
+        |button| button.flex_1().px_0(),
+    )
 }
 
 /// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
 pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, 2., |button| button.w(px(24.)).px_0())
+    tabs_of(params, id, 2., |_| None, |button| button.w(px(24.)).px_0())
 }
 
-fn tabs_of(params: &Parameters, id: u16, gap: f32, size: impl Fn(Div) -> Div) -> Div {
+fn tabs_of(
+    params: &Parameters,
+    id: u16,
+    gap: f32,
+    sign: impl Fn(usize) -> Option<Icon>,
+    size: impl Fn(Div) -> Div,
+) -> Div {
+    some_tabs_of(params, id, usize::MAX, gap, sign, size)
+}
+
+fn some_tabs_of(
+    params: &Parameters,
+    id: u16,
+    count: usize,
+    gap: f32,
+    sign: impl Fn(usize) -> Option<Icon>,
+    size: impl Fn(Div) -> Div,
+) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
         .relative()
         .flex()
         .gap(px(gap))
         .children(params.place(id));
+    let item = Cell::new(0);
     params
-        .each_item(frame, id, |label, is_lit| {
+        .each_item_of(frame, id, count, |label, is_lit| {
             let dot = automation(params, id, true).filter(|_| is_lit);
-            size(button(is_lit, quiet)).child(label).children(dot)
+            let (face, ink) = button_of(params, is_lit, quiet);
+            let face = size(face);
+            let face = match sign(item.replace(item.get() + 1)) {
+                Some(sign) => {
+                    let face = face.child(icon(sign, 16., field_color(ink, quiet)));
+                    let over = div().absolute().inset_0().id((label, usize::from(id)));
+                    face.child(over.tooltip(tip(label)))
+                }
+                None => face.child(label),
+            };
+            face.children(dot)
         })
         .children(hand_on_corner(params, id))
 }
@@ -946,6 +1081,22 @@ pub(in crate::effect_panel) fn action(
 ) -> Stateful<Div> {
     let name = name.look_up();
     let face = named(button(false, is_quiet).child(name), key.into(), name).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
+}
+
+/// The same for what an empty page asks for first, in the color of what is lit and with a sign.
+pub(in crate::effect_panel) fn first_action(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    sign: Icon,
+    press: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let name = name.look_up();
+    let face = button(true, false).gap(px(6.)).text_size(px(12.));
+    let face = face.child(icon(sign, 14., rgb(LIT).into())).child(name);
+    let face = named(face, key.into(), name).h(px(28.));
     panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
 }
 
@@ -1032,6 +1183,21 @@ fn button(is_lit: bool, quiet: bool) -> Div {
         true => push_button(ink, LIT_FIELD, LIT_FIELD, quiet),
         false => push_button(ink, FIELD, HOVER, quiet),
     }
+}
+
+/// The same for a number of the device, which has no green while the device is off. Returns the
+/// color of its words, too.
+fn button_of(params: &Parameters, is_lit: bool, quiet: bool) -> (Div, u32) {
+    let is_grey = is_lit && params.is_off();
+    let ink = match is_grey && !quiet {
+        true => GREY,
+        false => button_ink(is_lit, quiet),
+    };
+    let face = match is_grey {
+        true => push_button(ink, LIT_OFF, LIT_OFF, quiet),
+        false => button(is_lit, quiet),
+    };
+    (face, ink)
 }
 
 fn gold(quiet: bool) -> Div {

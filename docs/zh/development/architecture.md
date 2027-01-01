@@ -146,7 +146,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 把 `Layout::preset_row` 留给预置浏览器，主显示区的选项放进 `stage_end`。两处共用布局里的预置行宽度。设备需要不同宽度时，用 `with_preset_width` 设置。
 用 `knob_row` 排旋钮行，用 `parts/look.rs` 里的字段填卡片，它们都用面板的 `Parameters`。范围跨过零时，弧线从零开始。鼓的电平这类表示多少的数值用 `Slot::level`，弧线从左端填起。图上的手柄用 `grip_at` 加 `Pull`，整条线都能拖动时用 `line_grip`。`names` 把手柄的名称和数值放在有空位的地方，也可以用 `Side` 指定在哪一边。`Name::within` 让它们不超出一个范围。名称离手柄较远时，两者之间会画一条线。`name_to_pull` 是没有手柄的名称，可以直接上下拖它。
 `named_knob_row` 把旋钮行最前面的 80 点留给名称。`double` 在一个字段里放两个数值，`list_and_number` 放一个列表和一个数值，选中第一项时不显示数值。选项字段带一个三角形。不属于设备参数的列表用 `own_choice`。Listen 这类让所有人听到其他声音的开关用 `monitor`。打开期间，在预置行右端显示 `notice`，点按上面的叉号即可结束。
-卡片里要再放一排旋钮，用 `knobs`。`parts/pages.rs` 里的 `pages` 是一排切换页面的按钮，按 Tab 时只停一次，当前页后面的亮块会滑动。`die` 给 Seed 换一个数。`parts/notes.rs` 里的 `range_card` 把 Low Key 和 High Key 放在包含所有琴键的长条上。
+卡片里要再放一排旋钮，用 `knobs`。`parts/pages.rs` 里的 `pages` 是一排切换页面的按钮，按 Tab 时只停一次，当前页后面的亮块会滑动。`die` 给 Seed 换一个数。`parts/notes.rs` 里的 `range_card` 把 Low Key 和 High Key 放在包含所有琴键的长条上，`range_grips` 把同样两个把手放到你自己的键盘上。
 `Parameters` 统一处理按键。Tab 移到下一个旋钮或字段，方向键、Page Up 和 Page Down 调节数值，Return 与点按相同，⌥⌫ 恢复默认值，空格键始终播放歌曲。只有用过键盘后才显示焦点环。自己的按钮用 `stop_button`。音乐键入打开时，Tab 是它的延音键。
 在 `notes` 里写明控件此刻为什么不起作用、用什么文字代替数值，以及提示里还要补充什么。`name` 是画在窗口里的短名称，提示和屏幕朗读仍用全名。`also` 以灰色显示在数值后面。`lines` 为选项列表的每一行加上图示，或者把列表排成网格，音符时值就需要这样排。`ticks_note` 把以音位计的时间显示成毫秒，两种写法都能输入。
 如果数值不是设备的旋钮，例如 Chord 某个琴键的各个声部，就写进 `Family` 的 `own`。它们同样可以拖动、用按键调节和直接输入，`turn` 说明改动对歌曲意味着什么。它也拿得到窗口所知道的整个设备，窗口没有显示的部分因此可以保持原样。`Shown::data` 里的 `fitted` 是设备所在位置对预置的要求，例如只接收发送的总线上不需要 Dry。
@@ -159,7 +159,8 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 不调节数值的手势，例如画一笔或移动音区，在按下时调用 `Panel::take_hold`。写明手里拿的是什么，再给一个函数，每次移动调用一次，结束时调用一次。关闭窗口、换页或切到别的应用时保留结果。按 Esc、插槽或歌曲不在了、或者手里的内容被别人改动时放弃。
 用手画 Arpeggiator 的步骤时，每次移动都发送 `PanelEvent::Draw`，`finished` 之前只有这台电脑会播放。放弃手势时发送 `Undraw`。
 `parts/strikes.rs` 里的 `Strikes` 跟随听到的声音，记下 MIDI 效果的音符：哪些正按着，哪些正在响，以及播放器怎样处理最近 16 个音符中的每一个。它还说明图上显示的是不是示例。
-在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。
+`family/midi.rs` 放着各个 MIDI 效果窗口共用的内容：图的坐标、几种绿色，以及写出正在弹的键的文字。其中的 `bench` 不需要歌曲就能播放一个效果，供测试和截图使用，`desk` 在它上面或在一首歌里打开窗口。有人在 MIDI 键盘上按下一个键之后打开什么，由 `Alive::learns` 回答。
+在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。拖动时就可以移动的刻度，例如 Delay 的左右两行，由 `Alive::waits` 说明。
 旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区，每一行里用 `tiles::knobs` 排旋钮。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。`Alive::part_says` 在一块的图上写一个数值，别人正拿着里面的数值时，这一块会自动显示紫点。[Drums 的窗口](../../../crates/app/src/effect_panel/drums/mod.rs)是真正在用的一个，这些都用到了。
 一帧之内画不完的图，用 `Alive::ahead` 交出一个 `Job`，结果送到 `Alive::arrive`。同一时间只跑一个，等着的只有最新的数值。预置或对象已经换了，结果就丢掉，所以在新结果到来之前一直画上一次的。
 `Panel::toggle_card` 在主显示区右半边上方打开一张可供选择的 `Card`，关闭之前按键都归它。它可以有一个放按钮的 `foot`。设备的某个选项用 `Alive::lists` 就会打开卡片，而不是列表。关闭时它的 `end` 会得知一次最后的选择是否保留，所以连续试听多项只算历史记录中的一步。按 Escape 会放弃这个选择，设备或歌曲消失时也一样。`Panel::with_menu` 给图里的一个对象加上菜单，用右键或 Control-Return 打开（在 Windows 和 Linux 上是菜单键或 Shift-F10），对象不在了菜单就关闭。
@@ -173,7 +174,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 在共用的浏览器里选中预置后，先在本机试用。按 Esc 或执行撤销可结束试用，历史里不会新增一步。编辑声音会先保留试用中的预置。只打开“保存为…”不会保留它，保存时才会。浏览器关闭时，名称旁的箭头每按一次就载入一个预置。“复原”需要一个可读取且已改动的预置，“保存”还要求它是自己的预置。窗口把保存结果交给浏览器。保存失败时，浏览器会说明原因，保留表单和已输入的名称，方便重试。
 每个窗口都用 `family/homes.rs` 里的 `every_number_has_one_home` 测试。把各个页面、各块，以及让两个数值换位置的设定交给它。它用中英文检查所有尺寸：每个数值都有控件，不会同时出现两次，看得到的都能用 Tab 选到。`own` 里的数值也算它所调节的旋钮的控件。
 窗口做好后，在 `Family::of` 注册设备。
-用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口，在 Mac 或没有屏幕的 Linux 上都可以。要截中文界面，Linux 上得装有中文字体。每个窗口的图片名称写在自己文件的 `captures::ROWS` 里，`capture.rs` 列出这些文件。
+用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口，在 Mac 或没有屏幕的 Linux 上都可以。加上 `MOSS_CAPTURE_SCALE=1`，就得到一点只有一个像素的显示器上的画面，细线在那里可能消失。要截中文界面，Linux 上得装有中文字体。每个窗口的图片名称写在自己文件的 `captures::ROWS` 里，`capture.rs` 列出这些文件。
 用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。`effect-family-dynamics`、`effect-family-notes` 和 `effect-family-random` 分别是压缩器、Velocity 和 Randomizer。`effect-family-notice` 是所有人都听到检测信号时的压缩器。`effect-family-tiles`、`-tile`、`-card`、`-thing` 和 `-keyboard` 显示[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)示例：四块、打开的旋钮行、卡片、打击垫的菜单和宽键盘。除 `-thing` 以外都有以 `-low` 结尾的矮窗口。
 `effect-family-focus`、`-hand`、`-others`、`-automation`、`-quiet`、`-bus` 和 `-off` 显示混响的各种状态：按过 Tab、手里拿着手柄、别人正在调节、跟随曲线、不起作用、在总线上、已旁通。`-list` 和 `-grid` 打开带图示的列表和音符时值网格。
 

@@ -6,15 +6,14 @@ mod mapping;
 mod numbers;
 mod playback;
 mod presets;
-pub use arpeggiator::MidiLines;
+pub use arpeggiator::{MidiLines, MidiPage};
 pub use lights::{MidiLight, MidiLightKind, MidiLights};
 pub use mapping::{EchoEnd, EchoRow, echo_row, touch};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
 pub use presets::MidiPreset;
 
 use crate::{
-    Automated, Bars, Curve, Device, Keys, Performance, PlayNote, Project, Slot, SlotId, TempoMap,
-    Ticks, TrackId,
+    Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, TempoMap, Ticks, TrackId,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::RangeInclusive};
@@ -706,36 +705,6 @@ impl MidiChain {
             stage.lets_all = true;
         }
         self
-    }
-
-    /// What it makes of these notes until this time.
-    pub fn plays(self, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
-        let mut music = Performance::default();
-        music.notes.extend_from_slice(notes);
-        self.process(&mut music, [until]);
-        // The notes can go on behind it.
-        music.notes.retain(|note| note.start < until);
-        music.notes
-    }
-
-    /// A held C major seventh for the panel: where sixteen steps begin and the last one ends,
-    /// and their notes. Keep the order of the strikes different from the pitch order so that
-    /// As Played has a distinct shape.
-    pub fn arpeggio_preview(knobs: &BTreeMap<u16, f64>) -> ([Ticks; 17], Vec<PlayNote>) {
-        let chain = Self::alone(MidiEffect::Arpeggiator, knobs);
-        let mut lines = [0; 17];
-        for i in 1..lines.len() {
-            lines[i] = chain.line_from(0, lines[i - 1] + 1).0;
-        }
-        let end = lines[16];
-        let held = [60, 67, 64, 71].map(|key| PlayNote {
-            hold: Default::default(),
-            start: 0,
-            end,
-            key,
-            velocity: 100,
-        });
-        (lines, chain.plays(&held, end))
     }
 }
 

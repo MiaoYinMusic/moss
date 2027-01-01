@@ -6,7 +6,7 @@ use crate::widgets::parameters::{Lines, ms, name_of, value_of};
 use drawing::Shape;
 use live::{Picture, Wants};
 use look::{GREEN, Ring::*, Share, Slot, signal};
-use moss_effects::{Echoes, Kind, Parameter, Unit, reverb_echoes};
+use moss_effects::{Echoes, reverb_echoes};
 use parts::Frame;
 use room::{Numbers, RIDGES, Room};
 use sketch::{Ink, Sketch};
@@ -68,7 +68,7 @@ const LAYOUT: Layout = Layout::EFFECT.with_preset_width(330.);
 pub(in crate::effect_panel) const REVERB: Family = Family {
     sizes: |_| &[LAYOUT],
     title: |_, _, _| Vec::new(),
-    aside: |panel| is_on_a_bus(&panel.data).then(from_the_track),
+    aside: |panel| space::is_on_a_bus(&panel.data, DRY).then(space::from_the_track),
     stage,
     cards,
     notes,
@@ -76,15 +76,6 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
     sketch,
     own: None,
 };
-
-/// A bus that only gets sends plays no dry sound, because the tracks are heard already.
-fn is_on_a_bus(data: &PanelData) -> bool {
-    data.fitted.contains(&(DRY, Some(0.)))
-}
-
-fn from_the_track() -> &'static str {
-    t!("Dry comes from the track")
-}
 
 /// The fall of four frequencies, from 50 Hz in front to 16 kHz behind. As long as the root of
 /// their time, so that a room and a cathedral have a place in one list.
@@ -125,16 +116,6 @@ const SHORT: [u16; 8] = [
     SHIMMER,
 ];
 
-/// Three digits of a frequency, and no part of a per cent.
-fn short(p: &Parameter, value: f64) -> String {
-    let is_hertz = matches!(p.kind, Kind::Range { unit, .. } if unit == Unit::Hertz);
-    let step = match is_hertz {
-        true => 10_f64.powi(value.max(1.).log10().floor() as i32 - 2),
-        false => 1.,
-    };
-    value_of(p, (value / step).round() * step)
-}
-
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let numbers = Numbers::of(shown.values, shown.song);
     let mut notes = BTreeMap::<u16, Note>::new();
@@ -160,15 +141,8 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         note.typed = Some(Rc::new(read));
     }
     for id in SHORT {
-        let p = &all[usize::from(id)];
-        let value = shown.values[&id];
-        let (exact, says) = (value_of(p, value), short(p, value));
-        if says != exact {
-            let name = name_of(p);
-            let note = notes.entry(id).or_default();
-            note.tip = Some(format!("{name} {exact}"));
-            note.says = Some(says);
-        }
+        let note = notes.entry(id).or_default();
+        space::say_short(note, &all[usize::from(id)], shown.values[&id]);
     }
     let damping = notes.entry(DAMPING).or_default();
     damping.whole_name = Some(t!("High Decay"));
@@ -185,18 +159,13 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     notes.entry(TYPE).or_default().lines = Lines::Signs(Rc::new(sign));
 
     for id in [DUCKING, SHIMMER] {
-        let note = notes.entry(id).or_default();
-        let is_off = |text: &str| text.eq_ignore_ascii_case("off") || text == t!("Off");
-        if shown.values[&id] == 0. {
-            note.says = Some(t!("Off").into());
-        }
-        note.typed = Some(Rc::new(move |text| is_off(text.trim()).then_some(0.)));
+        space::say_off(notes.entry(id).or_default(), 0., shown.values[&id]);
     }
     notes.entry(DUCKING_RELEASE).or_default().name = Some(t!("Release"));
 
     let is_zero = |id| shown.heard.get(&id) == Some(&0.);
-    if is_zero(DRY) && is_on_a_bus(shown.data) {
-        notes.entry(DRY).or_default().quiet = Some(from_the_track());
+    if is_zero(DRY) && space::is_on_a_bus(shown.data, DRY) {
+        notes.entry(DRY).or_default().quiet = Some(space::from_the_track());
     }
     if is_zero(DUCKING) {
         let release = notes.entry(DUCKING_RELEASE).or_default();
@@ -544,24 +513,11 @@ impl Alive for Reverb {
             let level = space::level(t!("Reverb Level"), db, true);
             ((left, top, right - left, high), level.size_full())
         });
-        let held = sounding.held.as_ref().map(|_| {
-            let held = div().text_right().text_size(px(13.)).line_height(px(16.));
-            let held = held.font_weight(gpui::FontWeight::BOLD);
-            let color = signal(shown.is_on, look::HELD_TEXT);
-            let frame = (x + room::HELD_END as f32 - 87., y + 43., 80., 16.);
-            (frame, held.text_color(color).child(t!("Held")))
-        });
-        let reduction = Some(sounding.reduction);
-        let reduction = reduction.filter(|reduction| *reduction >= 0.05 && shown.is_on);
-        let reduction = reduction.map(|reduction| {
-            let [.., (x, y, w, _)] = card_frames(layout);
-            let says = parts::reduction::text(Some(reduction), true);
-            let color = signal(true, look::GOLD);
-            let number = space::word(says).text_right().text_color(color);
-            let number = number.font_weight(gpui::FontWeight::SEMIBOLD);
-            let number = number.font_features(widgets::even_digits());
-            ((x + w - 79., y + 7., 70., 16.), number)
-        });
+        let held = sounding.held.as_ref();
+        let held = held.map(|_| space::held(stage, shown.is_on));
+        let [.., ducking] = card_frames(layout);
+        let reduction = shown.is_on.then_some(sounding.reduction);
+        let reduction = reduction.and_then(|db| space::reduction(ducking, db));
         space::CutAxis::words(stage)
             .chain(ruler)
             .chain(dry)

@@ -1,9 +1,8 @@
 //! Configure and apply MIDI effects.
 
 use crate::{
-    ChangeKind, Clip, ClipId, Device, DrawnSteps, EditError, Editor, Field, Hold, Loop,
-    MAX_MIDI_FX, MidiChain, MidiEffect, NewNote, Performance, PlayNote, SlotId, Ticks, TrackId,
-    TrackKind, Value,
+    Clip, ClipId, Device, DrawnSteps, EditError, Editor, Field, Hold, Loop, MAX_MIDI_FX, MidiChain,
+    MidiEffect, NewNote, Performance, PlayNote, SlotId, Ticks, TrackId, TrackKind, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,12 +61,13 @@ impl Editor {
         let first = crate::midi_effects::chord_start(key);
         let mut knobs = vec![(3010, Some(1.))];
         knobs.extend((0..6).map(|i| (first + i, notes.get(i as usize).map(|&v| v.into()))));
-        self.turn_knobs(slot, &knobs)
+        // Cmd-Z takes it back. It leaves only single knobs alone.
+        self.group("Change Chord", |e| e.turn_knobs(slot, &knobs))
     }
 
-    /// Draws steps of an arpeggiator, all in one step of the history. They count again even
-    /// where nothing changes: of two people who draw over the same steps at once, one has
-    /// drawn all of them.
+    /// Draws steps of an arpeggiator, all in one step of the history, which Cmd-Z takes back.
+    /// They count again even where nothing changes: of two people who draw over the same steps
+    /// at once, one has drawn all of them. If nothing changes at all, there is no step.
     pub fn set_midi_steps(&mut self, drawn: &DrawnSteps) -> Result<(), EditError> {
         let slot = self.find_slot(drawn.slot)?;
         if slot.device.midi_effect() != Some(MidiEffect::Arpeggiator) {
@@ -82,8 +82,18 @@ impl Editor {
                 "choose steps from 1 to 32 and values inside the range of their lane",
             ));
         }
+        let neutral = drawn.lane.neutral();
+        let (least, most) = range.into_inner();
+        let is_there = |(id, value): (u16, Option<f64>)| {
+            let stored = slot.knobs.get(&id).map(|value| value.round() as i32);
+            let before = stored.map_or(neutral, |value| value.clamp(least, most));
+            f64::from(before) == value.unwrap_or(neutral.into())
+        };
+        if drawn.fields().all(is_there) {
+            return Ok(());
+        }
         let label = format!("Change {}", slot.device.name());
-        self.edit(ChangeKind::Plugin, &label, |e| {
+        self.group(&label, |e| {
             for (id, value) in drawn.fields() {
                 let field = Field::parameter(id);
                 let field = field.ok_or(EditError::OutOfRange("there is no such knob"))?;

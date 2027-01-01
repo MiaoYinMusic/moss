@@ -32,7 +32,8 @@ pub(in crate::effect_panel) enum Side {
 /// What stands beside a grip. `look::name` makes it from the numbers that the grip turns.
 pub(in crate::effect_panel) struct Name {
     pub at: Pos,
-    /// Names and values.
+    /// The numbers that it tells of, with their names and values.
+    pub ids: Vec<u16>,
     pub says: Vec<(String, String)>,
     /// Somebody else has it in the hand: their name.
     pub hand: Option<SharedString>,
@@ -108,9 +109,12 @@ impl Name {
         let mut words = Vec::new();
         for (n, (name, value)) in self.says.iter().enumerate() {
             let before = if n == 0 { "" } else { "   " };
-            words.push((format!("{before}{name} "), medium, color(DIM)));
-            let ink = if self.is_quiet { DIM } else { self.ink };
-            words.push((value.clone(), bold, color(ink)));
+            let after = if value.is_empty() { "" } else { " " };
+            words.push((format!("{before}{name}{after}"), medium, color(DIM)));
+            if !value.is_empty() {
+                let ink = if self.is_quiet { DIM } else { self.ink };
+                words.push((value.clone(), bold, color(ink)));
+            }
         }
         if let Some(hand) = &self.hand {
             words.push((format!("   {hand}"), bold, VIOLET));
@@ -125,7 +129,8 @@ struct Placed {
     line: ShapedLine,
     /// From its grip.
     leader: Option<[Pos; 2]>,
-    handle: Option<AnyElement>,
+    /// The handle, and with the name of somebody else what a test finds of it.
+    over: Vec<AnyElement>,
 }
 
 /// The names that have room, and always that of a grip in a hand, here or that of somebody else.
@@ -135,6 +140,11 @@ pub(in crate::effect_panel) fn names(
     taken: Vec<Rect>,
 ) -> impl IntoElement + Styled {
     let place = move |b: Rect, w: &mut gpui::Window, cx: &mut gpui::App| {
+        // A frame whose children are all placed in it has no size of its own.
+        debug_assert!(
+            !b.is_empty(),
+            "nobody sees names on a canvas without a size"
+        );
         let lines: Vec<_> = names.iter().map(|name| shaped(name, w)).collect();
         let grips = names.iter().zip(&lines).map(|(name, line)| Grip {
             at: name.at,
@@ -151,20 +161,34 @@ pub(in crate::effect_panel) fn names(
         let mut all: Vec<_> = names.into_iter().zip(lines).map(Some).collect();
         let placed = places.into_iter().map(|(index, mut at)| {
             let (name, line) = all[index].take().expect("each name has one place");
+            // Words of a canvas have no place that a test could ask for.
+            #[cfg(test)]
+            let name = Name {
+                handle: name.handle.or_else(|| {
+                    let says = format!("tag-{}", name.says[0].0);
+                    Some(div().id(index).size_full().debug_selector(|| says))
+                }),
+                ..name
+            };
             let leader =
                 leader(&grips[index], at).map(|end| [name.at, end].map(|at| b.origin + at));
             at.origin += b.origin;
-            let handle = name.handle.map(|handle| {
-                let mut handle = handle.into_any_element();
+            let found = |id: u16| {
+                let found = div().debug_selector(move || format!("hand-{id}"));
+                found.size_full().into_any_element()
+            };
+            let ids = name.ids.into_iter().filter(|_| name.hand.is_some());
+            let handle = name.handle.map(IntoElement::into_any_element);
+            let mut over: Vec<_> = handle.into_iter().chain(ids.map(found)).collect();
+            for part in &mut over {
                 let room = at.size.map(AvailableSpace::Definite);
-                handle.prepaint_as_root(at.origin, room, w, cx);
-                handle
-            });
+                part.prepaint_as_root(at.origin, room, w, cx);
+            }
             Placed {
                 at,
                 line,
                 leader,
-                handle,
+                over,
             }
         });
         placed.collect::<Vec<_>>()
@@ -177,13 +201,10 @@ pub(in crate::effect_panel) fn names(
                     w.paint_path(line, color);
                 }
             }
-            for Placed {
-                at, line, handle, ..
-            } in placed
-            {
+            for Placed { at, line, over, .. } in placed {
                 w.paint_quad(fill(at, rgb(GROUND)).corner_radii(px(3.)));
-                if let Some(mut handle) = handle {
-                    handle.paint(w, cx);
+                for mut part in over {
+                    part.paint(w, cx);
                 }
                 let at = at.origin + point(px(INSET), px(0.));
                 line.paint(at, px(LINE), TextAlign::Left, None, w, cx).ok();

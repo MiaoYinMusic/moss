@@ -873,6 +873,235 @@ fn a_line_says_which_step_of_the_pattern_begins_there() {
     assert_eq!(steps, [8, 9, 10, 0]);
 }
 
+/// Steps, the values of a whole song and the signature of its bars.
+fn patterns() -> impl Iterator<Item = (i64, MidiChain)> {
+    let all = [
+        (7, 0, 16),
+        (7, 0, 3),
+        (4, 0, 3),
+        (4, 1, 5),
+        (8, 2, 7),
+        (3, 3, 11),
+        (7, 4, 6),
+    ];
+    all.into_iter().flat_map(|(rate, restart, steps)| {
+        [(4, 4), (3, 4)].map(|(beats, unit)| {
+            let values = [(3001, rate), (3004, 58), (4001, restart), (4005, steps)];
+            let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+            chain.bars.set(0, TimeSignature::new(beats, unit));
+            (steps.into(), chain)
+        })
+    })
+}
+
+#[test]
+fn a_page_has_what_the_player_plays_and_each_step_in_its_column() {
+    let strikes =
+        |notes: Vec<PlayNote>| -> Vec<_> { notes.iter().map(|n| (n.start, n.key)).collect() };
+    let end = 9 * BAR;
+    for (steps, chain) in patterns() {
+        let all = strikes(chain.clone().plays(&held_chord(end), end));
+        for place in (0..6 * BAR).step_by(S as usize - 7) {
+            let from = chain.page_at(place, None, 16).unwrap().from;
+            let lines = chain.lines_from(from, 17).unwrap();
+            let (until, before) = lines.ticks.split_last().unwrap();
+            assert!((from..*until).contains(&place), "{place} {from} {until}");
+            let column = before.iter().rposition(|tick| *tick <= place).unwrap();
+            let number = chain.lines_from(place, 1).unwrap().numbers[0];
+            assert_eq!(column as i64 % steps, number % steps, "{steps} at {place}");
+            let held = [60, 64, 67].map(|key| note(from, *until, key, 100));
+            let page = strikes(chain.clone().plays(&held, *until));
+            let heard = all.iter().filter(|(tick, _)| (from..*until).contains(tick));
+            assert_eq!(
+                page,
+                heard.copied().collect::<Vec<_>>(),
+                "{steps} at {place}"
+            );
+        }
+    }
+    assert_eq!(chain(vec![stage(Chord, &[])]).page_at(0, None, 16), None);
+}
+
+#[test]
+fn with_restart_at_chord_the_pages_count_from_the_chord() {
+    let end = 9 * BAR;
+    for (rate, steps, chord) in [
+        (7, 16, BAR / 2),
+        (4, 3, S),
+        (8, 11, 3 * S),
+        (7, 6, BAR + 300),
+    ] {
+        let values = [(3001, rate), (3004, 62), (4001, 5), (4005, steps as i32)];
+        let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+        chain.bars.set(3 * BAR, TimeSignature::new(7, 8));
+        let (first, _) = chain.first_strike(chord);
+        let lines = chain.lines_from(first, 200).unwrap().ticks;
+        let notes = chain.clone().plays(&[note(chord, end, 60, 100)], end);
+        assert!(notes[0].start >= chord && (first..first + S / 2).contains(&notes[0].start));
+        for place in (chord..6 * BAR).step_by(S as usize - 7) {
+            let from = chain.page_at(place, Some(chord), 16).unwrap().from;
+            let [from, here] = [from, place.max(first)]
+                .map(|tick| lines.iter().rposition(|line| *line <= tick).unwrap());
+            assert!((from..from + 16).contains(&here), "{place}: {from} {here}");
+            assert_eq!(from % steps, 0, "{place}");
+        }
+        // Without a chord, it is a bar as it would begin there.
+        let page = chain.page_at(2 * BAR + 5, None, 16).unwrap();
+        assert_eq!((page.from, page.number), (2 * BAR, 0));
+    }
+}
+
+#[test]
+fn a_chord_page_plays_on_with_the_keys_that_are_held_now() {
+    let end = 4 * BAR;
+    let cases = [
+        (
+            0,
+            vec![note(0, 5 * S, 60, 100), note(S, end, 64, 100)],
+            5 * S,
+        ),
+        (
+            0,
+            vec![
+                note(0, 7 * S, 60, 100),
+                note(0, 8 * S, 64, 100),
+                note(6 * S, end, 65, 100),
+                note(6 * S, end, 69, 100),
+            ],
+            8 * S,
+        ),
+        (0, vec![note(BAR - 3 * S, end, 60, 100)], BAR - 3 * S),
+        (
+            3,
+            vec![
+                note(3 * S, 9 * S, 60, 100),
+                note(4 * S, end, 64, 100),
+                note(4 * S, end, 67, 100),
+            ],
+            9 * S,
+        ),
+        (0, vec![note(BAR + 1, end, 60, 100)], BAR + 1),
+        // As Played, where the higher key came first.
+        (
+            4,
+            vec![
+                note(3 * S, 9 * S, 60, 100),
+                note(4 * S, end, 67, 100),
+                note(5 * S, end, 64, 100),
+            ],
+            9 * S,
+        ),
+    ];
+    let strikes = |notes: &[PlayNote], from, until| {
+        notes
+            .iter()
+            .filter(|n| (from..until).contains(&n.start))
+            .map(|n| (n.start, n.key, n.velocity))
+            .collect::<Vec<_>>()
+    };
+    for (order, notes, changed) in cases {
+        let mut values = vec![(3000, order), (4001, arp::CHORD), (4006, 5)];
+        values.extend(lane(StepLane::Velocity, &[80, 90, 100, 110, 120]));
+        let chain = chain(vec![stage(Arpeggiator, &values)]);
+        let chord = notes[0].start;
+        let all = chain.clone().plays(&notes, end);
+        let held: Vec<_> = notes.into_iter().filter(|n| n.end == end).collect();
+        for place in [changed, BAR + 9 * S, 2 * BAR + 9 * S] {
+            let page = chain.page_at(place, Some(chord), 16).unwrap();
+            let lines = chain.lines_from(page.from, 17).unwrap();
+            let until = lines.ticks[16];
+            let shown = chain.clone().plays_on(page, Some(chord), &held, until);
+            let from = page.from.max(changed);
+            assert_eq!(
+                strikes(&shown, from, until),
+                strikes(&all, from, until),
+                "{held:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drawn_lane_shows_the_steps_that_sound_on_each_page() {
+    let end = 20 * BAR;
+    let lane_id = StepLane::Velocity;
+    for restart in 0..=arp::CHORD {
+        for length in [5, 12, 16] {
+            let mut values = vec![(3001, 7), (4001, restart), (4006, length)];
+            let velocities: Vec<_> = (40..40 + length).collect();
+            values.extend(lane(lane_id, &velocities));
+            let chain = chain(vec![stage(Arpeggiator, &values)]);
+            let chord = if restart == arp::CHORD { 3 * S } else { 0 };
+            let played = chain.clone().plays(&[note(chord, end, 60, 100)], end);
+            for place in [chord, 2 * BAR + S, 5 * BAR + S, 10 * BAR + S] {
+                let page = chain.page_at(place, Some(chord), 16).unwrap();
+                let lines = chain.lines_from(page.from, 16).unwrap();
+                let steps = chain.steps_of(lane_id, page, 16).unwrap();
+                for (tick, step) in lines.ticks.into_iter().zip(steps) {
+                    let heard = played.iter().find(|note| note.start == tick).unwrap();
+                    assert_eq!(
+                        i32::from(heard.velocity),
+                        velocities[step],
+                        "{restart} at {tick}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_first_mark_in_a_long_lane_stays_under_the_hand() {
+    let lane = StepLane::Velocity;
+    let end = 10 * BAR;
+    for restart in 0..=arp::CHORD {
+        let chord = if restart == arp::CHORD { 3 * S } else { 0 };
+        for length in [20, 32] {
+            let values = [(3001, 7), (4001, restart), (4005, 16), (4006, length)];
+            let quiet = chain(vec![stage(Arpeggiator, &values)]);
+            for place in [BAR + S, 2 * BAR + S, 3 * BAR + S, 8 * BAR + S] {
+                let page = quiet.page_at(place, Some(chord), 16).unwrap();
+                let before = quiet.steps_of(lane, page, 16).unwrap();
+                let mut values = values.to_vec();
+                values.push((lane.id(before[3]), 73));
+                let drawn = chain(vec![stage(Arpeggiator, &values)]);
+                let page = drawn.page_at(place, Some(chord), 16).unwrap();
+                let after = drawn.steps_of(lane, page, 16).unwrap();
+                assert_eq!(before, after, "{restart}, {length} at {place}");
+
+                let tick = drawn.lines_from(page.from, 4).unwrap().ticks[3];
+                let played = drawn.plays(&[note(chord, end, 60, 100)], end);
+                let heard = played.iter().find(|note| note.start == tick).unwrap();
+                assert_eq!(heard.velocity, 73, "{restart}, {length} at {place}");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_knows_which_step_of_a_lane_a_line_plays_before_somebody_draws_there() {
+    let end = 6 * BAR;
+    for (_, chain) in patterns() {
+        for (of, own) in [(StepLane::Velocity, 0), (StepLane::Velocity, 7)] {
+            let mut stages = chain.stages.clone();
+            stages[0].values[arp::VELOCITY_STEPS] = own;
+            let quiet = MidiChain {
+                stages,
+                ..chain.clone()
+            };
+            let steps = quiet.steps_of(of, MidiPage::default(), 20).unwrap();
+            let mut drawn = quiet.clone();
+            let values: Vec<_> = (0..MIDI_STEPS as i32).map(|step| 40 + step).collect();
+            let knobs = lane(of, &values).into_iter().map(|(id, v)| (id, v.into()));
+            drawn.stages[0].pattern = arpeggiator::Pattern::new(&knobs.collect());
+            assert_eq!(drawn.steps_of(of, MidiPage::default(), 20).unwrap(), steps);
+            let played = drawn.plays(&[note(0, end, 60, 100)], end);
+            let played = played.iter().map(|n| usize::from(n.velocity) - 40);
+            assert_eq!(played.take(20).collect::<Vec<_>>(), steps);
+        }
+    }
+}
+
 #[test]
 fn a_preview_of_all_keeps_the_grid_of_a_drawn_chance_lane() {
     // Sixteen steps of a dotted 1/8 are three bars long, and only the chances are drawn. A
@@ -1930,11 +2159,111 @@ fn held_keys_go_on_when_a_knob_turns() {
 }
 
 #[test]
+fn the_lights_say_when_a_chord_begins_and_restore_it_after_a_seek() {
+    let chain = chain(vec![stage(Velocity, &[]), stage(Arpeggiator, &[])]);
+    let notes = vec![
+        note(S, 5 * S, 60, 100),
+        note(2 * S, 7 * S, 64, 100),
+        note(8 * S, 4 * Q, 67, 100),
+    ];
+    let score = chain.score(&music(notes), [4 * Q]);
+    let lights = MidiLights::default();
+    let mut player = MidiPlayer::default();
+    let mut cursor = 0;
+    let mut seen = |player: &mut MidiPlayer, until| {
+        player.run_lit(&score, until, true, &[], Some(&lights), |_, _, _| {});
+        let mut all = Vec::new();
+        lights.read(&mut cursor, |light| all.push(light));
+        all
+    };
+    let begins = |tick| MidiLight {
+        tick,
+        passed: 1,
+        kind: MidiLightKind::Begins,
+    };
+    let input = |tick, key| MidiLight {
+        tick,
+        passed: 1,
+        kind: MidiLightKind::Note { key, velocity: 100 },
+    };
+    let played = seen(&mut player, 9 * S);
+    let beginnings: Vec<_> = played
+        .iter()
+        .copied()
+        .filter(|light| light.kind == MidiLightKind::Begins)
+        .collect();
+    assert_eq!(beginnings, [begins(S), begins(8 * S)]);
+    assert!(
+        played
+            .windows(2)
+            .any(|pair| pair == [begins(S), input(S, 60)])
+    );
+    assert!(
+        played
+            .windows(2)
+            .any(|pair| pair == [begins(8 * S), input(8 * S, 67)])
+    );
+
+    let seek = 6 * S + 1;
+    player.seek(&score, seek);
+    let jumped = seen(&mut player, seek + 1);
+    let clear = MidiLight {
+        tick: seek,
+        passed: 0,
+        kind: MidiLightKind::Clear,
+    };
+    assert_eq!(jumped[..2], [clear, begins(S)]);
+    assert!(jumped.contains(&input(seek, 64)));
+}
+
+#[test]
+fn the_lights_keep_the_chord_of_carried_keys() {
+    let score =
+        chain(vec![stage(Arpeggiator, &[(4001, arp::CHORD)])]).score(&music(Vec::new()), [BAR]);
+    let at = 2 * S - 1;
+    let mut old = MidiPlayer::default();
+    old.run(&score, at, false, &[press(S, 60, 100)], |_, _, _| {});
+
+    let mut player = MidiPlayer::default();
+    player.carry_on(&score, &old, &score);
+    player.position(&score, at, false, None, old.live_output(&score));
+    let again = [(
+        at,
+        MidiInput::Again {
+            key: 60,
+            velocity: 100,
+        },
+    )];
+    let lights = MidiLights::default();
+    player.run_lit(&score, at + 1, false, &again, Some(&lights), |_, _, _| {});
+    let mut seen = Vec::new();
+    lights.read(&mut 0, |light| {
+        seen.push((light.tick, light.passed, light.kind));
+    });
+    assert_eq!(
+        seen,
+        [
+            (at, 0, MidiLightKind::Clear),
+            (S, 0, MidiLightKind::Begins),
+            (
+                at,
+                0,
+                MidiLightKind::Note {
+                    key: 60,
+                    velocity: 100,
+                },
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_light_comes_out_as_it_went_in() {
     for tick in [-300, 0, 1, 61440 * 3000, (1 << 39) - 1] {
         for (passed, kind) in [
             (0, MidiLightKind::Step(0)),
             (0, MidiLightKind::Clear),
+            (3, MidiLightKind::Begins),
             (7, MidiLightKind::Step(MIDI_STEPS - 1)),
             (
                 8,
@@ -1989,13 +2318,26 @@ fn two_windows_read_every_strike() {
         }
     }
     assert_eq!(seen[0], seen[1]);
+    let beginnings: Vec<_> = seen[0]
+        .iter()
+        .copied()
+        .filter(|light| light.kind == MidiLightKind::Begins)
+        .collect();
+    assert_eq!(
+        beginnings,
+        [MidiLight {
+            tick: 0,
+            passed: 1,
+            kind: MidiLightKind::Begins,
+        }]
+    );
     let is_late = |light: &&MidiLight| light.tick >= BAR;
     assert!(seen[0].iter().filter(is_late).eq(&seen[2]));
     let notes = |passed| {
         let notes = seen[0].iter().filter(move |light| light.passed == passed);
         notes.filter_map(|light| match light.kind {
             MidiLightKind::Note { key, velocity } => Some((light.tick, key, velocity)),
-            MidiLightKind::Step(_) | MidiLightKind::Clear => None,
+            MidiLightKind::Step(_) | MidiLightKind::Begins | MidiLightKind::Clear => None,
         })
     };
     // What goes in, what the first one makes of it, and what one hears.
@@ -2010,7 +2352,7 @@ fn two_windows_read_every_strike() {
     assert_eq!(notes(2).collect::<Vec<_>>(), heard);
     let steps = seen[0].iter().filter_map(|light| match light.kind {
         MidiLightKind::Step(step) => Some((light.tick, light.passed, step)),
-        MidiLightKind::Note { .. } | MidiLightKind::Clear => None,
+        MidiLightKind::Note { .. } | MidiLightKind::Begins | MidiLightKind::Clear => None,
     });
     let expected = (0..32).map(|i| (i * S, 1, i as usize % 16));
     assert_eq!(steps.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
@@ -2098,7 +2440,7 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
                 MidiLightKind::Note { key, .. } => {
                     held.retain(|note| *note != (light.passed, key));
                 }
-                MidiLightKind::Step(_) => {}
+                MidiLightKind::Step(_) | MidiLightKind::Begins => {}
             }
         });
         held.sort_unstable();

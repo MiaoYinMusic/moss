@@ -5,12 +5,15 @@
 
 use super::live::Picture;
 use super::*;
+use crate::widgets::parameters::{name_of, value_of};
 use drawing::{Shape, straight};
-use gpui::FontWeight;
+use gpui::{Background, FontWeight};
 use look::{GREEN, SILVER, Way, signal};
+use moss_effects::{Kind, Unit};
 use parts::Frame;
 use pull::Pull;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// The floor of a landscape, where 50 Hz is.
@@ -32,6 +35,63 @@ pub(super) fn hertz(depth: f64) -> f64 {
 /// The floor of the landscape at this depth.
 pub(super) fn floor(depth: f64) -> f32 {
     FLOOR - (RISE * depth) as f32
+}
+
+pub(super) const PALE: u32 = 0xc1f49a; // The edge of what is in front, and the line that one pulls.
+pub(super) const TEAL: u32 = 0x49ab79; // What is behind.
+pub(super) const OLD: u32 = 0xd6dcde; // That line as it was at the press.
+
+/// From the corner of a picture to a place in the window.
+pub(super) fn place(b: Rect) -> impl Fn((f32, f32)) -> Pos {
+    move |(x, y)| b.origin + point(px(x), px(y))
+}
+
+pub(super) fn line(
+    b: Rect,
+    places: &[(f32, f32)],
+    width: f32,
+    color: impl Into<Background>,
+) -> Option<Shape> {
+    let points: Vec<_> = places.iter().copied().map(place(b)).collect();
+    straight(&points, width, color)
+}
+
+/// A bus that only gets sends plays no dry sound, because the tracks are heard already. `dry` is
+/// the number that stands at 0 there.
+pub(super) fn is_on_a_bus(data: &PanelData, dry: u16) -> bool {
+    data.fitted.contains(&(dry, Some(0.)))
+}
+
+pub(super) fn from_the_track() -> &'static str {
+    t!("Dry comes from the track")
+}
+
+/// Three digits of a frequency, and no part of a per cent.
+fn short(p: &Parameter, value: f64) -> String {
+    let is_hertz = matches!(p.kind, Kind::Range { unit, .. } if unit == Unit::Hertz);
+    let step = match is_hertz {
+        true => 10_f64.powi(value.max(1.).log10().floor() as i32 - 2),
+        false => 1.,
+    };
+    value_of(p, (value / step).round() * step)
+}
+
+/// For a number of a card whose field has no room for all digits beside the name. The tip has them.
+pub(super) fn say_short(note: &mut Note, p: &Parameter, value: f64) {
+    let (exact, says) = (value_of(p, value), short(p, value));
+    if says != exact {
+        note.tip = Some(format!("{} {exact}", name_of(p)));
+        note.says = Some(says);
+    }
+}
+
+/// At `off` the number takes no part in the sound. One can type the word, too.
+pub(super) fn say_off(note: &mut Note, off: f64, value: f64) {
+    let is_off = |text: &str| text.eq_ignore_ascii_case("off") || text == t!("Off");
+    if value == off {
+        note.says = Some(t!("Off").into());
+    }
+    note.typed = Some(Rc::new(move |text| is_off(text.trim()).then_some(off)));
 }
 
 /// A small dim word on the stage.
@@ -171,6 +231,29 @@ pub(super) fn level(name: &'static str, db: f32, on: bool) -> Div {
 
 /// Above 0 dB.
 const TOO_LOUD: u32 = 0xff8680;
+
+/// Says that Freeze holds a sound, at the right end of the stage.
+pub(super) fn held((x, y, w, _): Frame, on: bool) -> (Frame, Div) {
+    let word = div()
+        .text_right()
+        .text_size(px(13.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(signal(on, look::HELD_TEXT))
+        .child(t!("Held"));
+    ((x + w - 100., y + 43., 80., 16.), word)
+}
+
+/// How far the space steps back now, in the corner of the card of Ducking. Nothing below 0.05 dB.
+pub(super) fn reduction((x, y, w, _): Frame, db: f32) -> Option<(Frame, Div)> {
+    let says = parts::reduction::text(Some(db), true);
+    let number = word(says)
+        .text_right()
+        .text_color(signal(true, look::GOLD))
+        .font_weight(FontWeight::SEMIBOLD)
+        .font_features(widgets::even_digits());
+    (db >= 0.05).then_some(((x + w - 79., y + 7., 70., 16.), number))
+}
 
 /// The highest peak that one still sees: it falls 24 dB in a second, and 60 dB below full it is
 /// gone.

@@ -119,6 +119,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
 - `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - 脚本里没有动画，免得截到一半的画面：本来会滑动的亮块直接到位。`motion on` 打开动画，`motion reduced` 相当于系统设置里打开了“减弱动态效果”，`motion off` 再关掉。在隐藏的窗口里，截图不占动画的时间，所以轮流写 `shot` 和 `wait 0.016`，就能一帧一帧地看。
+- `new-sampler` 让这个 Moss 从此用新窗口打开 Sampler。用户看到的仍是旧窗口，因为“映射”和“调制”两页还没有做好。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。脚本里写的总是 Mac 的键和修饰键，鼠标操作也一样。在 Windows 和 Linux 上，Moss 会换成那里对应的键。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
@@ -133,7 +134,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums` 对 Drums 做同样的测量：静止时、每秒敲响全部鼓垫两次时，以及拖动吊镲的衰减时。`behind` 是在窗口后面计算轮廓的时间。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`arpeggiator`、`chord` 和 `delay` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`--show sampler` 测量 Sampler 的新窗口：4 秒和 10 分钟的文件、16 个切片、128 个采样，分别在静止时、八个音发声时、拖动循环结束点或切片分界线时，以及波形在手下移动时。`behind` 是在窗口后面计算轮廓的时间。
 
 ## 两个人
 
@@ -284,6 +285,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
 | `chain` | 导入合成底鼓和贝斯，在 Compressor 的窗口和 Gate 的面板里接上底鼓，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
+| `delay` | 按音符拖动“时间”，拖动“反馈”，放弃一次拖动，再看“来回”的两行出现和消失。播放时墙会亮起来，“冻结”保持循环。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | time.png、pull.png、ping-1.png 到 ping-4.png、playing-1.png、held.png、low.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `drums` | 用鼠标敲鼓垫，拖衰减和一个层次，中途按 Esc，从鼓垫的菜单选声音再撤销，拷贝鼓垫，然后是“混音”、现场演奏和矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 跑 | loud.png、soft.png、pull.png、shape.png、menu.png、sounds.png、mix.png、playing.png、low.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
@@ -303,7 +305,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `menus` | 在 Linux 上按 F10 打开窗口里的“文件”菜单，走到“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
 | `midi-light` | 歌曲停着时，LCD 里的圆点是暗的，MIDI 键盘按下和松开琴键时各亮一下，然后自己熄灭。鼠标停在上面会说明它的意思 | rest.png、lit.png、after.png、tip.png、narrow.png |
 | `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
-| `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
+| `midifx` | 甲插琶音器并选预置，甲一笔画过五步，乙那边也有。乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销。给一个键存和弦，再去掉其中一个音 | anna/Arpeggiator.png、drawn.png、harp.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
 | `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及智能体准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
@@ -315,6 +317,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `project-menu` | 在启动窗口右键点项目和它的画面，移到废纸篓前先问，移走一个，再把一个共享过的从列表中移除 | menu.png、picture.png、forgotten.png |
 | `regions` | 交叉渐变、曲线、倒转、伸展和正常化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `release-notes` | 新版本的更新说明。窗口小的时候，右边的滑块表示下面还有内容，拖它能看到最后几条 | offer.png、small.png、end.png |
+| `sampler` | Sampler 的新窗口，只有 `new-sampler` 能打开它。甲把采样拖进去，键入循环的两端，按住一个音时拖动循环结束点。故事在输出端读电平：听到的就是手里的循环，松手前乙什么也收不到。然后甲试遍循环的几种方式，让 Moss 查找一个循环，再按瞬态切片，拖动一条分界线，用 MIDI 键盘和电脑键盘各弹一个键把它给一个切片。乙的文件夹里有 1-received.png、4-ben.png 和 7-ben.png | 1-drop.png、3-in-the-hand.png、4-let-go.png、5-way-0.png、5-way-1.png、5-way-2.png、5-found.png、6-slices.png、7-learns.png、8-low.png、8-off.png、9-again.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
 | `stack-dialog` | “创建 Track Stack”的两张卡片，名字里的字母，名字和颜色一步撤销，音乐键入打开时选十一条轨道，以及选择里有 Stereo Out | summing.png、folder.png、named.png、created.png、many.png、refused.png |

@@ -6,7 +6,7 @@ use std::sync::atomic::{
     Ordering::{Acquire, Release},
 };
 
-/// A note on its way through the effects of a track, or a step of an arpeggiator.
+/// A note on its way through the effects of a track, or what an arpeggiator does with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MidiLight {
     /// The player is ahead of what is heard, so a window shows it when this time has come.
@@ -23,6 +23,9 @@ pub enum MidiLightKind {
     Note { key: u8, velocity: u8 },
     /// The next effect is an arpeggiator and is at this step of its pattern, from zero on.
     Step(usize),
+    /// The next effect is an arpeggiator, and at this tick its chord began, from which it counts.
+    /// After a Clear it comes again, with the same tick.
+    Begins,
     /// Forget earlier lights. After a stop, jump or region end, what still sounds follows.
     /// After missed lights, this comes at the tick of the first light still available.
     Clear,
@@ -30,6 +33,7 @@ pub enum MidiLightKind {
 
 const RING: u64 = 256;
 /// In the place of a step, which has at most [`super::MIDI_STEPS`].
+const BEGINS: u64 = 62;
 const CLEAR: u64 = 63;
 /// The rest of a word is for the tick. That is enough for weeks.
 const TICK_BITS: u32 = 40;
@@ -39,6 +43,7 @@ impl MidiLight {
         let (key, velocity, step) = match self.kind {
             MidiLightKind::Note { key, velocity } => (key.into(), velocity.into(), 0),
             MidiLightKind::Step(step) => (0, 0, step as u64 + 1),
+            MidiLightKind::Begins => (0, 0, BEGINS),
             MidiLightKind::Clear => (0, 0, CLEAR),
         };
         let what = step << 18 | (self.passed as u64) << 14 | velocity << 7 | key;
@@ -58,6 +63,7 @@ impl MidiLight {
                     key: small(0),
                     velocity: small(7),
                 },
+                BEGINS => MidiLightKind::Begins,
                 CLEAR => MidiLightKind::Clear,
                 step => MidiLightKind::Step(step as usize - 1),
             },

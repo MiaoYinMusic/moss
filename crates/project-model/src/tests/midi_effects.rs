@@ -157,6 +157,38 @@ fn two_people_draw_different_steps() {
 }
 
 #[test]
+fn only_a_changed_pattern_adds_a_step_to_history() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &[Arpeggiator]);
+    let slot = slots[0];
+    let lane = StepLane::Velocity;
+    e.turn_knobs(slot, &[(lane.id(1), Some(100.))]).unwrap();
+    let before = e.history_len();
+
+    // One step has never been written, and one stores its usual value.
+    e.set_midi_steps(&steps(slot, lane, 0, &[100, 100]))
+        .unwrap();
+    assert_eq!(e.history_len(), before);
+
+    let change = steps(slot, lane, 0, &[80, 100, 100]);
+    e.set_midi_steps(&change).unwrap();
+    assert_eq!(e.history_len(), before + 1);
+    let knobs = &e.project().slot(slot).unwrap().knobs;
+    assert_eq!(knobs.get(&lane.id(0)), Some(&80.));
+    assert!(
+        !knobs.contains_key(&lane.id(1)),
+        "the stroke writes every step"
+    );
+    assert_eq!(knobs.get(&lane.id(2)), Some(&100.));
+
+    e.set_midi_steps(&change).unwrap();
+    assert_eq!(e.history_len(), before + 1);
+    e.undo(UndoScope::Edits).unwrap();
+    let knobs = &e.project().slot(slot).unwrap().knobs;
+    assert!(!knobs.contains_key(&lane.id(0)));
+}
+
+#[test]
 fn one_undo_takes_back_a_filled_pattern() {
     let mut e = editor(0);
     let (track, slots) = keys_with(&mut e, &[Arpeggiator]);
@@ -166,10 +198,23 @@ fn one_undo_takes_back_a_filled_pattern() {
     let full = steps(slots[0], StepLane::Kind, 0, &[1; MIDI_STEPS]);
     e.set_midi_steps(&full).unwrap();
     assert_eq!(e.project().performance(track).notes, []);
-    e.undo(UndoScope::Everything).unwrap();
+    // Cmd-Z leaves single knobs alone, but not what somebody has drawn.
+    e.undo(UndoScope::Edits).unwrap();
     assert_eq!(e.project().performance(track).notes, before);
-    e.redo(UndoScope::Everything).unwrap();
+    e.redo(UndoScope::Edits).unwrap();
     assert_eq!(e.project().performance(track).notes, []);
+    check(&e);
+}
+
+#[test]
+fn one_undo_takes_back_the_chord_of_a_key() {
+    let mut e = editor(0);
+    let (track, slots) = keys_with(&mut e, &[Chord]);
+    let before = e.project().performance(track).notes;
+    e.set_midi_chord(slots[0], 60, &[36, 72]).unwrap();
+    assert_ne!(e.project().performance(track).notes, before);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().performance(track).notes, before);
     check(&e);
 }
 

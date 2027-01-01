@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
 pub(super) mod compressor;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 
 /// How many quarters one sees.
 const QUARTERS: i64 = 8;
