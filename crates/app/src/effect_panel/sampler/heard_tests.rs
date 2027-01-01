@@ -106,7 +106,7 @@ fn the_envelopes_move_a_dot_on_their_tiles(cx: &mut TestAppContext) {
     assert_eq!(times(&stand, cx), wanted);
     // It is on the line where the sound is as loud as the line says.
     let values = numbers(&[(AMP_ENV[0], 200.), (AMP_ENV[2], 40.)]);
-    let amp = tiles::Amp::of(&values, (506., 68.), true);
+    let amp = tiles::Amp::of(&values, true, (506., 68.), true);
     let line = amp.line();
     let passing = Passing {
         stage: Stage::Attack,

@@ -1753,7 +1753,7 @@ fn the_envelope_in_the_picture_is_the_one_that_sounds() {
     ]);
     // So slow that it is the same all the time.
     let sound = rendered(|_| 0.5, 0.5, &knobs);
-    let amp = Amp::of(&knobs, (506., 68.), true);
+    let amp = Amp::of(&knobs, true, (506., 68.), true);
     let line = amp.line();
     let edges: Vec<_> = amp.edges().collect();
     let whole = most(&sound);
@@ -1839,16 +1839,40 @@ fn without_a_release_there_is_no_grip_for_it(cx: &mut TestAppContext) {
             look::is_quiet(panel.parameters.read(cx), id)
         })
     };
-    for (mode, gate, has_release) in [
-        (CLASSIC, 0., true),
-        (ONE_SHOT, 0., false),
-        (SLICE, 1., true),
+    let line = |stand: &Stand, cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let own = shown.own::<live::Sounding>();
+            let picture = family::live::Alive::part(own, &shown, 1, (0., 0., 506., 68.), true);
+            let shapes = (picture.draw)(family::live::bounds(picture.at));
+            (picture.of, format!("{shapes:?}"))
+        })
+    };
+    let mut lines = [None, None];
+    for (set, heard, gate, has_release) in [
+        (CLASSIC, CLASSIC, 0., true),
+        (ONE_SHOT, ONE_SHOT, 0., false),
+        (SLICE, SLICE, 1., true),
+        // A curve has moved Mode, and the notes end as one hears them.
+        (ONE_SHOT, CLASSIC, 0., true),
+        (CLASSIC, ONE_SHOT, 0., false),
     ] {
-        stand.set(cx, &[(MODE, mode), (GATE, gate)]);
-        assert_eq!(place(cx, "amp-2009").is_some(), has_release);
+        stand.set(cx, &[(MODE, set), (GATE, gate)]);
+        hear_mode(&stand, heard, cx);
+        assert_eq!(
+            place(cx, "amp-2009").is_some(),
+            has_release,
+            "{set} {heard}"
+        );
         assert_eq!(quiet(&stand, AMP_ENV[3], cx), !has_release);
-        assert_eq!(quiet(&stand, GATE, cx), mode == CLASSIC);
+        assert_eq!(quiet(&stand, GATE, cx), heard == CLASSIC);
+        let now = line(&stand, cx);
+        let known = lines[usize::from(has_release)].get_or_insert_with(|| now.clone());
+        assert_eq!(known.1, now.1, "{set} {heard}");
     }
+    // The picture is made again when the line becomes another one.
+    let [without, with] = lines.map(Option::unwrap);
+    assert!(without.0 != with.0 && without.1 != with.1);
 }
 
 /// The window of a test has no font. So a Latin letter counts as 0.6 of the size, which is more
