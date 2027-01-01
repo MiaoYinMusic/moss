@@ -466,6 +466,7 @@ impl Panels {
             let left = view.panel.update(cx, |p, cx| {
                 p.let_go(is_there, cx);
                 p.close_card(is_there, cx);
+                p.stop_waiting(cx);
                 p.leave(cx)
             });
             self.left.insert(slot, (view.effect, left));
@@ -564,6 +565,7 @@ impl Panels {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.loading = None;
+                p.give_up_numbers(cx);
                 p.let_go(false, cx);
                 p.close_card(false, cx);
                 p.stop_waiting(cx);
@@ -1286,6 +1288,7 @@ impl Panel {
         }
         self.open = open;
         self.follow_family(cx);
+        self.check_waiting(cx);
         self.sync_numbers(cx);
         cx.notify();
     }
@@ -1392,6 +1395,7 @@ impl Panel {
             self.zones_changed(cx);
             self.changed(cx);
         }
+        self.check_waiting(cx);
         self.sync_numbers(cx);
     }
 

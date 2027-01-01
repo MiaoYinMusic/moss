@@ -1,0 +1,452 @@
+//! What cuts a sample, the borders that a hand pulls, and the keys of the slices.
+
+use super::cuts::{
+    BORDER, CUSTOM, CUT_BY, DIVISION, FIRST_KEY, ORDER, PARTS, SENSITIVITY, SLICE_KEY, TEMPO,
+};
+use super::ends_tests::{escape, grip};
+use super::tests::{Stand, let_go, paint, place, pull};
+use super::*;
+use crate::effect_panel::tests::{center, click};
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use moss_project_model::SliceEdit::{self, *};
+use moss_project_model::{MIN_SLICE, SliceMapping};
+use moss_project_session::SAMPLE_RATE;
+
+/// The frames of each slice of the example.
+const HIT: u64 = (5.217 * SAMPLE_RATE / 16.) as u64;
+/// What each of these ways is in the menu.
+const BY_HITS: f64 = 0.;
+const BY_BEATS: f64 = 1.;
+const BY_PARTS: f64 = 2.;
+const BY_HAND: f64 = 3.;
+
+/// Sixteen slices, and this one is open.
+fn sliced(cx: &mut TestAppContext, n: u128) -> (Stand, &mut VisualTestContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::slices);
+    stand.show(cx, example::open(n + 1));
+    stand.told();
+    (stand, cx)
+}
+
+/// One sample in the mode Slice that nobody has cut.
+fn uncut(cx: &mut TestAppContext) -> (Stand, &mut VisualTestContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    stand.show(cx, example::open(1));
+    stand.told();
+    (stand, cx)
+}
+
+fn slice(n: u128) -> ZoneId {
+    ZoneId::from_raw(n + 1)
+}
+
+/// As if somebody had turned these and let go.
+fn give(stand: &Stand, values: &[(u16, f64)], cx: &mut VisualTestContext) {
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |numbers, cx| numbers.set(values.to_vec(), cx));
+    paint(cx);
+}
+
+fn edits(told: Vec<PanelEvent>) -> Vec<(ZoneId, SliceEdit)> {
+    let edit = |event| match event {
+        PanelEvent::Slice(id, edit) => Some((id, edit)),
+        _ => None,
+    };
+    told.into_iter().filter_map(edit).collect()
+}
+
+fn says(stand: &Stand, cx: &VisualTestContext) -> String {
+    stand.read(cx, |panel, cx| {
+        let slices = cuts::slices(panel, cx).unwrap();
+        cuts::says(panel.own::<live::Sounding>(cx), &slices)
+    })
+}
+
+#[gpui::test]
+fn a_border_moves_both_slices_and_is_written_once(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    let from = grip(cx, BORDER);
+    for is_kept in [false, true] {
+        let to = pull(cx, from, (14., 3.));
+        let told = stand.told();
+        let Some(PanelEvent::HoldSlices(id, Move(heard))) = told.last().cloned() else {
+            panic!("{told:?}");
+        };
+        assert_eq!(id, slice(4));
+        assert!(heard > 4 * HIT + MIN_SLICE);
+        assert!((grip(cx, BORDER).x - to.x).abs() <= px(0.9));
+        // Both slices have it in the picture, as they have it in the sound.
+        let ends = stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let all = controls::InHand::of(&shown).unwrap().slices.unwrap().all;
+            (all[3].1.end, all[4].1.start)
+        });
+        assert_eq!(ends, (heard, heard));
+        if !is_kept {
+            escape(&stand, cx);
+        }
+        let_go(cx, to);
+        let wanted = match is_kept {
+            true => PanelEvent::Slice(id, Move(heard)),
+            false => PanelEvent::DropZones,
+        };
+        assert_eq!(stand.told(), [wanted]);
+    }
+}
+
+#[gpui::test]
+fn another_border_opens_its_slice_in_the_same_pull(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    let from = center(cx, "border-9");
+    let to = pull(cx, from, (-11., 0.));
+    assert_eq!(stand.open(cx).chosen, Some(slice(9).raw()));
+    let_go(cx, to);
+    let told = edits(stand.told());
+    assert!(matches!(told[..], [(id, Move(frame))] if id == slice(9) && frame < 9 * HIT));
+}
+
+#[gpui::test]
+fn a_border_beyond_its_neighbour_goes(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    for by in [-60., 60.] {
+        let from = grip(cx, BORDER);
+        // Near the neighbour it stops, and beyond it the hand takes it away.
+        let near = pull(cx, from, (by * 0.84, 0.));
+        let goes = |stand: &Stand, cx: &VisualTestContext| {
+            stand.read(cx, |panel, cx| cuts::slices(panel, cx).unwrap().goes)
+        };
+        assert!(!goes(&stand, cx), "{by}");
+        let to = from + point(px(by), px(0.));
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        assert!(goes(&stand, cx), "{by}");
+        // One can still change one's mind.
+        cx.simulate_mouse_move(near, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        assert!(!goes(&stand, cx), "{by}");
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        let_go(cx, to);
+        assert_eq!(edits(stand.told()), [(slice(4), Join)], "{by}");
+        assert_eq!(stand.own_value(CUT_BY, cx), BY_HAND);
+        assert!(!goes(&stand, cx), "{by}");
+        // The song of this test has not changed.
+        stand
+            .panel(cx)
+            .update(cx, |panel, cx| panel.sync_numbers(cx));
+        paint(cx);
+    }
+}
+
+#[gpui::test]
+fn delete_takes_the_border_and_not_the_sample(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    let focus = |stand: &Stand, cx: &mut VisualTestContext| {
+        let panel = stand.panel(cx);
+        cx.update(|w, cx| panel.update(cx, |panel, cx| ends::focus(panel, BORDER, w, cx)));
+        paint(cx);
+    };
+    for key in ["delete", "backspace"] {
+        stand.show(cx, example::open(5));
+        focus(&stand, cx);
+        cx.simulate_keystrokes(key);
+        paint(cx);
+        assert_eq!(stand.told(), [PanelEvent::Slice(slice(4), Join)], "{key}");
+        // The left one has both parts now, so it is open.
+        assert_eq!(stand.open(cx).chosen, Some(slice(3).raw()));
+    }
+    // The first slice has no border, and with a slice in the hand the keys wait.
+    stand.show(cx, example::open(1));
+    focus(&stand, cx);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn the_arrows_go_through_the_slices(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 0);
+    let panel = stand.panel(cx);
+    cx.update(|w, cx| panel.update(cx, |panel, cx| ends::focus(panel, BORDER, w, cx)));
+    paint(cx);
+    for n in [1, 2, 3] {
+        cx.simulate_keystrokes("right");
+        paint(cx);
+        assert_eq!(stand.open(cx).chosen, Some(slice(n).raw()));
+    }
+    assert_eq!(stand.told(), []);
+    cx.simulate_keystrokes("shift-up");
+    paint(cx);
+    let wanted = PanelEvent::Slice(slice(3), Move(3 * HIT + 1));
+    assert_eq!(stand.told().last(), Some(&wanted));
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(stand.told(), [PanelEvent::Preview(slice(3), true)]);
+    for n in [2, 1, 0, 0] {
+        cx.simulate_keystrokes("left");
+        paint(cx);
+        assert_eq!(stand.open(cx).chosen, Some(slice(n).raw()));
+    }
+    assert!(place(cx, "first-slice").is_some());
+}
+
+#[gpui::test]
+fn each_way_cuts_the_sample(cx: &mut TestAppContext) {
+    let (stand, cx) = uncut(cx);
+    assert_eq!(stand.own_value(CUT_BY, cx), BY_HAND);
+    let cut = |values: &[(u16, f64)], cx: &mut VisualTestContext| {
+        give(&stand, values, cx);
+        let told = edits(stand.told());
+        let [(id, Cut(frames, first, map))] = &told[..] else {
+            panic!("{values:?}: {told:?}");
+        };
+        assert_eq!(*id, slice(0));
+        let frames: Vec<u64> = frames.iter().copied().collect();
+        (frames, *first, *map)
+    };
+    let (hits, first, map) = cut(&[(CUT_BY, BY_HITS), (SENSITIVITY, 100.)], cx);
+    let all: Vec<u64> = (1..16).map(|n| n * HIT).collect();
+    assert_eq!((hits, first, map), (all, 36, SliceMapping::Chromatic));
+    let (few, ..) = cut(&[(SENSITIVITY, 20.)], cx);
+    assert!(!few.is_empty() && few.len() < 15, "{few:?}");
+    let (parts, ..) = cut(&[(CUT_BY, BY_PARTS), (PARTS, 4.)], cx);
+    let part = stand.data.zones[0].frames() as f64 / 4.;
+    assert_eq!(parts, [1., 2., 3.].map(|n| (n * part).round() as u64));
+    // Every beat of a file with 92 beats a minute.
+    let (beats, ..) = cut(&[(CUT_BY, BY_BEATS), (DIVISION, 2.)], cx);
+    let beat = (SAMPLE_RATE * 60. / 92.).round() as u64;
+    let ways: Vec<u64> = beats.windows(2).map(|two| two[1] - two[0]).collect();
+    assert!(ways.iter().all(|way| way.abs_diff(beat) <= 1), "{ways:?}");
+    let (faster, ..) = cut(&[(TEMPO, 184.)], cx);
+    assert!(faster.len() > beats.len());
+    let (_, first, _) = cut(&[(FIRST_KEY, 48.)], cx);
+    assert_eq!(first, 48);
+    let (_, _, map) = cut(&[(ORDER, 1.)], cx);
+    assert_eq!(map, SliceMapping::White);
+}
+
+/// What one sees while one turns is not written, and it is what comes then.
+#[gpui::test]
+fn a_cut_in_the_hand_is_only_a_picture(cx: &mut TestAppContext) {
+    let (stand, cx) = uncut(cx);
+    give(&stand, &[(CUT_BY, BY_PARTS)], cx);
+    stand.told();
+    let from = center(cx, "knob-60113");
+    let to = pull(cx, from, (0., -12.));
+    let count = |cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            controls::InHand::of(&shown)
+                .unwrap()
+                .slices
+                .unwrap()
+                .all
+                .len()
+        })
+    };
+    let seen = count(cx);
+    assert!(seen > 8);
+    assert_eq!(edits(stand.told()), []);
+    escape(&stand, cx);
+    let_go(cx, to);
+    assert_eq!(count(cx), 1);
+    assert_eq!(edits(stand.told()), []);
+    let to = pull(cx, from, (0., -12.));
+    let_go(cx, to);
+    let told = edits(stand.told());
+    assert!(matches!(&told[..], [(_, Cut(frames, ..))] if frames.len() + 1 == seen));
+}
+
+#[gpui::test]
+fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
+    type Leave = fn(&mut Stand, &mut VisualTestContext);
+    let leaves: [(Leave, bool); 5] = [
+        (|_, _| {}, true),
+        (|stand, cx| stand.set(cx, &[(MODE, CLASSIC)]), false),
+        (|_, cx| click(cx, "preset-name"), false),
+        (|stand, cx| give(stand, &[(CUT_BY, BY_HAND)], cx), false),
+        (
+            |stand, cx| {
+                let other = |data: &mut PanelData| {
+                    let mut other = data.zones[0].clone();
+                    other.id = slice(7);
+                    other.zone.file = moss_project_model::FileHash([9; 32]);
+                    data.zones.push(other);
+                };
+                stand.change(cx, other);
+                stand.show(cx, example::open(8));
+            },
+            false,
+        ),
+    ];
+    for (n, (leave, cuts)) in leaves.into_iter().enumerate() {
+        let (mut stand, cx) = uncut(cx);
+        let known = stand.data.zones[0].analysis.take();
+        stand.change(cx, |_| {});
+        give(&stand, &[(CUT_BY, BY_HITS), (SENSITIVITY, 100.)], cx);
+        assert_eq!(edits(stand.told()), [], "{n}: nobody knows its hits");
+        assert_ne!(says(&stand, cx), "1 slice", "{n}");
+        leave(&mut stand, cx);
+        stand.told();
+        stand.change(cx, |data| data.zones[0].analysis = known);
+        let told = edits(stand.told());
+        assert_eq!(told.len(), usize::from(cuts), "{n}: {told:?}");
+        // And not once more.
+        stand.change(cx, |data| data.zones[0].zone.pan = 0.5);
+        assert_eq!(edits(stand.told()), [], "{n}");
+    }
+}
+
+#[gpui::test]
+fn the_key_of_a_slice_is_learned_from_a_keyboard(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 4);
+    let hold = |stand: &Stand, keys: &[u8], cx: &mut VisualTestContext| {
+        (stand.panels).update(cx, |panels, cx| panels.held_keys(keys.iter().copied(), cx));
+        paint(cx);
+    };
+    // A key that is down already is not the next one.
+    hold(&stand, &[38], cx);
+    click(cx, "learn-key");
+    paint(cx);
+    hold(&stand, &[38, 62], cx);
+    hold(&stand, &[38, 62, 64], cx);
+    assert_eq!(stand.told(), [PanelEvent::Slice(slice(4), Key(62))]);
+    hold(&stand, &[], cx);
+    // It waits for the key of this slice, and nobody else's.
+    type Leave = fn(&mut Stand, &mut VisualTestContext);
+    let leaves: [Leave; 4] = [
+        |_, cx| click(cx, "learn-key"),
+        |stand, cx| stand.show(cx, example::open(9)),
+        |stand, cx| stand.set(cx, &[(MODE, CLASSIC)]),
+        |_, cx| click(cx, "preset-name"),
+    ];
+    for (n, leave) in leaves.into_iter().enumerate() {
+        stand.set(cx, &[(MODE, SLICE)]);
+        click(cx, "learn-key");
+        paint(cx);
+        leave(&mut stand, cx);
+        paint(cx);
+        stand.told();
+        hold(&stand, &[70], cx);
+        assert_eq!(edits(stand.told()), [], "{n}");
+        hold(&stand, &[], cx);
+    }
+}
+
+#[gpui::test]
+fn a_typed_key_changes_places_with_the_slice_that_has_it(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    assert_eq!(stand.own_value(SLICE_KEY, cx), 40.);
+    assert_eq!(stand.own_value(ORDER, cx), 0.);
+    let from = center(cx, "knob-60116");
+    pull(cx, from, (0., -3.));
+    let roots = stand.read(cx, |panel, cx| {
+        let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+        let all = controls::InHand::of(&shown).unwrap().slices.unwrap().all;
+        all.iter().map(|piece| piece.1.root).collect::<Vec<_>>()
+    });
+    let mut each = roots.clone();
+    each.sort_unstable();
+    each.dedup();
+    assert_eq!(each.len(), 16, "each slice has a key of its own: {roots:?}");
+}
+
+#[gpui::test]
+fn keys_in_no_order_are_custom(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 4);
+    assert!(place(cx, "tab-60115-3").is_none());
+    stand.change(cx, |data| {
+        let zone = &mut data.zones[4].zone;
+        (zone.root, zone.keys) = (90, (90, 90));
+    });
+    assert_eq!(stand.own_value(ORDER, cx), CUSTOM);
+    assert!(place(cx, "tab-60115-3").is_some());
+    // From there on all of them stand in order again.
+    click(cx, "tab-60115-0");
+    paint(cx);
+    let told = edits(stand.told());
+    assert!(
+        matches!(told[..], [(_, Cut(_, 36, SliceMapping::Chromatic))]),
+        "{told:?}"
+    );
+}
+
+#[gpui::test]
+fn a_click_cuts_only_by_hand(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 0);
+    let wave = place(cx, "wave").unwrap();
+    // In the middle of the seventh slice.
+    let at = point(
+        wave.left() + wave.size.width * (6.5 / 16.),
+        wave.bottom() - px(8.),
+    );
+    cx.simulate_click(at, Modifiers::none());
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(slice(6).raw()));
+    let told = edits(stand.told());
+    let [(id, Insert(frame, SliceMapping::Chromatic))] = told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(id, slice(6));
+    assert!(frame.abs_diff(6 * HIT + HIT / 2) < 150, "{frame}");
+    give(&stand, &[(CUT_BY, BY_PARTS)], cx);
+    stand.told();
+    let next = at + point(wave.size.width * (1. / 16.), px(0.));
+    cx.simulate_click(next, Modifiers::none());
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(slice(7).raw()));
+    assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn start_and_end_are_those_of_all_slices(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 4);
+    let from = grip(cx, controls::START);
+    let to = pull(cx, from, (16., 0.));
+    let_go(cx, to);
+    let told = stand.told();
+    assert!(
+        matches!(told.last(), Some(PanelEvent::Zone(id, zone))
+        if *id == slice(0) && zone.start > 0 && zone.end == HIT),
+        "{told:?}"
+    );
+    // Together they go as far as there is room.
+    stand.change(cx, |data| data.zones[0].zone.start = 3000);
+    let from = grip(cx, controls::END);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::alt());
+    let to = from - point(px(50.), px(0.));
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
+    paint(cx);
+    let told = stand.told();
+    assert!(
+        matches!(told.last(), Some(PanelEvent::HoldSlices(_, Shift(-3000)))),
+        "{told:?}"
+    );
+    let_go(cx, to);
+    assert_eq!(edits(stand.told()), [(slice(4), Shift(-3000))]);
+}
+
+/// What another person changes while I pull wins nothing from me, and a slice that goes ends it.
+#[gpui::test]
+fn a_friend_takes_a_slice_out_of_my_hand(cx: &mut TestAppContext) {
+    for gone in [4, 3] {
+        let (mut stand, cx) = sliced(cx, 4);
+        let from = grip(cx, BORDER);
+        let to = pull(cx, from, (14., 0.));
+        stand.told();
+        stand.change(cx, |data| {
+            data.zones.remove(gone);
+        });
+        cx.simulate_mouse_move(
+            to + point(px(4.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        let_go(cx, to);
+        let told = stand.told();
+        // What one hears goes back by itself if what the hand holds has changed in the song.
+        let gives_up = |event: &PanelEvent| *event == PanelEvent::DropZones;
+        assert!(told.iter().all(gives_up), "{gone}: {told:?}");
+    }
+}

@@ -3,15 +3,16 @@
 //! next one.
 
 use super::*;
-use drawing::{Shape, shaded_below, straight};
+use drawing::{Shape, rounded, shaded_below, straight};
 use family::live::Picture;
-use gpui::Hsla;
+use gpui::{Hsla, Size as Extent};
 use moss_project_session::sampler::{Stage, filter_response, stage_level, worn};
+use moss_project_session::wave_synth::{Passing, Stage as Now};
 use parts::look::{GREEN, Way, grip_at, sign_tabs, signal, switch, tabs};
 use parts::tiles::{Row, Tile, knobs};
 use pull::Pull;
+use wave::PALE;
 
-const PALE: u32 = 0xc1f49a;
 /// The filter when its envelope is at the top.
 const AT_TOP: u32 = 0x5cc49c;
 /// How long the notes are that go to one another.
@@ -118,18 +119,28 @@ fn part(panel: &Panel, layout: Layout, row: Row, cx: &Context<Panel>) -> Div {
     }
 }
 
-pub(super) fn picture(shown: &Shown, part: u8, at: Frame, is_row: bool) -> Picture {
+/// With a dot where the newest note is.
+pub(super) fn picture(
+    shown: &Shown,
+    [amp_env, filter_env, _]: &[Passing; 3],
+    part: u8,
+    at: Frame,
+    is_row: bool,
+) -> Picture {
     let on = shown.is_on;
     let values = shown.values;
     let size = (at.2, at.3);
+    let mut dot = None;
     let (of, draw): (Vec<u16>, Draw) = match part {
         0 => {
             let filter = Filter::of(values, size, is_row);
+            dot = filter.passing(filter_env);
             let ids = [FILTER, SLOPE, CUTOFF, RESONANCE, ENV_DEPTH];
             (ids.into(), Box::new(move |b| filter.draw(b, on)))
         }
         1 => {
             let amp = Amp::of(values, size, is_row);
+            dot = amp.passing(amp_env);
             let ids = [&AMP_ENV[..], &[AMP_HOLD, MODE, GATE]].concat();
             (ids, Box::new(move |b| amp.draw(b, on)))
         }
@@ -144,8 +155,27 @@ pub(super) fn picture(shown: &Shown, part: u8, at: Frame, is_row: bool) -> Pictu
             (ids.into(), Box::new(move |b| step.draw(b, on)))
         }
     };
-    let of = of.into_iter().map(|id| values[&id]).collect();
-    Picture { at, of, draw }
+    let of = of.into_iter().map(|id| values[&id]);
+    let place = dot.into_iter().flat_map(|(x, y)| [x, y]).map(f64::from);
+    let of = of.chain(place).collect();
+    let draw = move |b: Rect| {
+        let dot = dot.map(|(x, y)| b.origin + point(px(x - DOT), px(y - DOT)));
+        let dot = dot.map(|corner| Rect::new(corner, size_of(2. * DOT)));
+        let dot = dot.and_then(|dot| rounded(dot, px(DOT), signal(on, PALE)));
+        draw(b).into_iter().chain(dot).collect()
+    };
+    Picture {
+        at,
+        of,
+        draw: Box::new(draw),
+    }
+}
+
+/// Half as wide as a dot.
+const DOT: f32 = 2.5;
+
+fn size_of(side: f32) -> Extent<Pixels> {
+    size(px(side), px(side))
 }
 
 type Draw = Box<dyn Fn(Rect) -> Vec<Shape>>;
@@ -261,6 +291,16 @@ impl Filter {
         (self.across(self.cutoff), self.down(loud))
     }
 
+    /// The corner where the envelope has it now. None while no note sounds, and without a filter.
+    pub(super) fn passing(self, envelope: &Passing) -> Option<Spot> {
+        if envelope.stage == Now::Over || self.is_off() {
+            return None;
+        }
+        let way = self.depth * f64::from(envelope.level);
+        let cutoff = self.cutoff * (way / 12.).exp2();
+        Some(Self { cutoff, ..self }.corner())
+    }
+
     fn draw(self, b: Rect, on: bool) -> Vec<Shape> {
         let zero = [0., self.size.0].map(|x| (x, self.down(0.)));
         let line = placed_in(b, &self.line(0.));
@@ -362,6 +402,22 @@ impl Amp {
             3 => self.sustain,
             _ => stage_level(Stage::Release, part, self.sustain),
         }
+    }
+
+    /// Where a note is on its way through the stages, and how loud. A sustained one waits in the
+    /// middle of its stage.
+    pub(super) fn passing(self, envelope: &Passing) -> Option<Spot> {
+        let (stage, way) = match envelope.stage {
+            Now::Attack => (0, envelope.way),
+            Now::Hold => (1, envelope.way),
+            Now::Decay => (2, envelope.way),
+            Now::Sustain => (3, 0.5),
+            Now::Release => (4, envelope.way),
+            Now::Over => return None,
+        };
+        let (from, to) = self.edges().nth(stage)?;
+        let x = from + (to - from) * way.clamp(0., 1.);
+        Some((x, self.down(envelope.level.clamp(0., 1.).into())))
     }
 
     pub(super) fn line(self) -> Vec<Spot> {

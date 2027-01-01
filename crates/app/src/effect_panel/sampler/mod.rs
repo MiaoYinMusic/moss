@@ -14,13 +14,27 @@ use parts::pages::{Pages, pages};
 #[cfg(feature = "capture")]
 pub(super) mod captures;
 mod controls;
+mod cuts;
+#[cfg(test)]
+mod cuts_tests;
+mod ends;
+#[cfg(test)]
+mod ends_tests;
 #[cfg(any(test, feature = "capture"))]
 mod example;
+mod files;
+mod heard;
+#[cfg(test)]
+mod heard_tests;
 mod live;
 mod stage;
 #[cfg(test)]
 mod tests;
 mod tiles;
+mod wave;
+#[cfg(test)]
+mod wave_tests;
+mod zoom;
 
 const LARGE: Layout = Layout::LARGE;
 const LOW: Layout = Layout::LOW;
@@ -32,7 +46,7 @@ pub(super) const SAMPLER: Family = Family {
     stage: stage::stage,
     cards,
     notes,
-    live: || Box::new(live::Sounding),
+    live: || Box::<live::Sounding>::default(),
     sketch: live::sketch,
     own: Some(controls::OF_THE_SAMPLE),
 };
@@ -136,7 +150,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     ];
     let [attack, decay, sustain, release] = AMP_ENV;
     let of_amp = [attack, AMP_HOLD, decay, sustain, release].map(|id| Slot::new(id, Small));
-    div()
+    zoom::keys(div(), cx)
         .child(named_knob_row(sound, n!("Sound"), params, on, of_sound))
         .child(knob_row_behind(48., amp, n!("Amp"), params, on, of_amp))
         .child(tiles::controls(panel, layout, cx))

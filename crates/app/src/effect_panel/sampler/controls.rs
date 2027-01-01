@@ -1,18 +1,31 @@
 //! The numbers of the sample that is open: how it loops and whether it plays backwards. They stand
 //! in the song beside the sample and not among the knobs of the device.
 
+use super::cuts::{BORDER, Slices};
 use super::*;
 use crate::widgets::parameters::ms;
 use family::own::{Own, Turned};
+use instrument::waveform::slices::Piece;
+use instrument::waveform::{Trim, View, WIDTH};
 use moss_effects::{Kind, Unit};
-use moss_project_model::Zone;
+use moss_project_model::{SliceEdit, Zone};
 use moss_project_session::{LoopWay, SAMPLE_RATE as FRAMES, sampler::room_for_fade};
+use moss_ui_kit::parameters::OwnStep;
+use std::rc::Rc;
+use std::sync::LazyLock;
 
 pub(super) const LOOP: u16 = 60101;
 pub(super) const CROSSFADE: u16 = 60102;
 /// What a loop does when the key is up.
 pub(super) const AFTER: u16 = 60103;
 pub(super) const REVERSE: u16 = 60104;
+/// Places in the file, in seconds.
+pub(super) const START: u16 = 60105;
+pub(super) const END: u16 = 60106;
+pub(super) const LOOP_START: u16 = 60107;
+pub(super) const LOOP_END: u16 = 60108;
+/// As `Trim` counts them.
+const PLACES: [u16; 4] = [START, END, LOOP_START, LOOP_END];
 
 const WAYS: [LoopWay; 3] = [LoopWay::Off, LoopWay::Forward, LoopWay::Both];
 /// The place of Play to End in the menu After Release.
@@ -25,7 +38,15 @@ const FADE: Kind = Kind::Range {
     unit: Unit::Milliseconds,
 };
 
-static NUMBERS: [Parameter; 4] = [
+const PLACE: Kind = Kind::Range {
+    min: 0.,
+    mid: 600.,
+    // No file of a song is as long as a day.
+    max: 86_400.,
+    unit: Unit::Seconds,
+};
+
+const OF_THE_ZONE: [Parameter; 8] = [
     Parameter::new(
         LOOP,
         n!("Loop").0,
@@ -40,23 +61,50 @@ static NUMBERS: [Parameter; 4] = [
         0.,
     ),
     Parameter::new(REVERSE, n!("Reverse").0, Kind::Switch, 0.),
+    Parameter::new(START, n!("Start").0, PLACE, 0.),
+    Parameter::new(END, n!("End").0, PLACE, 0.),
+    Parameter::new(LOOP_START, n!("Loop Start").0, PLACE, 0.),
+    Parameter::new(LOOP_END, n!("Loop End").0, PLACE, 0.),
 ];
+
+static NUMBERS: LazyLock<Vec<Parameter>> = LazyLock::new(|| {
+    let all = OF_THE_ZONE.into_iter().chain(cuts::NUMBERS);
+    all.collect()
+});
 
 pub(super) const OF_THE_SAMPLE: Own = Own {
     parameters: || &NUMBERS,
-    values: |shown| sample(shown.data, shown.open).map_or_else(BTreeMap::new, values),
+    values: |shown| {
+        let view = sample(shown.data, shown.open);
+        view.map_or_else(BTreeMap::new, |view| values(shown, view))
+    },
     turn,
 };
 
-fn values(view: &ZoneView) -> BTreeMap<u16, f64> {
+/// What has been turned, if that changes nothing.
+pub(super) const NEUTRAL: Turned = Turned::Knobs(Vec::new());
+
+pub(super) fn values(shown: &Shown, view: &ZoneView) -> BTreeMap<u16, f64> {
     let way = WAYS.iter().position(|way| *way == way_of(view));
-    [
+    let set = cuts::set_of(shown, view);
+    let others = [
         (LOOP, way.expect("all ways") as f64),
         (CROSSFADE, milliseconds(view.zone.crossfade)),
         (AFTER, if stays(view) { 0. } else { TO_END }),
         (REVERSE, f64::from(u8::from(view.zone.reverse))),
-    ]
-    .into()
+    ];
+    let places = PLACES.into_iter().zip(places_of(&view.zone, &set));
+    let places = places.map(|(id, frame)| (id, frame as f64 / FRAMES));
+    let others = others.into_iter().chain(places);
+    others.chain(cuts::of_the_set(shown, view, &set)).collect()
+}
+
+/// The frames of `PLACES`. Start and End are those of all slices together, and without a loop the
+/// whole sample is one.
+fn places_of(zone: &Zone, set: &[Piece]) -> [u64; 4] {
+    let ends = (set[0].1.start, set[set.len() - 1].1.end);
+    let (from, to) = zone.sustain.unwrap_or((zone.start, zone.end));
+    [ends.0, ends.1, from, to]
 }
 
 pub(super) fn way_of(view: &ZoneView) -> LoopWay {
@@ -92,7 +140,8 @@ fn turn(numbers: &BTreeMap<u16, f64>, shown: &Shown) -> Turned {
     let Some(view) = sample(shown.data, shown.open) else {
         return Turned::Knobs(Vec::new());
     };
-    let before = values(view);
+    let before = values(shown, view);
+    let set = cuts::set_of(shown, view);
     let is_new = |id| numbers[&id] != before[&id];
     let zone = view.id;
     let way = WAYS[numbers[&LOOP] as usize];
@@ -114,27 +163,169 @@ fn turn(numbers: &BTreeMap<u16, f64>, shown: &Shown) -> Turned {
         };
         return Turned::Once(PanelEvent::Zone(zone, turned));
     }
-    let crossfade = (numbers[&CROSSFADE] * FRAMES / 1000.).round() as u64;
-    let crossfade = crossfade.min(longest_fade(view));
-    Turned::Zone(
-        zone,
-        Zone {
+    if is_new(CROSSFADE) {
+        let crossfade = (numbers[&CROSSFADE] * FRAMES / 1000.).round() as u64;
+        let crossfade = crossfade.min(longest_fade(view));
+        let faded = Zone {
             crossfade,
             ..view.zone
-        },
-    )
+        };
+        return Turned::Zone(zone, faded);
+    }
+    if let Some(turned) = cuts::turn(numbers, &before, shown, view, &set) {
+        return turned;
+    }
+    if set.len() > 1 {
+        return trimmed(numbers, shown, view, &set);
+    }
+    Turned::Zone(zone, moved(view, &set, numbers))
 }
 
-/// A hand can pull the fade further than there is room for. Then it says what one hears.
+/// Start belongs to the first slice and End to the last one. Together they move all of them.
+fn trimmed(numbers: &BTreeMap<u16, f64>, shown: &Shown, view: &ZoneView, set: &[Piece]) -> Turned {
+    let before = places_of(&view.zone, set);
+    let ways = [0, 1].map(|n| way(numbers, &before, n));
+    let (at, end) = match ways {
+        [0, 0] => return Turned::Zone(view.id, view.zone),
+        [one, other] if one == other => {
+            let room = view.frames().saturating_sub(before[1]);
+            let shift = SliceEdit::Shift(one.clamp(-(before[0] as i64), room as i64));
+            return Turned::Slices {
+                id: view.id,
+                held: shift.clone(),
+                then: shift,
+            };
+        }
+        [0, _] => (set.len() - 1, 1),
+        _ => (0, 0),
+    };
+    let id = set[at].0;
+    let piece = shown.data.zones.iter().find(|view| view.id == id);
+    piece.map_or(NEUTRAL, |piece| {
+        Turned::Zone(id, Trim::moved(piece, end, false, ways[end]))
+    })
+}
+
+/// How many frames a hand has moved one of `PLACES`.
+fn way(numbers: &BTreeMap<u16, f64>, before: &[u64; 4], n: usize) -> i64 {
+    (numbers[&PLACES[n]] * FRAMES).round() as i64 - before[n] as i64
+}
+
+/// The sample with its ends and its loop where the numbers say, as far as they go together.
+fn moved(view: &ZoneView, set: &[Piece], numbers: &BTreeMap<u16, f64>) -> Zone {
+    let before = places_of(&view.zone, set);
+    let way = |n| way(numbers, &before, n);
+    let mut view = view.clone();
+    for (first, second) in [(0, 1), (2, 3)] {
+        let (one, other) = (way(first), way(second));
+        if (one, other) == (0, 0) {
+            continue;
+        }
+        if one == other {
+            view.zone = Trim::moved(&view, first, true, one);
+        } else {
+            view.zone = Trim::moved(&view, first, false, one);
+            view.zone = Trim::moved(&view, second, false, other);
+        }
+    }
+    view.zone
+}
+
+/// The sample that is open and the slices of its file, as the hand has them now. One hears them
+/// like this already, if they are still the same ones.
+pub(super) struct InHand {
+    pub view: ZoneView,
+    pub slices: Option<Slices>,
+}
+
+impl InHand {
+    pub fn of(shown: &Shown) -> Option<Self> {
+        let mut view = sample(shown.data, shown.open)?.clone();
+        let turned = turn(shown.values, shown);
+        let slices = Slices::in_hand(shown, &view, &turned);
+        match (&slices, turned) {
+            (Some(slices), _) => view.zone = slices.all[slices.chosen].1,
+            (None, Turned::Zone(_, zone)) => view.zone = zone,
+            _ => {}
+        }
+        Some(Self { view, slices })
+    }
+
+    /// What one hears of the file, with all of its slices.
+    pub fn ends(&self) -> (u64, u64) {
+        let zone = &self.view.zone;
+        (self.slices.as_ref()).map_or((zone.start, zone.end), Slices::ends)
+    }
+}
+
+/// A hand can pull a number further than there is room for. Then it says what one hears.
 pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
-    let Some(view) = sample(shown.data, shown.open) else {
+    let Some(now) = InHand::of(shown) else {
         return BTreeMap::new();
     };
-    let longest = milliseconds(longest_fade(view));
-    let is_over = (shown.values.get(&CROSSFADE)).is_some_and(|pulled| *pulled > longest);
-    let note = Note {
-        says: is_over.then(|| ms(longest)),
+    let (view, ends) = (&now.view, now.ends());
+    let pulled = shown.values.get(&CROSSFADE).copied().unwrap_or_default();
+    let heard = milliseconds(view.zone.crossfade);
+    let fade = Note {
+        says: (pulled > heard).then(|| ms(heard)),
         ..Note::default()
     };
-    [(CROSSFADE, note)].into()
+    let part = shown.own::<live::Sounding>().zoom.of(view);
+    let point = (part.span / WIDTH).max(1.);
+    let step = OwnStep {
+        plain: point.round() / FRAMES,
+        fine: 1. / FRAMES,
+    };
+    // As far as it goes: the whole file, and a loop of all that one hears.
+    let usual = [0, view.frames(), view.zone.start, view.zone.end];
+    let (from, to) = (view.zone.sustain).unwrap_or((view.zone.start, view.zone.end));
+    let place = |(frame, usual): (u64, u64)| Note {
+        says: Some(seconds(frame, part)),
+        typed: Some(Rc::new(read_seconds)),
+        step: Some(step),
+        usual: Some(usual as f64 / FRAMES),
+        ..Note::default()
+    };
+    let places = [ends.0, ends.1, from, to].into_iter().zip(usual).map(place);
+    let places = PLACES.into_iter().zip(places);
+    let mut all: BTreeMap<_, _> = places.chain([(CROSSFADE, fade)]).collect();
+    if let Some(slices) = &now.slices {
+        let border = place((view.zone.start, view.zone.start));
+        for (id, note) in cuts::notes(shown, view, slices) {
+            let note = match id {
+                BORDER if slices.goes => Note {
+                    says: Some(t!("Remove").into()),
+                    ..note
+                },
+                BORDER => Note {
+                    says: border.says.clone(),
+                    typed: border.typed.clone(),
+                    step: border.step,
+                    usual: border.usual,
+                    ..note
+                },
+                _ => note,
+            };
+            all.insert(id, note);
+        }
+    }
+    all
+}
+
+/// Very close to the wave one frame has to change what one reads.
+pub(super) fn seconds(frame: u64, part: View) -> String {
+    let digits = if part.span < 0.1 * FRAMES { 6 } else { 3 };
+    let length = format!("{:.digits$}", frame as f64 / FRAMES);
+    t!("{length} s", length)
+}
+
+/// "1.35", "1.35 s" or "1350 ms".
+fn read_seconds(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let read = |number: &str| number.trim().replace(',', ".").parse::<f64>().ok();
+    let seconds = match text.strip_suffix("ms") {
+        Some(text) => read(text)? / 1000.,
+        None => read(text.trim_end_matches(['s', '秒']))?,
+    };
+    (seconds.is_finite() && seconds >= 0.).then_some(seconds)
 }

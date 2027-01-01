@@ -1,41 +1,58 @@
 //! The controls of the stage: how the device plays, which sample is open, and the line with what
 //! belongs to this sample.
 
-use super::controls::{AFTER, CROSSFADE, LOOP, REVERSE, milliseconds, way_of};
+use super::controls::{AFTER, CROSSFADE, InHand, LOOP, REVERSE, milliseconds, way_of};
+use super::cuts::{
+    CUT_BY, DIVISION, FIRST_KEY, ORDER, PARTS, SENSITIVITY, SLICE_KEY, Slices, TEMPO, WAYS,
+};
+use super::live::Sounding;
 use super::*;
 use crate::widgets::icons::icon;
 use crate::widgets::parameters::ms;
 use gpui::{FontWeight, SharedString, Stateful};
 use instrument::named;
+use instrument::waveform::slices::Way;
 use moss_project_session::LoopWay;
-use parts::look::{DIM, INK, datum, own_choice, sign_tabs, switch, tabs};
+use parts::look::{DIM, INK, choice, datum, own_choice, sign_tabs, switch, tabs};
 
 /// A field or a button that has nothing to do here, and the same for a knob.
 const STILL: f32 = 0.45;
 
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let of_files = files::of_the_stage(panel, layout, cx);
     if panel.open.page != SAMPLE {
-        return div();
+        return of_files;
     }
     let params = panel.parameters.read(cx);
     let low = is_low(layout);
-    let view = sample(&panel.data, panel.open);
+    let (_, pictures) = panel.family.as_ref().expect("the window of a Sampler");
+    let now = InHand::of(&pictures.read(cx).shown());
+    let now = now.as_ref();
+    let view = now.map(|now| &now.view);
     let foot = if low { 263. } else { 399. };
-    let line = match (view, params.value(MODE)) {
-        (None, _) => None,
-        (Some(view), CLASSIC) => Some(loop_line(panel, view, foot, cx)),
-        (Some(view), ONE_SHOT) => Some(plain_line(panel, view, foot, cx)),
-        // Its cuts come with the slices.
-        (Some(_), _) => Some(end_line(panel, foot, None, cx)),
-    };
-    let stage = div().children(line);
+    let line = now.map(|InHand { view, slices }| match slices {
+        Some(slices) => cut_line(panel, view, slices, foot, cx),
+        None if params.value(MODE) == CLASSIC => loop_line(panel, view, foot, cx),
+        None => plain_line(panel, view, foot, cx),
+    });
+    let wave = live::drawn(&panel.data, panel.open).map(|_| zoom::surface(layout, cx));
+    // All of this still counts, and it will be heard when the file is here.
+    let waits = view.is_some() && wave.is_none();
+    let later = |part: Div| part.when(waits, |part| part.opacity(0.62));
+    let stage = zoom::keys(div(), cx).children(wave);
+    let stage = stage.children(zoom::bar(panel, layout, cx));
+    let stage = stage.children(line.map(later));
+    let stage = stage
+        .children(ends::grips(panel, layout, cx))
+        .child(of_files);
     if panel.is_browsing() {
         return stage;
     }
     let top = if low { 53. } else { 57. };
     let mode = parts::placed((339., top, 251., 24.)).child(tabs(params, MODE));
-    let stage = stage.child(mode).child(tools(panel, view, top, cx));
-    stage.children(view.is_none().then(|| empty(panel, low, cx)))
+    stage
+        .child(later(mode))
+        .child(later(tools(panel, view, top, cx)))
 }
 
 /// Play, the sample that is open, and the button that adds one.
@@ -56,7 +73,7 @@ fn tools(panel: &Panel, view: Option<&ZoneView>, top: f32, cx: &Context<Panel>) 
 }
 
 /// The face of a button with no word.
-fn square(sign: Icon, size: f32) -> Div {
+pub(super) fn square(sign: Icon, size: f32) -> Div {
     let sign = icon(sign, size, rgb(INK).into());
     let face = centered().size_full().rounded(px(5.)).cursor_pointer();
     face.hover(|s| s.bg(rgb(0x414548))).child(sign)
@@ -68,14 +85,18 @@ fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
     let face = named(square(Icon::Play, 15.), "play-sample".into(), t!("Play"));
     let face = face.tooltip(widgets::tip(t!("Play")));
     let face = panel.pressed(face, "play-sample", cx, move |panel, _, _, cx| {
-        let was_held = panel.selection.held.take() == Some(zone);
-        // The others play to their end, and a second press stops them.
-        if !was_held && panel.value(MODE, cx) == CLASSIC {
-            panel.selection.held = Some(zone);
-        }
-        cx.emit(PanelEvent::Preview(zone, !was_held));
+        listen(panel, zone, cx);
     });
     div().size(px(26.)).flex_none().child(face)
+}
+
+pub(super) fn listen(panel: &mut Panel, zone: ZoneId, cx: &mut Context<Panel>) {
+    let was_held = panel.selection.held.take() == Some(zone);
+    // The others play to their end, and a second press stops them.
+    if !was_held && panel.value(MODE, cx) == CLASSIC {
+        panel.selection.held = Some(zone);
+    }
+    cx.emit(PanelEvent::Preview(zone, !was_held));
 }
 
 /// The samples of the list: the first recording of each that takes turns, and each file once if it
@@ -98,7 +119,7 @@ fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
         false => known.id == view.turn_of.unwrap_or(view.id),
     };
     let chosen = all.iter().position(is_here).unwrap_or(0);
-    let names = all.iter().map(|view| view.label().into()).collect();
+    let names = all.iter().map(|view| view.name.clone().into()).collect();
     let ids: Vec<_> = all.iter().map(|view| view.id).collect();
     let (n, count) = (chosen + 1, all.len());
     let also: SharedString = t!("{n} of {count}", n, count).into();
@@ -116,31 +137,6 @@ fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
         cx,
     );
     div().min_w_0().max_w(px(192.)).child(list)
-}
-
-/// With a sample there is a wave here.
-fn empty(panel: &Panel, low: bool, cx: &Context<Panel>) -> Div {
-    let slot = panel.data.slot;
-    let middle = if low { 189. } else { 259. };
-    let words = t!("Drop an audio file or region here to load a sample");
-    let words = div()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(words);
-    let words = centered().flex_col().gap(px(13.)).children([
-        div().child(icon(Icon::Wave, 46., rgb(look::GREEN).into())),
-        words,
-    ]);
-    let press = move |_: &mut Panel, cx: &mut Context<Panel>| {
-        cx.emit(PanelEvent::AddSamples(slot));
-    };
-    let (key, name) = ("add-first-sample", n!("Add Sample"));
-    let add = look::first_action(panel, key, name, Icon::Plus, press, cx);
-    // As wide as its words.
-    let add = centered().child(div().flex_none().child(add));
-    let words = parts::placed((12., middle - 59., 876., 69.)).child(words);
-    let add = parts::placed((12., middle + 30., 876., 28.)).child(add);
-    div().child(words).child(add)
 }
 
 fn small(says: impl Into<SharedString>) -> Div {
@@ -175,7 +171,7 @@ fn loop_line(panel: &Panel, view: &ZoneView, top: f32, cx: &Context<Panel>) -> D
     let after = group(323., 290.).child(small(t!("After Release")));
     let find = find_loop(panel, view, cx);
     line.child(after.child(choices))
-        .child(end_line(panel, top, Some(find), cx))
+        .child(end_line(panel, view, top, Some(find), cx))
 }
 
 /// How long the sample is that plays to its end.
@@ -186,17 +182,92 @@ fn plain_line(panel: &Panel, view: &ZoneView, top: f32, cx: &Context<Panel>) -> 
     let row = parts::placed((23., top, 200., 24.)).flex();
     let row = row.items_center().gap(px(4.)).text_size(px(11.));
     let row = row.child(small(t!("Length"))).child(length);
-    div().child(row).child(end_line(panel, top, None, cx))
+    div().child(row).child(end_line(panel, view, top, None, cx))
+}
+
+/// What cuts the sample, and which keys play its slices.
+fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Context<Panel>) -> Div {
+    let numbers = panel.numbers(cx);
+    let row = || div().flex().items_center().gap(px(6.));
+    let wide = |wide: f32, field: Div| div().flex_none().w(px(wide)).child(field);
+    let tool = row()
+        .flex_none()
+        .map(|row| match WAYS[numbers.value(CUT_BY) as usize] {
+            Way::Hits => row.child(wide(100., sensitivity(numbers))),
+            Way::Beats => row
+                .child(wide(58., choice(numbers, DIVISION)))
+                .child(wide(118., datum(numbers, TEMPO))),
+            Way::Equal => row.child(wide(72., datum(numbers, PARTS))),
+            Way::Manual => row.child(small(t!("Click the wave to split"))),
+        });
+    let says: SharedString = cuts::says(panel.own::<Sounding>(cx), slices).into();
+    let count = div().min_w_0().truncate().text_size(px(11.));
+    let count = count.text_color(rgb(DIM)).child(says.clone());
+    let count = count.debug_selector(|| "slices".into()).id("slices");
+    let cut = row().flex_1().min_w_0().child(small(t!("Cut By")));
+    let cut = cut.child(wide(88., choice(numbers, CUT_BY))).child(tool);
+    let cut = cut.child(count.tooltip(widgets::tip(says)));
+    if panel.is_browsing() {
+        return parts::placed((23., top, 423., 24.)).flex().child(cut);
+    }
+    let keys = row()
+        .flex_none()
+        .child(wide(78., datum(numbers, FIRST_KEY)));
+    let keys = keys.child(look::tabs_to_choose(numbers, ORDER, 3));
+    let keys = keys.child(wide(58., datum(numbers, SLICE_KEY)));
+    let keys = keys.child(wide(80., learn(panel, view, cx)));
+    let line = parts::placed((23., top, 854., 24.)).flex().gap(px(12.));
+    line.child(cut)
+        .child(keys)
+        .child(ends(panel, view, None, cx))
+}
+
+/// The field with a line as long as the number is high.
+fn sensitivity(numbers: &Parameters) -> Div {
+    let long = 90. * numbers.unit(SENSITIVITY);
+    let line = div().absolute().left(px(5.)).bottom(px(1.)).h(px(2.));
+    let line = line.w(px(long)).rounded_full().bg(rgb(look::GREEN));
+    div()
+        .relative()
+        .child(datum(numbers, SENSITIVITY))
+        .child(line)
+}
+
+/// The next key that somebody plays becomes that of the open slice.
+fn learn(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
+    let zone = view.id;
+    let waits = panel.selection.learn == Some(zone);
+    let (key, name) = ("learn-key", n!("Learn Key"));
+    let press = move |panel: &mut Panel, _: &mut Context<Panel>| {
+        panel.selection.learn = (!waits).then_some(zone);
+    };
+    let face = match waits {
+        true => look::running(panel, key, name, t!("Play a Key…").into(), press, cx),
+        false => look::action(panel, key, name, false, press, cx),
+    };
+    div().child(face)
 }
 
 /// What stands at the right end of the line. It lies below the presets.
-fn end_line(panel: &Panel, top: f32, first: Option<Div>, cx: &Context<Panel>) -> Div {
+fn end_line(
+    panel: &Panel,
+    view: &ZoneView,
+    top: f32,
+    first: Option<Div>,
+    cx: &Context<Panel>,
+) -> Div {
     if panel.is_browsing() {
         return div();
     }
     let row = parts::placed((616., top, 261., 24.)).flex();
-    let row = row.justify_end().gap(px(8.)).children(first);
+    row.justify_end().child(ends(panel, view, first, cx))
+}
+
+fn ends(panel: &Panel, view: &ZoneView, first: Option<Div>, cx: &Context<Panel>) -> Div {
+    let whole = zoom::whole_button(panel, view, cx);
     let reverse = switch(panel.numbers(cx), REVERSE, n!("Reverse"));
+    let row = div().flex_none().flex().gap(px(8.)).children(whole);
+    let row = row.children(first);
     row.child(div().flex_none().child(reverse))
 }
 

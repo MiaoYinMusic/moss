@@ -289,6 +289,7 @@ impl Panel {
         if slices.waiting.take().is_some() {
             slices.notice.clear();
         }
+        self.forget_cut(cx);
         cx.notify();
     }
 

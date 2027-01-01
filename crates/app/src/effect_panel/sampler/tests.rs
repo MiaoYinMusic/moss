@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 const FACE: Face = Face::Instrument(Instrument::Sampler);
-const SIZES: [Layout; 2] = [LARGE, LOW];
+pub(super) const SIZES: [Layout; 2] = [LARGE, LOW];
 const SLOT: u128 = 7;
 
 type Told = Rc<RefCell<Vec<PanelEvent>>>;
@@ -26,18 +26,19 @@ fn leaked(name: impl Into<String>) -> &'static str {
 }
 
 /// The window with the samples of the example.
-struct Stand {
-    panels: Entity<Panels>,
-    data: PanelData,
-    told: Told,
+pub(super) struct Stand {
+    pub(super) panels: Entity<Panels>,
+    pub(super) data: PanelData,
+    pub(super) told: Told,
 }
 
 impl Stand {
-    fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
+    pub(super) fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
         let (panels, cx) = open_example(cx, FACE, &SAMPLER);
         // An open tile is there at once.
         cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
+        cx.update(|w, _| w.activate_window());
         let data = cx.read(|cx| {
             panels
                 .read(cx)
@@ -62,56 +63,64 @@ impl Stand {
         (stand, cx)
     }
 
-    fn panel(&self, cx: &VisualTestContext) -> Entity<Panel> {
+    pub(super) fn panel(&self, cx: &VisualTestContext) -> Entity<Panel> {
         cx.read(|cx| self.panels.read(cx).get(SLOT).unwrap().panel.clone())
     }
 
-    fn read<R>(&self, cx: &VisualTestContext, read: impl FnOnce(&Panel, &App) -> R) -> R {
+    pub(super) fn read<R>(
+        &self,
+        cx: &VisualTestContext,
+        read: impl FnOnce(&Panel, &App) -> R,
+    ) -> R {
         let panel = self.panel(cx);
         cx.read(|cx| read(panel.read(cx), cx))
     }
 
     /// The song is different now.
-    fn change(&mut self, cx: &mut VisualTestContext, change: impl FnOnce(&mut PanelData)) {
+    pub(super) fn change(
+        &mut self,
+        cx: &mut VisualTestContext,
+        change: impl FnOnce(&mut PanelData),
+    ) {
         change(&mut self.data);
         let data = vec![self.data.clone()];
         (self.panels).update(cx, |panels, cx| panels.set_data(data, cx));
         paint(cx);
     }
 
-    fn set(&mut self, cx: &mut VisualTestContext, values: &[(u16, f64)]) {
+    pub(super) fn set(&mut self, cx: &mut VisualTestContext, values: &[(u16, f64)]) {
         self.change(cx, |data| data.values.extend(values.iter().copied()));
     }
 
-    fn show(&self, cx: &mut VisualTestContext, open: Open) {
+    pub(super) fn show(&self, cx: &mut VisualTestContext, open: Open) {
         self.panel(cx).update(cx, |panel, cx| panel.show(open, cx));
         paint(cx);
     }
 
-    fn open(&self, cx: &VisualTestContext) -> Open {
+    pub(super) fn open(&self, cx: &VisualTestContext) -> Open {
         self.read(cx, |panel, _| panel.open)
     }
 
-    fn panel_value(&self, id: u16, cx: &VisualTestContext) -> f64 {
+    pub(super) fn panel_value(&self, id: u16, cx: &VisualTestContext) -> f64 {
         self.read(cx, |panel, cx| panel.value(id, cx))
     }
 
-    fn own_value(&self, id: u16, cx: &VisualTestContext) -> f64 {
+    pub(super) fn own_value(&self, id: u16, cx: &VisualTestContext) -> f64 {
         self.read(cx, |panel, cx| panel.numbers(cx).value(id))
     }
 
-    fn told(&self) -> Vec<PanelEvent> {
+    pub(super) fn told(&self) -> Vec<PanelEvent> {
         self.told.take()
     }
 
-    fn give_to_anna(&self, ids: &[u16], cx: &mut VisualTestContext) {
+    pub(super) fn give_to_anna(&self, ids: &[u16], cx: &mut VisualTestContext) {
         let hands = ids.iter().map(|id| ((SLOT, *id), "Anna".into())).collect();
         (self.panels).update(cx, |panels, cx| panels.set_hands(hands, cx));
         paint(cx);
     }
 }
 
-fn paint(cx: &mut VisualTestContext) {
+pub(super) fn paint(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|w, cx| {
         w.refresh();
@@ -119,12 +128,12 @@ fn paint(cx: &mut VisualTestContext) {
     });
 }
 
-fn place(cx: &mut VisualTestContext, name: impl Into<String>) -> Option<Rect> {
+pub(super) fn place(cx: &mut VisualTestContext, name: impl Into<String>) -> Option<Rect> {
     cx.debug_bounds(leaked(name))
 }
 
 /// Presses there, moves and keeps the button down.
-fn pull(cx: &mut VisualTestContext, from: Pos, by: (f32, f32)) -> Pos {
+pub(super) fn pull(cx: &mut VisualTestContext, from: Pos, by: (f32, f32)) -> Pos {
     let to = from + point(px(by.0), px(by.1));
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
@@ -132,7 +141,7 @@ fn pull(cx: &mut VisualTestContext, from: Pos, by: (f32, f32)) -> Pos {
     to
 }
 
-fn let_go(cx: &mut VisualTestContext, at: Pos) {
+pub(super) fn let_go(cx: &mut VisualTestContext, at: Pos) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     paint(cx);
 }
@@ -152,12 +161,48 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
         open,
         values,
         data: Some(data),
+        then: None,
     };
     let mut looks: Vec<_> = [None, Some(0), Some(1), Some(2), Some(3)]
         .map(|part| look(second(part), &[][..], samples as fn(&mut PanelData)))
         .into();
     looks.push(look(second(None), &[(MODE, ONE_SHOT)], samples));
-    looks.push(look(second(None), &[(MODE, SLICE)], samples));
+    // The ends and the loop are one stop, and so are the slices.
+    type Then = fn(&mut Panel, &mut Context<Panel>);
+    let choose: [Then; 3] = [
+        |panel, cx| {
+            panel.tell(cx, |own: &mut live::Sounding| {
+                own.end.set(controls::LOOP_START)
+            })
+        },
+        |panel, cx| {
+            panel.tell(cx, |own: &mut live::Sounding| {
+                own.end.set(controls::LOOP_END)
+            })
+        },
+        |panel, cx| panel.tell(cx, |own: &mut live::Sounding| own.end.set(controls::END)),
+    ];
+    let of_samples = look(second(None), &[], samples);
+    looks.extend(choose.map(|then| Look {
+        then: Some(then),
+        ..of_samples
+    }));
+    let of_slices = look(example::open(5), &[], example::slices);
+    fn cut(panel: &mut Panel, line: usize, cx: &mut Context<Panel>) {
+        panel.tell(cx, |own: &mut live::Sounding| own.cutting.choose(line));
+        panel.sync_numbers(cx);
+    }
+    let cut: [Then; 4] = [
+        |panel, cx| cut(panel, 0, cx),
+        |panel, cx| cut(panel, 1, cx),
+        |panel, cx| cut(panel, 2, cx),
+        |panel, cx| cut(panel, 3, cx),
+    ];
+    looks.extend(cut.map(|then| Look {
+        then: Some(then),
+        ..of_slices
+    }));
+    looks.push(look(example::open(1), &[], example::slices));
     homes::every_number_but(OF_THE_OTHER_PAGES, TEST, FACE, &SAMPLER, &looks, cx);
 }
 
@@ -664,7 +709,16 @@ fn rendered(wave: impl Fn(f64) -> f32, seconds: f64, knobs: &BTreeMap<u16, f64>)
         .flat_map(|n| [wave(n as f64 / rate); 2])
         .collect();
     let zone = Zone::new(FileHash([9; 32]), frames as u64);
-    let sound = Recording::new(ZoneId::from_raw(9), zone);
+    played(zone, data, knobs)
+}
+
+/// The same for a part of a file, or backwards.
+pub(super) fn played(zone: Zone, data: Vec<f32>, knobs: &BTreeMap<u16, f64>) -> Vec<f32> {
+    played_as(Recording::new(ZoneId::from_raw(9), zone), data, knobs)
+}
+
+pub(super) fn played_as(sound: Recording, data: Vec<f32>, knobs: &BTreeMap<u16, f64>) -> Vec<f32> {
+    let frames = (sound.zone.end - sound.zone.start) as usize;
     let knobs: Vec<_> = knobs.iter().map(|(id, value)| (*id, *value)).collect();
     let (mut player, _) = preview((sound, data.into()), &knobs);
     let transport = Transport {
@@ -688,7 +742,7 @@ fn rendered(wave: impl Fn(f64) -> f32, seconds: f64, knobs: &BTreeMap<u16, f64>)
 }
 
 /// The numbers of a new Sampler with these.
-fn numbers(others: &[(u16, f64)]) -> BTreeMap<u16, f64> {
+pub(super) fn numbers(others: &[(u16, f64)]) -> BTreeMap<u16, f64> {
     let all = FACE.parameters().iter().map(|knob| (knob.id, knob.default));
     all.chain(others.iter().copied()).collect()
 }

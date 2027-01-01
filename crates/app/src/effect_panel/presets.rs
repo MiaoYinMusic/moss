@@ -424,6 +424,7 @@ impl Panel {
         }
         self.browser.open = true;
         self.follow_family(cx);
+        self.check_waiting(cx);
         self.use_search_field(w, cx);
         self.scroll_to_loaded(w, cx);
     }

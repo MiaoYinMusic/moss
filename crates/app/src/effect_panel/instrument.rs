@@ -3,7 +3,7 @@
 use super::*;
 use crate::piano_roll::key_name;
 #[path = "waveform.rs"]
-mod waveform;
+pub(super) mod waveform;
 use moss_project_model::{Zone, ZoneId};
 use moss_project_session::{FileState, SAMPLE_RATE, sampler::stage_level};
 use waveform::Trim;
@@ -14,7 +14,8 @@ use widgets::{MenuLine, Menus};
 pub(super) struct Selection {
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
-    learn: Option<ZoneId>,
+    /// The next key is for this slice.
+    pub(super) learn: Option<ZoneId>,
     menu: bool,
     menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
@@ -310,6 +311,7 @@ impl Panel {
         if next != now {
             // What is in the hand is no number of the sample that comes.
             self.give_up_numbers(cx);
+            self.let_go(false, cx);
         }
         self.open.chosen = next.map(ZoneId::raw);
     }
