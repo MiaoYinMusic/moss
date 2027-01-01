@@ -342,7 +342,7 @@ impl MidiChain {
     pub fn scale(&self, at: Ticks) -> Option<(u8, u16)> {
         let first = self.stages.first();
         let stage = first.filter(|stage| stage.effect == MidiEffect::Transposer)?;
-        Some(stage.scale(at, song_key(self.keys.at(at))))
+        Some(stage.scale(at, song_key(self.song_key(at))))
     }
 }
 

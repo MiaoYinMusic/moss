@@ -1420,10 +1420,14 @@ fn triads_are_right_on_every_degree() {
 
 #[test]
 fn the_song_key_is_that_of_the_strike() {
-    let mut chain = chain(vec![stage(Transposer, &[(4289, 1), (3022, 5)])]);
-    let mut keys = Keys::default();
-    keys.set(BAR, Some(crate::KeySignature::parse("A minor")));
-    chain.keys = keys;
+    let minor = KeySignature::parse("A minor").unwrap();
+    let flat = KeySignature::parse("Db major").unwrap();
+    let chain = MidiChain::alone(Transposer, &[(4289, 1.), (3022, 5.)].into())
+        .with_key_at(BAR, minor)
+        .with_key_at(2 * BAR, flat);
+    assert_eq!(chain.song_key(BAR - 1), KeySignature::default());
+    assert_eq!(chain.song_key(BAR), minor);
+    assert_eq!(chain.song_key(2 * BAR).tonic().to_string(), "Db");
     let notes = [0, BAR - 1, BAR].map(|at| note(at, at + 100, 61 + 12 * (at / BAR) as u8, 100));
     let heard = chain.score(&music(notes.to_vec()), [2 * BAR]).notes();
     assert_eq!(keys_of(&heard), [60, 60, 72]);

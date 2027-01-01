@@ -4,8 +4,8 @@ use super::*;
 use live::{Ask, News, Song};
 use moss_effects::Meters;
 use moss_project_model::{
-    MidiChain, MidiEffect, MidiLights, MidiPlayer, Performance, PlayNote, TICKS_PER_QUARTER,
-    TICKS_PER_WHOLE, Ticks,
+    KeySignature, MidiChain, MidiEffect, MidiLights, MidiPlayer, Performance, PlayNote,
+    TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
 };
 use std::time::Instant;
 
@@ -21,6 +21,8 @@ pub(in crate::effect_panel::family) struct Bench {
     pub is_playing: bool,
     /// What the song plays into it.
     pub notes: Vec<PlayNote>,
+    /// The key changes of this song, for the picture and the score.
+    pub keys: Vec<(Ticks, KeySignature)>,
     lights: MidiLights,
     player: MidiPlayer,
 }
@@ -102,7 +104,7 @@ pub(in crate::effect_panel::family) fn drag(
 
 impl Ask for Bench {
     fn chain(&self) -> Option<MidiChain> {
-        Some(MidiChain::alone(self.effect, &self.values))
+        Some(self.chain_of_song())
     }
 
     fn lights(&self) -> Option<&MidiLights> {
@@ -126,6 +128,7 @@ impl Bench {
             beat: 0.,
             is_playing: false,
             notes: Vec::new(),
+            keys: Vec::new(),
             lights: MidiLights::default(),
             player: MidiPlayer::default(),
         }
@@ -149,12 +152,19 @@ impl Bench {
         self.is_playing = false;
     }
 
+    fn chain_of_song(&self) -> MidiChain {
+        let chain = MidiChain::alone(self.effect, &self.values);
+        self.keys
+            .iter()
+            .fold(chain, |chain, &(at, key)| chain.with_key_at(at, key))
+    }
+
     fn score(&self) -> moss_project_model::MidiScore {
         let music = Performance {
             notes: self.notes.clone(),
             ..Performance::default()
         };
-        MidiChain::alone(self.effect, &self.values).score(&music, [END])
+        self.chain_of_song().score(&music, [END])
     }
 
     /// All that comes out of these notes.
