@@ -47,6 +47,8 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
     let case = match show {
         "arpeggiator" => midi::cost::arpeggiator(),
         "chord" => midi::cost::chord(),
+        "transposer" => midi::cost::transposer(),
+        "velocity" => midi::cost::velocity(),
         "compressor" => dynamics::cost::compressor(),
         "delay" => delay::cost::delay("Lead Dotted"),
         "delay-dense" => delay::cost::delay(delay::DENSE_PRESET),

@@ -22,7 +22,7 @@ mod pictures;
 mod tests;
 
 const DEVICE: Face = Face::Midi(MidiEffect::Transposer);
-const BY: u16 = 3020;
+pub(super) const BY: u16 = 3020;
 const SCALE: u16 = 3021;
 const ROOT: u16 = 3022;
 const OUTSIDE: u16 = 4288;
