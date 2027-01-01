@@ -6,7 +6,7 @@ mod mapping;
 mod numbers;
 mod playback;
 mod presets;
-pub use arpeggiator::MidiLines;
+pub use arpeggiator::{MidiLines, MidiPage};
 pub use lights::{MidiLight, MidiLightKind, MidiLights};
 pub use mapping::{EchoEnd, EchoRow, echo_row, touch};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};

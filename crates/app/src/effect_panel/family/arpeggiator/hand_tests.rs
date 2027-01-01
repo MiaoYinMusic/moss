@@ -121,6 +121,22 @@ fn a_fast_stroke_leaves_no_step_out(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_stroke_writes_the_step_that_sounds_on_the_second_page(cx: &mut TestAppContext) {
+    let mut own = drawn(VELOCITY, &[100, 90, 80, 70, 60]);
+    own.extend([(RESTART, SONG), (VELOCITY_STEPS, 5.)]);
+    let mut hands = hands(cx, &own);
+    hands.desk.run();
+    hands.desk.rig.play_from(TICKS_PER_WHOLE);
+    hands.settle();
+    let now = hands.own(|own| own.now).unwrap();
+    assert_eq!((now.column, now.step), (0, 0));
+    let at = hands.place(VELOCITY, now.column, 120);
+    hands.down(at, Modifiers::none());
+    hands.up(at);
+    assert_eq!(hands.lane(VELOCITY, 5), [100, 120, 80, 70, 60]);
+}
+
+#[gpui::test]
 fn shift_holds_the_first_value_and_option_wipes(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &drawn(VELOCITY, &[10; 16]));
     let [from, to] =

@@ -81,8 +81,7 @@ impl Swung {
 pub(super) struct Asked {
     pub chain: MidiChain,
     pub keys: Vec<Down>,
-    /// Where the page begins.
-    pub from: Ticks,
+    pub page: MidiPage,
     /// The keys came at these times. Else they are all there as the page begins.
     pub is_chord: bool,
     pub count: usize,
@@ -93,10 +92,14 @@ pub(super) struct Asked {
 impl Asked {
     /// The pass, and how many ticks a step has.
     pub fn answer(&self) -> Option<(Pass, Ticks)> {
-        let lines = self.chain.lines_from(self.from, self.count + 1)?;
+        let lines = self.chain.lines_from(self.page.from, self.count + 1)?;
         let (until, begins) = lines.ticks.split_last()?;
         let held = self.keys.iter().map(|down| PlayNote {
-            start: if self.is_chord { down.tick } else { self.from },
+            start: if self.is_chord {
+                down.tick
+            } else {
+                self.page.from
+            },
             end: *until,
             key: down.key,
             velocity: down.velocity,
@@ -105,7 +108,7 @@ impl Asked {
         let held: Vec<_> = held.collect();
         let plays = |chain: MidiChain| {
             let mut notes = chain.plays(&held, *until);
-            notes.retain(|note| note.start >= self.from);
+            notes.retain(|note| note.start >= self.page.from);
             notes
         };
         let notes = plays(self.chain.clone());
@@ -116,7 +119,7 @@ impl Asked {
         let others = others.into_iter().flatten();
         let others = others.filter(|note| !starts.contains(&note.start));
 
-        let time = |tick: Ticks| (tick - self.from) as f64 / lines.step as f64;
+        let time = |tick: Ticks| (tick - self.page.from) as f64 / lines.step as f64;
         let bar = |note: PlayNote, is_left_out| Bar {
             from: time(note.start),
             to: time(note.end),
@@ -126,7 +129,7 @@ impl Asked {
         };
         let mut steps = <[Vec<usize>; StepLane::ALL.len()]>::default();
         for lane in StepLane::ALL {
-            steps[lane as usize] = self.chain.steps_of(lane, self.from, self.count)?;
+            steps[lane as usize] = self.chain.steps_of(lane, self.page, self.count)?;
         }
         let pass = Pass {
             lines: lines.ticks.iter().map(|tick| time(*tick)).collect(),
@@ -152,7 +155,7 @@ pub(super) fn walk(values: &BTreeMap<u16, f64>, others: &[(u16, f64)]) -> Vec<u8
     let asked = Asked {
         chain,
         keys: example(),
-        from: 0,
+        page: MidiPage::default(),
         is_chord: false,
         count: 8,
         is_chancy: false,

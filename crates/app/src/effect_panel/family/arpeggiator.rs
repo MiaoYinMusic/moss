@@ -10,7 +10,9 @@ use live::{Picture, Wants};
 use look::{DIM, INK, Ring::*, Share, Slot, signal};
 use midi::{between_greens, says_keys};
 use moss_effects::Parameter;
-use moss_project_model::{MIDI_STEPS, MidiChain, MidiEffect, StepLane, TICKS_PER_QUARTER, Ticks};
+use moss_project_model::{
+    MIDI_STEPS, MidiChain, MidiEffect, MidiPage, StepLane, TICKS_PER_QUARTER, Ticks,
+};
 use parts::pages::{Pages, pages};
 use parts::strikes::{Down, State, Strikes};
 use parts::{Frame, notes::ticks_note, placed, tags};
@@ -304,7 +306,7 @@ impl Arpeggio {
 
     fn now(&self, place: Option<Ticks>) -> Option<Now> {
         let step = self.strikes.step?;
-        let from = self.asked.as_ref()?.from;
+        let from = self.asked.as_ref()?.page.from;
         let playhead = place.map(|place| (place - from) as f64 / self.step as f64);
         // The pattern can stand on the page more than once.
         let steps = self.pass.steps(StepLane::Kind);
@@ -350,13 +352,13 @@ impl Alive for Arpeggio {
         let chord = keys.iter().map(|down| down.tick).min();
         let chord = chord.filter(|_| in_song && numbers.get(RESTART) == AT_CHORD);
         let count = numbers.columns();
-        let Some(from) = chain.page_at(place.max(0), chord, count) else {
+        let Some(page) = chain.page_at(place.max(0), chord, count) else {
             return Wants::default();
         };
         let asked = Asked {
             chain,
             keys,
-            from,
+            page,
             is_chord: chord.is_some(),
             count,
             is_chancy: numbers.is_chancy(),
@@ -439,7 +441,7 @@ fn sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
     let asked = Asked {
         chain: MidiChain::alone(MidiEffect::Arpeggiator, values),
         keys: example(),
-        from: 0,
+        page: MidiPage::default(),
         is_chord: false,
         count: COLUMNS,
         is_chancy: false,

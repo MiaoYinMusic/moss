@@ -83,6 +83,23 @@ fn the_step_that_sounds_is_lit_and_a_lane_of_another_length_is_not(cx: &mut Test
 const VELOCITY: StepLane = StepLane::Velocity;
 
 #[gpui::test]
+fn the_lit_pitch_column_shows_what_sounds_on_later_pages(cx: &mut TestAppContext) {
+    let pitch = StepLane::Pitch;
+    let mut desk = open(cx, &[(RESTART, SONG), (PITCH_STEPS, 5.)]);
+    desk.set(&drawn(pitch, &[0, 1, 2, 3, 4]));
+    desk.choose(pitch);
+    desk.bench.notes = chord(&[60], 0., 16.);
+    let plays = desk.bench.sounds();
+    for (line, note) in plays.iter().take(48).enumerate() {
+        desk.play_to(note.start as f64 / TICKS_PER_QUARTER as f64 + 0.02);
+        let now = desk.light().unwrap().now;
+        assert_eq!(now.column, line % 16);
+        let value = desk.own(|own| own.told.values[now.column]);
+        assert_eq!(i32::from(note.key) - 60, value, "line {line}");
+    }
+}
+
+#[gpui::test]
 fn stop_empties_the_upper_layer(cx: &mut TestAppContext) {
     let mut desk = open(cx, &[]);
     assert_eq!(desk.own(|own| own.state), State::Example);
