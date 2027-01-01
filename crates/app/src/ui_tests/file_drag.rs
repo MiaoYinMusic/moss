@@ -7,7 +7,7 @@ use moss_media_files::{
     midi_file::{self, Note, Song, Track},
     write_wav,
 };
-use moss_project_model::{Bpm, Device, FileHash, SAMPLE_RATE, Zone};
+use moss_project_model::{Bpm, Device, EditError, Editor, FileHash, SAMPLE_RATE, Zone};
 use moss_project_session::Instrument;
 use std::path::PathBuf;
 
@@ -604,6 +604,76 @@ fn a_region_whose_file_is_missing_is_not_offered_to_the_sampler(cx: &mut TestApp
         let preview = p.preview(cx).unwrap();
         assert_eq!((preview.name.as_str(), preview.invalid), ("Voice", true));
     });
+}
+
+/// The Sampler gets what one hears of the region, so a missing take below another region is no
+/// obstacle.
+#[gpui::test]
+fn a_region_is_offered_to_the_sampler_if_all_that_one_hears_of_it_is_here(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(24 * Q, 0);
+    let path = audio(&r);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 1);
+    let of = |file, frames| moss_project_model::NewRecording {
+        file,
+        frames,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    let edit = |r: &mut Rig, edit: &mut dyn FnMut(&mut Editor) -> Result<ClipId, EditError>| {
+        let done = r.document.update(r.cx, |w, cx| w.edit(cx, edit));
+        r.tick();
+        done.unwrap()
+    };
+    let (track, first, end) = r.project(|p| {
+        let clip = p.clips().next().unwrap();
+        (clip.track, clip.id, clip.start + clip.length)
+    });
+    let here = r.project(|p| {
+        let recording = p.clip(first).and_then(|clip| p.recording(clip.source));
+        recording.map(|it| of(it.file, it.frames)).unwrap()
+    });
+    let comp = edit(&mut r, &mut |e| {
+        let missing = of(FileHash([9; 32]), here.frames);
+        let last = e.add_recording(track, missing, end, 0, "Other")?;
+        e.pack_takes(&[first, last])
+    });
+    open_panel(&mut r, Instrument::Sampler);
+    let panels = r.shell(|s| s.effects.panels.clone());
+    let is_refused = |r: &mut Rig| {
+        let mut from = r.at(25 * Q, 0);
+        from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
+        r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
+        r.frames();
+        let refused = panels.read_with(r.cx, |p, cx| p.preview(cx).unwrap().invalid);
+        r.press("escape", false);
+        refused
+    };
+    let needed = |r: &mut Rig| {
+        r.document
+            .update(r.cx, |w, _| w.session().unavailable_for_sample(comp))
+            .unwrap()
+            .len()
+    };
+    assert_eq!(needed(&mut r), 1);
+    assert!(is_refused(&mut r));
+    edit(&mut r, &mut |e| {
+        e.add_recording(track, here.clone(), end, 0, "Cover")
+    });
+    // Each edit lets Moss look for the file again.
+    let start = std::time::Instant::now();
+    while !r.document.update(r.cx, |w, _| {
+        w.session().file_state(FileHash([9; 32])) == moss_project_session::FileState::Missing
+    }) {
+        assert!(start.elapsed() < support::LIMIT);
+        std::thread::sleep(Duration::from_millis(2));
+        r.tick();
+    }
+    assert_eq!(needed(&mut r), 0);
+    assert!(!is_refused(&mut r));
 }
 
 #[gpui::test]

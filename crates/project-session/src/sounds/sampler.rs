@@ -319,6 +319,8 @@ impl Session {
     ) -> Result<JobId, SessionError> {
         self.sample_region(clip, SampleTarget::New, Some(at), by)
     }
+    /// What keeps [`Self::add_zone_from_region`] and [`Self::slice_region`] from rendering this
+    /// region. They wait for a file that is being read from the disk.
     pub fn unavailable_for_sample(
         &self,
         id: ClipId,
