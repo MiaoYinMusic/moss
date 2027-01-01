@@ -82,8 +82,8 @@ pub(super) struct Asked {
     pub chain: MidiChain,
     pub keys: Vec<Down>,
     pub page: MidiPage,
-    /// The keys came at these times. Else they are all there as the page begins.
-    pub is_chord: bool,
+    /// Where the player began to count, with Restart at Chord.
+    pub chord: Option<Ticks>,
     pub count: usize,
     /// Chance can leave something out.
     pub is_chancy: bool,
@@ -95,22 +95,14 @@ impl Asked {
         let lines = self.chain.lines_from(self.page.from, self.count + 1)?;
         let (until, begins) = lines.ticks.split_last()?;
         let held = self.keys.iter().map(|down| PlayNote {
-            start: if self.is_chord {
-                down.tick
-            } else {
-                self.page.from
-            },
+            start: self.page.from,
             end: *until,
             key: down.key,
             velocity: down.velocity,
             hold: Default::default(),
         });
         let held: Vec<_> = held.collect();
-        let plays = |chain: MidiChain| {
-            let mut notes = chain.plays(&held, *until);
-            notes.retain(|note| note.start >= self.page.from);
-            notes
-        };
+        let plays = |chain: MidiChain| chain.plays_on(self.page, self.chord, &held, *until);
         let notes = plays(self.chain.clone());
         let starts: HashSet<_> = notes.iter().map(|note| note.start).collect();
         let others = self
@@ -156,7 +148,7 @@ pub(super) fn walk(values: &BTreeMap<u16, f64>, others: &[(u16, f64)]) -> Vec<u8
         chain,
         keys: example(),
         page: MidiPage::default(),
-        is_chord: false,
+        chord: None,
         count: 8,
         is_chancy: false,
     };

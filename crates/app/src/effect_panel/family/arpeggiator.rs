@@ -349,8 +349,10 @@ impl Alive for Arpeggio {
         let chain = chain.unwrap_or_else(|| MidiChain::alone(MidiEffect::Arpeggiator, news.heard));
         let place = (news.song.beat * TICKS_PER_QUARTER as f64).round() as Ticks;
         let in_song = news.song.is_playing && plays;
-        let chord = keys.iter().map(|down| down.tick).min();
-        let chord = chord.filter(|_| in_song && numbers.get(RESTART) == AT_CHORD);
+        let chord = self
+            .strikes
+            .began
+            .filter(|_| in_song && numbers.get(RESTART) == AT_CHORD);
         let count = numbers.columns();
         let Some(page) = chain.page_at(place.max(0), chord, count) else {
             return Wants::default();
@@ -359,7 +361,7 @@ impl Alive for Arpeggio {
             chain,
             keys,
             page,
-            is_chord: chord.is_some(),
+            chord,
             count,
             is_chancy: numbers.is_chancy(),
         };
@@ -442,7 +444,7 @@ fn sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
         chain: MidiChain::alone(MidiEffect::Arpeggiator, values),
         keys: example(),
         page: MidiPage::default(),
-        is_chord: false,
+        chord: None,
         count: COLUMNS,
         is_chancy: false,
     };
