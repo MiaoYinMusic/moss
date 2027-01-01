@@ -16,7 +16,15 @@ pub(super) struct Desk<'a> {
 }
 
 pub(super) fn open<'a>(cx: &'a mut TestAppContext, own: &[(u16, f64)]) -> Desk<'a> {
-    let (panels, cx) = open_example(cx, DEVICE, &ARPEGGIATOR);
+    open_as(cx, &ARPEGGIATOR, own)
+}
+
+fn open_as<'a>(
+    cx: &'a mut TestAppContext,
+    family: &'static Family,
+    own: &[(u16, f64)],
+) -> Desk<'a> {
+    let (panels, cx) = open_example(cx, DEVICE, family);
     let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
     let bench = Bench::new(own);
     let mut desk = Desk {
@@ -235,4 +243,59 @@ fn a_hand_on_the_length_of_a_closed_lane_has_a_dot(cx: &mut TestAppContext) {
     desk.choose(StepLane::Pitch);
     assert!(desk.cx.debug_bounds("hand-dot").is_none());
     assert!(desk.cx.debug_bounds("hand-4008").is_some());
+}
+
+/// On a display with one pixel for a point a line of less than that can fall between two.
+#[gpui::test]
+fn with_one_pixel_for_a_point_nothing_is_lost(cx: &mut TestAppContext) {
+    for (frame, seen) in [
+        ((80.3, 20., 0.4, 0.2), Some((80.3, 20., 1., 1.))),
+        ((RIGHT - 0.3, 20., 9., 5.), Some((RIGHT - 1., 20., 1., 5.))),
+        ((RIGHT, 20., 9., 5.), None),
+        ((80., 20., 9., 0.), None),
+    ] {
+        assert_eq!(pictures::in_sight(frame), seen);
+    }
+
+    static ANNA: Family = Family {
+        notes: |shown| {
+            let mut notes = notes(shown);
+            let of_lanes = StepLane::ALL.iter().filter_map(|lane| lane.lengths().1);
+            for id in of_lanes.chain([SWING, STEPS]) {
+                notes.entry(id).or_default().hand = Some("Anna".into());
+            }
+            notes
+        },
+        ..ARPEGGIATOR
+    };
+    let mut desk = open_as(cx, &ANNA, &[(SWING, 61.), (VELOCITY_STEPS, 7.)]);
+    let window = desk.cx.update(|w, _| w.window_handle());
+    desk.cx.simulate_window_scale_factor_change(window, 1.);
+    desk.bench.notes = vec![bench::held(60, 0., 16.)];
+    desk.bench.play_to(1.1);
+    for lane in StepLane::ALL {
+        desk.choose(lane);
+        assert_eq!(desk.cx.update(|w, _| w.scale_factor()), 1.);
+        desk.cx.read(|cx| {
+            let panel = desk.panel.read(cx);
+            let (_, live) = panel.family.as_ref().unwrap();
+            let live = live.read(cx);
+            let pictures = pictures::all(panel.own(cx), &live.shown(), LAYOUT);
+            for (n, picture) in pictures.iter().enumerate().take(7) {
+                let shapes = (picture.draw)(live.kept.bounds(n).unwrap());
+                assert!(!shapes.is_empty(), "{lane:?}: {n}");
+            }
+        });
+        let of_lane = lane.lengths().1.map(|_| "hand-on-lane-steps");
+        for grip in ["hand-on-swing", "hand-on-steps"]
+            .into_iter()
+            .chain(of_lane)
+        {
+            let size = desk.cx.debug_bounds(grip).unwrap().size;
+            assert!(
+                size.width >= px(1.) && size.height >= px(1.),
+                "{grip}: {size:?}"
+            );
+        }
+    }
 }

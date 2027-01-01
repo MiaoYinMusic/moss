@@ -76,14 +76,14 @@ impl Hands<'_> {
     }
 
     /// This place of the frames of the layout, in the window.
-    fn at(&mut self, x: f32, y: f32) -> Pos {
-        let corner =
-            center(self.cx, "lane") - point(px((LEFT + RIGHT) * 0.5), px((BAR + FOOT) * 0.5));
-        corner + point(px(x), px(y))
+    fn at(&self, x: f32, y: f32) -> Pos {
+        let panels = self.desk.effects.panels.clone();
+        let origin = (self.cx).read(|cx| panels.read(cx).get(self.slot.raw()).unwrap().origin);
+        origin.unwrap() + point(px(x), px(y))
     }
 
     /// The middle of a column, at the height of a value.
-    fn place(&mut self, lane: StepLane, column: usize, value: i32) -> Pos {
+    fn place(&self, lane: StepLane, column: usize, value: i32) -> Pos {
         let x = LEFT + (column as f32 + 0.5) * (RIGHT - LEFT) / 16.;
         self.at(x, height_of(lane, value))
     }
@@ -511,4 +511,31 @@ fn one_draws_a_step_with_the_keys_alone(cx: &mut TestAppContext) {
         assert!(document.is_selected(region));
     });
     whole.close(cx);
+}
+
+/// So long one frame needs while a stroke is drawn over 32 steps that play four notes each: the
+/// move of the hand, what the engine makes of the new steps, the pictures and the window. The
+/// number is for the notes of a change and no limit, because the computers of the tests are not
+/// as fast as each other. Run it with `--release`.
+#[gpui::test]
+fn the_time_of_a_frame_while_a_stroke_is_drawn(cx: &mut TestAppContext) {
+    let mut own = rhythm(&"C".repeat(32));
+    own.push((STEPS, 32.));
+    let mut hands = hands(cx, &own);
+    let first = hands.at(LEFT + 5., height_of(VELOCITY, 100));
+    hands.down(first, Modifiers::none());
+    let mut times = Vec::new();
+    for n in 1..200_i32 {
+        let (x, value) = (LEFT + 5. + (n * 23 % 730) as f32, 20 + n * 37 % 160);
+        let next = hands.at(x, height_of(VELOCITY, value));
+        let start = std::time::Instant::now();
+        hands.move_to(next);
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+        assert!(hands.own(|own| own.touch.is_some()));
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "a frame: {:.2} ms, the slowest of 199: {:.2} ms",
+        times[99], times[198]
+    );
 }

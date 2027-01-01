@@ -49,6 +49,11 @@ impl Heights {
         (BASE - 7. - up * (BASE - TOP - 14.) / self.range()).round()
     }
 
+    /// The upper edge of a note that is so high.
+    fn top(self, key: u8, high: f32) -> f32 {
+        (self.y(key) - high * 0.5).round()
+    }
+
     fn thick(self) -> f32 {
         (202. / self.range()).round().clamp(6., 8.)
     }
@@ -72,6 +77,13 @@ struct Sheet {
     origin: Pos,
 }
 
+/// Only what of a block lies in front of the right edge, and never less than one pixel of a
+/// display that has one for a point.
+pub(super) fn in_sight((x, y, w, h): Frame) -> Option<Frame> {
+    let w = w.min(RIGHT - x);
+    (w > 0. && h > 0.).then(|| (x.min(RIGHT - 1.), y, w.max(1.), h.max(1.)))
+}
+
 impl Sheet {
     fn at(self, x: f32, y: f32) -> Pos {
         self.origin + point(px(x), px(y))
@@ -81,15 +93,21 @@ impl Sheet {
         Rect::new(self.at(x, y), size(px(w), px(h)))
     }
 
-    /// Only what of it lies in front of the right edge.
     fn block(self, frame: Frame, radius: f32, color: impl Into<Background>) -> Option<Shape> {
-        let (x, y, w, h) = frame;
-        let w = w.min(RIGHT - x);
-        if w <= 0. || h <= 0. {
-            return None;
-        }
+        let (x, y, w, h) = in_sight(frame)?;
         let radius = radius.min(w * 0.5).min(h * 0.5);
         rounded(self.rect((x, y, w, h)), px(radius), color)
+    }
+
+    /// From one height to another, in the middle of a pixel also where a point has only one.
+    fn upright(
+        self,
+        x: f32,
+        [top, bottom]: [f32; 2],
+        color: impl Into<Background>,
+    ) -> Option<Shape> {
+        let x = x.round() + 0.5;
+        self.line(&[(x, top), (x, bottom)], 1., color)
     }
 
     fn line(
@@ -117,7 +135,9 @@ impl Sign {
     /// With its middle there.
     fn shapes(self, sheet: Sheet, x: f32, y: f32) -> Vec<Option<Shape>> {
         let Self { kind, color } = self;
-        let block = |dx, dy, w, h, r| sheet.block((x + dx, y + dy, w, h), r, color);
+        let block = |dx: f32, dy: f32, w, h, r| {
+            sheet.block(((x + dx).round(), (y + dy).round(), w, h), r, color)
+        };
         let angle = |ends: f32, tip: f32| {
             let points = [(x - 5., y + ends), (x, y + tip), (x + 5., y + ends)];
             sheet.line(&points, 2., color)
@@ -202,6 +222,11 @@ impl Columns {
         signal(self.on, color).opacity(alpha)
     }
 
+    /// The ground of a step that holds on, dark enough for the sign on it also without color.
+    fn tied(&self, alpha: f32) -> Hsla {
+        Hsla::from(rgb(if self.on { TIED } else { 0x4b5052 })).opacity(alpha)
+    }
+
     fn pattern(&self, sheet: Sheet) -> Vec<Option<Shape>> {
         let high = FOOT - BAR;
         let mut shapes = Vec::new();
@@ -266,8 +291,7 @@ impl Columns {
             }
         }
         for column in (0..self.count).step_by(4) {
-            let x = self.x(column as f64) + 0.5;
-            shapes.push(sheet.line(&[(x, BAR), (x, FOOT)], 1., rgba(FOURTH)));
+            shapes.push(sheet.upright(self.x(column as f64), [BAR, FOOT], rgba(FOURTH)));
         }
         match self.lane {
             StepLane::Kind => shapes.extend((1..6).map(|row| {
@@ -288,20 +312,21 @@ impl Columns {
         let x = self.x(column as f64);
         let middle = x + self.width * 0.5;
         for kind in ROWS {
-            let y = height_of(StepLane::Kind, kind);
+            let y = height_of(StepLane::Kind, kind).round();
             if self.values[column] != kind {
                 let color = Hsla::from(rgb(look::SILVER)).opacity(0.36 * strong);
-                shapes.push(sheet.block((middle - 1., y - 1., 2., 2.), 1., color));
+                let x = (middle - 1.).round();
+                shapes.push(sheet.block((x, y - 1., 2., 2.), 1., color));
                 continue;
             }
             if kind == TIE && column > 0 {
-                let before = height_of(StepLane::Kind, self.values[column - 1]);
-                let color = self.green(TIED, strong);
+                let before = height_of(StepLane::Kind, self.values[column - 1]).round();
+                let color = self.tied(strong);
                 shapes.push(sheet.line(&[(x - 5., before), (x + 5., y)], 6., color));
             }
             let (color, ink) = match kind {
                 REST => (rgba(0xffffff0c).into(), rgb(DIM).into()),
-                TIE => (self.green(TIED, strong), rgb(DIM).into()),
+                TIE => (self.tied(strong), rgb(DIM).into()),
                 _ => (self.green(PALE, strong), rgb(DARK_SIGN).into()),
             };
             shapes.push(sheet.block((x + 2., y - 7., self.width - 4., 14.), 3., color));
@@ -319,7 +344,7 @@ impl Columns {
             let goes_on = self.kinds.get(column + 1) == Some(&TIE);
             let color = match kind {
                 REST => rgba(0xffffff0c).into(),
-                _ if is_tied || goes_on => self.green(TIED, strong),
+                _ if is_tied || goes_on => self.tied(strong),
                 _ => Hsla::from(rgb(NEUTRAL)).opacity(strong),
             };
             shapes.push(sheet.block((x + 1., FOOT, self.width - 2., CELL), 4., color));
@@ -345,17 +370,17 @@ impl Columns {
         let mut shapes = Vec::new();
         if own {
             shapes.extend([
-                sheet.line(&[(lane, BAR), (lane, FOOT)], 1., rgba(0xd7dad988)),
+                sheet.upright(lane, [BAR, FOOT], rgba(0xd7dad988)),
                 sheet.line(&[(lane - 8., BAR + 0.5), (lane, BAR + 0.5)], 1., ink()),
             ]);
         }
         if !own || lane != steps {
-            shapes.push(sheet.line(&[(steps, BAR), (steps, FOOT)], 1., rgba(0xd7dad944)));
+            shapes.push(sheet.upright(steps, [BAR, FOOT], rgba(0xd7dad944)));
         }
         let foot = RULER + 7.;
         shapes.extend([
-            sheet.line(&[(steps, FOOT), (steps, foot)], 1., ink()),
-            sheet.line(&[(steps - 9., foot), (steps, foot)], 1., ink()),
+            sheet.upright(steps, [FOOT, foot], ink()),
+            sheet.line(&[(steps - 9., foot - 0.5), (steps, foot - 0.5)], 1., ink()),
         ]);
         shapes
     }
@@ -412,13 +437,13 @@ fn grid(sheet: Sheet, lines: &[f64], columns: &Columns, heights: Heights) -> Vec
     let across =
         octaves.map(|(_, y)| sheet.line(&[(LEFT, y + 0.5), (right, y + 0.5)], 1., rgba(GRID)));
     let down = lines.iter().enumerate().flat_map(|(n, time)| {
-        let (now, column) = (columns.x(*time), columns.x(n as f64));
+        let (now, column) = (columns.x(*time).round(), columns.x(n as f64));
         let [roll, bent] = match n % 4 {
             0 => [FOURTH, 0xffffff46],
             _ => [GRID, FOURTH],
         };
         [
-            sheet.line(&[(now + 0.5, TOP), (now + 0.5, BASE)], 1., rgba(roll)),
+            sheet.upright(now, [TOP, BASE], rgba(roll)),
             sheet.line(&[(now + 0.5, BASE), (column + 0.5, BAR)], 1., rgba(bent)),
         ]
     });
@@ -433,9 +458,9 @@ fn note(
     heights: Heights,
 ) -> Option<Shape> {
     let x = columns.x(bar.from);
-    let wide = (columns.x(bar.to) - x).max(0.7);
+    let wide = columns.x(bar.to) - x;
     let high = heights.thick();
-    let at = (x, heights.y(bar.key) - high * 0.5, wide, high);
+    let at = (x, heights.top(bar.key, high), wide, high);
     if bar.is_left_out {
         let wide = wide.min(RIGHT - x);
         let has_room = wide > 2.;
@@ -537,11 +562,12 @@ pub(super) fn all(own: &Arpeggio, shown: &Shown, layout: Layout) -> Vec<Picture>
     );
 
     let playhead = own.now.and_then(|now| now.playhead);
-    let playhead = playhead.map(|now| columns.x(now)).filter(|x| *x <= RIGHT);
+    let playhead = playhead.map(|now| columns.x(now).round());
+    let playhead = playhead.filter(|x| *x <= RIGHT);
     let line = picture(
         playhead.into_iter().map(f64::from).collect(),
         Box::new(move |sheet| {
-            let line = |x: f32| sheet.line(&[(x, TOP), (x, BASE)], 1., rgb(0xffffff));
+            let line = |x: f32| sheet.upright(x, [TOP, BASE], rgb(0xffffff));
             playhead.into_iter().map(line).collect()
         }),
     );
@@ -650,8 +676,8 @@ impl Arpeggio {
             let bars = self.pass.bars.iter().filter(of_key);
             let bar = bars.filter(|bar| bar.from <= time + 1e-6).next_back()?;
             let (x, high) = (columns.x(bar.from), heights.thick() + 2.);
-            let wide = (columns.x(bar.to) - x).max(0.7);
-            Some((x, heights.y(bar.key) - high * 0.5, wide, high))
+            let wide = columns.x(bar.to) - x;
+            Some((x, heights.top(bar.key, high), wide, high))
         };
         let [lane, steps] = columns.lengths;
         let newest = self.strikes.sounds.iter().rev().take(LIT);
