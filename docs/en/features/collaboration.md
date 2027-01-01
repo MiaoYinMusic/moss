@@ -37,6 +37,8 @@ If the instrument can run locally, you can hear it directly. Otherwise Moss play
 
 When the owner is offline, a collaborator with the same plug-in version can render for them. Ownership stays the same. Third-party plug-ins on buses and Stereo Out require a local installation.
 
+In Main, **People** names the instruments and effects that can sound different on a collaborator’s older Moss. The warning is under their name while they are online and the affected devices are in use. Ask them to update Moss so you can compare the same sound.
+
 ## When two people edit at once
 
 | What A and B do at the same time | Result |

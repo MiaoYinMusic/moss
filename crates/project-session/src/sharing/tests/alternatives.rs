@@ -1424,6 +1424,130 @@ fn an_older_moss_is_known_by_what_it_does_not_tell() {
     nobody_is_told_to_update(&[&a, &b]);
 }
 
+fn ben_sends_the_old_status(a: &mut Rig, b: &mut Rig) {
+    b.core.is_older = true;
+    b.seek(960);
+    let ben = b.editor().me();
+    until([a, b], "Anna knows Ben uses the older Moss", |[a, _]| {
+        a.people().iter().any(|p| p.id == ben && p.knows_only_main)
+    });
+}
+
+#[test]
+fn the_newer_moss_names_who_hears_which_devices_differently() {
+    let (mut a, mut b, voice) = together();
+    let kit = a
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    a.insert_instrument(kit, crate::Instrument::Drums).unwrap();
+    for track in [voice, kit] {
+        a.insert_effect(track, moss_effects::Effect::Delay, None)
+            .unwrap();
+    }
+    a.insert_effect(TrackId::OUTPUT, moss_effects::Effect::Reverb, None)
+        .unwrap();
+    ben_sends_the_old_status(&mut a, &mut b);
+    agree([&mut a, &mut b]);
+
+    let ben = person(&a, "Ben").id;
+    let expected = Some((vec![ben], vec!["Delay", "Drums", "Reverb"]));
+    assert_eq!(a.playback_differences(), expected);
+    assert_eq!(b.playback_differences(), None);
+    nobody_is_told_to_update(&[&a, &b]);
+
+    let slow = a.new_alternative("Slow").unwrap();
+    assert_eq!(a.editor().alternative(), slow);
+    assert_eq!(a.playback_differences(), None);
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(a.playback_differences(), expected);
+
+    b.close();
+    a.until("Ben has left", |a| {
+        a.people().iter().any(|p| p.id == ben && !p.is_online)
+    });
+    assert_eq!(a.playback_differences(), None);
+
+    b.open();
+    b.select_track(Some(voice));
+    until([&mut a, &mut b], "Ben sends the current status", |[a, _]| {
+        a.people()
+            .iter()
+            .any(|p| p.id == ben && p.selected_track == Some(voice) && !p.knows_only_main)
+    });
+    assert_eq!(a.playback_differences(), None);
+}
+
+#[test]
+fn only_devices_with_a_different_sound_are_named() {
+    let (mut a, mut b, voice) = together();
+    let eq = a
+        .insert_effect(voice, moss_effects::Effect::Eq, None)
+        .unwrap();
+    let gain = a
+        .insert_effect(voice, moss_effects::Effect::Gain, None)
+        .unwrap();
+    let reverb = a
+        .insert_effect(voice, moss_effects::Effect::Reverb, None)
+        .unwrap();
+    a.edit(|e| e.turn_knobs(eq, &[(300, Some(1.)), (302, Some(-3.))]))
+        .unwrap();
+    a.edit(|e| e.bypass_slot(reverb, true)).unwrap();
+    ben_sends_the_old_status(&mut a, &mut b);
+    agree([&mut a, &mut b]);
+    assert_eq!(a.playback_differences(), None);
+
+    b.edit(|e| e.turn_knobs(eq, &[(2, Some(70.))])).unwrap();
+    b.edit(|e| e.turn_knobs(gain, &[(8, Some(-3.))])).unwrap();
+    agree([&mut a, &mut b]);
+    let ben = person(&a, "Ben").id;
+    assert_eq!(
+        a.playback_differences(),
+        Some((vec![ben], vec!["EQ", "Gain"]))
+    );
+
+    a.edit(|e| e.turn_knobs(eq, &[(2, None)])).unwrap();
+    a.edit(|e| e.remove_slot(gain)).unwrap();
+    assert_eq!(a.playback_differences(), None);
+    a.edit(|e| e.bypass_slot(reverb, false)).unwrap();
+    assert_eq!(a.playback_differences(), Some((vec![ben], vec!["Reverb"])));
+    a.undo(UndoScope::Everything).unwrap();
+    assert_eq!(a.playback_differences(), None);
+    a.redo(UndoScope::Everything).unwrap();
+    assert_eq!(a.playback_differences(), Some((vec![ben], vec!["Reverb"])));
+    a.edit(|e| e.delete_tracks(&[voice])).unwrap();
+    assert_eq!(a.playback_differences(), None);
+}
+
+#[test]
+fn the_same_moss_plays_the_same_devices_even_after_reconnecting() {
+    let (mut a, mut b, voice) = together();
+    a.insert_effect(voice, moss_effects::Effect::Reverb, None)
+        .unwrap();
+    let (anna, ben) = (a.editor().me(), b.editor().me());
+    let sees_voice = |rig: &Rig, id| {
+        rig.people()
+            .iter()
+            .any(|p| p.id == id && p.selected_track == Some(voice))
+    };
+    for reconnect in [false, true] {
+        if reconnect {
+            b.close();
+            a.until("Ben has left", |a| {
+                a.people().iter().any(|p| p.id == ben && !p.is_online)
+            });
+            b.open();
+        }
+        agree([&mut a, &mut b]);
+        a.select_track(Some(voice));
+        b.select_track(Some(voice));
+        until([&mut a, &mut b], "both have each other's status", |[a, b]| {
+            sees_voice(a, ben) && sees_voice(b, anna)
+        });
+        assert_eq!(a.playback_differences(), None);
+        assert_eq!(b.playback_differences(), None);
+    }
+}
+
 // ---- a song that everybody can open elsewhere -----------------------------------------
 
 pub(super) const BAR: Ticks = 4 * TICKS_PER_QUARTER;

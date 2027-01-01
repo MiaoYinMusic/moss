@@ -8930,6 +8930,9 @@ msgstr "无法打开窗口。{error}"
 msgid "The window could not be remembered"
 msgstr "无法记住窗口的状态"
 
+msgid "Their version can play {devices} differently. Ask them to update Moss."
+msgstr "对方的版本播放 {devices} 时可能听起来不同。请对方更新 Moss。"
+
 msgid "There and Back"
 msgstr "往返"
 

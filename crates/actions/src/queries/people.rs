@@ -10,7 +10,17 @@ use crate::short_ids::{ShortIds, Thing};
 
 pub(super) fn read(s: &Session, names: &mut ShortIds, skip: usize) -> Value {
     let (people, all) = (s.people(), s.alternatives());
-    page(skip, people.iter().map(|state| row(s, names, &all, state)))
+    let differences = s.playback_differences();
+    let rows = people.iter().map(|state| {
+        let mut row = row(s, names, &all, state);
+        if let Some((older, devices)) = &differences
+            && older.contains(&state.id)
+        {
+            row["different_sounds"] = json!(devices);
+        }
+        row
+    });
+    page(skip, rows)
 }
 
 /// What there is nothing to tell of is left out.

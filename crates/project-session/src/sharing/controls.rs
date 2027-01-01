@@ -531,6 +531,25 @@ impl Session {
         self.sharing.hands(&self.core)
     }
 
+    /// Online collaborators and the distinct names of devices they play differently in Main.
+    pub fn playback_differences(&self) -> Option<(Vec<PersonId>, Vec<&str>)> {
+        if !self.sharing.is_connected() || self.editor().alternative() != ChangeId::MAIN {
+            return None;
+        }
+        let people = &self.sharing.people;
+        // Releases through 0.2.14 end their status before `elsewhere` and play the old algorithms.
+        let older: Vec<_> = people
+            .online()
+            .into_iter()
+            .filter(|&id| people.knows_only_main(id))
+            .collect();
+        if older.is_empty() {
+            return None;
+        }
+        let names: BTreeSet<_> = self.project().devices_with_new_sound().collect();
+        (!names.is_empty()).then(|| (older, names.into_iter().collect()))
+    }
+
     /// Plays what the others play, and lets them hear what I play. Whoever presses
     /// play leads.
     ///

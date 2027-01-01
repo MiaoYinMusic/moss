@@ -80,6 +80,8 @@ Two questions about the others look alike:
 
 The playheads in the tracks area, the panel People and Take Over look at the alternative in the same way. People names tracks only for those who are here, and says where somebody is only while somebody who is online is outside Main. `Place` in [people_panel.rs](../../../crates/app/src/project_window/people_panel.rs) holds the cases and the way there. Take Over refuses only while the owner records on that track in the same alternative.
 
+In Main, People also uses `knows_only_main` to identify the releases that play the old built-in sounds. `Session::playback_differences` names the devices in use with a different [recipe algorithm](rendering.md#what-collaborators-hear-rendered-audio). An effect on a deleted strip counts if it is part of the instrument sound borrowed by a region that follows the current sound. The notice about whether an older Moss can read an edit still uses `formats`.
+
 **Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. The command of [the room](#listening-together) names no alternative. So Moss switches Play Together off before it opens another one, and nobody can switch it on there. `Together::only_in_main` says why, to the person and to an agent. Otherwise Play and Stop would move the others in Main. Coming back does not switch it on again. Whoever does that then hears what the others play. If somebody has changed the tempo without a connection and then opens another alternative, the tempo holds all the same when they come back.
 
 ## Changes and files
