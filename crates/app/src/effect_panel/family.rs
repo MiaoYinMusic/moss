@@ -30,6 +30,8 @@ mod hands_tests;
 pub(super) mod homes;
 #[cfg(test)]
 mod look_tests;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod note_repeater;
 #[cfg(test)]
 mod numbers_tests;
 #[cfg(test)]

@@ -420,13 +420,8 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         f64::from(number(shown.values, FIXED)),
     );
     for (id, suffix) in [(CURVE, " %"), (KEY_TRACK, "")] {
-        let value = number(shown.values, id);
-        let signed = if value == 0 {
-            "0".into()
-        } else {
-            format!("{value:+}").replace('-', "−")
-        };
-        notes.entry(id).or_default().says = Some(format!("{signed}{suffix}"));
+        let signed = midi::signed(number(shown.values, id));
+        notes.entry(id).or_default().says = Some(signed + suffix);
     }
 
     let mut quiet = |id, why| notes.entry(id).or_default().quiet = Some(why);

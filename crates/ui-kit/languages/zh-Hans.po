@@ -779,6 +779,9 @@ msgstr "贝斯。请选取底鼓作为侧链"
 msgid "Beat"
 msgstr "节拍"
 
+msgid "Beat {number}"
+msgstr "第 {number} 拍"
+
 msgid "Beats"
 msgstr "节拍"
 
@@ -2505,6 +2508,9 @@ msgstr "均衡器"
 
 msgid "Each keeps its own output."
 msgstr "每个轨道保留自己的输出。"
+
+msgid "Echoes"
+msgstr "回声"
 
 msgid "Echoes for one word: automate Input"
 msgstr "只给一个词加回声：给“输入”画自动化"
@@ -5680,6 +5686,9 @@ msgstr "陷波 24"
 msgid "Note"
 msgstr "音符"
 
+msgid "Note Repeater"
+msgstr "Note Repeater"
+
 msgctxt "search"
 msgid "Note Repeater"
 msgstr "音符重复"
@@ -8816,6 +8825,9 @@ msgstr "接合已取消。"
 msgid "The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup."
 msgstr "这个项目在共享服务器上的密钥已损坏。请让服务器的所有者从备份中恢复密钥。"
 
+msgid "The key range is empty"
+msgstr "琴键范围为空"
+
 msgid "The last decibel of a finished song"
 msgstr "成品歌曲的最后一分贝"
 
@@ -9583,6 +9595,9 @@ msgstr "嗵嗵鼓"
 msgid "Tone"
 msgstr "音色"
 
+msgid "Too Close"
+msgstr "间距过短"
+
 msgid "Too Far for a Voice"
 msgstr "超出声部范围"
 
@@ -10314,6 +10329,12 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
 
+msgid "Works when Chance is above 0 %"
+msgstr "几率大于 0 % 时生效"
+
+msgid "Works when Chance is below 100 %"
+msgstr "几率小于 100 % 时生效"
+
 msgid "Works when Dynamics is not 100 %"
 msgstr "动态不为 100 % 时生效"
 
@@ -10331,6 +10352,9 @@ msgstr "仅对“随机”“打乱”或“几率”起作用"
 
 msgid "Works with every Voicing but As Set"
 msgstr "排列选“按设定”以外的选项时生效"
+
+msgid "Works with more than one repeat"
+msgstr "重复多于一次时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"
@@ -11977,6 +12001,12 @@ msgstr "{thing} 的 {control}"
 msgid "{count} More"
 msgstr "另外 {count} 个"
 
+msgid "{count} beat"
+msgstr "{count} 拍"
+
+msgid "{count} beats"
+msgstr "{count} 拍"
+
 msgid "{count} ticks, follows the tempo"
 msgstr "{count} 音位，随速度变化"
 
@@ -12188,6 +12218,10 @@ msgstr "{n} 个通道"
 msgid "{n} dropout"
 msgid_plural "{n} dropouts"
 msgstr[0] "中断 {n} 次"
+
+msgid "{n} echo"
+msgid_plural "{n} echoes"
+msgstr[0] "{n} 次回声"
 
 msgid "{n} file"
 msgid_plural "{n} files"

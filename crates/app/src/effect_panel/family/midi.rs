@@ -128,8 +128,15 @@ impl Sheet {
     }
 }
 
+/// "+12", "0" and "−12", with the long sign.
+pub(super) fn signed(value: i32) -> String {
+    match value {
+        0 => "0".into(),
+        _ => format!("{value:+}").replace('-', "−"),
+    }
+}
+
 /// What has become of one of sixteen notes.
-#[cfg(any(test, feature = "capture"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Cell {
     Sounds,
@@ -139,7 +146,6 @@ pub(super) enum Cell {
 }
 
 /// The small picture of a card: sixteen notes in two rows.
-#[cfg(any(test, feature = "capture"))]
 pub(super) fn cells(b: Rect, cells: &[Cell; 16], on: bool) -> Vec<Shape> {
     const STEP: f32 = 54. / 8.;
     let sheet = Sheet::new(b, (0., 0., 60., 36.), 60.);
