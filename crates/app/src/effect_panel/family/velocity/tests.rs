@@ -204,11 +204,35 @@ fn a_bar_at_a_limit_has_its_dot(cx: &mut TestAppContext) {
         own.pairs(State::Example)
             .iter()
             .enumerate()
-            .filter_map(|(n, pair)| pictures::limit_dot(n, *pair, [36, 90]).map(|_| n))
+            .filter_map(|(n, pair)| pictures::limit_dot(n, *pair).map(|_| n))
             .collect::<Vec<_>>()
     });
     // Of the strikes 106, 24, 118, 96, 31, 121 and 92.
     assert_eq!(dots, [0, 3, 6, 8, 9, 12, 15]);
+}
+
+#[gpui::test]
+fn changing_the_maximum_neither_removes_nor_adds_a_dot_to_an_old_bar(cx: &mut TestAppContext) {
+    let at = point(px(356.), px(pictures::velocity_y(90)));
+    let ring = drawing::ringed_spot(at, 2.5, 1.5, gpui::rgb(midi::PALE));
+    let outline = drawing::places(&ring[0]);
+    assert!(!outline.is_empty());
+    for (input, before, after, has_dot) in [(120, 90., 100., true), (90, 100., 90., false)] {
+        let mut desk = open(cx);
+        desk.set(&[(MAXIMUM, before)]);
+        play(&mut desk, 60, input, 0., 0.5);
+        desk.play_to(0.75);
+        desk.set(&[(MAXIMUM, after)]);
+        desk.with_shown(|own, shown| {
+            let state = own.state(shown.is_on);
+            assert_eq!(state, State::LastPlayed);
+            assert_eq!(own.pairs(state)[0].output, 90);
+            let plot = &own.pictures(shown, LAYOUT)[0];
+            let shapes = (plot.draw)(live::bounds(plot.at));
+            let drawn = shapes.iter().any(|shape| drawing::places(shape) == outline);
+            assert_eq!(drawn, has_dot, "Maximum changed from {before} to {after}");
+        });
+    }
 }
 
 #[gpui::test]
@@ -221,7 +245,7 @@ fn a_strike_outside_passes_through(cx: &mut TestAppContext) {
         for (n, pair) in own.pairs(State::Example).iter().enumerate() {
             assert!(!pair.inside);
             assert_eq!(pair.output, pair.input);
-            assert!(pictures::limit_dot(n, *pair, [1, 92]).is_none());
+            assert!(pictures::limit_dot(n, *pair).is_none());
         }
     });
     desk.set(&[(HIGH, 105.)]);
@@ -688,6 +712,7 @@ fn a_late_key_joins_the_newest_chord_in_pitch_order() {
                 input,
                 output,
                 inside: true,
+                at_limit: false,
             },
         );
     }

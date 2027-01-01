@@ -42,7 +42,7 @@ pub(super) fn curve_point(input: u8, output: u8) -> (f32, f32) {
 pub(super) fn plot(pairs: &[Pair], curve: Rc<[(u8, u8)]>, shown: &Shown) -> Picture {
     let on = shown.is_on;
     let heard = |id| number(shown.heard, id) as u8;
-    let limits = [heard(MINIMUM), heard(MAXIMUM)];
+    let limits = limits(shown.heard);
     let center = has_center(shown.heard).then(|| heard(CENTER));
     let mut of = vec![
         f64::from(limits[0]),
@@ -51,7 +51,15 @@ pub(super) fn plot(pairs: &[Pair], curve: Rc<[(u8, u8)]>, shown: &Shown) -> Pict
         pairs.len() as f64,
     ];
     for pair in pairs {
-        of.extend([pair.input, pair.output, u8::from(pair.inside)].map(f64::from));
+        of.extend(
+            [
+                pair.input,
+                pair.output,
+                u8::from(pair.inside),
+                u8::from(pair.at_limit),
+            ]
+            .map(f64::from),
+        );
     }
     of.extend(
         curve
@@ -78,7 +86,7 @@ pub(super) fn plot(pairs: &[Pair], curve: Rc<[(u8, u8)]>, shown: &Shown) -> Pict
             shapes.extend(center_axis(sheet, &curve, center));
             let dots = (KEPT - pairs.len()..)
                 .zip(&pairs)
-                .filter_map(|(n, &pair)| limit_dot(n, pair, limits));
+                .filter_map(|(n, &pair)| limit_dot(n, pair));
             shapes.extend(
                 dots.flat_map(|(x, y)| ringed_spot(sheet.at(x, y), 2.5, 1.5, signal(on, PALE))),
             );
@@ -161,9 +169,9 @@ pub(super) fn output_bar(n: usize, pair: Pair) -> Frame {
     (x, top, 10., FLOOR + 1. - top)
 }
 
-pub(super) fn limit_dot(n: usize, pair: Pair, limits: [u8; 2]) -> Option<(f32, f32)> {
+pub(super) fn limit_dot(n: usize, pair: Pair) -> Option<(f32, f32)> {
     let (x, top, wide, _) = output_bar(n, pair);
-    (pair.inside && limits.contains(&pair.output)).then_some((x + wide * 0.5, top))
+    pair.at_limit.then_some((x + wide * 0.5, top))
 }
 
 fn wedge(sheet: Sheet, path: &[(f32, f32)], on: bool) -> Option<Shape> {

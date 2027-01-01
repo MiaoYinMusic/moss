@@ -57,11 +57,16 @@ struct Pair {
     input: u8,
     output: u8,
     inside: bool,
+    at_limit: bool,
 }
 
 fn key_range(values: &BTreeMap<u16, f64>) -> std::ops::RangeInclusive<u8> {
     let [low, high] = RANGE.map(|id| number(values, id) as u8);
     low..=high
+}
+
+fn limits(values: &BTreeMap<u16, f64>) -> [u8; 2] {
+    [MINIMUM, MAXIMUM].map(|id| number(values, id) as u8)
 }
 
 fn example(heard: &BTreeMap<u16, f64>) -> Vec<Pair> {
@@ -71,6 +76,7 @@ fn example(heard: &BTreeMap<u16, f64>) -> Vec<Pair> {
     const OFFSETS: [i16; KEPT] = [-12, 0, 4, 7, -17, -5, 0, 12, -12, 4, 7, 16, -5, 0, 7, 19];
 
     let range = key_range(heard);
+    let limits = limits(heard);
     let (low, high) = (*range.start(), *range.end());
     let root = example_key(low, high);
     let tracks = number(heard, KEY_TRACK) != 0 && low <= high;
@@ -101,11 +107,13 @@ fn example(heard: &BTreeMap<u16, f64>) -> Vec<Pair> {
         .zip(played)
         .map(|(input, played)| {
             debug_assert_eq!((input.start, input.key), (played.start, played.key));
+            let inside = range.contains(&input.key);
             Pair {
                 key: input.key,
                 input: input.velocity,
                 output: played.velocity,
-                inside: range.contains(&input.key),
+                inside,
+                at_limit: inside && limits.contains(&played.velocity),
             }
         })
         .collect()
@@ -318,6 +326,7 @@ impl Alive for Velocity {
             self.heard = Some(news.heard.clone());
         }
         let range = key_range(news.heard);
+        let limits = limits(news.heard);
         let mut added = false;
         let is_new = self.strikes.hear_each(news, |strike, _| {
             let Some(out) = strike.out.first() else {
@@ -328,11 +337,13 @@ impl Alive for Velocity {
                 velocity,
                 tick,
             } = strike.note;
+            let inside = range.contains(&key);
             let pair = Pair {
                 key,
                 input: velocity,
                 output: out.velocity,
-                inside: range.contains(&key),
+                inside,
+                at_limit: inside && limits.contains(&out.velocity),
             };
             remember(&mut self.played, &mut self.group, tick, pair);
             added = true;
