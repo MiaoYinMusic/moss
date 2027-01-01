@@ -93,13 +93,9 @@ impl Touches {
             return Self::default();
         };
         let key = last.key;
-        let inputs = curve_inputs(heard, *last)
-            .into_iter()
-            .map(|input| (key, input));
-        let curve = Self::play(&chain, inputs, low..=high)
-            .into_iter()
-            .map(|pair| (pair.input, pair.output))
-            .collect();
+        let all = Self::play(&chain, (1..=127).map(|input| (key, input)), low..=high);
+        let all: Vec<_> = all.iter().map(|pair| (pair.input, pair.output)).collect();
+        let curve = smoothed(&all);
         Self { pairs, curve }
     }
 
@@ -147,23 +143,32 @@ impl Touches {
     }
 }
 
-fn curve_inputs(heard: &BTreeMap<u16, f64>, last: Pair) -> Vec<u8> {
-    // The results are whole numbers, so a line through all 127 points would look jagged.
-    let mut inputs: Vec<_> = (1..=127).step_by(6).collect();
-    if last.inside {
-        let at = |input| touch(heard, last.key, input);
-        let [min, max] = [MINIMUM, MAXIMUM].map(|id| number(heard, id) as u8);
-        // The engine's transfer is monotone. If it has a shelf, keep the corner.
-        if at(1) == min && at(127) > min {
-            inputs.extend((2..=127).find(|&v| at(v) > min).map(|v| v - 1));
+/// The points between which a straight line is at most one step beside what is played. A line
+/// through all of them would look jagged, because each is a whole number.
+fn smoothed(all: &[(u8, u8)]) -> Vec<(u8, u8)> {
+    const APART: usize = 6;
+    fn add(piece: &[(u8, u8)], points: &mut Vec<(u8, u8)>) {
+        let [(x0, y0), .., (x1, y1)] = *piece else {
+            return;
+        };
+        let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(f32::from);
+        let off = |&(x, y): &(u8, u8)| {
+            (y0 + (y1 - y0) * (f32::from(x) - x0) / (x1 - x0) - f32::from(y)).abs()
+        };
+        let far = (0..piece.len()).max_by(|&a, &b| off(&piece[a]).total_cmp(&off(&piece[b])));
+        match far.filter(|&far| off(&piece[far]) > 1.) {
+            Some(far) => {
+                add(&piece[..=far], points);
+                add(&piece[far..], points);
+            }
+            None => points.extend(piece.last()),
         }
-        if at(127) == max && at(1) < max {
-            inputs.extend((1..127).rev().find(|&v| at(v) < max).map(|v| v + 1));
-        }
-        inputs.sort_unstable();
-        inputs.dedup();
     }
-    inputs
+    let mut points = vec![all[0]];
+    for from in (0..all.len() - 1).step_by(APART) {
+        add(&all[from..=from + APART], &mut points);
+    }
+    points
 }
 
 #[derive(Default)]

@@ -104,7 +104,12 @@ fn the_pairs_and_the_curve_are_what_the_player_plays(cx: &mut TestAppContext) {
         .presets()
         .iter()
         .map(|preset| (preset.name.as_ref(), preset.to_sound().unwrap().knobs));
-    let settings: [(&str, &[(u16, f64)]); 5] = [
+    let settings: [(&str, &[(u16, f64)]); 7] = [
+        ("Curve 100", &[(CURVE, 100.)]),
+        (
+            "Curve -100",
+            &[(CURVE, -100.), (MINIMUM, 20.), (MAXIMUM, 99.)],
+        ),
         ("Key Track", &[(KEY_TRACK, -96.), (LOW, 55.), (HIGH, 72.)]),
         ("Crossed limits", &[(MINIMUM, 99.), (MAXIMUM, 33.)]),
         ("Fixed", &[(FIXED, 64.), (CURVE, 77.)]),
@@ -149,18 +154,18 @@ fn the_pairs_and_the_curve_are_what_the_player_plays(cx: &mut TestAppContext) {
 
         let key = keys[15];
         let outputs = sound(&mut desk.bench, (1..=127).map(|input| (key, input)));
-        let [min, max] = [MINIMUM, MAXIMUM].map(|id| desk.bench.values[&id] as u8);
-        let least = outputs.iter().rposition(|&value| value == min);
-        let most = outputs.iter().position(|&value| value == max);
-        let mut inputs: Vec<_> = (1..=127).step_by(6).collect();
-        inputs.extend([least, most].into_iter().flatten().map(|n| n as u8 + 1));
-        inputs.sort_unstable();
-        inputs.dedup();
-        assert_eq!(
-            curve.iter().map(|&(input, _)| input).collect::<Vec<_>>(),
-            inputs,
-            "{name}",
+        assert!(
+            curve.len() < 64,
+            "{name}: each whole number would be a step"
         );
+        for (input, &output) in (1_u8..).zip(&outputs) {
+            let next = curve.partition_point(|&(x, _)| x < input).max(1);
+            let [(x0, y0), (x1, y1)] =
+                [curve[next - 1], curve[next]].map(|(x, y)| (f32::from(x), f32::from(y)));
+            let drawn = y0 + (y1 - y0) * (f32::from(input) - x0) / (x1 - x0);
+            let off = (drawn - f32::from(output)).abs();
+            assert!(off <= 1., "{name}, input {input}: {drawn} for {output}");
+        }
         for (input, output) in curve {
             assert_eq!(
                 output,
