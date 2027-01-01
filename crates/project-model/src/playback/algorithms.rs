@@ -1,9 +1,9 @@
-//! With which algorithm Moss plays one of its effects and instruments now. It is a part of what a
-//! print and a frozen track are known by.
+//! With which algorithm Moss plays a device or a recording now. It is a part of what a print
+//! and a frozen track are known by.
 
 use crate::{Automated, Device, Project, Slot};
 
-/// For what a device is hashed.
+/// For what a sound is hashed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hashed {
     /// For what is heard now. So it has the number of the algorithm.
@@ -20,6 +20,9 @@ pub(super) enum Hashed {
 
 /// The types of the bands of a new EQ: low cut, low shelf, bells, high shelf and high cut.
 pub(super) const EQ_TYPES: [f64; 8] = [3., 1., 0., 0., 0., 0., 2., 4.];
+
+/// Since 0.2.15, Slicing cuts at the start of an attack so the rise moves with the hit.
+pub(super) const SLICING_ALGORITHM: &[u8] = b"moss slicing 2";
 
 /// Goes up whenever the same knobs sound different, or two people would take each other's
 /// files for their own sound. `None` as long as an effect plays what 0.2.13 has played with
