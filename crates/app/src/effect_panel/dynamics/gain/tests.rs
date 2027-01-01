@@ -339,9 +339,16 @@ fn the_highest_are_not_those_of_the_device_before(cx: &mut TestAppContext) {
 #[test]
 fn a_pull_at_a_tip_goes_only_one_way() {
     // With the last one, a line comes to the ground at 200 %.
-    let sides = [(0., 0.), (-6., 0.), (0., -6.), (0., -20. * 4_f64.log10())];
+    // With the third one, a closed fan with one side turned over is beside the ground.
+    let sides = [
+        (0., 0.),
+        (-6., 0.),
+        (-12., 6.),
+        (0., -6.),
+        (0., -20. * 4_f64.log10()),
+    ];
     for bits in 0..8 {
-        for balance in [-80., -200. / 3., -50., 0., 50., 200. / 3., 80.] {
+        for balance in [-80., -200. / 3., -50., -10., 0., 10., 50., 200. / 3., 80.] {
             for (mid, side) in sides {
                 for width in [0., 40., 100., 150., 180., 200.] {
                     let values = values(
@@ -379,7 +386,7 @@ fn a_pull_at_a_tip_goes_only_one_way() {
                                 let now = tips(&with(&values, &[(WIDTH, width)]));
                                 f64::from((now[line].unwrap().x - px(CENTER)) / px(TIP))
                             };
-                            let is_other = are_one(ends) && (end_at(1., i) - from) * way < 0.;
+                            let is_other = are_one(ends) && (end_at(0.1, i) - from) * way < 0.;
                             let line = if is_other { 1 - i } else { i };
                             let drawn: Vec<_> = pull.iter().map(|&w| end_at(w, line)).collect();
                             for (n, two) in drawn.windows(2).enumerate() {
