@@ -1,7 +1,8 @@
 //! Flex markers through the offline engine and through a bounce.
 
 use moss_media_files::Sound;
-use moss_project_model::{Bpm, ClipId, FlexMode, FlexPoint, UndoScope};
+use moss_project_model::{Bpm, ClipId, FlexMode, FlexPoint, Loop, NewRecording, Onset, UndoScope};
+use moss_time_stretch::Transient;
 
 use super::*;
 
@@ -163,6 +164,154 @@ fn a_bounce_at_another_tempo_has_the_hit_where_the_markers_say() {
     assert!(attack(&heard, 60_000).abs_diff(64_000) < 250);
 }
 
+#[test]
+fn a_slower_song_keeps_the_attacks_of_a_sliced_loop_whole() {
+    const MS: usize = 48;
+    const SPEED: f64 = 0.95;
+    let mut rig = Rig::new("Anna");
+    let starts = [12_000, 24_000, 36_000];
+    let (clip, _) = rig.import_growing_hits(&starts);
+    let track = rig.project().clip(clip).unwrap().track;
+    let path = rig.folder().join("Growing Hits.wav");
+    let source = Sound::load(path, SAMPLE_RATE, |_| true).unwrap().samples;
+    rig.edit(|e| {
+        e.set_track_flex(track, Some(FlexMode::Slicing))?;
+        e.set_follow_tempo(&[clip], true)?;
+        e.loop_clips(&[clip], Loop::Until(5 * TICKS_PER_QUARTER))?;
+        e.set_bpm(Bpm::new(120. * SPEED).unwrap())
+    })
+    .unwrap();
+    let heard = bounce_to_wav(&mut rig, "Slower.wav");
+    let onset = |samples: &[f32]| {
+        samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|pair| peak(pair) > 1e-6)
+            .expect("there is an attack")
+    };
+    for pass in [0, source.len() / 2] {
+        for start in starts {
+            let expected = ((pass + start) as f64 / SPEED).round() as usize;
+            let before = expected - 30 * MS;
+            let input = &source[2 * start..2 * (start + 30 * MS)];
+            let first = onset(&heard[2 * before..2 * (expected + 2 * MS)]);
+            let at = before + first - onset(input);
+            assert!(at.abs_diff(expected) <= MS, "{at} vs {expected}");
+            assert_eq!(
+                difference(input, &heard[2 * at..2 * at + input.len()]),
+                0.,
+                "attack at {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_marker_of_an_older_moss_holds_its_hit_and_its_attack() {
+    const MS: usize = 48;
+    let mut rig = Rig::new("Anna");
+    let starts = [12_000, 24_000 - 20 * MS, 36_000];
+    let (clip, analysis) = rig.import_growing_hits(&starts);
+    let source = rig.project().clip(clip).unwrap().source;
+    let file = rig.project().recording(source).unwrap().file;
+    let path = rig.folder().join("Growing Hits.wav");
+    let input = Sound::load(path, SAMPLE_RATE, |_| true).unwrap().samples;
+    let grid = TICKS_PER_QUARTER / 2;
+    let old_hits: Vec<_> = analysis
+        .transients
+        .iter()
+        .map(|hit| hit.loudest as i64)
+        .collect();
+    rig.edit(|e| e.quantize_recording(clip, &old_hits, grid, FlexMode::Slicing))
+        .unwrap();
+    let saved = rig.project().flex(source);
+    let frame = old_hits[1];
+    let moved = FlexPoint::new(frame, 24_000);
+    assert!(moved.heard_at > moved.frame);
+    assert!(saved.points().contains(&moved));
+
+    rig.open();
+    assert_eq!(rig.project().flex(source), saved);
+    rig.until("the reopened recording is analysed", |s| {
+        s.analysis(file).is_some()
+    });
+    let found = rig.analysis(file).unwrap();
+    let region = rig.project().clip(clip).unwrap();
+    let hits: Vec<_> = found
+        .hits_for(rig.project(), region)
+        .map(|(frame, _)| frame)
+        .collect();
+    assert!(hits[1] < frame, "the new hit is in front of the old marker");
+    rig.edit(|e| e.quantize_recording(clip, &hits, grid, FlexMode::Slicing))
+        .unwrap();
+    assert_eq!(rig.project().flex(source), saved);
+
+    let heard = bounce_to_wav(&mut rig, "Moved.wav");
+    let start = starts[1];
+    let lead = frame as usize - start;
+    let at = moved.heard_at as usize - lead;
+    let attack = &input[2 * start..2 * (start + 30 * MS)];
+    assert_eq!(
+        difference(attack, &heard[2 * at..2 * at + attack.len()]),
+        0.
+    );
+}
+
+/// Then the markers stay, and the regions play other parts of the file.
+#[test]
+fn with_flex_off_a_hit_counts_on_the_side_of_a_cut_where_it_is_heard() {
+    let mut rig = Rig::new("Anna");
+    let found = |hits: &[(u64, u64)]| Analysis {
+        transients: (hits.iter())
+            .map(|&(frame, loudest)| Transient {
+                frame,
+                loudest,
+                strength: 1.,
+            })
+            .collect(),
+        mode: FlexMode::Slicing,
+    };
+    let pieces = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Beat", None)?;
+            let recording = NewRecording {
+                file: FileHash([7; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            let clip = e.add_recording(track, recording, 0, 0, "Beat")?;
+            e.set_track_flex(track, Some(FlexMode::Slicing))?;
+            e.flex(clip, &[FlexPoint::new(9_600, 10_000)], "Move")?;
+            let pieces = e.slice_clip(clip, &[9_600])?;
+            e.set_track_flex(track, None)?;
+            Ok(pieces)
+        })
+        .unwrap();
+    let project = rig.project();
+    let heard = |piece: usize, analysis: &Analysis| {
+        let clip = project.clip(pieces[piece]).unwrap();
+        let hits: Vec<_> = analysis.hits_for(project, clip).collect();
+        let heard = project.audible_onsets(clip, &hits);
+        let frame = |onset: &Onset| onset.at * 24_000. / TICKS_PER_QUARTER as f64;
+        let frames = heard.iter().map(|onset| frame(onset).round() as i64);
+        frames.collect::<Vec<_>>()
+    };
+    let (first, _) = project
+        .flex_edges(project.clip(pieces[1]).unwrap())
+        .unwrap();
+    assert_eq!((first.frame, first.heard_at), (9_600, 10_000));
+    let cut_through = found(&[(9_800, 10_100)]);
+    assert!(heard(0, &cut_through).is_empty());
+    assert_eq!(heard(1, &cut_through), [10_100]);
+    // Behind the marker and in front of the cut.
+    let whole = found(&[(9_700, 9_900)]);
+    assert_eq!(heard(0, &whole), [9_700]);
+    assert!(heard(1, &whole).is_empty());
+}
+
 // Eight hits per second. Every nth hit comes a little early, so quantizing
 // gives that piece its own map. Use the actual detector and editor here.
 fn sliced_drums(seconds: usize, every: usize) {
@@ -301,7 +450,7 @@ fn five_hundred_held_region_gains() {
     eprintln!("the edit of 500 gains: {:?}", start.elapsed());
 }
 
-use moss_project_model::{Loop, PitchEdit, PitchScale};
+use moss_project_model::{PitchEdit, PitchScale};
 
 fn voice(rig: &mut Rig, seconds: usize) -> (TrackId, ClipId, FileHash, SourceId) {
     let path = rig.folder().join("Solo.wav");
@@ -333,11 +482,11 @@ fn voice(rig: &mut Rig, seconds: usize) -> (TrackId, ClipId, FileHash, SourceId)
     (c.track, c.id, file, c.source)
 }
 
-fn bounce_voice(rig: &mut Rig, name: &str) -> Arc<[f32]> {
+fn bounce_to_wav(rig: &mut Rig, name: &str) -> Arc<[f32]> {
     let path = rig.folder().join(name);
     rig.bounce(&path, BounceRange::Song, Format::Float32)
         .unwrap();
-    rig.until("the tuned bounce", |s| s.jobs().is_empty());
+    rig.until("the bounce", |s| s.jobs().is_empty());
     Sound::load(path, SAMPLE_RATE, |_| true).unwrap().samples
 }
 
@@ -348,7 +497,7 @@ fn pitch_correction_moves_one_note_and_survives_the_song_clock() {
     let before = rig.pitches(file).unwrap();
     assert_eq!(before.notes.len(), 2);
     assert!(before.notes[0].level < 0);
-    let dry = bounce_voice(&mut rig, "Dry.wav");
+    let dry = bounce_to_wav(&mut rig, "Dry.wav");
     let scale = PitchScale {
         root: 0,
         intervals: PitchScale::MAJOR,
@@ -364,7 +513,7 @@ fn pitch_correction_moves_one_note_and_survives_the_song_clock() {
     assert_ne!(raw, tuned);
     assert_eq!(tuned.pitch.version, before.version);
     assert_eq!(rig.pitches_for(source).unwrap().notes[0].cents(), 6200);
-    let wet = bounce_voice(&mut rig, "Wet.wav");
+    let wet = bounce_to_wav(&mut rig, "Wet.wav");
     let heard = moss_time_stretch::pitch(&wet, |_| true).unwrap();
     assert!(
         (heard.notes[0].cents - 6200.).abs() < 5.,
@@ -373,7 +522,7 @@ fn pitch_correction_moves_one_note_and_survives_the_song_clock() {
     );
     assert_eq!(dry[96000..], wet[96000..]);
     rig.edit(|e| e.set_region_reverse(&[clip], true)).unwrap();
-    let reversed = bounce_voice(&mut rig, "Back.wav");
+    let reversed = bounce_to_wav(&mut rig, "Back.wav");
     assert_eq!(reversed[20000], wet[192000 - 20002]);
     rig.edit(|e| {
         e.set_region_reverse(&[clip], false)?;
@@ -382,7 +531,7 @@ fn pitch_correction_moves_one_note_and_survives_the_song_clock() {
         e.set_bpm(Bpm::new(100.).unwrap())
     })
     .unwrap();
-    let slower = bounce_voice(&mut rig, "Again.wav");
+    let slower = bounce_to_wav(&mut rig, "Again.wav");
     assert!(slower.len() >= 2 * 230400);
     assert_eq!(slower[24000..72000], slower[230400 + 24000..230400 + 72000]);
     rig.edit(|e| {
@@ -394,7 +543,7 @@ fn pitch_correction_moves_one_note_and_survives_the_song_clock() {
     let whole = key(&rig);
     assert!(whole.pitch.notes.is_empty());
     assert_eq!((whole.pitch.transpose, whole.pitch.fine_tune), (3, 25));
-    let up = bounce_voice(&mut rig, "Transpose.wav");
+    let up = bounce_to_wav(&mut rig, "Transpose.wav");
     let found = moss_time_stretch::pitch(&up[..115200], |_| true).unwrap();
     assert!(
         (found.notes[0].cents - 6460.).abs() < 12.,
@@ -457,8 +606,8 @@ fn two_people_edit_one_pitch_note_and_bounce_identically() {
             (n.shift, n.gain) == (100, -60)
         })
     });
-    let a = bounce_voice(&mut anna, "Anna.wav");
-    let b = bounce_voice(&mut ben, "Ben.wav");
+    let a = bounce_to_wav(&mut anna, "Anna.wav");
+    let b = bounce_to_wav(&mut ben, "Ben.wav");
     assert!(peak(&a) > 0.1);
     assert_eq!(difference(&a, &b), 0.);
     assert_eq!(a.len(), b.len());
@@ -525,7 +674,7 @@ fn export_and_bounce_in_place_bake_pitch_and_fades_once() {
     .unwrap();
     rig.until("normalize tuned voice", |s| s.jobs().is_empty());
     rig.take_levels().remove(0).1.unwrap();
-    let mix = bounce_voice(&mut rig, "Mix.wav");
+    let mix = bounce_to_wav(&mut rig, "Mix.wav");
     rig.take_finished();
     let folder = rig.folder().join("Export");
     std::fs::create_dir(&folder).unwrap();
@@ -556,7 +705,7 @@ fn export_and_bounce_in_place_bake_pitch_and_fades_once() {
     let baked = result.regions[0];
     assert_eq!(rig.project().clip(baked).unwrap().transpose, 0);
     assert_eq!(rig.project().clip(baked).unwrap().fine_tune, 0);
-    let after = bounce_voice(&mut rig, "Baked.wav");
+    let after = bounce_to_wav(&mut rig, "Baked.wav");
     assert!(difference(&after, &mix) < 1e-5);
 }
 

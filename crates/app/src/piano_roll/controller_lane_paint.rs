@@ -32,16 +32,7 @@ impl PianoRoll {
     pub(super) fn toggle_strip(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
         self.leave_strip();
-        let old = f32::from(self.areas.lanes.size.height);
         self.strip.is_open = !self.strip.is_open;
-        let by = match self.strip.is_open {
-            true => -self.strip.height,
-            false => self.areas.strip.size.height.into(),
-        };
-        // What is in the middle stays there.
-        let mut extent = self.extent();
-        extent.height = old + by;
-        self.viewport.pan(0.0, by / 2.0, extent);
         cx.notify();
     }
 

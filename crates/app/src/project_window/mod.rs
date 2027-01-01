@@ -2128,7 +2128,7 @@ impl ProjectWindow {
                     )
                     .child(self.mixing.mixer.clone().cached(full)),
             })
-            .child(edge)
+            .child(widgets::findable(edge, "splitter", ""))
     }
 
     fn drag_splitter(&mut self, y: Option<Pixels>, room: Pixels, cx: &mut Context<Self>) {

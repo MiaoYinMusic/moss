@@ -2,6 +2,7 @@
 
 use super::zoom::{NONE, OPTION as ALT, cursor_style, zoom_tool};
 use super::*;
+use crate::timeline::viewport::TRACK_HEIGHT;
 
 /// How far the pointer is from the place of the press.
 fn way(right: f32, down: f32) -> Point<Pixels> {
@@ -112,7 +113,7 @@ fn the_way_back_leads_to_the_first_view_also_from_a_limit(cx: &mut TestAppContex
     r.hold(at, ALT);
     for (down, level) in [(5_000.0, 1.0), (-5_000.0, 0.0)] {
         r.move_to(at + way(0.0, down), ALT);
-        let levels = r.view().zoom_levels();
+        let levels = r.view().zoom_levels(TRACK_HEIGHT);
         assert!((levels.horizontal - level).abs() < 1e-3);
         r.move_to(at + way(0.0, 2.0), ALT);
         assert_eq!(r.view(), before);

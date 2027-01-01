@@ -69,6 +69,7 @@ Keys named in the Result column are Mac keys. The Windows and Linux column cover
 | Tracks area | ⌘G / backtick | Ctrl+G / backtick | Toggle Snap to Grid / Catch Playhead Position. Snap offers Smart, Bar, Beat and Division |
 | Tracks area | Z | Same | Fit the selection or show everything if nothing is selected. Press again to restore the view |
 | Tracks area and Piano Roll | ⌘→ / ⌘← or ⌘+ / ⌘−, ⌘↓ / ⌘↑ | Ctrl+Right / Ctrl+Left or Ctrl++ / Ctrl+−, Ctrl+Down / Ctrl+Up | Zoom in / out horizontally, in / out vertically |
+| Tracks area and Piano Roll | Drag the two sliders at the right end of the toolbar | Same | Zoom vertically / horizontally. The selected region or note stays in its place if it is in view. As the Piano Roll toolbar narrows, it hides the sliders first, then moves Q-Swing, Q-Strength and Q-Range into the Quantize menu |
 | Tracks area, Piano Roll and Audio Editor | ⌃⌥-scroll or pinch | Ctrl-scroll or pinch | Zoom horizontally around the pointer |
 | Tracks area, Piano Roll and Audio Editor | ⌥-drag down / up on the bar numbers in the ruler | Alt-drag down / up on the bar numbers in the ruler | Zoom in / out horizontally around the place where you pressed. The playhead goes there. Esc brings back the earlier view |
 | Tracks area, Piano Roll and Audio Editor | ⌃⌥-drag around an area / ⌃⌥-click | Ctrl+Alt-drag around an area / Ctrl+Alt-click | The Zoom tool. Fill the view with the area / go back one zoom. In the Tracks area and the Audio Editor, the click also takes back what Z did. It works on regions and notes, too, and changes nothing in the project. A flat area zooms only horizontally and a narrow one only vertically. The Audio Editor zooms only horizontally |
@@ -192,6 +193,8 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 
 ## Piano Roll and Musical Typing
 
+The Piano Roll shows all notes of the region, and they become larger when you make its pane higher or wider. Once you zoom or scroll, your view stays. Zooming only horizontally leaves the height of the keys to Moss, and the other way round. However far you zoom out, the keys reach the bottom of the pane.
+
 | Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |
 | Software instrument track | Double-click empty space / the middle of a region | Same | Create a one-bar MIDI region / open the Piano Roll |
@@ -309,7 +312,7 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Flex Pitch | Scissors, ⌘J, Delete | Scissors, Ctrl+J, Delete | Split, join or reset selected notes. Right-click to correct pitch, restore original pitch, remove vibrato or convert to MIDI |
 | Flex Pitch | Scale Quantize, Pitch Correction | Same | Choose a root and scale. Pull notes toward the nearest scale tone at 0–100% strength |
 | Audio | Region inspector → Transpose, Fine Tune | Same | Transpose the whole region by ±24 semitones and fine-tune by ±100 cents, even with Flex off |
-| Audio | Double-click a region’s middle or select it and press E | Same | Open the Audio Editor with every region on that track. Dotted lines mark detected transients. A stereo recording shows the left channel above the right one. One waveform stands for both if they sound the same, if the editor is low or in Flex Pitch |
+| Audio | Double-click a region’s middle or select it and press E | Same | Open the Audio Editor with every region on that track. Dotted lines mark the start of each detected transient. A stereo recording shows the left channel above the right one. One waveform stands for both if they sound the same, if the editor is low or in Flex Pitch |
 | Audio Editor | Click or drag in the upper half of the waveform | Same | First turn on Flex Time and select only this region. Then a click in its first pass adds a flex marker at the pointer, or on the transient under the pointer if there is one. Drag to stretch or compress audio on both sides up to the next marker or region edge |
 | Audio Editor | Click or drag in the lower half of the waveform | Same | With the same settings, add up to three markers. One goes at the pointer. On each side, Moss anchors the nearest transient before the next marker or region edge, if one exists |
 | Audio Editor | Double-click a marker or click it and press ⌫ | Double-click a marker or click it and press Del | Delete the marker |
