@@ -529,7 +529,8 @@ fn a_locked_microphone_follows_the_take_only_with_groups_on() {
         why.to_string().ends_with("is frozen. Unfreeze it first."),
         "{why}"
     );
-    assert!(rig.auditioned_take().is_none());
+    // The one that is heard already goes on.
+    assert!(rig.auditioned_take().is_some());
     rig.set_groups_active(false);
     rig.unfreeze_track(other).unwrap();
 
