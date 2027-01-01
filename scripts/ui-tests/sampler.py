@@ -1,6 +1,7 @@
 """Trim, loop and slice a sample in the Sampler.
 Anna drops a sample on it and pulls the loop while she holds a note: one hears the loop that is in
-her hand, and Ben gets it when she lets go. Then she cuts the sample into slices.
+her hand, and Ben gets it when she lets go. Then she cuts the sample into slices, and lays the
+slices on keys and velocities on the page Mapping.
 
 scripts/ui-tests/run-two-windows.sh target/sampler scripts/ui-tests/sampler.py
 """
@@ -199,3 +200,36 @@ before = agree()
 anna.do("click #effect-close", "click #instrument-slot", "wait-for #learn-key", "wait-idle",
         "shot 9-again.png")
 assert agree() == before
+
+print("10 On the page Mapping she pulls a zone, types its numbers and removes it.")
+
+
+def zones(state):
+    """The root, and then keys, velocities and gain of each zone."""
+    return [(int(root), *map(int, rest[:4]), float(rest[4])) for root, *rest in re.findall(
+        r"^    zone \S+ key (\d+) .*\n(?:    loop .*\n)?"
+        r"    on keys (\d+)\.\.(\d+) velocities (\d+)\.\.(\d+) gain (\S+) ", state, re.M)]
+
+
+anna.do("click #tab-2040-0", "wait-idle", "click #Page-1", "wait-for #mapping-map", "wait-idle")
+before = zones(agree())
+assert len(before) == 5, before
+anna.do("drag #mapping-grip-60122 #mapping-grip-60122+0,60", "wait-idle", "shot 10-pulled.png")
+pulled = zones(agree())
+changed = [n for n, (new, old) in enumerate(zip(pulled, before)) if new != old]
+assert len(changed) == 1, pulled
+mine = changed[0]
+assert 100 < pulled[mine][4] < 127 and pulled[mine][:4] == before[mine][:4], pulled
+anna.do("double #knob-60124", "key cmd-a", "type -6", "key enter", "wait-idle",
+        "double #knob-60118", "key cmd-a", "type C3", "key enter", "wait-idle")
+typed = zones(agree())
+assert typed[mine] == (60, *pulled[mine][1:5], -6), typed
+ben.do("click #Page-1", "wait-idle", "shot 10-ben.png")
+anna.do("click #mapping-remove-zone", "wait-idle")
+assert zones(agree()) == typed[:mine] + typed[mine + 1:]
+anna.do("key cmd-z", "wait-idle")
+assert zones(agree()) == typed
+anna.do("click #mapping-map", 'click "Map from C1"', "wait-idle", "shot 10-from-c1.png")
+mapped = zones(agree())
+assert sorted(zone[:3] for zone in mapped) == [(key, key, key) for key in range(36, 41)], mapped
+anna.do("click #Page-2", "wait-idle", "shot 10-modulation.png")
