@@ -435,6 +435,12 @@ fn arrows(panel: &Panel, map: Map, right: f32, cx: &Context<Panel>) -> Vec<Div> 
 }
 
 fn choose(panel: &mut Panel, id: ZoneId, cx: &mut Context<Panel>) {
+    // One of its recordings can be open already.
+    let is_open = |turn: &ZoneView| Some(turn.id.raw()) == panel.open.chosen;
+    let mut turns = panel.data.turns.iter();
+    if turns.any(|turn| is_open(turn) && turn.turn_of == Some(id)) {
+        return;
+    }
     if panel.data.zones.iter().any(|view| view.id == id) && panel.open.chosen != Some(id.raw()) {
         panel.show(
             Open {
@@ -620,7 +626,7 @@ fn sides(map: Map, chosen: PlacedZone) -> Vec<Grip> {
     };
     let center = |at, w, h| Rect::centered_at(at, size(px(w), px(h)));
     let across = ((w - 6.) * 0.5).clamp(2., 10.);
-    let up = ((h - 6.) * 0.5).clamp(2., 10.);
+    let up = ((h - 6.) * 0.5).clamp(0., 10.);
     let offset = if w < 30. {
         (h / 2. - 7.).clamp(0., 24.)
     } else {

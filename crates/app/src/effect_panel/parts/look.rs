@@ -338,7 +338,8 @@ fn grip(
         .children(bars);
     let tip = grip_tip(params, &pull);
     let target = div().absolute().left(x).top(y).w(width).h(height);
-    target.child(params.handle(face, pull.says(tip)).occlude())
+    let handle = params.handle(face, pull.says(tip));
+    target.child(handle.block_mouse_except_scroll())
 }
 
 pub(in crate::effect_panel) fn divider() -> Div {

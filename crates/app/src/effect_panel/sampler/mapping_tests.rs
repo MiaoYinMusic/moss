@@ -241,8 +241,7 @@ fn a_hundred_and_twenty_eight_zones_rest(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keyboard_scrolls_one_octave_and_reveals_the_chosen_zone(cx: &mut TestAppContext) {
     let (stand, cx) = open_map(cx, LARGE, many, 37);
-    let wheel = |cx: &mut VisualTestContext, delta, modifiers| {
-        let position = zone_at(cx, 50).center();
+    let wheel_at = |cx: &mut VisualTestContext, position, delta, modifiers| {
         cx.simulate_event(ScrollEvent {
             position,
             delta: gpui::ScrollDelta::Pixels(delta),
@@ -250,6 +249,10 @@ fn the_keyboard_scrolls_one_octave_and_reveals_the_chosen_zone(cx: &mut TestAppC
             ..ScrollEvent::default()
         });
         paint(cx);
+    };
+    let wheel = |cx: &mut VisualTestContext, delta, modifiers| {
+        let position = zone_at(cx, 50).center();
+        wheel_at(cx, position, delta, modifiers);
     };
     assert!(place(cx, "mapping-earlier").is_some());
     assert!(place(cx, "mapping-later").is_some());
@@ -264,6 +267,17 @@ fn the_keyboard_scrolls_one_octave_and_reveals_the_chosen_zone(cx: &mut TestAppC
         },
     );
     assert_eq!(map_keys(&stand, cx).from, 36);
+    // A grip leaves the way that it does not use to the keyboard.
+    for (way, from) in [(-20., 48), (20., 36)] {
+        let grip = zone_at(cx, 50).center();
+        cx.simulate_click(grip, Modifiers::none());
+        paint(cx);
+        let grip = center(cx, "mapping-grip-60121");
+        stand.told();
+        wheel_at(cx, grip, point(px(way), px(0.)), Modifiers::none());
+        assert_eq!(map_keys(&stand, cx).from, from);
+        assert!(stand.told().is_empty());
+    }
     let earlier = center(cx, "mapping-earlier");
     cx.simulate_click(earlier, Modifiers::none());
     paint(cx);
@@ -273,6 +287,32 @@ fn the_keyboard_scrolls_one_octave_and_reveals_the_chosen_zone(cx: &mut TestAppC
     assert_eq!((keys.from, keys.count), (72, 56));
     assert!(place(cx, "mapping-later").is_none());
     assert!(zone_at(cx, 128).size.width > px(1.));
+}
+
+#[gpui::test]
+fn a_zone_as_small_as_can_be_still_has_a_body(cx: &mut TestAppContext) {
+    fn small(data: &mut PanelData) {
+        example::kit(data);
+        data.zones[2].zone.velocities = (64, 64);
+    }
+    let (stand, cx) = open_map(cx, LARGE, small, 3);
+    let at = zone_at(cx, 3).center();
+    let end = pull(cx, at, (14., 0.));
+    let zone = seen(&stand, cx);
+    assert_eq!((zone.keys, zone.velocities), ((39, 39), (64, 64)));
+    let_go(cx, end);
+}
+
+#[gpui::test]
+fn a_zone_in_the_hand_keeps_the_recording_that_was_open(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(cx, LARGE, example::piano, 17);
+    let at = zone_at(cx, 8).center();
+    let end = pull(cx, at, (14., 0.));
+    let_go(cx, end);
+    assert_eq!(stand.open(cx).chosen, Some(17));
+    let other = zone_at(cx, 9).center();
+    cx.simulate_click(other, Modifiers::none());
+    assert_eq!(stand.open(cx).chosen, Some(9));
 }
 
 #[test]

@@ -99,10 +99,8 @@ pub(super) struct Columns {
 impl Columns {
     fn of(&self, into: &mut Vec<f64>) {
         into.extend(
-            self.file
-                .0
-                .chunks_exact(4)
-                .map(|bytes| f64::from(u32::from_le_bytes(bytes.try_into().expect("four bytes")))),
+            (self.file.0.as_chunks::<4>().0.iter())
+                .map(|bytes| f64::from(u32::from_le_bytes(*bytes))),
         );
         let wide = |n: u64| [f64::from(n as u32), f64::from((n >> 32) as u32)];
         into.extend(wide(Arc::as_ptr(&self.peaks) as usize as u64));
@@ -126,7 +124,11 @@ impl Waves {
             ..
         } = view.zone;
         let ends = (start, end);
-        let count = (wide.round() as usize).max(2);
+        let end = (end as usize).min(peaks.frames());
+        let start = (start as usize).min(end);
+        let length = end - start;
+        // A short sample has fewer blocks than columns, and one of them over many is a step.
+        let count = (wide.round() as usize).min(length / peaks.block(0)).max(2);
         let mut all = self.0.borrow_mut();
         if let Some(known) = all.get(&view.id)
             && known.file == file
@@ -137,9 +139,6 @@ impl Waves {
         {
             return Some(known.clone());
         }
-        let end = (end as usize).min(peaks.frames());
-        let start = (start as usize).min(end);
-        let length = end - start;
         let level = peaks.level_for(length / count / 4);
         // No block over the end, because the next hit of the same file may begin there.
         let block = peaks.block(level);
@@ -604,6 +603,7 @@ pub(super) fn words(shown: &Shown, view: &View, layout: Layout) -> Vec<(Frame, D
     all.extend(TICKS.map(|v| {
         let text = div()
             .text_size(px(11.))
+            .line_height(px(14.))
             .text_color(rgb(DIM))
             .text_right()
             .child(v.to_string());

@@ -731,14 +731,15 @@ impl Parameters {
     }
 
     fn wheel(&mut self, id: u16, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        if self.held(id) {
-            return;
-        }
         let p = self.parameter(id);
         let dy = crate::vertical_wheel(e.delta.pixel_delta(px(12.)), e.modifiers)
             * self.direction(id) as f32;
-        if dy == px(0.) || p.kind == Kind::Switch {
+        // Sideways it is for what lies behind the knob.
+        if dy == px(0.) {
+            return;
+        }
+        cx.stop_propagation();
+        if self.held(id) || p.kind == Kind::Switch {
             return;
         }
         let value = self.value(id);
