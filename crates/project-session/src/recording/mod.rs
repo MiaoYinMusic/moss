@@ -47,8 +47,8 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    Change, ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project,
-    Ticks, TrackId, TrackKind, UndoScope, project_file,
+    Change, ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio,
+    Project, Ticks, TrackId, TrackKind, UndoScope, project_file,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview, TestedInput};
@@ -1798,7 +1798,12 @@ impl Recording {
                 .iter()
                 .map(|take| take.path.clone())
                 .collect(),
-            diaries: self.finishing.notes.iter().map(NoteTake::diary_copy).collect(),
+            diaries: self
+                .finishing
+                .notes
+                .iter()
+                .map(NoteTake::diary_copy)
+                .collect(),
         }
     }
 
@@ -1945,7 +1950,10 @@ impl Recording {
         self.written.extend(self.copies.finish(core, for_edits));
     }
 
-    pub(crate) fn check_copies_before_moving(&mut self, core: &mut Core) -> Result<(), SessionError> {
+    pub(crate) fn check_copies_before_moving(
+        &mut self,
+        core: &mut Core,
+    ) -> Result<(), SessionError> {
         self.written.extend(self.copies.poll_flush(core));
         if self.copies.is_flushing() {
             return Err(SessionError::say(
@@ -2022,7 +2030,10 @@ impl RecoveryCopy {
         {
             project_file::if_possible(project_file::sync_folder(&folder))?;
         }
-        Ok(CopiedRecovery { interrupted, diaries })
+        Ok(CopiedRecovery {
+            interrupted,
+            diaries,
+        })
     }
 }
 

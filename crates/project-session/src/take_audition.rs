@@ -380,8 +380,8 @@ impl Session {
         self.core.audition = Some(run);
         let moved = self.core.jumps != run.jumps;
         let from_rest = run.rest.is_some();
-        let changed_transport = from_rest == self.transport().playing
-            || moved && (from_rest || !run.info.is_held);
+        let changed_transport =
+            from_rest == self.transport().playing || moved && (from_rest || !run.info.is_held);
         if changed_transport {
             return self.end_audition();
         }
@@ -462,7 +462,9 @@ impl Session {
     }
 
     fn start_when_ready(&mut self, run: TakeAudition) -> Result<(), SessionError> {
-        let needs = self.planner.audition_needs(run.place.0, run.info.range, None);
+        let needs = self
+            .planner
+            .audition_needs(run.place.0, run.info.range, None);
         if !self.sounds.is_settled(&needs)? {
             return self.check_wait(run);
         }

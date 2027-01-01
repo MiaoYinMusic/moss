@@ -338,8 +338,7 @@ impl TemplateCopy {
     /// How many files of the others have not arrived yet, and would be silent for good. Reads
     /// the folder: do not ask in every frame.
     pub fn missing(&self) -> usize {
-        self.check_missing()()
-            .map_or(self.awaited.len(), |files| files.len())
+        self.check_missing()().map_or(self.awaited.len(), |files| files.len())
     }
 
     /// Reads the source folder on a worker to find the files the template still waits for.
@@ -586,7 +585,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(written, Some(rock.clone()));
-        assert!(Store::open(rock.path.join("files")).unwrap().contains(&settings));
+        assert!(
+            Store::open(rock.path.join("files"))
+                .unwrap()
+                .contains(&settings)
+        );
         assert!(!source.exists());
     }
 

@@ -659,7 +659,9 @@ impl NoteTake {
                 None => (usize::from(region.plays.is_none()), None),
                 Some(clip) if self.shared.contains(&clip.source) => {
                     // Another armed track uses these notes, so landing copies the visible takes.
-                    let copies = project.takes_of(clip).map_or(1, |folder| folder.takes.len());
+                    let copies = project
+                        .takes_of(clip)
+                        .map_or(1, |folder| folder.takes.len());
                     (copies, None)
                 }
                 Some(clip) => (project.takes_ever(clip), clip.chosen.map(|it| it.folder)),

@@ -496,7 +496,9 @@ fn a_recording_hidden_by_a_crossing() -> (Rig, Rig, ChangeId, FileHash) {
         bpm: None,
         follow_tempo: false,
     };
-    editor.add_recording(voice, recording, 0, 0, "Take").unwrap();
+    editor
+        .add_recording(voice, recording, 0, 0, "Take")
+        .unwrap();
     editor.open_alternative(ChangeId::MAIN).unwrap();
     agree([&mut a, &mut b]);
     assert_eq!(b.files_on_their_way(), 1);
@@ -572,7 +574,10 @@ fn save_as_after_stop_sharing_still_checks_a_restored_recording() {
         panic!("Save As accepted a recording without approval");
     };
     let why = why.to_string();
-    assert!(why.starts_with("One file of this project has not arrived"), "{why}");
+    assert!(
+        why.starts_with("One file of this project has not arrived"),
+        "{why}"
+    );
     assert!(!copy.exists());
     assert_eq!(b.path(), original);
     assert!(matches!(spans(&b, slow).as_slice(), [(BAR, _)]));
@@ -592,7 +597,10 @@ fn save_as_only_goes_without_the_files_that_were_accepted() {
         panic!("Save As accepted a file that nobody approved");
     };
     let why = why.to_string();
-    assert!(why.starts_with("One file of this project has not arrived"), "{why}");
+    assert!(
+        why.starts_with("One file of this project has not arrived"),
+        "{why}"
+    );
     assert!(!copy.exists());
 
     without.insert(file);

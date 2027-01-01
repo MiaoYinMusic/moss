@@ -759,11 +759,16 @@ impl ActionRunner {
                     self.shared.live.borrow_mut().insert(step);
                     self.steps.insert(step);
                 }
-                last.run(&mut answer["done"], answer_bytes, |tracks, local, report| {
-                    self.shared.jobs.borrow().prepare(
-                        session, tracks, local, &mut names, report,
-                    )
-                });
+                last.run(
+                    &mut answer["done"],
+                    answer_bytes,
+                    |tracks, local, report| {
+                        self.shared
+                            .jobs
+                            .borrow()
+                            .prepare(session, tracks, local, &mut names, report)
+                    },
+                );
                 *self.names() = names;
                 self.numbers.learn(told);
                 if request.id.is_some() {

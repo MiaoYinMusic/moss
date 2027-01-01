@@ -70,7 +70,9 @@ impl Bars {
         start: Ticks,
     ) -> impl ExactSizeIterator<Item = (Ticks, TimeSignature)> {
         let first = self.sections.partition_point(|s| s.start < start);
-        self.sections[first..].iter().map(|s| (s.start, s.signature))
+        self.sections[first..]
+            .iter()
+            .map(|s| (s.start, s.signature))
     }
 
     /// Keep the initial signature and all changes before `end`.

@@ -1901,7 +1901,11 @@ fn a_full_log_is_retried_after_ten_then_twenty_then_forty_seconds() {
             player.rig.advance(Duration::from_secs(pause - 1));
             player.rig.core.editor.folder_mut().unwrap().mend_log();
             player.rig.tick();
-            assert!(!player.rig.editor().is_written(), "before retry {}", nth + 1);
+            assert!(
+                !player.rig.editor().is_written(),
+                "before retry {}",
+                nth + 1
+            );
             if nth < last {
                 player.rig.core.editor.folder_mut().unwrap().break_log();
             }
@@ -1974,7 +1978,13 @@ fn save_as_keeps_what_the_original_disk_refuses_in_the_copy() {
     player.rig.core.editor.folder_mut().unwrap().break_log();
     player.rig.tick();
     assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
-    let refused: Vec<_> = player.rig.editor().outgoing().iter().map(|c| c.id).collect();
+    let refused: Vec<_> = player
+        .rig
+        .editor()
+        .outgoing()
+        .iter()
+        .map(|c| c.id)
+        .collect();
     assert!(!refused.is_empty());
     let settled = music(player.rig.project());
     assert_ne!(settled, before);
@@ -2247,8 +2257,12 @@ fn a_listener_knows_when_a_full_disk_holds_back_the_tempo() {
         assert_eq!(ben.project().bpm(), if tempo_was_saved { bpm } else { old });
         assert_eq!(ben.editor().is_written(), !tempo_was_saved);
 
-        let disk_notices =
-            |rig: &Rig| rig.notices().iter().filter(|it| it.as_str() == WAITING).count();
+        let disk_notices = |rig: &Rig| {
+            rig.notices()
+                .iter()
+                .filter(|it| it.as_str() == WAITING)
+                .count()
+        };
         let leader = carla.editor().me();
         let mut clock = moss_sharing::test_relay::Clock::start();
         for attempt in 1..=if tempo_was_saved { 2 } else { 1 } {
@@ -2270,11 +2284,9 @@ fn a_listener_knows_when_a_full_disk_holds_back_the_tempo() {
                 assert_eq!(disk_notices(ben), attempt);
                 if attempt == 1 {
                     carla.stop();
-                    wait_for_message(
-                        [&mut *ben, &mut carla],
-                        "both have heard Stop",
-                        |rigs| rigs.iter().all(|rig| !rig.transport().playing),
-                    );
+                    wait_for_message([&mut *ben, &mut carla], "both have heard Stop", |rigs| {
+                        rigs.iter().all(|rig| !rig.transport().playing)
+                    });
                 }
             } else {
                 assert!(ben.playhead() > BEAT as f64);
@@ -2307,7 +2319,11 @@ fn play_with_edits_still_waiting(ben: &mut Rig, carla: &mut Rig, waiting: &[Chan
     assert!(ben.sharing.has_asked_to_play());
     wait_for_message([ben, carla], "Ben plays", |[ben, _]| {
         let outgoing = ben.editor().outgoing();
-        assert!(waiting.iter().all(|id| outgoing.iter().any(|it| it.id == *id)));
+        assert!(
+            waiting
+                .iter()
+                .all(|id| outgoing.iter().any(|it| it.id == *id))
+        );
         ben.transport().playing && ben.follow_state().leader == Some(leader)
     });
 }
@@ -2431,7 +2447,12 @@ fn a_tempo_the_others_already_have_leaves_our_edits_waiting() {
     wait_for_message(
         [&mut player.rig, &mut carla],
         "Ben has Carla's edit",
-        |[ben, _]| ben.editor().history().iter().any(|it| it.id == carlas_tempo),
+        |[ben, _]| {
+            ben.editor()
+                .history()
+                .iter()
+                .any(|it| it.id == carlas_tempo)
+        },
     );
     play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting, bens_tempo]);
     player.disk.let_go();
@@ -2475,7 +2496,9 @@ fn a_late_play_still_sends_a_held_tempo_point() {
         .edit(|e| e.add_tempo_point(BAR, Some(bpm)))
         .unwrap();
     let disk = player.disk.0.clone();
-    player.until("the disk still waits to answer", |_| disk.waits_for_an_answer());
+    player.until("the disk still waits to answer", |_| {
+        disk.waits_for_an_answer()
+    });
     assert_ne!(player.rig.project().tempo(), carla.project().tempo());
 
     let mut clock = moss_sharing::test_relay::Clock::start();
@@ -2596,7 +2619,9 @@ fn everybody_gets_a_new_tempo_as_soon_as_somebody_begins_to_play() {
                 &format!("{then:?}, {at_once}"),
             );
             let disk = player.disk.0.clone();
-            player.until("the disk still waits to answer", |_| disk.waits_for_an_answer());
+            player.until("the disk still waits to answer", |_| {
+                disk.waits_for_an_answer()
+            });
             assert_eq!(player.disk.asked(), 1, "the disk has not answered");
         }
     }

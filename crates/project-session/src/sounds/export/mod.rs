@@ -148,9 +148,13 @@ impl FileFormat {
                 FileRate::Hz48000 => frames,
                 FileRate::Hz44100 => (frames * 147).div_ceil(160),
             };
-            format.wav_riff_size(2 * frames, include_tempo).map_err(|_| {
-                SessionError::say("This range exceeds the 4 GB WAV limit. Choose a shorter range.")
-            })?;
+            format
+                .wav_riff_size(2 * frames, include_tempo)
+                .map_err(|_| {
+                    SessionError::say(
+                        "This range exceeds the 4 GB WAV limit. Choose a shorter range.",
+                    )
+                })?;
         }
         Ok(())
     }

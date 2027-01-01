@@ -877,9 +877,10 @@ fn unchanged_reports_from_an_open_plugin_do_not_stop_shared_renders() {
     let (host, mut stage) = moody();
     let (track, slot, source) = stage.add_song("Keys", 1);
     stage.rig.open_plugin_window(slot).unwrap();
-    stage.until("the window is open and the starting settings are saved", |s| {
-        s.slot_state(slot).window_is_open && state(s, slot).is_some()
-    });
+    stage.until(
+        "the window is open and the starting settings are saved",
+        |s| s.slot_state(slot).window_is_open && state(s, slot).is_some(),
+    );
     let started = state(&stage.rig, slot);
     host.mood.is_restless.set(true);
     stage.rig.sounds.slots.hurry();
@@ -1058,7 +1059,8 @@ fn a_refused_settings_edit_explains_why_the_side_chain_waits() {
         let (slot, key) = effect_with_a_key(&mut stage);
         let started = state(&stage.rig, slot);
         host.fakes.running()[0].turn_knob(9);
-        stage.rig
+        stage
+            .rig
             .edit(|e| e.set_side_chain(&[slot], Some(key)))
             .unwrap();
         stage.tick(&[]);
@@ -1283,9 +1285,10 @@ fn a_refused_first_settings_file_is_reported_again_when_an_output_waits() {
     assert!(!notice.contains(ROUTE_WAITS), "{notice}");
     stage.rig.core.changed.notices.clear();
     stage.rig.edit(|e| e.add_output_bus(track)).unwrap();
-    stage.until("the first settings file still could not be saved", |session| {
-        refused(session).is_some()
-    });
+    stage.until(
+        "the first settings file still could not be saved",
+        |session| refused(session).is_some(),
+    );
     let notice = &stage.rig.core.changed.notices[refused(&stage.rig).unwrap()].text;
     assert!(notice.contains(ROUTE_WAITS), "{notice}");
     assert_eq!(host.loads.get(), 1);
@@ -1444,7 +1447,10 @@ fn a_knob_after_an_unchanged_reply_for_a_cancelled_side_chain_is_unsaved() {
         .edit(|e| e.set_side_chain(&[slot], Some(key)))
         .unwrap();
     stage.tick(&[]);
-    assert!(!stage.rig.sounds.slots.is_saved(), "the reply is still held");
+    assert!(
+        !stage.rig.sounds.slots.is_saved(),
+        "the reply is still held"
+    );
     stage.rig.edit(|e| e.set_side_chain(&[slot], None)).unwrap();
     stage.tick(&[]);
     plugin.keeps_settings.set(false);
@@ -1532,11 +1538,18 @@ fn a_knob_turned_before_closing_is_saved_after_an_older_reply() {
     host.mood.is_forgetful.set(true);
     stage.rig.sounds.slots.hurry();
     plugin.keeps_settings.set(false);
-    stage.until("both replies have been dealt with", |s| s.sounds.slots.is_saved());
+    stage.until("both replies have been dealt with", |s| {
+        s.sounds.slots.is_saved()
+    });
 
     let saved = state(&stage.rig, slot);
     assert_ne!(saved, started);
-    let path = stage.rig.core.store.path(&media_hash(saved.unwrap())).unwrap();
+    let path = stage
+        .rig
+        .core
+        .store
+        .path(&media_hash(saved.unwrap()))
+        .unwrap();
     assert_eq!(std::fs::read(path).unwrap()[1], turned);
 }
 
@@ -1558,7 +1571,9 @@ fn a_knob_whose_save_is_retried_for_a_bounce_is_unsaved() {
     plugin.saving.set(Saving::Works);
     stage.rig.sounds.slots.hurry();
     assert!(stage.rig.sounds.slots.is_unsaved(track));
-    stage.until("the knob is saved on retry", |session| state(session, slot) != started);
+    stage.until("the knob is saved on retry", |session| {
+        state(session, slot) != started
+    });
     assert!(!stage.rig.sounds.slots.is_unsaved(track));
 }
 

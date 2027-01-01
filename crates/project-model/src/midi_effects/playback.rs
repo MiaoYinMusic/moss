@@ -2,7 +2,8 @@
 
 use super::{
     MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, Stage, arp,
-    arpeggiator::TIED, chord,
+    arpeggiator::TIED,
+    chord,
     mapping::{Release, song_key},
     transpose,
 };

@@ -1625,14 +1625,18 @@ fn stop_cancels_shared_play_while_a_take_is_heard_from_rest() {
     local.stop();
     assert!(local.auditioned_take().is_none());
     assert_eq!(local.playhead(), rest as f64);
-    until([&mut local, &mut remote], "Stop has reached both sides", |[a, b]| {
-        let leader = Some(a.editor().me());
-        a.follow_state().leader == leader
-            && b.follow_state().leader == leader
-            && !a.transport().playing
-            && !b.transport().playing
-            && b.playhead() == rest as f64
-    });
+    until(
+        [&mut local, &mut remote],
+        "Stop has reached both sides",
+        |[a, b]| {
+            let leader = Some(a.editor().me());
+            a.follow_state().leader == leader
+                && b.follow_state().leader == leader
+                && !a.transport().playing
+                && !b.transport().playing
+                && b.playhead() == rest as f64
+        },
+    );
     assert!(!remote.transport().playing);
 }
 
@@ -1654,14 +1658,18 @@ fn stop_cancels_shared_play_while_a_file_is_heard_from_rest() {
     assert!(local.listening().is_some());
     local.stop();
     assert!(local.listening().is_none());
-    until([&mut local, &mut remote], "Stop has reached both sides", |[a, b]| {
-        let leader = Some(a.editor().me());
-        a.follow_state().leader == leader
-            && b.follow_state().leader == leader
-            && !a.transport().playing
-            && !b.transport().playing
-            && b.playhead() == rest as f64
-    });
+    until(
+        [&mut local, &mut remote],
+        "Stop has reached both sides",
+        |[a, b]| {
+            let leader = Some(a.editor().me());
+            a.follow_state().leader == leader
+                && b.follow_state().leader == leader
+                && !a.transport().playing
+                && !b.transport().playing
+                && b.playhead() == rest as f64
+        },
+    );
 }
 
 #[test]

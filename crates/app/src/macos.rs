@@ -238,7 +238,10 @@ unsafe fn key_code_for_window(
         {
             return None;
         }
-        Some(send_for_key_code(event, sel_registerName(c"keyCode".as_ptr())))
+        Some(send_for_key_code(
+            event,
+            sel_registerName(c"keyCode".as_ptr()),
+        ))
     }
 }
 
@@ -809,10 +812,17 @@ mod tests {
                 u64::from(is_sent),
                 "{kind} {modifiers:#x}"
             );
-            let expected = if is_sent { u64::from(KEY_CODE) } else { u64::MAX };
+            let expected = if is_sent {
+                u64::from(KEY_CODE)
+            } else {
+                u64::MAX
+            };
             assert_eq!(CODE.load(Relaxed), expected, "{kind} {modifiers:#x}");
             // SAFETY: the fake window is still alive and there is no current AppKit event.
-            assert_eq!(unsafe { key_code_for_window(fake, KEY_UP, ptr::null) }, None);
+            assert_eq!(
+                unsafe { key_code_for_window(fake, KEY_UP, ptr::null) },
+                None
+            );
         }
     }
 

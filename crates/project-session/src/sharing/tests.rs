@@ -1882,12 +1882,16 @@ fn a_move_takes_along_edits_that_arrive_at_the_deadline() {
         let mut anna = shared();
         let mut ben = Rig::without_project("Ben");
         ben.join(&anna.sharing().invite.clone().unwrap());
-        until([&mut anna, &mut ben], "both have the same song", |[anna, ben]| {
-            ben.sharing().status == SharingStatus::Connected
-                && ben.sharing().unsent == 0
-                && anna.editor().seen() == ben.editor().seen()
-                && anna.editor().document() == ben.editor().document()
-        });
+        until(
+            [&mut anna, &mut ben],
+            "both have the same song",
+            |[anna, ben]| {
+                ben.sharing().status == SharingStatus::Connected
+                    && ben.sharing().unsent == 0
+                    && anna.editor().seen() == ben.editor().seen()
+                    && anna.editor().document() == ben.editor().document()
+            },
+        );
         let _server = move_destination(&anna);
 
         let seen = anna.editor().seen();
@@ -2018,12 +2022,16 @@ fn stopped_with_an_edit_on_the_server() -> (Rig, Session, moss_sharing::Invite) 
     let old = anna.sharing().invite.clone().unwrap();
     let mut ben = Rig::without_project("Ben");
     ben.join(&old);
-    until([&mut anna, &mut ben], "both have the same song", |[anna, ben]| {
-        ben.sharing().status == SharingStatus::Connected
-            && ben.sharing().unsent == 0
-            && anna.editor().seen() == ben.editor().seen()
-            && anna.editor().document() == ben.editor().document()
-    });
+    until(
+        [&mut anna, &mut ben],
+        "both have the same song",
+        |[anna, ben]| {
+            ben.sharing().status == SharingStatus::Connected
+                && ben.sharing().unsent == 0
+                && anna.editor().seen() == ben.editor().seen()
+                && anna.editor().document() == ben.editor().document()
+        },
+    );
     let mut other = Session::create(&anna.folder().join("Other.moss"), anna.setup()).unwrap();
     other.share().unwrap();
 

@@ -111,7 +111,8 @@ impl AutomationWrite {
         let mut origins = BTreeSet::new();
         let mut kept = Vec::with_capacity(points.len());
         for &point in points {
-            let Some(id) = self.concurrent(editor, point.id)
+            let Some(id) = self
+                .concurrent(editor, point.id)
                 .filter(|id| overlapping.contains(id))
             else {
                 kept.push(point);
@@ -177,7 +178,8 @@ impl AutomationWrite {
         for &id in &deleted {
             if let Some(record) = editor.document.record(id) {
                 for (field, entry) in record.entries() {
-                    if field != Field::DELETED && (field != Field::LINE_BEND || !cut.contains(&id)) {
+                    if field != Field::DELETED && (field != Field::LINE_BEND || !cut.contains(&id))
+                    {
                         prior.write(id, field, entry.clone());
                     }
                 }
@@ -586,9 +588,10 @@ impl Editor {
                 ));
             }
             let points = editor.project.points(of);
-            let (list, old) = write.before_write(editor, &range, &points, of.motion(), |id, doc| {
-                crate::project::mixing::point(id, of, doc)
-            });
+            let (list, old) =
+                write.before_write(editor, &range, &points, of.motion(), |id, doc| {
+                    crate::project::mixing::point(id, of, doc)
+                });
             let was = |tick: Ticks| old.as_ref().map_or(fixed, |curve| curve.at(tick as f64));
             let bend = |from, to| (old.as_ref()).map_or(Bend::STRAIGHT, |c| c.bend_at(from, to));
             let (before, after) = (range.start - 1, range.end);

@@ -533,7 +533,9 @@ mod tests {
             let mut mic = None;
             poll_input(&mut rig, |core, id| {
                 assert_eq!(id, "Interface");
-                let (input, feed) = core.engine.open_offline_input(SAMPLE_RATE, 1, Duration::ZERO);
+                let (input, feed) = core
+                    .engine
+                    .open_offline_input(SAMPLE_RATE, 1, Duration::ZERO);
                 mic = Some(feed);
                 Some(input)
             });
@@ -561,7 +563,9 @@ mod tests {
             // The retry runs before the next tick clears the local track controls.
             assert_eq!(rig.recording.explicit(track), explicit);
             assert_eq!(rig.core.mix.armed.contains(&track), !explicit);
-            poll_input(&mut rig, |_, _| panic!("the track that needed the input is gone"));
+            poll_input(&mut rig, |_, _| {
+                panic!("the track that needed the input is gone")
+            });
             assert_eq!(rig.recording.lost.as_ref().unwrap().id, "Interface");
         }
     }
@@ -574,7 +578,9 @@ mod tests {
             (None, EngineError::NotConnected),
         ] {
             let (mut rig, _) = first_input_open_fails(id, true, error);
-            poll_input(&mut rig, |_, _| panic!("there is no chosen input to reopen"));
+            poll_input(&mut rig, |_, _| {
+                panic!("there is no chosen input to reopen")
+            });
             assert!(rig.recording.lost.is_none());
         }
     }
@@ -603,10 +609,11 @@ mod tests {
 
     fn open_call_input(rig: &mut Rig, channels: u16) -> (OfflineInput, VoiceIn) {
         let session = &mut **rig;
-        let (input, feed) = session
-            .core
-            .engine
-            .open_offline_input(SAMPLE_RATE, channels, Duration::ZERO);
+        let (input, feed) =
+            session
+                .core
+                .engine
+                .open_offline_input(SAMPLE_RATE, channels, Duration::ZERO);
         session
             .recording
             .set_talking_with(&mut session.core, Some(InputChannels::default()), |_| {
@@ -769,7 +776,11 @@ mod tests {
             session.core.is_offline = true;
             session.recording.input_is_fed = true;
             rig.arm_track(track, true);
-            assert_eq!(rig.record().unwrap_err().to_string(), DISCONNECTED, "{what}");
+            assert_eq!(
+                rig.record().unwrap_err().to_string(),
+                DISCONNECTED,
+                "{what}"
+            );
         }
     }
 

@@ -91,7 +91,11 @@ pub(super) async fn wait(
             (!w.is_closed()).then(|| {
                 let session = w.session();
                 let is_recording = session.transport().recording;
-                (session.missing_files(), is_recording, application::is_asking(cx))
+                (
+                    session.missing_files(),
+                    is_recording,
+                    application::is_asking(cx),
+                )
             })
         };
         let (mut missing, is_recording, is_asking) = window.read_with(cx, look).ok()??;

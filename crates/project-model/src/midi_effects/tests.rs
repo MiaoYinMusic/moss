@@ -219,8 +219,8 @@ fn a_checkpoint_keeps_every_strike_of_a_shared_pitch() {
 
 #[test]
 fn a_cycle_jump_keeps_both_live_strikes_of_a_shared_pitch() {
-    let score = chain(vec![stage(Chord, &[]), stage(Velocity, &[])])
-        .score(&Performance::default(), []);
+    let score =
+        chain(vec![stage(Chord, &[]), stage(Velocity, &[])]).score(&Performance::default(), []);
     let mut player = MidiPlayer::default();
     let live = [press(100, 60, 100), press(200, 64, 90)];
     player.run(&score, 300, true, &live, |_, _, _| {});

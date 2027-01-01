@@ -374,9 +374,8 @@ impl Song {
             (track.key, MAX_SLOTS - 1, pause)
         });
         let (devices, tail) = (devices.chain(pauses).collect(), Tail::Stopped);
-        let sound =
-            render_offline_with(&self.plan, devices, 0..end, tail, helpers, RATE, |_| true)
-                .unwrap();
+        let sound = render_offline_with(&self.plan, devices, 0..end, tail, helpers, RATE, |_| true)
+            .unwrap();
         (sound.samples, has_help.load(Relaxed))
     }
 }

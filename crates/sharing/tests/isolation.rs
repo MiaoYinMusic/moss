@@ -1049,9 +1049,10 @@ fn a_folder_that_the_server_may_not_read_closes_only_its_own_song() {
     );
 
     let carl = Client::join(guest(address, 3));
-    wait_for(&carl, |e| {
-        matches!(e, Event::Refused { reason } if reason.starts_with("The sharing server does not have permission"))
-    });
+    wait_for(
+        &carl,
+        |e| matches!(e, Event::Refused { reason } if reason.starts_with("The sharing server does not have permission")),
+    );
     let mut lines = Vec::new();
     let is_told = |line: &String| line.starts_with("03030303 refused: Permission denied");
     while !lines.iter().any(is_told) {

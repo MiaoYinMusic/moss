@@ -320,9 +320,8 @@ impl Renders {
             let current = self.current.iter_mut().map(|render| &mut render.work);
             let mut known = current.chain(&mut queue);
             let key = job.key(project);
-            let matches = |work: &&mut Waiting| {
-                work.job.recipe() == key.0 && work.job.key(project) == key
-            };
+            let matches =
+                |work: &&mut Waiting| work.job.recipe() == key.0 && work.job.key(project) == key;
             if let Some(same) = known.find(matches) {
                 // Copies sound the same.
                 same.tracks.extend(tracks);

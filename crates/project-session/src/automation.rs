@@ -998,7 +998,9 @@ impl Session {
         } else {
             Release::Normal
         };
-        Ok(self.automation.end_moves(&mut self.core, leads, release, knobs)?)
+        Ok(self
+            .automation
+            .end_moves(&mut self.core, leads, release, knobs)?)
     }
 
     /// Loads a sound into a device. A knob that goes on there as a hand has left it, until playback

@@ -259,7 +259,10 @@ fn the_knobs_of_one_pad_are_read_alone() {
             let text = knobs(json!({"slot":place,"group":group}))
                 .unwrap_err()
                 .to_string();
-            assert!(text.contains(&format!("There is no group “{group}”.")), "{text}");
+            assert!(
+                text.contains(&format!("There is no group “{group}”.")),
+                "{text}"
+            );
             for (_, pad) in PADS {
                 assert!(text.contains(&format!("“{pad}”")), "{text}");
             }

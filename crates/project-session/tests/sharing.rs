@@ -336,8 +336,7 @@ fn a_removed_lead_is_reported_when_a_linked_fader_returns_to_its_curve() {
     agree(&mut a, &mut b);
     assert_eq!(a.value_of(room_fader), Some(-4.));
     assert_eq!(&*a.project().points(room_fader), points.as_slice());
-    let notice =
-        "The dragged control was removed, so some linked controls returned to automation.";
+    let notice = "The dragged control was removed, so some linked controls returned to automation.";
     assert_eq!(
         a.notices()
             .iter()
@@ -3214,7 +3213,10 @@ impl FarAway {
 
     fn delayed(guest: Duration, anna: Duration) -> Self {
         Self::over(|address| {
-            (Relay::delayed(address, guest), Relay::delayed(address, anna))
+            (
+                Relay::delayed(address, guest),
+                Relay::delayed(address, anna),
+            )
         })
     }
 
@@ -3791,10 +3793,14 @@ fn a_play_that_takes_two_seconds_to_arrive_is_followed() {
             far.line.has_reached_hold()
         });
         let start = Instant::now();
-        until([&mut far.a, &mut b], "Play is two seconds late", |[_, b]| {
-            assert!(!b.transport().playing);
-            start.elapsed() > Duration::from_secs(2)
-        });
+        until(
+            [&mut far.a, &mut b],
+            "Play is two seconds late",
+            |[_, b]| {
+                assert!(!b.transport().playing);
+                start.elapsed() > Duration::from_secs(2)
+            },
+        );
         assert!(far.a.transport().playing);
         far.line.hold(None);
         play_together(&mut far.a, &mut b, 40 * BAR, 60 * BAR);

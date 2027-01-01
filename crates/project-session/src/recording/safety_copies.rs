@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 
 use moss_audio_engine::host_time_from_nanos;
 use moss_media_files::{MediaError, Store};
-use moss_project_model::{Change, ChangeId, EditError, FileHash, Flush, ProjectFolder, project_file};
+use moss_project_model::{
+    Change, ChangeId, EditError, FileHash, Flush, ProjectFolder, project_file,
+};
 
 use super::audio_take;
 use crate::SessionError;

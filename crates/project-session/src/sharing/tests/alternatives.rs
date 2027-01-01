@@ -1469,11 +1469,15 @@ fn the_newer_moss_names_who_hears_which_devices_differently() {
 
     b.open();
     b.select_track(Some(voice));
-    until([&mut a, &mut b], "Ben sends the current status", |[a, _]| {
-        a.people()
-            .iter()
-            .any(|p| p.id == ben && p.selected_track == Some(voice) && !p.knows_only_main)
-    });
+    until(
+        [&mut a, &mut b],
+        "Ben sends the current status",
+        |[a, _]| {
+            a.people()
+                .iter()
+                .any(|p| p.id == ben && p.selected_track == Some(voice) && !p.knows_only_main)
+        },
+    );
     assert_eq!(a.playback_differences(), None);
 }
 
@@ -1540,9 +1544,11 @@ fn the_same_moss_plays_the_same_devices_even_after_reconnecting() {
         agree([&mut a, &mut b]);
         a.select_track(Some(voice));
         b.select_track(Some(voice));
-        until([&mut a, &mut b], "both have each other's status", |[a, b]| {
-            sees_voice(a, ben) && sees_voice(b, anna)
-        });
+        until(
+            [&mut a, &mut b],
+            "both have each other's status",
+            |[a, b]| sees_voice(a, ben) && sees_voice(b, anna),
+        );
         assert_eq!(a.playback_differences(), None);
         assert_eq!(b.playback_differences(), None);
     }

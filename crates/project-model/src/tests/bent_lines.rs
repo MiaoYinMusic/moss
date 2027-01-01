@@ -425,7 +425,10 @@ fn a_ride_uses_the_end_of_a_bent_line_even_if_the_other_ride_deleted_it() {
         assert_eq!(new.points()[0].2, old.bend_at(0, BAR - 1));
         let height = |curve: &Curve, tick: Ticks| of.height(curve.at(tick as f64));
         for tick in [BAR / 2, BAR - 1, end] {
-            assert!((height(new, tick) - height(&old, tick)).abs() < 1e-6, "{of:?} at {tick}");
+            assert!(
+                (height(new, tick) - height(&old, tick)).abs() < 1e-6,
+                "{of:?} at {tick}"
+            );
         }
         assert!(
             !anna
@@ -501,7 +504,12 @@ fn a_ride_keeps_a_bend_that_undo_restored_with_a_point() {
     let new = anna.project().curve(of).unwrap();
     assert_eq!(new.points()[0].2, old.bend_at(0, BAR - 1));
     assert!((new.at(end as f64) - old.at(end as f64)).abs() < 1e-9);
-    assert!(anna.project().points(of).iter().any(|point| point.id == middle));
+    assert!(
+        anna.project()
+            .points(of)
+            .iter()
+            .any(|point| point.id == middle)
+    );
     band.sync_all();
 }
 

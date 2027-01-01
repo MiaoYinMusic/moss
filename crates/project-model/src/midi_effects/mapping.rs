@@ -163,7 +163,11 @@ impl MidiPlayer {
                 let (mut delay, mut gap) = (0, Ticks::from(interval));
                 end(0, pitches[0], 0);
                 for (copy, &pitch) in pitches[..=usize::from(count)].iter().enumerate().skip(1) {
-                    end(copy, pitch, echo_delay(&mut delay, &mut gap, spacing.into()));
+                    end(
+                        copy,
+                        pitch,
+                        echo_delay(&mut delay, &mut gap, spacing.into()),
+                    );
                 }
                 self.keys.owed -= usize::from(count);
             }

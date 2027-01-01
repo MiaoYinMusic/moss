@@ -431,9 +431,7 @@ impl Replies<'_> {
         let kind = match reply {
             Reply::Room(_) => Held::Room,
             Reply::People(_) => Held::People,
-            Reply::Pong { t0, .. } if t0.saturating_abs() != wire::RESTORE_ROOM_PING => {
-                Held::Pong
-            }
+            Reply::Pong { t0, .. } if t0.saturating_abs() != wire::RESTORE_ROOM_PING => Held::Pong,
             Reply::Change(..) => Held::History,
             _ => return false,
         };

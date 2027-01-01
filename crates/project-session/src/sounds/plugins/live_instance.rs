@@ -140,10 +140,7 @@ pub(in crate::sounds) enum Event {
     /// The user has changed the settings, and this is the file with them.
     Changed(FileHash, Option<crate::AgentEdit>),
     /// The route can change while a save is in flight. Check it when reporting the failure.
-    SaveFailed {
-        notice: String,
-        blocks_route: bool,
-    },
+    SaveFailed { notice: String, blocks_route: bool },
     /// The plugin does not run any more.
     Failed {
         /// A sentence for the slot.

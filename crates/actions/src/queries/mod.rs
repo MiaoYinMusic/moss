@@ -1996,8 +1996,11 @@ fn knobs(s: &Session, id: SlotId, group: Option<&str>, skip: usize) -> Result<Va
     {
         let is_shown =
             |k: &&moss_effects::Parameter| !is_off_point(&slot.device, &slot.knobs, k.id);
-        let (list, groups) =
-            of_group(&slot.device, parameters.iter().filter(is_shown).collect(), group)?;
+        let (list, groups) = of_group(
+            &slot.device,
+            parameters.iter().filter(is_shown).collect(),
+            group,
+        )?;
         let mut result = page(
             skip,
             list.into_iter().map(|k| {

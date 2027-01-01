@@ -26,16 +26,16 @@ use super::levels::Meter;
 use super::offline_plugins::{Ensemble, Problem};
 use super::true_peak::TruePeak;
 use super::{
-    BounceResult, FileFormat, FileKind, FileLevels, FileRate, JobId, Late, Normalize, Piece, Purpose,
-    Request, file_key,
+    BounceResult, FileFormat, FileKind, FileLevels, FileRate, JobId, Late, Normalize, Piece,
+    Purpose, Request, file_key,
 };
 use crate::playback_plan::Need;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
 use crate::sounds::background_task::Task;
-use crate::sounds::{freeze, render_memory_error};
 use crate::sounds::shared_renders::silence_nonsense;
 use crate::sounds::temporary_file::TemporaryFile;
+use crate::sounds::{freeze, render_memory_error};
 use crate::state::{Core, file_hash};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
@@ -1078,10 +1078,14 @@ impl WriteTime {
                 FileKind::Wav(Format::Float32) => 0.05,
                 FileKind::Wav(_) => 0.2,
             });
-        let after_convert = after_normalize
-            + estimate(if mode == Normalize::Off { 0.02 } else { 0.2 });
+        let after_convert =
+            after_normalize + estimate(if mode == Normalize::Off { 0.02 } else { 0.2 });
         let after_measure = after_convert
-            + estimate(if format.rate == FileRate::Hz44100 { 0.8 } else { 0.0 });
+            + estimate(if format.rate == FileRate::Hz44100 {
+                0.8
+            } else {
+                0.0
+            });
         Self {
             total: after_measure + estimate(if measured { 0.35 } else { 0.02 }),
             after_measure,
@@ -1510,7 +1514,10 @@ mod tests {
             rig.until("the bounce has ended", |s| s.bounce_jobs().next().is_none());
             let result = rig.take_finished_job(id).unwrap();
             if publish {
-                assert_eq!(result.unwrap().files.as_slice(), std::slice::from_ref(&path));
+                assert_eq!(
+                    result.unwrap().files.as_slice(),
+                    std::slice::from_ref(&path)
+                );
                 assert!(path.is_file());
             } else {
                 assert!(result.is_err());
@@ -1523,9 +1530,14 @@ mod tests {
     fn overload_protection_only_turns_down_and_silence_stays_silent() {
         let full = FULL_SCALE as f32;
         let normalize = |samples: &mut [f32], mode| {
-            super::normalize(samples, mode, FileFormat::from(Format::Pcm24).room(), |_| true)
-                .unwrap()
-                .0
+            super::normalize(
+                samples,
+                mode,
+                FileFormat::from(Format::Pcm24).room(),
+                |_| true,
+            )
+            .unwrap()
+            .0
         };
         let mut quiet = [-0.5, 0.25];
         normalize(&mut quiet, Normalize::OverloadProtection);
@@ -1828,7 +1840,9 @@ mod tests {
                 Normalize::On,
                 true,
                 |fraction| {
-                    fractions.borrow_mut().push((fraction, file.path().is_file()));
+                    fractions
+                        .borrow_mut()
+                        .push((fraction, file.path().is_file()));
                     true
                 },
             )

@@ -246,7 +246,11 @@ fn one_folder_is_open_only_once() {
 
 #[cfg(unix)]
 fn long_destination(scratch: &Scratch, room: usize) -> PathBuf {
-    let limit = if cfg!(target_os = "macos") { 1024 } else { 4096 };
+    let limit = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
     let mut parent = scratch.0.canonicalize().unwrap();
     let length = limit - 1 - room;
     while parent.as_os_str().len() + 220 < length {

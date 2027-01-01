@@ -887,13 +887,22 @@ pub(crate) mod tests {
         let edits = &fixture.instance.handler.edits;
         edits.record(LEVEL, 0.25);
         let save = || fixture.instance.save_state(&COMPONENT_ID);
-        assert!(matches!(save(), Err(crate::HostError::PendingParameterEdits)));
+        assert!(matches!(
+            save(),
+            Err(crate::HostError::PendingParameterEdits)
+        ));
         edits.send(&mut fixture.edits);
-        assert!(matches!(save(), Err(crate::HostError::PendingParameterEdits)));
+        assert!(matches!(
+            save(),
+            Err(crate::HostError::PendingParameterEdits)
+        ));
 
         fixture.plugin.script().failing_call = Some("process");
         fixture.processor.flush_if_due(Instant::now());
-        assert!(matches!(save(), Err(crate::HostError::PendingParameterEdits)));
+        assert!(matches!(
+            save(),
+            Err(crate::HostError::PendingParameterEdits)
+        ));
     }
 
     #[test]
@@ -934,12 +943,16 @@ pub(crate) mod tests {
             fixture.plugin.script().failing_call = Some("process");
             let now = Instant::now();
             for interval in 0..=3 {
-                fixture.processor.flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
+                fixture
+                    .processor
+                    .flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
             }
 
             for interval in [4, 5, 100] {
                 fixture.plugin.script().seen_points.clear();
-                fixture.processor.flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
+                fixture
+                    .processor
+                    .flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
                 assert!(fixture.plugin.script().seen_points.is_empty());
             }
             assert!(matches!(
@@ -982,7 +995,9 @@ pub(crate) mod tests {
         fixture.plugin.script().failing_call = Some("process");
         let now = Instant::now();
         for interval in 0..=4 {
-            fixture.processor.flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
+            fixture
+                .processor
+                .flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
         }
 
         fixture.plugin.script().seen_points.clear();

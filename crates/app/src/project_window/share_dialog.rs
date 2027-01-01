@@ -1021,8 +1021,16 @@ mod tests {
             click(cx, button);
             for (uploads, error, expected) in [
                 (None, None, Some("Checking files…")),
-                (Some(3), None, Some("Moss still needs to check or upload 3 files.")),
-                (Some(1), None, Some("Moss still needs to check or upload 1 file.")),
+                (
+                    Some(3),
+                    None,
+                    Some("Moss still needs to check or upload 3 files."),
+                ),
+                (
+                    Some(1),
+                    None,
+                    Some("Moss still needs to check or upload 1 file."),
+                ),
                 (Some(0), None, None),
                 (
                     None,

@@ -172,7 +172,11 @@ impl Panel {
         if let Some((id, file)) = self.selection.wave.slices.waiting
             && (selected != Some(id)
                 || !self.slicing(id, cx)
-                || !self.data.zones.iter().any(|s| s.id == id && s.zone.file == file))
+                || !self
+                    .data
+                    .zones
+                    .iter()
+                    .any(|s| s.id == id && s.zone.file == file))
         {
             self.selection.wave.slices.waiting = None;
             self.selection.wave.slices.notice.clear();

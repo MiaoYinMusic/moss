@@ -748,7 +748,10 @@ fn check_render_with_a_damaged_side_chain(has_older_print: bool) {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].passage.track, kick);
     let said = ask_for(&mut anna, kick);
-    assert!(said.contains("One of its audio files is damaged."), "{said}");
+    assert!(
+        said.contains("One of its audio files is damaged."),
+        "{said}"
+    );
     assert_eq!(
         ask_for(&mut anna, bass),
         "Choose Track > Render Track for Others on “Kick” before rendering “Bass”."
@@ -783,7 +786,10 @@ fn render_for_others_names_the_side_chain_after_rendering_other_regions() {
     anna.edit(|e| e.copy_clips(&[to(clip, bass, 2 * BAR)], false))
         .unwrap();
     let said = ask_for(&mut anna, kick);
-    assert!(said.contains("One of its audio files is damaged."), "{said}");
+    assert!(
+        said.contains("One of its audio files is damaged."),
+        "{said}"
+    );
 
     let said = ask_for(&mut anna, bass);
     let p = anna.project();
@@ -803,7 +809,10 @@ fn render_for_others_can_finish_with_an_older_side_chain_print() {
     // Only the pass that accepts a different version plans a replacement for Kick.
     anna.plugins.update(&bens_effect());
     let said = ask_for(&mut anna, kick);
-    assert!(said.contains("One of its audio files is damaged."), "{said}");
+    assert!(
+        said.contains("One of its audio files is damaged."),
+        "{said}"
+    );
     assert_eq!(ask_for(&mut anna, bass), "“Bass” is rendered.");
 }
 
@@ -6004,7 +6013,10 @@ fn mapping_keeps_slices_in_their_order() {
     rig.edit(|e| e.edit_slices(first, SliceEdit::Insert(12000, SliceMapping::Chromatic)))
         .unwrap();
     let five = rig.editor().slice_set(first).unwrap();
-    let keys: Vec<_> = five.iter().map(|(_, z)| (z.start, z.root, z.keys)).collect();
+    let keys: Vec<_> = five
+        .iter()
+        .map(|(_, z)| (z.start, z.root, z.keys))
+        .collect();
     assert_eq!(
         keys,
         [

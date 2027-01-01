@@ -424,10 +424,7 @@ impl Shown {
             if jump {
                 course.push(point(after, value));
             }
-            if let Some(boundary) = points[from..to]
-                .last()
-                .filter(|p| p.tick == after && !jump)
-            {
+            if let Some(boundary) = points[from..to].last().filter(|p| p.tick == after && !jump) {
                 course.push(*boundary);
             } else {
                 let bend = points

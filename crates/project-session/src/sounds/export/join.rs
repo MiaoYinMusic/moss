@@ -243,7 +243,9 @@ fn place(
             }
         };
         result.regions.push(id);
-        result.joined_from.extend(g.ids.iter().map(|&old| (old, id)));
+        result
+            .joined_from
+            .extend(g.ids.iter().map(|&old| (old, id)));
     }
     Ok(result)
 }
@@ -601,12 +603,8 @@ impl Part {
             return Err(SessionError::say(CANCELLED));
         }
         let mut rest = samples.as_chunks_mut::<2>().0.iter_mut();
-        let adjusted = PlanClip::visit_region_levels(
-            &self.played,
-            &tempo,
-            whole,
-            self.new.frames,
-            |levels| {
+        let adjusted =
+            PlanClip::visit_region_levels(&self.played, &tempo, whole, self.new.frames, |levels| {
                 for (&level, pair) in levels.iter().zip(rest.by_ref()) {
                     *pair = pair.map(|s| {
                         let sample = if level > 0. { s / level } else { 0. };
@@ -614,8 +612,7 @@ impl Part {
                     });
                 }
                 progress(1. - rest.len() as f32 / length as f32)
-            },
-        );
+            });
         if !adjusted {
             return Err(SessionError::say(CANCELLED));
         }

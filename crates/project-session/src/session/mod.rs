@@ -13,8 +13,9 @@ use moss_audio_engine::{Engine, EngineError, EngineOptions, Meters, OutputInfo, 
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
     Automated, ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field,
-    FileHash, FolderError, HistoryEntry, InputChannels, Outcome, Project, ProjectCopy, ProjectFolder,
-    SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope, WrittenProject, project_file,
+    FileHash, FolderError, HistoryEntry, InputChannels, Outcome, Project, ProjectCopy,
+    ProjectFolder, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope, WrittenProject,
+    project_file,
 };
 
 use crate::automation::Automation;
@@ -135,7 +136,9 @@ impl MediaStamp {
 
 impl SavingProject {
     fn write(self) -> Result<SavedProject, SessionError> {
-        if self.background && let Some(source) = &self.source {
+        if self.background
+            && let Some(source) = &self.source
+        {
             check_media_tree(&source.join("files"))?;
         }
         let mut project = self.project.write(self.recovery.has_files(), |folder| {
@@ -504,7 +507,10 @@ impl Session {
             Some(folder) => (folder.files(), None),
             None => {
                 let temporary = temporary_folder();
-                (temporary.clone(), Some(Arc::new(TemporaryMedia::new(temporary))))
+                (
+                    temporary.clone(),
+                    Some(Arc::new(TemporaryMedia::new(temporary))),
+                )
             }
         };
         let store = open_store(&files)?;
@@ -716,7 +722,8 @@ impl Session {
         &mut self,
         path: &Path,
         without: &BTreeSet<FileHash>,
-    ) -> Result<impl FnOnce() -> Result<SavedProject, SessionError> + Send + use<>, SessionError> {
+    ) -> Result<impl FnOnce() -> Result<SavedProject, SessionError> + Send + use<>, SessionError>
+    {
         let plan = self.plan_save_as(path, Some(without), true)?;
         Ok(move || plan.write())
     }
@@ -764,9 +771,12 @@ impl Session {
         let media = if background {
             let files = self.core.editor.folder().map(ProjectFolder::files);
             let freeze = source.iter().flat_map(|from| {
-                alternatives.iter().map(move |&id| freeze::folder_in(from, id))
+                alternatives
+                    .iter()
+                    .map(move |&id| freeze::folder_in(from, id))
             });
-            files.into_iter()
+            files
+                .into_iter()
                 .chain(temporary.iter().map(|from| from.path.clone()))
                 .chain(freeze)
                 .map(MediaStamp::read)

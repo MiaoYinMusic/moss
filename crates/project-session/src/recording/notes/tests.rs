@@ -1208,7 +1208,12 @@ fn an_early_chord_keeps_its_release_times_in_every_pass() {
     let chords = [[60, 64, 67], [62, 65, 69], [59, 63, 66]];
     let early = [DOWNBEAT, DOWNBEAT / 2, SHORTEST];
     let ends = [BAR + BEAT / 2, BAR + BEAT, BAR + 2 * BEAT];
-    let expected = |chord: [u8; 3]| chord.into_iter().zip(ends).map(|(key, end)| (BAR, end, key));
+    let expected = |chord: [u8; 3]| {
+        chord
+            .into_iter()
+            .zip(ends)
+            .map(|(key, end)| (BAR, end, key))
+    };
     for mode in OverlappingMidi::ALL {
         for grid in [None, Some(BEAT)] {
             let mut p = Player::new(BAR, true, None);
@@ -1311,7 +1316,10 @@ fn a_pickup_or_a_late_release_stays_in_the_pass_where_it_was_played() {
                     p.choose(0, 0);
                     played = p.music();
                 }
-                let pickup: Vec<_> = played.into_iter().filter(|&(_, _, key)| key == 60).collect();
+                let pickup: Vec<_> = played
+                    .into_iter()
+                    .filter(|&(_, _, key)| key == 60)
+                    .collect();
                 assert_eq!(
                     pickup,
                     [(BAR - before, BAR, 60)],

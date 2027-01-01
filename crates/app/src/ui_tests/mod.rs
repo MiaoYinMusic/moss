@@ -3307,7 +3307,9 @@ fn a_region_whose_file_is_damaged_says_so(cx: &mut TestAppContext) {
                 w.edit(cx, |e| e.choose_take(comp, Choice::Take(missing_take)))
                     .unwrap();
                 let label = |w: &Workspace| {
-                    w.sound_mark(w.project().clip(comp).unwrap()).unwrap().label()
+                    w.sound_mark(w.project().clip(comp).unwrap())
+                        .unwrap()
+                        .label()
                 };
                 assert_eq!(label(w), "Waiting for sound · ");
                 w.undo(cx);

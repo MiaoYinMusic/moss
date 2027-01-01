@@ -1018,7 +1018,8 @@ pub fn save_project_as(
             Ok(mut copy) => {
                 let saved = cx.update(|cx| {
                     document.update(cx, |w, cx| {
-                        if w.is_closed() || w.change(cx, |s| s.finish_save_as(&mut copy)).is_none() {
+                        if w.is_closed() || w.change(cx, |s| s.finish_save_as(&mut copy)).is_none()
+                        {
                             return false;
                         }
                         remember(w.session(), cx);
@@ -1244,17 +1245,14 @@ async fn wait_for_template(
         let answer = cx.update(|cx| -> Result<_, String> {
             let workspace = document.read(cx);
             if workspace.is_closed() {
-                return Err(t!(
-                    "The project was closed before all files of the others were here."
-                )
-                .into());
+                return Err(
+                    t!("The project was closed before all files of the others were here.").into(),
+                );
             }
             let session = workspace.session();
             if !session.can_complete(copy) {
-                return Err(t!(
-                    "Not all files of the others can arrive any more. \
-                     Save it again to go without them."
-                )
+                return Err(t!("Not all files of the others can arrive any more. \
+                     Save it again to go without them.")
                 .into());
             }
             let stalled = patience.ends(&missing, session.received_files());
@@ -2453,7 +2451,9 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_failed_reopen_shows_the_profile_warning_with_the_open_error(cx: &mut TestAppContext) {
+    async fn a_failed_reopen_shows_the_profile_warning_with_the_open_error(
+        cx: &mut TestAppContext,
+    ) {
         let rig = Rig::new("Ann");
         let mut store = store_for(&rig);
         store.recent_path_wait = LIMIT;
@@ -4905,8 +4905,10 @@ mod tests {
         new_project(&rig, "Song", cx);
         let open = cx.update(|cx| project(cx).unwrap().clone());
         open.update(cx, |w, cx| {
-            w.edit(cx, |e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None))
-                .unwrap();
+            w.edit(cx, |e| {
+                e.add_track(moss_project_model::TrackKind::Audio, "Voice", None)
+            })
+            .unwrap();
         });
         let files = moss_media_files::Store::open(rig.folder().join("Song.moss/files")).unwrap();
         let file = arrive(&files);
@@ -5626,7 +5628,9 @@ mod tests {
         assert!(cx.update(|cx| {
             let workspace = project(cx).unwrap().read(cx);
             workspace.notices.newest_first().any(|notice| {
-                notice.text.starts_with("The template “Rock” was not saved.")
+                notice
+                    .text
+                    .starts_with("The template “Rock” was not saved.")
             })
         }));
     }
@@ -6345,8 +6349,9 @@ mod tests {
         rig.close();
         let unknown =
             "Moss cannot tell whether the others have all changes and files of this copy.";
-        let rest =
-            format!("{RECORDINGS}\n\nThe others keep their copies. Moss keeps its shared copy too.");
+        let rest = format!(
+            "{RECORDINGS}\n\nThe others keep their copies. Moss keeps its shared copy too."
+        );
         assert_eq!(ask(&rig, cx), format!("{unknown}\n\n{rest}"));
 
         // Something new is there when the answer comes, so the question comes again.
@@ -6374,7 +6379,11 @@ mod tests {
         assert_eq!(copies(cx), 0);
         let in_trash = rig.folder().join("Trash/Song.moss");
         assert!(in_trash.join("unfinished/take.caf").is_file());
-        assert!(Session::others(&in_trash, rig.profile.folder()).unwrap().is_host);
+        assert!(
+            Session::others(&in_trash, rig.profile.folder())
+                .unwrap()
+                .is_host
+        );
     }
 
     #[gpui::test]
@@ -6658,7 +6667,10 @@ mod tests {
             cx,
         );
         let error = start_error(cx);
-        assert!(error.contains("“Gone.moss” is not a Moss project"), "{error}");
+        assert!(
+            error.contains("“Gone.moss” is not a Moss project"),
+            "{error}"
+        );
         assert!(error.contains(PROFILE_NOTICE), "{error}");
     }
 
@@ -6677,8 +6689,14 @@ mod tests {
         );
 
         let error = start_error(cx);
-        assert!(error.contains("“Gone.moss” is not a Moss project"), "{error}");
-        assert!(error.contains("The recent projects list is damaged"), "{error}");
+        assert!(
+            error.contains("“Gone.moss” is not a Moss project"),
+            "{error}"
+        );
+        assert!(
+            error.contains("The recent projects list is damaged"),
+            "{error}"
+        );
         assert!(error.contains(PROFILE_NOTICE), "{error}");
     }
 

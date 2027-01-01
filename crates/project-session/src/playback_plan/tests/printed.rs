@@ -7,7 +7,9 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use moss_audio_engine::{AudioProcessor, NoteEvent, Transport, render_offline, render_offline_with};
+use moss_audio_engine::{
+    AudioProcessor, NoteEvent, Transport, render_offline, render_offline_with,
+};
 use moss_project_model::{
     EditError, FadeType, FlexMode, NewPrint, NewTake, NewTakes, Stroke, TimeSignature,
     demo::SplitMix64,

@@ -1474,8 +1474,8 @@ impl Sharing {
         // An offline share can still receive files after reconnecting.
         let is_alone = self.people.nobody_else_is_online();
         let missing = self.missing_in_all(core).into_iter();
-        let (nobody, coming): (_, BTreeSet<_>) = missing
-            .partition(|file| !self.is_shared() || is_alone && self.files.is_absent(*file));
+        let (nobody, coming): (_, BTreeSet<_>) =
+            missing.partition(|file| !self.is_shared() || is_alone && self.files.is_absent(*file));
         let received = self
             .files
             .received()
@@ -1739,8 +1739,9 @@ impl Sharing {
         }
         let client = connected(&self.client, &self.state);
         let others_play = self.others_play(core);
-        let room_plays = (client.zip(others_play))
-            .is_some_and(|(client, others_play)| self.room.plays(client, &self.people, others_play));
+        let room_plays = (client.zip(others_play)).is_some_and(|(client, others_play)| {
+            self.room.plays(client, &self.people, others_play)
+        });
         let can_bring_playback = !self.room.keep_playback_private
             && self.room.waits_for.is_none()
             && self.people.nobody_else_is_there(now);
@@ -1753,7 +1754,9 @@ impl Sharing {
         self.room.keep_playback_private = false;
         match core.transport.playing {
             // With the answer from above: asked again, the clock could say something else.
-            true => self.room.follow(core, client, &self.people, Some(room_plays), true),
+            true => self
+                .room
+                .follow(core, client, &self.people, Some(room_plays), true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
         }

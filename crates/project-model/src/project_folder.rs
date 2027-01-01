@@ -709,9 +709,8 @@ impl ProjectFolder {
         let log = self.log_file_id;
         let lock = self.lock.clone();
         move || {
-            let same_folder = || {
-                created.is_some_and(|id| project_file::id_at(&path).is_ok_and(|now| now == id))
-            };
+            let same_folder =
+                || created.is_some_and(|id| project_file::id_at(&path).is_ok_and(|now| now == id));
             let lock_path = path.join(LOCK);
             if !same_folder()
                 || !project_file::id_of(&lock.0)

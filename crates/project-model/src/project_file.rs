@@ -604,7 +604,10 @@ fn a_disk_that_cannot_sync_folders_has_not_refused() {
         let synced = ["/dev", "/proc"].map(|folder| sync_folder(Path::new(folder)));
         let strange: Vec<_> = synced
             .into_iter()
-            .filter(|it| it.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::NotFound))
+            .filter(|it| {
+                it.as_ref()
+                    .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+            })
             .collect();
         assert!(!strange.is_empty());
         strange.into_iter().for_each(|it| if_possible(it).unwrap());
@@ -614,9 +617,8 @@ fn a_disk_that_cannot_sync_folders_has_not_refused() {
         use io::ErrorKind::{InvalidInput, StorageFull};
 
         // Ordinary sync can now succeed on /dev. Simulate a directory that still refuses sync.
-        let sync = |error| {
-            file_sync::with_full_sync_error(error, || sync_folder(Path::new("/dev")))
-        };
+        let sync =
+            |error| file_sync::with_full_sync_error(error, || sync_folder(Path::new("/dev")));
         let refused = sync(InvalidInput);
         assert_eq!(refused.as_ref().unwrap_err().kind(), InvalidInput);
         if_possible(refused).unwrap();

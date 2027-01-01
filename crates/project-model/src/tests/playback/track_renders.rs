@@ -188,7 +188,11 @@ fn a_print_reaches_the_copy_and_what_it_feeds_when_the_original_effect_is_gone()
     let anna = &mut band.editors[0];
     assert_eq!(exact(anna, copy), [100]);
     let dirty = anna.take_dirty();
-    assert!([copy, bus, listener].iter().all(|id| dirty.tracks.contains(id)));
+    assert!(
+        [copy, bus, listener]
+            .iter()
+            .all(|id| dirty.tracks.contains(id))
+    );
     assert!(!dirty.tracks.contains(&track));
     assert!(!dirty.tracks.contains(&empty));
 }
@@ -251,11 +255,8 @@ fn four_owners_hash_the_synth_only_once_each_way_per_passage() {
         let synth = anna.add_slot(track, synth, None, None).unwrap();
         anna.chords(track, BAR, BAR);
         for knob in 2000..2020 {
-            anna.add_points(
-                Automated::Knob(synth, knob),
-                &[(0, 0.2), (3 * BAR, 0.8)],
-            )
-            .unwrap();
+            anna.add_points(Automated::Knob(synth, knob), &[(0, 0.2), (3 * BAR, 0.8)])
+                .unwrap();
         }
         band.sync_all();
         for index in 0..4 {
@@ -290,7 +291,10 @@ fn four_owners_hash_the_synth_only_once_each_way_per_passage() {
                 let available = |file| exact.is_some_and(|print| print.file == file);
                 let older = prints.older(segment, |_| true, available);
                 assert_eq!(
-                    older.as_ref().and_then(|parts| parts.first()).map(|part| part.file),
+                    older
+                        .as_ref()
+                        .and_then(|parts| parts.first())
+                        .map(|part| part.file),
                     exact.map(|print| print.file)
                 );
             }
@@ -344,9 +348,8 @@ fn the_next_owner_keeps_using_an_older_print_until_it_is_replaced() {
         .unwrap();
     band.sync_all();
 
-    let input = |editor: &Editor, job: &PrintJob| {
-        editor.project().print(job.input.unwrap()).unwrap().file
-    };
+    let input =
+        |editor: &Editor, job: &PrintJob| editor.project().print(job.input.unwrap()).unwrap().file;
     let anna = &mut band.editors[0];
     let follows_old = jobs(anna).remove(0);
     assert_eq!(input(anna, &follows_old), hash(100));
@@ -1606,13 +1609,16 @@ fn a_side_chain_print_knows_how_far_an_earlier_file_has_played() {
     let key = e.audio_track();
     let clip = e.add_recording(key, two_bars(1), BAR, 0, "").unwrap();
     e.trim_right(&[(clip, 2 * BAR)]).unwrap();
-    e.add_slot(key, plugin("Reverb", false), None, None).unwrap();
+    e.add_slot(key, plugin("Reverb", false), None, None)
+        .unwrap();
     // The recording ends at bar 3, but the print still sounds at the receiving region.
     assert_eq!(print(&mut e, 3), 1);
     let track = e.audio_track();
     let start = 2 * BAR + BEAT;
     e.add_recording(track, two_bars(2), start, 0, "").unwrap();
-    let gate = e.add_slot(track, plugin("Gate", false), None, None).unwrap();
+    let gate = e
+        .add_slot(track, plugin("Gate", false), None, None)
+        .unwrap();
     e.set_side_chain(&[gate], Some(key)).unwrap();
     let job = |e: &Editor| {
         jobs(e)

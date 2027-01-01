@@ -1229,15 +1229,11 @@ impl Peer {
         // The status starts with two optional TrackIds (session and number), then
         // playing, Together, playhead and call time. Leave the rest to the client.
         type TrackId = (u64, u64);
-        let ((_, _, playing, together, playhead, _), _) = postcard::take_from_bytes::<(
-            Option<TrackId>,
-            Option<TrackId>,
-            bool,
-            bool,
-            f64,
-            i64,
-        )>(status)
-        .ok()?;
+        let ((_, _, playing, together, playhead, _), _) =
+            postcard::take_from_bytes::<(Option<TrackId>, Option<TrackId>, bool, bool, f64, i64)>(
+                status,
+            )
+            .ok()?;
         (playing && together && playhead.is_finite()).then_some(now + PLAYING_FOR)
     }
 }
@@ -2128,7 +2124,9 @@ mod tests {
         let space = StorageLimits::default();
         let authorize = || slot.authorize(&folder, &space, &hello, || Ok(()));
         assert_eq!(
-            with_full_sync_error(StorageFull, authorize).unwrap_err().kind(),
+            with_full_sync_error(StorageFull, authorize)
+                .unwrap_err()
+                .kind(),
             StorageFull
         );
         assert!(!folder.join("key").exists());
@@ -2143,7 +2141,9 @@ mod tests {
         let retire = || retire_project(&temp.0, hello.project);
         for _ in 0..2 {
             assert_eq!(
-                with_full_sync_error(StorageFull, retire).unwrap_err().kind(),
+                with_full_sync_error(StorageFull, retire)
+                    .unwrap_err()
+                    .kind(),
                 StorageFull
             );
             assert!(folder.join("key.moved").exists());

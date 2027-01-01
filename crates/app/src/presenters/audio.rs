@@ -323,11 +323,7 @@ fn no_hits(session: &Session, clips: &[&Clip]) -> Text {
         .iter()
         .filter_map(|clip| session.project().recording(clip.source))
         .any(|recording| session.file_state(recording.file) == FileState::Damaged);
-    if damaged {
-        DAMAGED_FILE
-    } else {
-        NO_HITS
-    }
+    if damaged { DAMAGED_FILE } else { NO_HITS }
 }
 
 /// What quantizing the audio regions among these will do. It says now if that is

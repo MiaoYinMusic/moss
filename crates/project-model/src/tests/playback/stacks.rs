@@ -138,7 +138,8 @@ fn flatten_refuses_an_overload_before_a_volume_jump() {
     let a = e.audio_track();
     let f = e.create_track_stack(&[a], Folder, "").unwrap();
     e.set_volume(f, 6.).unwrap();
-    e.add_points(Volume(a), &[(1_000, 6.), (1_000, 0.)]).unwrap();
+    e.add_points(Volume(a), &[(1_000, 6.), (1_000, 0.)])
+        .unwrap();
     let before = e.project().clone();
     assert!(e.flatten_track_stack(f).is_err());
     assert_eq!(e.project(), &before);

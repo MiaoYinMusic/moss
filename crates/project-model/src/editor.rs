@@ -73,7 +73,10 @@ pub struct WrittenProject<T> {
 
 impl<T> WrittenProject<T> {
     pub fn parts_mut(&mut self) -> (&mut ProjectFolder, &mut T) {
-        let (folder, extra) = self.written.as_mut().expect("the copy has not been kept yet");
+        let (folder, extra) = self
+            .written
+            .as_mut()
+            .expect("the copy has not been kept yet");
         (folder, extra)
     }
 }
@@ -1128,7 +1131,9 @@ impl Editor {
         path: &Path,
         prepare: impl FnOnce(&ProjectFolder) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut copy = self.prepare_copy(path)?.write(false, |folder| prepare(folder))?;
+        let mut copy = self
+            .prepare_copy(path)?
+            .write(false, |folder| prepare(folder))?;
         self.keep_copy(&mut copy).map_err(Into::into)
     }
 

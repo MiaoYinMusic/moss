@@ -343,7 +343,9 @@ fn a_red_note_take_keeps_its_name_over_a_region_where_nobody_plays(cx: &mut Test
         w.select(Some(track), vec![region], cx);
         w.session_mut().seek(start - BAR);
     });
-    let Folder { rig: mut r, row, .. } = Folder::selected(r, track, start - BAR);
+    let Folder {
+        rig: mut r, row, ..
+    } = Folder::selected(r, track, start - BAR);
     r.cx.dispatch_action(SetOverlappingMidi {
         overlapping: OverlappingMidi::TakeFolder,
     });

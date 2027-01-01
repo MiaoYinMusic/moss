@@ -102,7 +102,11 @@ fn a_written_copy_only_becomes_the_open_project_when_accepted() {
     assert!(!path.exists());
     let mut copy = std::thread::spawn(write).join().unwrap().unwrap();
     assert_eq!(rig.path(), Some(old.clone()));
-    assert!(moss_media_files::Store::open(path.join("files")).unwrap().contains(&file));
+    assert!(
+        moss_media_files::Store::open(path.join("files"))
+            .unwrap()
+            .contains(&file)
+    );
 
     rig.finish_save_as(&mut copy).unwrap();
     assert_eq!(rig.path(), Some(path));
@@ -157,7 +161,11 @@ fn a_first_save_copies_temporary_media_before_the_song_moves() {
     let mut copy = write().unwrap();
 
     assert!(rig.path().is_none() && temporary.is_file());
-    assert!(moss_media_files::Store::open(song.join("files")).unwrap().contains(&media));
+    assert!(
+        moss_media_files::Store::open(song.join("files"))
+            .unwrap()
+            .contains(&media)
+    );
     rig.finish_save_as(&mut copy).unwrap();
     drop(copy);
     assert_eq!(rig.path(), Some(song));

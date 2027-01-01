@@ -233,13 +233,8 @@ impl<'a, 'p> PassagePrints<'a, 'p> {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
-        self.project.older_print_with(
-            self.passage,
-            segment,
-            &must_fit,
-            &is_here,
-            &mut self.hashes,
-        )
+        self.project
+            .older_print_with(self.passage, segment, &must_fit, &is_here, &mut self.hashes)
     }
 }
 
@@ -584,7 +579,12 @@ impl Project {
 
     /// Each effect is only in the file of its own segment, and that follows the song up to a moment
     /// behind the file that goes in.
-    fn origin(&self, passage: &Passage, segment: &Segment, hashes: &mut EffectHashes) -> Origin<'_> {
+    fn origin(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        hashes: &mut EffectHashes,
+    ) -> Origin<'_> {
         let mut origin = Origin::new();
         if segment.before > 0 {
             let segments = self.segments(passage.track);
@@ -1489,8 +1489,10 @@ impl Project {
     /// system cannot repeat them. The few that differ stay outdated there, as they were
     /// before, until something else makes the Mac print them again.
     fn accepted_logarithms(&self, segment: &Segment) -> &'static [PrintLogarithms] {
-        const ALL: [PrintLogarithms; 2] =
-            [PrintLogarithms::SameEverywhere, PrintLogarithms::OfTheSystem];
+        const ALL: [PrintLogarithms; 2] = [
+            PrintLogarithms::SameEverywhere,
+            PrintLogarithms::OfTheSystem,
+        ];
         let mut slots = segment.through.iter().filter_map(|id| self.slot(*id));
         let has_side_chain = slots.any(|slot| slot.side_chain.is_some());
         match cfg!(target_os = "macos") && has_side_chain {
@@ -1805,7 +1807,9 @@ impl Project {
                     let current = exact.map(|(print, _)| print).or(found);
                     let needs_new_input = current.is_some_and(used_older_notes);
                     if is_mine
-                        && (current.is_none() || needs_new_input || is_wanted_again(*track, &recipe))
+                        && (current.is_none()
+                            || needs_new_input
+                            || is_wanted_again(*track, &recipe))
                     {
                         if planned.insert(recipe) {
                             jobs.push(PrintJob {
@@ -2311,7 +2315,10 @@ mod tempo_tests {
     /// Up to 0.2.12, Moss took the logarithms of the system for a fader that moves.
     #[test]
     fn what_a_mac_has_printed_with_its_logarithms_is_exact_there() {
-        for with in [PrintLogarithms::SameEverywhere, PrintLogarithms::OfTheSystem] {
+        for with in [
+            PrintLogarithms::SameEverywhere,
+            PrintLogarithms::OfTheSystem,
+        ] {
             let (mut e, voice, segment) = song(TrackKind::Audio);
             let kick = e.add_track(TrackKind::Audio, "", None).unwrap();
             let drums = e.add_track(TrackKind::Bus, "", None).unwrap();
@@ -2336,16 +2343,37 @@ mod tempo_tests {
             let mut hashes = EffectHashes::default();
             let origin = p.origin(&job.passage, &segment, &mut hashes);
             let key = p
-                .print_key(&job.passage, &segment, &origin, Older::Newest, with, &mut hashes)
+                .print_key(
+                    &job.passage,
+                    &segment,
+                    &origin,
+                    Older::Newest,
+                    with,
+                    &mut hashes,
+                )
                 .ok();
             let mut hashes = EffectHashes::new(true);
             let same = PrintLogarithms::SameEverywhere;
             let shared = p
-                .print_key(&job.passage, &segment, &origin, Older::Newest, same, &mut hashes)
+                .print_key(
+                    &job.passage,
+                    &segment,
+                    &origin,
+                    Older::Newest,
+                    same,
+                    &mut hashes,
+                )
                 .ok();
             assert_eq!(shared.as_ref(), Some(&job.key));
             let shared = p
-                .print_key(&job.passage, &segment, &origin, Older::Newest, with, &mut hashes)
+                .print_key(
+                    &job.passage,
+                    &segment,
+                    &origin,
+                    Older::Newest,
+                    with,
+                    &mut hashes,
+                )
                 .ok();
             assert_eq!(shared, key);
             let is_same = key.as_ref() == Some(&job.key);

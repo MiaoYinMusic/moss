@@ -50,8 +50,8 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, Notice, Offer, Session, SessionError,
-    ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, Notice, Offer, Session,
+    SessionError, ShareTarget, SharingStatus,
 };
 use moss_ui_kit::words;
 
@@ -2156,7 +2156,9 @@ impl ProjectWindow {
             .py_1()
             .floating();
         let banner = if let Some(progress) = progress {
-            banner.pr_3().child(widgets::text("save-progress", progress).py(px(2.0)))
+            banner
+                .pr_3()
+                .child(widgets::text("save-progress", progress).py(px(2.0)))
         } else {
             let notice = w.notices.banner()?;
             let offer = notice.offer.clone().filter(|offer| w.is_open(offer));

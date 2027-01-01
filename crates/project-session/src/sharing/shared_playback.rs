@@ -1060,7 +1060,9 @@ mod tests {
         let (sharing, core) = (&mut session.sharing, &mut session.core);
         let others_play = sharing.others_play(core).expect("the server has answered");
         let client = sharing.client.as_ref().unwrap();
-        sharing.room.decide(core, client, &sharing.people, others_play);
+        sharing
+            .room
+            .decide(core, client, &sharing.people, others_play);
         sharing.room.tick(core, Some(client), true);
     }
 

@@ -973,7 +973,8 @@ mod tests {
 
     #[test]
     fn a_render_whose_buffer_cannot_be_reserved_returns_an_error() {
-        let result = render_offline_with(&song(), vec![], 0..BEAT, Tail::Stopped, 0, f64::MAX, go_on);
+        let result =
+            render_offline_with(&song(), vec![], 0..BEAT, Tail::Stopped, 0, f64::MAX, go_on);
         assert!(result.is_err());
     }
 

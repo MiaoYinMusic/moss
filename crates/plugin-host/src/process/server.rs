@@ -279,16 +279,14 @@ impl Server {
         if self.waiting.borrow().front().is_none_or(is_early) {
             return false;
         }
-        let (save_blocked, load_blocked) = match (
-            self.waiting.borrow().front(),
-            self.plugin.borrow().as_ref(),
-        ) {
-            (Some(Request::SaveState), Some(plugin)) => {
-                (!plugin.prepare_save(&self.shared.edits), false)
-            }
-            (Some(Request::LoadState(_)), Some(plugin)) => (false, !plugin.prepare_load()),
-            _ => (false, false),
-        };
+        let (save_blocked, load_blocked) =
+            match (self.waiting.borrow().front(), self.plugin.borrow().as_ref()) {
+                (Some(Request::SaveState), Some(plugin)) => {
+                    (!plugin.prepare_save(&self.shared.edits), false)
+                }
+                (Some(Request::LoadState(_)), Some(plugin)) => (false, !plugin.prepare_load()),
+                _ => (false, false),
+            };
         if save_blocked || load_blocked {
             let now = Instant::now();
             let deadline = self.state_deadline.get().unwrap_or(now + STATE_WAIT);
@@ -631,7 +629,8 @@ impl AudioThread {
                                 activity.transport.replace(transport) != Some(transport);
                             let revision = shared.parameter_revision.load(Ordering::Acquire);
                             let parameters_changed =
-                                mem::replace(&mut activity.parameter_revision, revision) != revision;
+                                mem::replace(&mut activity.parameter_revision, revision)
+                                    != revision;
                             block.transport.playing
                                 || transport_changed
                                 || parameters_changed
@@ -1174,12 +1173,7 @@ mod tests {
             let late = Instant::now() - Duration::from_millis(1);
             let (mut left, mut right) = ([0.; FRAMES], [0.; FRAMES]);
             assert!(shared.send(&TRANSPORT, std::iter::empty(), late, &left, &right, None));
-            assert!(shared.receive_result(
-                Instant::now() + LONG,
-                || false,
-                &mut left,
-                &mut right
-            ));
+            assert!(shared.receive_result(Instant::now() + LONG, || false, &mut left, &mut right));
             assert!(!schedule.reports.pop().unwrap());
             assert!(schedule.quiet(1));
             assert!(!schedule.quiet(QUIET_BLOCKS));

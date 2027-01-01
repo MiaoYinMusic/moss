@@ -725,7 +725,10 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let w = self.document.read(cx);
-        if let Some(end) = clips(&ids, w.project()).map(Clip::end_with_fixed_loop).max() {
+        if let Some(end) = clips(&ids, w.project())
+            .map(Clip::end_with_fixed_loop)
+            .max()
+        {
             self.pasted.push(ids);
             if !w.session().transport().playing {
                 self.paste_playheads.insert(step, (at, end));
@@ -751,7 +754,10 @@ impl Timeline {
         let mut at = before;
         let editor = w.session().editor();
         let alternative = editor.alternative();
-        for change in editor.changes_since(since).filter(|c| editor.is_from_here(c)) {
+        for change in editor
+            .changes_since(since)
+            .filter(|c| editor.is_from_here(c))
+        {
             let redo = matches!(change.kind, ChangeKind::Redo(_));
             let moves = editor
                 .edits_of(change)

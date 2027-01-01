@@ -123,7 +123,8 @@ fn a_tempo_after_the_tail_does_not_move_the_end_of_a_side_chain_print() {
     assert_eq!(job.passage.end, end);
     let until = |e: &Editor| e.project().print_until(&job.passage, &job.segment, None);
     let before = until(&e);
-    e.add_tempo_point(before.clock + BEAT, Bpm::new(90.)).unwrap();
+    e.add_tempo_point(before.clock + BEAT, Bpm::new(90.))
+        .unwrap();
     assert_eq!(until(&e), before);
     assert_eq!(jobs(&e)[0].recipe, job.recipe);
 }
@@ -256,10 +257,16 @@ fn during_a_hold_the_clock_and_the_side_chain_go_on() {
             for (seconds, is_near) in [(32, false), (10, true)] {
                 let at = BAR + seconds * SECOND;
                 let tempo = format!("{what}: a tempo after {seconds} s");
-                compare(&mut e, track, (is_on || is_steered) && is_near, &tempo, |e| {
-                    let points = [(0, 120.), (at, 90.)];
-                    e.add_points(Automated::Tempo, &points).unwrap();
-                });
+                compare(
+                    &mut e,
+                    track,
+                    (is_on || is_steered) && is_near,
+                    &tempo,
+                    |e| {
+                        let points = [(0, 120.), (at, 90.)];
+                        e.add_points(Automated::Tempo, &points).unwrap();
+                    },
+                );
             }
         }
     }
@@ -285,8 +292,13 @@ fn the_blocker_comes_from_the_side_chain_range_used_by_the_recipe() {
 
     let blocker = |e: &Editor| {
         let mut blockers = [(bass, None)].into();
-        e.project()
-            .print_jobs_with_blockers(e.me(), |_| true, |_| true, |_, _| false, &mut blockers);
+        e.project().print_jobs_with_blockers(
+            e.me(),
+            |_| true,
+            |_| true,
+            |_, _| false,
+            &mut blockers,
+        );
         blockers[&bass]
     };
     assert_eq!(blocker(&e), Some(early));

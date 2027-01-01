@@ -3768,8 +3768,12 @@ fn moving_identical_effects_discards_echoes_from_the_old_order() {
     let track = editor
         .add_track(TrackKind::Instrument, "Keys", None)
         .unwrap();
-    let first = editor.insert_midi_effect(track, NoteRepeater, None).unwrap();
-    let second = editor.insert_midi_effect(track, NoteRepeater, None).unwrap();
+    let first = editor
+        .insert_midi_effect(track, NoteRepeater, None)
+        .unwrap();
+    let second = editor
+        .insert_midi_effect(track, NoteRepeater, None)
+        .unwrap();
     assert_eq!(editor.project().midi_slots(track)[0].id, first);
     let compile = |editor: &Editor| {
         let chain = editor.project().midi_chain(track).unwrap();

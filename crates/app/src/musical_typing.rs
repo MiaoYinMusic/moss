@@ -320,7 +320,11 @@ impl MusicalTyping {
     }
 
     fn release_mouse(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.held.iter().position(|p| p.source == PressSource::Mouse) {
+        if let Some(index) = self
+            .held
+            .iter()
+            .position(|p| p.source == PressSource::Mouse)
+        {
             self.release(index, cx);
         }
     }
@@ -763,7 +767,10 @@ mod tests {
                         this.commands.push("history".into());
                     }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if !this.panel.update(cx, |panel, cx| panel.key(event, window, cx)) {
+                        if !this
+                            .panel
+                            .update(cx, |panel, cx| panel.key(event, window, cx))
+                        {
                             this.commands.push(event.keystroke.key.clone());
                         }
                     }))
