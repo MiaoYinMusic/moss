@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare};
-use midi::bench::{Bench, drag, held};
+use midi::bench::{Bench, drag, held, let_go, tab};
 
 const MAIN: FamilyCapture =
     prepared(|panels, data, cx| show(panels, data, ("Piano Hands", &[]), cx));
@@ -22,9 +22,34 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         prepared(|p, d, cx| play(p, d, &[(CHANCE, 0.), (LOW, 60.)], 4.1, cx)),
     ),
     (
+        "effect-randomizer-before",
+        prepared(|p, d, cx| show(p, d, ("Piano Hands", &[(TIMING, 32.)]), cx)),
+    ),
+    (
+        "effect-randomizer-after",
+        FamilyCapture {
+            input: Some(|p, w, cx| pull_timing(p, w, cx, true)),
+            ..prepared(|p, d, cx| show(p, d, ("Piano Hands", &[(TIMING, 32.)]), cx))
+        },
+    ),
+    (
+        "effect-randomizer-cursor",
+        FamilyCapture {
+            input: Some(|_, w, cx| tab(w, cx)),
+            ..MAIN
+        },
+    ),
+    (
+        "effect-randomizer-automation",
+        prepared(|p, mut d, cx| {
+            d.automated = [TIMING, CHANCE].into();
+            show(p, d, ("Piano Hands", &[]), cx);
+        }),
+    ),
+    (
         "effect-randomizer-pulled",
         FamilyCapture {
-            input: Some(pull_timing),
+            input: Some(|p, w, cx| pull_timing(p, w, cx, false)),
             ..prepared(|p, d, cx| show(p, d, ("Piano Hands", &[(TIMING, 32.)]), cx))
         },
     ),
@@ -134,7 +159,7 @@ fn play(
     panels.hear(slot, &bench.news(), cx);
 }
 
-fn pull_timing(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+fn pull_timing(panels: &Entity<Panels>, w: &mut Window, cx: &mut App, released: bool) {
     let panel = panels.read(cx).get(1).unwrap().panel.read(cx);
     let (_, live) = panel.family.as_ref().unwrap();
     let shown = live.read(cx).shown();
@@ -151,6 +176,9 @@ fn pull_timing(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
     })
     .detach();
     drag(panels, &[from, to], w, cx);
+    if released {
+        let_go(panels, to, w, cx);
+    }
 }
 
 fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {

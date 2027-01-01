@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare};
-use midi::bench::{Bench, drag, held};
+use midi::bench::{Bench, drag, held, let_go, tab};
 
 const DEVICE: Face = Face::Midi(EFFECT);
 const MAIN: FamilyCapture = prepared(|p, d, cx| show(p, d, ("Dotted Echo", &[]), cx));
@@ -23,9 +23,30 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         }),
     ),
     (
+        "effect-repeater-after",
+        FamilyCapture {
+            input: Some(|p, w, cx| pull_ratio(p, w, cx, true)),
+            ..MAIN
+        },
+    ),
+    (
+        "effect-repeater-cursor",
+        FamilyCapture {
+            input: Some(|_, w, cx| tab(w, cx)),
+            ..MAIN
+        },
+    ),
+    (
+        "effect-repeater-automation",
+        prepared(|p, mut d, cx| {
+            d.automated = [RATIO, CHANCE].into();
+            show(p, d, ("Dotted Echo", &[]), cx);
+        }),
+    ),
+    (
         "effect-repeater-pulled",
         FamilyCapture {
-            input: Some(pull_ratio),
+            input: Some(|p, w, cx| pull_ratio(p, w, cx, false)),
             ..MAIN
         },
     ),
@@ -124,7 +145,7 @@ fn show(
     Bench::show(EFFECT, panels, data, numbers, cx);
 }
 
-fn pull_ratio(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+fn pull_ratio(panels: &Entity<Panels>, w: &mut Window, cx: &mut App, released: bool) {
     let panel = panels.read(cx).get(1).unwrap().panel.read(cx);
     let (_, live) = panel.family.as_ref().unwrap();
     let shown = live.read(cx).shown();
@@ -145,6 +166,9 @@ fn pull_ratio(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
     })
     .detach();
     drag(panels, &[from, to], w, cx);
+    if released {
+        let_go(panels, to, w, cx);
+    }
 }
 
 fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {

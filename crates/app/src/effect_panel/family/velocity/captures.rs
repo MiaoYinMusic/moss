@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare};
-use gpui::{MouseButton, MouseUpEvent, PlatformInput};
-use midi::bench::{Bench, drag, held};
+use midi::bench::{Bench, drag, held, let_go};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Velocity);
 const PLAIN: FamilyCapture = prepared(|panels, data, cx| softer(panels, data, &[], cx));
@@ -202,20 +201,7 @@ fn pull(panels: &Entity<Panels>, w: &mut Window, cx: &mut App, released: bool) {
     .detach();
     drag(panels, &[(x, before), (x, after)], w, cx);
     if released {
-        let origin = panels
-            .read(cx)
-            .get(1)
-            .and_then(|window| window.origin)
-            .expect("the window has a place");
-        let event = MouseUpEvent {
-            position: origin + point(px(x), px(after)),
-            button: MouseButton::Left,
-            click_count: 1,
-            ..MouseUpEvent::default()
-        };
-        w.dispatch_event(PlatformInput::MouseUp(event), cx);
-        w.refresh();
-        w.draw(cx).clear(cx);
+        let_go(panels, (x, after), w, cx);
     }
 }
 

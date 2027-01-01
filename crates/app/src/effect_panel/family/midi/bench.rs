@@ -120,6 +120,40 @@ pub(in crate::effect_panel::family) fn drag(
     }
 }
 
+/// Goes on with the Tab key to one of the stops in the picture.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel::family) fn tab(w: &mut Window, cx: &mut App) {
+    w.draw(cx).clear(cx);
+    for _ in 0..6 {
+        w.dispatch_keystroke(gpui::Keystroke::parse("tab").expect("the Tab key"), cx);
+        w.focus_next(cx);
+        w.refresh();
+        w.draw(cx).clear(cx);
+    }
+}
+
+#[cfg(feature = "capture")]
+/// Lets go of what [`drag`] holds, at the place where its way ended.
+pub(in crate::effect_panel::family) fn let_go(
+    panels: &Entity<Panels>,
+    (x, y): (f32, f32),
+    w: &mut Window,
+    cx: &mut App,
+) {
+    use gpui::{MouseButton, MouseUpEvent, PlatformInput};
+    let window = panels.read(cx).get(1).expect("the window");
+    let origin = window.origin.expect("the window has a place");
+    let event = MouseUpEvent {
+        position: origin + point(px(x), px(y)),
+        button: MouseButton::Left,
+        click_count: 1,
+        ..MouseUpEvent::default()
+    };
+    w.dispatch_event(PlatformInput::MouseUp(event), cx);
+    w.refresh();
+    w.draw(cx).clear(cx);
+}
+
 impl Ask for Bench {
     fn song_key(&self, at: Ticks) -> KeySignature {
         self.chain_of_song().song_key(at)
