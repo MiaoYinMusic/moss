@@ -897,6 +897,71 @@ fn held_chord(end: Ticks) -> [PlayNote; 3] {
 }
 
 #[test]
+fn catch_gathers_the_next_chord_after_the_old_keys_are_up() {
+    let early_press = BAR - 200;
+    let late_press = BAR + 2;
+    let late_release = BAR + 20 * Q / 500;
+    for (catch, first, release, strike, keys) in [
+        (48, early_press, early_press - 1, BAR + 56, &[65u8, 69][..]),
+        (48, early_press, early_press, BAR + 56, &[65, 69]),
+        (48, early_press, early_press + 1, BAR, &[65]),
+        (48, early_press, BAR, BAR, &[65]),
+        (48, early_press, late_release, BAR, &[60, 64, 65]),
+        (48, late_press, BAR - 1, BAR + 258, &[65, 69]),
+        (48, late_press, BAR + 1, BAR, &[60, 64]),
+        (0, early_press, early_press - 1, BAR, &[65]),
+        (0, early_press, late_release, BAR, &[60, 64, 65]),
+    ] {
+        let mut values = drawn("C");
+        values.extend([(4002, catch), (4005, 1)]);
+        let score = chain(vec![stage(Arpeggiator, &values)]).score(&music(vec![]), []);
+        let mut live = [
+            press(BAR - S, 60, 100),
+            press(BAR - S, 64, 100),
+            press(release, 60, 0),
+            press(release, 64, 0),
+            press(first, 65, 100),
+            press(first + 240, 69, 100),
+        ];
+        live.sort_by_key(|&(at, _)| at);
+        let heard: Vec<_> = strikes(&mut MidiPlayer::default(), &score, BAR + S, &live)
+            .into_iter()
+            .filter(|&(at, _)| at >= BAR)
+            .collect();
+        let expected: Vec<_> = keys.iter().map(|&key| (strike, key)).collect();
+        assert_eq!(
+            heard, expected,
+            "Catch {catch}, press {first}, release {release}"
+        );
+    }
+}
+
+#[test]
+fn adding_a_key_to_a_held_chord_keeps_the_step_on_the_line() {
+    let mut values = drawn("C");
+    values.push((4005, 1));
+    let score = chain(vec![stage(Arpeggiator, &values)]).score(&music(vec![]), []);
+    let live = [
+        press(BAR - S, 60, 100),
+        press(BAR - S, 64, 100),
+        press(BAR - 200, 65, 100),
+    ];
+    assert_eq!(
+        strikes(&mut MidiPlayer::default(), &score, BAR + 2 * S, &live),
+        [
+            (BAR - S, 60),
+            (BAR - S, 64),
+            (BAR, 60),
+            (BAR, 64),
+            (BAR, 65),
+            (BAR + S, 60),
+            (BAR + S, 64),
+            (BAR + S, 65),
+        ]
+    );
+}
+
+#[test]
 fn the_pedal_releases_overlapping_chords_after_the_last_key() {
     let mut values = drawn("C");
     values.extend([(3003, 50), (4002, 0), (4005, 1)]);
