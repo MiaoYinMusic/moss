@@ -1,8 +1,9 @@
 //! The window of the Arpeggiator for `--capture`.
 
-use super::bench::{Bench, drawn, rhythm};
+use super::bench::{Bench, drawn, held, rhythm};
 use super::*;
-use crate::effect_panel::capture::{FamilyCapture, Prepare, open_list};
+use crate::effect_panel::capture::{FamilyCapture, Prepare, open_list, parameters};
+use gpui::{Keystroke, MouseMoveEvent, PlatformInput};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Arpeggiator);
 const PLAIN: FamilyCapture = FamilyCapture {
@@ -27,23 +28,23 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ),
     (
         "effect-arpeggiator-step",
-        lane(|p, data, cx| in_lane(p, data, 0, cx)),
+        preset(|p, data, cx| in_lane(p, data, 0, cx)),
     ),
     (
         "effect-arpeggiator-length",
-        lane(|p, data, cx| in_lane(p, data, 2, cx)),
+        preset(|p, data, cx| in_lane(p, data, 2, cx)),
     ),
     (
         "effect-arpeggiator-pitch",
-        lane(|p, data, cx| in_lane(p, data, 3, cx)),
+        preset(|p, data, cx| in_lane(p, data, 3, cx)),
     ),
     (
         "effect-arpeggiator-hits",
-        lane(|p, data, cx| in_lane(p, data, 4, cx)),
+        preset(|p, data, cx| in_lane(p, data, 4, cx)),
     ),
     (
         "effect-arpeggiator-chance",
-        lane(|p, data, cx| in_lane(p, data, 5, cx)),
+        preset(|p, data, cx| in_lane(p, data, 5, cx)),
     ),
     (
         "effect-arpeggiator-long-name",
@@ -86,6 +87,57 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         },
     ),
     ("effect-arpeggiator-widest", preset(widest)),
+    ("effect-arpeggiator-playing", preset(playing)),
+    (
+        "effect-arpeggiator-pulled",
+        FamilyCapture {
+            input: Some(|panels, w, cx| {
+                let stroke = [(3, 65), (4, 116), (5, 165), (6, 138)];
+                let places = stroke
+                    .map(|(column, value)| (middle(column), height_of(StepLane::Velocity, value)));
+                pull(panels, &places, w, cx);
+            }),
+            ..PLAIN
+        },
+    ),
+    (
+        "effect-arpeggiator-bracket",
+        FamilyCapture {
+            input: Some(|panels, w, cx| {
+                let end = |steps: f32| (LEFT + steps * 46., RULER);
+                pull(panels, &[end(16.), end(13.)], w, cx);
+            }),
+            ..PLAIN
+        },
+    ),
+    (
+        "effect-arpeggiator-keys",
+        FamilyCapture {
+            input: Some(|panels, w, cx| {
+                let focus = parameters(panels, cx)
+                    .read(cx)
+                    .stop_focus(pattern::PATTERN, cx);
+                w.draw(cx).clear(cx);
+                focus.focus(w, cx);
+                for _ in 0..4 {
+                    w.draw(cx).clear(cx);
+                    w.dispatch_keystroke(Keystroke::parse("right").expect("a key"), cx);
+                }
+            }),
+            ..PLAIN
+        },
+    ),
+    (
+        "effect-arpeggiator-menu",
+        FamilyCapture {
+            input: Some(|panels, w, cx| {
+                w.draw(cx).clear(cx);
+                let panel = panels.read(cx).get(1).expect("the window").panel.clone();
+                panel.update(cx, |panel, cx| panel.open_menu_of("cell-2", cx));
+            }),
+            ..PLAIN
+        },
+    ),
 ];
 
 /// Anna pulls the end of the lane, and Ben has turned some others.
@@ -109,10 +161,6 @@ const fn preset(prepare: Prepare) -> FamilyCapture {
         prepare: Some(prepare),
         ..PLAIN
     }
-}
-
-const fn lane(prepare: Prepare) -> FamilyCapture {
-    preset(prepare)
 }
 
 fn rubber_line(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
@@ -215,6 +263,66 @@ fn open_lane(panels: &Panels, slot: u128, lane: StepLane, cx: &mut Context<Panel
         let place = Place { lane, column: 0 };
         panel.show(place.open(panel.open), cx);
     });
+}
+
+/// In the middle of the fifth step, as in the design.
+fn playing(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    let slot = data.slot;
+    let mut bench = show(panels, data, "Rubber Line", &[], cx);
+    let keys = example().into_iter().enumerate();
+    // One after the other, because the order of the strikes counts.
+    let keys = keys.map(|(n, down)| held(down.key, n as f64 * 0.005, 64.));
+    bench.notes = keys.collect();
+    for n in 1..8 {
+        bench.play_to(f64::from(n) * 0.125 + 0.15);
+        panels.hear(slot, &bench.news(), cx);
+    }
+}
+
+/// In the middle of a column, with 16 of them.
+fn middle(column: usize) -> f32 {
+    LEFT + (column as f32 + 0.5) * (RIGHT - LEFT) / 16.
+}
+
+/// Takes hold at the first of these places of the layout and goes on to the last one. The steps
+/// that are drawn on the way are heard, as in a song.
+fn pull(panels: &Entity<Panels>, places: &[(f32, f32)], w: &mut Window, cx: &mut App) {
+    let knobs = (parameters(panels, cx).read(cx).values().clone().into_iter()).collect::<Vec<_>>();
+    let mut bench = Bench::new(&knobs);
+    let panel = panels.read(cx).get(1).expect("the window").panel.clone();
+    let lanes = pattern::with_heard(panel.read(cx), cx, |heard| heard.0.clone());
+    bench.values.extend(lanes);
+    cx.subscribe(panels, move |panels, event, cx| {
+        if let PanelEvent::Draw { steps, .. } = event {
+            let drawn = steps.values.iter();
+            (bench.values).extend(drawn.map(|(n, value)| (steps.lane.id(*n), f64::from(*value))));
+            panels.update(cx, |panels, cx| panels.hear(1, &bench.news(), cx));
+        }
+    })
+    .detach();
+    w.draw(cx).clear(cx);
+    let origin = panels.read(cx).get(1).expect("the window").origin;
+    let origin = origin.expect("it has been placed");
+    for (n, (x, y)) in places.iter().enumerate() {
+        let position = origin + point(px(*x), px(*y));
+        let event = if n == 0 {
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..MouseDownEvent::default()
+            })
+        } else {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                ..MouseMoveEvent::default()
+            })
+        };
+        w.dispatch_event(event, cx);
+        w.refresh();
+        w.draw(cx).clear(cx);
+    }
 }
 
 /// The widest text in each field, to see that it has room.

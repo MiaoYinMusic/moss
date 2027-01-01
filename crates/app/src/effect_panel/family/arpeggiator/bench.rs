@@ -63,17 +63,32 @@ impl Bench {
 
     /// Plays until this beat.
     pub fn play_to(&mut self, beat: f64) {
+        let score = self.score();
+        let (until, lights) = (self.player_at(beat), Some(&self.lights));
+        (self.player).run_lit(&score, until, true, &[], lights, |_, _, _| {});
+        (self.beat, self.is_playing) = (beat, true);
+    }
+
+    /// The song stands at once where it is.
+    pub fn stop(&mut self) {
+        let score = self.score();
+        self.player.reset();
+        let (until, lights) = (self.player_at(self.beat), Some(&self.lights));
+        (self.player).run_lit(&score, until, false, &[], lights, |_, _, _| {});
+        self.is_playing = false;
+    }
+
+    fn score(&self) -> moss_project_model::MidiScore {
         let music = Performance {
             notes: self.notes.clone(),
             ..Performance::default()
         };
-        let chain = MidiChain::alone(MidiEffect::Arpeggiator, &self.values);
-        let score = chain.score(&music, [END]);
-        // The player is a little ahead of what is heard.
-        let until = ((beat + 0.05) * TICKS_PER_QUARTER as f64) as Ticks;
-        let lights = Some(&self.lights);
-        (self.player).run_lit(&score, until, true, &[], lights, |_, _, _| {});
-        (self.beat, self.is_playing) = (beat, true);
+        MidiChain::alone(MidiEffect::Arpeggiator, &self.values).score(&music, [END])
+    }
+
+    /// It is a little ahead of what is heard.
+    fn player_at(&self, beat: f64) -> Ticks {
+        ((beat + 0.05) * TICKS_PER_QUARTER as f64) as Ticks
     }
 
     pub fn news(&self) -> News<'_> {

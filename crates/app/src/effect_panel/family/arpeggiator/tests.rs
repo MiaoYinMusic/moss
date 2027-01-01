@@ -72,7 +72,7 @@ impl Desk<'_> {
         self.cx.read(|cx| {
             let (_, live) = self.panel.read(cx).family.as_ref().unwrap();
             let live = live.read(cx);
-            (0..7).map(|n| live.kept.times_made(n)).collect()
+            (0..8).map(|n| live.kept.times_made(n)).collect()
         })
     }
 }
@@ -179,7 +179,7 @@ fn all_numbers_at_both_ends_stay_in_the_stage(cx: &mut TestAppContext) {
                 let drawn = desk.cx.read(|cx| {
                     let (_, live) = desk.panel.read(cx).family.as_ref().unwrap();
                     let live = live.read(cx);
-                    (0..7)
+                    (0..8)
                         .filter_map(|n| live.kept.bounds(n))
                         .collect::<Vec<_>>()
                 });
@@ -205,7 +205,11 @@ fn at_rest_the_arpeggiator_draws_nothing(cx: &mut TestAppContext) {
     let new: Vec<_> = (before.iter().zip(&after))
         .map(|(old, new)| new - old)
         .collect();
-    assert_eq!(new, [0, 1, 0, 0, 0, 0, 0], "shorter notes on the same grid");
+    assert_eq!(
+        new,
+        [0, 1, 0, 0, 0, 0, 0, 0],
+        "shorter notes on the same grid"
+    );
     for _ in 0..10 {
         let Desk {
             panels, bench, cx, ..

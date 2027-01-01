@@ -4,6 +4,7 @@
 use super::*;
 use crate::widgets::parameters::{Lines, name_of};
 use drawing::Shape;
+use gesture::{Hand, Phase};
 use gpui::{FontWeight, rgb};
 use live::{Picture, Wants};
 use look::{DIM, INK, Ring::*, Share, Slot, signal};
@@ -13,6 +14,7 @@ use parts::pages::{Pages, pages};
 use parts::strikes::{Down, State, Strikes};
 use parts::{Frame, notes::ticks_note, placed, tags};
 use pass::{Asked, Pass, walk};
+use pattern::Touch;
 use sketch::{Ink, Sketch};
 use std::rc::Rc;
 
@@ -20,8 +22,13 @@ use std::rc::Rc;
 mod bench;
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) mod captures;
+#[cfg(test)]
+mod hand_tests;
 mod pass;
+mod pattern;
 mod pictures;
+#[cfg(test)]
+mod sound_tests;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +62,8 @@ const BASE: f32 = 147.;
 /// The pattern, and below it the row of steps.
 const BAR: f32 = 165.;
 const FOOT: f32 = 265.;
+/// Where a pitch stands that stays as it is.
+const MIDDLE: f32 = (BAR + FOOT) * 0.5;
 const CELL: f32 = 24.;
 /// The middle of the numbers of the steps.
 const RULER: f32 = 298.;
@@ -253,8 +262,21 @@ struct Arpeggio {
     /// Ticks.
     step: Ticks,
     now: Option<Now>,
+    touch: Option<Touch>,
+    /// What a key has written since the last news. A second one can come before the next ones.
+    written: Option<(StepLane, usize, i32)>,
+    /// What the controls last had of the song.
+    told: Told,
+}
+
+/// What the controls show that is in no number of the table.
+#[derive(Default, PartialEq)]
+struct Told {
     /// The places of the lanes on which something is drawn.
     drawn: Vec<usize>,
+    /// The values of the lane that is open, in the order of the columns.
+    values: Vec<i32>,
+    swung: Option<pass::Swung>,
 }
 
 impl Default for Arpeggio {
@@ -268,7 +290,9 @@ impl Default for Arpeggio {
             pass: Pass::default(),
             step: 1,
             now: None,
-            drawn: Vec::new(),
+            touch: None,
+            written: None,
+            told: Told::default(),
         }
     }
 }
@@ -279,22 +303,22 @@ impl Arpeggio {
         self.strikes.state() == State::Playing || latches && self.strikes.step.is_some()
     }
 
-    fn now(&self, steps: usize, place: Option<Ticks>) -> Option<Now> {
+    fn now(&self, place: Option<Ticks>) -> Option<Now> {
         let step = self.strikes.step?;
         let from = self.asked.as_ref()?.from;
         let playhead = place.map(|place| (place - from) as f64 / self.step as f64);
         // The pattern can stand on the page more than once.
         let is_here = |column: &usize| {
             let is_past = playhead.is_none_or(|now| self.pass.lines[*column] <= now);
-            column % steps == step && is_past
+            self.pass.kinds[*column] == step && is_past
         };
-        let mut columns = (0..self.pass.sounds.len()).filter(is_here);
+        let mut columns = (0..self.pass.kinds.len()).filter(is_here);
         let column = match playhead {
             Some(_) => columns.next_back(),
             None => columns.next(),
         };
         Some(Now {
-            column: column.unwrap_or(step),
+            column: column?,
             step,
             playhead,
         })
@@ -304,6 +328,7 @@ impl Arpeggio {
 impl Alive for Arpeggio {
     fn hear(&mut self, news: &News, open: Open) -> Wants {
         let numbers = Numbers(news.heard);
+        self.written = None;
         let latches = numbers.get(LATCH) != 0.;
         let is_lit = self.strikes.hear(news);
         self.keys.follow(&self.strikes.held);
@@ -346,15 +371,21 @@ impl Alive for Arpeggio {
             self.shown.clone_from(&asked.keys);
             self.asked = Some(asked);
         }
-        let now = plays.then(|| self.now(numbers.count(STEPS), in_song.then_some(place)));
+        let now = plays.then(|| self.now(in_song.then_some(place)));
         let now = (now.flatten(), state);
         is_new |= is_lit || now != (self.now, self.state);
         (self.now, self.state) = now;
+        let lane = Place::of(open).lane;
         let lanes = StepLane::ALL.into_iter().enumerate();
         let drawn = lanes.filter(|(_, lane)| numbers.is_drawn(*lane));
-        let drawn: Vec<_> = drawn.map(|(n, _)| n).collect();
-        let controls = drawn != self.drawn;
-        self.drawn = drawn;
+        let steps = self.pass.steps.iter();
+        let told = Told {
+            drawn: drawn.map(|(n, _)| n).collect(),
+            values: steps.map(|step| numbers.step(lane, *step)).collect(),
+            swung: self.pass.swung,
+        };
+        let controls = told != self.told;
+        self.told = told;
         Wants {
             pictures: is_new,
             controls,
@@ -369,7 +400,7 @@ impl Alive for Arpeggio {
         pictures::all(self, shown, layout)
     }
 
-    fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
+    fn words(&self, shown: &Shown, _: Layout) -> Vec<(Frame, Div)> {
         let mut words = vec![(KEYS, self.says_keys())];
         let octaves = pictures::Heights::of(&self.pass).octaves();
         words.extend(octaves.into_iter().map(|(key, y)| {
@@ -381,6 +412,12 @@ impl Alive for Arpeggio {
             let at = (LEFT, (TOP + BASE) * 0.5 - 8., RIGHT - LEFT, 16.);
             words.push((at, word.debug_selector(|| "no-notes".into())));
         }
+        let width = shown.scale(COLUMN);
+        words.extend(self.touch.map(|touch| {
+            let lane = Place::of(shown.open).lane;
+            let end = pattern::end_of_lane(lane, Numbers(shown.heard), width);
+            pattern::tag(touch, end, width)
+        }));
         words
     }
 }
@@ -546,7 +583,7 @@ fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
         name: n!("Lane"),
         names: lanes().map(Into::into).to_vec(),
         chosen: open.lane as usize,
-        dots: &panel.own::<Arpeggio>(cx).drawn,
+        dots: &panel.own::<Arpeggio>(cx).told.drawn,
         hands: &with_hands,
     };
     let choose = |panel: &mut Panel, lane: usize, cx: &mut Context<Panel>| {
@@ -580,11 +617,14 @@ fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
         .child(placed((744., 54., 52., 24.)).child(latch.px_0().w_full()))
         .children(scale_of(open.lane))
         .children(ruler(numbers, width))
+        .child(pattern::area(panel, cx))
         .child(row)
         .children(length)
         .child(placed((708., 307., 88., 24.)).child(look::datum(params, STEPS)))
 }
 
+const REST: i32 = 1;
+const TIE: i32 = 2;
 /// The rows of the lane Step from the top down, as places in [`StepLane::KINDS`]: High, Chord,
 /// Note, Low, Tie and Rest.
 const ROWS: [i32; 6] = [5, 3, 0, 4, 2, 1];

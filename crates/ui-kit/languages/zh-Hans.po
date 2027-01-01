@@ -8024,6 +8024,9 @@ msgstr "步进几率"
 msgid "Step Length"
 msgstr "步进长度"
 
+msgid "Step {n}"
+msgstr "第 {n} 步"
+
 msgid "Steps"
 msgstr "步数"
 

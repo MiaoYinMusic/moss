@@ -27,6 +27,48 @@ pub(super) struct Pass {
     pub kinds: Vec<usize>,
     /// The same of the lane that is open.
     pub steps: Vec<usize>,
+    pub swung: Option<Swung>,
+}
+
+/// Where Swing is seen: on the second line of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Swung {
+    /// That line is late.
+    Second,
+    /// The first line is late, and with it the whole page, so the second one comes nearer.
+    First,
+}
+
+impl Swung {
+    fn of(numbers: &[i64]) -> Option<Self> {
+        let &[first, second, ..] = numbers else {
+            return None;
+        };
+        // The pattern can begin anew between the two.
+        (second == first + 1).then_some(match first.rem_euclid(2) {
+            0 => Self::Second,
+            _ => Self::First,
+        })
+    }
+
+    /// The place of the line with this Swing.
+    pub fn x(self, swing: f64, width: f32) -> f32 {
+        let late = swing as f32 / 50.;
+        let steps = match self {
+            Self::Second => late,
+            Self::First => 2. - late,
+        };
+        LEFT + steps * width
+    }
+
+    pub fn swing(self, x: f32, width: f32) -> f64 {
+        let steps = (x - LEFT) / width;
+        let late = match self {
+            Self::Second => steps,
+            Self::First => 2. - steps,
+        };
+        parameter(SWING).clamp(f64::from(late) * 50.)
+    }
 }
 
 /// What a [`Pass`] is made of.
@@ -87,6 +129,7 @@ impl Asked {
             sounds: begins.iter().map(|tick| starts.contains(tick)).collect(),
             kinds: steps(StepLane::Kind)?,
             steps: steps(self.lane)?,
+            swung: Swung::of(&lines.numbers),
         };
         Some((pass, lines.step))
     }

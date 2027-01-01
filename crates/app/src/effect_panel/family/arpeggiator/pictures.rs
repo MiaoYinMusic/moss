@@ -7,7 +7,7 @@ use drawing::{filled, rounded, straight};
 use gpui::{Background, linear_color_stop, linear_gradient, rgba};
 
 const TEAL: u32 = 0x49ab79;
-const PALE: u32 = 0xc1f49a;
+pub(super) const PALE: u32 = 0xc1f49a;
 /// Of a note that sounds just now.
 const SOUNDS: u32 = 0xcaff91;
 const DARK_SIGN: u32 = 0x10170f;
@@ -234,7 +234,7 @@ impl Columns {
                 lane => {
                     let y = height_of(lane, value).round();
                     let ground = if lane == StepLane::Pitch {
-                        (BAR + FOOT) * 0.5
+                        MIDDLE
                     } else {
                         FOOT
                     };
@@ -360,7 +360,8 @@ impl Columns {
         shapes
     }
 
-    fn light(&self, sheet: Sheet, now: Now, lines: [f32; 2]) -> Vec<Option<Shape>> {
+    fn light(&self, sheet: Sheet, light: &Light) -> Vec<Option<Shape>> {
+        let Light { now, lines, .. } = *light;
         let strong = || self.green(PALE, 0.16);
         let weak = || rgba(0xffffff13).into();
         let x = self.x(now.column as f64);
@@ -371,15 +372,13 @@ impl Columns {
             let at = (x + 1., BAR, self.width - 2., FOOT - BAR);
             sheet.block(at, 2., color)
         };
-        // The player says the step of the lane Step. Where another lane is then, nobody knows.
-        let is_known = self.lengths[0] == self.lengths[1];
         let first = self.x(now.step as f64);
         let cell =
             |x: f32, color: Hsla| sheet.block((x + 1., FOOT, self.width - 2., CELL), 4., color);
         let mut shapes = vec![
             sheet.block((from, TOP, to - from, BASE - TOP), 0., strong()),
             filled(&bent, strong()),
-            in_lane(if is_known { strong() } else { weak() }),
+            in_lane(if light.is_in_lane { strong() } else { weak() }),
         ];
         if now.step != now.column {
             shapes.push(cell(x, weak()));
@@ -398,9 +397,6 @@ impl Columns {
         shapes
     }
 }
-
-const REST: i32 = 1;
-const TIE: i32 = 2;
 
 /// The blocks of the lane Hits, from below.
 fn between_hits(hit: i32, on: bool) -> Hsla {
@@ -526,7 +522,7 @@ pub(super) fn all(own: &Arpeggio, shown: &Shown, layout: Layout) -> Vec<Picture>
         Box::new(move |sheet| drawn.ends(sheet, has_own)),
     );
 
-    let light = own.light(&columns, heights);
+    let light = light(own, shown);
     let of_light = light
         .iter()
         .flat_map(|light| light.numbers(&columns))
@@ -549,20 +545,75 @@ pub(super) fn all(own: &Arpeggio, shown: &Shown, layout: Layout) -> Vec<Picture>
             playhead.into_iter().map(line).collect()
         }),
     );
-    vec![grid, notes, pattern, cells, ends, light, line]
+
+    // What the hand has just drawn.
+    let touch = own.touch.filter(|touch| touch.column < columns.count);
+    let of_touch = touch.map(
+        |Touch {
+             lane,
+             column,
+             value,
+             ..
+         }| {
+            [
+                lane as usize as f64,
+                column as f64,
+                value.into(),
+                columns.width.into(),
+            ]
+        },
+    );
+    let touch = picture(
+        of_touch.into_iter().flatten().collect(),
+        Box::new(move |sheet| {
+            let drawn = touch.map(|touch| drawn_now(sheet, touch, columns.width, columns.lane));
+            drawn.into_iter().flatten().collect()
+        }),
+    );
+    vec![grid, notes, pattern, cells, ends, light, line, touch]
+}
+
+fn drawn_now(sheet: Sheet, touch: Touch, width: f32, open: StepLane) -> Vec<Option<Shape>> {
+    let Touch {
+        lane,
+        column,
+        value,
+        ..
+    } = touch;
+    let (x, end) = pattern::ends_of(column, width);
+    let (x, w) = (x + 1., end - x - 2.);
+    let lit = || Hsla::from(rgba(0xffffff13));
+    if lane != open {
+        return vec![sheet.block((x, FOOT, w, CELL), 4., lit())];
+    }
+    let mut shapes = vec![sheet.block((x, BAR, w, FOOT - BAR), 2., lit())];
+    if lane != StepLane::Kind {
+        let y = height_of(lane, value).round().clamp(BAR, FOOT - 2.);
+        shapes.push(sheet.block((x, y, w, 2.), 1., rgb(PALE)));
+    }
+    shapes
 }
 
 /// The step that plays now and the notes that sound.
-struct Light {
-    now: Now,
+pub(super) struct Light {
+    pub now: Now,
     /// The left and the right edge of the step in the roll.
     lines: [f32; 2],
-    notes: Vec<Frame>,
+    /// The player says the step of the lane Step. Without the place in the song nobody knows
+    /// where a lane is then that does not fit into it.
+    pub is_in_lane: bool,
+    pub notes: Vec<Frame>,
+}
+
+pub(super) fn light(own: &Arpeggio, shown: &Shown) -> Option<Light> {
+    own.light(&Columns::of(&own.pass, shown), Heights::of(&own.pass))
 }
 
 impl Light {
     fn numbers(&self, columns: &Columns) -> Vec<f64> {
-        let Self { now, lines, notes } = self;
+        let Self {
+            now, lines, notes, ..
+        } = self;
         let notes = notes.iter().flat_map(|&(x, y, w, h)| [x, y, w, h]);
         let numbers = lines.iter().copied().chain(notes).map(f64::from);
         let steps = [now.column, now.step].map(|n| n as f64);
@@ -575,7 +626,7 @@ impl Light {
     }
 
     fn shapes(&self, sheet: Sheet, columns: &Columns) -> Vec<Option<Shape>> {
-        let mut shapes = columns.light(sheet, self.now, self.lines);
+        let mut shapes = columns.light(sheet, self);
         let color = signal(columns.on, SOUNDS);
         shapes.extend(self.notes.iter().map(|at| sheet.block(*at, 2., color)));
         shapes
@@ -602,10 +653,12 @@ impl Arpeggio {
             let wide = (columns.x(bar.to) - x).max(0.7);
             Some((x, heights.y(bar.key) - high * 0.5, wide, high))
         };
+        let [lane, steps] = columns.lengths;
         let newest = self.strikes.sounds.iter().rev().take(LIT);
         Some(Light {
             now,
             lines,
+            is_in_lane: now.playhead.is_some() || steps.is_multiple_of(lane),
             notes: newest.filter_map(bar).collect(),
         })
     }
