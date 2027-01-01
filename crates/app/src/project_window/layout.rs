@@ -17,9 +17,9 @@ pub const SIDE_WIDTH: f32 = 280.0;
 /// The name of the song and its alternatives. On a Mac, this is the title bar.
 pub const TITLE_ROW_HEIGHT: f32 = 28.0;
 /// The menus, above everything else. Elsewhere they are not in the window.
-#[cfg(target_os = "linux")]
-pub const MENUS_HEIGHT: f32 = crate::app_menu_linux::STRIP_HEIGHT;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(target_os = "macos"))]
+pub const MENUS_HEIGHT: f32 = crate::app_menu::STRIP_HEIGHT;
+#[cfg(target_os = "macos")]
 pub const MENUS_HEIGHT: f32 = 0.0;
 pub const BELOW_TITLE_ROW: f32 = MENUS_HEIGHT + TITLE_ROW_HEIGHT;
 pub const CONTROL_BAR_HEIGHT: f32 = 56.0;
@@ -70,6 +70,9 @@ impl Side {
 pub struct Layout {
     pub inspector: bool,
     pub lower: Option<Lower>,
+    /// What the key of `lower` brings back. Never saved: it is only known while the window is open.
+    #[serde(skip)]
+    replaced: Option<Lower>,
     /// The same control brings back what was there before.
     pub side: Option<Side>,
     pub last_side: Side,
@@ -83,6 +86,7 @@ impl Default for Layout {
         Self {
             inspector: true,
             lower: None,
+            replaced: None,
             side: None,
             last_side: Side::People,
             roll_height: 340.0,
@@ -93,6 +97,20 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// The same key twice leads back to where it began, so what this replaces comes back.
+    pub fn toggle_lower(&mut self, lower: Lower) {
+        (self.lower, self.replaced) = if self.lower == Some(lower) {
+            (self.replaced, None)
+        } else {
+            (Some(lower), self.lower)
+        };
+    }
+
+    /// Begins afresh: the key of this view closes the area.
+    pub fn show_lower(&mut self, lower: Option<Lower>) {
+        (self.lower, self.replaced) = (lower, None);
+    }
+
     pub fn toggle_side(&mut self) {
         self.side = match self.side {
             Some(_) => None,
@@ -150,6 +168,8 @@ pub struct SavedWindow {
     pub track: Option<u128>,
     /// Left, top, width and height on the screen.
     pub bounds: Option<[f32; 4]>,
+    #[serde(skip)]
+    pub display: Option<[u8; 16]>,
 }
 
 impl SavedWindow {
@@ -188,9 +208,12 @@ impl SavedWindow {
         if last {
             self.layout.last_side = Side::Audio;
         }
-        if let Ok(((range, on), _)) = postcard::take_from_bytes(rest) {
+        if let Ok(((range, on), rest)) = postcard::take_from_bytes(rest) {
             self.punch = range;
             self.punch_is_on = on;
+            if let Ok((display, _)) = postcard::take_from_bytes(rest) {
+                self.display = display;
+            }
         }
         self
     }
@@ -210,7 +233,7 @@ impl SavedWindow {
     }
 
     pub fn write_extra(&self) -> Vec<u8> {
-        postcard::to_stdvec(&(
+        let extra = postcard::to_stdvec(&(
             self.view.shows_automation,
             self.view.globals,
             &self.stacks,
@@ -221,7 +244,12 @@ impl SavedWindow {
             self.punch,
             self.punch_is_on,
         ))
-        .expect("only plain values")
+        .expect("only plain values");
+        if self.display.is_some() {
+            postcard::to_extend(&self.display, extra).expect("only plain values")
+        } else {
+            extra
+        }
     }
 
     /// Where the playhead stopped. A new song has the window of its template, and begins at
@@ -237,6 +265,68 @@ impl SavedWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressing_the_same_key_twice_brings_back_what_was_shown() {
+        use Lower::{Editor, Mixer};
+
+        for (keys, shown, replaced) in [
+            (&[][..], None, None),
+            (&[Editor][..], Some(Editor), None),
+            (&[Mixer][..], Some(Mixer), None),
+            (&[Editor, Mixer][..], Some(Mixer), Some(Editor)),
+            (&[Mixer, Editor][..], Some(Editor), Some(Mixer)),
+        ] {
+            let mut layout = Layout::default();
+            for &key in keys {
+                layout.toggle_lower(key);
+            }
+            assert_eq!((layout.lower, layout.replaced), (shown, replaced));
+            for key in [Mixer, Editor] {
+                let mut layout = layout.clone();
+                layout.toggle_lower(key);
+                let after_one = if shown == Some(key) {
+                    replaced
+                } else {
+                    Some(key)
+                };
+                assert_eq!(layout.lower, after_one, "{keys:?}, {key:?}");
+                layout.toggle_lower(key);
+                assert_eq!(layout.lower, shown, "{keys:?}, {key:?} twice");
+            }
+            for _ in 0..2 {
+                if let Some(shown) = layout.lower {
+                    layout.toggle_lower(shown);
+                }
+            }
+            assert_eq!(layout.lower, None, "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_saves_only_the_visible_lower_view() {
+        let mut saved = SavedWindow::default();
+        saved.layout.show_lower(Some(Lower::Mixer));
+        let bytes = saved.write();
+        let extra = saved.write_extra();
+
+        let mut with_replaced = saved.clone();
+        with_replaced.layout.show_lower(Some(Lower::Editor));
+        with_replaced.layout.toggle_lower(Lower::Mixer);
+        assert_eq!(with_replaced.layout.replaced, Some(Lower::Editor));
+        assert_eq!(with_replaced.write(), bytes);
+        assert_eq!(with_replaced.write_extra(), extra);
+        for shown in [None, Some(Lower::Mixer)] {
+            let mut layout = with_replaced.layout.clone();
+            layout.show_lower(shown);
+            assert_eq!((layout.lower, layout.replaced), (shown, None));
+        }
+
+        let mut reopened = SavedWindow::read(&bytes).unwrap().with_extra(&extra);
+        assert_eq!(reopened, saved);
+        reopened.layout.toggle_lower(Lower::Mixer);
+        assert_eq!(reopened.layout.lower, None);
+    }
 
     #[test]
     fn project_audio_is_only_in_the_tail_of_the_window() {
@@ -364,7 +454,7 @@ mod tests {
             bounds: Some([1.0, 2.0, 3.0, 4.0]),
             ..SavedWindow::default()
         };
-        saved.layout.lower = Some(Lower::Mixer);
+        saved.layout.show_lower(Some(Lower::Mixer));
         saved.layout.show_side(Side::History);
         let bytes = saved.write();
         assert_eq!(SavedWindow::read(&bytes), Some(saved));
@@ -514,6 +604,28 @@ mod tests {
             assert_eq!(playhead, 123_456);
             assert_eq!(known, (side.is_some(), true));
         }
+    }
+
+    #[test]
+    fn the_display_uuid_is_optional_at_the_end_of_the_window_tail() {
+        let mut saved = SavedWindow {
+            bounds: Some([3., 4., 1200., 600.]),
+            playhead: 123_456,
+            punch: Some((1, 300)),
+            punch_is_on: true,
+            ..SavedWindow::default()
+        };
+        let old = saved.clone();
+        let old_tail = saved.write_extra();
+        let display = [42; 16];
+        saved.display = Some(display);
+        let bytes = saved.write();
+        let extra = saved.write_extra();
+        let read = |tail: &[u8]| SavedWindow::read(&bytes).unwrap().with_extra(tail);
+        assert_eq!(bytes, old.write());
+        assert_eq!(extra, [&old_tail[..], &[1], &display].concat());
+        assert_eq!(read(&extra), saved);
+        assert_eq!(read(&old_tail), old);
     }
 
     #[test]

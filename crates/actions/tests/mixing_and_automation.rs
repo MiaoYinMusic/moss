@@ -3,7 +3,9 @@
 #[path = "../../project-session/tests/support.rs"]
 mod support;
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
+use moss_effects::{Effect, Kind, Parameter};
 use moss_project_model::{Automated, NewMidiTake, NewNote, TICKS_PER_QUARTER as BEAT, TrackId};
+use moss_project_session::Instrument;
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -745,6 +747,225 @@ fn a_bent_line_can_be_read_and_written_back() {
     assert!(too_much.contains("bend between -1 and 1"), "{too_much}");
     let mute = why("mute", json!("on"), 0.5);
     assert!(mute.contains("Leave out the bend"), "{mute}");
+}
+
+fn delay_with_a_newer_character(s: &mut Rig) -> (Automated, f64, f64) {
+    let slot = s
+        .insert_effect(TrackId::OUTPUT, Effect::Delay, None)
+        .unwrap();
+    let current = *Effect::Delay.parameter(12).unwrap();
+    let Kind::List { items, room } = current.kind else {
+        panic!("Delay Character must have room for more choices");
+    };
+    let newer = Parameter {
+        kind: Kind::List {
+            items: &["Digital", "Tape", "Analog", "New Character"],
+            room,
+        },
+        ..current
+    };
+    let last = current.to_unit((items.len() - 1) as f64);
+    let next = newer.to_unit(items.len() as f64);
+    assert!(newer.knows(newer.from_unit(next)) && !current.knows(current.from_unit(next)));
+
+    let of = Automated::Knob(slot, current.id);
+    s.edit(|e| e.add_points(of, &[(0, last), (4 * BEAT, next)]))
+        .unwrap();
+    (of, last, next)
+}
+
+#[test]
+fn copying_a_curve_with_a_newer_list_item_is_refused_whole() {
+    let (mut d, mut s) = setup();
+    let (_, _, next) = delay_with_a_newer_character(&mut s);
+    let answer = read(
+        &mut d,
+        &mut s,
+        json!({"kind":"automation","track":"Stereo Out"}),
+    );
+    let items = answer["items"].as_array().unwrap();
+    assert_eq!(items[0]["value"], 2.);
+    assert_eq!(items[0]["text"], "Analog");
+    assert!(items[0].get("unknown").is_none());
+    assert_eq!(items[1]["unknown"], "This item needs a newer Moss.");
+    assert_eq!(items[1]["exact"], json!({"raw":next}));
+    assert!(items[1].get("value").is_none());
+
+    let points: Vec<_> = items
+        .iter()
+        .map(|item| json!([item["at"], item.get("exact").unwrap_or(&item["value"])]))
+        .collect();
+    let target = &items[0]["target"];
+    let why = refused(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_strip","track":"Stereo Out","volume_db":-6},
+            {"do":"write_automation","target":target,"from":"1","to":"3","points":points}
+        ]),
+    );
+    assert!(
+        why.contains("points: Character") && why.contains("Use a newer Moss"),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_instrument_curve_marks_a_newer_list_item() {
+    let (mut d, mut s) = setup();
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_track","kind":"instrument","name":"Samples","instrument":"Sampler"}]),
+    )
+    .unwrap();
+    let track = s.project().tracks_in_order()[0].id;
+    let slot = s.project().instrument(track).unwrap().id;
+    let knob = Instrument::Sampler.parameter(2041).unwrap();
+    let next = knob.to_unit(knob.items().unwrap().len() as f64);
+    s.edit(|e| e.add_points(Automated::Knob(slot, knob.id), &[(0, next)]))
+        .unwrap();
+
+    let answer = read(
+        &mut d,
+        &mut s,
+        json!({"kind":"automation","track":"Samples"}),
+    );
+    assert_eq!(answer["items"][0]["target"]["knob"], "Play Mode");
+    assert_eq!(
+        answer["items"][0]["unknown"],
+        "This item needs a newer Moss."
+    );
+    assert_eq!(answer["items"][0]["exact"], json!({"raw":next}));
+}
+
+#[test]
+fn a_raw_list_position_past_the_last_known_item_is_refused() {
+    let (mut d, mut s) = setup();
+    let (of, last, next) = delay_with_a_newer_character(&mut s);
+    let past_last = last + (next - last) / 4.;
+    s.edit(|e| e.add_points(of, &[(2 * BEAT, past_last)]))
+        .unwrap();
+    let answer = read(
+        &mut d,
+        &mut s,
+        json!({"kind":"automation","track":"Stereo Out"}),
+    );
+    let guard = &answer["items"][1];
+    assert_eq!(guard["value"], 2.);
+    assert!(guard.get("unknown").is_none());
+    assert_eq!(guard["exact"], json!({"raw":past_last}));
+    let target = &guard["target"];
+    let write =
+        json!({"do":"write_automation","target":target,"from":"3","to":"4","keep_last":true});
+    for (shape, value) in [
+        ("line", json!([2, {"raw":next}])),
+        ("hold", guard["exact"].clone()),
+    ] {
+        let mut action = write.clone();
+        action[shape] = value;
+        let why = refused(&mut d, &mut s, json!([action]));
+        assert!(why.contains(&format!("{shape}: Character")), "{why}");
+    }
+
+    let just_below = last - (next - last) / 4.;
+    let mut action = write;
+    action["line"] = json!([{"raw": just_below}, {"raw":last}]);
+    run(&mut d, &mut s, json!([action])).unwrap();
+    let points = s.project().points(of);
+    assert!(
+        points
+            .iter()
+            .any(|p| p.tick == 8 * BEAT && p.value == just_below)
+    );
+    assert!(
+        points
+            .iter()
+            .any(|p| p.tick == 12 * BEAT - 1 && p.value == last)
+    );
+}
+
+#[test]
+fn a_write_reports_an_unknown_return_as_raw() {
+    let (mut d, mut s) = setup();
+    let (of, _, next) = delay_with_a_newer_character(&mut s);
+    let answer = read(
+        &mut d,
+        &mut s,
+        json!({"kind":"automation","track":"Stereo Out"}),
+    );
+    let target = &answer["items"][0]["target"];
+    let result = run(
+        &mut d,
+        &mut s,
+        json!([{"do":"write_automation","target":target,"from":"1","to":"2","hold":"Tape"}]),
+    )
+    .unwrap();
+    let returns = &result["done"][0]["returns_to"];
+    assert_eq!(returns["at"], "2");
+    assert_eq!(returns["unknown"], "This item needs a newer Moss.");
+    assert_eq!(returns["exact"], json!({"raw":next}));
+    assert!(returns.get("value").is_none());
+    assert_eq!(s.project().curve(of).unwrap().at((4 * BEAT) as f64), next);
+}
+
+#[test]
+fn a_write_reports_the_exact_return_between_list_items() {
+    let (mut d, mut s) = setup();
+    let (of, last, next) = delay_with_a_newer_character(&mut s);
+    let at = BEAT as f64;
+    let old = s.project().curve(of).unwrap().at(at);
+    assert!(old > last && old < last.midpoint(next));
+    let answer = read(
+        &mut d,
+        &mut s,
+        json!({"kind":"automation","track":"Stereo Out"}),
+    );
+    let target = &answer["items"][0]["target"];
+    let result = run(
+        &mut d,
+        &mut s,
+        json!([{"do":"write_automation","target":target,"from":"1","to":"1.2","hold":"Tape"}]),
+    )
+    .unwrap();
+    let returns = &result["done"][0]["returns_to"];
+    assert_eq!(returns["value"], 2.);
+    assert_eq!(returns["exact"], json!({"raw":old}));
+    assert!(returns.get("unknown").is_none());
+    assert_eq!(s.project().curve(of).unwrap().at(at), old);
+}
+
+#[test]
+fn a_first_curve_keeps_a_newer_list_setting_outside_the_write() {
+    let (mut d, mut s) = setup();
+    let added = run(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_effect","track":"Stereo Out","effect":"Delay"}]),
+    )
+    .unwrap();
+    let slot = s.project().slots(TrackId::OUTPUT)[0].id;
+    let knob = Effect::Delay.parameter(12).unwrap();
+    let next = knob.items().unwrap().len() as f64;
+    s.edit(|e| e.turn_knobs(slot, &[(knob.id, Some(next))]))
+        .unwrap();
+    let result = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"write_automation","target":{"slot":added["done"][0]["slot"],"knob":"Character"},
+             "from":"2","to":"3","hold":"Tape"}
+        ]),
+    )
+    .unwrap();
+    let returns = &result["done"][0]["returns_to"];
+    let raw = knob.to_unit(next);
+    assert_eq!(returns["unknown"], "This item needs a newer Moss.");
+    assert_eq!(returns["exact"], json!({"raw":raw}));
+    let curve = s.project().curve(Automated::Knob(slot, knob.id)).unwrap();
+    assert_eq!(curve.at(0.), raw);
+    assert_eq!(curve.at((4 * BEAT) as f64), knob.to_unit(1.));
+    assert_eq!(curve.at((8 * BEAT) as f64), raw);
 }
 
 /// In one request with the line or in one of its own.
@@ -1882,6 +2103,26 @@ fn built_ins_can_be_looked_up_before_insertion() {
         let r = read(&mut d, &mut s, json!({"kind":"knobs","slot":name}));
         assert!(r["ceiling"].as_str().unwrap().contains("dB"));
     }
+}
+
+#[test]
+fn an_agent_reads_the_song_while_somebody_tries_a_preset() {
+    use moss_project_session::{Effect, FactoryDevice};
+    let (mut d, mut s) = setup();
+    let device = FactoryDevice::Fx(Effect::Gain);
+    let slot = support::insert_preset_device(&mut s, device);
+    s.turn_knobs(slot, &[(0, Some(-24.))]).unwrap();
+    s.save_instrument_preset(slot, "Quiet", "", None, false)
+        .unwrap();
+    let quiet = s.instrument_presets().named(device, "Quiet").unwrap();
+    s.turn_knobs(slot, &[(0, Some(-3.))]).unwrap();
+    s.try_preset(slot, Some(&quiet)).unwrap();
+    assert_eq!(s.knob(slot, 0), Some(-24.));
+    let track = read(&mut d, &mut s, json!({"kind":"knobs","track":"Gain"}));
+    let slot = &track["items"][0]["slot"];
+    let knobs = read(&mut d, &mut s, json!({"kind":"knobs","slot":slot}));
+    let gain = &knobs["items"][0];
+    assert_eq!((&gain["value"], &gain["fixed"]), (&json!(-3.), &json!(-3.)));
 }
 
 #[test]

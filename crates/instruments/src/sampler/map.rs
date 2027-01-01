@@ -1,7 +1,7 @@
 //! All zones of a Sampler. When somebody changes one, a new map takes the place of the old one
 //! while notes sound. It is built and freed on the main thread.
 
-use super::{read::Take, shown::Shown};
+use super::{losses::Losses, read::Take, shown::Shown};
 use crate::Sample;
 use moss_project_model::{FileHash, MOST_TURNS, ZoneId};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -17,12 +17,17 @@ pub struct Map {
     borders: Box<[[u128; 2]; 128]>,
 }
 
-/// How alike the two sides of a fade are: in this file, from these two frames on, for so many.
-/// It takes a while to find out, and most edits change only one zone.
-pub type Likenesses = HashMap<(FileHash, bool, [i64; 3]), f32>;
+/// What takes a while to find out. Most edits change only one zone.
+#[derive(Default)]
+pub struct Known {
+    /// How alike the two sides of a fade are: in this file, from these two frames on, for so many.
+    pub likenesses: HashMap<(FileHash, bool, [i64; 3]), f32>,
+    /// What Drive has to give back between these two frames.
+    pub losses: HashMap<(FileHash, u64, u64), Losses>,
+}
 
 impl Map {
-    pub fn new(samples: Vec<Sample>, known: &mut Likenesses) -> Self {
+    pub fn new(samples: Vec<Sample>, known: &mut Known) -> Self {
         let is_there =
             |(sound, data): &Sample| sound.zone.valid() && sound.zone.end <= data.len() as u64 / 2;
         let before = std::mem::take(known);
@@ -100,7 +105,7 @@ pub struct Changes {
 }
 
 struct Ways {
-    known: Likenesses,
+    known: Known,
     /// Each has room for one.
     to: Producer<Box<Map>>,
     back: Consumer<Box<Map>>,
@@ -118,7 +123,7 @@ pub struct Maps {
 }
 
 pub fn connect(samples: Vec<Sample>) -> (Maps, Changes) {
-    let mut known = Likenesses::new();
+    let mut known = Known::default();
     let now = Box::new(Map::new(samples, &mut known));
     let (to, from) = RingBuffer::new(1);
     let (back, returned) = RingBuffer::new(1);

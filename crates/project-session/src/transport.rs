@@ -3,11 +3,15 @@
 //! When listening together, the room decides when it starts. `sharing` then does
 //! what the engine would be told here.
 
+use std::time::Instant;
+
 use moss_project_model::{ClipId, MAX_TIME, TICKS_PER_SHOWN_TICK, TakeId, Ticks};
 
 use crate::session::{DISK_FULL, STILL_WRITING};
 use crate::state::Core;
 use crate::{AgentEdit, Session, SessionError};
+
+pub(crate) type Cycle = Option<(Ticks, Ticks)>;
 
 /// What the control bar shows. The playhead is not in here, because it moves all
 /// the time: see [`Session::playhead`].
@@ -62,9 +66,14 @@ impl Core {
     pub fn stop_playing(&mut self) {
         self.stop_file();
         self.jumps += 1;
-        self.engine.stop();
+        self.stop_engine();
         self.transport.playing = false;
         self.changed.transport = true;
+    }
+
+    pub(crate) fn stop_engine(&mut self) {
+        self.stops += 1;
+        self.engine.stop();
     }
 
     /// Moves the playhead, whether it plays or not.
@@ -83,6 +92,12 @@ impl Core {
         self.transport.cycle_is_on = is_on && cycle.is_some();
         self.engine.set_loop(self.transport.active_cycle());
         self.changed.transport = true;
+    }
+
+    pub fn restore_own_cycle(&mut self) {
+        if let Some((cycle, is_on)) = self.own_cycle.take() {
+            self.set_cycle(cycle, is_on);
+        }
     }
 
     /// Call it when a recording begins or ends.
@@ -108,6 +123,14 @@ impl Session {
         &self.core.transport
     }
 
+    /// The Cycle to remember for this computer, even when the room's Cycle is in use.
+    pub fn personal_cycle(&self) -> (Option<(Ticks, Ticks)>, bool) {
+        let transport = self.transport();
+        self.core
+            .own_cycle
+            .unwrap_or((transport.cycle, transport.cycle_is_on))
+    }
+
     /// The position that is heard now, in ticks. Negative in a count-in before the
     /// first bar.
     pub fn playhead(&self) -> f64 {
@@ -128,7 +151,7 @@ impl Session {
                 "Wait for the person to release the speaker button.",
             ));
         }
-        if !matches!(command, Audition::Punch(..)) {
+        if !matches!(command, Audition::Punch(..) | Audition::Take(..)) {
             self.end_audition();
         }
         match command {
@@ -170,25 +193,28 @@ impl Session {
         }
     }
 
-    /// Stops where it is, and ends a recording. If nothing plays, goes back to the
-    /// start of the cycle or of the project.
+    /// Stops where it is, and ends a recording. Takes a Play back that the room has not answered
+    /// yet. If nothing plays, goes back to the start of the cycle or of the project.
     pub fn stop(&mut self) {
         let private = self.core.rest_position().is_some();
+        let awaiting_play = self.sharing.has_asked_to_play();
         self.end_audition();
-        if self.core.stop_file() || private {
+        let preview = self.core.stop_file() || private;
+        if preview && !awaiting_play && !self.core.transport.playing {
             return;
         }
         self.stop_sample(None);
+        let rewind =
+            !self.core.transport.recording && !self.core.transport.playing && !awaiting_play;
         if self.core.transport.recording {
             self.punch_out();
-        } else if !self.core.transport.playing {
-            self.recording.hear(&self.core);
-            self.recording.release_keys();
-            self.core.engine.stop();
+        }
+        self.recording.hear(&self.core);
+        if rewind {
+            self.core.stop_engine();
             let cycle = self.core.transport.active_cycle();
             return self.seek(cycle.map_or(0, |(start, _)| start));
         }
-        self.recording.hear(&self.core);
         if !self.sharing.stop(&mut self.core) {
             self.core.stop_playing();
         }
@@ -196,7 +222,8 @@ impl Session {
 
     /// The space bar.
     pub fn play_or_stop(&mut self) {
-        if self.core.transport.playing || self.core.rest_position().is_some() {
+        let plays = self.core.transport.playing || self.sharing.has_asked_to_play();
+        if plays || self.core.rest_position().is_some() {
             self.stop();
         } else {
             self.play();
@@ -220,6 +247,7 @@ impl Session {
         self.end_audition();
         // What was heard until now went by the old one.
         self.recording.hear(&self.core);
+        self.core.own_cycle = None;
         self.core.set_cycle(cycle, is_on);
         self.recording.hear(&self.core);
         if self.recording.records_midi_takes() {
@@ -334,7 +362,7 @@ impl Session {
         };
         match self.recording.prepare(&mut self.core, from, pass) {
             Err(error) => {
-                self.sharing.come_back(&mut self.core);
+                self.sharing.come_back(&mut self.core, Instant::now());
                 return Err(error);
             }
             // The first block can run before the next tick.
@@ -372,6 +400,7 @@ impl Session {
         } else {
             self.recording.stop(&mut self.core);
         }
+        self.sharing.recording_ended(&mut self.core);
         if needs_plan {
             self.update_plan();
         }

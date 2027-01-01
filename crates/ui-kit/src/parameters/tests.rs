@@ -36,7 +36,7 @@ impl Render for View {
 
 fn setup(cx: &mut TestAppContext) -> (Entity<Parameters>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|w, cx| {
-        let p = cx.new(|cx| Parameters::new(TABLE, None, cx));
+        let p = cx.new(|cx| Parameters::new(TABLE, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         focus.focus(w, cx);
@@ -67,6 +67,65 @@ fn double(cx: &mut VisualTestContext, id: &'static str) {
         first_mouse: false,
     });
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+}
+
+#[test]
+fn times_round_to_the_precision_of_the_unit_on_screen() {
+    for (time, shown) in [
+        (-1250., "−1.25 s"),
+        (-0.04, "0 ms"),
+        (0.08, "0.1 ms"),
+        (5., "5 ms"),
+        (79.24, "79.2 ms"),
+        (99.96, "100 ms"),
+        (374.8, "375 ms"),
+        (999.49, "999 ms"),
+        (999.5, "1 s"),
+        (1254.9, "1.25 s"),
+    ] {
+        assert_eq!(ms(time), shown);
+    }
+}
+
+#[test]
+fn typed_times_accept_optional_units_and_require_a_finite_number() {
+    let time = range(1, "Time", Milliseconds, -2000., 0., 2000., 0.);
+    let read = |input| text::typed(&time, input);
+    for (input, time) in [
+        ("250", 250.),
+        ("250 ms", 250.),
+        ("  250  MS  ", 250.),
+        ("1.5 s", 1500.),
+        ("1.5s", 1500.),
+        ("−1.5S", -1500.),
+    ] {
+        assert_eq!(read(input), Some(time));
+    }
+    for input in ["", "s", "1.5 h", "NaN", "-Inf", "Infinity ms", "1e308 s"] {
+        assert_eq!(read(input), None);
+    }
+}
+
+#[gpui::test]
+fn accepting_a_rounded_time_without_typing_keeps_the_knob_value(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events::<Edit, _>(&view);
+    view.update(cx, |p, cx| {
+        p.put(2007, 12.34);
+        cx.notify();
+    });
+    double(cx, "knob-2007");
+    cx.read(|cx| {
+        let edit = view.read(cx).edit.as_ref().unwrap();
+        assert_eq!(edit.editor.field.read(cx).text(), "12.3 ms");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| {
+        let p = view.read(cx);
+        assert!(p.edit.is_none());
+        assert_eq!(p.value(2007), 12.34);
+    });
+    assert!(events.try_recv().is_err());
 }
 
 #[gpui::test]
@@ -104,6 +163,27 @@ fn handles_share_reset_menu_and_text_entry_with_the_values(cx: &mut TestAppConte
     assert!(events.try_recv().is_err());
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn shift_wheel_turns_a_knob_in_finer_steps(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let position = center(cx, "knob-2008");
+    let unit = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let p = view.read(cx);
+            p.parameter(2008).to_unit(p.value(2008))
+        })
+    };
+    let before = unit(cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        modifiers: Modifiers::shift(),
+        delta: gpui::ScrollDelta::Lines(point(-1., 0.)),
+        ..Default::default()
+    });
+    assert!((before - unit(cx) - 0.002).abs() < 1e-6);
+}
+
 #[gpui::test]
 fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
     const NOTES: &[Parameter] = &[choice(
@@ -112,7 +192,7 @@ fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
         &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
         4.,
     )];
-    let view = cx.new(|cx| Parameters::new(NOTES, None, cx));
+    let view = cx.new(|cx| Parameters::new(NOTES, cx));
     let mut events = cx.events::<Edit, _>(&view);
     let press = |key: &'static str, cx: &mut TestAppContext| {
         let event = KeyDownEvent {
@@ -160,7 +240,7 @@ fn the_owner_can_show_a_list_itself(cx: &mut TestAppContext) {
         choice(1, "Table", &["Saw", "Bow"], 0.),
         choice(2, "Shape", &["Sine", "Saw"], 0.),
     ];
-    let view = cx.new(|cx| Parameters::new(TWO, None, cx));
+    let view = cx.new(|cx| Parameters::new(TWO, cx));
     let own = Rc::new(Cell::new(0));
     let id = own.clone();
     cx.update(|cx| {
@@ -185,14 +265,13 @@ fn nobody_gets_beyond_the_last_item_of_a_list(cx: &mut TestAppContext) {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let p = self.0.read(cx);
             p.panel(
-                div().size_full().child(p.control(1, true)),
+                div().size_full().child(p.ring_knob(div().size(px(80.)), 1)),
                 size(px(90.), px(90.)),
             )
         }
     }
-    // Its own place for the menu leaves the field free to drag.
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let p = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
+        let p = cx.new(|cx| Parameters::new(TABLE, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         One(p)
     });
@@ -200,11 +279,11 @@ fn nobody_gets_beyond_the_last_item_of_a_list(cx: &mut TestAppContext) {
     let at = center(cx, "knob-1");
     let none = Modifiers::none();
     cx.simulate_mouse_down(at, MouseButton::Left, none);
-    for (up, item) in [(24., 1.), (48., 2.), (480., 2.), (456., 1.)] {
+    for (up, item) in [(80., 1.), (160., 2.), (480., 2.), (80., 1.)] {
         cx.simulate_mouse_move(at - point(px(0.), px(up)), MouseButton::Left, none);
         cx.read(|cx| assert_eq!(view.read(cx).value(1), item, "{up}"));
     }
-    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    cx.simulate_mouse_up(at - point(px(0.), px(80.)), MouseButton::Left, none);
     for item in [2., 2.] {
         cx.simulate_event(gpui::ScrollEvent {
             position: at,
@@ -227,13 +306,13 @@ fn a_drag_and_the_wheel_go_through_six_items_in_order(cx: &mut TestAppContext) {
             let p = self.0.read(cx);
             let frame = div()
                 .size_full()
-                .child(p.control(1, true))
+                .child(p.ring_knob(div().size(px(60.)), 1))
                 .child(p.tabs(div().absolute().top(px(60.)).w(px(300.)).h(px(20.)), 1));
             p.panel(frame, size(px(300.), px(90.)))
         }
     }
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let p = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
+        let p = cx.new(|cx| Parameters::new(TABLE, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         One(p)
     });
@@ -243,11 +322,11 @@ fn a_drag_and_the_wheel_go_through_six_items_in_order(cx: &mut TestAppContext) {
     let at = center(cx, "knob-1");
     let none = Modifiers::none();
     cx.simulate_mouse_down(at, MouseButton::Left, none);
-    for (up, item) in [(9.6, 2), (19.2, 3), (28.8, 4), (99., 5), (89.4, 4), (0., 0)] {
+    for (up, item) in [(32., 2), (64., 3), (96., 4), (180., 5), (96., 4), (-32., 0)] {
         cx.simulate_mouse_move(at - point(px(0.), px(up)), MouseButton::Left, none);
         assert_eq!(value(cx), VALUES[item], "{up}");
     }
-    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    cx.simulate_mouse_up(at + point(px(0.), px(32.)), MouseButton::Left, none);
     for item in [1, 2, 3, 4, 5, 5] {
         cx.simulate_event(gpui::ScrollEvent {
             position: at,
@@ -293,6 +372,51 @@ fn a_later_vertical_move_starts_at_the_sustain_now_on_screen(cx: &mut TestAppCon
         panic!()
     };
     assert!((knobs[1].1 - 10.).abs() < 1e-6);
+}
+
+#[gpui::test]
+fn escape_restores_a_pull_and_reports_every_knob_it_lets_go(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events::<Edit, _>(&view);
+    let none = Modifiers::none();
+    let start = center(cx, "envelope-2006-decay");
+    let across = start + point(px(20.), px(0.));
+    let down = across + point(px(0.), px(27.));
+    cx.simulate_mouse_down(start, MouseButton::Left, none);
+    cx.simulate_mouse_move(across, MouseButton::Left, none);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Edit::Turn {
+            finished: false,
+            ..
+        })
+    ));
+
+    // The second axis was free to follow the song until the hand moved it.
+    view.update(cx, |v, cx| {
+        v.update_values(&BTreeMap::from([(2008, 60.)]));
+        cx.notify();
+    });
+    cx.simulate_mouse_move(down, MouseButton::Left, none);
+    let Edit::Turn {
+        values,
+        finished: false,
+    } = events.try_recv().unwrap()
+    else {
+        panic!("the second axis must turn");
+    };
+    assert_eq!(
+        values.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [2007, 2008]
+    );
+
+    view.update(cx, |p, cx| {
+        assert!(p.escape(cx));
+        assert_eq!((p.value(2007), p.value(2008)), (380., 60.));
+    });
+    assert_eq!(events.try_recv().unwrap(), Edit::LetGo(vec![2007, 2008]));
+    cx.simulate_mouse_up(down, MouseButton::Left, none);
+    assert!(events.try_recv().is_err());
 }
 
 #[gpui::test]
@@ -373,7 +497,7 @@ fn hiding_the_second_axis_finishes_once(cx: &mut TestAppContext) {
                 finished: true
             })
         );
-        assert!(p.finish().is_none());
+        assert!(p.finish(true).is_none());
     });
     assert!(events.try_recv().is_err());
 }
@@ -413,7 +537,7 @@ fn tabs_reject_ranges(cx: &mut TestAppContext) {
 #[should_panic(expected = "duplicate parameter 2006")]
 fn duplicate_ids_fail_at_construction(cx: &mut TestAppContext) {
     const BAD: &[Parameter] = &[TABLE[0], TABLE[0]];
-    cx.new(|cx| Parameters::new(BAD, None, cx));
+    cx.new(|cx| Parameters::new(BAD, cx));
 }
 
 #[gpui::test]
@@ -426,3 +550,8 @@ fn hiding_a_field_does_not_focus_the_previous_control(cx: &mut TestAppContext) {
     assert_eq!(edit, Some(turn(2009, 555., true)));
     cx.update(|w, _| assert!(!previous.is_focused(w)));
 }
+
+mod hands;
+mod keyboard;
+mod lists;
+mod places;

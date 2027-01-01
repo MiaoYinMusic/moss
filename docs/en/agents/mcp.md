@@ -44,9 +44,11 @@ To undo only some actions of a step, add `actions`, as in `{"step":2,"actions":[
 
 Later work must survive and sound the same after undo. This includes curves, every loop repetition, regions covering recordings and routing. Later notes keep their instruments and zones. When a section move, deletion or inserted copy moves music, undo must keep later additions in their sections.
 
+If undoing several edits together still fails, Moss names the blocking edit and says why it is in the way. For an edit included in the undo, Moss gives the step number and the action number if it replayed the step as separate actions.
+
 Adding, resizing or splitting a section leaves music in place, so you can undo that edit separately. If Moss keeps a region long enough for later notes, `kept` gives the `region` and `reason`. If undo would disturb later work, Moss refuses. It identifies whose edit blocks the undo or lists up to 30 steps to undo first, newest first, with a count of the rest.
 
-Moss searches for about a quarter of a second. If time runs out, it warns that earlier steps may also block the undo. During recording, you can’t undo edits to existing notes. The undo belongs to the agent and leaves the person’s redo list alone. The person keeps the same undo permissions in the history window.
+Moss searches for about a quarter of a second. If time runs out, it warns that other edits may also block the undo. During recording, you can’t undo edits to existing notes. The undo belongs to the agent and leaves the person’s redo list alone. The person keeps the same undo permissions in the history window.
 
 ### Measure
 
@@ -65,6 +67,8 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 `{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` plays an audio or MIDI take in the mix without choosing it or adding an undo step. A recorded movement of a plug-in knob is not part of an audition, except in audio rendered with it. The knobs go on as the comp plays them. Only the person at this Mac hears it. The agent can’t hear it. Use the number from `read takes`. Give both positions in bars, with `from` before `to`, or omit both to use the take’s range. `audition` in the reply gives the part of the take that is really played.
 
 During playback, the playhead must be in range. The song continues from there. From rest, Moss plays the range once and returns the playhead to its original position. If you omit the range when starting from rest and the active cycle overlaps the take, only that part plays.
+
+If Moss refuses the request, the take already playing goes on. Once Moss accepts it, that take ends, even if the new one then can’t be prepared.
 
 The audition ends at the end of that range or when the cycle repeats, whichever comes first. Send `{"action":"stop_audition"}` to end it sooner. If there’s no audition, nothing happens. Moss refuses both audition commands while the person listens to a take with the speaker button. Play, stop, seek and cycle changes still end a held audition.
 
@@ -129,16 +133,20 @@ Use the usual `do` actions to insert the plug-in on a track and adjust its knobs
 
 Send `{"job":1}` to `job`. It returns as soon as the result is ready. If the job is still running, wait again with the same number. Add `"cancel":true` to cancel. Job numbers stay unique while the project is open. All connections share a limit of 32 active jobs and the last 100 completed results.
 
+After 100 more jobs finish, Moss drops the old job result. If Moss still remembers the request ID, resending the same request returns `repeated` without a job number. If the edit is in history, `step` gives its undo number. Resending an undone edit gives an error until it is redone. Without a `step`, use `read` with `{"kind":"history"}` to look for project edits. Jobs such as export can succeed without a history entry.
+
 Clients often time out after about a minute (60 seconds by default in Codex). Both `job` and `measure` wait up to 25 seconds before returning progress or a job number. While waiting for analysis, `do` retries for up to 2 minutes. If the client times out sooner, retry with the same `id`.
 
 Jobs continue after an ordinary connection loss. An authorized agent with the same name working for the same person can check or cancel them. Disconnecting a client in Settings cancels jobs for that name. Closing the project or turning off agent access cancels all agent jobs. Queued jobs return `queued:true`. A failed job gives a tool error. For an unknown number, Moss lists only your own active job numbers.
+
+Cancelling a template save while it copies leaves the old template in place. Once Moss starts putting the new folder in place, the job reports the result of the save.
 
 ## Permission limits
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone in a call, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place. `edit_preset` can move a preset file of the [Wave Synth](editing.md#wave-synth), which is not offered yet, to the Trash.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place. `edit_preset` can move a [preset file](editing.md#presets) of any built-in device to the Trash.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

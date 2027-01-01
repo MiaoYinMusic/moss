@@ -22,6 +22,12 @@ use crate::{
     widgets::{self, theme},
 };
 
+const REMOVE_BUNDLE: Text = if cfg!(windows) {
+    n!("Move Bundle to Recycle Bin")
+} else {
+    n!("Move Bundle to Trash")
+};
+
 struct Installed(Result<Entity<PluginLibrary>, String>);
 impl Global for Installed {}
 
@@ -668,7 +674,7 @@ impl PluginsTab {
                 this.error = error.map(|error| words::say(&error));
                 cx.notify();
             });
-            favorites::star(&row.name, is_on, selected, 14., name.clone(), toggle)
+            favorites::star(&row.name, is_on, selected, 14., name.clone(), None, toggle)
         });
         let key = row.key.clone();
         line()
@@ -748,10 +754,11 @@ impl PluginsTab {
             Some(row)
                 if cx
                     .try_global::<Home>()
-                    .is_some_and(|home| home.added_by(&row.path).is_some()) =>
+                    .is_some_and(|home| home.added_by(&row.path).is_some())
+                    && row.path.parent().is_some_and(crate::macos::can_trash) =>
             {
                 let folder = row.path.parent().unwrap().to_owned();
-                widgets::button("remove-plugin", t!("Move Bundle to Trash")).on_click(cx.listener(
+                widgets::button("remove-plugin", REMOVE_BUNDLE.look_up()).on_click(cx.listener(
                     move |this, _, _, cx| {
                         let error = plugins::remove(&folder, cx).err();
                         this.error = error.map(|error| words::say(&error));

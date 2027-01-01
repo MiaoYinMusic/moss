@@ -327,6 +327,93 @@ fn problems_tell_what_to_do() {
     }
 }
 
+fn two_selected_regions() -> (ActionRunner, Rig, Pointing) {
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("Band");
+    let setup = request(json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar"},
+        {"do":"add_region","track":"Keys","at":"2","length":"1 bar"}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let pointing = Pointing {
+        regions: rig.project().clips().map(|clip| clip.id).collect(),
+        ..Default::default()
+    };
+    (desk, rig, pointing)
+}
+
+#[test]
+fn deleting_a_selected_region_rolls_back_the_request() {
+    let (mut desk, mut rig, pointing) = two_selected_regions();
+    let first = desk.look(&rig, &pointing)["tracks"][0]["regions"][0]["id"].clone();
+    let steps = rig.history().len();
+    let edit = request(json!([
+        {"do":"delete_regions","regions":first},
+        {"do":"set_region","regions":"selected","mute":true}
+    ]));
+    let error = desk.perform(&mut rig, &pointing, &edit).unwrap_err();
+    assert_eq!(
+        error.text,
+        "action 2: set_region: this region has been deleted"
+    );
+    for id in pointing.regions {
+        assert!(!rig.project().clip(id).unwrap().muted);
+    }
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn an_edit_refuses_regions_missing_from_the_saved_selection() {
+    let (mut desk, mut rig, pointing) = two_selected_regions();
+    let set_mute = |mute| request(json!([{"do":"set_region","regions":"selected","mute":mute}]));
+    let answer = desk.perform(&mut rig, &pointing, &set_mute(true)).unwrap();
+    assert!(matches!(answer, Outcome::Done(_)));
+    assert!(rig.project().clips().all(|clip| clip.muted));
+
+    let unmute = set_mute(false);
+    for &id in &pointing.regions {
+        rig.edit(|e| e.delete_clips(&[id])).unwrap();
+        let steps = rig.history().len();
+        let error = desk.perform(&mut rig, &pointing, &unmute).unwrap_err();
+        assert_eq!(
+            error.text,
+            "action 1: set_region: this region has been deleted"
+        );
+        assert!(rig.project().clips().all(|clip| clip.muted));
+        assert_eq!(rig.history().len(), steps);
+    }
+}
+
+#[test]
+fn reads_and_broad_edits_use_the_regions_that_remain() {
+    let (mut desk, mut rig, pointing) = two_selected_regions();
+    let [removed, remaining] = pointing.regions.as_slice() else {
+        panic!("expected two selected regions");
+    };
+    rig.edit(|e| e.delete_clips(&[*removed])).unwrap();
+    let survivor = desk.look(&rig, &pointing)["tracks"][0]["regions"][0]["id"].clone();
+    let read = json!({"kind":"details","regions":"selected"});
+    let answer = desk.read(&mut rig, &pointing, read.clone()).unwrap();
+    let items = answer["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], survivor);
+
+    for (regions, mute) in [
+        (json!("all"), true),
+        (json!({"track":"Keys","from":"1","to":"3"}), false),
+    ] {
+        let edit = request(json!([{"do":"set_region","regions":regions,"mute":mute}]));
+        let answer = desk.perform(&mut rig, &pointing, &edit).unwrap();
+        assert!(matches!(answer, Outcome::Done(_)));
+        assert_eq!(rig.project().clip(*remaining).unwrap().muted, mute);
+    }
+
+    rig.edit(|e| e.delete_clips(&[*remaining])).unwrap();
+    let answer = desk.read(&mut rig, &pointing, read).unwrap();
+    assert_eq!(answer["items"], json!([]));
+}
+
 #[test]
 fn every_action_is_described_and_can_be_found() {
     for action in all() {
@@ -501,7 +588,7 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
         &mut rig,
         &request(json!([
             {"do":"create_track_stack","kind":"folder","tracks":["Organ"],"name":"Layers"},
-            {"do":"set_strip","track":"Layers","volume_db":-5}
+            {"do":"set_strip","track":"Layers","volume_db":-5,"mute":true}
         ])),
     )
     .unwrap();
@@ -514,6 +601,10 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
     assert_eq!(parent["subtracks"][0], organ["id"]);
     assert_eq!(organ["effective_volume_db"], -5.);
     assert_eq!(organ["stack"], *folder);
+    assert_eq!(organ["muted_by"], *folder);
+    assert!(organ.get("muted").is_none());
+    assert_eq!(parent["muted"], true);
+    assert!(parent.get("muted_by").is_none());
     perform(
         &mut d,
         &mut rig,
@@ -531,6 +622,7 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
         .unwrap();
     assert_eq!(organ.get("stack"), Some(&Value::Null));
     assert!(organ.get("effective_volume_db").is_none());
+    assert!(organ.get("muted_by").is_none());
 }
 
 fn organ_track(rig: &Rig) -> moss_project_model::TrackId {
@@ -685,6 +777,9 @@ fn run_every_example_twice_and_restore_the_song() {
                 .id;
             rig.export_midi_file(&[clip], &path).unwrap();
             example["path"] = json!(path);
+        }
+        if action.name == "save_preset" {
+            example["replace"] = json!(true);
         }
         example["do"] = json!(action.name);
         let request = request(json!([example]));
@@ -941,6 +1036,8 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "import_audio" | "import_midi" => ("path", json!("hidden.wav")),
             "export" | "measure" => ("to", json!("1")),
             "save_template" => ("name", json!("a/b")),
+            "save_preset" => ("category", json!("Sad")),
+            "edit_preset" => ("delete", json!(true)),
             _ => panic!("add a failure for {}", action.name),
         };
         example[field] = bad;
@@ -1625,6 +1722,127 @@ fn flatten_and_merge_of_all_regions_leaves_out_what_is_no_folder() {
 }
 
 #[test]
+fn flatten_and_merge_of_all_folders_leaves_out_a_muted_comp() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let muted = rig
+        .project()
+        .clips()
+        .find(|c| c.name == "Voice")
+        .unwrap()
+        .id;
+    let whole = rig
+        .edit(|e| {
+            let clip = e.project().clip(muted).unwrap();
+            let (track, start) = (clip.track, clip.end());
+            let target = moss_project_model::ClipTarget {
+                clip: muted,
+                track,
+                start,
+            };
+            let whole = e.copy_clips(&[target], false)?[0];
+            let clip = e.project().clip(whole).unwrap();
+            let take = e.project().takes_of(clip).unwrap().takes[0].id;
+            e.choose_take(whole, moss_project_model::Choice::Take(take))?;
+            e.mute_clips(&[muted], true)?;
+            Ok(whole)
+        })
+        .unwrap();
+    let named = request(json!([{"do":"flatten_takes","regions":"r4","merge":true}]));
+    let before = rig.editor().document().clone();
+    let why = perform(&mut desk, &mut rig, &named).unwrap_err();
+    assert!(why.text.contains("Unmute"), "{why:?}");
+    assert_eq!(rig.editor().document(), &before);
+
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_u64());
+    let done = &answer["done"][0];
+    assert_eq!(done["regions"].as_array().unwrap().len(), 1);
+    assert!(done["left_out"].as_array().unwrap().iter().any(|row| {
+        row["region"] == "r4" && row["reason"].as_str().unwrap().contains("Unmute")
+    }));
+    assert!(rig.project().clip(muted).unwrap().chosen.is_some());
+    assert!(rig.project().clip(whole).unwrap().chosen.is_none());
+
+    let before = rig.editor().document().clone();
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_null());
+    assert_eq!(answer["done"][0]["regions"], json!([]));
+    assert_eq!(rig.editor().document(), &before);
+}
+
+#[test]
+fn flatten_and_merge_leaves_out_a_folder_with_another_region_playing_inside_it() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    rig.edit(|e| {
+        let track = e
+            .project()
+            .clips()
+            .find(|c| c.name == "Voice")
+            .unwrap()
+            .track;
+        let clicks = e.project().clips().find(|c| c.name == "Clicks").unwrap().id;
+        let target = moss_project_model::ClipTarget {
+            clip: clicks,
+            track,
+            start: BEAT,
+        };
+        let inside = e.copy_clips(&[target], false)?[0];
+        e.trim_right(&[(inside, 2 * BEAT)])
+    })
+    .unwrap();
+    let before = rig.editor().document().clone();
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_null());
+    let done = &answer["done"][0];
+    assert_eq!(done["regions"], json!([]));
+    assert!(done["left_out"].as_array().unwrap().iter().any(|row| {
+        row["region"] == "r4"
+            && row["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Another region lies among")
+    }));
+    assert_eq!(rig.editor().document(), &before);
+}
+
+#[test]
+fn flatten_and_merge_handles_midi_and_audio_folders_in_one_job() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let keys = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let passes = [60, 62].map(|key| moss_project_model::NewMidiTake {
+                start: 0,
+                end: 4 * BEAT,
+                notes: vec![moss_project_model::NewNote {
+                    start: 0,
+                    length: BEAT,
+                    key,
+                    velocity: 100,
+                    hold: Default::default(),
+                }],
+                ..Default::default()
+            });
+            e.record_midi_takes(track, None, &passes, Some(1))
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert_eq!(rig.project(), &before);
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 2);
+    assert_eq!(done["result"]["recordings"].as_array().unwrap().len(), 1);
+    assert!(rig.project().clip(keys).unwrap().chosen.is_none());
+    desk.undo(&mut rig, done["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "flatten_takes");
+}
+
+#[test]
 fn cancelling_a_join_leaves_both_tracks_untouched() {
     let (mut desk, mut rig) = comp_from_two_passes();
     let setup = request(json!([
@@ -1704,6 +1922,82 @@ fn joining_all_regions_in_a_job_leaves_out_a_track_with_one() {
 }
 
 #[test]
+fn joining_all_regions_leaves_out_a_track_whose_file_would_be_too_large() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"delete_regions","regions":["r1","r2"]}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let blocked = rig
+        .edit(|e| {
+            let clicks = e.project().clips().find(|c| c.name == "Clicks").unwrap();
+            let target = moss_project_model::ClipTarget {
+                clip: clicks.id,
+                track: clicks.track,
+                start: 30_000 * BEAT,
+            };
+            let later = e.copy_clips(&[target], false)?[0];
+            Ok([target.clip, later])
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let join = request(json!([{"do":"join_regions","regions":"all"}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+    for region in left_out {
+        assert_eq!(
+            region["reason"],
+            "The file would be too large. Join fewer regions."
+        );
+    }
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    for id in blocked {
+        assert_eq!(rig.project().clip(id), before.clip(id));
+    }
+}
+
+#[test]
+fn joining_a_range_leaves_out_a_track_whose_other_sound_would_change() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"delete_regions","regions":["r1","r2"]}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let blocked = rig
+        .edit(|e| {
+            let first = e.project().clips().find(|c| c.name == "Clicks").unwrap().id;
+            let middle = e.split_clips(&[first], 3 * BEAT)?[0];
+            e.set_fade_length(&[middle], true, 900.)?;
+            let last = e.split_clips(&[middle], 4 * BEAT)?[0];
+            assert!(!e.joins_at_once(&[first, middle])?);
+            Ok([first, middle, last])
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let join = request(json!([{"do":"join_regions","regions":{"to":"2"}}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+    assert!(left_out.iter().all(|row| {
+        row["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Another region would sound different")
+    }));
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    for id in blocked {
+        assert_eq!(rig.project().clip(id), before.clip(id));
+    }
+}
+
+#[test]
 fn audio_settings_round_trip_and_undo_as_one() {
     let (mut d, mut s) = prepare();
     let old = s.project().clone();
@@ -1760,7 +2054,15 @@ fn hidden_import_targets_folders_and_cancelled_imports_make_no_edit() {
             assert!(d.cancel(&mut s, id));
         }
         let job = finish(&mut d, &mut s, id);
-        assert!(job["error"].is_string(), "{job}");
+        if file == path {
+            assert_eq!(job["error"], "Cancelled", "{job}");
+        } else {
+            assert_eq!(
+                job["error"],
+                "Check file 1. Give the absolute path of a regular file outside hidden folders.",
+                "{job}"
+            );
+        }
         assert_eq!(s.editor().document(), &before);
     }
 }
@@ -2940,6 +3242,90 @@ fn the_hits_of_a_recording_that_was_just_added_are_waited_for() {
 }
 
 #[test]
+fn a_waiting_request_refuses_a_number_that_means_another_note_by_now() {
+    use moss_actions::Waiting;
+    use moss_project_model::{FileHash, Zone};
+    let mut rig = Rig::new("Anna");
+    let mut d = ActionRunner::new("Band");
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Keys"},
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar",
+             "notes":[["1.2","1/8","C3",80],["1.3","1/8","E3",80]]}
+        ])),
+    )
+    .unwrap();
+    let path = rig.folder().join("Bell.wav");
+    moss_media_files::write_wav(&path, &[0.; 48_000], 48_000., 1, Format::Pcm24).unwrap();
+    let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(&path).unwrap().0);
+    let keys = rig.project().tracks_in_order()[0].id;
+    let slot = rig.project().instrument(keys).unwrap().id;
+    rig.edit(|e| {
+        let zone = e.add_zone(slot, Zone::new(file, 48_000))?;
+        e.remove_zone(zone)
+    })
+    .unwrap();
+    rig.open();
+    // No region or zone tells the length of this file, and nobody has read it.
+    let audio = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let bell = audio["items"][0]["recording"].clone();
+    let region = json!({"kind":"region","region":"r1"});
+    let keys = |answer: &Value| -> Vec<Value> {
+        let rows = answer["events"].as_array().unwrap();
+        rows.iter().map(|row| row[2].clone()).collect()
+    };
+    assert_eq!(keys(&read(&mut d, &mut rig, region.clone())), ["C3", "E3"]);
+
+    let change = |n: usize| {
+        request(json!([
+            {"do":"change_notes","regions":"r1","choose":{"numbers":[n]},"pitch":"G3"},
+            {"do":"add_audio","recording":bell,"at":"1"}
+        ]))
+    };
+    let requests = [change(1), change(2)];
+    let mut waiting = [Waiting::default(), Waiting::default()];
+    let mut again = |d: &mut ActionRunner, rig: &mut Rig, i: usize| {
+        d.perform_waiting(rig, &Pointing::default(), &requests[i], &mut waiting[i])
+    };
+    for i in [0, 1] {
+        let answer = again(&mut d, &mut rig, i).unwrap();
+        assert!(matches!(answer, Outcome::NotYet(_)));
+    }
+    // The same list again changes nothing.
+    read(&mut d, &mut rig, region.clone());
+    let answer = again(&mut d, &mut rig, 0).unwrap();
+    assert!(matches!(answer, Outcome::NotYet(_)));
+
+    // Now the first note is another one, and the second is the one that was the first.
+    let insert = json!({"do":"add_notes","region":"r1","notes":[["1","1/8","D3",80]]});
+    perform(&mut d, &mut rig, &request(json!([insert]))).unwrap();
+    assert_eq!(
+        keys(&read(&mut d, &mut rig, region.clone())),
+        ["D3", "C3", "E3"]
+    );
+    let before = rig.editor().document().clone();
+    for i in [0, 1] {
+        let error = again(&mut d, &mut rig, i).unwrap_err().text;
+        let n = i + 1;
+        assert_eq!(
+            error,
+            format!(
+                "action 1: change_notes: The numbers of r1 have changed while this request waited, \
+                 so note {n} is not certain. Read r1 again."
+            )
+        );
+        assert_eq!(rig.editor().document(), &before);
+    }
+    // Whoever asks from now on means the new ones.
+    let louder = json!({"do":"change_notes","regions":"r1","choose":{"numbers":[1]},"pitch":"A3"});
+    perform(&mut d, &mut rig, &request(json!([louder]))).unwrap();
+    assert_eq!(keys(&read(&mut d, &mut rig, region)), ["A3", "C3", "E3"]);
+}
+
+#[test]
 fn audio_reads_the_whole_sample_after_its_trimmed_zone_is_gone() {
     let mut rig = Rig::new("Test");
     let mut d = ActionRunner::new("Band");
@@ -3417,12 +3803,8 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
         assert_eq!(answer["voice_off"], "25 st turns a voice off.");
     }
     let presets = read(&mut d, &mut rig, json!({"kind":"presets","slot":arp}));
-    assert!(
-        presets["items"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Shuffle"))
-    );
+    let mut presets = presets["items"].as_array().unwrap().iter();
+    assert!(presets.any(|preset| preset["name"] == "Shuffle"));
     let knobs = read(&mut d, &mut rig, json!({"kind":"knobs","slot":arp}));
     let knob = |name: &str| {
         knobs["items"]
@@ -5317,6 +5699,99 @@ fn an_agent_finds_a_click_on_one_side() {
     );
     let nothing = refused(json!({"kind":"waveform"}));
     assert!(nothing.contains("Choose a region id"), "{nothing}");
+}
+
+fn comp_for_waveform(
+    mono_at: Ticks,
+    other_at: Ticks,
+    stereo: Option<[f32; 2]>,
+) -> (ActionRunner, Rig) {
+    use moss_media_files::Store;
+    use moss_project_model::{FileHash, NewRecording};
+    use moss_project_session::FileState;
+
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Take.wav");
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let put = |samples: &[f32], channels| {
+        moss_media_files::write_wav(&path, samples, 48_000.0, channels, Format::Float32).unwrap();
+        FileHash(store.put_file(&path).unwrap().0)
+    };
+    let mono = put(&vec![0.5; 96_000], 1);
+    let (other, state) = match stereo {
+        Some(pair) => (put(&pair.repeat(96_000), 2), FileState::Ready),
+        None => (FileHash([73; 32]), FileState::Missing),
+    };
+    let recording = |file| NewRecording {
+        file,
+        frames: 96_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+        let first = e.add_recording(track, recording(mono), mono_at, mono_at, "Mono")?;
+        let second = e.add_recording(track, recording(other), other_at, other_at, "Other")?;
+        e.pack_takes(&[first, second])
+    })
+    .unwrap();
+    rig.until(
+        "the mono recording has peaks and the other is ready or missing",
+        |s| s.peaks(mono).is_some() && s.file_state(other) == state,
+    );
+    let mut d = ActionRunner::new("Band");
+    d.look(&rig, &Pointing::default());
+    (d, rig)
+}
+
+#[test]
+fn a_comp_waveform_reads_up_to_a_missing_take() {
+    let (mut d, mut rig) = comp_for_waveform(4 * BEAT, 8 * BEAT, None);
+    let what = json!({"kind":"waveform","region":"r1","from":"2.3","to":"3"});
+    let answer = read(&mut d, &mut rig, what);
+    assert_eq!(answer["stereo"], false);
+    assert_eq!(answer["columns"], json!(["at", "low", "high"]));
+    assert_eq!(answer["rows"][0], json!(["2.3", 0.5, 0.5]));
+
+    let across = json!({"kind":"waveform","region":"r1","from":"2.3","to":"3.2"});
+    let error = d.read(&mut rig, &Pointing::default(), across).unwrap_err();
+    assert!(!error.is_early);
+    assert_eq!(
+        error.text,
+        "read waveform: Wait for the recording to arrive or choose another region."
+    );
+}
+
+#[test]
+fn a_comp_waveform_reads_from_the_end_of_a_missing_take() {
+    let (mut d, mut rig) = comp_for_waveform(8 * BEAT, 4 * BEAT, None);
+    let what = json!({"kind":"waveform","region":"r1","from":"3","to":"3.3"});
+    let answer = read(&mut d, &mut rig, what);
+    assert_eq!(answer["rows"][0], json!(["3", 0.5, 0.5]));
+}
+
+#[test]
+fn a_comp_waveform_shows_silence_in_a_gap_before_a_missing_take() {
+    let (mut d, mut rig) = comp_for_waveform(4 * BEAT, 12 * BEAT, None);
+    let what = json!({"kind":"waveform","region":"r1","from":"3","to":"4"});
+    let answer = read(&mut d, &mut rig, what);
+    let rows = answer["rows"].as_array().unwrap();
+    assert_eq!(rows[0], json!(["3", 0.0, 0.0]));
+    assert!(rows.iter().all(|row| row[1] == 0.0 && row[2] == 0.0));
+}
+
+#[test]
+fn a_comp_waveform_keeps_stereo_columns_outside_the_stereo_take() {
+    let (mut d, mut rig) = comp_for_waveform(4 * BEAT, 8 * BEAT, Some([0.25, -0.25]));
+    let what = json!({"kind":"waveform","region":"r1","from":"2.3","to":"3"});
+    let answer = read(&mut d, &mut rig, what);
+    assert_eq!(answer["stereo"], true);
+    assert_eq!(
+        answer["columns"],
+        json!(["at", "left_low", "left_high", "right_low", "right_high"])
+    );
+    assert_eq!(answer["rows"][0], json!(["2.3", 0.5, 0.5, 0.5, 0.5]));
 }
 
 #[test]

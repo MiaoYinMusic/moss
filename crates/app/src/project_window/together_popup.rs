@@ -440,7 +440,13 @@ fn two_facts(together: &Together) -> Div {
             .items_center()
             .gap(px(12.0))
             .child(place.child(picture))
-            .child(div().flex_1().min_w_0().child(text))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| text.to_owned())
+                    .child(text),
+            )
     };
     let [me, other] = two(together).map(|person| together::face(person.badge(), 20.0));
     let arrow = drawing(18.0, paint_arrow).size(px(18.0));
@@ -462,7 +468,10 @@ fn two_facts(together: &Together) -> Div {
         .pb(px(16.0))
         .child(fact(
             joins,
-            t!("Choose Together. Others join automatically unless they’re playing or recording."),
+            t!(
+                "Choose Together. Others in Main join automatically unless they’re \
+                playing or recording."
+            ),
         ))
         .child(fact(
             clock,

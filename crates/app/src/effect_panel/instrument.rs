@@ -3,26 +3,55 @@
 use super::*;
 use crate::piano_roll::key_name;
 #[path = "waveform.rs"]
-mod waveform;
+pub(super) mod waveform;
 use moss_project_model::{Zone, ZoneId};
-use moss_project_session::{FileState, PADS, SAMPLE_RATE, sampler::stage_level};
+use moss_project_session::{FileState, SAMPLE_RATE, sampler::stage_level};
 use waveform::Trim;
 use widgets::parameters::{EnvelopeKnobs, button, envelope_level};
 use widgets::{MenuLine, Menus};
 
 #[derive(Default)]
 pub(super) struct Selection {
-    pad: usize,
-    pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
-    learn: Option<ZoneId>,
-    pub(super) playing: Option<u8>,
-    preset: Option<usize>,
+    /// The next key is for this slice.
+    pub(super) learn: Option<ZoneId>,
     menu: bool,
     menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
-    held: Option<ZoneId>,
+    pub(super) held: Option<ZoneId>,
     wave: waveform::Wave,
+}
+
+/// Which sample is open after the song has changed: one that is new, or what is left of the one
+/// that was open. `None` is the first. What somebody else adds does not take the sample out of the
+/// hand.
+fn next_zone(
+    chosen: Option<ZoneId>,
+    [old, new]: [&[&ZoneView]; 2],
+    is_held: bool,
+) -> Option<ZoneId> {
+    let is_in = |all: &[&ZoneView], id| all.iter().any(|view| view.id == id);
+    let added = new.iter().filter(|view| !is_in(old, view.id));
+    let find = |id| old.iter().find(|view| view.id == id);
+    if let Some(added) = added.min_by_key(|view| view.zone.start)
+        && !is_held
+    {
+        let shown = chosen.and_then(find).or(old.first());
+        let is_kept = old.iter().all(|view| is_in(new, view.id));
+        if is_kept || shown.is_none_or(|view| !is_in(new, view.id)) {
+            return Some(added.id);
+        }
+    } else if let Some(id) = chosen
+        && !is_in(new, id)
+        && let Some(old) = find(id)
+    {
+        let has_its_start = |view: &&&ZoneView| {
+            let (old, zone) = (old.zone, view.zone);
+            zone.file == old.file && zone.start <= old.start && zone.end > old.start
+        };
+        return new.iter().find(has_its_start).map(|view| view.id);
+    }
+    chosen
 }
 
 /// A control that a script, a test and a screen reader find by its name.
@@ -44,7 +73,7 @@ pub(super) fn named(
 }
 
 /// Two chords have the names of scales.
-fn preset_name(name: &'static str) -> &'static str {
+pub(super) fn preset_name(name: &'static str) -> &'static str {
     widgets::words::text("preset", name)
 }
 
@@ -68,8 +97,8 @@ impl Menus for Panel {
         presets
             .map(|(index, preset)| {
                 MenuLine::new(
-                    preset.name,
-                    preset_name(preset.name),
+                    &preset.name,
+                    preset_name(&preset.name),
                     false,
                     move |p: &mut Self, _, cx| {
                         p.choose_preset(index, cx);
@@ -94,30 +123,53 @@ impl Panel {
     fn choose_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selection.menu = false;
         self.selection.menu_keys.reset();
-        self.selection.preset = Some(index);
         cx.emit(PanelEvent::Preset(self.data.slot, index));
         cx.notify();
     }
 
+    /// The name on the button of the presets, and whether somebody has changed the sound since.
+    pub(super) fn preset_chosen(&self, cx: &App) -> (String, bool) {
+        let (all, now) = (self.preset_list(cx), &self.data.sound);
+        // Until the files are read, only ours are known.
+        let ours = self.data.effect.presets().iter();
+        let ours = ours.filter(|_| all.is_empty());
+        let all: Vec<_> = all.iter().map(|it| &it.preset).chain(ours).collect();
+        match preset_there(&all, now) {
+            Some((at, is_edited)) => (presets::name_and_use(all[at]).0.to_owned(), is_edited),
+            None if now.name.is_empty() => (t!("Presets").to_owned(), false),
+            None => (now.name.clone(), false),
+        }
+    }
+
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let presets = self.data.effect.presets();
-        if presets.is_empty() {
+        if self.is_wave() {
             return None;
         }
 
-        let chosen = self.selection.preset.and_then(|i| presets.get(i));
-        let name = chosen.map_or(t!("Presets"), |preset| preset_name(preset.name));
+        let (name, edited) = self.preset_chosen(cx);
+        let edited = edited.then(|| t!("(Edited)"));
+        let label = edited.map_or_else(|| name.clone(), |edited| format!("{name} {edited}"));
+        let text = centered()
+            .min_w_0()
+            .gap(px(5.))
+            .child(div().min_w_0().truncate().child(name))
+            .children(edited.map(|text| div().flex_none().child(text)))
+            .child(div().flex_none().child("▾"));
         Some(
             widgets::findable(
-                button(format!("{name}   ▾"), self.selection.menu).relative(),
+                button("", self.selection.menu).relative().child(text),
                 "instrument-presets",
-                name,
+                label.clone(),
             )
             .w(px(181.))
             .h(px(24.))
+            .px(px(8.))
+            .flex_none()
             .debug_selector(|| "instrument-presets".into())
             .id("instrument-presets")
             .accessibility_id("instrument-presets")
+            .role(gpui::Role::Button)
+            .aria_label(label)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|p, _, _, cx| {
@@ -128,11 +180,11 @@ impl Panel {
         )
     }
     pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let presets = self.data.effect.presets();
-        if presets.is_empty() || !self.selection.menu {
+        if !self.selection.menu {
             return None;
         }
 
+        let presets = self.data.effect.presets();
         let panel = dimensions(self.data.effect);
         let room = f32::from(panel.height) - 38.;
         Some(
@@ -154,9 +206,10 @@ impl Panel {
             .p(px(4.))
             .occlude()
             .on_mouse_down_out(cx.listener(|p, _, window, cx| p.close_menu(window, cx)))
-            .children(presets.into_iter().enumerate().map(|(i, preset)| {
-                let name = preset_name(preset.name);
-                let good_for = preset.good_for.map(|text| widgets::words::text("", text));
+            .children(presets.iter().enumerate().map(|(i, preset)| {
+                let name = preset_name(&preset.name);
+                let good_for = Some(preset.good_for()).filter(|text| !text.is_empty());
+                let good_for = good_for.map(|text| widgets::words::text("", text));
                 let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
@@ -206,70 +259,23 @@ impl Panel {
                         .map(|(y, name, ids)| params.card(area(10., y, 878., 106.), name, &ids)),
                 )
             }
-            Instrument::Drums => {
-                let mut body = body;
-                for (i, (key, name)) in PADS.into_iter().enumerate() {
-                    let name = widgets::words::text("", name);
-                    let pad = widgets::findable(
-                        button(name, self.selection.pad == i).relative(),
-                        format!("pad-{key}"),
-                        name,
-                    )
-                    .flex_col()
-                    .gap(px(4.))
-                    .size_full()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::text_dim())
-                            .child(key_name(key)),
-                    )
-                    .id(("pad", i))
-                    .debug_selector(move || format!("pad-{key}"))
-                    .accessibility_id(format!("pad-{key}"))
-                    .hover(|s| s.bg(theme::control_hover()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            if p.selection.pad != i
-                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish())
-                            {
-                                cx.emit(PanelEvent::edit(p.data.slot, edit));
-                            }
-                            p.selection.pad = i;
-                            p.play(key, cx);
-                        }),
-                    );
-                    body = body.child(
-                        area(
-                            12. + 148. * (i % 4) as f32,
-                            45. + 67. * (3 - i / 4) as f32,
-                            140.,
-                            60.,
-                        )
-                        .child(pad),
-                    );
-                }
-                let ids: [u16; 5] =
-                    std::array::from_fn(|j| 2100 + (self.selection.pad * 5 + j) as u16);
-                body.child(params.card(
-                    area(12., 316., 584., 111.),
-                    PADS[self.selection.pad].1,
-                    &ids,
-                ))
-            }
             Instrument::Sampler => self.sampler(body, cx),
             Instrument::WaveSynth => self.wave_page(cx),
+            Instrument::Drums => unreachable!("its family draws it"),
         }
-    }
-    fn play(&mut self, key: u8, cx: &mut Context<Self>) {
-        self.selection.playing = Some(key);
-        cx.emit(PanelEvent::Play(self.data.slot, key, true));
-        cx.notify();
     }
     pub(super) fn learn_key(&mut self, key: u8, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.selection.learn.take() else {
-            return false;
+            let learns = |live: &family::live::Live| live.learns(key);
+            let open = self
+                .family
+                .as_ref()
+                .and_then(|(_, live)| learns(live.read(cx)));
+            let open = open.filter(|open| *open != self.open);
+            if let Some(open) = open {
+                self.show(open, cx);
+            }
+            return open.is_some();
         };
         cx.notify();
         if !self.slicing(id, cx) || !self.data.zones.iter().any(|s| s.id == id) {
@@ -287,41 +293,35 @@ impl Panel {
         self.cancel_hidden_cut(cx);
     }
 
-    pub(super) fn sync_zones(&mut self, zones: &[ZoneView]) {
-        let old = &self.data.zones;
-        let added = zones.iter().filter(|z| !old.iter().any(|s| s.id == z.id));
-        // What somebody else adds does not take the sample out of the hand.
-        let is_held = self.selection.trim.is_some() || self.slice_dragging();
-        if let Some(new) = added.min_by_key(|z| z.zone.start)
-            && !is_held
-        {
-            let selected = self
-                .selection
-                .zone
-                .and_then(|id| old.iter().find(|s| s.id == id))
-                .or_else(|| old.first());
-            if old.iter().all(|s| zones.iter().any(|z| z.id == s.id))
-                || selected.is_none_or(|s| !zones.iter().any(|z| z.id == s.id))
-            {
-                self.selection.zone = Some(new.id);
+    /// Before the window gets this data.
+    pub(super) fn sync_zones(&mut self, data: &PanelData, cx: &mut Context<Self>) {
+        if self.data.effect != Face::Instrument(Instrument::Sampler) {
+            return;
+        }
+        if self.family.is_none() {
+            let is_held = self.selection.trim.is_some() || self.slice_dragging();
+            let old = self.data.zones.iter().collect::<Vec<_>>();
+            let new = data.zones.iter().collect::<Vec<_>>();
+            self.selection.zone = next_zone(self.selection.zone, [&old, &new], is_held);
+            let selected = self.selection.zone.or(new.first().map(|view| view.id));
+            if self.selection.learn != selected {
+                self.selection.learn = None;
             }
-        } else if let Some(id) = self.selection.zone
-            && !zones.iter().any(|s| s.id == id)
-            && let Some(old) = old.iter().find(|s| s.id == id)
-        {
-            self.selection.zone = zones
-                .iter()
-                .find(|s| {
-                    s.zone.file == old.zone.file
-                        && s.zone.start <= old.zone.start
-                        && s.zone.end > old.zone.start
-                })
-                .map(|s| s.id);
+            return;
         }
-        let selected = self.selection.zone.or_else(|| zones.first().map(|z| z.id));
-        if self.selection.learn != selected {
-            self.selection.learn = None;
+        let now = sampler::sample(&self.data, self.open).map(|view| view.id);
+        let numbers = self.numbers.as_ref();
+        let is_held =
+            self.gesture.is_some() || numbers.is_some_and(|set| set.read(cx).in_hand().is_some());
+        let old = self.data.samples().collect::<Vec<_>>();
+        let new = data.samples().collect::<Vec<_>>();
+        let next = next_zone(now, [&old, &new], is_held);
+        if next != now {
+            // What is in the hand is no number of the sample that comes.
+            self.give_up_numbers(cx);
+            self.let_go(false, cx);
         }
+        self.open.chosen = next.map(ZoneId::raw);
     }
 
     /// Whether the Sampler listens when a key goes up.
@@ -434,6 +434,12 @@ impl Panel {
             let tip = format!("{} · {low} – {high}", s.name);
             let tip = if shared {
                 t!("{keys} · Shared keys", keys = tip)
+            } else {
+                tip
+            };
+            let tip = if s.state == FileState::Damaged {
+                let why = t!("The audio file is damaged. Restore a complete copy.");
+                format!("{tip}\n{why}")
             } else {
                 tip
             };
@@ -620,11 +626,7 @@ impl Panel {
     }
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.selection.held.is_none()
-            && self.selection.playing.is_none()
-            && self.selection.trim.is_none()
-            && !self.slice_dragging()
-        {
+        if self.selection.trim.is_none() && !self.slice_dragging() {
             return None;
         }
         let view = cx.weak_entity();
@@ -640,12 +642,6 @@ impl Panel {
                     }
                 } else {
                     p.release_slice(cx);
-                    if let Some(id) = p.selection.held.take() {
-                        cx.emit(PanelEvent::Preview(id, false));
-                    }
-                    if let Some(key) = p.selection.playing.take() {
-                        cx.emit(PanelEvent::Play(p.data.slot, key, false));
-                    }
                     if let Some(t) = p.selection.trim.take()
                         && t.preview != t.initial
                     {

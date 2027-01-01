@@ -1,11 +1,12 @@
 //! What Moss needs from macOS and GPUI does not offer.
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use gpui::{App, CursorStyle, Hsla, Rgba, Task, Window};
+use gpui::{App, CursorStyle, Hsla, Pixels, Rgba, Size, Task, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::widgets::icons::Icon;
@@ -50,6 +51,8 @@ unsafe extern "C" {
     #[link_name = "objc_msgSend"]
     fn send_for_bits(receiver: Object, selector: Object) -> u64;
     #[link_name = "objc_msgSend"]
+    fn send_for_key_code(receiver: Object, selector: Object) -> u16;
+    #[link_name = "objc_msgSend"]
     fn send_two(receiver: Object, selector: Object, first: Object, second: Object);
     #[link_name = "objc_msgSend"]
     fn send_options(receiver: Object, selector: Object, options: u64, reason: Object) -> Object;
@@ -71,6 +74,11 @@ unsafe extern "C" {
     ) -> i8;
     #[link_name = "objc_msgSend"]
     fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn set_place(receiver: Object, selector: Object, place: Place);
+    // Only on Apple silicon does it return a rectangle like any other value, and Moss needs that.
+    #[link_name = "objc_msgSend"]
+    fn send_for_frame(receiver: Object, selector: Object) -> Frame;
 }
 
 /// Whether [`trash`] can move it there. Almost every disk of a Mac has a Trash. For one without,
@@ -117,11 +125,20 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// An `NSPoint`.
+/// An `NSPoint` or an `NSSize`.
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Place {
     x: f64,
     y: f64,
+}
+
+/// An `NSRect`. Its place is the lower left corner.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    at: Place,
+    size: Place,
 }
 
 // ---- blocks --------------------------------------------------------------------
@@ -165,38 +182,113 @@ impl<Function> Block<Function> {
 
 // ---- keys ----------------------------------------------------------------------
 
+const KEY_DOWN: u64 = 10;
 const KEY_UP: u64 = 11;
 const COMMAND: u64 = 1 << 20;
 
-/// AppKit is said to keep it from a window that a key has come up while ⌘ is down, and only a real
-/// key can show it. A note of Musical Typing would sound on, so the window gets that from here.
-/// To be called once.
-pub fn hear_keys_that_come_up_under_command() {
+thread_local! {
+    // A direct NSWindow dispatch need not update NSApplication.currentEvent.
+    static FORWARDED_KEY_UP: Cell<Option<(Object, u16)>> = const { Cell::new(None) };
+    static FIELD_OPENER: Cell<Option<(Object, u16)>> = const { Cell::new(None) };
+}
+
+/// GPUI's key events carry the translated key. AppKit still has its physical code.
+pub fn physical_key_code(window: &Window, down: bool) -> Option<u16> {
+    physical_key(window, down).map(|(_, code)| code)
+}
+
+fn physical_key(window: &Window, down: bool) -> Option<(Object, u16)> {
+    let native = native_window(window)?;
+    let kind = if down { KEY_DOWN } else { KEY_UP };
+    // SAFETY: native_window returned a non-null window and currentEvent returns an NSEvent or nil.
+    unsafe {
+        let code = key_code_for_window(native, kind, || {
+            send(NSApp, sel_registerName(c"currentEvent".as_ptr()))
+        })?;
+        Some((native, code))
+    }
+}
+
+/// Use the physical key because AppKit can offer it to the input method before GPUI sees it.
+pub(crate) fn consume_field_opener(window: &Window) {
+    if let Some(key) = physical_key(window, true) {
+        FIELD_OPENER.set(Some(key));
+    }
+}
+
+/// # Safety
+/// `window` must be non-null, `kind` a key event type, and `current_event` must return a live
+/// NSEvent or nil.
+unsafe fn key_code_for_window(
+    window: Object,
+    kind: u64,
+    current_event: impl FnOnce() -> Object,
+) -> Option<u16> {
+    if kind == KEY_UP
+        && let Some((target, code)) = FORWARDED_KEY_UP.get()
+        && target == window
+    {
+        return Some(code);
+    }
+    let event = current_event();
+    // SAFETY: nil can receive both messages. Only a key event answers keyCode (unsigned short).
+    unsafe {
+        if send_for_bits(event, sel_registerName(c"type".as_ptr())) != kind
+            || send(event, sel_registerName(c"window".as_ptr())) != window
+        {
+            return None;
+        }
+        Some(send_for_key_code(
+            event,
+            sel_registerName(c"keyCode".as_ptr()),
+        ))
+    }
+}
+
+/// Install once, before AppKit offers key events to the window or its input method.
+pub fn install_key_monitor() {
     // SAFETY: +addLocalMonitorForEventsMatchingMask:handler: takes an NSEventMask and a block that
     // gets an NSEvent and returns one. AppKit keeps the monitor that it returns.
     unsafe {
         send_options(
             objc_getClass(c"NSEvent".as_ptr()),
             sel_registerName(c"addLocalMonitorForEventsMatchingMask:handler:".as_ptr()),
-            1 << KEY_UP,
-            ptr::from_ref(&TELL_THE_WINDOW).cast(),
+            (1 << KEY_DOWN) | (1 << KEY_UP),
+            ptr::from_ref(&KEY_MONITOR).cast(),
         );
     }
 }
 
-static TELL_THE_WINDOW: Block<extern "C" fn(Object, Object) -> Object> =
-    Block::new(tell_the_window);
+static KEY_MONITOR: Block<extern "C" fn(Object, Object) -> Object> = Block::new(monitor_key);
 
 /// AppKit goes on with the event that this returns.
-extern "C" fn tell_the_window(_: Object, event: Object) -> Object {
+extern "C" fn monitor_key(_: Object, event: Object) -> Object {
     // SAFETY: AppKit calls this on the main thread with an NSEvent, whose type and modifiers are
-    // an NSUInteger each. Its window can be nil, and nil does nothing.
+    // an NSUInteger each. Key events have an unsigned short key code and may have no window.
     unsafe {
         let kind = send_for_bits(event, sel_registerName(c"type".as_ptr()));
-        let modifiers = send_for_bits(event, sel_registerName(c"modifierFlags".as_ptr()));
-        if kind == KEY_UP && modifiers & COMMAND != 0 {
+        if let Some((window, code)) = FIELD_OPENER.get()
+            && send_for_key_code(event, sel_registerName(c"keyCode".as_ptr())) == code
+        {
+            if kind == KEY_DOWN && send_for_bool(event, sel_registerName(c"isARepeat".as_ptr())) {
+                if send(event, sel_registerName(c"window".as_ptr())) == window {
+                    return ptr::null();
+                }
+            } else {
+                FIELD_OPENER.set(None);
+            }
+        }
+        // AppKit can keep a key-up under Command from the window. Musical Typing needs it.
+        if kind == KEY_UP
+            && send_for_bits(event, sel_registerName(c"modifierFlags".as_ptr())) & COMMAND != 0
+        {
             let window = send(event, sel_registerName(c"window".as_ptr()));
-            set_object(window, sel_registerName(c"sendEvent:".as_ptr()), event);
+            if !window.is_null() {
+                let code = send_for_key_code(event, sel_registerName(c"keyCode".as_ptr()));
+                let previous = FORWARDED_KEY_UP.replace(Some((window, code)));
+                set_object(window, sel_registerName(c"sendEvent:".as_ptr()), event);
+                FORWARDED_KEY_UP.set(previous);
+            }
         }
     }
     event
@@ -232,13 +324,74 @@ unsafe fn submenu(menu: Object, title: &str) -> Object {
     }
 }
 
+/// The `NSWindow`, which a hidden Moss does not have.
+fn native_window(window: &Window) -> Option<Object> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: the view is alive, as the borrowed window owns it, and this is the main thread,
+    // where GPUI keeps its windows. The method takes nothing and returns an object.
+    let native = unsafe {
+        send(
+            handle.ns_view.as_ptr(),
+            sel_registerName(c"window".as_ptr()),
+        )
+    };
+    (!native.is_null()).then_some(native)
+}
+
+/// Says how small a window may become, which GPUI only does when it opens it. One that `has_grown`
+/// also comes back onto its screen.
+pub fn settle_window(window: &Window, least: Size<Pixels>, has_grown: bool, cx: &App) {
+    let Some(native) = native_window(window) else {
+        return;
+    };
+    let least = Place {
+        x: least.width.into(),
+        y: least.height.into(),
+    };
+    // SAFETY: the window is alive. The task releases it.
+    let native = unsafe { objc_retain(native) } as usize;
+    // GPUI changes the size in such a task, too, and this one comes after it. A window that moves
+    // tells GPUI at once, which is busy until then.
+    let task = async move {
+        let native = native as Object;
+        // SAFETY: the executor of GPUI for the foreground runs this on the main thread, and the
+        // window is retained. The methods have the signatures that the names of the functions say.
+        unsafe {
+            let selector = |name: &std::ffi::CStr| sel_registerName(name.as_ptr());
+            set_place(native, selector(c"setContentMinSize:"), least);
+            let screen = send(native, selector(c"screen"));
+            if has_grown && !screen.is_null() {
+                let frame = send_for_frame(native, selector(c"frame"));
+                let visible = send_for_frame(screen, selector(c"visibleFrame"));
+                set_place(native, selector(c"setFrameOrigin:"), inside(frame, visible));
+            }
+            objc_release(native);
+        }
+    };
+    cx.foreground_executor().spawn(task).detach();
+}
+
+/// Where a window lies inside of its screen. If it is too large for that, its title bar does.
+fn inside(window: Frame, screen: Frame) -> Place {
+    let within = |at: f64, size: f64, from: f64, length: f64| at.min(from + length - size);
+    Place {
+        x: within(window.at.x, window.size.x, screen.at.x, screen.size.x).max(screen.at.x),
+        y: within(
+            window.at.y.max(screen.at.y),
+            window.size.y,
+            screen.at.y,
+            screen.size.y,
+        ),
+    }
+}
+
 /// Gives the title bar the colour of what is below it, and white text. GPUI can
 /// only make it disappear.
 pub fn colour_title_bar(window: &Window, color: Hsla) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+    let Some(native) = native_window(window) else {
         return;
     };
     let Rgba { r, g, b, .. } = color.into();
@@ -247,14 +400,9 @@ pub fn colour_title_bar(window: &Window, color: Hsla) {
         // SAFETY: the name ends with a zero.
         unsafe { sel_registerName(name.as_ptr()) }
     };
-    // SAFETY: the view is alive, as the borrowed window owns it, and this is the main
-    // thread, where GPUI keeps its windows. The methods have the signatures that the
-    // names of the functions say. The window keeps the two objects that it is given.
+    // SAFETY: see `native_window`. The methods have the signatures that the names of the
+    // functions say. The window keeps the two objects that it is given.
     unsafe {
-        let native = send(handle.ns_view.as_ptr(), selector(c"window"));
-        if native.is_null() {
-            return;
-        }
         let color = send_rgba(
             objc_getClass(c"NSColor".as_ptr()),
             selector(c"colorWithSRGBRed:green:blue:alpha:"),
@@ -491,6 +639,78 @@ unsafe fn string(text: *const c_char) -> Object {
 mod tests {
     use super::*;
 
+    #[link(name = "objc")]
+    #[allow(clashing_extern_declarations, reason = "see objc_msgSend above")]
+    unsafe extern "C" {
+        #[link_name = "objc_msgSend"]
+        fn key_event(
+            class: Object,
+            selector: Object,
+            kind: u64,
+            at: Place,
+            modifiers: u64,
+            time: f64,
+            window: isize,
+            context: Object,
+            text: Object,
+            plain_text: Object,
+            is_repeat: bool,
+            key: u16,
+        ) -> Object;
+    }
+
+    fn event(kind: u64, modifiers: u64, code: u16, is_repeat: bool) -> Object {
+        let selector = c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:\
+            context:characters:charactersIgnoringModifiers:isARepeat:keyCode:";
+        // SAFETY: the arguments match the selector, and this event has no window or context.
+        let event = unsafe {
+            key_event(
+                objc_getClass(c"NSEvent".as_ptr()),
+                sel_registerName(selector.as_ptr()),
+                kind,
+                Place { x: 0., y: 0. },
+                modifiers,
+                0.,
+                0,
+                ptr::null(),
+                string(c"a".as_ptr()),
+                string(c"a".as_ptr()),
+                is_repeat,
+                code,
+            )
+        };
+        assert!(!event.is_null());
+        event
+    }
+
+    #[test]
+    fn the_key_that_opened_a_field_stops_before_appkit_text_input() {
+        const OPENER: u16 = 15;
+        const OTHER: u16 = 0;
+        const SHIFT: u64 = 1 << 17;
+        let repeat = event(KEY_DOWN, 0, OPENER, true);
+        let shifted = event(KEY_DOWN, SHIFT, OPENER, true);
+        let other_fresh = event(KEY_DOWN, 0, OTHER, false);
+        let other_repeat = event(KEY_DOWN, 0, OTHER, true);
+        let release = event(KEY_UP, 0, OPENER, false);
+        let other_release = event(KEY_UP, 0, OTHER, false);
+        let fresh = event(KEY_DOWN, 0, OPENER, false);
+        let arm = || FIELD_OPENER.set(Some((ptr::null(), OPENER)));
+        let monitor = |event| (KEY_MONITOR.invoke)(ptr::null(), event);
+        arm();
+        assert_eq!(monitor(shifted), ptr::null());
+        assert_eq!(monitor(other_fresh), other_fresh);
+        assert_eq!(monitor(other_repeat), other_repeat);
+        assert_eq!(monitor(other_release), other_release);
+        assert_eq!(monitor(repeat), ptr::null());
+        assert_eq!(monitor(release), release);
+        assert_eq!(monitor(repeat), repeat);
+
+        arm();
+        assert_eq!(monitor(fresh), fresh);
+        assert_eq!(monitor(repeat), repeat);
+    }
+
     /// Nothing is there, so nothing reaches the Trash of whoever runs this.
     #[test]
     fn the_trash_says_why_it_refuses() {
@@ -527,25 +747,12 @@ mod tests {
                 method: *const c_void,
                 types: *const c_char,
             ) -> bool;
-            #[link_name = "objc_msgSend"]
-            fn key_event(
-                class: Object,
-                selector: Object,
-                kind: u64,
-                at: Place,
-                modifiers: u64,
-                time: f64,
-                window: isize,
-                context: Object,
-                text: Object,
-                plain_text: Object,
-                is_repeat: bool,
-                key: u16,
-            ) -> Object;
         }
         static KIND: AtomicU64 = AtomicU64::new(0);
         static MODIFIERS: AtomicU64 = AtomicU64::new(0);
         static SENT: AtomicU64 = AtomicU64::new(0);
+        static CODE: AtomicU64 = AtomicU64::new(u64::MAX);
+        const KEY_CODE: u16 = 15;
         extern "C" fn kind(_: Object, _: Object) -> u64 {
             KIND.load(Relaxed)
         }
@@ -555,12 +762,18 @@ mod tests {
         extern "C" fn window(this: Object, _: Object) -> Object {
             this
         }
+        extern "C" fn key_code(_: Object, _: Object) -> u16 {
+            KEY_CODE
+        }
         extern "C" fn hear(this: Object, _: Object, event: Object) {
             SENT.fetch_add(u64::from(this == event), Relaxed);
+            // SAFETY: the fake window is alive and there is no current AppKit event.
+            let code = unsafe { key_code_for_window(this, KEY_UP, ptr::null) };
+            CODE.store(code.map_or(u64::MAX, u64::from), Relaxed);
         }
         // SAFETY: the methods have the signatures that their names and types say. The new class
         // has another name in each run, and its object is never released.
-        let (fake, real) = unsafe {
+        let fake = unsafe {
             let name = std::ffi::CString::new(format!("MossEvent{}", std::process::id())).unwrap();
             let parent = objc_getClass(c"NSObject".as_ptr());
             let class = objc_allocateClassPair(parent, name.as_ptr(), 0);
@@ -568,33 +781,15 @@ mod tests {
                 (c"type", kind as *const c_void, c"Q@:"),
                 (c"modifierFlags", modifiers as *const c_void, c"Q@:"),
                 (c"window", window as *const c_void, c"@@:"),
+                (c"keyCode", key_code as *const c_void, c"S@:"),
                 (c"sendEvent:", hear as *const c_void, c"v@:@"),
             ] {
                 let selector = sel_registerName(name.as_ptr());
                 assert!(class_addMethod(class, selector, method, types.as_ptr()));
             }
             objc_registerClassPair(class);
-            let real = |kind, modifiers| {
-                let selector = c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:\
-                    context:characters:charactersIgnoringModifiers:isARepeat:keyCode:";
-                key_event(
-                    objc_getClass(c"NSEvent".as_ptr()),
-                    sel_registerName(selector.as_ptr()),
-                    kind,
-                    Place { x: 0., y: 0. },
-                    modifiers,
-                    0.,
-                    0,
-                    ptr::null(),
-                    string(c"a".as_ptr()),
-                    string(c"a".as_ptr()),
-                    false,
-                    0,
-                )
-            };
-            (send(class, sel_registerName(c"new".as_ptr())), real)
+            send(class, sel_registerName(c"new".as_ptr()))
         };
-        const KEY_DOWN: u64 = 10;
         const SHIFT: u64 = 1 << 17;
         for (kind, modifiers, is_sent) in [
             (KEY_UP, COMMAND, true),
@@ -606,15 +801,27 @@ mod tests {
             KIND.store(kind, Relaxed);
             MODIFIERS.store(modifiers, Relaxed);
             SENT.store(0, Relaxed);
+            CODE.store(u64::MAX, Relaxed);
             // The block gives back what it got, also without a window.
-            for event in [fake, real(kind, modifiers)] {
+            for event in [fake, event(kind, modifiers, 0, false)] {
                 assert!(!event.is_null());
-                assert_eq!((TELL_THE_WINDOW.invoke)(ptr::null(), event), event);
+                assert_eq!((KEY_MONITOR.invoke)(ptr::null(), event), event);
             }
             assert_eq!(
                 SENT.load(Relaxed),
                 u64::from(is_sent),
                 "{kind} {modifiers:#x}"
+            );
+            let expected = if is_sent {
+                u64::from(KEY_CODE)
+            } else {
+                u64::MAX
+            };
+            assert_eq!(CODE.load(Relaxed), expected, "{kind} {modifiers:#x}");
+            // SAFETY: the fake window is still alive and there is no current AppKit event.
+            assert_eq!(
+                unsafe { key_code_for_window(fake, KEY_UP, ptr::null) },
+                None
             );
         }
     }
@@ -662,6 +869,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_window_that_has_grown_comes_back_onto_its_screen() {
+        let frame = |x: f64, y: f64, width: f64, height: f64| Frame {
+            at: Place { x, y },
+            size: Place {
+                x: width,
+                y: height,
+            },
+        };
+        // A second screen, left of the first one, with a Dock below.
+        let screen = frame(-1920., 70., 1920., 985.);
+        for (window, (x, y)) in [
+            (frame(-1500., 200., 700., 400.), (-1500., 200.)),
+            (frame(-600., 800., 700., 400.), (-700., 655.)),
+            (frame(-2000., 0., 700., 400.), (-1920., 70.)),
+            (frame(-1000., 0., 2000., 1200.), (-1920., -145.)),
+        ] {
+            assert_eq!(inside(window, screen), Place { x, y });
+        }
+    }
+
     /// Otherwise it would be higher each time its project is opened. Only on Apple silicon does
     /// `objc_msgSend` return a rectangle like any other value.
     #[cfg(target_arch = "aarch64")]
@@ -703,7 +931,9 @@ mod tests {
             width: 1200.0,
             height: 700.0,
         };
-        let style = match crate::application::title_bar(String::new()).appears_transparent {
+        let style = match crate::application::title_bar(String::new(), Default::default())
+            .appears_transparent
+        {
             true => WINDOW | FULL_SIZE_CONTENT,
             false => WINDOW,
         };

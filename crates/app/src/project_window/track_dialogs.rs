@@ -97,6 +97,13 @@ impl Timeline {
         }
     }
 
+    pub(super) fn answer_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::Delete(ids)) = &self.dialog {
+            let ids = ids.clone();
+            self.delete_tracks(&ids, cx);
+        }
+    }
+
     fn delete_tracks(&mut self, ids: &[TrackId], cx: &mut Context<Self>) {
         self.dialog = None;
         self.document.update(cx, |w, cx| {
@@ -159,6 +166,8 @@ impl Timeline {
         } else {
             t!("Rename Regions")
         };
+        #[cfg(target_os = "macos")]
+        crate::macos::consume_field_opener(window);
         let field = widgets::Editor::open(
             c.name.clone(),
             window,
@@ -174,6 +183,8 @@ impl Timeline {
             |this| this.dialog = None,
         );
         self.dialog = Some(Dialog::Rename(title, field));
+        #[cfg(target_os = "linux")]
+        crate::app_menu::consume_field_opener("f2", window, cx);
     }
 
     // ---- new tracks --------------------------------------------------------
@@ -433,6 +444,9 @@ impl Timeline {
 
     /// Every key ends in the dialog.
     fn new_track_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         cx.stop_propagation();
         let Some(Dialog::New(form)) = &self.dialog else {
             return;
@@ -533,7 +547,6 @@ impl Timeline {
                     )
             }
             Dialog::Delete(ids) => {
-                let ids = ids.clone();
                 let project = self.document.read(cx).project();
                 let count: usize = ids.iter().map(|&id| project.clips_on(id).count()).sum();
                 let question = t!(
@@ -559,9 +572,7 @@ impl Timeline {
                                 t!("Delete"),
                                 true,
                             )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.delete_tracks(&ids, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| this.answer_delete(cx))),
                         ),
                     )
             }

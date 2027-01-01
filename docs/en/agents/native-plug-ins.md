@@ -29,7 +29,7 @@ Moss loads plug-ins only in child processes. Each plug-in gets up to 60 seconds 
 - It reopens the plug-in and compares the sound.
 - It saves settings and loads them in a fresh process to compare values. If the initial sound is repeatable and restoring a changed sound gives the default sound, the check fails. Other sound differences trigger a warning to check smoothing and randomness.
 - A replacement must keep every previous plug-in ID and load settings saved by the previous build. Moss warns about missing parameters or changed ranges. If the previous build can’t save settings for comparison, Moss reports that as a warning.
-- Moss checks for invalid output values and measures processing time. After a crash, it reports how the process ended and the last 20 lines of stderr.
+- Moss checks for invalid output values and measures processing time. After a crash, it reports how the process ended and displays up to 20 lines from the last 4 KiB it captured from stderr. The first line shown may start partway through a line.
 
 ## Installation and project records
 

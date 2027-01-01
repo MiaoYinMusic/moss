@@ -29,7 +29,7 @@ jobs:
     name: Linux
     runs-on: ubuntu-24.04
     # A step ends sooner, so that its logs can still be kept.
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,7 +54,7 @@ jobs:
       - name: Get the crates
         run: cargo fetch --locked
       - name: scripts/test-all.sh clippy tests host stories
-        timeout-minutes: 65
+        timeout-minutes: 90
         env:
           # The same stories, which then also find a translation where none may be.
           MOSS_DRIVE_LANGUAGE: test

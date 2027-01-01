@@ -852,8 +852,16 @@ impl Render for BounceDialog {
             .role(Role::Dialog)
             .aria_label(t!("Bounce"))
             .capture_key_down(cx.listener(Self::capture_key))
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
+                // Return acts on the press. GPUI would click the focused button on release.
+                if event.keystroke.key == "enter"
+                    && matches!(this.focused(window), Some(Stop::Cancel | Stop::Bounce))
+                {
+                    cx.stop_propagation();
+                }
+            }))
             // Musical Typing would play the others.
-            .on_key_down(|_, _, cx| cx.stop_propagation());
+            .on_key_down(|event, _, cx| widgets::keep_key(&event.keystroke, cx));
         div()
             .absolute()
             .inset_0()

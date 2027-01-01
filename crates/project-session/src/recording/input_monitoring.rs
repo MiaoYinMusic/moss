@@ -102,8 +102,13 @@ impl Recording {
         self.monitor.explicit.len() != old
     }
 
-    pub(super) fn has_monitors(&self) -> bool {
-        !self.monitor.explicit.is_empty()
+    pub(super) fn has_input_tracks(&self, core: &Core) -> bool {
+        // A received edit can remove a track before the tick clears its local controls.
+        self.monitor
+            .explicit
+            .iter()
+            .chain(&core.mix.armed)
+            .any(|&track| core.track_kind(track) == Some(TrackKind::Audio))
     }
 
     pub(super) fn missing_monitored(&self, core: &Core) -> Option<SessionError> {
@@ -297,11 +302,16 @@ mod tests {
     use crate::support::{Rig, peak};
     use InputMonitoring::*;
 
-    fn setup() -> (Rig, TrackId, OfflineInput) {
+    fn voice_track() -> (Rig, TrackId) {
         let mut rig = Rig::new("Ana");
         let track = rig
             .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
             .unwrap();
+        (rig, track)
+    }
+
+    fn setup() -> (Rig, TrackId, OfflineInput) {
+        let (mut rig, track) = voice_track();
         let mic = rig.use_offline_input(1);
         rig.tick();
         (rig, track, mic)
@@ -356,6 +366,25 @@ mod tests {
         assert_eq!(listen(&mut rig, &mut mic, 0.3, 10), 0.);
     }
 
+    /// The lost input comes back with this rate and so many channels, or it is still away.
+    fn come_back(rig: &mut Rig, id: &str, back: Option<(f64, u16)>) -> Option<OfflineInput> {
+        let mut new = None;
+        let session = &mut **rig;
+        let came = session
+            .recording
+            .bring_back(&mut session.core, |core, wanted| {
+                assert_eq!(wanted, id);
+                let (rate, channels) = back?;
+                let (input, feed) = core
+                    .engine
+                    .open_offline_input(rate, channels, Duration::ZERO);
+                new = Some(feed);
+                Some(input)
+            });
+        assert_eq!(came, back.is_some());
+        new
+    }
+
     #[test]
     fn an_input_that_comes_back_is_heard_again_and_no_other_takes_its_place() {
         let (mut rig, track, mut mic) = setup();
@@ -372,27 +401,188 @@ mod tests {
         assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
         // An agent asks for what is so already.
         rig.set_monitoring(track, true).unwrap();
-        let come_back = |rig: &mut Rig, is_there: bool| {
-            let mut new = None;
-            let session = &mut **rig;
-            let came = session
-                .recording
-                .bring_back(&mut session.core, |core, wanted| {
-                    assert_eq!(wanted, id);
-                    let open = || core.engine.open_offline_input(44_100., 1, Duration::ZERO);
-                    let (input, feed) = is_there.then(open)?;
-                    new = Some(feed);
-                    Some(input)
-                });
-            assert_eq!(came, is_there);
-            new
-        };
-        assert!(come_back(&mut rig, false).is_none());
+        assert!(come_back(&mut rig, &id, None).is_none());
         assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
-        let mut mic = come_back(&mut rig, true).unwrap();
+        let mut mic = come_back(&mut rig, &id, Some((44_100., 1))).unwrap();
         assert_eq!(rig.track_state(track).input_monitoring, Input);
         assert!(listen(&mut rig, &mut mic, 0.3, 12) > 0.1);
         assert_eq!(told(&rig), 1);
+    }
+
+    /// The settings go on showing Stop Test. A device can also be lost for a moment only, each
+    /// time that its sample rate changes. At a high one, an interface can have fewer inputs.
+    #[test]
+    fn an_input_test_goes_on_each_time_that_the_input_comes_back() {
+        let (mut rig, _, mut mic) = setup();
+        assert_eq!(rig.tested_input(), None);
+        rig.test_input(true).unwrap();
+        let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+        let mut before = rig.tested_input().unwrap().stream;
+        for (rate, channels, level) in [(44_100., 2, 0.3), (96_000., 1, 0.6)] {
+            mic.disconnect();
+            rig.tick();
+            assert_eq!(rig.tested_input(), Some(TestedInput::default()));
+            // So the next ticks look for it.
+            assert!(rig.recording.needs_input(&rig.core));
+            mic = come_back(&mut rig, &id, Some((rate, channels))).unwrap();
+            mic.feed(&[level; 256], rig.host_time());
+            rig.tick();
+            assert_eq!(rig.input_levels(), vec![level; channels.into()]);
+            let tested = rig.tested_input().unwrap();
+            assert_eq!(tested.buffers, 1);
+            assert_ne!(tested.stream, before);
+            before = tested.stream;
+        }
+        rig.test_input(false).unwrap();
+        assert_eq!(rig.tested_input(), None);
+        assert!(!rig.recording.needs_input(&rig.core));
+    }
+
+    /// By the next look, the input can have delivered as much as before it was closed.
+    #[test]
+    fn another_buffer_size_begins_another_stream_of_a_tested_input() {
+        let (mut rig, _, mut mic) = setup();
+        rig.test_input(true).unwrap();
+        mic.feed(&[0.3; 256], rig.host_time());
+        let before = rig.tested_input().unwrap();
+        // From here on as with a device.
+        rig.core.is_offline = false;
+        rig.recording.input_is_fed = false;
+        let session = &mut *rig;
+        let closed = (session.recording).close_for_new_size(&mut session.core);
+        let id = closed.unwrap();
+        assert_eq!(rig.tested_input(), Some(TestedInput::default()));
+        let mut mic = come_back(&mut rig, &id, Some((48_000., 1))).unwrap();
+        mic.feed(&[0.3; 256], rig.host_time());
+        let after = rig.tested_input().unwrap();
+        assert_eq!(after.buffers, before.buffers);
+        assert_ne!(after.stream, before.stream);
+    }
+
+    #[test]
+    fn a_track_keeps_its_input_while_the_device_has_fewer() {
+        let (mut rig, track, _) = setup();
+        let mut mic = rig.use_offline_input(4);
+        let third = InputChannels {
+            first: 2,
+            stereo: false,
+        };
+        rig.set_track_input(track, third).unwrap();
+        rig.arm_track(track, true);
+        let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+        for (channels, state) in [(2, MissingChannel), (4, Input)] {
+            mic.disconnect();
+            rig.tick();
+            mic = come_back(&mut rig, &id, Some((96_000., channels))).unwrap();
+            assert_eq!(rig.track_input(track), third);
+            assert_eq!(rig.track_state(track).input_monitoring, state);
+            let said = rig.record().err().map(|error| error.to_string());
+            let missing = "“Voice” records from input 3, and the device has only 2 inputs. Choose \
+                           another input in its channel strip.";
+            assert_eq!(said.as_deref(), (channels == 2).then_some(missing));
+        }
+        assert!(rig.transport().recording);
+    }
+
+    fn first_input_open_fails(
+        id: Option<&str>,
+        explicit: bool,
+        error: EngineError,
+    ) -> (Rig, TrackId) {
+        let (mut rig, track) = voice_track();
+        let preferences = Preferences {
+            input: id.map(str::to_owned),
+            ..rig.preferences().clone()
+        };
+        rig.set_preferences(preferences).unwrap();
+        if explicit {
+            rig.set_monitoring(track, true).unwrap();
+        } else {
+            rig.arm_track(track, true);
+        }
+        let session = &mut *rig;
+        let error = SessionError::from(error);
+        let said = error.to_string();
+        let result = session
+            .recording
+            .fit_input_with(&mut session.core, |_| Err(error));
+        assert_eq!(result.unwrap_err().to_string(), said);
+        assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        (rig, track)
+    }
+
+    fn poll_input(rig: &mut Rig, find: impl FnOnce(&Core, &str) -> Option<AudioInput>) {
+        let session = &mut **rig;
+        if let Some(lost) = &mut session.recording.lost {
+            lost.looked = Instant::now() - LOOK_AGAIN;
+        }
+        session.recording.look_at_input(&mut session.core, find);
+    }
+
+    #[test]
+    fn an_input_missing_at_first_is_heard_when_it_arrives() {
+        for explicit in [true, false] {
+            let (mut rig, track) =
+                first_input_open_fails(Some("Interface"), explicit, EngineError::NotConnected);
+            poll_input(&mut rig, |_, id| {
+                assert_eq!(id, "Interface");
+                None
+            });
+            assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+
+            let mut mic = None;
+            poll_input(&mut rig, |core, id| {
+                assert_eq!(id, "Interface");
+                let (input, feed) = core
+                    .engine
+                    .open_offline_input(SAMPLE_RATE, 1, Duration::ZERO);
+                mic = Some(feed);
+                Some(input)
+            });
+            assert_eq!(rig.track_state(track).input_monitoring, Input);
+            assert!(listen(&mut rig, &mut mic.unwrap(), 0.3, 12) > 0.1);
+        }
+    }
+
+    #[test]
+    fn an_input_missing_at_first_waits_without_a_monitoring_track() {
+        let (mut rig, track) =
+            first_input_open_fails(Some("Interface"), true, EngineError::NotConnected);
+        rig.set_monitoring(track, false).unwrap();
+        poll_input(&mut rig, |_, _| panic!("nothing needs the input"));
+        assert_eq!(rig.track_state(track).input_monitoring, Off);
+        assert_eq!(rig.recording.lost.as_ref().unwrap().id, "Interface");
+    }
+
+    #[test]
+    fn a_deleted_track_cannot_reopen_a_missing_input() {
+        for explicit in [true, false] {
+            let (mut rig, track) =
+                first_input_open_fails(Some("Interface"), explicit, EngineError::NotConnected);
+            rig.edit(|e| e.delete_tracks(&[track])).unwrap();
+            // The retry runs before the next tick clears the local track controls.
+            assert_eq!(rig.recording.explicit(track), explicit);
+            assert_eq!(rig.core.mix.armed.contains(&track), !explicit);
+            poll_input(&mut rig, |_, _| {
+                panic!("the track that needed the input is gone")
+            });
+            assert_eq!(rig.recording.lost.as_ref().unwrap().id, "Interface");
+        }
+    }
+
+    #[test]
+    fn other_input_open_errors_do_not_start_a_retry() {
+        for (id, error) in [
+            (Some("Interface"), EngineError::NoInputDevice),
+            (None, EngineError::NoInputDevice),
+            (None, EngineError::NotConnected),
+        ] {
+            let (mut rig, _) = first_input_open_fails(id, true, error);
+            poll_input(&mut rig, |_, _| {
+                panic!("there is no chosen input to reopen")
+            });
+            assert!(rig.recording.lost.is_none());
+        }
     }
 
     /// Nobody may be recorded from a microphone that they did not choose. This engine opens
@@ -415,6 +605,182 @@ mod tests {
         }
         assert!(!rig.transport().recording);
         assert!(rig.recording.lost.is_some());
+    }
+
+    fn open_call_input(rig: &mut Rig, channels: u16) -> (OfflineInput, VoiceIn) {
+        let session = &mut **rig;
+        let (input, feed) =
+            session
+                .core
+                .engine
+                .open_offline_input(SAMPLE_RATE, channels, Duration::ZERO);
+        session
+            .recording
+            .set_talking_with(&mut session.core, Some(InputChannels::default()), |_| {
+                Ok(input)
+            })
+            .unwrap();
+        let voice = session.recording.take_voice().unwrap();
+        (feed, voice)
+    }
+
+    fn a_call_with_another_microphone() -> (Rig, TrackId, OfflineInput, VoiceIn) {
+        let (mut rig, track, mut mic) = setup();
+        mic.disconnect();
+        rig.tick();
+        // The two simulated devices would otherwise both report the empty offline ID.
+        rig.recording.lost.as_mut().unwrap().id = "Interface".into();
+        let (feed, voice) = open_call_input(&mut rig, 2);
+        (rig, track, feed, voice)
+    }
+
+    #[test]
+    fn tracks_cannot_use_the_calls_replacement_microphone() {
+        let (mut rig, track, mut mic, mut voice) = a_call_with_another_microphone();
+        rig.arm_track(track, true);
+        rig.tick();
+        assert_eq!(rig.record().unwrap_err().to_string(), DISCONNECTED);
+        assert!(!rig.transport().recording);
+        assert!(rig.notices().iter().any(|text| text == DISCONNECTED));
+        assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        rig.disarm_tracks();
+        rig.set_monitoring(track, true).unwrap();
+        assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        assert_eq!(rig.test_input(true).unwrap_err().to_string(), DISCONNECTED);
+        assert_eq!(rig.input_channels(), 0);
+
+        let mut sent = Vec::new();
+        for _ in 0..8 {
+            mic.feed(&[0.3; 512], rig.host_time());
+            assert_eq!(peak(&rig.advance(Duration::from_millis(5))), 0.);
+            voice.read(&mut sent);
+        }
+        assert!(peak(&sent) > 0.1);
+        rig.tick();
+        assert!(rig.input_levels().is_empty());
+    }
+
+    #[test]
+    fn the_chosen_input_can_return_while_the_call_uses_another() {
+        let (mut rig, track, _mic, voice) = a_call_with_another_microphone();
+        rig.set_monitoring(track, true).unwrap();
+        let mut returned = come_back(&mut rig, "Interface", Some((SAMPLE_RATE, 1))).unwrap();
+        let session = &mut *rig;
+        assert!(voice.is_connected());
+        assert!(session.recording.take_voice().is_none());
+        assert_eq!(session.track_state(track).input_monitoring, Input);
+        let second = InputChannels {
+            first: 1,
+            stereo: false,
+        };
+        session
+            .recording
+            .set_talking(&mut session.core, Some(second))
+            .unwrap();
+        let second = session.recording.take_voice().unwrap();
+        session
+            .recording
+            .set_talking(&mut session.core, None)
+            .unwrap();
+        assert!(!voice.is_connected());
+        assert!(!second.is_connected());
+        assert!(listen(&mut rig, &mut returned, 0.3, 8) > 0.1);
+    }
+
+    #[test]
+    fn losing_the_call_microphone_does_not_replace_the_chosen_input_id() {
+        let (mut rig, track, mut mic, voice) = a_call_with_another_microphone();
+        mic.disconnect();
+        rig.tick();
+        assert!(!voice.is_connected());
+        let session = &mut *rig;
+        session
+            .recording
+            .set_talking(&mut session.core, None)
+            .unwrap();
+        assert_eq!(session.recording.lost.as_ref().unwrap().id, "Interface");
+        rig.arm_track(track, true);
+        assert_eq!(rig.record().unwrap_err().to_string(), DISCONNECTED);
+    }
+
+    #[test]
+    fn another_buffer_size_closes_the_calls_separate_input_before_the_output_opens() {
+        let (mut rig, _, _mic, voice) = a_call_with_another_microphone();
+        // Follow the device settings path with the offline engine.
+        rig.core.is_offline = false;
+        rig.recording.input_is_fed = false;
+        let new = Preferences {
+            buffer_frames: 32,
+            ..rig.preferences().clone()
+        };
+        let mut opened = false;
+        rig.change_preferences(new, |_, _| {
+            assert!(!voice.is_connected());
+            opened = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(opened);
+        assert!(rig.recording.input.is_none());
+        assert_eq!(rig.recording.lost.as_ref().unwrap().id, "Interface");
+    }
+
+    #[test]
+    fn an_input_lost_just_before_fitting_is_still_remembered() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        let session = &mut *rig;
+        let result = session.recording.fit_input(&mut session.core);
+        assert_eq!(result.unwrap_err().to_string(), DISCONNECTED);
+        assert!(session.recording.lost.is_some());
+    }
+
+    #[test]
+    fn two_inputs_without_ids_are_treated_as_different_devices() {
+        let (mut rig, track, mut mic) = setup();
+        mic.disconnect();
+        rig.tick();
+        let (_replacement, voice) = open_call_input(&mut rig, 1);
+        rig.arm_track(track, true);
+        assert_eq!(rig.record().unwrap_err().to_string(), DISCONNECTED);
+        assert!(voice.is_connected());
+    }
+
+    #[test]
+    fn closing_an_input_before_the_next_tick_remembers_its_loss() {
+        for what in ["Input Test", "a call"] {
+            let (mut rig, track, mut mic) = setup();
+            let session = &mut *rig;
+            if what == "a call" {
+                session
+                    .recording
+                    .set_talking(&mut session.core, Some(InputChannels::default()))
+                    .unwrap();
+            } else {
+                session.test_input(true).unwrap();
+            }
+            // Close unused inputs as on a sound card. The engine itself is still offline.
+            session.core.is_offline = false;
+            session.recording.input_is_fed = false;
+            mic.disconnect();
+            if what == "a call" {
+                session
+                    .recording
+                    .set_talking(&mut session.core, None)
+                    .unwrap();
+            } else {
+                session.test_input(false).unwrap();
+            }
+            session.core.is_offline = true;
+            session.recording.input_is_fed = true;
+            rig.arm_track(track, true);
+            assert_eq!(
+                rig.record().unwrap_err().to_string(),
+                DISCONNECTED,
+                "{what}"
+            );
+        }
     }
 
     /// Whoever presses R on another track that is selected arms that one, too.
@@ -510,6 +876,41 @@ mod tests {
             assert_eq!(result.unwrap_err().to_string(), DISCONNECTED, "{what}");
             assert!(rig.recording.lost.is_some(), "{what}");
         }
+    }
+
+    /// The call can open a microphone while the test keeps waiting for its device.
+    #[test]
+    fn an_input_test_that_waits_does_not_keep_a_call_from_another_input() {
+        let (mut rig, _, mut mic) = setup();
+        rig.test_input(true).unwrap();
+        mic.disconnect();
+        rig.tick();
+        rig.core.preferences.input = Some("Moss: the built-in one".into());
+        let session = &mut *rig;
+        let call =
+            (session.recording).set_talking(&mut session.core, Some(InputChannels::default()));
+        assert_ne!(call.unwrap_err().to_string(), DISCONNECTED);
+        assert_eq!(rig.tested_input(), Some(TestedInput::default()));
+
+        rig.core.preferences.input = None;
+        let (mut replacement, voice) = open_call_input(&mut rig, 1);
+        replacement.feed(&[0.5; 256], rig.host_time());
+        rig.tick();
+        assert!(voice.is_connected());
+        assert_eq!(rig.tested_input(), Some(TestedInput::default()));
+        assert!(rig.input_levels().is_empty());
+        assert!(rig.recording.needs_input(&rig.core));
+    }
+
+    /// An armed track has heard something before.
+    #[test]
+    fn an_input_test_begins_with_flat_meters() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.feed(&[0.5; 256], rig.host_time());
+        rig.tick();
+        rig.test_input(true).unwrap();
+        assert_eq!(rig.input_levels(), [0.]);
     }
 
     /// Settings goes on showing Stop Test after the input has gone.

@@ -1,17 +1,25 @@
 //! What belongs to one person on this computer, whatever project is open.
 
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use moss_project_model::{FolderLock, Person, PersonId, project_file};
+use moss_project_model::{ChangeId, Editor, FolderLock, Person, PersonId, SlotId, project_file};
 
-use crate::{FavoritesFile, SessionError, plugin_favorites};
+use crate::{FavoritesFile, SessionError, file_sync, plugin_favorites};
 use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
 
 const MAX_SERVERS: usize = 16;
+
+/// The file of the changes, which a copy does not share, and the alternative.
+type SongPlace = (project_file::FileId, ChangeId);
+
+/// None if the song is on no disk.
+fn song_place(editor: &Editor) -> Option<SongPlace> {
+    Some((editor.folder()?.log_file_id(), editor.alternative()))
+}
 
 /// A checked address and a syntactically valid key, if supplied.
 #[derive(Clone, PartialEq, Eq)]
@@ -108,6 +116,8 @@ pub struct Profile {
     folder: PathBuf,
     /// Only for this launch. Never serialized with the profile.
     pub(crate) monitor_anyway: std::cell::Cell<bool>,
+    /// The plug-ins that a close has already named since Moss was started, and in which song.
+    warned_plugins: RefCell<BTreeSet<(SlotId, SongPlace)>>,
     data: RefCell<Data>,
     server_save_failed: Cell<bool>,
     tls: RefCell<moss_sharing::TlsOptions>,
@@ -170,6 +180,7 @@ impl Profile {
         let profile = Self {
             folder: folder.to_owned(),
             monitor_anyway: Default::default(),
+            warned_plugins: RefCell::default(),
             tls: RefCell::default(),
             server_save_failed: Cell::new(false),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
@@ -188,6 +199,30 @@ impl Profile {
 
     pub fn plugin_favorites(&self) -> &FavoritesFile {
         &self.plugin_favorites
+    }
+
+    /// Those of these plug-ins that no close has named yet. Now one has.
+    pub(crate) fn not_yet_named<'a>(
+        &self,
+        editor: &Editor,
+        unsaved: impl Iterator<Item = (SlotId, &'a str, &'a str)>,
+    ) -> Vec<(String, String)> {
+        let place = song_place(editor);
+        let mut warned = self.warned_plugins.borrow_mut();
+        unsaved
+            .filter(|(slot, ..)| place.is_none_or(|place| warned.insert((*slot, place))))
+            .map(|(_, plugin, track)| (plugin.to_owned(), track.to_owned()))
+            .collect()
+    }
+
+    /// The next loss of its settings is news again.
+    pub(crate) fn plugin_saved(&self, editor: &Editor, slot: SlotId) {
+        let mut warned = self.warned_plugins.borrow_mut();
+        if !warned.is_empty()
+            && let Some(place) = song_place(editor)
+        {
+            warned.remove(&(slot, place));
+        }
     }
 
     /// Who works here. The id never changes; it is in all shared projects.
@@ -447,7 +482,7 @@ impl Profile {
             }
             let mut file = project_file::create_new(&new)?;
             file.write_all(data.encode().as_bytes())?;
-            file.sync_all()?;
+            file_sync::sync(&file)?;
             project_file::replace(&new, &self.folder.join(FILE))
         };
         write().map_err(|error| SessionError::Io("The profile could not be saved", error))
@@ -613,6 +648,20 @@ fn unused_name(folder: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::support::TempFolder;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_profile_keeps_the_server_port_without_a_full_flush() {
+        use crate::file_sync::with_full_sync_error;
+
+        let folder = TempFolder::new("profile");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        with_full_sync_error(io::ErrorKind::Unsupported, || profile.set_server_port(4777)).unwrap();
+        drop(profile);
+
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.server_port(), Some(4777));
+    }
 
     /// It has copies of all open files, until it runs.
     #[test]

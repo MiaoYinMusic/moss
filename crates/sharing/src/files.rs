@@ -5,14 +5,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
-use crate::storage_limits::StorageLimits;
+use crate::storage_limits::{Purpose, StorageLimits};
 use crate::wire::{Reply, invalid};
-use crate::{CHUNK_SIZE, Hash, hex};
+use crate::{CHUNK_SIZE, Hash, file_sync, hex};
 
 pub const MAX_FILE: u64 = 64 * 1024 * 1024 * 1024;
 
@@ -51,6 +52,21 @@ pub fn verify(path: &Path, hash: Hash, stop: &AtomicBool) -> io::Result<bool> {
         digest.update(&buffer[..n]);
     }
     Ok(<Hash>::from(digest.finalize()) == hash)
+}
+
+/// Until nobody else works on the file. An error if the connection has ended before: a check for
+/// somebody else can take minutes.
+fn wait<'a>(lock: &'a Mutex<()>, closed: &AtomicBool) -> io::Result<MutexGuard<'a, ()>> {
+    loop {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            result => return Ok(result.expect("upload")),
+        }
+        if closed.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 type Stamp = (u64, SystemTime);
@@ -105,14 +121,27 @@ impl Store {
         self.verified.lock().expect("verified").insert(hash, stamp);
     }
 
+    /// Every check waits until the result is dropped.
+    #[cfg(test)]
+    pub fn stop_checks(&self) -> MutexGuard<'_, impl Sized> {
+        self.verified.lock().expect("verified")
+    }
+
+    /// Until the result is dropped, nobody finds the lock of a file who does not have it yet.
+    #[cfg(test)]
+    pub fn stop_uploads(&self) -> MutexGuard<'_, impl Sized> {
+        self.uploads.lock().expect("uploads")
+    }
+
     pub fn exists(&self, hash: Hash) -> io::Result<bool> {
         self.folder.join(hex(&hash)).try_exists()
     }
 
-    pub fn offer(&self, hash: Hash, total: u64) -> io::Result<Reply> {
+    /// Waits as long as somebody else works on this file, unless the connection is `closed`.
+    pub fn offer(&self, hash: Hash, total: u64, closed: &AtomicBool) -> io::Result<Reply> {
         chunk_len(0, total)?;
         let lock = self.upload(hash);
-        let _upload = lock.lock().expect("upload");
+        let _upload = wait(&lock, closed)?;
         let path = self.folder.join(hex(&hash));
         if path.try_exists()? {
             let stamp = Self::stamp(&path)?;
@@ -135,18 +164,29 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e),
         };
-        self.space
-            .check(total - offset, offset == 0 && !part.try_exists()?)?;
+        let purpose = match offset == 0 && !part.try_exists()? {
+            true => Purpose::NewFile,
+            false => Purpose::File,
+        };
+        self.space.check(total - offset, purpose)?;
         Ok(Reply::Resume(hash, offset))
     }
 
-    pub fn put(&self, hash: Hash, total: u64, offset: u64, bytes: Vec<u8>) -> io::Result<Reply> {
+    /// Waits as [`Self::offer`] does.
+    pub fn put(
+        &self,
+        hash: Hash,
+        total: u64,
+        offset: u64,
+        bytes: Vec<u8>,
+        closed: &AtomicBool,
+    ) -> io::Result<Reply> {
         let expected = chunk_len(offset, total)?;
         if bytes.len() != expected && bytes.len() != expected.min(SHORT_CHUNK) {
             return Err(invalid("Wrong upload chunk size."));
         }
         let lock = self.upload(hash);
-        let _upload = lock.lock().expect("upload");
+        let _upload = wait(&lock, closed)?;
         let path = self.folder.join(hex(&hash));
         let end = offset + bytes.len() as u64;
         // Another uploader might be ahead. Acknowledge only the range this
@@ -183,7 +223,7 @@ impl Store {
             return Ok(Reply::Resume(hash, end));
         }
         // Windows does this only with a file that is open for writing.
-        File::options().write(true).open(&part)?.sync_all()?;
+        file_sync::sync(&File::options().write(true).open(&part)?)?;
         if !verify(&part, hash, &self.stop)? {
             self.space.remove(&part)?;
             return Ok(Reply::BadHash(hash));

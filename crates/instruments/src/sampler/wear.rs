@@ -20,8 +20,12 @@ pub struct Wear {
 
 impl Wear {
     pub fn new(knobs: &Knobs) -> Self {
-        let part = knobs.now(2052) / 48000.;
-        let bits = knobs.now(2053);
+        Self::at(knobs.now(2052), knobs.now(2053))
+    }
+
+    /// With Sample Rate in Hertz.
+    pub fn at(rate: f64, bits: f64) -> Self {
+        let part = rate / 48000.;
         Self {
             part,
             bank: bank(1. / part),

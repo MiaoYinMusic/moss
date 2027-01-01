@@ -130,6 +130,13 @@ impl Editor {
         self.frozen.edited.extend(tracks);
     }
 
+    /// Whether one of the instruments inside this main track [is to note](Self::is_to_note).
+    pub(crate) fn has_player_to_note(&self, main: TrackId) -> bool {
+        let Frozen { now, before, .. } = &self.frozen;
+        let has_any = !now.is_empty() || !before.is_empty();
+        has_any && self.project.players(main).any(|id| self.is_to_note(id))
+    }
+
     /// The tracks on whose regions, instruments and inserts this was written, where these
     /// were and where they are now. Tempo and loops can change a track without that.
     fn strips_of(&self, writes: &[Write]) -> BTreeSet<TrackId> {
@@ -149,7 +156,28 @@ impl Editor {
             let slot = self.project.slot(SlotId(write.object))?;
             Some(slot.track)
         });
-        things.chain(new).chain(old).collect()
+        let mut strips: BTreeSet<_> = things.chain(new).chain(old).collect();
+
+        let is_on_main = |write: &Write| match &write.value {
+            Value::Placement(placement) => self.is_main_track(placement.track),
+            _ => false,
+        };
+        if self.has_main_regions() || writes.iter().any(is_on_main) {
+            let players: Vec<_> = { strips.iter() }
+                .flat_map(|&id| self.project.players(id))
+                .collect();
+            strips.extend(players);
+            // What is inside a track goes along when it moves, and then hears other main tracks.
+            let moved = { writes.iter() }
+                .filter(|write| matches!(write.field, Field::STACK | Field::DELETED))
+                .map(|write| TrackId(write.object))
+                .filter(|&id| self.project.track(id).is_some());
+            strips.extend(moved.flat_map(|id| {
+                let inside = self.project.descendants(id);
+                std::iter::once(id).chain(inside)
+            }));
+        }
+        strips
     }
 
     /// The fader and everything after it stays live. So it does not matter if the same

@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use moss_audio_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack, Tail};
 use moss_project_model::{
-    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, PRINT_RINGS_ON, Passage,
-    PassageSound, PrintJob, Printed, Project, Segment, SlotId, Ticks, TrackId, TrackKind,
+    AudioSpan, Automated, Bars, ClipId, Curve, Fit, Passage, PassageSound, PrintJob, PrintUntil,
+    Printed, Project, Segment, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use super::{
@@ -196,12 +196,13 @@ impl Choice {
         let mut missing = missing.filter(|(_, segment)| !runs(segment, material));
         let last = missing.clone().next().map(|(index, _)| index);
         let mut is_coming = false;
+        let mut prints = project.prints_for(passage);
         let found = missing.find_map(|(index, segment)| {
             if (segment.through.iter()).any(|slot| material.is_in_hand(*slot)) {
                 return None;
             }
             let is_complete = Some(index) == last;
-            if let Some(print) = project.exact_print(passage, segment) {
+            if let Some(print) = prints.exact(segment) {
                 let placed = project.placed(passage, print);
                 needs.push(need_for(&placed));
                 is_coming = true;
@@ -214,14 +215,12 @@ impl Choice {
                 }
             }
             let must_fit = |slot| material.place_of(slot).is_some();
-            let older = |is_there: &dyn Fn(FileHash) -> bool| {
-                project.older_print(passage, segment, must_fit, is_there)
-            };
-            let parts = older(&is_loaded)
-                .or_else(|| older(&|file| material.is_here(file)))
+            let parts = prints
+                .older(segment, must_fit, is_loaded)
+                .or_else(|| prints.older(segment, must_fit, |file| material.is_here(file)))
                 // The next setting can be here before the print of the last one. That
                 // is still better than nothing, until there is a newer one.
-                .or_else(|| older(&|_| !is_coming))?;
+                .or_else(|| prints.older(segment, must_fit, |_| !is_coming))?;
             needs.extend(parts.iter().map(need_for));
             is_coming = true;
             let state = match is_complete {
@@ -320,7 +319,7 @@ pub(crate) struct PrintPlan {
     pub plan: Plan,
     /// From the beginning of the passage until the files that go in have died away.
     pub range: Range<Ticks>,
-    /// Plays on where an effect holds a sound behind the end, see [`Project::held_until`].
+    /// Plays on where an effect holds a sound behind the end, see [`Project::print_until`].
     pub tail: Tail,
 }
 
@@ -402,10 +401,15 @@ impl PrintPlan {
         track.automation.parameters = parameters.into();
     }
 
+    fn until(project: &Project, job: &PrintJob) -> PrintUntil {
+        let input = job.input.and_then(|id| project.print(id));
+        project.print_until(&job.passage, &job.segment, input)
+    }
+
     /// The files that go in.
     pub fn needs(project: &Project, job: &PrintJob) -> Vec<Need> {
         let mut needs = Self::passage_needs(project, &job.passage, job.input);
-        let end = project.print_end(&job.passage, &job.segment);
+        let end = Self::until(project, job).begins;
         for id in project.detector_tracks(&job.segment) {
             if let Some(inputs) = project.detector_passages(id, job.passage.start, end) {
                 for (p, print) in inputs {
@@ -441,8 +445,8 @@ impl PrintPlan {
         let mut clips = Self::passage_clips(project, material, passage, job.input)?;
         let own = &job.segment.through[job.segment.before..];
         let notes_of_file = project.notes_of_file(job);
-        let until = project.print_end(passage, &job.segment);
-        let tail = match until > passage.end {
+        let until = Self::until(project, job);
+        let tail = match until.is_held() {
             true => Tail::Playing { may_return: true },
             false => Tail::Stopped,
         };
@@ -453,7 +457,7 @@ impl PrintPlan {
             for &id in &sources {
                 let mut track = mixer.strip(project, material, id, &[]);
                 let mut audio = Vec::new();
-                let inputs = project.detector_passages(id, passage.start, until)?;
+                let inputs = project.detector_passages(id, passage.start, until.begins)?;
                 let live = inputs.iter().filter(|(_, print)| print.is_none());
                 Self::play(project, live.map(|(passage, _)| passage), &mut track);
                 for (p, print) in inputs {
@@ -475,7 +479,6 @@ impl PrintPlan {
                 Self::inserts(project, id, &effects, &mut track);
                 tracks.push(track);
             }
-            let end = (clips.iter().map(|c| c.end)).fold(passage.end, Ticks::max);
             let mut main = PlanTrack {
                 key: key_of(passage.track),
                 clips: clips.into(),
@@ -495,12 +498,11 @@ impl PrintPlan {
             return Some(Self {
                 plan: Plan {
                     tracks,
-                    tempo: project.tempo().clone(),
-                    bars: project.bars().clone(),
+                    tempo: project.tempo().before(until.clock),
+                    bars: project.bars().before(until.clock),
                     master_gain: 1.,
                 },
-                range: passage.start
-                    ..end + project.tempo().after_frames(end, PRINT_RINGS_ON).ceil() as Ticks,
+                range: passage.start..until.range,
                 tail,
             });
         }
@@ -508,7 +510,7 @@ impl PrintPlan {
         // with the song stays where it is.
         let is_there = project.goes_with_the_song(passage);
         let first = (project.bars()).at(if is_there { 0 } else { passage.start });
-        let tempo = project.tempo().from(first.start, until);
+        let tempo = project.tempo().from(first.start, until.clock);
         for clip in &mut clips {
             clip.start -= first.start;
             // Releases keep their seconds. The print clock has no changes
@@ -524,7 +526,7 @@ impl PrintPlan {
         let mut bars = Bars::default();
         bars.set(0, Some(first.signature));
         for (start, signature) in project.bars().signatures() {
-            if (first.start + 1..until).contains(&start) {
+            if (first.start + 1..until.clock).contains(&start) {
                 bars.set(start - first.start, Some(signature));
             }
         }
@@ -552,13 +554,11 @@ impl PrintPlan {
         parameters.sort_by_key(|it| (it.slot, it.parameter));
         let start = passage.start - first.start;
         let has_notes = first_place == 0 || notes_of_file.is_some();
-        let (mut music, end) = if job.plays_instrument() {
-            let music = project.live_performance(passage)?;
-            (music, passage.end - first.start)
+        let mut music = if job.plays_instrument() {
+            project.live_performance(passage)?
         } else {
             // The place of the instrument stays empty.
-            let music = notes_of_file.unwrap_or_default();
-            (music, clips.iter().map(|clip| clip.end).max()?)
+            notes_of_file.unwrap_or_default()
         };
         for n in &mut music.notes {
             n.start -= first.start;
@@ -567,9 +567,6 @@ impl PrintPlan {
         for c in &mut music.controls {
             c.tick -= first.start;
         }
-        // The engine cuts everything short where playback ends.
-        let moment = tempo.after_frames(end, PRINT_RINGS_ON).ceil() as Ticks;
-        let end = end.max(passage.end - first.start) + moment;
         Some(Self {
             plan: Plan {
                 tracks: vec![PlanTrack {
@@ -589,7 +586,7 @@ impl PrintPlan {
                 bars,
                 master_gain: 1.0,
             },
-            range: start..end,
+            range: start..until.range - first.start,
             tail,
         })
     }

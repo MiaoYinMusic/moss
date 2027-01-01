@@ -20,15 +20,6 @@ pub(in crate::sounds) struct TruePeak {
 }
 
 impl TruePeak {
-    /// Of a whole sound with two channels.
-    pub fn of(samples: &[f32]) -> f64 {
-        let mut meter = Self::default();
-        for &[l, r] in samples.as_chunks().0 {
-            meter.add([l.into(), r.into()]);
-        }
-        meter.finish()
-    }
-
     /// Silence at a cut would add a click that nobody hears, so the filter gets the
     /// recording beyond it. `at` counts from the first frame of the region.
     pub fn start_region(&mut self, at: impl Fn(i64) -> [f64; 2]) {

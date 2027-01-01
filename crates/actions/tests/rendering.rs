@@ -1024,7 +1024,10 @@ fn a_template_is_saved_beside_the_project_and_replaced_only_on_purpose() {
     assert_eq!(result, json!({"template":"Rock"}));
     assert_eq!(templates(&mut song), json!(["Rock"]));
     let saved = song.0.shared().take_saved_templates();
-    assert_eq!(saved, [("Band".to_owned(), "Rock".to_owned())]);
+    assert_eq!(
+        saved,
+        [("Band".to_owned(), "Rock".to_owned(), String::new())]
+    );
     assert!(song.0.shared().take_saved_templates().is_empty());
     assert_eq!(song.1.editor().document(), &before);
 

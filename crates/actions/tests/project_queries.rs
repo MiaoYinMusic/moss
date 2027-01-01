@@ -4,7 +4,7 @@
 mod support;
 use moss_actions::{ActionRunner, Outcome, Pointing, Request};
 use moss_project_model::Automated;
-use moss_project_session::{PersonState, computer};
+use moss_project_session::{Effect, Hand, PersonState, computer};
 use serde_json::{Value, json};
 use support::{Rig, until};
 
@@ -496,7 +496,10 @@ fn a_strip_tells_which_plugins_take_and_send_notes() {
 #[test]
 fn people_tells_who_is_there_and_in_which_alternative() {
     let (mut d, mut anna) = start();
-    let voice = json!([{"do":"add_track","kind":"audio","name":"Voice"}]);
+    let voice = json!([
+        {"do":"add_track","kind":"audio","name":"Voice"},
+        {"do":"add_effect","track":"Voice","effect":"Compressor"}
+    ]);
     run(&mut d, &mut anna, voice);
     let mut people = |s: &mut Rig| {
         let answer = read(&mut d, s, json!({"kind":"people"}));
@@ -523,6 +526,31 @@ fn people_tells_who_is_there_and_in_which_alternative() {
     let me = json!({"name":"Anna","online":true,"me":true,"alternative":"Main"});
     let him = json!({"name":"Ben","online":true,"alternative":"Main","selected":"t3"});
     assert_eq!(people(&mut anna), json!([me, him]));
+
+    // He has a knob in his hand, and lets it go.
+    let compressor = ben.project().slots(voice)[0].id;
+    let threshold = { Effect::Compressor.parameters().iter() }
+        .find(|knob| knob.name == "Threshold")
+        .unwrap()
+        .id;
+    let holds = |s: &Rig| s.hands().count() == 1;
+    until([&mut anna, &mut ben], "his hand", |[anna, ben]| {
+        let numbers = [Some(threshold.into()), None];
+        ben.show_hand(Hand {
+            device: compressor,
+            numbers,
+        });
+        holds(anna)
+    });
+    let him = &people(&mut anna)[1];
+    assert_eq!(
+        him["turning"],
+        json!({"slot":"s2","name":"Compressor","knobs":["Threshold"]})
+    );
+    until([&mut anna, &mut ben], "he lets go", |[anna, _]| {
+        !holds(anna)
+    });
+    assert_eq!(people(&mut anna)[1]["turning"], Value::Null);
 
     // His track there is not hers here.
     until(
@@ -567,8 +595,11 @@ fn people_have_their_names_in_an_older_alternative() {
     anna.new_alternative("Slow").unwrap();
     let mut ben = Rig::without_project("Ben");
     ben.join(anna.sharing().invite.as_deref().unwrap());
-    until([&mut anna, &mut ben], "Ben is there", |[anna, ben]| {
-        ben.sharing().unsent == 0 && anna.people().len() == 2
+    let him = ben.editor().me();
+    // The server says who is there before the history has his name.
+    until([&mut anna, &mut ben], "Ben is there", |[anna, _]| {
+        anna.editor().name_of(him) == "Ben"
+            && anna.people().iter().any(|it| it.is_online && !it.is_me)
     });
     let people = read(&mut d, &mut anna, json!({"kind":"people"}));
     let ben = json!({"name":"Ben","online":true,"alternative":"Main"});

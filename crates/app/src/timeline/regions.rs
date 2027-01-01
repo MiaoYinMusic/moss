@@ -1,7 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
 use std::collections::HashMap;
-use std::ops::{Deref, Range};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::macos::LOOP_POINTER;
@@ -18,8 +18,8 @@ use gpui::{
 };
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Placed,
-    Project, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
+    ChangeId, ChangeKind, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop,
+    MAX_TIME, Placed, Project, TICKS_PER_SHOWN_TICK, Ticks, Track, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::Joined;
 use moss_ui_kit::words::Text;
@@ -33,18 +33,22 @@ pub(crate) struct RegionFade {
     owner: ClipId,
     pub edge: Ticks,
     pub frames: f64,
-    pub cross: bool,
+    crosses_into: Option<ClipId>,
     kind: moss_project_model::FadeType,
     curve: i8,
 }
 
 impl RegionFade {
+    pub fn is_crossfade(&self) -> bool {
+        self.crosses_into.is_some()
+    }
+
     pub fn extent(&self) -> f64 {
-        if self.cross { 0.5 } else { 1. }
+        if self.is_crossfade() { 0.5 } else { 1. }
     }
 
     pub fn gain(&self, elapsed: f64, rising: bool) -> f32 {
-        if self.cross {
+        if self.is_crossfade() {
             self.kind.gain(0.5 + elapsed as f32, self.curve, rising)
         } else {
             moss_project_model::FadeType::Out.gain(elapsed.abs() as f32, self.curve, true)
@@ -60,6 +64,8 @@ thread_local! {
     pub(crate) static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many regions of closed stacks have been looked at to paint them.
     pub(crate) static OVERVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often a stack has been asked for the color of its bar.
+    pub(crate) static BARS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The regions as a drag shows them, in the order in which they are painted.
@@ -85,6 +91,64 @@ impl Preview {
             clips,
             by_id,
             by_track,
+        }
+    }
+
+    fn resize_open_loops(&mut self, project: &Project, other_end: &mut Option<Ticks>) {
+        if !self.clips.iter().any(|c| c.looped == Loop::UntilNext) {
+            return;
+        }
+        let resized_end = self
+            .clips
+            .iter()
+            .map(|c| c.repeats_until)
+            .max()
+            .unwrap_or(0);
+        let mut song_end = || {
+            if resized_end >= project.end() {
+                return resized_end;
+            }
+            let unchanged_end = other_end.get_or_insert_with(|| {
+                project
+                    .clips()
+                    .filter(|c| !self.by_id.contains_key(&c.id))
+                    .map(Clip::end_with_fixed_loop)
+                    .max()
+                    .unwrap_or(0)
+            });
+            resized_end.max(*unchanged_end)
+        };
+
+        // The left edges can have moved. Take resized starts from the preview.
+        for (&track, lane) in &mut self.by_track {
+            let mut unchanged = project.placed_on(track);
+            let mut through = 0;
+            for i in 0..lane.len() {
+                let clip = &mut self.clips[self.by_id[&lane[i].id]];
+                if clip.looped == Loop::UntilNext {
+                    let start = clip.start;
+                    unchanged = &unchanged[unchanged.partition_point(|c| c.start <= start)..];
+                    while let Some((first, rest)) = unchanged.split_first() {
+                        if !self.by_id.contains_key(&first.id) {
+                            break;
+                        }
+                        unchanged = rest;
+                    }
+                    let later = &lane[i + 1..];
+                    let next_resized = later.get(later.partition_point(|c| c.start <= start));
+                    let stop = unchanged
+                        .first()
+                        .map(|c| c.start)
+                        .into_iter()
+                        .chain(next_resized.map(|c| c.start))
+                        .min()
+                        .unwrap_or_else(&mut song_end);
+                    clip.repeats_until = clip.end().max(stop);
+                    lane[i].end = clip.repeats_until;
+                }
+                through = through.max(lane[i].end);
+                lane[i].through = through;
+            }
         }
     }
 
@@ -116,6 +180,33 @@ impl Deref for Preview {
 }
 
 impl Workspace {
+    fn crossfade_at<'a>(
+        &'a self,
+        c: &'a Clip,
+        edge: Ticks,
+        incoming: bool,
+        preview: &'a Preview,
+    ) -> Option<(&'a Clip, &'a Clip)> {
+        let project = self.project();
+        let neighbour = |tick| {
+            Placed::between(project.placed_on(c.track), tick, tick + 1)
+                .filter_map(|placed| project.clip(placed.id))
+                .filter(|other| preview.get(other.id).is_none())
+                .chain(preview.at(c.track, tick))
+                .filter(|other| !other.muted)
+                .max_by_key(|other| other.height())
+        };
+        let (a, b, region_side) = if incoming && edge == c.start {
+            (neighbour(edge - 1)?, c, edge)
+        } else if !incoming && edge == c.repeats_until && c.fade_out_ms > 0. {
+            (c, neighbour(edge)?, edge - 1)
+        } else {
+            return None;
+        };
+        (a.can_crossfade_into(b) && neighbour(region_side).is_some_and(|top| top.id == c.id))
+            .then_some((a, b))
+    }
+
     pub(crate) fn region_fade(
         &self,
         c: &Clip,
@@ -124,48 +215,46 @@ impl Workspace {
         preview: &Preview,
     ) -> Option<RegionFade> {
         let edge = if incoming { start } else { start + c.length };
-        let neighbour = |tick| {
-            self.between(c.track, tick, tick + 1)
-                .filter(|other| preview.get(other.id).is_none())
-                .chain(preview.at(c.track, tick))
-                .filter(|other| !other.muted)
-                .max_by_key(|other| other.height())
-        };
-        let crossing = if incoming && start == c.start {
-            neighbour(edge - 1).and_then(|a| self.project().crossfade_ms(a, c).map(|ms| (a, ms)))
-        } else if !incoming && edge == c.repeats_until && c.fade_out_ms > 0. {
-            neighbour(edge).and_then(|b| self.project().crossfade_ms(c, b).map(|ms| (c, ms)))
-        } else {
-            None
-        };
-        let cross = crossing.is_some();
-        let (owner, ms, curve) = match crossing {
-            Some((a, ms)) => (a, ms, a.fade_out_curve),
-            None if incoming => (c, c.fade_in_ms, c.fade_in_curve),
-            None => (c, c.fade_out_ms, c.fade_out_curve),
+        let crossing = self
+            .crossfade_at(c, edge, incoming, preview)
+            .and_then(|(a, b)| self.project().crossfade_ms(a, b).map(|ms| (a, b.id, ms)));
+        let (owner, ms, curve, crosses_into) = match crossing {
+            Some((a, b, ms)) => (a, ms, a.fade_out_curve, Some(b)),
+            None if incoming => (c, c.fade_in_ms, c.fade_in_curve, None),
+            None => (c, c.fade_out_ms, c.fade_out_curve, None),
         };
         (ms > 0.).then_some(RegionFade {
             owner: owner.id,
             edge,
             frames: ms * moss_project_model::SAMPLE_RATE / 1000.,
-            cross,
+            crosses_into,
             kind: owner.fade_type,
             curve,
         })
     }
 }
 
+/// The fraction down either part of the row. The lanes below keep their height on zoom.
+#[derive(Clone, Copy, Debug)]
+enum BandOffset {
+    Track(f32),
+    Lanes(f32),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
     pressed: Pt,
-    /// The same as a time and as a way from the top of the first track. The view can scroll and
-    /// zoom while the button is down.
-    corner: (f64, f32),
+    tick: f64,
+    track: Option<TrackId>,
+    /// The fallback when the starting row has no visible track by that ID.
+    row: usize,
+    offset: BandOffset,
     now: Pt,
-    has_moved: bool,
     extend: bool,
-    /// The one in which it has caught something last.
+    seeks_on_click: bool,
+    /// The view and corner at the last selection, if it has moved.
     view: Viewport,
+    last_corner: Option<(Pt, Option<TrackId>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -178,7 +267,7 @@ enum Part {
     Fade {
         owner: ClipId,
         incoming: bool,
-        cross: bool,
+        crosses_into: Option<ClipId>,
     },
     Curve {
         owner: ClipId,
@@ -200,6 +289,8 @@ pub struct RegionDrag {
     pub copy: bool,
     pub alias: bool,
     stretch: Option<f64>,
+    /// The last end outside the selection, for a loop that reaches the end of the song.
+    pub(super) other_regions_end: Option<Ticks>,
     /// See [`Grid::goes_aside`](crate::timeline::grid::Grid::goes_aside).
     was_aside: bool,
     /// At the last movement.
@@ -213,39 +304,11 @@ fn clips<'a>(ids: &'a [ClipId], project: &'a Project) -> impl Iterator<Item = &'
     ids.iter().filter_map(|id| project.clip(*id))
 }
 
-/// Regions that were copied, or pasted together. The next copy does not land on them,
-/// see [`Timeline::paste`].
-#[derive(Debug)]
-pub struct Pasted {
-    ids: Vec<ClipId>,
-    /// How the playhead moved.
-    start: Ticks,
-    end: Ticks,
-    /// Not after undo.
-    is_there: bool,
-}
-
-impl Pasted {
-    /// Whether one of them is now on a track that gets a copy.
-    fn is_where(&self, targets: &[ClipTarget], project: &Project) -> bool {
-        let mut clips = self.ids.iter().filter_map(|id| project.clip(*id));
-        clips.any(|c| targets.iter().any(|t| t.track == c.track))
-    }
-
-    /// Where they are now. Somebody else may have moved or deleted them.
-    fn range(&self, project: &Project) -> Option<Range<Ticks>> {
-        let clips = self.ids.iter().filter_map(|id| project.clip(*id));
-        clips
-            .map(|c| match c.looped {
-                // A loop without an end of its own stops at the next region.
-                Loop::UntilNext => c.start..c.end(),
-                _ => c.start..c.repeats_until,
-            })
-            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-    }
-}
-
 impl RegionDrag {
+    pub(super) fn sets_fade(self) -> bool {
+        matches!(self.part, Part::Fade { .. })
+    }
+
     pub fn moves_pitch(self) -> bool {
         matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
     }
@@ -257,6 +320,24 @@ impl RegionDrag {
             Part::Curve { owner, .. } | Part::Fade { owner, .. } => owner,
             _ => self.id,
         }
+    }
+
+    pub(super) fn crossfade_is_current(self, w: &Workspace) -> bool {
+        let Part::Fade {
+            owner,
+            crosses_into: Some(incoming),
+            ..
+        } = self.part
+        else {
+            return true;
+        };
+        let Some(pressed) = w.project().clip(self.id) else {
+            return false;
+        };
+        let left = self.id == incoming;
+        let edge = if left { pressed.start } else { pressed.end() };
+        w.crossfade_at(pressed, edge, left, &Preview::default())
+            .is_some_and(|(a, b)| a.id == owner && b.id == incoming)
     }
 
     fn horizontal_only(self, held: &[ClipId], w: &Workspace) -> bool {
@@ -296,7 +377,10 @@ impl RegionDrag {
             Part::Left | Part::Right if self.stretch.is_some() => t!("Stretch"),
             Part::Left | Part::Right => t!("Trim"),
             Part::Loop => t!("Loop"),
-            Part::Fade { cross: true, .. } => t!("Crossfade"),
+            Part::Fade {
+                crosses_into: Some(_),
+                ..
+            } => t!("Crossfade"),
             Part::Fade { incoming: true, .. } => t!("Fade In"),
             Part::Fade { .. } => t!("Fade Out"),
         }
@@ -310,6 +394,10 @@ impl Timeline {
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.gesture, Some(Gesture::Band(_))) {
+            self.gesture = None;
+            cx.notify();
+        }
         let w = self.document.read(cx);
         if self.globals.has_chords_selected() {
             let ids = w.project().chords().iter().map(|c| c.id).collect();
@@ -545,27 +633,30 @@ impl Timeline {
     ) {
         self.clipboard = clipboard;
         // Also after a cut, for when it is undone.
-        self.pasted = vec![Pasted {
-            ids: selection.regions,
-            start: 0,
-            end: 0,
-            is_there: true,
-        }];
+        self.pasted = vec![selection.regions];
         self.automation.copied.clear();
         self.globals.clear_clipboard();
         cx.emit(Copied);
         cx.notify();
     }
 
-    // Never on top of what was copied, or of another copy.
+    // Never start on top of what was copied, or of another copy.
     pub(super) fn paste_start(
         &self,
         project: &Project,
         targets: &[ClipTarget],
         mut at: Ticks,
     ) -> Ticks {
-        let taken = (self.pasted.iter()).filter(|p| p.is_where(targets, project));
-        let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
+        let taken: Vec<_> = self
+            .pasted
+            .iter()
+            .filter(|ids| clips(ids, project).any(|c| targets.iter().any(|t| t.track == c.track)))
+            .filter_map(|ids| {
+                clips(ids, project)
+                    .map(|c| c.start..c.end_with_fixed_loop())
+                    .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            })
+            .collect();
         while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
             at = range.end;
         }
@@ -606,51 +697,63 @@ impl Timeline {
         self.document.update(cx, |w, cx| w.complain(error, cx));
     }
 
-    pub(super) fn pasted(&mut self, ids: Vec<ClipId>, at: Ticks, cx: &mut Context<Self>) {
-        let mut pasted = Pasted {
-            ids,
-            start: at,
-            end: at,
-            is_there: true,
-        };
-        if let Some(range) = pasted.range(self.document.read(cx).project()) {
-            pasted.end = range.end;
-            if !self.playing {
-                self.go_to(pasted.end, cx);
+    pub(super) fn pasted(
+        &mut self,
+        ids: Vec<ClipId>,
+        at: Ticks,
+        step: (ChangeId, ChangeId),
+        cx: &mut Context<Self>,
+    ) {
+        let w = self.document.read(cx);
+        if let Some(end) = clips(&ids, w.project())
+            .map(Clip::end_with_fixed_loop)
+            .max()
+        {
+            self.pasted.push(ids);
+            if !w.session().transport().playing {
+                self.paste_playheads.insert(step, (at, end));
+                self.go_to(end, cx);
             }
-            self.pasted.push(pasted);
         }
     }
 
-    /// Another alternative is open. The cards for the first track were about the empty song, and
-    /// what is missing here was not undone.
-    pub(crate) fn song_changed(&mut self, cx: &mut Context<Self>) {
+    /// The cards for the first track were about the previous alternative.
+    pub(crate) fn song_changed(&mut self, _: &mut Context<Self>) {
         self.first = None;
         self.waiting = None;
-        let project = self.document.read(cx).project();
-        for p in &mut self.pasted {
-            p.is_there = p.range(project).is_some();
-        }
     }
 
     /// After undo, the playhead is again where the region was pasted. After redo, it is
     /// behind it.
-    pub(crate) fn follow_history(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn follow_history(&mut self, since: usize, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        if self.paste_playheads.is_empty() || w.session().transport().playing {
+            return;
+        }
         let before = self.playhead(cx);
         let mut at = before;
-        let project = self.document.read(cx).project();
-        for p in &mut self.pasted {
-            let is_there = p.range(project).is_some();
-            if is_there != std::mem::replace(&mut p.is_there, is_there) {
-                let (from, to) = if is_there {
-                    (p.start, p.end)
-                } else {
-                    (p.end, p.start)
-                };
-                at = if at == from { to } else { at };
-            }
+        let editor = w.session().editor();
+        let alternative = editor.alternative();
+        for change in editor
+            .changes_since(since)
+            .filter(|c| editor.is_from_here(c))
+        {
+            let redo = matches!(change.kind, ChangeKind::Redo(_));
+            let moves = editor
+                .edits_of(change)
+                .iter()
+                .filter_map(|&id| self.paste_playheads.get(&(alternative, id)));
+            let follow = |at, &(start, end)| {
+                let (from, to) = if redo { (start, end) } else { (end, start) };
+                if at == from { to } else { at }
+            };
+            at = if redo {
+                moves.rev().fold(at, follow)
+            } else {
+                moves.fold(at, follow)
+            };
         }
-        if at != before && !self.playing {
+        if at != before {
             self.go_to(at, cx);
         }
     }
@@ -725,13 +828,13 @@ impl Timeline {
                 continue;
             }
             let up = distance(fade.gain(elapsed, true));
-            let down = if fade.cross {
+            let down = if fade.is_crossfade() {
                 distance(fade.gain(elapsed, false))
             } else {
                 f32::INFINITY
             };
             if up.min(down) < 8. {
-                return Some((fade.owner, incoming && !fade.cross, down < up));
+                return Some((fade.owner, incoming && !fade.is_crossfade(), down < up));
             }
         }
         None
@@ -748,11 +851,11 @@ impl Timeline {
                 .document
                 .read(cx)
                 .region_fade(c, c.start, left, &self.preview);
-            let crossing = fade.filter(|f| f.cross);
+            let crossing = fade.filter(RegionFade::is_crossfade);
             return Part::Fade {
                 owner: crossing.as_ref().map_or(c.id, |f| f.owner),
                 incoming: left && crossing.is_none(),
-                cross: crossing.is_some(),
+                crosses_into: crossing.and_then(|f| f.crosses_into),
             };
         }
         let height = self.viewport.track_height();
@@ -857,7 +960,8 @@ impl Timeline {
         }
         let w = self.document.read(cx);
         self.before_drag = w.selection().clone();
-        let track = self.track_under(p, cx).or(w.selection().track);
+        let under_track = self.track_under(p, cx);
+        let track = under_track.or(w.selection().track);
         self.globals.selected = Selected::Nothing;
         if self.press_curve(event, cx) || self.press_takes(event, under, cx) {
             return;
@@ -922,17 +1026,31 @@ impl Timeline {
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
         } else {
-            if !m.shift {
+            let extend = widgets::adds_to_selection(m);
+            if !extend {
                 self.select(track, vec![], cx);
             }
             let y = f32::from(self.lane_position(p).y);
+            let row = self.row_at(y).unwrap_or(0);
+            let y = y - self.y_of_row(row);
+            let height = self.viewport.track_height();
+            let below = self.lanes_below(row);
+            let offset = if y >= height && below > 0. {
+                BandOffset::Lanes((y - height) / below)
+            } else {
+                BandOffset::Track(y / height)
+            };
             self.gesture = Some(Gesture::Band(Band {
                 pressed: p,
-                corner: (self.tick_under(p), y - self.viewport.y_of_track(0)),
+                tick: self.tick_under(p),
+                track: under_track,
+                row,
+                offset,
                 now: p,
-                has_moved: false,
-                extend: m.shift,
+                extend,
+                seeks_on_click: m.shift,
                 view: self.viewport,
+                last_corner: None,
             }));
         }
     }
@@ -946,17 +1064,18 @@ impl Timeline {
     ) -> bool {
         let w = self.document.read(cx);
         let selected = clicked.iter().all(|&id| w.is_selected(id));
+        let extend = widgets::adds_to_selection(m);
         let ids = if selected {
             w.selection().regions.clone()
         } else {
             let mut ids = w.with_partners(clicked.iter().copied());
-            if m.shift && !m.alt {
+            if extend && !m.alt {
                 ids.splice(0..0, w.selection().regions.iter().copied());
             }
             ids
         };
         self.select(Some(track), ids, cx);
-        selected && m.shift
+        selected && extend
     }
 
     fn start_region_drag(
@@ -982,6 +1101,7 @@ impl Timeline {
             copy: false,
             alias: false,
             stretch: None,
+            other_regions_end: None,
             was_aside: false,
             modifiers: event.modifiers,
             view: self.viewport,
@@ -999,20 +1119,29 @@ impl Timeline {
     }
 
     /// Where it is on the screen now, also outside of the lanes.
-    fn corner_of(&self, band: Band) -> Pt {
-        let (tick, y) = band.corner;
-        let y = px(y + self.viewport.y_of_track(0));
-        self.areas.lanes.origin + point(px(self.viewport.x_of(tick)), y)
+    fn corner_of(&self, band: Band, tracks: &[&Track]) -> (Pt, Option<TrackId>) {
+        let row = band
+            .track
+            .and_then(|id| tracks.iter().position(|t| t.id == id))
+            .unwrap_or(band.row);
+        let height = self.viewport.track_height();
+        let offset = match band.offset {
+            BandOffset::Track(fraction) => fraction * height,
+            BandOffset::Lanes(fraction) => height + fraction * self.lanes_below(row),
+        };
+        let y = self.y_of_row(row) + offset;
+        let at = self.areas.lanes.origin + point(px(self.viewport.x_of(band.tick)), px(y));
+        (at, tracks.get(row).map(|t| t.id))
     }
 
     /// Nothing for a click.
-    pub fn band_bounds(&self, band: Band) -> Option<Bounds<Pixels>> {
-        (band.has_moved).then(|| widgets::area_between(self.corner_of(band), band.now))
+    pub(super) fn band_bounds(&self, band: Band, tracks: &[&Track]) -> Option<Bounds<Pixels>> {
+        band.last_corner
+            .map(|_| widgets::area_between(self.corner_of(band, tracks).0, band.now))
     }
 
     pub fn move_band(&mut self, mut band: Band, now: Pt, cx: &mut Context<Self>) -> Band {
-        band.has_moved |= passed_threshold(band.pressed, now);
-        if !band.has_moved {
+        if band.last_corner.is_none() && !passed_threshold(band.pressed, now) {
             return band;
         }
         band.now = now;
@@ -1021,14 +1150,16 @@ impl Timeline {
         // caught with it.
         let lanes = self.areas.lanes;
         let now = now.clamp(&lanes.origin, &lanes.bottom_right());
-        let corner = self.corner_of(band);
-        let (tick, under) = (band.corner.0, self.tick_under(now));
+        let w = self.document.read(cx);
+        let tracks = w.session().visible_tracks(false);
+        let (corner, track) = self.corner_of(band, &tracks);
+        band.last_corner = Some((corner, track));
+        let (tick, under) = (band.tick, self.tick_under(now));
         let from = tick.min(under).floor() as Ticks;
         let to = tick.max(under).ceil() as Ticks;
         let (top, bottom) = (corner.y.min(now.y), corner.y.max(now.y));
         let mut ids = vec![];
-        let w = self.document.read(cx);
-        for (row, t) in w.session().visible_tracks(false).iter().enumerate() {
+        for (row, t) in tracks.iter().enumerate() {
             let lane = self.lane_bounds(row);
             if lane.top() < bottom && lane.bottom() > top {
                 if w.session().closed(t.id, false) {
@@ -1044,7 +1175,7 @@ impl Timeline {
                 }
             }
         }
-        let track = self.track_under(corner, cx).or_else(|| {
+        let track = track.or_else(|| {
             ids.first()
                 .and_then(|id| w.project().clip(*id))
                 .map(|c| w.session().visible_parent(c.track, false))
@@ -1058,11 +1189,15 @@ impl Timeline {
     }
 
     pub fn release_band(&mut self, band: Band, cx: &mut Context<Self>) {
-        // It can have scrolled under a still pointer.
-        if band.view != self.viewport {
-            self.move_band(band, band.now, cx);
-        }
-        if band.extend && !band.has_moved {
+        if let Some(last_corner) = band.last_corner {
+            let changed = band.view != self.viewport || {
+                let tracks = self.document.read(cx).session().visible_tracks(false);
+                self.corner_of(band, &tracks) != last_corner
+            };
+            if changed {
+                self.move_band(band, band.now, cx);
+            }
+        } else if band.seeks_on_click {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),
                 cx,
@@ -1216,14 +1351,10 @@ impl Timeline {
                         if c.kind == TrackKind::Audio {
                             shown.stretch *= ratio;
                         }
-                        shown.repeats_until = if c.looped == Loop::Off {
-                            shown.end()
-                        } else {
-                            shown.end().max(c.repeats_until)
-                        };
                     } else {
-                        trim(&mut shown, project, delta, drag.part == Part::Left)
+                        trim(&mut shown, project, delta, drag.part == Part::Left);
                     }
+                    shown.repeats_until = shown.end_with_fixed_loop();
                 }
                 Part::Loop => {
                     // It stops at the next region, and does not play over it.
@@ -1249,19 +1380,21 @@ impl Timeline {
                     *value = (f32::from(*value) + dy * 2.).round().clamp(-99., 99.) as i8;
                 }
                 Part::Fade {
-                    incoming, cross, ..
+                    incoming,
+                    crosses_into,
+                    ..
                 } => {
                     let ms = |a, b| {
                         project.tempo().frames_between(a, b) * 1000.
                             / moss_project_model::SAMPLE_RATE
                     };
                     let tick = snapped.clamp(c.start, c.end());
-                    if cross {
+                    if let Some(incoming) = crosses_into {
                         let edge = c.repeats_until;
-                        let half = if drag.id == c.id {
-                            ms(snapped.min(edge), edge)
-                        } else {
+                        let half = if drag.id == incoming {
                             ms(edge, snapped.max(edge))
+                        } else {
+                            ms(snapped.min(edge), edge)
                         };
                         shown.fade_out_ms = (2. * half).min(moss_project_model::MAX_FADE_MS);
                     } else if incoming {
@@ -1274,6 +1407,10 @@ impl Timeline {
             preview.push(shown);
         }
         self.preview = Preview::new(preview);
+        if matches!(drag.part, Part::Left | Part::Right) {
+            self.preview
+                .resize_open_loops(project, &mut drag.other_regions_end);
+        }
         drag
     }
 
@@ -1457,7 +1594,7 @@ impl Timeline {
                         true => c.fade_in_ms,
                         false => c.fade_out_ms,
                     });
-                    if before != Some(length) {
+                    if before != Some(length) && drag.crossfade_is_current(w) {
                         w.edit(cx, |e| e.set_fade_length(&[anchor.id], incoming, length));
                     }
                 }
@@ -1517,11 +1654,6 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
         c.length = (c.to_timeline(end) - c.start).max(1);
         c.source_end = end;
     }
-    c.repeats_until = if c.looped == Loop::Off {
-        c.end()
-    } else {
-        c.repeats_until.max(c.end())
-    };
 }
 
 /// The lowest and the highest sample in each of `count` parts of a region. `None` if one of

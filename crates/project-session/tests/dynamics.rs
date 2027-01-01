@@ -10,7 +10,9 @@ use moss_project_model::{
     Automated, ChangeId, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
     UndoScope,
 };
-use moss_project_session::{Effect, Instrument, MatchLoudness, Session, SessionError};
+use moss_project_session::{
+    AutomationMode, Effect, FactoryDevice, Instrument, MatchLoudness, Session, SessionError,
+};
 use support::{Rig, TICK, peak};
 
 const BAR: Ticks = 4 * BEAT;
@@ -20,6 +22,8 @@ const RATIO: u16 = 1;
 const MAKEUP: u16 = 6;
 const AUTO_GAIN: u16 = 7;
 const MIX: u16 = 8;
+const LISTEN: u16 = 23;
+const DELTA: u16 = 28;
 
 /// A chord that sounds for 16 bars, 32 seconds.
 fn organ(rig: &mut Rig) -> TrackId {
@@ -245,6 +249,9 @@ fn match_loudness_makes_a_track_as_loud_as_without_its_compressor() {
     }
     assert_eq!(rig.project(), &before);
     // Neither can a single number follow a curve, nor a Compressor that is not in the sound.
+    rig.bypass_plugin(slot, true).unwrap();
+    assert_eq!(refused(&rig, slot), "Turn the Compressor on first.");
+    rig.bypass_plugin(slot, false).unwrap();
     rig.turn_knobs(slot, &[(MIX, Some(0.))]).unwrap();
     assert!(refused(&rig, slot).starts_with("Raise Mix first."));
     rig.undo(UndoScope::Edits).unwrap();
@@ -274,8 +281,9 @@ fn match_loudness_refuses_if_the_compressor_is_turned_meanwhile() {
     rig.turn_knobs(slot, &[(THRESHOLD, Some(-20.))]).unwrap();
     // These knobs come behind what it hears.
     let matching = half_matched(&mut rig, slot);
-    rig.turn_knobs(slot, &[(MAKEUP, Some(9.)), (MIX, Some(50.))])
-        .unwrap();
+    let behind = [MAKEUP, MIX, LISTEN, DELTA].into_iter();
+    let behind: Vec<_> = behind.zip([9., 50., 1., 1.].map(Some)).collect();
+    rig.turn_knobs(slot, &behind).unwrap();
     assert!(matched(&mut rig, matching).is_ok());
 
     let presets = Effect::Compressor.presets();
@@ -292,6 +300,38 @@ fn match_loudness_refuses_if_the_compressor_is_turned_meanwhile() {
         assert!(error.contains("changed the Compressor"), "{error}");
         assert_eq!(rig.project(), &before);
     }
+}
+
+/// What a hand holds is not in the song yet: it can go on, or give the old number back.
+#[test]
+fn match_loudness_waits_for_a_hand_to_let_go() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(THRESHOLD, Some(-40.))]).unwrap();
+    let matching = half_matched(&mut rig, slot);
+    rig.turn_knobs(slot, &[(MIX, Some(50.))]).unwrap();
+    let at_half = matched(&mut rig, matching).unwrap();
+
+    rig.turn_knobs(slot, &[(MIX, Some(100.))]).unwrap();
+    let mut matching = half_matched(&mut rig, slot);
+    rig.turn_by_hand(slot, &[(MIX, 50.)], false).unwrap();
+    for _ in 0..200 {
+        assert!(matching.poll(&mut rig).is_none(), "Mix is still in a hand");
+        rig.play_for(TICK);
+    }
+    rig.turn_by_hand(slot, &[(MIX, 50.)], true).unwrap();
+    let makeup = matched(&mut rig, matching).unwrap();
+    assert!((makeup - at_half).abs() < 0.5, "{makeup}, not {at_half}");
+
+    // In Latch it goes on as the hand has left it, and becomes a curve when the song stops.
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    let matching = half_matched(&mut rig, slot);
+    for finished in [false, true] {
+        rig.turn_by_hand(slot, &[(MIX, 100.)], finished).unwrap();
+    }
+    let error = matched(&mut rig, matching).unwrap_err().to_string();
+    assert!(error.contains("A curve moves"), "{error}");
 }
 
 #[test]
@@ -322,6 +362,33 @@ fn match_loudness_refuses_if_the_compressor_is_automated_bypassed_or_moved() {
         assert_eq!(rig.project(), &before);
         rig.undo(UndoScope::Everything).unwrap();
     }
+}
+
+/// A preset that somebody tries and a knob in a hand are heard, but the song does not have them.
+#[test]
+fn match_loudness_refuses_what_only_this_computer_hears() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let preset = &FactoryDevice::Fx(Effect::Compressor).presets()[1];
+    let changes: [&dyn Fn(&mut Rig); 2] =
+        [&|rig| rig.try_preset(slot, Some(preset)).unwrap(), &|rig| {
+            rig.turn_by_hand(slot, &[(THRESHOLD, -50.)], false).unwrap();
+        }];
+    let before = rig.project().clone();
+    for change in changes {
+        let mut matching = half_matched(&mut rig, slot);
+        change(&mut rig);
+        let error = matching.poll(&mut rig).unwrap().unwrap_err();
+        assert!(error.to_string().contains("changed the Compressor"));
+        rig.try_preset(slot, None).unwrap();
+        rig.drop_hold(slot, &[THRESHOLD]);
+        assert_eq!(rig.project(), &before);
+    }
+    // It would set the number of the tried one in the song.
+    rig.try_preset(slot, Some(preset)).unwrap();
+    let error = MatchLoudness::start(&rig, slot, None).err().unwrap();
+    assert_eq!(error.to_string(), "Finish choosing the preset first.");
 }
 
 #[test]

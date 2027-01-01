@@ -125,26 +125,38 @@ impl Project {
         let (parent, first) = self.zones.get(&of)?;
         (*parent == slot && first.turn_of.is_none()).then_some(first)
     }
-    fn resolved(&self, slot: SlotId, sound: &Sound) -> Option<Sound> {
-        let first = self.first_of(slot, sound)?.zone;
+    fn resolved(&self, slot: SlotId, sound: &Sound, held: &[Slice]) -> Option<Sound> {
+        let now = |sound: &Sound| {
+            let held = held.iter().find(|(id, _)| *id == sound.id);
+            held.map_or(sound.zone, |(_, zone)| *zone)
+        };
+        let first = now(self.first_of(slot, sound)?);
         let zone = Zone {
             root: first.root,
             keys: first.keys,
             velocities: first.velocities,
             choke: first.choke,
-            ..sound.zone
+            ..now(sound)
         };
         Some(Sound { zone, ..*sound })
     }
     /// What the Sampler in this slot plays.
     pub fn sounds(&self, slot: SlotId) -> impl Iterator<Item = Sound> {
+        self.sounds_with(slot, &[])
+    }
+    /// The same while a hand holds some of its zones, which are as it has them.
+    pub fn sounds_with<'a>(
+        &'a self,
+        slot: SlotId,
+        held: &'a [(ZoneId, Zone)],
+    ) -> impl Iterator<Item = Sound> + 'a {
         let sounds = self
             .zones
             .values()
             .filter(move |(parent, _)| *parent == slot);
         sounds
             .filter(move |_| self.slot(slot).is_some())
-            .filter_map(move |(_, sound)| self.resolved(slot, sound))
+            .filter_map(move |(_, sound)| self.resolved(slot, sound, held))
     }
     /// The same, and those that take turns with a zone come behind it, as people read them.
     pub fn sounds_in_order(&self, slot: SlotId) -> impl Iterator<Item = Sound> {
@@ -160,7 +172,85 @@ impl Project {
     /// The same for one zone.
     pub fn sound(&self, id: ZoneId) -> Option<Sound> {
         let (slot, _) = self.zone(id)?;
-        self.resolved(slot, &self.zones.get(&id)?.1)
+        self.resolved(slot, &self.zones.get(&id)?.1, &[])
+    }
+    pub fn slice_set(&self, id: ZoneId) -> Result<Vec<(ZoneId, Zone)>, EditError> {
+        let (slot, _) = self
+            .zone(id)
+            .ok_or(EditError::Impossible("Select an existing sample first."))?;
+        if self.zones(slot).all(|(first, _)| first != id) {
+            return Err(EditError::Impossible(
+                "This recording takes turns with a sample. Slice that sample.",
+            ));
+        }
+        Ok(slice_set(id, self.zones(slot).map(|(id, z)| (id, *z))))
+    }
+    /// The zones that change when a hand makes `zone` of this one. Where it is a slice, its
+    /// neighbours in the file follow its ends. So one can hear them before they are written.
+    pub fn pulled(
+        &self,
+        id: ZoneId,
+        zone: Zone,
+        slicing: bool,
+    ) -> Result<Vec<(ZoneId, Zone)>, EditError> {
+        let old = self.zone(id).ok_or(EditError::Impossible(
+            "Choose a sample that is still in the project.",
+        ))?;
+        let old = *old.1;
+        check(zone)?;
+        let mut all = vec![(id, zone)];
+        if slicing && self.cuts(id, zone) {
+            let set = self.slice_set(id)?;
+            let i = set.iter().position(|s| s.0 == id).ok_or(GONE)?;
+            if old.start != zone.start && i > 0 {
+                let (other, left) = set[i - 1];
+                all.push((
+                    other,
+                    Zone {
+                        end: zone.start,
+                        ..left
+                    },
+                ));
+            }
+            if old.end != zone.end && i + 1 < set.len() {
+                let (other, right) = set[i + 1];
+                all.push((
+                    other,
+                    Zone {
+                        start: zone.end,
+                        ..right
+                    },
+                ));
+            }
+            if all.len() > 1 {
+                for (_, zone) in &all {
+                    if zone.end.saturating_sub(zone.start) < MIN_SLICE {
+                        return Err(EditError::Impossible(
+                            "Keep at least 1 ms on both sides of a slice border.",
+                        ));
+                    }
+                    check(*zone)?;
+                }
+            }
+        }
+        Ok(all)
+    }
+    /// Whether `zone` has other ends in the same file. A recording that takes turns is no slice.
+    pub fn cuts(&self, id: ZoneId, zone: Zone) -> bool {
+        self.sound(id).is_some_and(|old| {
+            let ends = |zone: &Zone| (zone.start, zone.end);
+            old.turn_of.is_none() && old.zone.file == zone.file && ends(&old.zone) != ends(&zone)
+        })
+    }
+    /// The slices that change when a hand pulls a border or the whole set, as
+    /// [`SliceEdit::Move`] and [`SliceEdit::Shift`] write them.
+    pub fn slid(&self, id: ZoneId, edit: &SliceEdit) -> Result<Vec<(ZoneId, Zone)>, EditError> {
+        let old = self.slice_set(id)?;
+        let mut set = old.clone();
+        let i = set.iter().position(|s| s.0 == id).ok_or(GONE)?;
+        slide(&mut set, i, edit)?;
+        let changed = set.into_iter().zip(old).filter(|(new, old)| new != old);
+        changed.map(|(new, _)| check(new.1).map(|()| new)).collect()
     }
 }
 
@@ -301,6 +391,13 @@ impl Editor {
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), EditError> {
         self.write_zone(id, "Remove Sample", Field::DELETED, Value::Flag(true))
+    }
+    /// The zone plays another file now, as `zone` says, and has the name of that.
+    pub fn replace_sample(&mut self, id: ZoneId, zone: Zone, name: &str) -> Result<(), EditError> {
+        self.group("Replace Sample", |e| {
+            e.change_zone(id, zone)?;
+            e.write_zone(id, "Replace Sample", Field::NAME, name.into())
+        })
     }
     fn write_zone(
         &mut self,
@@ -467,19 +564,7 @@ impl Zone {
 
 impl Editor {
     pub fn slice_set(&self, id: ZoneId) -> Result<Vec<Slice>, EditError> {
-        let (slot, _) = self
-            .project()
-            .zone(id)
-            .ok_or(EditError::Impossible("Select an existing sample first."))?;
-        if self.project().zones(slot).all(|(first, _)| first != id) {
-            return Err(EditError::Impossible(
-                "This recording takes turns with a sample. Slice that sample.",
-            ));
-        }
-        Ok(slice_set(
-            id,
-            self.project().zones(slot).map(|(id, z)| (id, *z)),
-        ))
+        self.project().slice_set(id)
     }
 
     pub fn edit_slices(&mut self, id: ZoneId, edit: SliceEdit) -> Result<Vec<Slice>, EditError> {
@@ -604,25 +689,8 @@ impl Editor {
                     }
                     e.turn_knobs(slot, &[(2040, Some(2.))])?;
                 }
-                Move(_) | Join if i == 0 => {
-                    return Err(EditError::Impossible(
-                        "Choose the slice to the right of an internal border.",
-                    ));
-                }
-                Move(at) => {
-                    let left = set[i - 1].1;
-                    let right = set[i].1;
-                    let low = left.start + MIN_SLICE;
-                    let high = right.end.saturating_sub(MIN_SLICE);
-                    if low > high {
-                        return Err(EditError::Impossible(
-                            "Extend these slices to at least 1 ms each.",
-                        ));
-                    }
-                    let at = at.clamp(low, high);
-                    set[i - 1].1 = left.piece(left.start, at);
-                    set[i].1 = right.piece(at, right.end);
-                }
+                Move(_) | Shift(_) => slide(&mut set, i, &edit)?,
+                Join if i == 0 => return Err(NO_BORDER),
                 Join => {
                     let left = set[i - 1].1;
                     set[i - 1].1 = left.piece(left.start, set[i].1.end);
@@ -639,21 +707,6 @@ impl Editor {
                     }
                     set[i].1 = set[i].1.keyed(key);
                 }
-                Shift(delta) => {
-                    if set[0].1.start.checked_add_signed(delta).is_none() {
-                        return Err(EditError::OutOfRange("Keep the slices inside the file."));
-                    }
-                    for (_, z) in &mut set {
-                        z.start = z.start.saturating_add_signed(delta);
-                        z.end = z.end.saturating_add_signed(delta);
-                        z.sustain = z.sustain.map(|(a, b)| {
-                            (
-                                a.saturating_add_signed(delta),
-                                b.saturating_add_signed(delta),
-                            )
-                        });
-                    }
-                }
             }
             for &(zone, z) in &set {
                 if e.project().zone(zone).is_none_or(|(_, old)| *old != z) {
@@ -663,6 +716,43 @@ impl Editor {
             Ok(set)
         })
     }
+}
+
+const NO_BORDER: EditError =
+    EditError::Impossible("Choose the slice to the right of an internal border.");
+
+/// What [`SliceEdit::Move`] and [`SliceEdit::Shift`] do to a set, of which slice `i` is chosen.
+fn slide(set: &mut [Slice], i: usize, edit: &SliceEdit) -> Result<(), EditError> {
+    match *edit {
+        SliceEdit::Move(_) if i == 0 => return Err(NO_BORDER),
+        SliceEdit::Move(at) => {
+            let left = set[i - 1].1;
+            let right = set[i].1;
+            let low = left.start + MIN_SLICE;
+            let high = right.end.saturating_sub(MIN_SLICE);
+            if low > high {
+                return Err(EditError::Impossible(
+                    "Extend these slices to at least 1 ms each.",
+                ));
+            }
+            let at = at.clamp(low, high);
+            set[i - 1].1 = left.piece(left.start, at);
+            set[i].1 = right.piece(at, right.end);
+        }
+        SliceEdit::Shift(delta) => {
+            if set[0].1.start.checked_add_signed(delta).is_none() {
+                return Err(EditError::OutOfRange("Keep the slices inside the file."));
+            }
+            let shift = |frame: u64| frame.saturating_add_signed(delta);
+            for (_, z) in set {
+                (z.start, z.end) = (shift(z.start), shift(z.end));
+                z.sustain = z.sustain.map(|(a, b)| (shift(a), shift(b)));
+            }
+        }
+        // Nobody pulls the others.
+        _ => return Err(NO_BORDER),
+    }
+    Ok(())
 }
 
 fn remap(set: &mut [Slice], first: u8, map: SliceMapping) -> Result<(), EditError> {

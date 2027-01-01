@@ -481,6 +481,19 @@ impl PluginLibrary {
         self.schedule(true)
     }
 
+    /// Save completed scans and put unfinished ones back in the queue before exit.
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.other_copy = false;
+        if self.lock.is_none() {
+            return Ok(());
+        }
+        self.collect_finished();
+        for index in self.jobs.drain(..).flat_map(|job| job.indices) {
+            self.cache.bundles[index].state = Waiting;
+        }
+        self.cache.write(&self.file)
+    }
+
     fn begin_edit(&mut self) -> io::Result<()> {
         if self.lock.is_none() && !self.other_copy {
             self.lock = try_lock(&self.file)?;
@@ -527,6 +540,14 @@ impl PluginLibrary {
             self.schedule(false)?;
             return Ok(true);
         }
+        let changed = self.collect_finished();
+        if changed {
+            self.schedule(true)?;
+        }
+        Ok(changed)
+    }
+
+    fn collect_finished(&mut self) -> bool {
         let mut changed = false;
         while let Some(i) = self.jobs.iter().position(|job| job.worker.is_finished()) {
             let job = self.jobs.remove(i);
@@ -540,10 +561,7 @@ impl PluginLibrary {
             }
             changed = true;
         }
-        if changed {
-            self.schedule(true)?;
-        }
-        Ok(changed)
+        changed
     }
 
     fn finish(&mut self, index: usize, outcome: Option<Outcome>) {
@@ -1092,7 +1110,7 @@ fn module_info(_path: &Path) -> Option<Vec<PluginInfo>> {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Mutex, atomic::AtomicUsize};
     use std::time::Instant;
 
     const JSON: &str = r#"{
@@ -1169,6 +1187,18 @@ mod tests {
                 }
             })
             .unwrap()
+        }
+
+        fn open_with_waiting_scanner(&self) -> (PluginLibrary, mpsc::Sender<()>) {
+            let (release, wait) = mpsc::channel();
+            let wait = Mutex::new(wait);
+            let library =
+                PluginLibrary::open_with_scanner(&self.file, self.folders.clone(), move |_| {
+                    let _ = wait.lock().unwrap().recv();
+                    Ok(vec![])
+                })
+                .unwrap();
+            (library, release)
         }
 
         fn calls(&self) -> usize {
@@ -1541,6 +1571,150 @@ mod tests {
             data
         );
         assert_eq!(rig.open().plugins().len(), 2);
+        assert_eq!(rig.calls(), 1);
+    }
+
+    #[test]
+    fn quitting_returns_both_loading_bundles_to_the_scan_queue() {
+        let rig = Rig::new();
+        let ready = rig.bundle(0, "multi", "");
+        finish(&mut rig.open());
+
+        let vst = rig.bundle(1, "multi", "");
+        let clap = rig.folders[1].join("multi.clap");
+        fs::create_dir(&clap).unwrap();
+        let (mut library, _release) = rig.open_with_waiting_scanner();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while library
+            .bundles()
+            .iter()
+            .any(|b| b.state() == &Scanning && !b.needs_load)
+        {
+            assert!(Instant::now() < deadline);
+            if !library.poll() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(library.progress().scanning, 2);
+        library.stop().unwrap();
+        drop(library);
+
+        let mut library = rig.open();
+        finish(&mut library);
+        assert_eq!(rig.calls(), 3);
+        for path in [ready, vst, clap] {
+            let bundle = library.bundles().iter().find(|b| b.path == path).unwrap();
+            assert!(matches!(bundle.state(), Ready(_)));
+        }
+    }
+
+    #[test]
+    fn quitting_keeps_scan_results_that_have_not_been_polled() {
+        let rig = Rig::new();
+        for name in ["crash.clap", "multi.clap"] {
+            fs::create_dir_all(rig.folders[0].join(name)).unwrap();
+        }
+        let mut library = rig.open();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while library.jobs.iter().any(|job| !job.worker.is_finished()) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(library.progress().scanning, 2);
+        library.stop().unwrap();
+        drop(library);
+
+        let mut library = rig.open();
+        finish(&mut library);
+        assert_eq!(rig.calls(), 2);
+        assert!(matches!(
+            library.bundles()[0].state(),
+            NeedsAttention {
+                reason: ScanError::Crashed(_)
+            }
+        ));
+        assert!(matches!(library.bundles()[1].state(), Ready(_)));
+    }
+
+    #[test]
+    fn quitting_a_waiting_copy_preserves_the_interrupted_scan() {
+        let rig = Rig::new();
+        fs::create_dir_all(rig.folders[0].join("crash.clap")).unwrap();
+        let mut first = rig.open();
+        let mut second = rig.open();
+        assert!(second.progress().other_copy);
+        second.stop().unwrap();
+        for job in first.jobs.drain(..) {
+            job.worker.join().unwrap();
+        }
+        drop(first);
+
+        assert!(!second.poll());
+        let mut second = rig.open();
+        finish(&mut second);
+        assert!(matches!(
+            second.bundles()[0].state(),
+            NeedsAttention { reason: ScanError::Failed(s) } if s.contains("interrupted")
+        ));
+        assert_eq!(rig.calls(), 1);
+    }
+
+    #[test]
+    fn quitting_a_waiting_copy_keeps_what_the_other_one_has_found() {
+        let rig = Rig::new();
+        rig.bundle(0, "multi", "");
+        let mut first = rig.open();
+        let mut second = rig.open();
+        assert!(second.progress().other_copy);
+        finish(&mut first);
+        second.stop().unwrap();
+
+        assert_eq!(rig.open().plugins().len(), 12);
+        assert_eq!(rig.calls(), 1);
+    }
+
+    #[test]
+    fn quitting_during_scan_again_keeps_the_scan_paused() {
+        let rig = Rig::new();
+        for name in ["a.clap", "b.clap", "c.clap"] {
+            fs::create_dir_all(rig.folders[0].join(name)).unwrap();
+        }
+        finish(&mut rig.open());
+        let (mut library, _release) = rig.open_with_waiting_scanner();
+        assert!(library.progress().paused);
+        let path = library.bundles()[2].path.clone();
+        library.rescan(&[path]).unwrap();
+        assert_eq!(library.bundles()[2].state(), &Scanning);
+        library.stop().unwrap();
+        drop(library);
+
+        let library = rig.open();
+        assert!(library.progress().paused);
+        assert_eq!(library.bundles()[2].state(), &Waiting);
+    }
+
+    #[test]
+    fn a_failed_quit_checkpoint_can_be_retried() {
+        let rig = Rig::new();
+        fs::create_dir_all(rig.folders[0].join("multi.clap")).unwrap();
+        let (mut library, _release) = rig.open_with_waiting_scanner();
+        let saved = rig.file.with_added_extension("saved");
+        fs::rename(&rig.file, &saved).unwrap();
+        fs::create_dir(&rig.file).unwrap();
+        assert!(library.stop().is_err());
+        fs::remove_dir(&rig.file).unwrap();
+        fs::rename(saved, &rig.file).unwrap();
+
+        let cache = Cache::read(&rig.file, false).unwrap();
+        assert!(matches!(
+            cache.bundles[0].state(),
+            NeedsAttention { reason: ScanError::Failed(s) } if s.contains("interrupted")
+        ));
+        library.stop().unwrap();
+        drop(library);
+        let mut library = rig.open();
+        finish(&mut library);
+        assert!(matches!(library.bundles()[0].state(), Ready(_)));
         assert_eq!(rig.calls(), 1);
     }
 

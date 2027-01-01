@@ -132,7 +132,7 @@ const fn of_pad(pad: usize, k: usize) -> Parameter {
         14 => range(id, "Drive", Decibels, 0., 12., 24., 0.),
         15 => range(id, "Filter", Percent, -100., 0., 100., 0.),
         16 => percent(id, "Room", ROOM[pad]),
-        17 => range(id, "Velocity", Decibels, 0., 30., 60., 40.),
+        17 => range(id, "Vel Range", Decibels, 0., 30., 60., 40.),
         18 => percent(id, "Vel Tone", 50.),
         _ => choice(id, "Choke", GROUPS, group),
     };
@@ -148,9 +148,9 @@ const fn of_kit(k: usize) -> Parameter {
         2 => range(id, "Room Level", Decibels, -60., -27., 6., 0.),
         3 => range(id, "Room Gate", Milliseconds, 0., 30., 510., 0.),
         4 => percent(id, "Glue", 15.),
-        5 => range(id, "Drive", Decibels, 0., 12., 24., 8.),
+        5 => range(id, "Kit Drive", Decibels, 0., 12., 24., 8.),
         6 => percent(id, "Lo-Fi", 0.),
-        _ => range(id, "Level", Decibels, -60., -27., 6., 0.),
+        _ => range(id, "Kit Level", Decibels, -60., -27., 6., 0.),
     }
 }
 
@@ -283,7 +283,7 @@ mod tests {
         assert_eq!(name(knobs.pad(1, Of::VelTone)), (2233, "Snare", "Vel Tone"));
         assert_eq!(name(knobs.pad(15, Of::Choke)), (2514, "Shaker", "Choke"));
         assert_eq!(name(knobs.kit(All::Vary)), (2180, "", "Vary"));
-        assert_eq!(name(knobs.kit(All::Level)), (2187, "", "Level"));
+        assert_eq!(name(knobs.kit(All::Level)), (2187, "", "Kit Level"));
         for (place, pad) in [(0, 0), (79, 15), (88, 0), (COUNT - 1, 15)] {
             let before = knobs.changes(pad);
             knobs.set(place, 0.);

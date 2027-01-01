@@ -13,6 +13,7 @@ use super::*;
 use crate::support::{self, Rig};
 
 mod printed;
+mod side_chains;
 
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 /// At 120 BPM.
@@ -21,6 +22,8 @@ const FRAMES_PER_BAR: u64 = 96_000;
 #[derive(Default)]
 struct Fake {
     files: HashMap<FileHash, Arc<[f32]>>,
+    stretched: HashMap<FileHash, Samples>,
+    damaged: HashSet<FileHash>,
     live: HashSet<TrackId>,
     /// On the disk, and not loaded.
     here: HashSet<FileHash>,
@@ -44,6 +47,9 @@ impl Fake {
 impl Material for Fake {
     fn samples(&self, file: FileHash, _: &Shape) -> Option<Samples> {
         self.asked.set(self.asked.get() + 1);
+        if let Some(samples) = self.stretched.get(&file) {
+            return Some(samples.clone());
+        }
         let data = self.files.get(&file)?.clone();
         Some(Samples {
             map: None,
@@ -58,9 +64,12 @@ impl Material for Fake {
     }
 
     fn file_state(&self, file: FileHash) -> FileState {
-        match self.files.contains_key(&file) {
-            true => FileState::Ready,
-            false => FileState::Missing,
+        if self.files.contains_key(&file) {
+            FileState::Ready
+        } else if self.damaged.contains(&file) {
+            FileState::Damaged
+        } else {
+            FileState::Missing
         }
     }
 
@@ -269,7 +278,7 @@ fn an_audition_follows_the_comp_curve_from_the_first_plan_through_edits() {
     e.take_dirty();
     let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
     assert!(tried.curve(knob).is_none());
-    planner.try_take(&tried, &dirty, &fake);
+    planner.set_take_plan(Planner::prepare_take(&tried, &dirty, &fake));
     planner.hearing_take = true;
 
     let parameters = |planner: &mut Planner, e: &Editor| {
@@ -318,9 +327,9 @@ fn a_track_borrowing_the_instrument_keeps_its_own_curve_during_an_audition() {
     plan(&mut planner, &e, &fake);
     e.take_dirty();
     let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
-    planner.try_take(&tried, &dirty, &fake);
+    planner.set_take_plan(Planner::prepare_take(&tried, &dirty, &fake));
     planner.hearing_take = true;
-    assert!(planner.instead.contains_key(&other));
+    assert!(planner.instead.0.contains_key(&other));
 
     e.add_points(knob, &[(2 * BAR, 0.7)]).unwrap();
     planner.forget(&e.take_dirty(), &[], &[]);
@@ -366,6 +375,29 @@ fn a_new_note_makes_the_file_older() {
     assert_eq!(sound, RegionSound::Older);
     let played = plan(&mut Planner::default(), &editor, &material);
     assert_eq!(played.tracks[0].clips.len(), 1, "better than silence");
+}
+
+#[test]
+fn a_damaged_render_only_marks_a_region_when_no_older_sound_plays() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let older = publish(&mut editor, track, &clip);
+    add_note(&mut editor, &clip, 64);
+    let damaged = publish_as(&mut editor, track, &clip, file(2));
+    let mut material = Fake::default();
+    material.here.insert(damaged);
+    material.damaged.insert(damaged);
+    let sound = |material: &Fake| region_sound(editor.project(), material, &clip, None);
+    assert_eq!(sound(&material), RegionSound::Damaged);
+    let range = clip.start..clip.repeats_until;
+    let versions = awaited(editor.project(), &material, &clip, &range);
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].file, damaged);
+
+    material.add(older, 100 + 3 * FRAMES_PER_BAR);
+    assert_eq!(sound(&material), RegionSound::Older);
+    material.add(damaged, 100 + 3 * FRAMES_PER_BAR);
+    assert_eq!(sound(&material), RegionSound::UpToDate);
 }
 
 #[test]
@@ -428,10 +460,10 @@ fn listening_to_a_take_downloads_nothing() {
     let mut planner = Planner::default();
     let mut dirty = Dirty::default();
     dirty.tracks.insert(track);
-    planner.try_take(editor.project(), &dirty, &material);
+    planner.set_take_plan(Planner::prepare_take(editor.project(), &dirty, &material));
     assert!(planner.needs(0).is_empty());
     material.here.insert(file);
-    planner.try_take(editor.project(), &dirty, &material);
+    planner.set_take_plan(Planner::prepare_take(editor.project(), &dirty, &material));
     assert_eq!(planner.needs(0).len(), 1);
 }
 
@@ -471,7 +503,7 @@ fn trying_a_take_reuses_the_other_track_and_brings_back_the_original_plan() {
     let folder = e.project().takes_of(e.project().clip(id).unwrap()).unwrap();
     let first = moss_project_model::Choice::Take(folder.takes[0].id);
     let (project, dirty) = e.preview(|e| e.choose_take(id, first)).unwrap();
-    planner.try_take(&project, &dirty, &material);
+    planner.set_take_plan(Planner::prepare_take(&project, &dirty, &material));
     planner.hearing_take = true;
     let during = plan(&mut planner, &e, &material);
     assert_eq!(strip(&before, voice).notes[0].key, 62);
@@ -590,6 +622,58 @@ fn recording(editor: &mut Editor, at: Ticks, file: FileHash) -> TrackId {
     };
     editor.add_recording(track, recording, at, at, "").unwrap();
     track
+}
+
+#[test]
+fn both_audio_tracks_play_the_new_print_as_soon_as_it_is_there() {
+    let mut e = editor();
+    let track = recording(&mut e, 0, file(1));
+    let effect = Device::Plugin(support::effect());
+    e.add_slot(track, effect, None, None).unwrap();
+    let copy = e.duplicate_track(track, |_| true).unwrap();
+    let clip = e.project().clips_on(track).next().unwrap().id;
+    let target = ClipTarget {
+        clip,
+        track: copy,
+        start: BAR,
+    };
+    e.copy_clips(&[target], false).unwrap();
+    let jobs = e
+        .project()
+        .print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+    let [job] = &jobs[..] else {
+        panic!("both tracks share one job: {jobs:?}");
+    };
+    let publish = |e: &mut Editor, file| {
+        e.publish_print(&NewPrint {
+            job: job.clone(),
+            file,
+            gain: 1.0,
+            bpm: Bpm::default(),
+            frames: FRAMES_PER_BAR,
+        })
+        .unwrap();
+    };
+    let samples = |level| vec![level; 2 * FRAMES_PER_BAR as usize].into();
+    let mut material = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    material.files.insert(file(2), samples(0.25));
+    material.files.insert(file(4), samples(0.75));
+    publish(&mut e, file(2));
+    let mut planner = Planner::default();
+    let heard = |plan: &Plan| [track, copy].map(|id| strip(plan, id).clips[0].samples[0]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.25; 2]);
+    e.take_dirty();
+
+    publish(&mut e, file(3));
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.25; 2]);
+    material.files.insert(file(3), samples(0.5));
+    planner.forget(&Dirty::default(), &[file(3)], &[]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.5; 2]);
+
+    publish(&mut e, file(4));
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.75; 2]);
 }
 
 #[test]
@@ -1409,6 +1493,326 @@ fn what_steers_only_from_the_end_on_is_not_in_a_print() {
         assert_eq!(after.1, before.1, "{what}");
         assert_eq!(after.0, before.0, "{what}");
     }
+}
+
+#[test]
+fn a_print_plan_ends_where_its_curves_stop() {
+    use moss_project_model::{PRINT_RINGS_ON, PassageSound};
+
+    let ben = Person {
+        id: PersonId::from_raw(2),
+        name: "Ben".into(),
+        colour: None,
+    };
+    for has_side_chain in [false, true] {
+        for (bpm, changes) in [
+            (120., vec![]),
+            (90., vec![]),
+            (120., vec![(2 * BAR, 90.)]),
+            (120., vec![(3 * BAR, 240.)]),
+        ] {
+            for source in ["live", "print", "version"] {
+                let mut e = editor();
+                e.introduce(&ben).unwrap();
+                let mut material = Fake::default();
+                let track = if source == "version" {
+                    let (track, clip) = notes(&mut e);
+                    let instrument = e.project().instrument(track).unwrap().id;
+                    publish(&mut e, track, &clip);
+                    e.hand_over_slot(instrument, ben.id).unwrap();
+                    track
+                } else {
+                    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+                    let synth = Device::Instrument {
+                        number: 0,
+                        name: "Synth".into(),
+                    };
+                    e.add_slot(track, synth, None, None).unwrap();
+                    let id = e.add_midi_clip(track, BAR, 2 * BAR, "").unwrap();
+                    let clip = e.project().clip(id).unwrap().clone();
+                    add_note(&mut e, &clip, 60);
+                    track
+                };
+                e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+                if !changes.is_empty() {
+                    e.add_points(Automated::Tempo, &changes).unwrap();
+                }
+                let plugin = || Device::Plugin(support::effect());
+                let next_job = |e: &Editor| {
+                    (e.project())
+                        .print_jobs(e.me(), |_| true, |_| false, |_, _| false)
+                        .into_iter()
+                        .find(|job| job.passage.track == track)
+                        .unwrap()
+                };
+                if source == "print" {
+                    let first = e.add_slot(track, plugin(), None, None).unwrap();
+                    e.hand_over_slot(first, ben.id).unwrap();
+                    let job = next_job(&e);
+                    let frames = 4 * FRAMES_PER_BAR;
+                    e.publish_print(&NewPrint {
+                        job,
+                        file: file(2),
+                        gain: 1.,
+                        bpm: Bpm::default(),
+                        frames,
+                    })
+                    .unwrap();
+                    material.add(file(2), frames);
+                }
+                let gate = e.add_slot(track, plugin(), None, None).unwrap();
+                if has_side_chain {
+                    // This version keeps going after the receiving print stops.
+                    let (kick, clip) = notes(&mut e);
+                    let kick_file = publish_as(&mut e, kick, &clip, file(3));
+                    material.add(kick_file, 100 + 3 * FRAMES_PER_BAR);
+                    e.set_side_chain(&[gate], Some(kick)).unwrap();
+                }
+                let job = next_job(&e);
+                let p = e.project();
+                let passage = &job.passage;
+                assert_eq!((passage.start, passage.end), (BAR, 3 * BAR));
+                if let PassageSound::Notes { version, zero, .. } = passage.sound {
+                    let version = p.version(version).unwrap();
+                    let (speed, map) = p.version_stretch(version, zero);
+                    let end = version.frames as f64;
+                    let end = map.as_ref().map_or(end, |map| map.output_frame(end));
+                    let samples = Samples {
+                        data: vec![0.; 2 * (end / speed).round() as usize].into(),
+                        map,
+                        start: 0,
+                        speed,
+                    };
+                    material.stretched.insert(version.file, samples);
+                }
+                let print = PrintPlan::new(p, &material, &job).unwrap();
+                let input = job.input.and_then(|id| p.print(id));
+                let until = p.print_until(passage, &job.segment, input);
+                assert_eq!(
+                    print.range.end - print.range.start,
+                    until.range - passage.start,
+                    "{source}, {changes:?}, {has_side_chain}"
+                );
+                // 50 ms behind whatever ends last on this strip. What steers may ring on for longer.
+                let mut tracks = print.plan.tracks.iter();
+                let strip = tracks.find(|t| t.key == key_of(track)).unwrap();
+                assert_eq!(strip.clips.len(), usize::from(source != "live"));
+                let end = print.range.start + passage.end - passage.start;
+                let end = strip
+                    .clips
+                    .iter()
+                    .map(|clip| clip.end)
+                    .fold(end, Ticks::max);
+                let moment = print.plan.tempo.after_frames(end, PRINT_RINGS_ON);
+                let expected = end + moment.ceil() as Ticks;
+                assert!(
+                    print.range.end.abs_diff(expected) <= 1,
+                    "{source}, {changes:?}, {has_side_chain}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_tempo_leaves_the_input_release_of_a_side_chain_print_in_place() {
+    let mut e = editor();
+    e.set_bpm(Bpm::new(95.).unwrap()).unwrap();
+    let (track, clip) = notes(&mut e);
+    let key = e.add_track(TrackKind::Audio, "", None).unwrap();
+    let gate = e
+        .add_slot(track, Device::Plugin(support::effect()), None, None)
+        .unwrap();
+    e.set_side_chain(&[gate], Some(key)).unwrap();
+    let file = publish(&mut e, track, &clip);
+    let material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
+    let plan = |e: &Editor| {
+        let project = e.project();
+        let job = project
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        let print = PrintPlan::new(project, &material, &job).unwrap();
+        (job.recipe, print.range, print.plan.tempo)
+    };
+    let before = plan(&e);
+    e.add_tempo_point(25 * BAR, Bpm::new(90.)).unwrap();
+    assert_eq!(plan(&e), before);
+}
+
+/// Anna's plug-in is behind a Reverb whose Freeze goes on. What counts for the print has to be in
+/// the plan: see `held_prints.rs` of the model.
+#[test]
+fn a_print_plan_goes_on_for_thirty_seconds_during_a_hold() {
+    use moss_audio_engine::Tail;
+    use moss_project_model::{BuiltIn, TimeSignature};
+
+    let second = BAR / 2;
+    let synth = |e: &mut Editor, start| {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        let device = Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        e.add_slot(track, device, None, None).unwrap();
+        for start in start {
+            let id = e.add_midi_clip(track, start, BAR, "").unwrap();
+            let clip = e.project().clip(id).unwrap().clone();
+            add_note(e, &clip, 60);
+        }
+        track
+    };
+    for (is_on, is_steered) in [(false, false), (true, false), (false, true), (true, true)] {
+        let what = format!("held {is_on}, steered {is_steered}");
+        let mut e = editor();
+        let lead = synth(&mut e, vec![0]);
+        let reverb = Device::BuiltIn(BuiltIn {
+            effect: 3,
+            name: "Reverb".into(),
+        });
+        let reverb = e.add_slot(lead, reverb, None, None).unwrap();
+        let points = [(0, 0.), (BAR / 2, f64::from(u8::from(is_on)))];
+        e.add_points(Automated::Knob(reverb, 20), &points).unwrap();
+        let gate = Device::Plugin(support::effect());
+        let gate = e.add_slot(lead, gate, None, None).unwrap();
+        let later = [10, 20].map(|seconds| BAR + seconds * second);
+        // The last one is behind the 30 s.
+        let kick = synth(&mut e, vec![0, later[1], BAR + 40 * second]);
+        if is_steered {
+            e.set_side_chain(&[gate], Some(kick)).unwrap();
+        }
+        let slower = [(0, 120.), (later[0], 90.)];
+        e.add_points(Automated::Tempo, &slower).unwrap();
+        e.set_signature(later[0], TimeSignature::new(3, 4)).unwrap();
+        let outside = BAR + 40 * second;
+        e.add_tempo_point(outside, Bpm::new(150.)).unwrap();
+        e.set_signature(outside, TimeSignature::new(5, 4)).unwrap();
+
+        let p = e.project();
+        let jobs = p.print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+        let [job] = &jobs[..] else {
+            panic!("one job, {what}")
+        };
+        let PrintPlan { plan, range, tail } = PrintPlan::new(p, &Fake::default(), job).unwrap();
+        let until = p.print_until(&job.passage, &job.segment, None);
+        assert_eq!(until.is_held(), is_on, "{what}");
+        assert_eq!(range, 0..until.range, "{what}");
+        let goes_on = matches!(tail, Tail::Playing { may_return: true });
+        assert_eq!(goes_on, is_on, "{what}");
+        // With a side chain, the clock goes on even while sound dies away.
+        let has_clock = is_on || is_steered;
+        assert_eq!(plan.tempo.constant().is_none(), has_clock, "{what}");
+        assert_eq!(plan.bars.signatures().count() > 1, has_clock, "{what}");
+        assert_eq!(
+            plan.tempo.bpm_at(outside as f64).get(),
+            if has_clock { 90. } else { 120. },
+            "{what}"
+        );
+        assert_eq!(plan.bars.signature_at(outside), None, "{what}");
+        let strip = plan.tracks.iter().find(|strip| strip.key == key_of(kick));
+        let starts = strip.map(|strip| strip.notes.iter().map(|note| note.start).collect());
+        let heard = match is_on {
+            true => vec![0, later[1]],
+            false => vec![0],
+        };
+        assert_eq!(starts, is_steered.then_some(heard), "{what}");
+    }
+}
+
+/// Without one of them there is no plan, so the print would never be made.
+#[test]
+fn a_held_print_needs_the_files_that_its_side_chain_plays_behind_the_end() {
+    for is_on in [false, true] {
+        let mut e = editor();
+        let mut audio = |files: &[(u8, Ticks)]| {
+            let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+            for (number, start) in files {
+                let recording = NewRecording {
+                    file: file(*number),
+                    frames: FRAMES_PER_BAR,
+                    beat_zero: 0,
+                    bpm: Some(Bpm::default()),
+                    follow_tempo: false,
+                };
+                e.add_recording(track, recording, *start, 0, "").unwrap();
+            }
+            track
+        };
+        // The last one is behind the 30 s.
+        let kick = audio(&[(2, 0), (3, 10 * BAR), (4, 20 * BAR)]);
+        let lead = audio(&[(1, 0)]);
+        let reverb = crate::effects::device_of(moss_effects::Effect::Reverb);
+        let reverb = e.add_slot(lead, reverb, None, None).unwrap();
+        let points = [(0, 0.), (BAR / 2, f64::from(u8::from(is_on)))];
+        e.add_points(Automated::Knob(reverb, 20), &points).unwrap();
+        let gate = Device::Plugin(support::effect());
+        let gate = e.add_slot(lead, gate, None, None).unwrap();
+        e.set_side_chain(&[gate], Some(kick)).unwrap();
+
+        let p = e.project();
+        let job = p
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        let needs: HashSet<_> = PrintPlan::needs(p, &job).iter().map(|it| it.file).collect();
+        let files: &[u8] = if is_on { &[1, 2, 3] } else { &[1, 2] };
+        let files = files.iter().map(|number| file(*number)).collect();
+        assert_eq!(needs, files, "held {is_on}");
+    }
+}
+
+#[test]
+fn a_synth_plays_its_older_print_after_a_change_behind_the_end() {
+    let mut e = editor();
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let synth = Device::Instrument {
+        number: 0,
+        name: "Synth".into(),
+    };
+    let slot = e.add_slot(track, synth, None, None).unwrap();
+    let id = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let clip = e.project().clip(id).unwrap().clone();
+    add_note(&mut e, &clip, 60);
+    e.add_slot(track, Device::Plugin(support::effect()), None, None)
+        .unwrap();
+    let of = Automated::Knob(slot, 2014);
+    e.add_points(of, &[(0, 0.7), (BAR + BAR / 160, 0.7)])
+        .unwrap();
+    let job = e
+        .project()
+        .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+        .pop()
+        .unwrap();
+    let frames = FRAMES_PER_BAR + 2_400;
+    e.publish_print(&NewPrint {
+        job,
+        file: file(1),
+        gain: 1.,
+        bpm: Bpm::default(),
+        frames,
+    })
+    .unwrap();
+    e.add_points(of, &[(BAR + BAR / 80, 0.)]).unwrap();
+
+    let mut material = Fake::default().with_file(file(1), frames);
+    material.live.insert(track);
+    material.places.insert(slot, 0);
+    let p = e.project();
+    let mut planner = Planner::default();
+    let played = plan(&mut planner, &e, &material);
+    assert_eq!(
+        region_sound(p, &material, &clip, planner.behind(&clip)),
+        RegionSound::Older
+    );
+    let strip = played
+        .tracks
+        .iter()
+        .find(|strip| strip.key == key_of(track))
+        .unwrap();
+    assert!(strip.notes.is_empty());
+    assert_eq!(strip.clips.len(), 1);
+    assert!(Arc::ptr_eq(
+        &strip.clips[0].samples,
+        &material.files[&file(1)]
+    ));
 }
 
 #[test]

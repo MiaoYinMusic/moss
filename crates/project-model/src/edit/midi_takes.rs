@@ -5,7 +5,6 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::check_kind;
 use super::clips::{A_LITTLE, in_source_time};
 use crate::project::takes::folder_of;
 use crate::project::value::Birth;
@@ -350,7 +349,7 @@ impl Editor {
         start: Ticks,
     ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Paste Regions", |editor| {
-            check_kind(editor.find_track(track)?, TrackKind::Instrument)?;
+            editor.check_notes_track(editor.find_track(track)?)?;
             const MISSING: EditError = EditError::Impossible("this take has been deleted");
             let chosen = copied.chosen.ok_or(MISSING)?;
             let folder = *copies.folders.entry(chosen.folder).or_insert_with(|| {

@@ -18,7 +18,7 @@ struct Bell {
 
 impl Bell {
     fn new(cx: &mut Context<Self>) -> Self {
-        let params = cx.new(|cx| Parameters::new(patch::TABLE, None, cx));
+        let params = cx.new(|cx| Parameters::new(patch::TABLE, cx));
         cx.observe(&params, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&params, |b, _, edit: &Edit, cx| b.edit(edit, cx))
             .detach();
@@ -33,7 +33,7 @@ impl Bell {
     fn edit(&mut self, edit: &Edit, cx: &mut Context<Self>) {
         match *edit {
             Edit::Turn { finished, .. } => self.preview = !finished,
-            Edit::Reset(_) => self.preview = false,
+            Edit::Reset(_) | Edit::LetGo(_) => self.preview = false,
             Edit::Menu { id, at } => {
                 self.menu = Some((id, at));
                 return;
@@ -48,7 +48,7 @@ impl Bell {
         }
     }
     fn close(&mut self, cx: &mut Context<Self>) {
-        if let Some(edit) = self.params.update(cx, |p, _| p.finish()) {
+        if let Some(edit) = self.params.update(cx, |p, _| p.finish(true)) {
             self.edit(&edit, cx);
         }
     }

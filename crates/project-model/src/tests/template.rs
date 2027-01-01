@@ -8,8 +8,9 @@ use super::project_folder::Scratch;
 use super::*;
 use crate::project_file::REFUSED;
 use crate::{
-    Automated, BuiltIn, ChangeKind, Choice, EditError, FolderError, InputChannels, NewMidiTake,
-    NewTake, NewTakes, ProjectFolder, Snapshot, UndoScope,
+    Automated, BuiltIn, ChangeKind, Choice, ClipTarget, EditError, Field, Fit, FolderError,
+    InputChannels, NewMidiTake, NewPrint, NewTake, NewTakes, ProjectFolder, Snapshot, StackKind,
+    UndoScope, Value, newest_format, offer_stack_regions,
 };
 
 const LABEL: &str = "New from Template";
@@ -94,13 +95,18 @@ impl Rack {
     }
 
     fn begin(&self, name: &str, who: usize) -> Editor {
+        let editor = self.open_song(name, who);
+        check(&editor);
+        editor
+    }
+
+    fn open_song(&self, name: &str, who: usize) -> Editor {
         let path = self.scratch.0.join(format!("{name}.moss"));
         let snapshot = Snapshot::read(&self.template(), person(who).id).unwrap();
         let files = self.template().join("files");
         snapshot.write(&path, name, LABEL, &files, false).unwrap();
         let (editor, repaired) = Editor::open(&path, person(who)).unwrap();
         assert_eq!(repaired, None);
-        check(&editor);
         editor
     }
 }
@@ -594,6 +600,141 @@ fn a_large_song_goes_into_several_steps_of_which_one_is_shown() {
 }
 
 #[test]
+fn a_template_takes_the_files_of_every_player() {
+    offer_stack_regions();
+    let rack = Rack::new("template-players");
+    put_files(&rack.files(), 1..=4);
+    let mut anna = editor(0);
+    let players = ["Keys", "Pad", "Strings"].map(|name| anna.synth_track(name));
+    let main = anna
+        .create_track_stack(&players, StackKind::Summing, "Band")
+        .unwrap();
+    let region = anna.chords(main, 0, BAR);
+    let source = anna.project().clip(region).unwrap().source;
+    let render = |anna: &mut Editor, track, file| {
+        let p = anna.project();
+        let clip = p.played(region, track).unwrap();
+        let version = NewVersion {
+            is_cut: false,
+            source,
+            slots: p.first_segment(track).iter().map(|slot| slot.id).collect(),
+            recipe: p.recipe_for(clip).unwrap(),
+            file: hash(file),
+            gain: 1.0,
+            bpm: p.bpm(),
+            beat_zero: 0,
+            frames: 1_000,
+            length: p.source(source).unwrap().end,
+        };
+        anna.publish_version(version).unwrap();
+    };
+    render(&mut anna, players[0], 1);
+    anna.add_notes(source, &[note(0, BEAT, 48)]).unwrap();
+    render(&mut anna, players[1], 2);
+    render(&mut anna, players[2], 3);
+    let old = anna.project().instrument(players[1]).unwrap().id;
+    anna.replace_slot(old, plugin("Organ", true), None).unwrap();
+
+    let sound = |p: &Project| {
+        players.map(|track| {
+            let clip = p.played(region, track).unwrap();
+            let (version, fit) = p.version_for(clip).unwrap();
+            (version.file, fit)
+        })
+    };
+    let expected = [
+        (hash(1), Fit::Outdated),
+        (hash(2), Fit::Outdated),
+        (hash(3), Fit::Exact),
+    ];
+    assert_eq!(sound(anna.project()), expected);
+    let files = BTreeSet::from([1, 2, 3].map(hash));
+    assert_eq!(anna.snapshot().unwrap().files(), &files);
+    rack.save(&anna);
+    let ben = rack.open_song("Song", 1);
+    assert_eq!(sound(ben.project()), expected);
+    assert!(ben.document().record(old.0).unwrap().is_deleted());
+    assert_eq!(ben.project().removed.0.get(&old), Some(&players[1]));
+    assert_eq!(*ben.project(), Project::of(ben.document()));
+    let needed: BTreeSet<_> = [1, 2, 3].map(|n| format!("{}.bin", hash(n))).into();
+    assert_eq!(names(&rack.template().join("files")), needed);
+    assert_eq!(names(&ben.folder().unwrap().files()), needed);
+
+    anna.move_tracks_to(&players, None, None).unwrap();
+    assert!(anna.snapshot().unwrap().files().is_empty());
+    rack.save(&anna);
+    let silent = rack.open_song("Without players", 1);
+    let p = silent.project();
+    assert_eq!(p.clip(region).unwrap().track, main);
+    assert_eq!(p.notes(source), anna.project().notes(source));
+    assert_eq!(p.all_played().filter(|clip| clip.id == region).count(), 0);
+}
+
+#[test]
+fn a_large_template_still_needs_the_newest_moss() {
+    offer_stack_regions();
+    let rack = Rack::new("template-large-stack");
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let region = anna.add_midi_clip(keys, 0, 4_000 * BAR, "Long").unwrap();
+    let source = anna.project().clip(region).unwrap().source;
+    for part in 0..3 {
+        let notes = (0..12_000).map(|i| note((part * 12_000 + i) * 60, 50, 60));
+        anna.add_notes(source, &notes.collect::<Vec<_>>()).unwrap();
+    }
+    band.sync_all();
+    // Anna's region sorts before her notes and before every object Ben makes.
+    let main = band.editors[1]
+        .create_track_stack(&[keys], StackKind::Summing, "Band")
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.move_clips(&[ClipTarget {
+        clip: region,
+        track: main,
+        start: 0,
+    }])
+    .unwrap();
+    rack.save(anna);
+
+    let path = rack.template();
+    let changes = ProjectFolder::read(&path).unwrap().changes;
+    let placement = changes
+        .iter()
+        .position(|c| {
+            c.writes.iter().any(|w| {
+                w.object == region.0 && matches!(&w.value, Value::Placement(p) if p.track == main)
+            })
+        })
+        .unwrap();
+    let birth = changes
+        .iter()
+        .position(|c| {
+            c.writes
+                .iter()
+                .any(|w| w.object == main.0 && w.field == Field::BIRTH)
+        })
+        .unwrap();
+    assert!(placement < birth, "the bus must be in a later part");
+    assert_eq!(changes[placement].to_bytes()[0], 5);
+    let ben = rack.open_song("Song", 1);
+    assert_eq!(ben.project().clip(region).unwrap().track, main);
+    assert_eq!(ben.project().notes(source), anna.project().notes(source));
+
+    std::thread::spawn(move || {
+        // This reader has not been offered the new format.
+        assert_eq!(newest_format(), 4);
+        assert!(matches!(
+            Snapshot::read(&path, person(1).id),
+            Err(FolderError::TooNew)
+        ));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn what_only_a_newer_moss_knows_is_never_left_out_in_silence() {
     let rack = Rack::new("template-newer");
     let mut e = editor(0);
@@ -664,4 +805,51 @@ fn the_window_and_the_inputs_come_with_it() {
     );
     assert_eq!(local.inputs, [(voice, input)].into());
     assert_eq!((local.invite.as_ref(), local.person), (None, person(1).id));
+}
+
+/// The recipe of a print that hears a side chain names the newest file of that strip, also while an
+/// older one is right again.
+#[test]
+fn a_steered_print_finds_its_recipe_in_the_new_project() {
+    let mut e = editor(0);
+    let synth = || Device::Instrument {
+        number: 0,
+        name: "Synth".into(),
+    };
+    let [(key, level, _), (pad, _, gate)] = [0, 0].map(|start| {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        let synth = e.add_slot(track, synth(), None, None).unwrap();
+        e.chords(track, start, BAR);
+        let gate = e.add_slot(track, plugin("Gate", false), None, None);
+        (track, Automated::Knob(synth, 2014), gate.unwrap())
+    });
+    e.set_side_chain(&[gate], Some(key)).unwrap();
+    let mut print = |track, value: f64| {
+        e.delete_automation(&[level]).unwrap();
+        let points = [(0, 0.5), (BAR + BEAT / 40, 0.5), (BAR + BEAT / 20, value)];
+        e.add_points(level, &points).unwrap();
+        let jobs = e
+            .project()
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+        let job = jobs.into_iter().find(|job| job.passage.track == track);
+        let job = job.unwrap();
+        e.publish_print(&NewPrint {
+            file: FileHash(job.recipe),
+            job,
+            gain: 1.0,
+            bpm: e.project().bpm(),
+            frames: 100_000,
+        })
+        .unwrap();
+    };
+    print(key, 0.2);
+    print(key, 0.9);
+    // The first one is right again.
+    print(pad, 0.2);
+    let rack = Rack::new("steered");
+    rack.save(&e);
+    let again = rack.begin("Song", 1);
+    let p = again.project();
+    let found = p.exact_print(&p.passages(pad)[0], &p.segments(pad)[0]);
+    assert!(found.is_some());
 }

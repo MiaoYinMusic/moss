@@ -11,12 +11,18 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use moss_sharing::{
-    CHUNK_SIZE, Change, Client, ClientConfig, Event, Hash, PlaybackCommand, TlsOptions,
+    CHUNK_SIZE, Change, Client, ClientConfig, Event, Hash, PlaybackCommand, ServerLink, TlsOptions,
+    list_sessions,
 };
 use sha2::{Digest, Sha256};
 
+#[cfg(unix)]
+#[path = "../src/tests/closed_folder.rs"]
+mod closed_folder;
 #[path = "../src/bin/moss-server/isolation.rs"]
 mod isolation;
+#[path = "../../test-support/changes.rs"]
+mod valid_changes;
 
 const WAIT: Duration = Duration::from_secs(60);
 const LOCAL: &str = "127.0.0.1:0";
@@ -404,11 +410,7 @@ fn standalone_server_checks_and_syncs() {
         colour: n.into(),
         seen: 0,
     };
-    let change = Change {
-        id: [5; 16],
-        author: [1; 16],
-        bytes: vec![42],
-    };
+    let change = edit(5);
     let audio = b"recording";
     let hash: Hash = Sha256::digest(audio).into();
     let path = root.join("audio");
@@ -501,16 +503,11 @@ fn standalone_server_checks_and_syncs() {
 
     sender.upload([9; 32], source);
     wait_for(&sender, |e| {
-        matches!(e, Event::FileError { hash, reason }
+        matches!(e, Event::FileError { hash, reason, uploading: true }
         if *hash == [9; 32] && reason.contains("checksum"))
     });
     assert!(!folder.join("09".repeat(32)).with_extension("part").exists());
-    sender
-        .send(Change {
-            id: [6; 16],
-            ..change
-        })
-        .unwrap();
+    sender.send(edit(6)).unwrap();
     wait_for(
         &sender,
         |e| matches!(e, Event::ChangesPaused { reason } if reason.contains("change limit")),
@@ -826,6 +823,19 @@ fn direct_peers_die_together_and_keep_their_keys_private() {
     }
 }
 
+/// The lines that the server writes for its owner.
+fn log_of(server: &mut Running) -> mpsc::Receiver<String> {
+    let mut log = BufReader::new(server.0.stderr.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        while log.read_line(&mut line).unwrap() > 0 {
+            let _ = tx.send(std::mem::take(&mut line));
+        }
+    });
+    rx
+}
+
 /// What is broken in the project on the server, and what the reason in the log begins with, or
 /// the whole line if nobody is refused.
 struct Fault {
@@ -938,14 +948,7 @@ fn the_log_says_why_somebody_is_refused_and_names_nobody() {
                 .args([LOCAL, "--reserve-gb", "1"])
                 .stderr(Stdio::piped()),
         );
-        let mut log = BufReader::new(server.0.stderr.take().unwrap());
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut line = String::new();
-            while log.read_line(&mut line).unwrap() > 0 {
-                let _ = tx.send(std::mem::take(&mut line));
-            }
-        });
+        let rx = log_of(&mut server);
         let ben = Client::join(guest(address, "Ben"));
         if let Some(then) = fault.then {
             wait_for(&ben, |e| *e == Event::Connected);
@@ -992,10 +995,94 @@ fn the_log_says_why_somebody_is_refused_and_names_nobody() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_that_the_server_may_not_read_closes_only_its_own_song() {
+    let temp = Temp::new("rights");
+    let data = temp.0.join("data");
+    fs::write(temp.0.join("key"), "ab".repeat(32)).unwrap();
+    let guest = |address: SocketAddr, project| ClientConfig {
+        address: address.into(),
+        tls: TlsOptions::default(),
+        key: Some([0xab; 32]),
+        project: [project; 16],
+        secret: [4; 32],
+        person: [1; 16],
+        name: "Anna".into(),
+        colour: 1,
+        seen: 0,
+    };
+    let server =
+        moss_sharing::Server::start_with_limits(&data, 0, Some([0xab; 32]), u64::MAX, 0).unwrap();
+    for project in [3, 4] {
+        let anna = Client::create(guest(server.address(), project));
+        wait_for(&anna, |e| matches!(e, Event::Listed(None)));
+        anna.set_listed(Some(format!("Song {project}"))).unwrap();
+        wait_for(&anna, |e| matches!(e, Event::Listed(Some(_))));
+        anna.send(edit(project)).unwrap();
+        wait_for(&anna, |e| matches!(e, Event::Acknowledged { .. }));
+    }
+    drop(server);
+    let Some(closed) = closed_folder::Closed::new(data.join("03".repeat(16))) else {
+        return;
+    };
+
+    let (mut server, address) = start(
+        Command::new(SERVER)
+            .arg(&data)
+            .args([LOCAL, "--reserve-gb", "1", "--key-file"])
+            .arg(temp.0.join("key"))
+            .stderr(Stdio::piped()),
+    );
+    let log = log_of(&mut server);
+    let link = ServerLink {
+        address: address.into(),
+        key: [0xab; 32],
+    };
+    let songs = list_sessions(&link, &TlsOptions::default()).unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].name, "Song 4");
+    let ben = Client::join(guest(address, 4));
+    wait_for(
+        &ben,
+        |e| matches!(e, Event::Changes(all) if all[0].1 == edit(4)),
+    );
+
+    let carl = Client::join(guest(address, 3));
+    wait_for(
+        &carl,
+        |e| matches!(e, Event::Refused { reason } if reason.starts_with("The sharing server does not have permission")),
+    );
+    let mut lines = Vec::new();
+    let is_told = |line: &String| line.starts_with("03030303 refused: Permission denied");
+    while !lines.iter().any(is_told) {
+        lines.push(log.recv_timeout(WAIT).expect("no line in the log"));
+    }
+    // Try Again opens a new connection to the same server.
+    drop(closed);
+    drop(carl);
+    let carl = Client::join(guest(address, 3));
+    wait_for(
+        &carl,
+        |e| matches!(e, Event::Changes(all) if all[0].1 == edit(3)),
+    );
+    drop((ben, carl, server));
+    lines.extend(log);
+    let told: Vec<_> = lines.iter().filter(|it| it.contains("space")).collect();
+    assert_eq!(
+        told,
+        [
+            "03030303 cannot be read, so its space cannot be counted: Permission denied (os error 13)\n"
+        ],
+        "{lines:?}"
+    );
+}
+
 fn edit(n: u8) -> Change {
+    let id = u128::from(n).to_be_bytes();
     Change {
-        id: [n; 16],
+        id,
         author: [1; 16],
-        bytes: vec![n; 64],
+        bytes: valid_changes::change_bytes(id, n, 64),
     }
 }

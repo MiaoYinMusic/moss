@@ -1,5 +1,7 @@
 //! The contract between the engine and whatever hosts a plugin.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 /// Longest block ever passed to [`AudioProcessor::process`], in frames.
@@ -25,7 +27,7 @@ pub fn is_usable(sample: f32) -> bool {
 ///
 /// 1. The processor is created and activated on the main thread.
 /// 2. It is sent to the audio thread, which is then the only caller of the
-///    methods below.
+///    methods below. For a file, threads take turns, one at a time.
 /// 3. When replaced, it is sent back and dropped on the main thread. It is
 ///    never dropped on the audio thread, so `Drop` may deactivate and free.
 ///
@@ -34,6 +36,10 @@ pub fn is_usable(sample: f32) -> bool {
 /// and [`finish`](Self::finish), so that the processors of all tracks work at
 /// the same time.
 pub trait AudioProcessor: Send {
+    /// Before lending the processor to the audio thread, give it the counter of
+    /// the track that will play it. Only processors with a deadline count here.
+    fn count_late_blocks_in(&mut self, _counter: Arc<AtomicU64>) {}
+
     /// How long it has to run before an offline render, hearing nothing, and no
     /// faster than it would play. Plugins get ready on threads and with timers of
     /// their own, which a render would be far ahead of. The transport moves

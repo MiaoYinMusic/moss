@@ -308,6 +308,7 @@ pub(crate) struct Track {
     pub place: Option<usize>,
     pub performance: Performance,
     pub monitor: crate::devices::monitor::Switch,
+    monitoring_block: bool,
     pub carries_input: bool,
     /// The wait for slower tracks is in front of this one, because an input comes
     /// or came through here.
@@ -349,7 +350,8 @@ pub(crate) struct Track {
     prints: Vec<PrintInput>,
     next_print: usize,
 
-    delay: DelayLine,
+    mix_delay: DelayLine,
+    pub detector_delay: Option<DelayLine>,
     pub routes: Routes,
     residual: Fader,
     meter_on_output: bool,
@@ -361,6 +363,19 @@ pub(crate) struct Track {
     bypass_step: f32,
     /// Nothing was rendered yet, so nothing can click.
     is_unheard: bool,
+    /// How many nanoseconds our own devices take on the thread that renders, from this slot up to
+    /// the next plug-in. Only for the threads that share the work of a file, never for the sound.
+    pub costs: [u32; MAX_SLOTS],
+}
+
+/// How many nanoseconds a stretch takes on the thread that renders, after it has just taken `took`.
+/// On a slow core a helper needs up to four times as long. If that counted, the same work would wake
+/// more and more helpers.
+pub fn cost_for_renderer(before: u32, took: u32, is_helper: bool) -> u32 {
+    match is_helper {
+        true => before.clamp(took / 4, took),
+        false => took,
+    }
 }
 
 impl Track {
@@ -371,6 +386,7 @@ impl Track {
             place: None,
             performance: Performance::new(),
             monitor: Default::default(),
+            monitoring_block: false,
             carries_input: false,
             waits_first: false,
             moved: 0,
@@ -396,7 +412,8 @@ impl Track {
             input: ClipInput::new(sample_rate),
             prints: Vec::new(),
             next_print: 0,
-            delay: DelayLine::new(),
+            mix_delay: DelayLine::new(),
+            detector_delay: None,
             routes: Routes::new(sample_rate),
             residual: Fader::new(sample_rate),
             meter_on_output: false,
@@ -407,6 +424,7 @@ impl Track {
             peaks: [0.0; 2],
             bypass_step: (1.0 / (BYPASS_SECONDS * sample_rate)) as f32,
             is_unheard: true,
+            costs: [0; MAX_SLOTS],
         })
     }
 
@@ -469,17 +487,19 @@ impl Track {
 
     /// Takes over what the plan says about this track.
     pub fn follow(&mut self, previous: &PlanTrack, plan: &mut Compiled, from: f64) {
+        use crate::renderer::midi_performance::{ScoreChange, score_change};
+
         self.routes
             .follow(previous, plan, self.place, self.is_unheard);
         if let Some(i) = self.place {
             let track = &plan.plan.tracks[i];
             PrintInput::follow(&mut self.prints, &mut plan.states[i].prints, previous);
             self.is_instrument = track.is_instrument;
-            if !crate::renderer::midi_performance::same_score(track, previous) {
-                self.performance.change_score();
-            } else {
+            let change = score_change(track, previous);
+            if !matches!(change, ScoreChange::Replace) {
                 self.performance.follow_takes(previous, track, from);
             }
+            self.performance.change_score(change);
             let notes_by_key = &plan.states[i].notes_by_key;
             self.performance.follow(track, notes_by_key, from);
         }
@@ -548,8 +568,8 @@ impl Track {
             .min(MAX_LATENCY)
     }
 
-    /// Read the same pre-fader history as sends. Each consumer has its
-    /// own playback time, including every insert before the detector.
+    /// Each detector has its own playback time, including every insert
+    /// before its slot.
     pub fn feed(&mut self, slot: usize, source: &Track, plan: &Compiled, frames: usize) {
         let at = (self.arrival + self.before_slot(slot)).min(MAX_LATENCY);
         let delay = at.saturating_sub(source.latency);
@@ -569,7 +589,9 @@ impl Track {
         // The history need not have this block if nothing has to wait.
         l.copy_from_slice(&source.signal[0][..frames]);
         r.copy_from_slice(&source.signal[1][..frames]);
-        source.delay.tap(delay, delay, l, r);
+        source
+            .mix_delay
+            .tap(delay, delay, l, r, source.detector_delay.as_ref());
         for i in 0..frames {
             let muted = track.muted_at(plan.timeline.at(at, i).tick);
             let target = if muted { 0. } else { 1. };
@@ -700,7 +722,9 @@ impl Track {
                 channel[..block.frames].fill(0.);
             }
         }
-        if self.monitor.active() {
+        // The monitor can finish fading within this block.
+        self.monitoring_block = self.monitor.active();
+        if self.monitoring_block {
             let punch = track.punch.filter(|_| {
                 block.from.is_some() && self.monitor.selection.is_some_and(|s| s.stopped_only)
             });
@@ -883,31 +907,73 @@ impl Track {
         }
     }
 
-    /// Goes on with the block, and waits for processors until `until` at most.
-    /// Returns whether it is done.
-    pub fn go_on(&mut self, block: &Block, until: Instant, automation: &mut Automation) -> bool {
-        while let Some(slot) = self.slots.get_mut(self.stage) {
-            let [left, right] = &mut *self.signal;
-            let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
-            if let Some(processor) = &mut slot.processor {
-                if self.has_begun {
-                    if !processor.finish(until, left, right) {
-                        if super::now() < block.deadline {
-                            return false;
-                        }
-                        left.fill(0.0);
-                        right.fill(0.0);
-                    }
-                } else {
-                    let notes = match self.stage {
-                        0 => self.performance.events(),
-                        _ => &self.events,
-                    };
-                    processor.process(block.transport, notes, block.deadline, left, right);
-                }
+    /// Whether one of our own devices is next, so that nobody has to wait for it.
+    pub fn is_next_own(&self) -> bool {
+        self.stage < MAX_SLOTS && !self.has_begun
+    }
+
+    /// Plays our own devices, as far as the next processor that works elsewhere, and lets that
+    /// one begin. This touches nothing but the track and its state.
+    pub fn play_own(&mut self, block: &Block, automation: &mut Automation) {
+        while self.is_next_own() {
+            if let Some(processor) = &mut self.slots[self.stage].processor {
+                let notes = match self.stage {
+                    0 => self.performance.events(),
+                    _ => &self.events,
+                };
+                let [left, right] = &mut *self.signal;
+                let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
+                processor.process(block.transport, notes, block.deadline, left, right);
             }
             self.leave_slot(automation);
             self.begin(block, automation);
+        }
+    }
+
+    /// How many nanoseconds [`play_own`](Self::play_own) probably takes now.
+    pub fn cost(&self) -> u32 {
+        self.costs[self.stage]
+    }
+
+    /// Plays our own devices, and takes the time for the next [`cost`](Self::cost).
+    pub fn play_own_timed(&mut self, block: &Block, automation: &mut Automation, is_helper: bool) {
+        let (first, began) = (self.stage, Instant::now());
+        self.play_own(block, automation);
+        let took = began.elapsed().as_nanos() as u32;
+        self.costs[first] = cost_for_renderer(self.costs[first], took, is_helper);
+    }
+
+    /// Goes on with the block, and waits for processors until `until` at most.
+    /// Returns whether it is done.
+    ///
+    /// With helpers it also returns when one of our own devices follows on a plug-in, because
+    /// they can play that one.
+    pub fn go_on(
+        &mut self,
+        block: &Block,
+        until: Instant,
+        automation: &mut Automation,
+        has_helpers: bool,
+    ) -> bool {
+        self.play_own(block, automation);
+        while let Some(slot) = self.slots.get_mut(self.stage) {
+            let [left, right] = &mut *self.signal;
+            let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
+            if let Some(processor) = &mut slot.processor
+                && !processor.finish(until, left, right)
+            {
+                if super::now() < block.deadline {
+                    return false;
+                }
+                left.fill(0.0);
+                right.fill(0.0);
+            }
+            self.leave_slot(automation);
+            self.begin(block, automation);
+            if has_helpers && self.is_next_own() {
+                return false;
+            }
+            self.play_own(block, automation);
         }
         true
     }
@@ -1002,6 +1068,13 @@ impl Track {
 
     pub fn finish(&mut self, automation: &Automation) {
         let n = automation.frames;
+        if let Some(delay) = &mut self.detector_delay {
+            delay.store(
+                self.needs_history,
+                &self.signal[0][..n],
+                &self.signal[1][..n],
+            );
+        }
         if self.carries_input {
             if self.before_inserts.is_none() {
                 for (out, signal) in self.monitored.iter_mut().zip(&*self.signal) {
@@ -1021,7 +1094,7 @@ impl Track {
                 }
             }
         }
-        if self.needs_history && self.monitor.active() {
+        let kept = if self.needs_history && self.monitoring_block {
             // The input has been heard by the time that this comes back, so only
             // the regions are kept. After inserts the two are one sound.
             let is_clean = !self.slots.iter().any(Slot::is_active);
@@ -1032,12 +1105,11 @@ impl Track {
                     *kept = if is_clean { all - input } else { all * gain };
                 }
             }
-        }
-        let kept = match self.monitor.active() {
-            true => &self.dry,
-            false => &self.signal,
+            &self.dry
+        } else {
+            &self.signal
         };
-        self.delay
+        self.mix_delay
             .store(self.needs_history, &kept[0][..n], &kept[1][..n]);
         // Reuse the output samples when they are exactly what the strip
         // meter needs. Rerouting and compensation must not move the meter.
@@ -1122,7 +1194,7 @@ impl Track {
         let [left, right] = &mut **buffer;
         let (left, right) = (&mut left[..frames], &mut right[..frames]);
         if delayed {
-            self.delay.tap(route.delay, old, left, right);
+            self.mix_delay.tap(route.delay, old, left, right, None);
         }
         route.last = [left[frames - 1], right[frames - 1]];
         route.level.apply(

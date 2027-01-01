@@ -1,17 +1,23 @@
 //! One offline render at a time. Keep completed files private until the
 //! session accepts the whole job, so cancellation cannot publish late work.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, render_offline_with};
+use moss_audio_engine::{
+    FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, offline_frames, render_offline_with,
+};
 use moss_media_files::{
-    Format, LoopInfo, M4A_NOT_WRITTEN, MediaError, read_chunks, to_44100, write_m4a, write_wav_with,
+    Format, LoopInfo, M4A_NOT_WRITTEN, MediaError, read_chunks, to_44100, write_m4a,
+    write_wav_with_progress,
 };
 use moss_project_model::{
-    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, TICKS_PER_QUARTER, Ticks, TrackId, project_file,
+    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, TICKS_PER_QUARTER, TempoMap, Ticks, TrackId,
+    project_file,
 };
 
 use super::bounce_in_place;
@@ -27,13 +33,15 @@ use crate::playback_plan::Need;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
 use crate::sounds::background_task::Task;
-use crate::sounds::freeze;
 use crate::sounds::shared_renders::silence_nonsense;
 use crate::sounds::temporary_file::TemporaryFile;
+use crate::sounds::{freeze, render_memory_error};
 use crate::state::{Core, file_hash};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
 const PATIENCE: Duration = Duration::from_secs(60);
+// Leave room for publishing the file, including in the rounded percentage in the window.
+const BEFORE_PUBLISH: f32 = 0.99;
 
 /// -60 dB. What a stem has above it is not cut off where the mix ends.
 const STEM_END: f32 = 1e-3;
@@ -42,6 +50,7 @@ pub(in crate::sounds) struct Bouncing {
     pub id: JobId,
     request: Request,
     snapshot: Snapshot,
+    late: Late,
     since: Instant,
     step: Step,
     done: usize,
@@ -85,7 +94,7 @@ enum Step {
     Reading(Vec<Need>),
     Preparing(Plan, Ensemble, Ticks),
     Rendering(Ensemble, Task<Rendered>),
-    Writing(Task<Written>),
+    Writing(Task<Written>, f32),
     /// Only for a freeze. The file is complete. Does it still sound like the track?
     Checking,
 }
@@ -99,6 +108,12 @@ pub(in crate::sounds) struct Written {
     /// Only for a freeze, which plays it at once.
     samples: Option<Arc<[f32]>>,
     _folder: Option<Arc<PrivateFolder>>,
+}
+
+/// How many threads help with a file that somebody waits for. More than seven bring almost
+/// nothing.
+fn helpers() -> usize {
+    thread::available_parallelism().map_or(0, |cores| (cores.get() - 1).min(7))
 }
 
 /// Made if it is not there.
@@ -198,7 +213,7 @@ pub(crate) fn remove_old_measurements(project: &Path) {
 
 impl Bouncing {
     pub fn new(id: JobId, core: &Core, sounds: &Sounds, mut request: Request) -> Self {
-        let mut snapshot = Snapshot::new(
+        let snapshot = Snapshot::new(
             core,
             sounds,
             !matches!(request.purpose, Purpose::Export)
@@ -206,9 +221,10 @@ impl Bouncing {
             matches!(request.purpose, Purpose::Place(..) | Purpose::Sample(..)),
         );
         // A measurement changes nothing, and has its remarks.
-        if matches!(request.purpose, Purpose::Measure(_)) {
-            snapshot.late = Late::GoOn;
-        }
+        let late = match request.purpose {
+            Purpose::Measure(_) => Late::GoOn,
+            _ => Late::Wait,
+        };
         // What is left of a sound after ten seconds does not move a meter.
         let tail = match request.purpose {
             Purpose::Measure(_) => 10.,
@@ -241,6 +257,7 @@ impl Bouncing {
             folder: None,
             request,
             snapshot,
+            late,
             since: Instant::now(),
             step: Step::Settling,
             done: 0,
@@ -301,7 +318,7 @@ impl Bouncing {
     }
 
     pub fn late(&mut self) -> &mut Late {
-        &mut self.snapshot.late
+        &mut self.late
     }
 
     pub fn reserved(&self) -> impl Iterator<Item = PathBuf> {
@@ -310,9 +327,14 @@ impl Bouncing {
     }
 
     pub fn job(&self) -> Job {
+        let mix = matches!(self.request.purpose, Purpose::Mix);
         let fraction = match &self.step {
+            Step::Rendering(_, task) if mix => Some(BEFORE_PUBLISH * task.progress()),
+            Step::Writing(task, rendered) if mix => {
+                Some(BEFORE_PUBLISH * (rendered + (1.0 - rendered) * task.progress()))
+            }
             Step::Rendering(_, task) => Some(0.95 * task.progress()),
-            Step::Writing(_) | Step::Checking => Some(0.95),
+            Step::Writing(..) | Step::Checking => Some(0.95),
             _ if self.done > 0 || self.stem_samples.is_some() => Some(0.0),
             _ => None,
         };
@@ -348,8 +370,9 @@ impl Bouncing {
         core: &mut Core,
         sounds: &Sounds,
         sharing: &Sharing,
-    ) -> Option<Result<BounceResult, String>> {
-        match self.go_on(core, sounds, sharing) {
+        retry: bool,
+    ) -> Option<Result<BounceResult, SessionError>> {
+        match self.go_on(core, sounds, sharing, retry) {
             Ok(false) => None,
             // Another track of the mix is not ready or has failed. It is not in these
             // files, so each of them then ends with its own tail.
@@ -394,15 +417,17 @@ impl Bouncing {
                 }
                 Some(Ok(std::mem::take(&mut self.result)))
             }
-            Err(error) => {
-                let text = self.failure(error);
-                // Nothing has failed for the user. Whoever measures gets the reason.
-                if !matches!(self.request.purpose, Purpose::Measure(_)) {
-                    core.notice(&text);
-                }
-                Some(Err(text))
-            }
+            Err(error) => Some(Err(error)),
         }
+    }
+
+    pub fn report_failure(&self, core: &mut Core, error: SessionError) -> String {
+        let text = self.failure(error);
+        // Nothing has failed for the user. Whoever measures gets the reason.
+        if !matches!(self.request.purpose, Purpose::Measure(_)) {
+            core.notice(&text);
+        }
+        text
     }
 
     /// Drops the mix in front of the stems, see [`Request::is_reference`].
@@ -448,6 +473,7 @@ impl Bouncing {
         core: &mut Core,
         sounds: &Sounds,
         sharing: &Sharing,
+        retry: bool,
     ) -> Result<bool, SessionError> {
         if matches!(self.step, Step::Settling | Step::Checking)
             && let Purpose::Freeze(freeze) = &mut self.request.purpose
@@ -464,7 +490,7 @@ impl Bouncing {
             self.snapshot = Snapshot::new(core, sounds, false, false);
             // It is to be a new one. Another frozen track steers this one with its file.
             self.snapshot.frozen.remove(&freeze.track);
-            self.snapshot.late = Late::Refuse("");
+            self.late = Late::Refuse("");
         }
         let piece = &self.request.pieces[self.done];
         let options = self.request.render;
@@ -504,6 +530,7 @@ impl Bouncing {
                     &mut remarks,
                     !measuring && self.request.pieces.len() > 1,
                     Report {
+                        late: if retry { Late::GoOn } else { self.late },
                         needs_files: matches!(
                             self.request.purpose,
                             Purpose::Sample(..) | Purpose::Freeze(_)
@@ -515,6 +542,25 @@ impl Bouncing {
                 )?;
                 if self.request.is_reference(piece) {
                     remarks.clear();
+                } else if let Some(samples) = self.stem_samples {
+                    self.request
+                        .format
+                        .check_wav_frames((samples / 2) as u64, self.loop_info(piece).is_some())?;
+                } else if !measuring {
+                    // File fades can extend the required render. Rounding with a lead-in
+                    // can also leave one more frame than rounding the selection alone.
+                    let tempo = self.snapshot.project.tempo();
+                    let lead = lead_frames(piece, tempo);
+                    let frames = offline_frames(&plan.tempo, piece.lead.start..end, SAMPLE_RATE);
+                    let mut frames = (frames.round() as usize).saturating_sub(lead);
+                    // Tail trimming can leave just the selection.
+                    if !options.include_tail || !self.snapshot.frozen.is_empty() {
+                        let (start, end) = piece.range;
+                        frames = frames.min(tempo.frames_between(start, end).round() as usize);
+                    }
+                    self.request
+                        .format
+                        .check_wav_frames(frames as u64, self.loop_info(piece).is_some())?;
                 }
                 if let Purpose::Freeze(freeze) = &self.request.purpose
                     && let Some(why) = self.snapshot.lacks(freeze.track, &remarks)
@@ -567,9 +613,7 @@ impl Bouncing {
                 let range = piece.lead.start..*end;
                 let tempo = self.snapshot.project.tempo();
                 let length = tempo.frames_between(piece.range.0, *end).round() as usize;
-                // The frame in which the engine starts a region at this tick.
-                let lead = tempo.frames_between(piece.lead.start, piece.range.0);
-                let lead = (lead + FRAME_EPSILON).floor() as usize;
+                let lead = lead_frames(piece, tempo);
                 let tail = match self.request.purpose {
                     Purpose::Freeze(_) => Tail::Playing {
                         may_return: piece.lead.plays_on_to.is_some(),
@@ -577,11 +621,32 @@ impl Bouncing {
                     _ if piece.lead.plays_on_to.is_some() => Tail::Playing { may_return: true },
                     _ => Tail::Stopped,
                 };
+                let mix = matches!(self.request.purpose, Purpose::Mix);
+                let format = self.request.format;
                 let task = Task::start(move |signals| {
+                    let fraction = Cell::new(0.0);
+                    let render = mix.then(|| {
+                        let writing = WriteTime::new(format, options.normalize, true, length);
+                        timed_pass(&fraction, writing.total, move |p| signals.report(p))
+                    });
                     let share = if meter.is_some() { 0.8 } else { 1.0 };
-                    let go_on = |progress| signals.report(share * progress);
-                    let mut rendered =
-                        render_offline_with(&plan, processors, range, tail, SAMPLE_RATE, go_on);
+                    let go_on = |progress| {
+                        if let Some(render) = &render {
+                            render(progress)
+                        } else {
+                            signals.report(share * progress)
+                        }
+                    };
+                    let mut rendered = render_offline_with(
+                        &plan,
+                        processors,
+                        range,
+                        tail,
+                        helpers(),
+                        SAMPLE_RATE,
+                        go_on,
+                    )
+                    .map_err(render_memory_error)?;
                     if !rendered.is_cancelled {
                         if let Some(meter) = meter {
                             rendered.samples.truncate(2 * rendered.tail_start);
@@ -605,6 +670,7 @@ impl Bouncing {
                 let Some(rendered) = task.poll().transpose()? else {
                     return Ok(false);
                 };
+                let rendered_fraction = task.progress();
                 if let Some(problem) = ensemble.problem(core, &sounds.slots) {
                     return Err(SessionError::Say(format!(
                         "{problem} Try again. If that does not help, bypass the plug-in."
@@ -655,20 +721,31 @@ impl Bouncing {
                     self.begin_stems(sounds);
                     return Ok(false);
                 }
-                if let Some(length) = self.stem_samples {
-                    // A muted strip, or a fade on Stereo Out, can end the mix earlier.
-                    let heard = 2 * frames_above(STEM_END, &samples);
-                    samples.resize(length.max(heard), 0.);
-                } else if !options.include_tail {
-                    samples.truncate(2 * rendered.tail_start);
-                }
+                let stem_samples = self.stem_samples;
+                let tail_start = rendered.tail_start;
                 let tempo = self.loop_info(piece);
                 if self.request.include_tempo && tempo.is_none() {
                     self.unsteady.push(piece.output_name().to_owned());
                 }
                 let folder = self.folder.clone();
                 let measured = matches!(self.request.purpose, Purpose::Mix | Purpose::Export);
-                Step::Writing(Task::start(move |signals| {
+                let task = Task::start(move |signals| {
+                    if !signals.report(0.0) {
+                        return Err(MediaError::Cancelled.into());
+                    }
+                    let length = if let Some(length) = stem_samples {
+                        // A muted strip, or a fade on Stereo Out, can end the mix earlier.
+                        length.max(2 * frames_above(STEM_END, &samples))
+                    } else if options.include_tail {
+                        samples.len()
+                    } else {
+                        samples.len().min(2 * tail_start)
+                    };
+                    format.check_wav_frames((length / 2) as u64, tempo.is_some())?;
+                    samples
+                        .try_reserve_exact(length.saturating_sub(samples.len()))
+                        .map_err(render_memory_error)?;
+                    samples.resize(length, 0.);
                     let file = match &path {
                         Some(path) => TemporaryFile::beside(path)
                             .map_err(|e| SessionError::Io("Choose a writable folder", e))?,
@@ -712,9 +789,10 @@ impl Bouncing {
                         levels,
                         samples: is_freeze.then(|| samples.into()),
                     })
-                }))
+                });
+                Step::Writing(task, rendered_fraction)
             }
-            Step::Writing(task) => {
+            Step::Writing(task, _) => {
                 let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
                 let written = match task.poll() {
                     None => return Ok(false),
@@ -935,6 +1013,12 @@ impl Bouncing {
     }
 }
 
+/// The frame in which the engine starts the requested range.
+fn lead_frames(piece: &Piece, tempo: &TempoMap) -> usize {
+    let lead = tempo.frames_between(piece.lead.start, piece.range.0);
+    (lead + FRAME_EPSILON).floor() as usize
+}
+
 /// How many frames there are up to the last one that is louder than this.
 fn frames_above(level: f32, samples: &[f32]) -> usize {
     let last = samples.iter().rposition(|sample| sample.abs() > level);
@@ -969,6 +1053,89 @@ impl FileFormat {
     }
 }
 
+struct WriteTime {
+    total: f64,
+    after_measure: f64,
+    after_convert: f64,
+    after_normalize: f64,
+    after_encode: f64,
+}
+
+impl WriteTime {
+    fn new(format: FileFormat, mode: Normalize, measured: bool, frames: usize) -> Self {
+        // Starting estimates in seconds of work per minute of audio. Once a pass
+        // runs, its own throughput determines its share of the remaining bar.
+        let minutes = frames.max(1) as f64 / (SAMPLE_RATE * 60.0);
+        let estimate = |seconds: f64| seconds * minutes;
+        let after_encode = match (measured, format.kind, format.rate) {
+            (true, FileKind::M4a, _) => estimate(0.35),
+            (true, _, FileRate::Hz44100) => estimate(0.15),
+            _ => 0.0,
+        };
+        let after_normalize = after_encode
+            + estimate(match format.kind {
+                FileKind::M4a => 0.65,
+                FileKind::Wav(Format::Float32) => 0.05,
+                FileKind::Wav(_) => 0.2,
+            });
+        let after_convert =
+            after_normalize + estimate(if mode == Normalize::Off { 0.02 } else { 0.2 });
+        let after_measure = after_convert
+            + estimate(if format.rate == FileRate::Hz44100 {
+                0.8
+            } else {
+                0.0
+            });
+        Self {
+            total: after_measure + estimate(if measured { 0.35 } else { 0.02 }),
+            after_measure,
+            after_convert,
+            after_normalize,
+            after_encode,
+        }
+    }
+}
+
+fn timed_pass(done: &Cell<f64>, later: f64, report: impl Fn(f32) -> bool) -> impl Fn(f32) -> bool {
+    let began = Instant::now();
+    let previous = Cell::new(0.0);
+    move |part| {
+        let before = previous.get();
+        let next = f64::from(part).clamp(before, 1.0);
+        if next > before {
+            let elapsed = began.elapsed().as_secs_f64();
+            // Keep some room for later passes even if this one starts unusually slowly.
+            let whole = (elapsed / next).clamp(1e-6, (9.0 * later).max(1e-6));
+            // Apply the new estimate only to the remaining bar so it cannot move backward.
+            let shown = done.get();
+            let share = (next - before) / (1.0 - before + later / whole);
+            done.set(shown + (1.0 - shown) * share);
+            previous.set(next);
+        }
+        report(done.get() as f32)
+    }
+}
+
+const SAMPLE_CHUNK: usize = 32_768;
+
+fn process_chunks<T>(
+    chunks: impl ExactSizeIterator<Item = T>,
+    go_on: impl Fn(f32) -> bool,
+    mut process: impl FnMut(T),
+) -> Result<(), MediaError> {
+    let total = chunks.len() as f32;
+    for (i, chunk) in chunks.enumerate() {
+        if !go_on(i as f32 / total) {
+            return Err(MediaError::Cancelled);
+        }
+        process(chunk);
+    }
+    if !go_on(1.0) {
+        return Err(MediaError::Cancelled);
+    }
+    Ok(())
+}
+
 /// From a render to the finished file. Leaves the samples as they are in it, and returns the
 /// highest one, and what a meter shows if it is to be `measured`.
 fn write(
@@ -980,33 +1147,47 @@ fn write(
     measured: bool,
     go_on: impl Fn(f32) -> bool,
 ) -> Result<(f32, Option<FileLevels>), MediaError> {
-    // First of all: behind the filter, one of them would have spoiled 256 frames, and the
-    // loudness of the whole file would be none.
-    silence_nonsense(samples);
-    // The meter knows only the rate of the project.
-    let heard = measured.then(|| {
-        let mut meter = Meter::default();
-        for &[left, right] in samples.as_chunks().0 {
-            meter.add(left.into(), right.into());
-        }
-        meter.finish()
-    });
+    let time = WriteTime::new(format, mode, measured, samples.len() / 2);
+    let done = Cell::new(0.0);
+    let pass = |later| timed_pass(&done, later, &go_on);
+
+    // A non-finite sample would spoil the meter and spread through the converter.
+    // The loudness meter knows only the rate of the project.
+    let mut meter = measured.then(Meter::default);
+    process_chunks(
+        samples.chunks_mut(SAMPLE_CHUNK),
+        pass(time.after_measure),
+        |chunk| {
+            silence_nonsense(chunk);
+            if let Some(meter) = &mut meter {
+                for &[left, right] in chunk.as_chunks().0 {
+                    meter.add(left.into(), right.into());
+                }
+            }
+        },
+    )?;
+    let heard = meter.map(Meter::finish);
     let rate = match format.rate {
         FileRate::Hz48000 => SAMPLE_RATE,
         FileRate::Hz44100 => {
-            *samples = to_44100(samples, &go_on)?;
+            let convert = pass(time.after_convert);
+            *samples = to_44100(samples, &convert)?;
+            if !convert(1.0) {
+                return Err(MediaError::Cancelled);
+            }
             44_100.0
         }
     };
-    let (peak, gain) = normalize(samples, mode, format.room());
-    if !go_on(0.0) {
-        return Err(MediaError::Cancelled);
-    }
+    let (peak, gain) = normalize(samples, mode, format.room(), pass(time.after_normalize))?;
+    let encode = pass(time.after_encode);
     match format.kind {
         FileKind::Wav(format) => {
-            write_wav_with(path, samples, rate, 2, format, tempo)?;
+            write_wav_with_progress(path, samples, rate, 2, format, tempo, &encode)?;
         }
-        FileKind::M4a => write_m4a(path, samples, rate, &go_on)?,
+        FileKind::M4a => write_m4a(path, samples, rate, &encode)?,
+    }
+    if !encode(1.0) {
+        return Err(MediaError::Cancelled);
     }
     let Some(heard) = heard else {
         return Ok((peak, None));
@@ -1016,18 +1197,28 @@ fn write(
         FileFormat {
             kind: FileKind::M4a,
             ..
-        } => db(true_peak_of_m4a(path, rate, samples.len() / 2, go_on)?),
+        } => db(true_peak_of_m4a(path, rate, samples.len() / 2, pass(0.0))?),
         FileFormat {
             rate: FileRate::Hz48000,
             ..
         } => heard.true_peak_dbtp + db(gain),
-        _ => db(TruePeak::of(samples)),
+        _ => db(true_peak(samples, pass(0.0))?),
     };
     let levels = FileLevels {
         loudness_lufs: heard.loudness_lufs + db(gain),
         true_peak_dbtp,
     };
     Ok((peak, Some(levels)))
+}
+
+fn true_peak(samples: &[f32], go_on: impl Fn(f32) -> bool) -> Result<f64, MediaError> {
+    let mut meter = TruePeak::default();
+    process_chunks(samples.chunks(SAMPLE_CHUNK), go_on, |chunk| {
+        for &[left, right] in chunk.as_chunks().0 {
+            meter.add([left.into(), right.into()]);
+        }
+    })?;
+    Ok(meter.finish())
 }
 
 /// Of a file that was just written and should have this many frames. An encoder moves the peaks,
@@ -1040,15 +1231,22 @@ fn true_peak_of_m4a(
 ) -> Result<f64, MediaError> {
     let mut meter = TruePeak::default();
     let mut found = 0;
-    let read = read_chunks(path, rate, |samples, progress| {
+    let read = read_chunks(path, rate, |samples, _| {
         for &[left, right] in samples.as_chunks().0 {
             meter.add([left.into(), right.into()]);
         }
         found += samples.len() / 2;
-        go_on(progress as f32)
+        let fraction = found as f32 / frames.max(1) as f32;
+        go_on(fraction.min(1.0 - f32::EPSILON))
     });
     match read {
-        Ok(()) if found == frames => Ok(meter.finish()),
+        Ok(()) if found == frames => {
+            let peak = meter.finish();
+            if !go_on(1.0) {
+                return Err(MediaError::Cancelled);
+            }
+            Ok(peak)
+        }
         Err(MediaError::Cancelled) => Err(MediaError::Cancelled),
         _ => Err(MediaError::Invalid(M4A_NOT_WRITTEN)),
     }
@@ -1056,26 +1254,115 @@ fn true_peak_of_m4a(
 
 /// Returns the highest sample of the result, above 1.0 the file clips, and the gain. For the two
 /// levels see [`FileFormat::room`].
-fn normalize(samples: &mut [f32], mode: Normalize, (limit, target): (f64, f64)) -> (f32, f64) {
-    let peak = silence_nonsense(samples);
+fn normalize(
+    samples: &mut [f32],
+    mode: Normalize,
+    (limit, target): (f64, f64),
+    go_on: impl Fn(f32) -> bool,
+) -> Result<(f32, f64), MediaError> {
+    let scan = if mode == Normalize::Off { 1.0 } else { 0.1 };
+    let mut peak = 0.0_f32;
+    process_chunks(
+        samples.chunks_mut(SAMPLE_CHUNK),
+        |p| go_on(scan * p),
+        |chunk| peak = peak.max(silence_nonsense(chunk)),
+    )?;
     if mode == Normalize::Off || peak == 0.0 {
-        return (peak, 1.0);
+        return Ok((peak, 1.0));
     }
-    let true_peak = TruePeak::of(samples);
+    let true_peak = true_peak(samples, |p| go_on(scan + 0.8 * p))?;
     if mode == Normalize::OverloadProtection && true_peak <= limit {
-        return (peak, 1.0);
+        return Ok((peak, 1.0));
     }
     let gain = target / true_peak;
     let turn = |sample: f32| (f64::from(sample) * gain) as f32;
-    for sample in samples {
-        *sample = turn(*sample);
-    }
-    (turn(peak), gain)
+    process_chunks(
+        samples.chunks_mut(SAMPLE_CHUNK),
+        |p| go_on(0.9 + 0.1 * p),
+        |chunk| {
+            for sample in chunk {
+                *sample = turn(*sample);
+            }
+        },
+    )?;
+    Ok((turn(peak), gain))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounce_with_a_lead_in_refuses_a_range_one_frame_over_the_wav_limit() {
+        use moss_project_model::{NewNote, TrackKind};
+
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = e.add_midi_clip(track, 0, TICKS_PER_QUARTER, "Notes")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(
+                source,
+                &[NewNote {
+                    start: 0,
+                    length: TICKS_PER_QUARTER,
+                    key: 60,
+                    velocity: 100,
+                    hold: Default::default(),
+                }],
+            )
+        })
+        .unwrap();
+        // At 120 BPM the range alone rounds to 536,870,905 frames, the last
+        // size that fits. Including the attack and draining ten frames leaves one more.
+        let from = 7;
+        let path = rig.folder().join("Long.wav");
+        let range = crate::BounceRange::Ticks(from, from + 343_597_379);
+        rig.bounce(&path, range, Format::Float32).unwrap();
+        let session: &mut crate::Session = &mut rig;
+        let mut job = session.sounds.bouncing.pop_front().unwrap();
+        assert_eq!(job.request.pieces[0].lead.start, 0);
+        job.step = Step::Reading(Vec::new());
+        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing, false);
+        assert!(result.unwrap_err().to_string().contains("4 GB"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_stem_is_refused_before_rendering_if_the_mix_length_cannot_fit() {
+        use crate::{BounceRange, ExportOptions, RenderOptions};
+        use moss_project_model::TrackKind;
+
+        let mut rig = crate::support::Rig::new("Anna");
+        let tracks = rig
+            .edit(|e| {
+                let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                let bass = e.add_track(TrackKind::Instrument, "Bass", None)?;
+                e.add_midi_clip(keys, 0, TICKS_PER_QUARTER, "Notes")?;
+                e.add_midi_clip(bass, 0, TICKS_PER_QUARTER, "Notes")?;
+                Ok([keys, bass])
+            })
+            .unwrap();
+        let folder = rig.folder().to_owned();
+        let options = ExportOptions {
+            range: BounceRange::Ticks(0, 458_129_840),
+            render: RenderOptions {
+                include_tail: true,
+                include_volume_pan: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        rig.export_tracks(&tracks, &folder, options).unwrap();
+        let session: &mut crate::Session = &mut rig;
+        let mut job = session.sounds.bouncing.pop_front().unwrap();
+        assert!(job.is_measuring_the_end());
+        job.stem_samples = Some(2 * 715_827_877);
+        job.begin_stems(&session.sounds);
+        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing, false);
+        assert!(result.unwrap_err().to_string().contains("4 GB"));
+        assert!(!folder.join("Keys.wav").exists());
+    }
 
     #[test]
     fn a_loading_instrument_is_not_restarted_after_the_deadline() {
@@ -1171,10 +1458,87 @@ mod tests {
     }
 
     #[test]
+    fn a_bounce_goes_on_until_its_file_is_published() {
+        use std::sync::mpsc::sync_channel;
+
+        for publish in [true, false] {
+            let mut rig = crate::support::Rig::new("Anna");
+            let path = rig.folder().join("Song.wav");
+            let id = rig
+                .bounce(&path, crate::BounceRange::Ticks(0, 1000), Format::Pcm24)
+                .unwrap();
+            let file = TemporaryFile::beside(&path).unwrap();
+            moss_media_files::write_wav(file.path(), &[0.25, -0.25], SAMPLE_RATE, 2, Format::Pcm24)
+                .unwrap();
+            let (reported, progress) = sync_channel(0);
+            let (resume, waiting) = sync_channel(0);
+            let task = Task::start(move |signals| {
+                for fraction in [0.0, 0.8, 0.801, 0.80101, 1.0] {
+                    assert!(signals.report(fraction));
+                    reported.send(()).unwrap();
+                    waiting.recv().unwrap();
+                }
+                Ok(Written {
+                    file,
+                    recording: None,
+                    peak: 0.25,
+                    levels: None,
+                    hits: Vec::new(),
+                    samples: None,
+                    _folder: None,
+                })
+            });
+            rig.sounds.bouncing.front_mut().unwrap().step = Step::Writing(task, 0.4);
+            let mut previous = 0.0;
+            for update in 0..5 {
+                progress.recv_timeout(PATIENCE).unwrap();
+                let changed = rig.tick();
+                // Nobody sees less than a thousandth, and each one draws the window again.
+                assert_eq!(changed.jobs, update != 3);
+                let fraction = rig.bounce_jobs().next().unwrap().1.fraction.unwrap();
+                if update == 0 {
+                    assert_eq!(fraction, BEFORE_PUBLISH * 0.4);
+                }
+                if update == 4 {
+                    assert_eq!(fraction, BEFORE_PUBLISH);
+                }
+                assert!(fraction > previous && fraction < 1.0, "{fraction}");
+                assert!((100.0 * fraction).round() < 100.0);
+                assert!(!path.exists());
+                assert!(rig.take_finished_job(id).is_none());
+                previous = fraction;
+                if update == 4 && !publish {
+                    fs::create_dir(&path).unwrap();
+                }
+                resume.send(()).unwrap();
+            }
+            rig.until("the bounce has ended", |s| s.bounce_jobs().next().is_none());
+            let result = rig.take_finished_job(id).unwrap();
+            if publish {
+                assert_eq!(
+                    result.unwrap().files.as_slice(),
+                    std::slice::from_ref(&path)
+                );
+                assert!(path.is_file());
+            } else {
+                assert!(result.is_err());
+                assert!(path.is_dir());
+            }
+        }
+    }
+
+    #[test]
     fn overload_protection_only_turns_down_and_silence_stays_silent() {
         let full = FULL_SCALE as f32;
         let normalize = |samples: &mut [f32], mode| {
-            super::normalize(samples, mode, FileFormat::from(Format::Pcm24).room()).0
+            super::normalize(
+                samples,
+                mode,
+                FileFormat::from(Format::Pcm24).room(),
+                |_| true,
+            )
+            .unwrap()
+            .0
         };
         let mut quiet = [-0.5, 0.25];
         normalize(&mut quiet, Normalize::OverloadProtection);
@@ -1370,7 +1734,8 @@ mod tests {
                             true
                         });
                     let said = written.unwrap().1.unwrap().true_peak_dbtp;
-                    let read = 20.0 * TruePeak::of(&read_wav(file.path()).1).log10();
+                    let read = true_peak(&read_wav(file.path()).1, |_| true).unwrap();
+                    let read = 20.0 * read.log10();
                     assert!((lowest..=0.0).contains(&read), "{what}: {read} dBTP");
                     assert!((read - said).abs() < 0.005, "{what}: {read}, not {said}");
                 }
@@ -1446,10 +1811,57 @@ mod tests {
         assert!(matches!(stopped, Err(MediaError::Cancelled)));
         let says = |frames| read(frames, true).unwrap_err().to_string();
         assert!(says(frames + 1_024).contains("Check the free space"));
+        let completed = Cell::new(false);
+        let result = true_peak_of_m4a(file.path(), SAMPLE_RATE, frames - 1, |fraction| {
+            completed.set(completed.get() || fraction == 1.0);
+            true
+        });
+        assert!(result.is_err());
+        assert!(!completed.get());
         let whole = fs::read(file.path()).unwrap();
         for left in [whole.len() / 2, whole.len() - 100] {
             fs::write(file.path(), &whole[..left]).unwrap();
             assert!(says(frames).contains("Check the free space"), "{left}");
+        }
+    }
+
+    #[test]
+    fn m4a_progress_goes_forward_across_all_passes() {
+        use std::cell::RefCell;
+
+        for (rate, _) in RATES {
+            let file = TemporaryFile::new("part");
+            let mut samples = tone(&[(-23.0, 2)]);
+            let fractions = RefCell::new(Vec::new());
+            write(
+                file.path(),
+                &mut samples,
+                format(FileKind::M4a, rate),
+                None,
+                Normalize::On,
+                true,
+                |fraction| {
+                    fractions
+                        .borrow_mut()
+                        .push((fraction, file.path().is_file()));
+                    true
+                },
+            )
+            .unwrap();
+            let fractions = fractions.into_inner();
+            assert!(
+                fractions.iter().map(|&(f, _)| f).is_sorted(),
+                "{rate:?}: {fractions:?}"
+            );
+            assert_eq!(fractions.last(), Some(&(1.0, true)));
+            assert!(fractions.iter().all(|&(f, exists)| exists || f < 1.0));
+            for written in [false, true] {
+                let mut pass = fractions
+                    .iter()
+                    .filter_map(|&(f, exists)| (exists == written).then_some(f));
+                let first = pass.next().unwrap();
+                assert!(pass.any(|f| f > first), "{rate:?}: {fractions:?}");
+            }
         }
     }
 

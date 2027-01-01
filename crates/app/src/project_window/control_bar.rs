@@ -25,6 +25,7 @@ use crate::project_window::job_progress;
 use crate::project_window::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::project_window::workspace::{self, Workspace};
 use crate::project_window::{ProjectWindow, together_popup};
+use crate::timeline::grid::{division_in, finer, fits, length};
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
@@ -477,10 +478,7 @@ impl ProjectWindow {
                     theme::alarm(),
                     transport.recording.then(theme::alarm),
                 )
-                // It would stay in front of the menu.
-                .when(self.open_popup != Some(Popup::Record), |button| {
-                    button.tooltip(widgets::tip(record_hint(overlapping)))
-                })
+                .tooltip(widgets::tip(record_hint(overlapping)))
                 .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if widgets::wants_menu(event) {
                         let (popup, at) = (Popup::Record, event.position);
@@ -488,8 +486,7 @@ impl ProjectWindow {
                     }
                 }))
                 .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                    // With Control, it was for the menu.
-                    if !event.modifiers().control {
+                    if widgets::is_primary_click(event.modifiers()) {
                         this.record(cx);
                     }
                 })),
@@ -636,7 +633,7 @@ impl ProjectWindow {
             display == Display::Time || display == Display::BeatsAndTime && !room.only_first;
         let shows_project = display == Display::BeatsAndProject && !room.only_first;
         let shows_division = shows_project && !room.no_division;
-        if !shows_division && self.open_popup == Some(Popup::Division) {
+        if !shows_division && matches!(self.open_popup, Some(Popup::Division(_))) {
             // The menu goes with its button. Unseen, it would still take the keys.
             self.close_popup(window, cx);
         }
@@ -873,8 +870,23 @@ impl ProjectWindow {
     /// How a bar is divided, which is also what things snap to.
     fn render_division(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let division = self.timeline.read(cx).grid.division;
-        let id = Popup::Division.id();
         let text = format!("/{division}");
+        let signature = self.shown_signature(cx);
+        let popup = match self.open_popup {
+            Some(open @ Popup::Division(_)) => open,
+            _ => Popup::Division(signature),
+        };
+        let id = popup.id();
+        let is_used = fits(length(division), signature);
+        let tip = match finer(division, signature).filter(|_| !is_used) {
+            None => t!("The length of a division").to_owned(),
+            Some(finer) => t!(
+                "/{division} does not fit {signature}, so only the beats have lines.\n/{finer} fits and covers every position of /{division}.",
+                division,
+                signature,
+                finer
+            ),
+        };
         let button = div()
             .id(id)
             .debug_selector(|| id.to_owned())
@@ -884,38 +896,25 @@ impl ProjectWindow {
             .flex_col()
             .items_center()
             .cursor_pointer()
-            .tooltip(widgets::tip(t!("The length of a division")))
-            .child(small_digits(text.clone()))
+            .tooltip(widgets::tip(tip))
+            .child(
+                small_digits(text.clone())
+                    .when(!is_used, |text| text.text_color(theme::text_dim())),
+            )
             .child(caption(t!("Division")));
-        self.popup_on(
-            Popup::Division,
-            widgets::findable(button, id, text),
-            window,
-            cx,
-        )
+        self.popup_on(popup, widgets::findable(button, id, text), window, cx)
     }
 
     /// How hard the computer works, or for a while how often the sound has been
     /// interrupted. The rest is told when somebody asks.
     fn render_load(&self, cx: &Context<Self>) -> Div {
-        let session = self.document.read(cx).session();
         let percent = self.status.cpu_percent;
-        let output = session.output();
-        let about = match &self.output_problem {
-            Some(problem) => problem.to_string(),
-            None => t!(
-                "{device}\n{khz} kHz, {frames} frames, {ms} ms\n{dropouts} dropouts",
-                device = output.device,
-                khz = format_args!("{:.1}", output.sample_rate / 1e3),
-                frames = output.buffer_frames,
-                ms = format_args!("{:.0}", output.latency.as_secs_f64() * 1e3),
-                dropouts = self.meters.underruns
-            ),
-        };
+        let dropouts = self.meters.underruns + self.late_blocks;
         let (number, name, is_much) = match self.has_dropouts {
-            true => (self.meters.underruns.to_string(), t!("Dropouts"), true),
+            true => (dropouts.to_string(), t!("Dropouts"), true),
             false => (format!("{percent}%"), t!("CPU"), percent >= 80),
         };
+        let shell = cx.entity().downgrade();
         div().child(
             div()
                 .id("load")
@@ -924,10 +923,61 @@ impl ProjectWindow {
                 .flex()
                 .flex_col()
                 .items_center()
-                .tooltip(widgets::tip(about))
+                .tooltip(widgets::hide_tip_while_menu_is_open(move |_, cx| {
+                    cx.new(|cx| {
+                        let Some(shell) = shell.upgrade() else {
+                            return widgets::Tip(String::new());
+                        };
+                        cx.observe(&shell, |tip: &mut widgets::Tip, shell, cx| {
+                            let about = shell.read(cx).load_tip(cx);
+                            if tip.0 != about {
+                                tip.0 = about;
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        widgets::Tip(shell.read(cx).load_tip(cx))
+                    })
+                    .into()
+                }))
                 .child(small_digits(number).when(is_much, |text| text.text_color(theme::cycle())))
                 .child(caption(name)),
         )
+    }
+
+    fn load_tip(&self, cx: &App) -> String {
+        let document = self.document.read(cx);
+        if document.is_closed() {
+            return String::new();
+        }
+        let output = document.session().output();
+        let dropouts = self.meters.underruns + self.late_blocks;
+        let mut about = match &self.output_problem {
+            Some(problem) => problem.to_string(),
+            None => t!(
+                "{device}\n{khz} kHz, {frames} frames, {ms} ms",
+                device = output.device,
+                khz = format_args!("{:.1}", output.sample_rate / 1e3),
+                frames = output.buffer_frames,
+                ms = format_args!("{:.0}", output.latency.as_secs_f64() * 1e3),
+            ),
+        };
+        if self.output_problem.is_none() || dropouts > 0 {
+            about.push('\n');
+            about.push_str(&t!(dropouts, "{n} dropout" | "{n} dropouts"));
+        }
+        if self.late_blocks > 0 {
+            about.push('\n');
+            about.push_str(&t!(
+                self.late_blocks,
+                "{n} late plug-in block" | "{n} late plug-in blocks"
+            ));
+            if let Some(name) = &self.late_track {
+                about.push('\n');
+                about.push_str(&t!("Most late blocks on “{name}”", name));
+            }
+        }
+        about
     }
 
     fn lcd_number(
@@ -1109,7 +1159,7 @@ fn playhead_after(
             (new.start + from - bar.start).min(new.end - 1)
         }
         Number::Beat => beats_away(from, steps, bars),
-        Number::Division => from + steps * division,
+        Number::Division => from + steps * division_in(division, bar.signature),
         Number::Tick => from + steps,
         Number::Hours => time(Duration::from_secs(3_600)),
         Number::Minutes => time(Duration::from_secs(60)),

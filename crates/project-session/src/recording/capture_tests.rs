@@ -76,11 +76,15 @@ pub(super) fn events(project: &Project, source: SourceId) -> (Vec<NewNote>, Vec<
 }
 
 pub(super) fn nothing(rig: &mut Rig) {
+    let key = if cfg!(target_os = "macos") {
+        "⇧R"
+    } else {
+        "Shift+R"
+    };
     assert_eq!(
         rig.capture_midi().unwrap_err().to_string(),
         format!(
-            "Nothing to capture. Play a software instrument while the song plays, then press {}.",
-            crate::wording::CAPTURE_KEY
+            "Nothing to capture. Play a software instrument while the song plays, then press {key}."
         )
     );
 }
@@ -357,12 +361,12 @@ fn a_keyboard_still_counts_while_the_mouse_holds_a_pad() {
     rig.select_track(Some(track));
     rig.play();
     wait(&mut rig, 160);
-    rig.play_pad(slot, 48, true).unwrap();
+    rig.play_pad(slot, 48, None).unwrap();
     let key = 60;
     let down = Message::NoteOn { key, velocity: 90 };
     send(&rig, 1, rig.host_time(), down);
     wait(&mut rig, 160);
-    rig.play_pad(slot, 48, false).unwrap();
+    rig.release_pad(slot, 48);
     rig.capture_midi().unwrap();
     assert_eq!(heard(&rig, track), [60]);
     assert!(heard(&rig, pad).is_empty());
@@ -377,11 +381,11 @@ fn a_typed_key_can_go_up_while_the_mouse_holds_a_pad() {
     wait(&mut rig, 160);
     on(&mut rig, 60);
     wait(&mut rig, 160);
-    rig.play_pad(slot, 48, true).unwrap();
+    rig.play_pad(slot, 48, None).unwrap();
     off(&mut rig, 60);
     let at = rig.playhead().round() as Ticks;
     wait(&mut rig, 320);
-    rig.play_pad(slot, 48, false).unwrap();
+    rig.release_pad(slot, 48);
     rig.capture_midi().unwrap();
     let notes = rig.project().performance(track).notes;
     assert_eq!((notes.len(), notes[0].end), (1, at));
@@ -1184,6 +1188,58 @@ fn a_wheel_turned_before_comes_with_the_first_note_on_the_grid() {
             assert_eq!(said.count(), 1);
         }
     }
+}
+
+#[test]
+fn stop_releases_modulation_before_the_next_capture() {
+    for (playing, tick) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut rig, track) = keys();
+        rig.set_overlapping_midi(OverlappingMidi::Merge);
+        if playing {
+            rig.play();
+        }
+        wait(&mut rig, 160);
+        send(
+            &rig,
+            1,
+            rig.host_time(),
+            Message::Control {
+                controller: 1,
+                value: 127,
+            },
+        );
+        wait(&mut rig, 32);
+        rig.stop();
+        if tick {
+            wait(&mut rig, 32);
+        }
+        rig.play_from(BAR);
+        wait(&mut rig, 32);
+        tap(&mut rig, 60, 160);
+        rig.capture_midi().unwrap();
+        let played = rig.project().performance(track);
+        assert_eq!(played.notes.len(), 1);
+        assert!(played.controls.is_empty(), "{playing} {tick}");
+    }
+}
+
+#[test]
+fn a_room_stop_then_play_between_ticks_does_not_carry_modulation_into_capture() {
+    let (mut rig, track) = keys();
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    rig.play();
+    wait(&mut rig, 160);
+    rig.play_live(LiveEvent::Modulation(1.));
+    wait(&mut rig, 32);
+    // Both room commands can be applied in the same tick.
+    rig.core.stop_playing();
+    rig.core.play_from(BAR);
+    wait(&mut rig, 32);
+    tap(&mut rig, 60, 160);
+    rig.capture_midi().unwrap();
+    let played = rig.project().performance(track);
+    assert_eq!(played.notes.len(), 1);
+    assert!(played.controls.is_empty());
 }
 
 #[test]

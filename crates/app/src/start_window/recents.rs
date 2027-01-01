@@ -83,7 +83,11 @@ impl StartWindow {
         let (path, chosen) = (recent.path.clone(), recent.path.clone());
         let color = rgb(if recent.missing { 0xa0a4a6 } else { 0xacb0b2 });
         let folder = folder(path.parent().unwrap_or(&path));
-        let folder = folder.mt(px(1.)).text_size(px(11.5)).text_color(color);
+        let folder = folder
+            .debug_selector(move || format!("recent-folder-{i}"))
+            .mt(px(1.))
+            .text_size(px(11.5))
+            .text_color(color);
         let width = f32::from(window.viewport_size().width);
         // Without much room it is for the name. The rest is also on the stage.
         let is_wide = width >= WIDE;

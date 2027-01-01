@@ -2,73 +2,136 @@
 use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
     App, Bounds, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
-use moss_sound_kit::{Kind, Parameter};
-use std::cell::RefCell;
+use moss_sound_kit::{Kind, Parameter, Unit};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 type Pos = Point<Pixels>;
 type Values = BTreeMap<u16, f64>;
-type ChoicePosition = fn(u16, f32) -> (f32, f32);
 type Changes = Vec<(u16, f64)>;
 /// Where the rings and the fields of numbers were drawn last, for somebody who draws on them.
-pub type Places = Rc<RefCell<BTreeMap<u16, gpui::Bounds<Pixels>>>>;
+pub type Places = Rc<RefCell<BTreeMap<u16, Place>>>;
+
+/// Where a knob was drawn last, and how its ring shows a value.
+#[derive(Clone)]
+pub struct Place {
+    pub bounds: Bounds<Pixels>,
+    parameter: &'static Parameter,
+    turned: bool,
+}
+
+impl Place {
+    pub fn unit(&self, value: f64) -> f32 {
+        notes::ring_unit(self.parameter, value, self.turned)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Turn { values: Changes, finished: bool },
     Reset(Vec<u16>),
+    LetGo(Vec<u16>),
     Menu { id: u16, at: Pos },
 }
 
 /// A click on a choice that shows a list of its own.
+#[derive(Clone, Copy, Debug)]
 pub struct OwnList(pub u16);
 
 struct Editing {
     id: u16,
     editor: widgets::Editor,
     previous: Option<FocusHandle>,
+    initial: Option<String>,
+    /// In the panel, for a number that has no place of its own there now.
+    at: Option<Pos>,
 }
 
 /// Receives the last step, total travel and the previous preview.
 pub type Movement = dyn FnMut(&Parameters, Pos, Pos, &[(u16, f64)]) -> Changes;
 struct Drag {
     id: u16,
+    /// The first two that it can turn.
+    both: [Option<u16>; 2],
     key: Option<String>,
     held: Vec<u16>,
     last: Pos,
     distance: Pos,
+    ring_start: Option<Pos>,
     turns: Changes,
+    song: Values,
     movement: Box<Movement>,
 }
 
 impl Drag {
     fn holds(&self, id: u16) -> bool {
-        (self.key.is_none() && self.id == id)
-            || self.held.contains(&id)
-            || self.turns.iter().any(|t| t.0 == id)
+        self.held.contains(&id) || self.turns.iter().any(|t| t.0 == id)
     }
 }
 
-/// The open list of a parameter with a few choices.
+/// The list that is open.
 struct Choices {
-    id: u16,
+    of: Of,
     keys: MenuKeys,
+    /// Its field, in the panel. Without one the owner says where the list is.
+    field: Option<Bounds<Pixels>>,
 }
+
+enum Of {
+    Knob(u16),
+    Own(List),
+}
+
+/// A list of the window's own, for a choice that is no parameter, such as the scale of a picture.
+#[derive(Clone)]
+pub struct List {
+    pub items: Vec<gpui::SharedString>,
+    pub chosen: Option<usize>,
+    pub lines: Lines,
+    pub choose: Rc<Choose>,
+}
+
+/// How a list at its field looks.
+#[derive(Clone, Default)]
+pub enum Lines {
+    #[default]
+    Names,
+    /// With what this draws before the name of an item, equally wide for each. A field can show
+    /// that of the chosen one. A new closure alone is no new picture: if it draws from more than
+    /// the item, the window has to be drawn again for that.
+    Signs(Rc<dyn Fn(usize) -> Div>),
+    /// Columns of so many short names, each from the top down, such as the lengths of notes.
+    Grid(usize),
+}
+
+/// Gets the number of the item. The list shows what there was when it opened, so a list of things
+/// that can come and go brings their IDs along.
+type Choose = dyn Fn(usize, &mut App);
 
 pub struct Parameters {
     catalog: &'static [Parameter],
     values: Values,
     automated: BTreeSet<u16>,
+    notes: BTreeMap<u16, Note>,
+    stops: keys::Stops,
+    whole: bool,
+    wheel_units: Values,
     edit: Option<Editing>,
     drag: Option<Drag>,
     choices: Option<Choices>,
     watching: bool,
-    choice_position: Option<ChoicePosition>,
+    /// The person is in another app. A list stays open meanwhile.
+    is_away: bool,
     own_lists: &'static [u16],
     places: Option<Places>,
+    is_framed: bool,
+    is_off: bool,
+    /// Those that get a control, while somebody wants to know it.
+    asked: RefCell<Option<BTreeSet<u16>>>,
+    origin: Rc<Cell<Pos>>,
     view: gpui::WeakEntity<Self>,
 }
 
@@ -93,49 +156,21 @@ pub fn name_of(p: &Parameter) -> &'static str {
     }
 }
 
-/// The same for a value.
-pub fn value_of(p: &Parameter, value: f64) -> String {
-    match p.kind {
-        Kind::Range { .. } => p.text(value),
-        Kind::Choice(items) | Kind::List { items, .. } => {
-            let item = items.get(p.item(value));
-            item.map_or_else(|| p.text(value), |item| item_of(p, item).into())
-        }
-        Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
-        Kind::Switch => crate::t!("On").into(),
-    }
-}
-
-/// The same for an item of a menu. Each word that means something else elsewhere is here.
-fn item_of(p: &Parameter, item: &'static str) -> &'static str {
-    let is_channel = p.name == "Channels";
-    let is_voicing = p.name == "Voicing";
-    match () {
-        // What a warp does to a wave, and not to a pitch.
-        () if p.name == "Warp" && item == "Bend" => crate::t!("Bend" as warp),
-        // Not the arrows on the keyboard.
-        () if is_channel && item == "Left" => crate::t!("Left" as channel),
-        () if is_channel && item == "Right" => crate::t!("Right" as channel),
-        // One note at a time, and not one channel.
-        () if p.name == "Play Mode" && item == "Mono" => crate::t!("Mono" as notes),
-        // How the notes of a chord lie, and not what one does with a window.
-        () if is_voicing && item == "Close" => crate::t!("Close" as voicing),
-        () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
-        // The notes one after the other, or a line that does not bend.
-        () if p.name == "Variation" && item == "Straight" => crate::t!("Straight" as arpeggiator),
-        () => words::text("", item),
-    }
-}
-
-/// What somebody types for a value, in English or as `value_of` says it.
-fn typed(p: &Parameter, text: &str) -> Option<f64> {
-    let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
-    p.parse(text).or_else(|| Some(p.value_of(shown()?)))
-}
-
 /// A long list of choices stands in columns.
 fn columns(items: usize) -> usize {
     if items > 7 { 3 } else { 1 }
+}
+
+/// The value of the item that is so many lines further down, or of the last one there.
+fn item_beside(p: &Parameter, value: f64, lines: f64) -> f64 {
+    let last = p.items().map_or(0, |items| items.len() - 1);
+    p.value_of((p.item(value) as f64 + lines).clamp(0., last as f64) as usize)
+}
+
+fn near(from: Pos, to: Pos) -> bool {
+    let delta = to - from;
+    let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+    x * x + y * y < 9.
 }
 
 fn unknown(id: u16) -> ! {
@@ -143,13 +178,8 @@ fn unknown(id: u16) -> ! {
 }
 
 impl Parameters {
-    /// A custom menu position leaves a choice field free to drag or double-click.
     /// Panics if two parameters have the same ID.
-    pub fn new(
-        catalog: &'static [Parameter],
-        choice_position: Option<ChoicePosition>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(catalog: &'static [Parameter], cx: &mut Context<Self>) -> Self {
         let mut values = Values::new();
         for p in catalog {
             assert!(
@@ -162,18 +192,26 @@ impl Parameters {
             catalog,
             values,
             automated: BTreeSet::new(),
+            notes: BTreeMap::new(),
+            stops: keys::Stops::new(catalog, cx),
+            whole: false,
+            wheel_units: Values::new(),
             edit: None,
             drag: None,
             choices: None,
             watching: false,
-            choice_position,
+            is_away: false,
             own_lists: &[],
             places: None,
+            is_framed: false,
+            is_off: false,
+            asked: RefCell::default(),
+            origin: Rc::default(),
             view: cx.weak_entity(),
         }
     }
 
-    fn parameter(&self, id: u16) -> &'static Parameter {
+    pub fn parameter(&self, id: u16) -> &'static Parameter {
         self.catalog
             .iter()
             .find(|p| p.id == id)
@@ -196,12 +234,8 @@ impl Parameters {
         let mut changed = self.automated != *automated;
         self.automated.clone_from(automated);
         for p in self.catalog {
-            if !self.held(p.id) {
-                changed |= self.put(
-                    p.id,
-                    p.clamp(values.get(&p.id).copied().unwrap_or(p.default)),
-                );
-            }
+            let value = p.clamp(values.get(&p.id).copied().unwrap_or(p.default));
+            changed |= self.receive(p.id, value);
         }
         changed
     }
@@ -210,19 +244,53 @@ impl Parameters {
     pub fn update_values(&mut self, values: &Values) -> bool {
         let mut changed = false;
         for (&id, &v) in values {
-            if !self.held(id)
-                && let Some(p) = self.catalog.iter().find(|p| p.id == id)
-            {
-                changed |= self.put(id, p.clamp(v));
+            if let Some(p) = self.catalog.iter().find(|p| p.id == id) {
+                changed |= self.receive(id, p.clamp(v));
             }
         }
         changed
+    }
+
+    fn receive(&mut self, id: u16, value: f64) -> bool {
+        if let Some(drag) = self.drag.as_mut().filter(|drag| drag.holds(id)) {
+            drag.song.insert(id, value);
+            return false;
+        }
+        if self.edit.as_ref().is_some_and(|edit| edit.id == id) {
+            return false;
+        }
+        self.put(id, value)
+    }
+
+    /// The device is switched off. One can still turn everything.
+    pub fn set_off(&mut self, is_off: bool) {
+        self.is_off = is_off;
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.is_off
+    }
+
+    /// Turn the ranges of this device in whole numbers.
+    pub fn set_whole(&mut self) {
+        self.whole = true;
+    }
+
+    fn rounded(&self, id: u16, value: f64) -> f64 {
+        if self.whole {
+            let p = self.parameter(id);
+            if matches!(p.kind, Kind::Range { .. }) {
+                return p.clamp(value.round());
+            }
+        }
+        value
     }
 
     fn put(&mut self, id: u16, v: f64) -> bool {
         if self.value(id) == v {
             return false;
         }
+        self.wheel_units.remove(&id);
         self.values.insert(id, v);
         true
     }
@@ -234,9 +302,33 @@ impl Parameters {
         cx.emit(Edit::Turn { values, finished });
         cx.notify();
     }
+    fn turn_once(&mut self, id: u16, value: f64, cx: &mut Context<Self>) {
+        let value = self.rounded(id, value);
+        if self.value(id) != value {
+            self.turn(vec![(id, value)], true, cx);
+        }
+    }
+
+    /// Several numbers as one finished step, such as a band that is added to a picture. Leaves out
+    /// what a hand holds and what stands there already. Panics for an unknown parameter ID.
+    pub fn set(&mut self, mut values: Changes, cx: &mut Context<Self>) {
+        for (id, value) in &mut values {
+            *value = self.rounded(*id, self.parameter(*id).clamp(*value));
+        }
+        values.retain(|&(id, value)| !self.held(id) && self.value(id) != value);
+        if !values.is_empty() {
+            self.turn(values, true, cx);
+        }
+    }
+
     fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
         for &id in &ids {
-            self.put(id, self.parameter(id).default);
+            let own = self.note(id).and_then(|note| note.usual);
+            let p = self.parameter(id);
+            self.put(
+                id,
+                self.rounded(id, own.map_or(p.default, |own| p.clamp(own))),
+            );
         }
         cx.emit(Edit::Reset(ids));
         cx.notify();
@@ -248,13 +340,13 @@ impl Parameters {
         }
         self.watching = true;
         cx.observe_window_activation(w, |p, w, cx| {
-            if !w.is_window_active() {
-                p.release(cx)
+            p.is_away = !w.is_window_active();
+            if p.is_away {
+                p.release(None, cx)
             }
         })
         .detach();
-        cx.on_release_in(w, |p, w, cx| p.cancel_edit(w, cx))
-            .detach();
+        cx.on_release_in(w, |p, w, cx| p.leave(w, cx)).detach();
     }
 
     fn active(&self, key: &str) -> bool {
@@ -264,17 +356,44 @@ impl Parameters {
     }
 
     fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.follow(Some(e), cx);
+    }
+
+    /// The picture below the hand has moved and the hand has not, as when what it pulls goes on
+    /// at the edge. The grip asks again what it stands for.
+    pub fn ask_grip(&mut self, cx: &mut Context<Self>) {
+        self.follow(None, cx);
+    }
+
+    fn follow(&mut self, e: Option<&MouseMoveEvent>, cx: &mut Context<Self>) {
         let Some(mut d) = self.drag.take() else {
             return;
         };
+        let again = MouseMoveEvent {
+            position: d.last,
+            ..MouseMoveEvent::default()
+        };
+        let is_again = e.is_none();
+        let e = e.unwrap_or(&again);
         let scale = if e.modifiers.shift { 0.1 } else { 1. };
         let delta = (e.position - d.last) * scale;
         d.last = e.position;
-        if delta != Pos::default() {
-            d.distance += delta;
-            let turns = (d.movement)(self, delta, d.distance, &d.turns);
+        d.distance += delta;
+        let near_start = d.ring_start.is_some_and(|start| near(start, e.position));
+        if (is_again || delta != Pos::default()) && !near_start {
+            let mut turns = (d.movement)(self, delta, d.distance, &d.turns);
+            for (id, value) in &mut turns {
+                *value = self.rounded(*id, *value);
+            }
             if turns.iter().any(|&(id, v)| self.value(id) != v) {
-                d.turns.clone_from(&turns);
+                for &(id, value) in &turns {
+                    d.song.entry(id).or_insert_with(|| self.value(id));
+                    if let Some(turn) = d.turns.iter_mut().find(|turn| turn.0 == id) {
+                        turn.1 = value;
+                    } else {
+                        d.turns.push((id, value));
+                    }
+                }
                 self.turn(turns, false, cx);
             }
         }
@@ -282,19 +401,41 @@ impl Parameters {
     }
 
     /// The owner must take and deliver the last preview before dropping the panel.
-    /// Dropping it alone loses the final edit.
+    /// Dropping it alone loses the final edit. `keep` is false when the device is gone.
     #[must_use]
-    pub fn finish(&mut self) -> Option<Edit> {
-        let d = self.drag.take()?;
-        (!d.turns.is_empty()).then_some(Edit::Turn {
-            values: d.turns,
-            finished: true,
+    pub fn finish(&mut self, keep: bool) -> Option<Edit> {
+        let values = self.drag.take()?.turns;
+        if values.is_empty() {
+            return None;
+        }
+        Some(if keep {
+            Edit::Turn {
+                values,
+                finished: true,
+            }
+        } else {
+            Edit::LetGo(values.into_iter().map(|(id, _)| id).collect())
         })
+    }
+
+    /// Where a place in the main window is in the panel, as it was drawn last.
+    pub fn inside(&self, place: Pos) -> Pos {
+        place - self.origin.get()
     }
 
     /// What a hand turns.
     pub fn in_hand(&self) -> Option<u16> {
         self.drag.as_ref().map(|drag| drag.id)
+    }
+
+    /// Whether a hand turns it, on its knob or with a grip.
+    pub fn holds(&self, id: u16) -> bool {
+        (self.drag.as_ref()).is_some_and(|drag| drag.id == id || drag.holds(id))
+    }
+
+    /// Whether a hand is on a grip in a picture, and not on a knob.
+    pub fn pulls(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.key.is_some())
     }
 
     /// Somebody else has taken away what a hand turns. Nothing more comes of it.
@@ -303,12 +444,63 @@ impl Parameters {
         cx.notify();
     }
 
-    fn release(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = &self.drag else { return };
-        if d.key.is_none() && d.turns.is_empty() && self.parameter(d.id).items().is_some() {
-            self.open_choices(d.id, cx);
+    /// Dismiss one gesture or editor at a time.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.has_menu() {
+            self.close_menu(cx);
+        } else if let Some(edit) = &self.edit {
+            edit.editor.field.update(cx, |_, cx| {
+                cx.emit(widgets::text_field::TextFieldEvent::Cancelled)
+            });
+        } else {
+            return self.give_up_pull(cx);
         }
-        if let Some(edit) = self.finish() {
+        true
+    }
+
+    /// Gives up the knob or grip in the hand and restores its values.
+    pub fn give_up_pull(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        self.cancel_pull(drag, cx);
+        true
+    }
+
+    fn cancel_pull(&mut self, drag: Drag, cx: &mut Context<Self>) {
+        let mut ids = Vec::new();
+        for (id, _) in drag.turns {
+            self.put(id, drag.song[&id]);
+            ids.push(id);
+        }
+        if !ids.is_empty() {
+            cx.emit(Edit::LetGo(ids));
+        }
+        cx.notify();
+    }
+
+    fn release(&mut self, up: Option<&MouseUpEvent>, cx: &mut Context<Self>) {
+        let Some(drag) = &self.drag else { return };
+        let id = drag.id;
+        if let Some(start) = drag.ring_start
+            && let Some(up) = up
+        {
+            if near(start, up.position) {
+                let drag = self.drag.take().expect("ring in hand");
+                self.cancel_pull(drag, cx);
+                self.open_choices(id, cx);
+                return;
+            }
+            self.moved(
+                &MouseMoveEvent {
+                    position: up.position,
+                    modifiers: up.modifiers,
+                    pressed_button: Some(MouseButton::Left),
+                },
+                cx,
+            );
+        }
+        if let Some(edit) = self.finish(true) {
             cx.emit(edit);
         }
         cx.notify();
@@ -319,8 +511,45 @@ impl Parameters {
             cx.emit(OwnList(id));
             return;
         }
-        let keys = MenuKeys::at(self.parameter(id).item(self.value(id)));
-        self.choices = Some(Choices { id, keys });
+        let field = self.places.as_ref().and_then(|places| {
+            let place = places.borrow().get(&id)?.bounds;
+            Some(place - self.origin.get())
+        });
+        self.choices = Some(Choices {
+            of: Of::Knob(id),
+            keys: MenuKeys::at(self.parameter(id).item(self.value(id))),
+            field,
+        });
+    }
+
+    /// Opens a list of the window's own at a field, whose place is that in the main window. It has
+    /// the same keys as the list of a parameter.
+    pub fn open_list(&mut self, field: Bounds<Pixels>, list: List, cx: &mut Context<Self>) {
+        self.choices = Some(Choices {
+            keys: MenuKeys::at(list.chosen.unwrap_or(0)),
+            of: Of::Own(list),
+            field: Some(field - self.origin.get()),
+        });
+        cx.notify();
+    }
+
+    /// Whether the list of this parameter is open.
+    fn lists(&self, id: u16) -> bool {
+        let of = self.choices.as_ref().map(|choices| &choices.of);
+        matches!(of, Some(Of::Knob(knob)) if *knob == id)
+    }
+
+    /// A line of the open list.
+    fn choose_line(&mut self, item: usize, cx: &mut Context<Self>) {
+        match self.choices.take().map(|choices| choices.of) {
+            Some(Of::Knob(id)) => self.choose(id, item, cx),
+            Some(Of::Own(list)) => {
+                // It can want to read these parameters.
+                cx.defer(move |cx| (list.choose)(item, cx));
+                cx.notify();
+            }
+            None => {}
+        }
     }
 
     /// For these choices the owner shows the list when [`OwnList`] comes, and calls
@@ -338,12 +567,21 @@ impl Parameters {
     /// Lies on something that turns this knob, and says where that is.
     pub fn place(&self, id: u16) -> Option<gpui::Canvas<()>> {
         let places = self.places.clone()?;
+        let parameter = self.parameter(id);
+        let turned = self.direction(id) < 0;
         let note = canvas(
             |_, _, _| (),
-            move |b: Bounds<Pixels>, (), w, _| {
+            move |bounds: Bounds<Pixels>, (), w, _| {
                 // It may be covered, or on a page that opens only now.
-                if w.content_mask().bounds.contains(&b.center()) {
-                    places.borrow_mut().insert(id, b);
+                if w.content_mask().bounds.contains(&bounds.center()) {
+                    places.borrow_mut().insert(
+                        id,
+                        Place {
+                            bounds,
+                            parameter,
+                            turned,
+                        },
+                    );
                 }
             },
         );
@@ -369,17 +607,35 @@ impl Parameters {
 
     /// Returns false if no list is open. Otherwise nobody else may get the key.
     pub fn menu_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let Some(Choices { id, keys }) = &self.choices else {
+        let Some(Choices { of, keys, field }) = &self.choices else {
             return false;
         };
-        let id = *id;
-        let count = self.items(id).len();
-        match keys.press_in_columns(event, &vec![true; count], columns(count), cx) {
-            Some(MenuKey::Choose(item)) => self.choose(id, item, cx),
+        let count = match of {
+            Of::Knob(id) => self.items(*id).len(),
+            Of::Own(list) => list.items.len(),
+        };
+        let pressed = match (field, self.lines(of)) {
+            (None, _) => {
+                let columns = columns(count);
+                keys.press_in_columns(event, &vec![true; count], columns, cx)
+            }
+            (_, Lines::Grid(rows)) => keys.press_in_grid(event, count, rows, cx),
+            _ => keys.press(event, &vec![true; count], cx),
+        };
+        match pressed {
+            Some(MenuKey::Choose(item)) => self.choose_line(item, cx),
             Some(MenuKey::Close) => self.close_menu(cx),
             None => cx.notify(),
         }
         true
+    }
+
+    fn lines(&self, of: &Of) -> Lines {
+        match of {
+            Of::Knob(id) => self.note(*id).map(|note| note.lines.clone()),
+            Of::Own(list) => Some(list.lines.clone()),
+        }
+        .unwrap_or_default()
     }
 
     /// What a choice offers, and nothing for the other kinds.
@@ -397,17 +653,24 @@ impl Parameters {
             .is_some_and(|d| ids.contains(&d.id) || ids.iter().any(|&id| d.holds(id)))
         {
             cx.notify();
-            return self.finish();
+            return self.finish(true);
         }
         let id = self.edit.as_ref()?.id;
         if !ids.contains(&id) {
             return None;
         }
         let e = self.edit.take()?;
-        let value = typed(self.parameter(id), e.editor.field.read(cx).text().trim());
+        let text = e.editor.field.read(cx).text().trim();
+        let value = if e.initial.as_deref() == Some(text) {
+            None
+        } else {
+            self.read_value(id, text)
+        };
         cx.notify();
         let value = value?;
-        self.put(id, value);
+        if !self.put(id, value) {
+            return None;
+        }
         Some(Edit::Turn {
             values: vec![(id, value)],
             finished: true,
@@ -425,11 +688,24 @@ impl Parameters {
     ) {
         self.watch(w, cx);
         let previous = w.focused(cx);
-        let editor = widgets::Editor::open(text, w, cx, accept, |p| p.edit = None);
+        // The text of a knob can be rounded, so accepting it unchanged must keep its value.
+        let initial = self.values.contains_key(&id).then(|| text.clone());
+        let editor = widgets::Editor::open(
+            text,
+            w,
+            cx,
+            move |p, input, cx| {
+                p.edit.as_ref().and_then(|e| e.initial.as_deref()) == Some(input)
+                    || accept(p, input, cx)
+            },
+            |p| p.edit = None,
+        );
         self.edit = Some(Editing {
             id,
             editor,
             previous,
+            initial,
+            at: None,
         });
     }
 
@@ -460,66 +736,110 @@ impl Parameters {
             return;
         }
         let p = self.parameter(id);
-        let dy = e.delta.pixel_delta(px(12.)).y;
+        let dy = crate::vertical_wheel(e.delta.pixel_delta(px(12.)), e.modifiers)
+            * self.direction(id) as f32;
         if dy == px(0.) || p.kind == Kind::Switch {
             return;
         }
         let value = self.value(id);
-        let next = if let Some(items) = p.items() {
-            let next = p.item(value) as f64 + f64::from(dy / px(1.)).signum();
-            p.value_of(next.clamp(0., (items.len() - 1) as f64) as usize)
+        if p.items().is_some() {
+            let next = item_beside(p, value, f64::from(dy / px(1.)).signum());
+            self.turn_once(id, next, cx);
+        } else if let Some(own) = self.note(id).and_then(|note| note.step) {
+            let step = if e.modifiers.shift {
+                own.fine
+            } else {
+                own.plain
+            };
+            self.turn_once(id, p.clamp(value + f64::from(dy / px(1.)) * step), cx);
         } else {
             let travel = px(if e.modifiers.shift { 6000. } else { 600. });
-            p.from_unit(p.to_unit(value) + f64::from(dy / travel))
-        };
-        if next != value {
-            self.turn(vec![(id, next)], true, cx);
+            let unit = self
+                .wheel_units
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| p.to_unit(value));
+            let unit = (unit + f64::from(dy / travel)).clamp(0., 1.);
+            self.turn_once(id, p.from_unit(unit), cx);
+            if self.whole {
+                self.wheel_units.insert(id, unit);
+            }
         }
     }
 
     fn tracker(&self) -> Option<gpui::Canvas<()>> {
         self.drag.as_ref()?;
-        let view = self.view.clone();
-        Some(
-            canvas(
-                |_, _, _| (),
-                move |_, (), window, _| {
-                    crate::follow_drag(window, move |event, _, cx| {
-                        let _ = view.update(cx, |p, cx| match event {
-                            Some(e) => p.moved(e, cx),
-                            None => p.release(cx),
-                        });
-                    });
-                },
-            )
-            .absolute(),
-        )
+        let moved = self.listener(|p, event: &Option<MouseMoveEvent>, _, cx| match event {
+            Some(event) => p.moved(event, cx),
+            None => p.release(None, cx),
+        });
+        // Where it ends can be further than the last movement.
+        let released = self.listener(|p, event: &MouseUpEvent, _, cx| p.release(Some(event), cx));
+        let follow = move |_, (), w: &mut Window, _: &mut App| {
+            let moved = move |event: Option<&MouseMoveEvent>, w: &mut Window, cx: &mut App| {
+                moved(&event.cloned(), w, cx);
+            };
+            widgets::follow_hand(w, moved, released);
+        };
+        Some(canvas(|_, _, _| (), follow).absolute())
     }
 
+    /// The field for this number, while somebody types there. Whoever draws the number asks in each
+    /// picture, because that says where the field can be.
     pub fn editor(&self, id: u16) -> Option<Div> {
-        let e = self.edit.as_ref().filter(|e| e.id == id)?;
-        Some(
-            div()
-                .w_full()
-                .h(px(26.))
-                .text_color(theme::text())
-                .on_mouse_down_out(self.listener(move |_, _, w, cx| {
-                    // Capture runs before the tab press. Wait for its subscriber too,
-                    // so the owner can finish fields that disappear.
-                    cx.defer_in(w, move |_, w, cx| {
-                        cx.defer_in(w, move |p, w, cx| {
-                            if p.edit.as_ref().is_some_and(|e| e.id == id) {
-                                p.cancel_edit(w, cx);
-                                cx.notify();
-                            }
-                        })
-                    });
-                }))
-                .child(e.editor.field.clone()),
-        )
+        if !self.is_asked() {
+            self.stops.fields.borrow_mut().insert(id);
+        }
+        let e = self.edit.as_ref()?;
+        (e.id == id && e.at.is_none()).then(|| self.editor_of(e))
     }
 
-    fn dot(&self, id: u16) -> Option<Div> {
+    /// Below a grip whose number is not seen now, or above it at the lower edge. The grip and its name
+    /// stay in sight.
+    fn floating_editor(&self, extent: gpui::Size<Pixels>) -> Option<Div> {
+        const WIDTH: Pixels = px(100.);
+        const HEIGHT: Pixels = px(26.);
+        const EDGE: Pixels = px(6.);
+        // Half a grip, and the gap that a list has.
+        const AWAY: Pixels = px(12. + 4.);
+        let e = self.edit.as_ref()?;
+        let at = e.at?;
+        let right = (extent.width - WIDTH - EDGE).max(EDGE);
+        let x = (at.x - WIDTH * 0.5).clamp(EDGE, right);
+        let below = at.y + AWAY;
+        let y = if below + HEIGHT + EDGE <= extent.height {
+            below
+        } else {
+            (at.y - AWAY - HEIGHT).max(EDGE)
+        };
+        let field = div().absolute().left(x).top(y).w(WIDTH).h(HEIGHT);
+        Some(field.occlude().child(self.editor_of(e)))
+    }
+
+    fn editor_of(&self, e: &Editing) -> Div {
+        let id = e.id;
+        div()
+            .w_full()
+            .h(px(26.))
+            .debug_selector(move || format!("field-{id}"))
+            .text_color(theme::text())
+            .on_mouse_down_out(self.listener(move |_, _, w, cx| {
+                // Capture runs before the tab press. Wait for its subscriber too,
+                // so the owner can finish fields that disappear.
+                cx.defer_in(w, move |_, w, cx| {
+                    cx.defer_in(w, move |p, w, cx| {
+                        if p.edit.as_ref().is_some_and(|e| e.id == id) {
+                            p.cancel_edit(w, cx);
+                            cx.notify();
+                        }
+                    })
+                });
+            }))
+            .child(e.editor.field.clone())
+    }
+
+    /// The automation mark, with the default color.
+    pub fn dot(&self, id: u16) -> Option<Div> {
         let dot = div().size(px(5.)).rounded_full().bg(theme::cycle());
         self.automated.contains(&id).then_some(dot)
     }
@@ -536,6 +856,17 @@ pub use controls::{Handle, area, around, button, centered, circle, ring};
 mod envelope;
 pub use envelope::EnvelopeKnobs;
 pub use moss_sound_kit::envelope_level;
+
+mod hands;
+
+mod keys;
+pub use keys::Press;
+
+mod notes;
+pub use notes::{Note, OwnStep};
+
+mod text;
+pub use text::{ms, read_ms, value_of};
 
 #[cfg(test)]
 mod tests;

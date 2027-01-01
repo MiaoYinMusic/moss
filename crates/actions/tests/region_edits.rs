@@ -3,7 +3,7 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_model::{Automated, TICKS_PER_QUARTER as BEAT};
+use moss_project_model::{Automated, FlexPoint, TICKS_PER_QUARTER as BEAT};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -54,9 +54,12 @@ fn click_file(r: &Rig, name: &str, hits: &[usize]) -> std::path::PathBuf {
     path
 }
 fn audio() -> (ActionRunner, Rig) {
-    let mut r = Rig::new("Anna");
+    let r = Rig::new("Anna");
     let path = click_file(&r, "Hits.wav", &[360, 30500, 61500, 98600]);
-    r.import_audio(&path, None, 0).unwrap();
+    analyzed_audio(r, &path)
+}
+fn analyzed_audio(mut r: Rig, path: &std::path::Path) -> (ActionRunner, Rig) {
+    r.import_audio(path, None, 0).unwrap();
     r.until("analysis", |s| {
         s.project().clips().any(|c| {
             s.analysis(s.project().recording(c.source).unwrap().file)
@@ -66,6 +69,26 @@ fn audio() -> (ActionRunner, Rig) {
     let mut d = ActionRunner::new("Agent");
     d.look(&r, &Pointing::default());
     (d, r)
+}
+fn many_hits() -> (ActionRunner, Rig, Vec<i64>) {
+    let r = Rig::new("Anna");
+    let spacing = 4_800i64;
+    let frames: Vec<_> = (1..=101).map(|hit| hit * spacing).collect();
+    let mut samples = vec![0.0f32; 102 * spacing as usize];
+    for &frame in &frames {
+        samples[frame as usize] = 0.8;
+    }
+    let path = r.folder().join("Many Hits.wav");
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48_000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
+    let (d, r) = analyzed_audio(r, &path);
+    (d, r, frames)
 }
 /// Parallel recordings of one pass, as one import of several files.
 fn microphones(hits: &[&[usize]]) -> (ActionRunner, Rig) {
@@ -274,6 +297,77 @@ fn flex_hit_keeps_neighbours_and_can_be_moved_or_deleted_by_frame() {
         &["r1"],
     );
 }
+
+#[test]
+fn flex_hit_pages_continue_without_markers() {
+    let (mut d, mut r, frames) = many_hits();
+    let first = d
+        .read(
+            &mut r,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1"}),
+        )
+        .unwrap();
+    assert_eq!(first["items"], json!([]));
+    assert_eq!(first["hits"].as_array().unwrap().len(), 100);
+    assert_eq!(first["more"], 0);
+    assert_eq!(first["more_hits"], 1);
+    assert_eq!(first["skip"], 100);
+
+    let last = d
+        .read(
+            &mut r,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1","skip":first["skip"]}),
+        )
+        .unwrap();
+    assert_eq!(last["items"], json!([]));
+    assert_eq!(last["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(last["hits"][0]["hit"], 101);
+    assert_eq!(last["hits"][0]["frame"], frames[100]);
+    assert_eq!(last["more"], 0);
+    assert_eq!(last["more_hits"], 0);
+    assert!(last.get("skip").is_none());
+}
+
+#[test]
+fn flex_shares_the_offset_when_either_list_ends() {
+    let (mut d, mut r, frames) = many_hits();
+    let clip = r.project().clips().next().unwrap().id;
+    let points: Vec<_> = std::iter::once(0)
+        .chain(frames.iter().copied())
+        .map(|frame| FlexPoint::new(frame, frame))
+        .collect();
+    r.edit(|e| e.flex(clip, &points, "Add Flex Markers"))
+        .unwrap();
+
+    let q = json!({"kind":"flex","region":"r1"});
+    let first = d.read(&mut r, &Pointing::default(), q.clone()).unwrap();
+    assert_eq!(first["more"], 2);
+    assert_eq!(first["more_hits"], 1);
+    assert_eq!(first["skip"], 100);
+
+    let markers = d
+        .read(
+            &mut r,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1","skip":1}),
+        )
+        .unwrap();
+    assert_eq!(markers["hits"].as_array().unwrap().len(), 100);
+    assert_eq!(markers["more"], 1);
+    assert_eq!(markers["more_hits"], 0);
+    assert_eq!(markers["skip"], 101);
+
+    r.edit(|e| e.delete_flex_markers(clip, &[0, frames[0]]))
+        .unwrap();
+    let hits = d.read(&mut r, &Pointing::default(), q).unwrap();
+    assert_eq!(hits["items"].as_array().unwrap().len(), 100);
+    assert_eq!(hits["more"], 0);
+    assert_eq!(hits["more_hits"], 1);
+    assert_eq!(hits["skip"], 100);
+}
+
 #[test]
 fn cut_join_and_shorten_only_selected_pitches() {
     let (mut d, mut r) = keys();
@@ -739,6 +833,157 @@ fn repeated_paste_counts_one_pass_and_loop_ends_stop_at_the_next_region() {
     .unwrap();
     assert_eq!(a[1]["loop_until"]["r1"], "5");
     assert_eq!(a[3]["at"], json!(["2", "3"]));
+}
+
+#[test]
+fn setting_many_regions_refreshes_once_and_one_undo_restores_them() {
+    use moss_project_model::{FileHash, LOOP_REFRESHES, Loop, NewRecording, TrackKind};
+
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"copy_regions","regions":"r1","to":"4","times":62,"every":"3 bars","alias":true}]),
+    )
+    .unwrap();
+    r.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+        let recording = NewRecording {
+            file: FileHash([1; 32]),
+            frames: 48_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        e.add_recording(track, recording, 0, 0, "Voice")
+    })
+    .unwrap();
+    let before = r.project().clone();
+    assert_eq!(before.clips().len(), 64);
+
+    for settings in [
+        json!({"name":"Verse"}),
+        json!({"mute":true}),
+        json!({"loop_until":"next"}),
+        json!({"gain_db":-3}),
+        json!({"name":"Verse","mute":true,"loop_until":"next","gain_db":-3}),
+    ] {
+        let mut action = settings.clone();
+        action["do"] = json!("set_region");
+        action["regions"] = json!("all");
+        let req =
+            serde_json::from_value(json!({"label":"Set regions","actions":[action]})).unwrap();
+        LOOP_REFRESHES.set(0);
+        let Outcome::Done(answer) = d.perform(&mut r, &Pointing::default(), &req).unwrap() else {
+            panic!("simple settings do not require analysis");
+        };
+        assert_eq!(LOOP_REFRESHES.get(), 1, "{settings}");
+        let done = &answer["done"][0];
+        assert_eq!(done["regions"].as_array().unwrap().len(), 64);
+        assert!(done.get("left_out").is_none());
+        if settings.get("gain_db").is_some() {
+            assert_eq!(
+                done["gain_not_heard"]["regions"].as_array().unwrap().len(),
+                63
+            );
+        }
+        for c in r.project().clips() {
+            let old = before.clip(c.id).unwrap();
+            assert_eq!(
+                c.name.as_str(),
+                settings["name"].as_str().unwrap_or(&old.name)
+            );
+            assert_eq!(c.muted, settings["mute"].as_bool().unwrap_or(old.muted));
+            assert_eq!(
+                c.gain_db,
+                settings["gain_db"].as_f64().unwrap_or(old.gain_db)
+            );
+            let looped = settings
+                .get("loop_until")
+                .map_or(old.looped, |_| Loop::UntilNext);
+            assert_eq!(c.looped, looped);
+            if looped == Loop::UntilNext && c.kind == TrackKind::Instrument {
+                assert!(!c.is_open_ended);
+            }
+        }
+        d.undo(&mut r, answer["step"].as_u64().unwrap()).unwrap();
+        assert_eq!(r.project(), &before);
+    }
+}
+
+#[test]
+fn bulk_loop_settings_leave_out_whole_regions_in_order() {
+    use moss_project_model::LOOP_REFRESHES;
+
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_region","track":"Keys","at":"2","length":"1 bar","name":"Second"},
+            {"do":"add_region","track":"Keys","at":"5","length":"2 bars","name":"Third"},
+            {"do":"add_region","track":"Keys","at":"6","length":"1 bar","name":"Fourth"},
+            {"do":"add_region","track":"Keys","at":"8","length":"2 bars","name":"Fifth"}
+        ]),
+    )
+    .unwrap();
+    let before = r.project().clone();
+    let no_room = "no room to loop. Move the next region or shorten this one";
+    let too_early = "choose a loop end after the region";
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":["r2","r3"],"loop_until":"9","name":"Loop"}),
+        &["r3", no_room],
+    );
+    refused(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":"r5","loop_until":"9"}),
+        &["r5", too_early],
+    );
+
+    LOOP_REFRESHES.set(0);
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"set_region","regions":"all","loop_until":"9","name":"Loop","mute":true}]),
+    )
+    .unwrap();
+    assert_eq!(LOOP_REFRESHES.get(), 1);
+    assert_eq!(done[0]["regions"], json!(["r2", "r4"]));
+    assert_eq!(done[0]["loop_until"], json!({"r2":"5","r4":"8"}));
+    assert_eq!(
+        done[0]["left_out"],
+        json!([
+            {"region":"r1","name":"Keys","reason":no_room,"owner":null},
+            {"region":"r3","name":"Third","reason":no_room,"owner":null},
+            {"region":"r5","name":"Fifth","reason":too_early,"owner":null}
+        ])
+    );
+    for c in r.project().clips() {
+        let old = before.clip(c.id).unwrap();
+        if ["Second", "Fourth"].contains(&old.name.as_str()) {
+            assert_eq!(c.name, "Loop");
+            assert!(c.muted);
+        } else {
+            assert_eq!(c, old);
+        }
+    }
+
+    let before = r.project().clone();
+    LOOP_REFRESHES.set(0);
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"set_region","regions":{"from":"8","to":"9"},"loop_until":"9","name":"Loop"}]),
+    )
+    .unwrap();
+    assert_eq!(LOOP_REFRESHES.get(), 0);
+    assert_eq!(done[0]["regions"], json!([]));
+    assert_eq!(done[0]["left_out"][0]["region"], "r5");
+    assert_eq!(done[0]["left_out"][0]["reason"], too_early);
+    assert_eq!(r.project(), &before);
 }
 
 #[test]

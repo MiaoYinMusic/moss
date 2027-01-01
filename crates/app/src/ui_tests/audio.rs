@@ -497,6 +497,144 @@ fn either_upper_corner_resizes_the_centred_crossing(cx: &mut TestAppContext) {
     }
 }
 
+fn hold_crossfade_corner(r: &mut Rig, owner: ClipId, side: Ticks) -> Point<Pixels> {
+    let [from, to] = [32 * T, BAR / 2].map(|dt| r.at(BAR + side * dt, 0) - point(px(0.), px(35.)));
+    r.drag_moves(from, to, Modifiers::default());
+    assert_eq!(
+        r.timeline(|t| t.preview.get(owner).unwrap().fade_out_ms),
+        2000.
+    );
+    to
+}
+
+fn fade_and_steps(r: &Rig, owner: ClipId) -> (f64, usize) {
+    r.cx.read(|cx| {
+        let w = r.document.read(cx);
+        let length = w.project().clip(owner).unwrap().fade_out_ms;
+        (length, w.session().history().len())
+    })
+}
+
+#[gpui::test]
+fn moving_the_incoming_region_while_held_keeps_the_original_fade(cx: &mut TestAppContext) {
+    let (mut r, a, b) = crossed(cx);
+    let to = hold_crossfade_corner(&mut r, a, 1);
+    let (track, _) = r.clip(b);
+    stacks::ben_edits(&mut r, |e| {
+        e.move_clips(&[ClipTarget {
+            clip: b,
+            track,
+            start: 2 * BAR,
+        }])
+        .unwrap();
+    });
+    assert_eq!(r.clip(b), (track, 2 * BAR));
+    let cancelled = r.timeline(|t| t.preview.is_empty() && t.gesture.is_none());
+    let (_, steps) = fade_and_steps(&r, a);
+    r.lift(to);
+    assert_eq!(fade_and_steps(&r, a), (1000., steps));
+    assert!(cancelled);
+}
+
+#[gpui::test]
+fn a_new_neighbour_cannot_take_over_a_crossfade_in_the_hand(cx: &mut TestAppContext) {
+    let (mut r, a, b) = crossed(cx);
+    let to = hold_crossfade_corner(&mut r, a, -1);
+    let (track, _) = r.clip(b);
+    stacks::ben_edits(&mut r, |e| {
+        let target = ClipTarget {
+            clip: b,
+            track,
+            start: 2 * BAR,
+        };
+        e.move_clips(&[target]).unwrap();
+        e.copy_clips(
+            &[ClipTarget {
+                start: BAR,
+                ..target
+            }],
+            false,
+        )
+        .unwrap();
+    });
+    assert_eq!(r.clip(b), (track, 2 * BAR));
+    assert!(r.project(|p| {
+        let owner = p.clip(a).unwrap();
+        p.clips_on(track)
+            .any(|c| c.start == BAR && p.crossfade_ms(owner, c).is_some())
+    }));
+    let cancelled = r.timeline(|t| t.preview.is_empty() && t.gesture.is_none());
+    let (_, steps) = fade_and_steps(&r, a);
+    r.lift(to);
+    assert_eq!(fade_and_steps(&r, a), (1000., steps));
+    assert!(cancelled);
+}
+
+#[gpui::test]
+fn covering_the_held_crossfade_corner_keeps_the_original_fade(cx: &mut TestAppContext) {
+    let (mut r, a, b) = crossed(cx);
+    let to = hold_crossfade_corner(&mut r, a, 1);
+    let (track, _) = r.clip(b);
+    stacks::ben_edits(&mut r, |e| {
+        e.copy_clips(
+            &[ClipTarget {
+                clip: b,
+                track,
+                start: BAR,
+            }],
+            false,
+        )
+        .unwrap();
+    });
+    assert_eq!(r.clip(b), (track, BAR));
+    assert!(r.project(|p| {
+        let top = p
+            .clips_on(track)
+            .filter(|c| c.start == BAR)
+            .max_by_key(|c| c.height())
+            .unwrap();
+        top.id != b && p.crossfade_ms(p.clip(a).unwrap(), top).is_some()
+    }));
+    let cancelled = r.timeline(|t| t.preview.is_empty() && t.gesture.is_none());
+    let (_, steps) = fade_and_steps(&r, a);
+    r.lift(to);
+    assert_eq!(fade_and_steps(&r, a), (1000., steps));
+    assert!(cancelled);
+}
+
+#[gpui::test]
+fn release_checks_the_crossfade_before_the_mute_reaches_the_preview(cx: &mut TestAppContext) {
+    let (mut r, a, b) = crossed(cx);
+    let to = hold_crossfade_corner(&mut r, a, -1);
+    let steps = r.cx.update(|_, cx| {
+        let steps = r.document.update(cx, |w, cx| {
+            w.edit(cx, |e| e.mute_clips(&[b], true)).unwrap();
+            w.session().history().len()
+        });
+        r.timeline.update(cx, |t, cx| {
+            assert_eq!(t.preview.get(a).unwrap().fade_out_ms, 2000.);
+            t.released(cx);
+        });
+        steps
+    });
+    r.lift(to);
+    assert!(r.project(|p| p.clip(b).unwrap().muted));
+    assert_eq!(fade_and_steps(&r, a), (1000., steps));
+}
+
+#[gpui::test]
+fn a_crossfade_at_zero_in_the_preview_can_still_be_removed(cx: &mut TestAppContext) {
+    let (mut r, a, b) = crossed(cx);
+    hold_crossfade_corner(&mut r, a, 1);
+    let to = r.at(BAR / 2, 0) - point(px(0.), px(35.));
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.timeline(|t| t.preview.get(a).unwrap().fade_out_ms), 0.);
+    stacks::ben_edits(&mut r, |e| e.set_clip_gain(&[b], -3.).unwrap());
+    assert_eq!(r.timeline(|t| t.preview.get(a).unwrap().fade_out_ms), 0.);
+    r.lift(to);
+    assert_eq!(r.project(|p| p.clip(a).unwrap().fade_out_ms), 0.);
+}
+
 #[gpui::test]
 fn a_full_length_fade_leaves_the_region_menu_on_the_title_and_body(cx: &mut TestAppContext) {
     let (mut r, a) = drums(cx);

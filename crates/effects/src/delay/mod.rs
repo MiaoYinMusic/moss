@@ -160,6 +160,8 @@ pub(super) struct Delay {
     /// The loudest sample of the input in this cell so far.
     peak: f32,
     ducked: Slope,
+    /// What a window sees of the part that has just run: the echoes alone.
+    wet: [[f32; 2]; CELL],
 }
 
 impl Delay {
@@ -198,6 +200,7 @@ impl Delay {
             counted_to: 0,
             peak: 0.,
             ducked: Slope::still(1.),
+            wet: [[0.; 2]; CELL],
         }
     }
 
@@ -380,9 +383,11 @@ impl Dsp for Delay {
                 self.peak = self.peak.max(crate::peak(l)).max(crate::peak(r));
             }
             // The last frame of a cell is the end of its lines.
-            for (frame, (l, r)) in (self.done + 1..).zip(l.iter_mut().zip(r)) {
-                let y = self.frame(frame as f64, [f64::from(*l), f64::from(*r)]);
+            for (i, (l, r)) in l.iter_mut().zip(r).enumerate() {
+                let x = [f64::from(*l), f64::from(*r)];
+                let (y, wet) = self.frame((self.done + 1 + i) as f64, x);
                 [*l, *r] = y.map(|y| y as f32);
+                self.wet[at + i] = wet.map(|wet| wet as f32);
             }
             self.done += to - at;
             at = to;
@@ -438,11 +443,16 @@ impl Dsp for Delay {
     fn is_held(&self) -> bool {
         self.hold == Hold::On
     }
+
+    fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> [f32; 2] {
+        self.wet[i]
+    }
 }
 
 impl Delay {
+    /// What comes out, and the echoes in it.
     #[inline(always)]
-    fn frame(&mut self, frame: f64, x: Frame) -> Frame {
+    fn frame(&mut self, frame: f64, x: Frame) -> (Frame, Frame) {
         let [feedback, ping_pong, dry, wet, low, high, width, input, hold] =
             self.levels.slopes.map(|slope| slope.at(frame));
         let mut heard = self.read(frame);
@@ -488,10 +498,8 @@ impl Delay {
 
         let wet = wet * self.ducked.at(frame);
         let side = 0.5 * (1. - width) * (heard[1] - heard[0]);
-        [
-            x[0] * dry + (heard[0] + side) * wet,
-            x[1] * dry + (heard[1] - side) * wet,
-        ]
+        let wet = [(heard[0] + side) * wet, (heard[1] - side) * wet];
+        ([0, 1].map(|i| x[i] * dry + wet[i]), wet)
     }
 
     /// What the heads read, clear or washed.

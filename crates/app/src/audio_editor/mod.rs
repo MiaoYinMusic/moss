@@ -155,19 +155,30 @@ impl AudioRegion {
         &all[start.min(end)..end]
     }
 
-    /// The hits that are heard in this part of the region.
-    fn hits(
-        &self,
-        map: &FlexMap,
+    /// The hits that are heard in this part of the region, on the same side of a cut as for
+    /// quantizing. A marker on an attack is its place: up to 0.2.14, Moss has put it on the loudest
+    /// moment.
+    fn hits<'a>(
+        &'a self,
+        map: &'a FlexMap,
         part: (f64, f64),
-    ) -> impl DoubleEndedIterator<Item = i64> + use<'_> {
+    ) -> impl DoubleEndedIterator<Item = i64> + use<'a> {
         let analysis = self.analysis.as_ref();
         let all = analysis.map_or(&[][..], |analysis| &analysis.transients);
         let (from, to) = self.inside(part);
         let (from, to) = (map.frame_at(from), map.frame_at(to));
-        let start = all.partition_point(|hit| hit.frame as f64 <= from);
+        let start = all.partition_point(|hit| hit.loudest as f64 <= from);
         let end = all.partition_point(|hit| (hit.frame as f64) < to);
-        all[start.min(end)..end].iter().map(|hit| hit.frame as i64)
+        let (first, last) = self.whole();
+        let edges = [first, last].map(|edge| map.frame_at(edge).round() as i64);
+        let places = all[start.min(end)..end].iter().map(move |hit| {
+            let place = hit.place_between(&edges);
+            let points = map.points();
+            let next = points.get(points.partition_point(|point| point.frame < place));
+            let marker = next.filter(|point| point.frame <= hit.loudest as i64);
+            marker.map_or(place, |point| point.frame)
+        });
+        places.filter(move |&place| from < place as f64 && (place as f64) < to)
     }
 
     fn inside(&self, (from, to): (f64, f64)) -> (f64, f64) {
@@ -223,8 +234,6 @@ struct Held {
     is_new: bool,
     /// When it was heard before.
     tick: f64,
-    /// See [`Grid::goes_aside`].
-    was_aside: bool,
     /// Where it can go between its neighbours.
     room: Option<(i64, i64)>,
     /// All markers of the recording, as they are now.
@@ -240,13 +249,53 @@ impl Held {
 
 enum Drag {
     Seek(Ticks),
-    Marker(Held),
+    Marker(Held, DragTime),
     Zoom,
     /// In the ruler. The release goes to `at`, and `view` is the one from before.
     RulerZoom {
         at: Ticks,
         view: Viewport,
     },
+}
+
+struct DragTime {
+    pressed_tick: f64,
+    pointer_tick: f64,
+    scale: f64,
+    modifiers: Modifiers,
+    was_aside: bool,
+}
+
+impl DragTime {
+    fn new(editor: &AudioEditor, at: Pt, modifiers: Modifiers) -> Self {
+        let tick = editor.tick(at.x);
+        Self {
+            pressed_tick: tick,
+            pointer_tick: tick,
+            scale: editor.viewport.ticks_per_px(),
+            modifiers,
+            was_aside: false,
+        }
+    }
+
+    fn view_changed(&self, editor: &AudioEditor, at: Pt) -> bool {
+        self.pointer_tick != editor.tick(at.x) || self.scale != editor.viewport.ticks_per_px()
+    }
+
+    fn move_to(
+        &mut self,
+        editor: &AudioEditor,
+        at: Pt,
+        dx: f32,
+        modifiers: Modifiers,
+    ) -> (f64, bool) {
+        self.pointer_tick = editor.tick(at.x);
+        self.scale = editor.viewport.ticks_per_px();
+        self.modifiers = modifiers;
+        let way = self.pointer_tick - self.pressed_tick;
+        let is_aside = editor.grid.goes_aside(dx, modifiers, &mut self.was_aside);
+        (way, is_aside)
+    }
 }
 
 struct Gesture {
@@ -377,7 +426,7 @@ impl AudioEditor {
             (self.gesture).take_if(|g| matches!(g.drag, Drag::Zoom | Drag::RulerZoom { .. }));
         }
         // What is being dragged may be gone, or somebody else may have moved it.
-        if let Some(Drag::Marker(held)) = self.gesture.as_ref().map(|g| &g.drag) {
+        if let Some(Drag::Marker(held, _)) = self.gesture.as_ref().map(|g| &g.drag) {
             let again = self.region(held.clip).and_then(|region| {
                 let markers = (region.flex.points().iter())
                     .filter(|p| held.points.iter().any(|h| h.frame == p.frame));
@@ -389,7 +438,7 @@ impl AudioEditor {
             match again {
                 Some((map, tick)) => {
                     if let Some(Gesture {
-                        drag: Drag::Marker(held),
+                        drag: Drag::Marker(held, _),
                         ..
                     }) = &mut self.gesture
                     {
@@ -408,7 +457,7 @@ impl AudioEditor {
 
     /// Whether ⌫ means this marker, and not the selected regions.
     fn can_delete(&self, (clip, frame): (ClipId, i64)) -> bool {
-        if let Some(Drag::Marker(held)) = self.gesture.as_ref().map(|g| &g.drag)
+        if let Some(Drag::Marker(held, _)) = self.gesture.as_ref().map(|g| &g.drag)
             && (held.clip, held.frame) == (clip, frame)
         {
             // It may not be in the project yet.
@@ -471,7 +520,7 @@ impl AudioEditor {
     /// The markers as they are heard, with those that are being dragged.
     fn map(&self, region: &AudioRegion) -> FlexMap {
         match self.gesture.as_ref().map(|g| &g.drag) {
-            Some(Drag::Marker(held)) if held.clip == region.clip.id => held.map.clone(),
+            Some(Drag::Marker(held, _)) if held.clip == region.clip.id => held.map.clone(),
             _ if self.flex_is_on() => region.flex.clone(),
             _ => FlexMap::default(),
         }
@@ -505,6 +554,7 @@ impl AudioEditor {
             self.fit();
         }
         self.viewport.clamp(extent);
+        self.follow_pointer();
     }
 
     /// Shows what is selected, or everything.
@@ -619,7 +669,6 @@ impl AudioEditor {
             frame,
             is_new: there.is_none(),
             tick: region.tick_of(map, frame),
-            was_aside: false,
             room: flex_room(frame, before, after),
             map: map.with(region.edges, &points)?,
             points,
@@ -627,6 +676,41 @@ impl AudioEditor {
     }
 
     // ---- the pointer -------------------------------------------------------
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gesture.is_some() || self.pitch.drag.is_some() {
+            return;
+        }
+        let lane = self.areas.lane;
+        if let Some(region) = self.pitch_region().filter(|_| self.pitch_mode()) {
+            let x = self.x((region.clip.start as f64 + region.clip.end() as f64) / 2.0);
+            let note = region
+                .notes()
+                .find(|note| self.pitch.selected.contains(&note.from));
+            let at = note.map_or(point(x, lane.center().y), |note| {
+                self.bar(region, note, 0).center()
+            });
+            let at = crate::app_menu::menu_position(at, self.waves());
+            cx.emit(OpenMenu {
+                popup: Popup::Pitch,
+                at,
+            });
+            return;
+        }
+        let marker = self.marker.filter(|(clip, _)| self.is_selected(*clip));
+        let region = marker
+            .and_then(|(clip, _)| self.region(clip))
+            .or_else(|| self.selected_regions().next())
+            .or_else(|| self.regions().first());
+        let Some(region) = region else { return };
+        let x = match marker {
+            Some((_, frame)) => self.x(region.tick_of(&region.flex, frame)),
+            None => self.x((region.clip.start as f64 + region.clip.end() as f64) / 2.0),
+        };
+        let at = crate::app_menu::menu_position(point(x, lane.center().y), lane);
+        self.show_region_menu(region.clip.id, marker, None, at, window, cx);
+    }
 
     /// As in the tracks area.
     pub fn press_for_menu(
@@ -649,6 +733,19 @@ impl AudioEditor {
         let clip = region.clip.id;
         let marker = self.marker_at(region, at).map(|frame| (clip, frame));
         let hit = self.hit_at(region, at).map(|frame| (clip, frame));
+        self.show_region_menu(clip, marker, hit, at, window, cx);
+        true
+    }
+
+    fn show_region_menu(
+        &mut self,
+        clip: ClipId,
+        marker: Option<(ClipId, i64)>,
+        hit: Option<(ClipId, i64)>,
+        at: Pt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus.focus(window, cx);
         self.marker = marker;
         if !self.is_selected(clip) {
@@ -660,7 +757,6 @@ impl AudioEditor {
         let popup = Popup::Audio { marker, hit };
         cx.emit(OpenMenu { popup, at });
         cx.notify();
-        true
     }
 
     fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
@@ -698,10 +794,10 @@ impl AudioEditor {
             if is_first {
                 self.first_click = marker;
             }
-            if m.shift || !self.is_selected(clip) {
+            let extend = widgets::adds_to_selection(m);
+            if extend || !self.is_selected(clip) {
                 // The first press only says which region is meant.
                 self.marker = None;
-                let extend = m.shift;
                 return cx.emit(AudioEvent::Select { clip, extend });
             }
             if let (Some((clip, frame)), false) = (marker, is_first)
@@ -716,7 +812,7 @@ impl AudioEditor {
                 let extend = false;
                 return cx.emit(AudioEvent::Select { clip, extend });
             }
-            held.map(Drag::Marker)
+            held.map(|held| Drag::Marker(held, DragTime::new(self, p, m)))
         } else {
             self.marker = None;
             None
@@ -746,7 +842,8 @@ impl AudioEditor {
     fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.pitch.drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
-                self.pitch_move(event, cx)
+                self.pitch_move(event.position, event.modifiers);
+                cx.notify();
             } else {
                 self.release(cx)
             }
@@ -770,40 +867,64 @@ impl AudioEditor {
         gesture.moved |= (p - gesture.pressed).magnitude() > 3.0;
         match &mut gesture.drag {
             Drag::Seek(tick) => *tick = self.seek(p, m).unwrap_or(*tick),
-            Drag::Marker(held) if gesture.moved => self.drag_marker(held, gesture.pressed, p, m),
+            Drag::Marker(held, time) if gesture.moved => {
+                self.drag_marker(held, time, gesture.pressed, p, m);
+            }
             Drag::RulerZoom { view, .. } => {
                 let x = (gesture.pressed.x - self.areas.lane.left()).into();
                 let way = (p.y - gesture.pressed.y).into();
                 self.viewport = view.zoomed_by_drag(x, way, self.extent());
             }
-            Drag::Marker(_) | Drag::Zoom => {}
+            Drag::Marker(..) | Drag::Zoom => {}
         }
         self.gesture = Some(gesture);
         cx.notify();
     }
 
-    fn drag_marker(&self, held: &mut Held, from: Pt, to: Pt, modifiers: Modifiers) {
+    fn drag_marker(&self, held: &mut Held, time: &mut DragTime, from: Pt, to: Pt, m: Modifiers) {
+        let (delta, is_aside) = time.move_to(self, to, (to.x - from.x).into(), m);
         let (Some(c), Some(region), Some((low, high))) =
             (&self.content, self.region(held.clip), held.room)
         else {
             return;
         };
-        let way = (to.x - from.x).into();
-        let heard_at = if (self.grid).goes_aside(way, modifiers, &mut held.was_aside) {
-            let wanted = held.tick + self.tick(to.x) - self.tick(from.x);
-            let scale = self.viewport.ticks_per_px();
-            let tick = self.grid.snap(wanted, &c.bars, scale, modifiers);
+        let heard_at = if is_aside {
+            let wanted = held.tick + delta;
+            let tick = self.grid.snap(wanted, &c.bars, time.scale, m);
             let heard_at = region.heard_at(tick as f64).round() as i64;
             heard_at.clamp(low, high)
         } else {
             region.flex.heard_at(held.frame as f64).round() as i64
         };
+        if heard_at == held.heard_at() {
+            return;
+        }
         let mut points = held.points.clone();
         for point in points.iter_mut().filter(|p| p.frame == held.frame) {
             point.heard_at = heard_at;
         }
         if let Some(map) = region.flex.with(region.edges, &points) {
             (held.points, held.map) = (points, map);
+        }
+    }
+
+    /// Refresh the preview when the time under a still pointer changes.
+    fn follow_pointer(&mut self) {
+        if let Some(mut g) = self.gesture.take() {
+            if let Drag::Marker(held, time) = &mut g.drag
+                && g.moved
+                && time.view_changed(self, g.now)
+            {
+                let modifiers = time.modifiers;
+                self.drag_marker(held, time, g.pressed, g.now, modifiers);
+            }
+            self.gesture = Some(g);
+        }
+        if let Some(drag) = &self.pitch.drag
+            && matches!(drag.action, Some(PitchAction::Move(..)))
+            && drag.time.view_changed(self, drag.now)
+        {
+            self.pitch_move(drag.now, drag.time.modifiers);
         }
     }
 
@@ -818,6 +939,7 @@ impl AudioEditor {
     }
 
     fn release(&mut self, cx: &mut Context<Self>) {
+        self.follow_pointer();
         if self.pitch.drag.is_some() {
             return self.pitch_release(cx);
         }
@@ -828,7 +950,7 @@ impl AudioEditor {
         match gesture.drag {
             Drag::Zoom => self.zoom_to(widgets::area_between(gesture.pressed, gesture.now)),
             Drag::Seek(at) | Drag::RulerZoom { at, .. } => cx.emit(AudioEvent::GoTo(at)),
-            Drag::Marker(held) => {
+            Drag::Marker(held, _) => {
                 let region = self.region(held.clip);
                 let before = region.map(|r| r.flex.heard_at(held.frame as f64).round() as i64);
                 let is_moved = before != Some(held.heard_at());
@@ -850,13 +972,14 @@ impl AudioEditor {
 
     // ---- the keyboard and the view -----------------------------------------
 
-    /// To the grid that was chosen here, and to the finest lines if none was.
+    /// To the grid that was chosen here, and to the division if none was. A division counts
+    /// even where it has no lines, as with Q in the Tracks area.
     fn quantize(&mut self, cx: &mut Context<Self>) {
         let Some(c) = &self.content else { return };
         let start = self.selected_regions().next().map(|r| r.clip.start);
         let signature = c.bars.at(start.unwrap_or(0).max(0)).signature;
         let grid = match self.grid.snap {
-            Snap::Smart => self.grid.division_length(),
+            Snap::Smart | Snap::Division => self.grid.division_length(),
             _ => self.grid.step(signature, self.viewport.ticks_per_px()),
         };
         cx.emit(AudioEvent::Quantize(grid));
@@ -890,13 +1013,15 @@ impl AudioEditor {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
         let key = event.keystroke.key.as_str();
         let modifiers = as_mac(event.keystroke.modifiers);
-        // A Mac has always let Control pass here. On Linux it stands for keys of other commands.
-        let is_for_others = cfg!(target_os = "linux") && modifiers.control;
+        let is_for_others = !cfg!(target_os = "macos") && modifiers.control;
         if self.pitch_mode() && !is_for_others && self.pitch_key(key, modifiers, cx) {
             cx.stop_propagation();
             return;
@@ -940,14 +1065,15 @@ impl AudioEditor {
             .scrolled_at
             .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
         if paused || event.touch_phase == TouchPhase::Started {
-            self.scroll_zoom = event.modifiers.control && event.modifiers.alt;
+            self.scroll_zoom = widgets::wheel_zooms(event.modifiers);
         }
         self.scrolled_at = Some(Instant::now());
         let delta = event.delta.pixel_delta(px(20.0));
         let extent = self.extent();
         if self.scroll_zoom {
             let x = (event.position.x - self.areas.lane.left()).into();
-            self.viewport.zoom_by_way(x, delta.y.into(), extent);
+            self.viewport
+                .zoom_by_way(x, widgets::wheel_zoom(event), extent);
         } else {
             if self.pitch_mode() {
                 self.pitch.centre =

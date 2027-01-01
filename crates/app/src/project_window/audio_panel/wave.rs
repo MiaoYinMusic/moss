@@ -8,6 +8,7 @@ use moss_project_session::FileState;
 
 use super::*;
 use crate::timeline::paint::colors;
+use crate::widgets::editor_paint::at_least_a_pixel;
 use crate::{widgets, widgets::theme};
 
 pub(super) fn colour(project: &Project, id: TrackId) -> Hsla {
@@ -172,7 +173,9 @@ fn paint(b: Bounds<Pixels>, columns: &Columns, ink: Hsla, position: Option<f32>,
         let origin = point(b.left() + step * i as f32, y(hi));
         let height = (y(lo) - y(hi)).max(px(1.));
         let color = if used { ink } else { theme::text_dim() };
-        w.paint_quad(fill(Bounds::new(origin, size(step, height)), color));
+        // A column can be a little narrower than a point.
+        let column = at_least_a_pixel(w, Bounds::new(origin, size(step, height)));
+        w.paint_quad(fill(column, color));
     }
     if let Some(fraction) = position {
         let origin = point(b.left() + b.size.width * fraction, b.top());
@@ -201,5 +204,34 @@ fn dashed(b: Bounds<Pixels>, w: &mut Window) {
                 theme::outline(),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn each_column_is_there_on_every_display(cx: &mut gpui::TestAppContext) {
+    struct Wave(Rc<Columns>);
+    impl gpui::Render for Wave {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let columns = self.0.clone();
+            let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                paint(bounds, &columns, gpui::white(), None, window);
+            };
+            // The columns are for a whole number of points, which the place is not always.
+            canvas(|_, _, _| (), paint).w(px(217.)).h(px(40.))
+        }
+    }
+    let columns = Rc::new(Columns {
+        source: Weak::new(),
+        bars: vec![(-0.5, 0.5, true); 218],
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Wave(columns));
+    for scale in [1., 1.25, 1.5, 2.] {
+        let window = cx.window_handle();
+        cx.simulate_window_scale_factor_change(window, scale);
+        cx.run_until_parked();
+        let quads = cx.update(|window, _| window.painted_quads());
+        let there = quads.iter().filter(|quad| quad.bounds.size.width.0 >= 1.);
+        assert_eq!(there.count(), 218, "at {scale}");
     }
 }

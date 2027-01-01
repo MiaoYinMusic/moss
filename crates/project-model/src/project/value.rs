@@ -179,7 +179,7 @@ impl Field {
     pub const GROUP_AUTOMATION_MODE: Self = Self(116);
     /// What people call the four macros of a Wave Synth.
     pub const MACRO_NAMES: [Self; 4] = [Self(117), Self(118), Self(119), Self(120)];
-    /// The name of the sound that a Wave Synth got last.
+    /// The name of the preset that a built-in device got last.
     pub const PRESET: Self = Self(121);
     /// The zone with which a [`Self::TURN`] takes turns.
     pub const TURN_OF: Self = Self(122);
@@ -191,7 +191,8 @@ impl Field {
         id.checked_add(Self::PARAMETERS).map(Self)
     }
 
-    pub(crate) fn as_parameter(self) -> Option<u16> {
+    /// The knob ID of a field in a built-in slot.
+    pub fn as_parameter(self) -> Option<u16> {
         self.0.checked_sub(Self::PARAMETERS)
     }
 
@@ -491,7 +492,7 @@ pub enum TrackKind {
 }
 
 impl TrackKind {
-    /// Whether clips can be on it.
+    /// Whether this kind of track can play its own regions.
     pub fn has_clips(self) -> bool {
         matches!(self, Self::Instrument | Self::Audio)
     }

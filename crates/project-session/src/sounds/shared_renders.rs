@@ -10,8 +10,9 @@ use moss_audio_engine::{
 };
 use moss_media_files::{Format, Store, write_wav};
 use moss_project_model::{
-    Bars, Bpm, ChangeId, Clip, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId,
-    PrintJob, Project, RenderJob, Segment, SlotId, SourceKind, Ticks, TrackId, TrackKind,
+    Bars, Bpm, ChangeId, Clip, Device, EditError, FileHash, Fit, Loop, NewPrint, NewVersion,
+    PassageSound, PersonId, PrintJob, Project, RenderJob, Segment, SlotId, SourceKind, Ticks,
+    TrackId, TrackKind,
 };
 
 use super::background_task::{Signals, Task};
@@ -19,7 +20,7 @@ use super::export::offline_plugins::{Ensemble, Part, Problem};
 use super::plugins::built_in_effects::{table_curves, unknown_in};
 use super::plugins::slots::{WhyNot, why_not_here};
 use super::temporary_file::TemporaryFile;
-use super::{Sounds, Surroundings};
+use super::{Sounds, Surroundings, render_memory_error};
 use crate::effects::{effect_of, knobs_of};
 use crate::playback_plan::{Need, PrintPlan, plan_controls, plan_notes, region_parameters};
 use crate::state::{Core, file_hash, key_of};
@@ -35,6 +36,7 @@ const REST_OF_EFFECTS: Duration = Duration::from_secs(3);
 const INAUDIBLE: f32 = 1e-4;
 
 type RecipeHash = [u8; 32];
+type RenderKey = (RecipeHash, Option<FileHash>);
 
 #[derive(Default)]
 pub(super) struct Renders {
@@ -51,15 +53,15 @@ pub(super) struct Renders {
     current: Vec<Render>,
     /// Tracks that the user wants to have rendered.
     asked: BTreeMap<TrackId, Asked>,
-    /// How often these recipes did not work out.
-    failures: HashMap<RecipeHash, u32>,
+    /// How often a render failed with this input.
+    failures: HashMap<RenderKey, u32>,
     /// Tracks whose plug-ins have rendered silence, as the user knows.
     silent: BTreeSet<TrackId>,
     /// Those with a gap in a render, as the user knows.
     with_gap: BTreeSet<TrackId>,
     waiting_for_keys: BTreeSet<String>,
     /// Settings of others that are needed and not here yet.
-    missing: BTreeMap<FileHash, RecipeHash>,
+    missing: BTreeMap<FileHash, RenderKey>,
     /// What goes into the effects of the queue and is not here yet.
     inputs: BTreeSet<FileHash>,
     pub(super) is_shared: bool,
@@ -79,6 +81,8 @@ struct Asked {
     has_failed: bool,
     /// Why some of it cannot be made here.
     why: Option<String>,
+    /// Whose side chain sound has to be rendered first.
+    waiting_for: Option<TrackId>,
     /// What has got a new file since.
     done: BTreeSet<RecipeHash>,
 }
@@ -177,7 +181,7 @@ impl Renders {
             if !project
                 .slots(strip.id)
                 .iter()
-                .any(|s| s.side_chain.is_some())
+                .any(|s| project.heard_side_chain(s).is_some())
             {
                 continue;
             }
@@ -199,14 +203,15 @@ impl Renders {
                 }
                 for source in segment.through[segment.before..]
                     .iter()
-                    .filter_map(|id| project.slot(*id)?.side_chain)
+                    .filter_map(|id| project.heard_side_chain(project.slot(*id)?))
                 {
                     for id in project.upstream([source]) {
                         let Some(track) = project.track(id) else {
                             continue;
                         };
                         if project.passages(strip.id).iter().any(|p| {
-                            let end = project.print_end(p, &segment);
+                            let input = project.print_input(p, &segment);
+                            let end = project.print_until(p, &segment, input).begins;
                             project.detector_passages(id, p.start, end).is_none()
                         }) {
                             missing.insert(format!(
@@ -301,7 +306,8 @@ impl Renders {
             tracks.insert(clip.track);
         }
         let mut queue: Vec<Waiting> = Vec::new();
-        for job in self.jobs_to_do(core) {
+        let mut blockers = self.asked.keys().map(|&track| (track, None)).collect();
+        for job in self.jobs_to_do(core, &mut blockers) {
             let found = match &job {
                 Work::Notes(job) => regions.get(&(job.source, job.sound_from)).cloned(),
                 Work::Effects(job) => (job.passage.clips.first())
@@ -313,7 +319,10 @@ impl Renders {
             };
             let current = self.current.iter_mut().map(|render| &mut render.work);
             let mut known = current.chain(&mut queue);
-            if let Some(same) = known.find(|work| work.job.recipe() == job.recipe()) {
+            let key = job.key(project);
+            let matches =
+                |work: &&mut Waiting| work.job.recipe() == key.0 && work.job.key(project) == key;
+            if let Some(same) = known.find(matches) {
                 // Copies sound the same.
                 same.tracks.extend(tracks);
                 continue;
@@ -326,18 +335,25 @@ impl Renders {
                 job,
             });
         }
-        let has_failed = |work: &Waiting| self.failures.get(&work.job.recipe()) >= Some(&2);
+        let has_failed = |work: &Waiting| self.failures.get(&work.job.key(project)) >= Some(&2);
         queue.retain(|work| (self.is_shared || self.is_asked(work)) && !has_failed(work));
         self.queue = queue;
+        for (track, asked) in &mut self.asked {
+            asked.waiting_for = blockers[track];
+        }
         // Nobody has to send what is not needed any more.
-        let recipes = self.queue.iter().map(|work| work.job.recipe());
-        let recipes: BTreeSet<_> = recipes.collect();
-        self.missing.retain(|_, recipe| recipes.contains(recipe));
+        let waiting = self.queue.iter().map(|work| work.job.key(project));
+        let waiting: BTreeSet<_> = waiting.collect();
+        self.missing.retain(|_, key| waiting.contains(key));
     }
 
     /// What the user has asked for, what the others need of mine, and what they need of
     /// those who are not there.
-    fn jobs_to_do(&self, core: &Core) -> Vec<Work> {
+    fn jobs_to_do(
+        &self,
+        core: &Core,
+        blockers: &mut BTreeMap<TrackId, Option<TrackId>>,
+    ) -> Vec<Work> {
         let (project, me) = (core.editor.project(), core.editor.me());
         let is_installed = |device: &Device| runs_here(core, device);
         let has_same_version = |device: &Device| match device {
@@ -365,8 +381,15 @@ impl Renders {
             let asked = self.asked.get(&track);
             asked.is_some_and(|asked| !asked.done.contains(recipe))
         };
-        let mut effects = project.print_jobs(me, is_installed, |_| true, is_wanted_again);
-        let others = project.print_jobs(me, has_same_version, is_here, is_wanted_again);
+        let mut effects =
+            project.print_jobs_with_blockers(me, is_installed, |_| true, is_wanted_again, blockers);
+        let others = project.print_jobs_with_blockers(
+            me,
+            has_same_version,
+            is_here,
+            is_wanted_again,
+            blockers,
+        );
         effects.extend(others);
         let notes = notes.into_iter().map(Work::Notes);
         let matches_build = |id: &SlotId| {
@@ -432,8 +455,8 @@ impl Renders {
             {
                 return false;
             }
-            let is_waiting_for_settings =
-                (self.missing.values()).any(|recipe| *recipe == work.job.recipe());
+            let key = work.job.key(project);
+            let is_waiting_for_settings = self.missing.values().any(|waiting| *waiting == key);
             let (rest, is_complete) = match &work.job {
                 Work::Notes(_) => (REST, true),
                 Work::Effects(job) => {
@@ -477,8 +500,8 @@ impl Renders {
                 return self.fail(render.work, why, core);
             }
             Err(Problem::Missing(settings)) => {
-                let recipe = render.work.job.recipe();
-                self.missing.insert(settings, recipe);
+                let key = render.work.job.key(core.editor.project());
+                self.missing.insert(settings, key);
                 // It is tried again when they have come.
                 self.queue.push(render.work);
                 return;
@@ -527,7 +550,15 @@ impl Renders {
                 .map(|_| ()),
         };
         match published {
-            Ok(()) => (self.asked.values_mut()).for_each(|asked| _ = asked.done.insert(recipe)),
+            Ok(()) => {
+                for asked in self.asked.values_mut() {
+                    asked.done.insert(recipe);
+                }
+                // One planning pass may have found a job that the other could not make.
+                if self.asked.values().any(|asked| asked.waiting_for.is_some()) {
+                    self.look_at = Some(Instant::now());
+                }
+            }
             Err(error @ EditError::Disk(_)) => {
                 core.notice(SessionError::from(error).to_string());
                 self.give_up(&render.work.tracks);
@@ -587,7 +618,8 @@ impl Renders {
 
     /// Tries it once more, and then gives up until something changes.
     fn fail(&mut self, work: Waiting, why: &str, core: &mut Core) {
-        let failures = self.failures.entry(work.job.recipe()).or_default();
+        let key = work.job.key(core.editor.project());
+        let failures = self.failures.entry(key).or_default();
         *failures += 1;
         if *failures < 2 {
             self.queue.push(work);
@@ -609,21 +641,40 @@ impl Renders {
         let current = self.current.iter().map(|render| &render.work);
         let open = self.queue.iter().chain(current);
         let open: BTreeSet<_> = open.flat_map(|work| &work.tracks).collect();
-        let is_done = |track: &TrackId| !open.contains(track);
-        let done: Vec<_> = self.asked.keys().copied().filter(is_done).collect();
+        // What steers it may still be in the making. Then it has its turn afterwards.
+        let is_done = |(track, asked): &(&TrackId, &Asked)| {
+            !open.contains(track)
+                && asked
+                    .waiting_for
+                    .is_none_or(|source| !open.contains(&source))
+        };
+        let done: Vec<_> = self.asked.iter().filter(is_done).map(|it| *it.0).collect();
         for track in done {
             let asked = self.asked.remove(&track).unwrap_or_default();
-            let name = core.editor.project().track(track).map(|t| t.name.clone());
-            let Some(name) = name.filter(|_| !asked.has_failed) else {
+            let project = core.editor.project();
+            let Some(track_ref) = project.track(track).filter(|_| !asked.has_failed) else {
                 continue;
             };
+            let name = &track_ref.name;
             let is_its = |it: &Clip| !it.muted && [it.track, it.sound_from].contains(&track);
-            let has_regions = core.editor.project().clips().any(is_its);
-            let nothing = || format!("There are no regions on “{name}” that can be rendered.");
-            core.notice(match asked.done.is_empty() {
-                true => (asked.why.filter(|_| has_regions)).unwrap_or_else(nothing),
-                false => format!("“{name}” is rendered."),
+            let has_done = !asked.done.is_empty();
+            let why = asked
+                .why
+                .filter(|_| !has_done && project.clips().any(is_its));
+            let side_chain = || {
+                let source = &project.track(asked.waiting_for?)?.name;
+                Some(format!(
+                    "Choose Track > Render Track for Others on “{source}” before rendering “{name}”."
+                ))
+            };
+            let notice = why.or_else(side_chain).unwrap_or_else(|| {
+                if has_done {
+                    format!("“{name}” is rendered.")
+                } else {
+                    format!("There are no regions on “{name}” that can be rendered.")
+                }
             });
+            core.notice(notice);
         }
     }
 
@@ -773,6 +824,14 @@ impl Work {
         }
     }
 
+    fn key(&self, project: &Project) -> RenderKey {
+        let input = match self {
+            Self::Notes(_) => None,
+            Self::Effects(job) => notes_file(project, &job.passage.sound),
+        };
+        (self.recipe(), input)
+    }
+
     /// Where the plugins are.
     fn track(&self) -> TrackId {
         match self {
@@ -807,13 +866,32 @@ impl Waiting {
                 let segments = project.segments(job.passage.track).into_iter();
                 let segment = { segments }.find(|it| it.through == job.segment.through)?;
                 let passages = project.passages(job.passage.track).into_iter();
+                let notes = |sound: &PassageSound| {
+                    let pinned = matches!(
+                        sound,
+                        PassageSound::Notes {
+                            fit: Fit::Pinned,
+                            ..
+                        }
+                    );
+                    notes_file(project, sound).map(|file| (file, pinned))
+                };
+                let input = notes(&job.passage.sound);
                 // It may lie elsewhere.
                 job.passage = { passages }.find(|passage| {
-                    project.print_recipe(passage, &segment).as_ref() == Some(&job.recipe)
+                    notes(&passage.sound) == input
+                        && project.print_recipe(passage, &segment).as_ref() == Some(&job.recipe)
                 })?;
                 Some(self)
             }
         }
+    }
+}
+
+fn notes_file(project: &Project, sound: &PassageSound) -> Option<FileHash> {
+    match sound {
+        PassageSound::Notes { version, .. } => project.version(*version).map(|v| v.file),
+        _ => None,
     }
 }
 
@@ -929,9 +1007,8 @@ impl Render {
                 let processors = self.ensemble.take_processors();
                 Step::Rendering(Task::start(move |signals| {
                     let report = |progress| signals.report(progress);
-                    let sound =
-                        render_offline_with(&plan, processors, range, tail, SAMPLE_RATE, report);
-                    Ok(sound)
+                    render_offline_with(&plan, processors, range, tail, 0, SAMPLE_RATE, report)
+                        .map_err(render_memory_error)
                 }))
             }
             Step::Rendering(task) => {
@@ -1130,8 +1207,11 @@ pub(super) fn silence_nonsense(samples: &mut [f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::support::Rig;
-    use moss_project_model::{Automated, Bend, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
+    use crate::support::{Rig, effect, instrument};
+    use moss_project_model::{
+        Automated, Bend, BuiltIn, ClipId, ClipTarget, ControlKind, Editor, NewControl, NewNote,
+        TICKS_PER_WHOLE as BAR,
+    };
 
     #[test]
     fn a_knob_waits_then_starts_the_nearest_regions_together() {
@@ -1239,6 +1319,176 @@ mod tests {
         rig.edit(|e| e.add_points(knob, &[(BAR - 1, 0.125)]))
             .unwrap();
         assert!(!work.is_current(rig.project()));
+    }
+
+    fn notes_through_effects(e: &mut Editor) -> (TrackId, ClipId, NewVersion) {
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        e.add_slot(track, Device::Plugin(instrument()), None, None)
+            .unwrap();
+        let gain = Device::BuiltIn(BuiltIn {
+            effect: 0,
+            name: "Gain".into(),
+        });
+        let gain = e.add_slot(track, gain, None, None).unwrap();
+        e.add_points(Automated::Knob(gain, 0), &[(0, -6.0), (BAR, 0.0)])
+            .unwrap();
+        e.add_slot(track, Device::Plugin(effect()), None, None)
+            .unwrap();
+        let clip = e.add_midi_clip(track, 0, BAR, "Verse").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(
+            source,
+            &[NewNote {
+                hold: Default::default(),
+                start: 0,
+                length: BAR,
+                key: 60,
+                velocity: 100,
+            }],
+        )
+        .unwrap();
+        let project = e.project();
+        let notes = project.render_job(project.clip(clip).unwrap()).unwrap();
+        let version = NewVersion {
+            source,
+            is_cut: false,
+            slots: notes.slots,
+            recipe: notes.recipe,
+            file: FileHash([1; 32]),
+            gain: 1.0,
+            bpm: project.bpm(),
+            beat_zero: 0,
+            frames: 96_000,
+            length: notes.length,
+        };
+        (track, clip, version)
+    }
+
+    #[test]
+    fn a_print_in_progress_stops_when_the_file_of_its_notes_changes() {
+        let mut rig = Rig::untitled("Anna");
+        let e = &mut rig.core.editor;
+        let (track, clip, mut version) = notes_through_effects(e);
+        let first = e.publish_version(version.clone()).unwrap();
+        let job = e
+            .project()
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        let recipe = job.recipe;
+        let work = Waiting {
+            job: Work::Effects(job),
+            name: String::new(),
+            tracks: [track].into(),
+        };
+        assert!(work.is_current(e.project()));
+        e.publish_version(version.clone()).unwrap();
+        assert!(work.is_current(e.project()));
+
+        let alias = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: 0,
+                }],
+                true,
+            )
+            .unwrap()[0];
+        e.pin_version(alias, Some(first)).unwrap();
+        version.file = FileHash([2; 32]);
+        e.publish_version(version).unwrap();
+        let p = e.project();
+        let passages = p.passages(track);
+        assert_eq!(passages.len(), 2);
+        let segment = &p.segments(track)[0];
+        for passage in &passages {
+            assert_eq!(p.print_recipe(passage, segment), Some(recipe));
+        }
+        assert!(!work.is_current(p));
+    }
+
+    #[test]
+    fn a_print_for_a_pinned_version_does_not_take_the_place_of_its_replacement() {
+        let mut rig = Rig::untitled("Ben");
+        let e = &mut rig.core.editor;
+        let (track, clip, mut version) = notes_through_effects(e);
+        let first = e.publish_version(version.clone()).unwrap();
+        e.pin_version(clip, Some(first)).unwrap();
+        let mut renders = Renders {
+            is_shared: true,
+            ..Default::default()
+        };
+        renders.look(&rig.core);
+        let work = renders.queue.pop().unwrap();
+        let Work::Effects(job) = &work.job else {
+            panic!()
+        };
+        let recipe = job.recipe;
+        let e = &mut rig.core.editor;
+        e.publish_print(&NewPrint {
+            job: job.clone(),
+            file: FileHash([3; 32]),
+            gain: 1.0,
+            bpm: version.bpm,
+            frames: version.frames,
+        })
+        .unwrap();
+        renders.current.extend(Render::new(e.project(), work));
+        assert_eq!(renders.current.len(), 1);
+
+        let alias = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: 0,
+                }],
+                true,
+            )
+            .unwrap()[0];
+        e.pin_version(alias, None).unwrap();
+        version.file = FileHash([2; 32]);
+        e.publish_version(version).unwrap();
+        assert!(renders.current[0].work.is_current(e.project()));
+        renders.look(&rig.core);
+        let [work] = renders.queue.as_slice() else {
+            panic!("the new input needs a print of its own")
+        };
+        let Work::Effects(job) = &work.job else {
+            panic!()
+        };
+        assert_eq!(job.recipe, recipe);
+        assert_eq!(job.passage.clips, [alias]);
+    }
+
+    #[test]
+    fn replacing_a_notes_file_retries_its_failed_effect_print() {
+        let mut rig = Rig::untitled("Ben");
+        let (_, _, mut version) = notes_through_effects(&mut rig.core.editor);
+        rig.core.editor.publish_version(version.clone()).unwrap();
+        let mut renders = Renders {
+            is_shared: true,
+            ..Default::default()
+        };
+        renders.look(&rig.core);
+        let failed = renders.queue.pop().unwrap();
+        assert!(matches!(failed.job, Work::Effects(_)));
+        let recipe = failed.job.recipe();
+        renders.fail(
+            failed.clone(),
+            "The audio could not be read.",
+            &mut rig.core,
+        );
+        renders.fail(failed, "The audio could not be read.", &mut rig.core);
+        rig.core.editor.publish_version(version.clone()).unwrap();
+        renders.look(&rig.core);
+        assert!(renders.queue.is_empty());
+
+        version.file = FileHash([2; 32]);
+        rig.core.editor.publish_version(version).unwrap();
+        renders.look(&rig.core);
+        assert_eq!(renders.queue.len(), 1);
+        assert_eq!(renders.queue[0].job.recipe(), recipe);
     }
 
     /// The others get the song from such a file. The region is longer than its notes.

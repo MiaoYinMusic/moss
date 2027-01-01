@@ -36,7 +36,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::change::{MixEdit, NEWEST_FORMAT};
+use crate::change::{MixEdit, newest_format};
 use crate::edit::slots::FIRST_STATE;
 use crate::editor::NOT_SAVED;
 use crate::history::Step;
@@ -297,6 +297,7 @@ fn last_changes<'a>(
 struct Begin {
     parent: ChangeId,
     known: Known,
+    author: PersonId,
 }
 
 /// The alternatives of a project, and everything that is not in the open one.
@@ -393,6 +394,14 @@ impl Alternatives {
         line.map(|id| (id, true)).collect()
     }
 
+    pub fn undo_line(&self, me: PersonId) -> Vec<ChangeId> {
+        std::iter::successors(Some(self.open), |id| {
+            let begin = self.begins.get(id)?;
+            (begin.author == me).then_some(begin.parent)
+        })
+        .collect()
+    }
+
     /// Notes in [`Self::line`] who has another song than the open one after this change. What is
     /// too large for the others does not count: all that I did and was told before an alternative
     /// of theirs began is about that one, too, also if this is missing there.
@@ -415,14 +424,21 @@ impl Alternatives {
             return;
         }
         let by = change.id;
-        let Some(MixEdit::List(_, edit)) = change.mix_edits().next() else {
+        let Some(MixEdit::List(author, edit)) = change.mix_edits().next() else {
             // A newer version has made it.
             return;
         };
         match edit {
             ListEdit::Begin(name, parent, known) if parent < by => {
                 let known = known.sorted();
-                self.begins.insert(by, Begin { parent, known });
+                self.begins.insert(
+                    by,
+                    Begin {
+                        parent,
+                        known,
+                        author,
+                    },
+                );
                 set_later(&mut self.names, by, by, name);
             }
             ListEdit::Name(of, name) => set_later(&mut self.names, of, by, name),
@@ -445,7 +461,7 @@ impl Alternatives {
         self.read_list(&change);
         let packed = change.packed();
         let made_in = packed.map_or(ChangeId::MAIN, |(made_in, _)| made_in);
-        if packed.is_some_and(|(_, bytes)| bytes.first() > Some(&NEWEST_FORMAT)) {
+        if packed.is_some_and(|(_, bytes)| bytes.first() > Some(&newest_format())) {
             self.too_new.push(change.id);
         }
         if self.belongs(&change, made_in, self.open) {
@@ -773,6 +789,12 @@ impl Editor {
         self.alternatives.check()?;
         if self.folder().is_none() {
             return Err(NOT_SAVED);
+        }
+        // Each one is later than the one in which it begins, or it is not in the list.
+        if !self.is_followed(self.alternatives.open) {
+            return Err(EditError::Impossible(
+                "this alternative has a time that no clock shows. Open another alternative first",
+            ));
         }
         if self.is_shared() {
             if self.has_more_than_others() {

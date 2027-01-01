@@ -285,7 +285,9 @@ fn a_bounce_sounds_as_it_is_played() {
                         processors.push((2, 0, Box::new(Cold)));
                     }
                     let range = from..from + 2 * BEAT;
-                    let file = render_offline_with(&plan, processors, range, tail, RATE, |_| true);
+                    let file =
+                        render_offline_with(&plan, processors, range, tail, 0, RATE, |_| true)
+                            .unwrap();
                     let name = name_of(target);
                     let rings = file.samples.len() / 2 - file.tail_start;
                     assert!(rings > 4000, "{name}");
@@ -320,9 +322,16 @@ fn a_new_time_signature_or_tempo_counts_from_its_frame() {
         let knobs = [&lfo[..], &more].concat();
         let live = played(&plan, &knobs, 0);
         let processors = synth(&knobs);
-        let file = render_offline_with(&plan, processors, 0..8 * BEAT, Tail::Stopped, RATE, |_| {
-            true
-        });
+        let file = render_offline_with(
+            &plan,
+            processors,
+            0..8 * BEAT,
+            Tail::Stopped,
+            0,
+            RATE,
+            |_| true,
+        )
+        .unwrap();
         let same = file.samples.iter().zip(&live).take_while(|(a, b)| a == b);
         assert_eq!(same.count(), live.len(), "{note}");
     }
@@ -367,6 +376,21 @@ fn a_jump_of_a_source_does_not_click() {
             }
         }
     }
+}
+
+/// An LFO turns any number of knobs in the same step, but nobody has loaded a preset then.
+#[test]
+fn a_source_that_moves_four_knobs_does_not_let_an_echo_jump() {
+    let knobs = |more: Knobs| {
+        let moves = [6304, 6305, 6307].map(|target| route("LFO 1", target, 10.));
+        [&around(DELAY)[..], &[(4401, 2.)], &moves, more].concat()
+    };
+    let sound = |more: Knobs| Player::new(&knobs(more)).play(48000, &[on(0, 45)]);
+    let three = sound(&[]);
+    // So far above the tone the High Cut takes nothing away from it, wherever it is.
+    let four = sound(&[route("LFO 1", 6308, 1.)]);
+    let apart = decibels(between(&three, &four) / loudest(&three.concat()));
+    assert!(apart < -60., "{apart:.1} dB");
 }
 
 /// The song goes to where it plays, and an effect rings on.

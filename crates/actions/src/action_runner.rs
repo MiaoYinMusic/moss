@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project, TrackId,
+    Agent, ChangeId, ChangeKind, ClipId, EditError, HistoryEntry, LeftOut, NewNote, Project,
+    TrackId, TrackKind,
 };
 use moss_project_session::Session;
 use schemars::JsonSchema;
@@ -105,9 +106,14 @@ pub enum Outcome {
     /// Renders include a "job" for [`ActionRunner::job`].
     Done(Value),
     /// Something is still being loaded or looked at. Nothing has changed. Call
-    /// [`ActionRunner::perform`] again with the same request after the next ticks.
+    /// [`ActionRunner::perform_waiting`] with the same request after the next ticks.
     NotYet(String),
 }
+
+/// One for each request that may have to wait. The connection can read a list again
+/// meanwhile, and whoever sent the request did not know the new numbers.
+#[derive(Default)]
+pub struct Waiting(Option<ListNumbers>);
 
 /// Which step to take back. A number stands for a whole step.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
@@ -373,21 +379,39 @@ impl ActionRunner {
             let agent = h.author.agent.as_ref();
             h.is_undone && h.author.person == person && agent.is_some_and(|a| a.task == task)
         };
-        if session.history().iter().any(is_undone) {
+        let history = session.history();
+        if history.iter().any(is_undone) {
             return Err(Problem::new(format!(
                 "Step {task} was undone. Use a new id to do it again."
             )));
         }
         let mut answer = saved.value.clone();
+        let mut repeated =
+            "This id was carried out before and not again. Use a new id to do it again.";
         if let Some(job) = answer["job"].as_u64() {
-            let state = self.job(session, job)?;
-            if state["finished"] == true {
-                answer = state;
-                answer["names_are_data"] = json!(true);
+            match self.job(session, job) {
+                Ok(state) if state["finished"] == true => {
+                    answer = state;
+                    answer["names_are_data"] = json!(true);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    answer.as_object_mut().unwrap().remove("job");
+                    if let Some(report) = answer["done"][0].as_object_mut() {
+                        report.remove("queued");
+                    }
+                    let step = StepNumber::Here(task);
+                    if history.iter().any(|h| is_step(session, h, &step)) {
+                        answer["step"] = json!(task);
+                        repeated = "This request was already carried out. Its job result is no longer kept.";
+                    } else {
+                        repeated = "This id was used before. Its job result is no longer kept. \
+                                    Use read with kind \"history\" to check for project edits.";
+                    }
+                }
             }
         }
-        answer["repeated"] =
-            json!("This id was carried out before and not again. Use a new id to do it again.");
+        answer["repeated"] = json!(repeated);
         Ok(Some(answer))
     }
 
@@ -397,6 +421,31 @@ impl ActionRunner {
         session: &mut Session,
         pointing: &Pointing,
         request: &Request,
+    ) -> Result<Outcome, Problem> {
+        self.perform_waiting(session, pointing, request, &mut Waiting::default())
+    }
+
+    /// Like [`Self::perform`], again and again until the request does not have to wait.
+    pub fn perform_waiting(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        request: &Request,
+        waiting: &mut Waiting,
+    ) -> Result<Outcome, Problem> {
+        let outcome = self.attempt(session, pointing, request, waiting.0.as_ref());
+        if matches!(outcome, Ok(Outcome::NotYet(_))) {
+            waiting.0.get_or_insert_with(|| self.numbers.clone());
+        }
+        outcome
+    }
+
+    fn attempt(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        request: &Request,
+        sent_with: Option<&ListNumbers>,
     ) -> Result<Outcome, Problem> {
         if let Some(answer) = self.repeated(session, request)? {
             return Ok(Outcome::Done(with_sharing(session, answer)));
@@ -498,7 +547,6 @@ impl ActionRunner {
         let mut last = Last::default();
         let mut request_pitch = None;
         let mut request_overview = None;
-        let mut numbers = Numbering::default();
         // Check the draft, including indirect changes such as quantizing.
         let protected = session
             .check_note_edit()
@@ -507,10 +555,11 @@ impl ActionRunner {
         let presets = session.instrument_presets();
         let result = session.edit_with_analysis(|editor, hits, pitches, frames| {
             editor.set_agent(Some(by.agent.clone()));
-            if request.actions.len() > 1 {
-                numbers.before = Some(editor.project().clone());
-            }
             let done = editor.group_within(moss_project_session::MAX_CHANGE, &request.label, |editor| {
+                let mut numbers = Numbering::default();
+                if request.actions.len() > 1 {
+                    numbers.before = Some(editor.keep_project());
+                }
                 for (number, action) in request.actions.iter().enumerate() {
                     // Earlier actions can add, delete or rename a namesake.
                     if number > 0 {
@@ -524,6 +573,7 @@ impl ActionRunner {
                         editor,
                         names: &mut names,
                         known: &self.numbers,
+                        sent_with,
                         numbers: &mut numbers,
                         pointing,
                         hits,
@@ -572,7 +622,7 @@ impl ActionRunner {
                     problem = Some(Problem::new(format!("{id} — {why}")));
                     return Err(EditError::Impossible(why));
                 }
-                Ok(())
+                Ok(numbers.told)
             });
             editor.set_agent(None);
             done
@@ -607,7 +657,7 @@ impl ActionRunner {
                 Err(problem)
             }
             (None, Err(error)) => Err(error.into()),
-            (None, Ok(())) => {
+            (None, Ok(told)) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
                     let parameter = if let crate::jobs::Work::Parameters(slot, _) = work {
@@ -655,7 +705,7 @@ impl ActionRunner {
                     &mut answer["done"],
                 );
                 *self.names() = names;
-                self.numbers.learn(numbers.told);
+                self.numbers.learn(told);
                 if request.id.is_some() {
                     let saved = Rc::new(Answer {
                         person: session.editor().me(),
@@ -832,6 +882,10 @@ impl ActionRunner {
         let mut needed = BTreeSet::new();
         loop {
             let Some(h) = blocking.and_then(|id| history.iter().find(|h| h.id == id)) else {
+                // Action advice from a trial assumes the later steps have already gone.
+                if blocking.is_none() && !needed.is_empty() && matches!(part, Part::Actions(_)) {
+                    break;
+                }
                 return reason;
             };
             let Some(agent) = &h.author.agent else {
@@ -1073,15 +1127,36 @@ fn check_alias(names: &ShortIds, alias: &str, i: usize) -> Result<(), Problem> {
     Ok(())
 }
 
-fn changed_notes(
-    before: &moss_project_model::Project,
-    after: &moss_project_model::Project,
-) -> Option<moss_project_model::ClipId> {
+fn changed_notes(before: &Project, after: &Project) -> Option<ClipId> {
+    let mut used_sources = None;
     before
         .clips()
+        .filter(|c| c.kind == TrackKind::Instrument)
         .find(|c| {
-            c.kind == moss_project_model::TrackKind::Instrument
-                && before.notes(c.source) != after.notes(c.source)
+            // A removed region can still have edits to its old source.
+            let source = after.clip(c.id).map_or(c.source, |clip| clip.source);
+            let old = before.notes(c.source);
+            let new = after.notes(source);
+            if c.source == source {
+                return old != new;
+            }
+            if !old
+                .iter()
+                .map(NewNote::from)
+                .eq(new.iter().map(NewNote::from))
+            {
+                return true;
+            }
+            // An alias made in the same request can still play the old source.
+            old != after.notes(c.source)
+                && used_sources
+                    .get_or_insert_with(|| {
+                        after
+                            .clips()
+                            .map(|clip| clip.source)
+                            .collect::<BTreeSet<_>>()
+                    })
+                    .contains(&c.source)
         })
         .map(|c| c.id)
 }

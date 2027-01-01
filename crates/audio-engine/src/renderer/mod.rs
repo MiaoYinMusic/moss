@@ -6,9 +6,8 @@
 //! typically within a few milliseconds. Anything with unbounded latency is
 //! therefore forbidden:
 //!
-//! * **No allocation and no freeing.** Buffers are allocated on the main thread,
-//!   in [`Renderer::new`] and [`Track::new`]. Replaced objects are sent back
-//!   through the garbage ring and freed on the main thread.
+//! * **No allocation and no freeing.** Buffers are prepared on the main thread.
+//!   Replaced objects go back through the garbage ring to be freed there.
 //! * **No locks.** Messages arrive through a wait-free ring buffer and status
 //!   leaves through atomics.
 //! * **No logging, and no syscalls**, with one exception: a plugin in a process of
@@ -18,6 +17,12 @@
 //!
 //! The renderer knows nothing about the sound card, so tests drive it offline, and
 //! so does [`render_offline`](crate::render_offline).
+//!
+//! # Files on several cores
+//!
+//! For a file, [`helpers`] can play our own devices of several tracks at once. Everything that
+//! touches more than one track stays with the thread that renders, in the order of the tracks. So
+//! the number of threads changes no sample. The sound card has no helpers.
 //!
 //! # Latency
 //!
@@ -29,6 +34,7 @@
 pub(super) mod automation;
 pub(super) mod clips;
 pub(super) mod graph;
+mod helpers;
 pub(super) mod live_input;
 pub(super) mod metronome;
 pub(super) mod midi_performance;
@@ -37,9 +43,11 @@ pub(super) mod note_path;
 pub(super) mod routing;
 pub(super) mod track;
 
+use std::cmp::Reverse;
+use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks};
+use moss_project_model::{Bars, TICKS_PER_QUARTER, Ticks, Weight};
 use rtrb::{Consumer, Producer};
 
 use crate::engine::playback_plan::{Compiled, Facts, MAX_TRACKS, PlanTrack, TrackKey};
@@ -47,6 +55,7 @@ use crate::engine::playhead::{Anchor, Playhead, Run};
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, Transport};
 use crate::renderer::automation::{Automation, TrackState};
 use crate::renderer::clips::{FRAME_EPSILON, Fades, Stretch};
+use crate::renderer::helpers::{Helpers, Items};
 use crate::renderer::live_input::{Destinations, LiveReader};
 use crate::renderer::metronome::Metronome;
 use crate::renderer::midi_performance::{Scratch, Window};
@@ -81,7 +90,11 @@ pub(crate) enum Message {
     LiveTracks(Destinations),
     ResetInput,
     Input(Box<crate::devices::monitor::Reader>),
-    Monitor(TrackKey, Option<crate::devices::monitor::Selection>),
+    Monitor(
+        TrackKey,
+        Option<crate::devices::monitor::Selection>,
+        Option<DelayLine>,
+    ),
 }
 
 /// Objects the audio thread is done with, on their way to being freed.
@@ -89,6 +102,7 @@ pub(crate) enum Garbage {
     Destinations(Destinations),
     Input(Box<crate::devices::monitor::Reader>),
     Plan(#[allow(dead_code, reason = "only dropped")] Box<Compiled>),
+    MonitorHistory(#[allow(dead_code, reason = "only dropped")] DelayLine),
     Track(Box<Track>),
     Processor(Box<dyn AudioProcessor>),
 }
@@ -97,7 +111,7 @@ impl Garbage {
     /// Drops everything else.
     pub fn into_processors(self) -> Vec<Box<dyn AudioProcessor>> {
         match self {
-            Self::Plan(_) => Vec::new(),
+            Self::Plan(_) | Self::MonitorHistory(_) => Vec::new(),
             Self::Destinations(old) => {
                 drop(old);
                 Vec::new()
@@ -174,6 +188,10 @@ pub(crate) struct Renderer {
     inputs: Vec<Inputs>,
     ready: Vec<usize>,
     waiting: Vec<usize>,
+    /// Only for a file.
+    helpers: Option<Helpers>,
+    /// The tracks that they share.
+    wave: Vec<usize>,
     empty: TrackState,
     scratch: Scratch,
     /// What a track plays that is no longer in the plan.
@@ -293,6 +311,8 @@ impl Renderer {
             inputs: vec![Inputs::default(); 2 * MAX_TRACKS + 1],
             ready: Vec::with_capacity(2 * MAX_TRACKS),
             waiting: Vec::with_capacity(2 * MAX_TRACKS),
+            helpers: None,
+            wave: Vec::new(),
             empty: TrackState::default(),
             scratch: Scratch::new(),
             nothing: PlanTrack::default(),
@@ -352,6 +372,15 @@ impl Renderer {
         self
     }
 
+    /// For a file: so many more threads play our own devices. The sound stays the same.
+    pub fn with_helpers(mut self, count: usize) -> Self {
+        if count > 0 {
+            self.helpers = Some(Helpers::new(count));
+            self.wave.reserve(self.waiting.capacity());
+        }
+        self
+    }
+
     /// For an output. A file never has a call in it.
     pub fn with_voice(mut self, voice: VoiceReader) -> Self {
         self.voice = Some(voice);
@@ -393,6 +422,18 @@ impl Renderer {
         channels: usize,
         timing: Timing,
         playhead: &Playhead,
+    ) {
+        self.render_with(output, channels, timing, playhead, |_, _, _| {});
+    }
+
+    /// Lets an offline render read processor outputs before the next block replaces them.
+    pub(crate) fn render_with(
+        &mut self,
+        output: &mut [f32],
+        channels: usize,
+        timing: Timing,
+        playhead: &Playhead,
+        mut capture: impl FnMut(&mut Self, usize, usize),
     ) {
         // A strike arriving after we read the route changes might already
         // belong to the next route. Snapshot the queue first.
@@ -436,6 +477,7 @@ impl Renderer {
             self.publish(timing.heard_at + late as u64, playhead);
             let frames = (rest.len() / channels).min(MAX_BLOCK);
             let frames = self.render_block(frames, rendered, timing.heard_at, deadlines);
+            capture(self, rendered, frames);
             let (block, tail) = rest.split_at_mut(frames * channels);
             rest = tail;
             rendered += frames;
@@ -559,9 +601,15 @@ impl Renderer {
                         track.monitor.select(None);
                     }
                 }
-                Message::Monitor(key, source) => {
+                Message::Monitor(key, source, mut history) => {
                     if let Some(track) = self.track(key) {
                         track.monitor.select(source);
+                        if track.detector_delay.is_none() {
+                            track.detector_delay = history.take();
+                        }
+                    }
+                    if let Some(unused) = history {
+                        self.retire(Garbage::MonitorHistory(unused));
                     }
                 }
                 Message::LiveTracks(new) => {
@@ -1259,6 +1307,39 @@ impl Renderer {
                 self.waiting.push(i);
             }
 
+            if let Some(helpers) = &mut self.helpers {
+                let (tracks, indices) = (&self.tracks, &self.indices);
+                // One that leaves can be without a state of its own. It is left for below.
+                let has_state = |i: usize| tracks[i].place.is_some_and(|place| indices[place] == i);
+                let is_next = |&i: &usize| tracks[i].is_next_own() && has_state(i);
+                self.wave.clear();
+                self.wave
+                    .extend(self.waiting.iter().copied().filter(is_next));
+                // The dearest first. If one began last, all others would wait for it.
+                self.wave
+                    .sort_unstable_by_key(|i| Reverse(tracks[*i].cost()));
+                let nanos = self.wave.iter().map(|i| u64::from(tracks[*i].cost()));
+                let nanos = nanos.sum();
+                let tracks = Items::new(&mut self.tracks);
+                let states = Items::new(&mut self.plan.states);
+                let (plan, timeline) = (&self.plan.plan, &self.plan.timeline);
+                let renderer = thread::current().id();
+                helpers.share(self.wave.len(), nanos, &|piece| {
+                    // SAFETY: each track is in the wave once, and nobody else touches it.
+                    let track = unsafe { &mut *tracks.at(self.wave[piece]) };
+                    let place = track.place.expect("it has a state of its own");
+                    let mut automation = Automation {
+                        track: &plan.tracks[place],
+                        timeline,
+                        // SAFETY: only this track of the wave has this place.
+                        state: unsafe { &mut *states.at(place) },
+                        frames,
+                    };
+                    let is_helper = thread::current().id() != renderer;
+                    track.play_own_timed(&block, &mut automation, is_helper);
+                });
+            }
+
             let mut n = 0;
             while n < self.waiting.len() {
                 let i = self.waiting[n];
@@ -1273,7 +1354,7 @@ impl Renderer {
                     state,
                     frames,
                 };
-                if !track.go_on(&block, patience, &mut automation) {
+                if !track.go_on(&block, patience, &mut automation, self.helpers.is_some()) {
                     n += 1;
                     continue;
                 }
@@ -1316,7 +1397,10 @@ impl Renderer {
                     break;
                 }
             }
-            patience = if !self.ready.is_empty() {
+            let is_next = |i: &usize| self.tracks[*i].is_next_own();
+            patience = if !self.ready.is_empty()
+                || self.helpers.is_some() && self.waiting.iter().any(is_next)
+            {
                 now().min(deadline)
             } else {
                 match self.waiting.len() {
@@ -1338,19 +1422,19 @@ impl Renderer {
         let next_beat = |tick: f64| match self.state {
             State::Playing if self.metronome_on => {
                 let beat = bars.next_beat(tick);
-                Some((beat.start, beat.opens_bar))
+                Some((beat.start, beat.weight))
             }
             State::CountIn(start) => Some(next_count(bars, start, tick)),
             _ => None,
         };
         let mut done = 0;
         let mut from = self.notes_from;
-        while let Some((tick, opens_bar)) = next_beat(from)
+        while let Some((tick, weight)) = next_beat(from)
             && (tick as f64) < until
         {
             let frame = frame_in_block(&self.stretch, tick, self.frame as i64, frames).max(done);
             (self.metronome).add_to(&mut left[done..frame], &mut right[done..frame]);
-            self.metronome.strike(opens_bar);
+            self.metronome.strike(weight);
             done = frame;
             from = (tick + 1) as f64;
         }
@@ -1459,14 +1543,13 @@ pub(crate) fn count_in_start(bars: &Bars, tick: Ticks, count: u32) -> Ticks {
     tick - Ticks::from(count) * bars.at(tick).signature.bar_length()
 }
 
-/// The first beat at or after `from` while counting in to `start`, and whether it
-/// opens a bar. The beats are those of the bar at `start`, continued backwards.
-fn next_count(bars: &Bars, start: Ticks, from: f64) -> (Ticks, bool) {
+/// The first beat at or after `from` while counting in to `start`. The beats are those of
+/// the bar at `start`, continued backwards.
+fn next_count(bars: &Bars, start: Ticks, from: f64) -> (Ticks, Weight) {
     let bar = bars.at(start);
     let length = bar.signature.beat_length();
     let beat = ((from - bar.start as f64) / length as f64).ceil() as Ticks;
-    let opens_bar = beat.rem_euclid(bar.signature.beats().into()) == 0;
-    (bar.start + beat * length, opens_bar)
+    (bar.start + beat * length, bar.signature.weight(beat))
 }
 
 #[cfg(test)]

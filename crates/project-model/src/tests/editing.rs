@@ -1,6 +1,7 @@
 //! The edits of one person: tracks, regions, notes, the mixer, plug-ins and time signatures.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use super::*;
 use crate::{
@@ -528,6 +529,36 @@ fn trying_a_join_inside_an_edit_keeps_what_the_edit_has_changed() {
     .unwrap();
     // The other track is as before.
     assert_eq!(e.take_dirty().tracks, [keys].into());
+}
+
+#[test]
+fn a_trial_does_not_leave_actions_in_the_edit() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let region = e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
+    e.take_outgoing();
+    for fails in [false, true] {
+        e.group("Rename", |e| {
+            e.begin_action("rename");
+            e.rename_clips(&[region], if fails { "Verse" } else { "Chorus" })?;
+            let trial = e.preview(|e| {
+                e.rename_clips(&[region], "Trial")?;
+                e.begin_action("delete");
+                if fails {
+                    return Err(EditError::Impossible("trial refused"));
+                }
+                e.delete_clips(&[region])
+            });
+            assert_eq!(trial.is_err(), fails);
+            Ok(())
+        })
+        .unwrap();
+        let changes = e.take_outgoing();
+        assert_eq!(changes.len(), 1);
+        let actions = changes[0].actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].name, "rename");
+    }
 }
 
 #[test]
@@ -1123,6 +1154,42 @@ fn a_failed_group_takes_everything_back() {
     assert!(result.is_err());
     assert_eq!(*e.project(), before);
     assert_eq!(*e.document(), document);
+}
+
+#[test]
+fn a_failed_inner_edit_keeps_the_snapshot_for_the_outer_group() {
+    for earlier_name in [None, Some("Piano")] {
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.chords(track, 0, BAR);
+        let source = e.project().clip(clip).unwrap().source;
+        let notes = e.project().notes(source);
+        let document = e.document().clone();
+        let result = e.group("Build", |e| {
+            e.keep_project();
+            if let Some(name) = earlier_name {
+                e.rename_track(track, name)?;
+            }
+            assert!(matches!(
+                e.add_group("", 0, &[track]),
+                Err(EditError::Impossible("enter a name for the group"))
+            ));
+            assert_eq!(
+                e.project().track(track).unwrap().name,
+                earlier_name.unwrap_or("Keys")
+            );
+            e.rename_track(track, "Lead")?;
+            e.set_signature(0, None)
+        });
+        assert!(matches!(
+            result,
+            Err(EditError::Impossible(
+                "a project always starts with a time signature; change it instead"
+            ))
+        ));
+        assert_eq!(*e.document(), document);
+        assert!(Arc::ptr_eq(&e.project().notes(source), &notes));
+    }
 }
 
 #[test]

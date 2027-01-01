@@ -6,7 +6,9 @@ mod mapping;
 mod numbers;
 mod playback;
 mod presets;
+pub use arpeggiator::{MidiLines, MidiPage};
 pub use lights::{MidiLight, MidiLightKind, MidiLights};
+pub use mapping::{EchoEnd, EchoRow, echo_row, touch};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
 pub use presets::MidiPreset;
 
@@ -66,8 +68,8 @@ const fn menu(
 // the numbers by their place in the table.
 const SWITCH: &[&str] = &["Off", "On"];
 const RATES: &[&str] = &[
-    "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32",
-    "1/32T",
+    "1/4 D", "1/4", "1/4 T", "1/8 D", "1/8", "1/8 T", "1/16 D", "1/16", "1/16 T", "1/32 D", "1/32",
+    "1/32 T",
 ];
 const STEPS: [Ticks; 12] = [
     23040, 15360, 10240, 11520, 7680, 5120, 5760, 3840, 2560, 2880, 1920, 1280,
@@ -186,10 +188,10 @@ impl StepLane {
         match self {
             Self::Kind => "Step",
             Self::Velocity => "Velocity",
-            Self::Length => "Length",
+            Self::Length => "Step Length",
             Self::Pitch => "Pitch",
             Self::Hits => "Hits",
-            Self::Chance => "Chance",
+            Self::Chance => "Step Chance",
         }
     }
 
@@ -346,7 +348,12 @@ const TRANSPOSE: &[MidiKnob] = &[
         ],
         0,
     ),
-    menu(4288, "Outside Notes", &["Down", "Up", "Leave Out"], 0),
+    menu(
+        4288,
+        "Outside Notes",
+        &["Nearest ↓", "Nearest ↑", "Leave Out"],
+        0,
+    ),
     // Anything but Off counts instead of Scale, whose menu can never get longer.
     menu(
         4289,
@@ -434,7 +441,7 @@ mod velocity {
 const REPEAT: &[MidiKnob] = &[
     knob(3040, "Repeats", 1, 16, 3),
     menu(3041, "Interval", RATES, 4),
-    knob(3042, "Velocity", -127, 127, -15),
+    knob(3042, "Velocity Step", -127, 127, -15),
     knob(3043, "Pitch", -24, 24, 0),
     // What each echo keeps of the one before.
     knob(4352, "Velocity Ratio", 0, 100, 100),
@@ -464,8 +471,8 @@ mod repeat {
 
 const RANDOM: &[MidiKnob] = &[
     knob(3050, "Pitch", 0, 24, 0),
-    knob(3051, "Velocity", 0, 127, 12),
-    knob(3052, "Delay Ticks", 0, 960, 0),
+    knob(3051, "Random Velocity", 0, 127, 12),
+    knob(3052, "Delay", 0, 960, 0),
     knob(3053, "Seed", 0, 65535, 1),
     knob(4384, "Chance", 0, 100, 100),
     knob(4385, "Human Timing", 0, 60, 0),
@@ -548,7 +555,7 @@ impl MidiEffect {
         Some(lane.neutral())
     }
     /// The numbers of Scale and More Scales of the Transposer.
-    pub(crate) const SCALES: (u16, u16) = (3021, 4289);
+    pub const SCALES: (u16, u16) = (3021, 4289);
     /// The place of Low Key in [`Self::knobs`]. High Key stands behind it.
     fn keys(self) -> Option<usize> {
         match self {
@@ -575,6 +582,7 @@ impl Device {
 #[derive(Clone, Debug, PartialEq)]
 struct Stage {
     effect: MidiEffect,
+    slot: Option<SlotId>,
     /// The pitches of Chord for each key. Everything else is in `values`, `curves` or `pattern`.
     knobs: BTreeMap<u16, f64>,
     /// In the order of [`MidiEffect::knobs`], which only ever gets longer.
@@ -586,6 +594,8 @@ struct Stage {
     ordinal: u8,
     /// Only the arpeggiator has one.
     pattern: Option<Box<arpeggiator::Pattern>>,
+    /// Chance leaves nothing out. Only in a picture that also shows what is not heard.
+    lets_all: bool,
 }
 
 impl Stage {
@@ -608,9 +618,11 @@ impl Stage {
             values,
             pattern,
             effect,
+            slot: None,
             knobs,
             curves,
             ordinal,
+            lets_all: false,
         }
     }
 
@@ -678,38 +690,23 @@ pub struct MidiChain {
 }
 
 impl MidiChain {
-    /// A held C major seventh for the panel: where sixteen steps begin and the last one ends,
-    /// and their notes. Keep the order of the strikes different from the pitch order so that
-    /// As Played has a distinct shape.
-    pub fn arpeggio_preview(knobs: &BTreeMap<u16, f64>) -> ([Ticks; 17], Vec<crate::PlayNote>) {
-        let chain = Self {
-            stages: vec![Stage::new(
-                MidiEffect::Arpeggiator,
-                knobs.clone(),
-                Vec::new(),
-                0,
-            )],
+    /// One effect without a song: in 4/4, in C major and at 120 BPM.
+    pub fn alone(effect: MidiEffect, knobs: &BTreeMap<u16, f64>) -> Self {
+        Self {
+            stages: vec![Stage::new(effect, knobs.clone(), Vec::new(), 0)],
             bars: Bars::default(),
             keys: Keys::default(),
             tempo: TempoMap::default(),
-        };
-        let mut lines = [0; 17];
-        for i in 1..lines.len() {
-            lines[i] = chain.line_after(0, lines[i - 1]);
         }
-        let end = lines[16];
-        let mut music = crate::Performance::default();
-        music
-            .notes
-            .extend([60, 67, 64, 71].map(|key| crate::PlayNote {
-                hold: Default::default(),
-                start: 0,
-                end,
-                key,
-                velocity: 100,
-            }));
-        chain.process(&mut music, [end]);
-        (lines, music.notes)
+    }
+
+    /// The same chain, but Chance leaves nothing out. So it strikes a key whenever the chain
+    /// itself does, and more often. A note can end earlier, with the next strike of its key.
+    pub fn letting_all(mut self) -> Self {
+        for stage in &mut self.stages {
+            stage.lets_all = true;
+        }
+        self
     }
 }
 
@@ -740,12 +737,7 @@ impl Project {
         self.midi_chain_with(track, |_| None, None)
     }
     /// What a slot has besides its knobs, with the steps that somebody draws.
-    pub fn midi_fields(
-        &self,
-        slot: SlotId,
-        drawn: Option<&DrawnSteps>,
-    ) -> Option<BTreeMap<u16, f64>> {
-        let slot = self.slot(slot)?;
+    pub fn midi_fields(slot: &Slot, drawn: Option<&DrawnSteps>) -> Option<BTreeMap<u16, f64>> {
         let effect = slot.device.midi_effect()?;
         let mut fields = slot.knobs.clone();
         if let Some(drawn) = drawn.filter(|drawn| drawn.slot == slot.id) {
@@ -812,30 +804,26 @@ impl Project {
         if let Some(drawn) = drawn.filter(|drawn| drawn.slot == slot.id) {
             drawn.write_to(&mut knobs);
         }
-        Some(Stage::new(effect, knobs, curves, same.count() as u8))
+        Some(Stage {
+            slot: Some(slot.id),
+            ..Stage::new(effect, knobs, curves, same.count() as u8)
+        })
     }
 
-    /// What one effect makes of these notes until this time, for the picture in its window.
-    /// The player itself calculates it, with the numbers that somebody holds or draws just now
-    /// and also if the effect is off.
-    pub fn midi_preview(
+    /// One effect in this song, for the pictures in its window: with the numbers that somebody
+    /// holds or draws just now, and also if the effect is off. `None` for a slot without one.
+    pub fn midi_chain_of(
         &self,
-        slot: SlotId,
+        slot: &Slot,
         held: impl Fn(Automated) -> Option<f64>,
         drawn: Option<&DrawnSteps>,
-        notes: &[crate::PlayNote],
-        until: Ticks,
-    ) -> Option<Vec<crate::PlayNote>> {
-        let chain = MidiChain {
-            stages: vec![self.midi_stage(self.slot(slot)?, &held, drawn)?],
+    ) -> Option<MidiChain> {
+        Some(MidiChain {
+            stages: vec![self.midi_stage(slot, &held, drawn)?],
             bars: self.bars().clone(),
             keys: self.keys().clone(),
             tempo: self.tempo().clone(),
-        };
-        let mut music = crate::Performance::default();
-        music.notes.extend_from_slice(notes);
-        chain.process(&mut music, [until]);
-        Some(music.notes)
+        })
     }
 
     /// How many active effects stand before this one, as [`MidiLight`] counts them. `None` if

@@ -189,6 +189,7 @@ struct Dialog {
     names: Result<Vec<String>, String>,
     /// The folder that was chosen, but its names are others. The next click writes these.
     chosen: Option<(PathBuf, Vec<String>)>,
+    choosing_folder: bool,
     choices: Choices,
     process: usize,
     method: usize,
@@ -258,7 +259,7 @@ impl Dialog {
             focus.focus(window, cx);
         }
         let typed = cx.subscribe(&name, |this, _, event, cx| match event {
-            TextFieldEvent::Cancelled => cx.emit(DismissEvent),
+            TextFieldEvent::Cancelled => this.cancel_with_escape(cx),
             TextFieldEvent::Confirmed => this.submit(cx),
             TextFieldEvent::Changed => this.name_again(cx),
         });
@@ -286,6 +287,7 @@ impl Dialog {
             problem: action.refusal(),
             names: Ok(Vec::new()),
             chosen: None,
+            choosing_folder: false,
             _subscriptions: [typed, changed],
         };
         dialog.name_again(cx);
@@ -352,7 +354,17 @@ impl Dialog {
         cx.notify();
     }
 
+    fn cancel_with_escape(&self, cx: &mut Context<Self>) {
+        // On X11 a repeat can reach the window before the chooser's reply does.
+        if !self.choosing_folder {
+            cx.emit(DismissEvent);
+        }
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.choosing_folder {
+            return;
+        }
         if self.action == Action::Normalize {
             use moss_project_session::{GainMethod, GainProcess, GainTarget};
             let level = self.name.read(cx).text().trim().parse::<f64>();
@@ -390,16 +402,20 @@ impl Dialog {
         let Ok(shown) = self.names.clone() else {
             return;
         };
+        self.choosing_folder = true;
         let folder = file_dialogs::open(file_dialogs::Wanted::Folder, cx);
         cx.spawn(async move |this, cx| {
             let result = folder.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(paths) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        this.start(Some((path, shown)), cx);
+            let _ = this.update(cx, |this, cx| {
+                this.choosing_folder = false;
+                match result {
+                    Ok(paths) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.start(Some((path, shown)), cx);
+                        }
                     }
+                    Err(error) => this.complain(&error, cx),
                 }
-                Err(error) => this.complain(&error, cx),
             });
         })
         .detach();
@@ -680,13 +696,13 @@ impl Render for Dialog {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if !this.action.in_place() {
                     match event.keystroke.key.as_str() {
-                        "escape" => cx.emit(DismissEvent),
+                        "escape" => this.cancel_with_escape(cx),
                         // The key that has chosen the folder can still be down.
                         "enter" if !widgets::is_held(event, cx) => this.submit(cx),
                         _ => {}
                     }
                 }
-                cx.stop_propagation();
+                widgets::keep_key(&event.keystroke, cx);
             }))
             .child(
                 div()
@@ -1321,9 +1337,7 @@ mod names {
         let mut stage = Stage::new(cx);
         let folder = stage.folder.clone();
         std::fs::write(folder.join("Voice.wav"), "old").unwrap();
-        stage
-            .cx
-            .update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        stage.cx.update(|_, cx| crate::app_menu::pretend_x11(cx));
         stage.export_to(&folder);
         // The wait before the first repeat, two more of them, and a new press after a pause.
         for (wait, jobs) in [(660, 0), (40, 0), (40, 0), (2_000, 1)] {

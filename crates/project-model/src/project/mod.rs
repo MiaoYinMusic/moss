@@ -24,9 +24,9 @@ use crate::project::mixing::{MainOutput, Points};
 use crate::project::takes::Members;
 use crate::{
     Automated, Bars, Bend, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
-    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, PointId,
-    SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
-    VersionId,
+    Device, FileHash, FlexMap, FlexMode, Loop, MAX_TIME, NoteId, ObjectId, PersonId, Placement,
+    PointId, SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId,
+    TrackKind, VersionId,
 };
 
 /// The loudest setting of a track, as in Logic Pro.
@@ -83,6 +83,17 @@ pub(crate) struct Births(pub BTreeMap<TrackId, (ChangeId, i64)>);
 /// Two projects are the same whatever was in them before. What follows from it is
 /// in [`Track::created`].
 impl PartialEq for Births {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Where the plug-ins were that have been removed.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Removed(pub BTreeMap<SlotId, TrackId>);
+
+/// As for [`Births`]: a plug-in that came and went by undo leaves the same project.
+impl PartialEq for Removed {
     fn eq(&self, _: &Self) -> bool {
         true
     }
@@ -270,6 +281,8 @@ pub struct Clip {
     pub is_open_ended: bool,
     /// The track whose instrument plays the notes.
     pub sound_from: TrackId,
+    /// Set where an instrument inside a stack plays it: the main track on which it lies.
+    pub above: Option<TrackId>,
     pub looped: Loop,
     /// Where the last repeat ends; the end of the clip if it does not loop.
     pub repeats_until: Ticks,
@@ -320,6 +333,27 @@ impl Clip {
 
     pub fn end(&self) -> Ticks {
         self.start + self.length
+    }
+
+    /// The region end including any loop with a fixed stop.
+    pub fn end_with_fixed_loop(&self) -> Ticks {
+        match self.looped {
+            Loop::Until(tick) => tick.min(MAX_TIME).max(self.end()),
+            Loop::Off | Loop::UntilNext => self.end(),
+        }
+    }
+
+    /// Whether the ends meet and the outgoing fade can form a crossfade here.
+    pub fn can_crossfade_into(&self, next: &Self) -> bool {
+        !(self.muted
+            || next.muted
+            || self.track != next.track
+            || self.repeats_until != next.start
+            || self.fade_type == FadeType::Out
+            || self.fade_out_after_ms != 0.
+            || self.fade_out_ms <= 0.
+            || (next.start - self.start) % self.length != 0
+            || self.comp_seam)
     }
 
     /// Whether it loops and has room for that. The last repeat can be cut off.
@@ -605,6 +639,9 @@ pub struct Project {
     /// What has been chosen for each comp, one thing over the other.
     pub(crate) comp_parts: BTreeMap<CompId, BTreeSet<ObjectId>>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
+    /// By instrument track: the regions from main tracks as this track plays them, in id order.
+    pub(crate) layers: BTreeMap<TrackId, Vec<Clip>>,
+    pub(crate) removed: Removed,
     /// The clips by track and time, made again for each track on which one has changed. Tracks
     /// without clips are not in it.
     placed: BTreeMap<TrackId, Vec<Placed>>,
@@ -656,9 +693,10 @@ impl Placed {
     pub fn between(lane: &[Self], from: Ticks, to: Ticks) -> impl Iterator<Item = &Self> {
         let first = lane.partition_point(|placed| placed.through <= from);
         let last = lane.partition_point(|placed| placed.start < to);
-        lane[first.min(last)..last]
-            .iter()
-            .filter(move |placed| placed.end > from)
+        let placed = lane[first.min(last)..last].iter();
+        #[cfg(any(test, feature = "clip-visits"))]
+        let placed = placed.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
+        placed.filter(move |placed| placed.end > from)
     }
 }
 
@@ -690,11 +728,12 @@ impl Dirty {
 thread_local! {
     /// How many regions have been looked at.
     pub static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often the placement and loop indexes have been refreshed.
+    pub static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PASS_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -897,7 +936,35 @@ impl Project {
                 clip.gain_db = gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
             }
         }
+        for clip in project.layers.values_mut().flatten() {
+            if let Some(&gain) = gains.get(&clip.id) {
+                clip.gain_db = gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
+            }
+        }
         project
+    }
+
+    /// For playback with the settings of a tried preset.
+    pub fn with_slot(mut self, slot: &Slot) -> Project {
+        if let Some(current) = self.slots.get_mut(&slot.id)
+            && current.device == slot.device
+        {
+            let replace = |current: &mut Slot| {
+                current.knobs.clone_from(&slot.knobs);
+                current.macro_names.clone_from(&slot.macro_names);
+                current.preset.clone_from(&slot.preset);
+            };
+            replace(current);
+            let track = current.track;
+            for strips in [&mut self.strips, &mut self.midi_strips] {
+                if let Some(slots) = strips.get_mut(&track)
+                    && let Some(current) = slots.iter_mut().find(|item| item.id == slot.id)
+                {
+                    replace(current);
+                }
+            }
+        }
+        self
     }
 
     /// All clips, in id order.
@@ -937,8 +1004,48 @@ impl Project {
         self.placed.keys().copied()
     }
 
+    /// Where regions lie, for edits and the window. For playback use [`Self::played_on`].
     pub fn clips_on(&self, track: TrackId) -> impl Iterator<Item = &Clip> {
         self.clips().filter(move |clip| clip.track == track)
+    }
+
+    /// What this track plays: its own regions first, then those from main tracks around it.
+    /// A main track plays nothing itself. Edits and the window ask [`Self::clips_on`].
+    pub fn played_on(&self, track: TrackId) -> impl Iterator<Item = &Clip> {
+        let own = self.track(track).filter(|t| t.kind.has_clips());
+        let own = own.into_iter().flat_map(|t| self.clips_on(t.id));
+        own.chain(self.layers.get(&track).into_iter().flatten())
+    }
+
+    /// Each region once for each track that plays it.
+    pub fn all_played(&self) -> impl Iterator<Item = &Clip> {
+        let own = self.clips().filter(|clip| {
+            let track = self.track(clip.track);
+            track.is_some_and(|t| t.kind.has_clips())
+        });
+        own.chain(self.layers.values().flatten())
+    }
+
+    /// The region as this track plays it. If it does not, as in a job from before an edit, the
+    /// region as it lies.
+    pub fn played(&self, id: ClipId, track: TrackId) -> Option<&Clip> {
+        // A return has what its instrument plays.
+        let input = self.track(track).and_then(|t| t.input);
+        let player = input.map_or(track, |(instrument, _)| instrument);
+        let from_above = self.layers.get(&player).and_then(|clips| {
+            let at = clips.binary_search_by_key(&id, |c| c.id).ok()?;
+            clips.get(at)
+        });
+        from_above.or_else(|| self.clip(id))
+    }
+
+    /// The instruments inside this main track, in row order, including nested stacks.
+    pub fn players(&self, main: TrackId) -> impl Iterator<Item = TrackId> {
+        self.track(main)
+            .filter(|t| t.kind == TrackKind::Bus)
+            .into_iter()
+            .flat_map(move |_| self.descendants(main))
+            .filter(|id| self.tracks[id].kind == TrackKind::Instrument)
     }
 
     pub fn source(&self, id: SourceId) -> Option<&Source> {

@@ -885,12 +885,16 @@ fn every_machine_comes_to_rest() {
         };
         let mut delay = Delay::new(RATE);
         delay.configure(&values, settings);
-        let mut sound = noise(SECOND / 10);
-        delay.run(0, &mut sound.clone(), &mut sound);
+        let play = |delay: &mut Delay, clock: usize, sound: &mut [f32]| {
+            for (i, cell) in sound.chunks_mut(CELL).enumerate() {
+                delay.run((clock + i * CELL) as i64, &mut cell.to_vec(), cell);
+            }
+        };
+        play(&mut delay, 0, &mut noise(SECOND / 10));
         assert!(!delay.at_rest(), "{character:?}");
         // The line forgets after its whole length.
         let mut silence = vec![0.; 21 * SECOND];
-        delay.run(4800, &mut silence.clone(), &mut silence);
+        play(&mut delay, 4800, &mut silence);
         assert!(delay.at_rest(), "{character:?}");
         assert!(silence[20 * SECOND..].iter().all(|x| *x == 0.));
     }
@@ -1563,6 +1567,64 @@ fn a_hold_keeps_the_same_bits_for_ever() {
     }
 }
 
+/// The window shows them as without effect meanwhile. The times are none of them: they do not make
+/// the loop longer, but they move the place where the heads read it.
+#[test]
+fn what_is_quiet_while_held_changes_nothing() {
+    let own = [(0, 0.), (2, 200.), (3, 60.), (10, 0.), (16, 1.), (18, 350.)];
+    for (ping_pong, character) in [(0., DIGITAL), (1., DIGITAL), (0., TAPE), (1., ANALOG)] {
+        let held = |turned: &[(u16, f64)]| {
+            let knobs = [&own[..], &[(4, ping_pong), character]].concat();
+            let mut song = Song::new(&knobs);
+            song.play(&quiet_noise(SECOND));
+            song.controls.set(FREEZE, 1.);
+            song.play(&quiet_noise(SECOND / 2));
+            assert!(song.controls.meters().held);
+            for &(id, unit) in turned {
+                let p = Effect::Delay.parameter(id).unwrap();
+                song.controls.set(id, p.from_unit(unit));
+            }
+            song.play(&quiet_noise(SECOND * 3 / 2))
+        };
+        let before = held(&[]);
+        for unit in [0.1, 0.9] {
+            assert!(
+                held(&[(21, unit)]) == before,
+                "Input at {unit}, {character:?}"
+            );
+            // With Digital, the first of Drive and much Feedback switch the stage on. The heads
+            // make up for the time that it needs: in the course of 0.8 s they move by four
+            // samples. Nobody hears that, so what comes after it is compared.
+            for id in [3, 13] {
+                let after = held(&[(id, unit)]);
+                let rest = |by: usize| {
+                    let energy = |x: f32| f64::from(x).powi(2);
+                    let sides = before.iter().zip(&after).map(|(before, after)| {
+                        let before = &before[SECOND + by..];
+                        let pairs = before.iter().zip(&after[SECOND..]);
+                        let rest: f64 = pairs.map(|(a, b)| energy(b - a)).sum();
+                        rest / before.iter().copied().map(energy).sum::<f64>()
+                    });
+                    sides.fold(0., f64::max)
+                };
+                let least = (0..=4).map(rest).fold(f64::INFINITY, f64::min);
+                assert!(least < 0.001, "{id} at {unit}, {character:?}: {least}");
+            }
+        }
+        for id in [0, 2, 4, 5, 6, 7, 8, 11, 15, 16, 18, 20] {
+            let works = [0.1, 0.9].iter().any(|unit| held(&[(id, *unit)]) != before);
+            assert!(works, "parameter {id}, {character:?}");
+        }
+        let sway = (8, 0.3);
+        assert!(held(&[sway, (14, 0.9)]) != held(&[sway]), "Rate works");
+        // And this one says how a time gets to its new place.
+        if character == DIGITAL {
+            let time = (2, 0.9);
+            assert!(held(&[time, (9, 0.)]) != held(&[time]), "Time Change works");
+        }
+    }
+}
+
 /// A curve sends its value also while the song stands.
 #[test]
 fn a_song_that_starts_frozen_still_has_echoes() {
@@ -1706,4 +1768,37 @@ fn longer_is_darker() {
         assert!(level < before - 1., "{ms} ms: {level:.1} dB");
         before = level;
     }
+}
+
+/// The two sides of the echoes, and what is heard of them without the sound that goes in.
+fn echoes_alone(knobs: &[(u16, f64)]) -> [Vec<f32>; 4] {
+    let mut song = Song::new(knobs);
+    song.block = 100;
+    song.controls.recent(&mut []);
+    // Only on the left, so that the sides differ.
+    let sound: Vec<_> = noise(19_200).iter().map(|x| 0.5 * x).collect();
+    let [l, r] = song.stereo(&sound, &vec![0.; sound.len()]);
+    let (mut left, mut right) = (vec![0.; 4096], vec![0.; 4096]);
+    assert_eq!(song.controls.recent_pair(&mut left, &mut right), 4096);
+    let dry = song.controls.get(10) as f32 * 0.01;
+    let from = sound.len() - 4096;
+    let l = l.iter().zip(&sound).map(|(y, x)| y - dry * x);
+    [left, right, l.skip(from).collect(), r[from..].to_vec()]
+}
+
+#[test]
+fn a_window_sees_the_echoes_alone() {
+    let loudest = |sound: &[f32]| sound.iter().fold(0f32, |most, x| most.max(x.abs()));
+    let echo = [(0, 0.), (2, 50.), (10, 100.)];
+    let ducked = [(4, 1.), (11, 60.), (23, 12.)];
+    let [left, right, l, r] = echoes_alone(&[&echo[..], &ducked].concat());
+    for (seen, heard) in [(&left, &l), (&right, &r)] {
+        assert!(loudest(seen) > 0.01, "{}", loudest(seen));
+        let apart: Vec<_> = seen.iter().zip(heard).map(|(a, b)| a - b).collect();
+        assert!(loudest(&apart) < 1e-6, "{}", loudest(&apart));
+    }
+    assert!(loudest(&left) != loudest(&right));
+    // The sound that goes in is loud, and no echo of it is heard.
+    let [left, right, ..] = echoes_alone(&[&echo[..], &[(11, 0.)]].concat());
+    assert_eq!((loudest(&left), loudest(&right)), (0., 0.));
 }

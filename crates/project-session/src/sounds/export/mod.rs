@@ -10,7 +10,7 @@ mod names;
 pub(super) mod offline_plugins;
 pub(super) mod true_peak;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,6 +38,8 @@ pub struct JobId(pub(super) u64);
 pub struct BounceResult {
     pub tracks: Vec<TrackId>,
     pub regions: Vec<ClipId>,
+    /// For joins, which result replaces each selected input region.
+    pub joined_from: BTreeMap<ClipId, ClipId>,
     pub files: Vec<PathBuf>,
     /// Of a bounce or an export: one for each of the files.
     pub levels: Vec<FileLevels>,
@@ -134,6 +136,27 @@ impl FileFormat {
             FileKind::Wav(Format::Float32) => frames * 8.0,
             FileKind::M4a => 60_000.0 + 32_500.0 * seconds,
         }
+    }
+
+    pub(super) fn check_wav_frames(
+        self,
+        frames: u64,
+        include_tempo: bool,
+    ) -> Result<(), SessionError> {
+        if let FileKind::Wav(format) = self.kind {
+            let frames = match self.rate {
+                FileRate::Hz48000 => frames,
+                FileRate::Hz44100 => (frames * 147).div_ceil(160),
+            };
+            format
+                .wav_riff_size(2 * frames, include_tempo)
+                .map_err(|_| {
+                    SessionError::say(
+                        "This range exceeds the 4 GB WAV limit. Choose a shorter range.",
+                    )
+                })?;
+        }
+        Ok(())
     }
 
     /// The highest true peak that Overload Protection leaves alone. On brings it there, but for

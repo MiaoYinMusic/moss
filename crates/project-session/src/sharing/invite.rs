@@ -9,6 +9,8 @@ use moss_sharing::{Address, Invite, TlsOptions};
 
 use crate::SessionError;
 
+use super::PreparedJoin;
+
 const NOT_SAVED: &str = "The invitation could not be saved with the project";
 
 /// Where a project that is not shared any more keeps its invitation. The numbers
@@ -40,7 +42,7 @@ pub(super) fn prepare_join(
     me: Person,
     tls: TlsOptions,
     rejoin: bool,
-) -> Result<Editor, SessionError> {
+) -> Result<PreparedJoin, SessionError> {
     if rejoin {
         super::SharedCopy::check(path, invite, true)?;
     }
@@ -55,19 +57,16 @@ pub(super) fn prepare_join(
         SessionError::say(refusal(&error.to_string()))
     })?;
     // The folder may have changed while the server answered.
-    let mut editor = if rejoin {
+    let (editor, created) = if rejoin {
         super::SharedCopy::check(path, invite, true)?;
-        open_copy(path, me, invite, false)?
+        (open_copy(path, me, invite, false)?, false)
     } else {
         match Editor::create(path, me.clone()) {
-            Err(FolderError::AlreadyExists(_)) => open_copy(path, me, invite, true)?,
-            made => made?,
+            Err(FolderError::AlreadyExists(_)) => (open_copy(path, me, invite, true)?, false),
+            made => (made?, true),
         }
     };
-    if let Some(folder) = editor.folder_mut() {
-        remember(folder, invite)?;
-    }
-    Ok(editor)
+    PreparedJoin { editor, created }.remember(invite)
 }
 
 fn open_copy(
@@ -124,8 +123,7 @@ pub(super) fn keep_former(folder: &ProjectFolder, invite: &Invite) -> Result<(),
         .map_err(|error| SessionError::Io(NOT_SAVED, error))
 }
 
-/// After this, not even a power failure brings back the invitation from before. Without it, and
-/// on Windows, that can happen after the server there has been told, perhaps on another disk.
+/// Sync both invitation files and their names before asking the old server to retire the project.
 pub(super) fn flush(folder: &ProjectFolder) -> std::io::Result<()> {
     for path in [former(folder), folder.path().join("local")] {
         project_file::sync(&path)?;

@@ -21,8 +21,15 @@ pub struct SlotState {
     /// those of its track.
     pub takes_notes: bool,
     pub sends_notes: bool,
-    /// In samples.
+    /// In samples. Up to date after each tick, and 0 while it does not run. One that is bypassed
+    /// keeps it, although the song does not wait for it then.
     pub latency: u32,
+}
+
+impl SlotState {
+    pub fn latency_ms(&self) -> f64 {
+        f64::from(self.latency) * 1000.0 / crate::SAMPLE_RATE
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -217,6 +224,12 @@ impl Session {
     /// process that could be late, so theirs stays zero.
     pub fn plugin_timings(&self) -> impl Iterator<Item = moss_plugin_host::Timing> {
         self.sounds.plugin_timings()
+    }
+
+    /// Playback deadlines missed since opening the session, and the track still in
+    /// the project with the most misses across its plug-ins.
+    pub fn plugin_dropouts(&self) -> (u64, Option<TrackId>) {
+        self.sounds.plugin_dropouts(self.project())
     }
 
     /// Opens the window of a plugin, or brings it to the front.

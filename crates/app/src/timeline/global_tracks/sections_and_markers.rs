@@ -62,6 +62,7 @@ pub struct BoxDrag {
     now: Pt,
     modifiers: Modifiers,
     has_moved: bool,
+    moves_now: bool,
 }
 
 impl BoxDrag {
@@ -252,7 +253,7 @@ impl Timeline {
             self.select_box(under.id, false, cx);
             return cx.emit(RenameGlobal);
         }
-        let extends = modifiers.shift && !modifiers.alt;
+        let extends = widgets::adds_to_selection(modifiers) && !modifiers.alt;
         let deselects = extends && self.is_box_selected(under.id);
         if !self.is_box_selected(under.id) {
             self.select_box(under.id, extends, cx);
@@ -266,11 +267,19 @@ impl Timeline {
             now: p,
             modifiers,
             has_moved: false,
+            moves_now: false,
         }));
     }
 
     pub fn move_box(&self, mut drag: BoxDrag, event: &MouseMoveEvent) -> BoxDrag {
-        drag.has_moved |= passed_threshold(drag.pressed, event.position);
+        drag.moves_now = if drag.is_border || matches!(drag.grabbed, BoxId::Marker(_)) {
+            let way = f32::from(event.position.x - drag.pressed.x);
+            self.grid
+                .goes_aside(way, event.modifiers, &mut drag.has_moved)
+        } else {
+            drag.has_moved |= passed_threshold(drag.pressed, event.position);
+            drag.has_moved
+        };
         drag.modifiers = event.modifiers;
         drag.now = event.position;
         drag
@@ -295,12 +304,13 @@ impl Timeline {
             return 0;
         };
         let time = &sections[i].time;
-        let least = self.grid.division_length();
+        let bars = self.document.read(cx).project().bars();
+        let least_at = |tick| self.grid.division_in(bars.at(tick).signature);
         let tick = time.end as f64 + self.tick_under(drag.now) - drag.pressed_tick;
         let next = sections.get(i + 1);
-        let latest = next.map_or(MAX_TIME, |next| next.time.end - least);
+        let latest = next.map_or(MAX_TIME, |next| next.time.end - least_at(next.time.end - 1));
         let end = self.snapped(tick, drag.modifiers, cx);
-        end.min(latest).max(time.start + least) - time.start
+        end.min(latest).max(time.start + least_at(time.start)) - time.start
     }
 
     /// Before which section the selected ones would go: `None` for the end.
@@ -317,7 +327,7 @@ impl Timeline {
 
     fn box_drag(&self) -> Option<&BoxDrag> {
         match &self.gesture {
-            Some(Gesture::Box(drag)) if drag.has_moved => Some(drag),
+            Some(Gesture::Box(drag)) if drag.moves_now => Some(drag),
             _ => None,
         }
     }
@@ -419,9 +429,12 @@ impl Timeline {
                 if let Some(it) = grabbed.iter().find(|it| it.id == drag.grabbed) {
                     self.go_to(it.time.start, cx);
                 }
-            } else if !modifiers.shift {
+            } else if !self.ctrl.adds_to_selection(modifiers) {
                 self.select_box(drag.grabbed, false, cx);
             }
+            return;
+        }
+        if !drag.moves_now {
             return;
         }
         let copies = drag.modifiers.alt;
@@ -639,6 +652,13 @@ impl Timeline {
             self.select_box(marker.id, false, cx);
         }
         self.rename_boxes(window, cx);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if matches!(self.dialog, Some(Dialog::Rename(..))) {
+            #[cfg(target_os = "macos")]
+            crate::macos::consume_field_opener(window);
+            #[cfg(target_os = "linux")]
+            crate::app_menu::consume_field_opener("\"", window, cx);
+        }
     }
 
     /// The section that is selected and that the playhead is in.

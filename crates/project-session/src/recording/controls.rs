@@ -31,6 +31,15 @@ pub enum LiveEvent {
     Modulation(f32),
 }
 
+/// What has come from the input since it was opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TestedInput {
+    /// Another one each time that an input is opened. 0 while there is none.
+    pub stream: u64,
+    /// Silence too.
+    pub buffers: u64,
+}
+
 /// A region that grows while recording.
 #[derive(Clone, Debug)]
 pub struct RecordingPreview {
@@ -49,8 +58,8 @@ pub struct RecordingPreview {
     pub frames: u64,
     /// Counts the passes of the cycle, from 0.
     pub pass: u32,
-    /// Whether each pass becomes a take. Notes can go together instead.
-    pub makes_takes: bool,
+    /// The number to show while recording notes in Take Folder mode.
+    pub midi_take: Option<usize>,
     /// Whether it becomes a region of its own, whatever lies underneath. Only for audio.
     pub new_region: bool,
     /// The pass before this one, which will be a take of its own. Only for audio.
@@ -447,6 +456,12 @@ impl Session {
     /// while the input is closed.
     pub fn input_levels(&self) -> Vec<f32> {
         self.recording.input_levels()
+    }
+
+    /// What has come from the input, while it is tested. A device that sends nothing looks like a
+    /// silent one in the levels.
+    pub fn tested_input(&self) -> Option<TestedInput> {
+        self.recording.tested_input()
     }
 
     /// The highest level that an armed track got from its input since the last call, left

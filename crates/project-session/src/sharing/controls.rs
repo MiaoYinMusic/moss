@@ -1,16 +1,17 @@
 //! What the window can ask about sharing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Instant;
 
-use moss_project_model::{ChangeId, FileHash, PersonId, ProjectFolder, TrackId};
+use moss_project_model::{ChangeId, Editor, FileHash, PersonId, ProjectFolder, TrackId};
 use moss_sharing::Address;
 
 use crate::playback_plan::Material;
 use crate::recording;
 use crate::{FileState, Session, SessionError, Setup};
 
-use super::{RECORDING, file_transfers, invite, local_server, upload_receipts};
+use super::{Hand, RECORDING, SharedAs, file_transfers, invite, local_server, upload_receipts};
 
 /// The connection, for the Share dialog.
 #[derive(Clone, Default, PartialEq)]
@@ -33,6 +34,8 @@ pub struct SharingState {
     pub uploads: Option<usize>,
     /// Failed or skipped files and scan errors for the Share dialog.
     pub upload_errors: Vec<String>,
+    /// Needed downloads waiting to retry after an error.
+    pub downloads_to_retry: bool,
     /// The project leaves this Mac for the server in the settings.
     pub moving: bool,
     /// Why the project is still shared on this Mac, after Share Through Server.
@@ -46,8 +49,8 @@ pub struct MissingFiles {
     pub coming: BTreeSet<FileHash>,
     /// The server does not have these, and nobody else is there who could send them.
     pub nobody: BTreeSet<FileHash>,
-    /// How much of the file that is just coming is here.
-    pub received: Option<f32>,
+    /// Bytes received so far for each file on its way.
+    pub received: BTreeMap<FileHash, u64>,
 }
 
 /// Where Share takes a project. [`Session::is_shared_from_here`] says whether others may
@@ -84,6 +87,7 @@ impl std::fmt::Debug for SharingState {
             .field("unsent", &self.unsent)
             .field("uploads", &self.uploads)
             .field("upload_errors", &self.upload_errors)
+            .field("downloads_to_retry", &self.downloads_to_retry)
             .field("moving", &self.moving)
             .field("not_moved", &self.not_moved)
             .finish_non_exhaustive()
@@ -131,6 +135,8 @@ pub struct PersonState {
     pub is_following: bool,
     /// In ticks, some times a second.
     pub playhead: Option<f64>,
+    /// The numbers of a device that they hold.
+    pub hand: Option<Hand>,
 }
 
 /// Listening together.
@@ -149,6 +155,7 @@ pub struct FollowState {
 }
 
 /// Identity of a recent copy. Leaving a project keeps the history on disk.
+#[derive(Clone)]
 pub struct SharedCopy {
     pub server: String,
     pub project: moss_sharing::Id,
@@ -203,7 +210,34 @@ pub enum Sent {
 }
 
 /// Only an explicit, checked Join can grant permission without prompting.
-pub struct PreparedJoin(moss_project_model::Editor);
+pub struct PreparedJoin {
+    pub(super) editor: Editor,
+    pub(super) created: bool,
+}
+
+impl PreparedJoin {
+    pub(super) fn remember(self, invitation: &moss_sharing::Invite) -> Result<Self, SessionError> {
+        let created = self.created;
+        let editor = self.finish(|mut editor| {
+            if let Some(folder) = editor.folder_mut() {
+                invite::remember(folder, invitation)?;
+            }
+            Ok(editor)
+        })?;
+        Ok(Self { editor, created })
+    }
+
+    fn finish<T>(
+        self,
+        finish: impl FnOnce(Editor) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        if self.created {
+            self.editor.finish_creation(finish)
+        } else {
+            finish(self.editor)
+        }
+    }
+}
 
 impl Session {
     /// The saved server awaiting a decision. The project stays offline until then.
@@ -239,7 +273,7 @@ impl Session {
 
     /// As in [`Session::share`], but finish a new share in subsequent
     /// ticks. The invitation appears only after the server accepts the project.
-    /// When connected, retry failed uploads without reconnecting.
+    /// When connected, retry failed transfers without reconnecting.
     pub fn begin_share(&mut self) -> Result<(), SessionError> {
         self.sharing.begin_share(&mut self.core)
     }
@@ -261,6 +295,11 @@ impl Session {
             self.sharing.stay(&mut self.core, RECORDING.into());
         }
         Ok(())
+    }
+
+    /// As what the project is shared, also if the server has not accepted it yet.
+    pub fn shared_as(&self) -> Option<SharedAs> {
+        self.sharing.shared_as()
     }
 
     /// Whether the project is shared from this Mac, or was the last time. Then
@@ -394,7 +433,7 @@ impl Session {
         me: moss_project_model::Person,
         tls: moss_sharing::TlsOptions,
     ) -> Result<PreparedJoin, SessionError> {
-        invite::prepare_join(&invite::read(text)?, path, me, tls, false).map(PreparedJoin)
+        invite::prepare_join(&invite::read(text)?, path, me, tls, false)
     }
 
     /// Rejoin a copy selected from the session list. Run on a worker.
@@ -404,16 +443,18 @@ impl Session {
         me: moss_project_model::Person,
         tls: moss_sharing::TlsOptions,
     ) -> Result<PreparedJoin, SessionError> {
-        invite::prepare_join(invite, path, me, tls, true).map(PreparedJoin)
+        invite::prepare_join(invite, path, me, tls, true)
     }
 
     pub fn finish_join(join: PreparedJoin, setup: Setup) -> Result<Self, SessionError> {
-        if let Some(text) = join.0.folder().and_then(|f| f.local().invite.as_deref()) {
-            setup
-                .profile
-                .remember_connection(&invite::read(text)?, true)?;
-        }
-        Self::with_editor(join.0, setup)
+        join.finish(|editor| {
+            if let Some(text) = editor.folder().and_then(|f| f.local().invite.as_deref()) {
+                setup
+                    .profile
+                    .remember_connection(&invite::read(text)?, true)?;
+            }
+            Self::with_editor(editor, setup)
+        })
     }
 
     /// Another process hosts this share, including a server on loopback.
@@ -430,7 +471,7 @@ impl Session {
         if !self.sharing_through_server() {
             return removing.then(|| warning.to_owned());
         }
-        self.sharing.pending_settings |= self.finish_settings(false);
+        self.sharing.pending_settings |= self.finish_open_plugin_settings(false);
         let sharing = self.sharing();
         let mut pending = Vec::new();
         if removing {
@@ -505,10 +546,55 @@ impl Session {
             && !self.sharing.files.is_absent(file)
     }
 
+    /// Bytes received so far for each active download, including files fetched for copies.
+    pub fn received_files(&self) -> impl Iterator<Item = (FileHash, u64)> + '_ {
+        self.sharing.files.received()
+    }
+
     /// Everybody who has ever worked on the project, me first, then those who are
     /// online.
     pub fn people(&self) -> Vec<PersonState> {
         self.sharing.people(&self.core)
+    }
+
+    /// Shows the others that the person here holds these numbers of a device, or has just turned
+    /// them. Say it again and again while a hand is on them: it ends half a second after the last
+    /// time, so nothing that closes, goes away or breaks can leave a hand behind. Nothing of it
+    /// is in the song.
+    pub fn show_hand(&mut self, hand: Hand) {
+        self.sharing.show_hand(&self.core, hand);
+    }
+
+    /// For tests, also of other crates: from now on it is this time for the hand of this person,
+    /// until the test says another one. So a slow computer lets no hand end too early.
+    #[doc(hidden)]
+    pub fn set_time_of_hands(&mut self, time: Instant) {
+        self.sharing.set_time_of_hands(time);
+    }
+
+    /// The hands of the others in the open alternative, each with the name to show. If two hold
+    /// the same number, the first one counts, which is the same for everybody.
+    pub fn hands(&self) -> impl Iterator<Item = (Hand, &str)> {
+        self.sharing.hands(&self.core)
+    }
+
+    /// Online collaborators and the distinct names of devices they play differently in Main.
+    pub fn playback_differences(&self) -> Option<(Vec<PersonId>, Vec<&str>)> {
+        if !self.sharing.is_connected() || self.editor().alternative() != ChangeId::MAIN {
+            return None;
+        }
+        let people = &self.sharing.people;
+        // Releases through 0.2.14 end their status before `elsewhere` and play the old algorithms.
+        let older: Vec<_> = people
+            .online()
+            .into_iter()
+            .filter(|&id| people.knows_only_main(id))
+            .collect();
+        if older.is_empty() {
+            return None;
+        }
+        let names: BTreeSet<_> = self.project().devices_with_new_sound().collect();
+        (!names.is_empty()).then(|| (older, names.into_iter().collect()))
     }
 
     /// Plays what the others play, and lets them hear what I play. Whoever presses

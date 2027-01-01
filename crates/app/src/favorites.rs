@@ -90,6 +90,7 @@ pub fn star(
     is_marked: bool,
     size: f32,
     line: SharedString,
+    ink: Option<gpui::Hsla>,
     toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let tip = star_label(is_on);
@@ -114,12 +115,11 @@ pub fn star(
         .tooltip(widgets::tip(tip))
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            // With this key it is the click of the right button.
-            if !event.modifiers().control {
+            if widgets::is_primary_click(event.modifiers()) {
                 toggle(event, window, cx);
             }
         })
-        .child(icon(shape, size, color));
+        .child(icon(shape, size, ink.unwrap_or(color)));
     widgets::findable(star, "plugin-star", t!("Star {plugin}", plugin = name))
 }
 
@@ -407,7 +407,7 @@ impl Render for FavoritesMenu {
             .key_context("TextField")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.menu_key(event, window, cx);
-                cx.stop_propagation();
+                widgets::keep_key(&event.keystroke, cx);
             }))
             .child(body)
             .when_some(self.error.clone(), |menu, error| {

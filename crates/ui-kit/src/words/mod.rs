@@ -66,7 +66,7 @@ const CLOSED: [&str; 12] = [
     "place",
 ];
 
-/// What this computer is called: “Mac”, or “computer” on Linux.
+/// What this computer is called: “Mac”, or “computer” elsewhere.
 const THIS_COMPUTER: &str = "computer";
 
 /// Among how many texts of a message stay English: so many that it is another message.
@@ -220,8 +220,14 @@ impl Text {
 
 /// What `t!` asks without values, also for a label from below the window.
 pub fn text(context: &str, english: &'static str) -> &'static str {
-    let entry = CHOSEN.get().and_then(|table| table.find(context, english));
-    entry.map_or(english, |entry| entry.forms[0])
+    found(context, english).unwrap_or(english)
+}
+
+/// The same for a text of Moss that stands in no code of the window, such as the name of a
+/// preset. `None` in English, and for one without a translation.
+pub fn found(context: &str, english: &str) -> Option<&'static str> {
+    let entry = CHOSEN.get()?.find(context, english)?;
+    Some(entry.forms[0])
 }
 
 /// What `t!` asks with values. `None` in English, and for a text without a translation.
@@ -1435,6 +1441,26 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         }
     }
 
+    #[test]
+    fn why_a_move_waits_names_main_in_chinese_and_keeps_given_names() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "Ben is recording, and has made an edit in Main that does not fit together \
+                 with another one. Wait until they stop, and try again.",
+                "Ben 正在录音，对方在主版本中的一项编辑和另一项编辑有冲突。请等对方录完再试。",
+            ),
+            (
+                "Ben is recording, and has made an edit in “Main” that does not fit together \
+                 with another one. Wait until they stop, and try again.",
+                "Ben 正在录音，对方在“Main”中的一项编辑和另一项编辑有冲突。请等对方录完再试。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
     /// Only the end of these is the end of a text of Moss.
     #[test]
     fn unknown_messages_stay_english_as_a_whole() {
@@ -1503,6 +1529,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("Add Pitch Shifter", "", "添加 Pitch Shifter"),
             ("Add Pitch Bend", "", "添加弯音事件"),
             ("Draw Controller 74", "", "绘制控制器 74 事件"),
+            // Older songs have them.
+            ("Load Instrument Preset", "", "载入乐器预置"),
+            ("Load MIDI FX Preset", "", "载入 MIDI 效果预置"),
             // An agent wrote it, and somebody undid that.
             ("Move Region", "Move Region", "Move Region"),
             ("Undo Quieter “Kit”", "Quieter “Kit”", "撤销“Quieter “Kit””"),
@@ -1776,6 +1805,13 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  saved, because the disk refuses it: the file “Kit.wav”.",
                 "更改无法保存，因此没有执行：磁盘空间不足（错误 28）。请检查磁盘是否已连接、是否有可用空间。\
                  磁盘拒绝写入，以下内容无法保存：文件“Kit.wav”。",
+            ),
+            (
+                "The change could not be saved and was not made: No space left on device (os \
+                 error 28). Check that the disk is connected and has free space. The side chain \
+                 or output change will take effect after Moss saves the plug-in settings.",
+                "更改无法保存，因此没有执行：磁盘空间不足（错误 28）。请检查磁盘是否已连接、是否有可用空间。\
+                 侧链或输出的更改要等 Moss 保存插件设置后才会生效。",
             ),
             (
                 "The project could not be saved: No space left on device (os error 28). This could \

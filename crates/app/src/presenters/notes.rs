@@ -234,12 +234,18 @@ impl Notes {
                     verb,
                     kind,
                     ref edit,
+                    ref cut,
                 } = *event
                 {
                     let selection = session
                         .edit(|editor| controllers::edit(editor, &clip, verb, kind, edit))?;
                     self.refresh(session, session.project().clip(clip.id), roll, cx);
-                    roll.update(cx, |r, cx| r.select_controls(&selection, cx));
+                    roll.update(cx, |r, cx| {
+                        if let Some(copied) = cut {
+                            r.set_control_clipboard(copied.clone(), cx);
+                        }
+                        r.select_controls(&selection, cx);
+                    });
                     return Ok(());
                 }
                 let head = in_first_pass(&clip, session.playhead()).round() as Ticks;
@@ -692,9 +698,7 @@ impl Live {
 mod tests {
     use super::*;
     use crate::presenters::support::{Rig, instrument};
-    use gpui::{
-        AppContext, Focusable, KeyDownEvent, Keystroke, Modifiers, TestAppContext, point, px, size,
-    };
+    use gpui::{AppContext, Focusable, KeyDownEvent, Keystroke, TestAppContext, point, px, size};
     use moss_project_model::{Device, Loop, Person, PersonId, TICKS_PER_QUARTER as Q, UndoScope};
 
     fn keys(rig: &mut Rig) -> ClipId {
@@ -763,13 +767,7 @@ mod tests {
         assert_eq!(in_first_pass(clip, 14. * Q as f64), 14. * Q as f64);
         let source = clip.source;
         let before = rig.history().len();
-        cx.simulate_click(
-            point(px(398.), px(160.)),
-            Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-        );
+        cx.simulate_click(point(px(398.), px(160.)), crate::ui_tests::MOUSE_COMMAND);
         for _ in 0..3 {
             let event = events.try_recv().unwrap();
             cx.update(|_, cx| bridge.roll_event(&mut rig, &event, &view, cx))
@@ -1347,7 +1345,7 @@ mod tests {
             first_frame: 0,
             frames: 0,
             pass: 0,
-            makes_takes: false,
+            midi_take: None,
             new_region: false,
             previous: None,
             passes: vec![],

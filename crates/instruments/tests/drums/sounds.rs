@@ -21,7 +21,7 @@ const VEL_TONE: u16 = 2213;
 
 const VARY: u16 = 2180;
 
-/// No Vary, no room, no Glue and no Drive.
+/// No Vary, no room, no Glue and no Kit Drive.
 pub const NO_KIT: [(u16, f64); 4] = [(VARY, 0.), (2182, -60.), (2184, 0.), (2185, 0.)];
 
 pub fn number(name: &str) -> usize {
@@ -178,7 +178,7 @@ fn a_high_sweep_folds_little_of_its_harmonics() {
     assert!(folded < -25., "{folded:.1} dB");
 }
 
-/// Velocity means the same on each pad.
+/// Vel Range means the same on each pad.
 #[test]
 fn soft_hits_are_softer_by_the_same_on_all_sounds() {
     let mut rows = Rows::default();

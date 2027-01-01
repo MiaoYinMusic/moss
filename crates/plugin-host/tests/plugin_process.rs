@@ -11,6 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 
@@ -20,6 +21,7 @@ use moss_audio_engine::{
 };
 
 use moss_plugin_host::{AudioConfig, Health, PluginError, PluginInfo, PluginProcess, wait_for};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 
 #[global_allocator]
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
@@ -43,7 +45,9 @@ const LOADS_LATER: usize = 4;
 const OCTAVE: usize = 5;
 const HEARS_NOTES: usize = 6;
 const DRAWS_TEXT: usize = 7;
+const WANTS_A_DOCK_ICON: usize = 8;
 const WORK_IN_SET_STATE: u8 = b'w';
+const WAIT_WITHOUT_BLOCK: u8 = b'i';
 const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
 const STALL_IN_PROCESS: u8 = 2;
@@ -83,7 +87,7 @@ fn main() -> ExitCode {
         env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1");
     }
     let scanned = moss_plugin_host::scan_bundle(&bundle, LONG).unwrap();
-    assert_eq!(scanned.len(), 8);
+    assert_eq!(scanned.len(), 9);
     let plugins = Arc::new(Plugins {
         infos: scanned,
         log,
@@ -143,12 +147,21 @@ fn main() -> ExitCode {
             space_in_a_drawn_text_box_only_types,
         ),
         (
+            "a plug-in gets no Dock icon of its own",
+            a_plugin_gets_no_dock_icon,
+        ),
+        ("Qt takes no Dock icon", qt_takes_no_dock_icon),
+        (
             "a dying plugin only falls silent",
             a_dying_plugin_falls_silent,
         ),
         (
             "a hanging audio thread is left",
             a_hanging_audio_thread_is_left,
+        ),
+        (
+            "a knob that hangs without a block is noticed",
+            a_knob_that_hangs_without_a_block_is_noticed,
         ),
         (
             "a copy of a dead plugin changes nothing",
@@ -989,6 +1002,37 @@ fn space_in_a_drawn_text_box_only_types(plugins: &Plugins) {
     assert_eq!(keys[4..], [(" ", 0), (" ", shift)]);
 }
 
+/// Moss is there already, and a second icon looks as if it ran twice.
+fn a_plugin_gets_no_dock_icon(plugins: &Plugins) {
+    let rig = plugins.load(WANTS_A_DOCK_ICON).unwrap();
+    let id = rig.process.id();
+    let loses_its_icon = |time: usize| {
+        // Otherwise the plugin has not done what this is about.
+        let log = plugins.log_of(id);
+        let taken = log.iter().filter(|line| *line == "is an ordinary app");
+        assert_eq!(taken.count(), time);
+        wait_until("a program without a Dock icon", || {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(id as i32).is_some_and(
+                |app| app.activationPolicy() == NSApplicationActivationPolicy::Accessory,
+            )
+        });
+    };
+    loses_its_icon(1);
+    let opened = Instant::now();
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    loses_its_icon(2);
+    // Sooner, the window may not have the keyboard yet, and such icons can pile up in the Dock.
+    let time = opened.elapsed();
+    assert!(time > Duration::from_millis(900), "{time:?}");
+}
+
+/// Neither in the scan, which has run before the tests, nor in a plug-in.
+fn qt_takes_no_dock_icon(plugins: &Plugins) {
+    let _rig = plugins.load(OBEDIENT).unwrap();
+    let log = fs::read_to_string(&plugins.log).unwrap();
+    assert!(!log.contains("Qt takes a Dock icon"), "{log}");
+}
+
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
     timing::check(|| die_during_playback(plugins));
 }
@@ -1055,6 +1099,29 @@ fn a_hanging_audio_thread_is_left(plugins: &Plugins) {
     assert_eq!(health, Health::Ended("was stopped".into()));
 }
 
+/// A bypassed plug-in gets no blocks, and its window stays open.
+fn a_knob_that_hangs_without_a_block_is_noticed(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.input = 0.5;
+    rig.hear(&[]);
+    let state = settings_of(&rig, WAIT_WITHOUT_BLOCK);
+    wait_for(rig.process.load_state(state), LONG)
+        .unwrap()
+        .unwrap();
+    let hold = plugins.log.with_extension(rig.process.id().to_string());
+    fs::write(&hold, "").unwrap();
+    // It turns a knob when its window opens.
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    assert_eq!(rig.process.health(), Health::Running);
+    rig.wait_for_health(|health| *health == Health::NotResponding);
+    // Its main thread still works.
+    wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    assert_eq!(rig.process.health(), Health::NotResponding);
+    fs::remove_file(hold).unwrap();
+    rig.wait_for_health(|health| *health == Health::Running);
+    component_gets(&rig, 0.5);
+}
+
 fn hold_block(plugins: &Plugins, rig: &mut Rig) -> (PathBuf, Instant) {
     let hold = plugins.log.with_extension(rig.process.id().to_string());
     fs::write(&hold, "").unwrap();
@@ -1065,6 +1132,8 @@ fn hold_block(plugins: &Plugins, rig: &mut Rig) -> (PathBuf, Instant) {
 
 fn a_late_plugin_catches_up(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
+    let first_track = Arc::new(AtomicU64::new(0));
+    rig.processor.count_late_blocks_in(first_track.clone());
     assert_eq!(rig.hear(&[note(60, true)]).0, 0.125);
     rig.play_within(Duration::ZERO, &[note(64, true)]);
     rig.play_within(
@@ -1079,10 +1148,15 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
     rig.play_until(deadline, &[]);
     assert_eq!(rig.process.timing().late, late + 1);
     assert_eq!(rig.process.timing().silent, before.silent + 2);
+    assert_eq!(first_track.load(Relaxed), late + 1);
     // It misses this, and is told later.
+    let second_track = Arc::new(AtomicU64::new(0));
+    rig.processor.count_late_blocks_in(second_track.clone());
     let missed = [note(60, false), note(64, true), note(67, true)];
     assert_eq!(rig.play_until(Instant::now() + LONG, &missed), (0.0, 0.0));
     assert_eq!(rig.process.timing().late, late + 2);
+    assert_eq!(first_track.load(Relaxed), late + 1);
+    assert_eq!(second_track.load(Relaxed), 1);
     rig.play_until(
         Instant::now() + LONG,
         &[point(3, 1001, 0.125), point(5, 1002, 0.25)],

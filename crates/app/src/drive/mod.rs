@@ -28,13 +28,17 @@ use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
 use crate::drive::plugins::WithoutWindows;
-use crate::{Args, settings, widgets};
+use crate::interface_size::{self, InterfaceSize};
+use crate::settings::{self, Settings};
+use crate::{Args, widgets};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
 const WINDOW_LIMIT: Duration = Duration::from_secs(15);
 /// How long it looks for what a command should click.
 const TARGET_LIMIT: Duration = Duration::from_secs(3);
+/// How long `wait-idle` waits for two looks that show the same.
+const IDLE_LIMIT: Duration = Duration::from_secs(5);
 type Position = Point<Pixels>;
 /// With `--language settings`, Moss starts in the language that its profile names. It takes the
 /// computer for an English one.
@@ -45,7 +49,13 @@ pub struct Options {
     path: PathBuf,
     hidden: bool,
     strict: bool,
+    /// What the settings say then. A hidden Moss gets a screen with room for each size.
+    interface_size: Option<u16>,
+    virtual_interface: bool,
 }
+
+/// What the IDs of its inputs begin with, see scripts/virtual-interface.
+const VIRTUAL_INTERFACE: &str = "moss-test:";
 
 pub fn options(
     mut args: impl Iterator<Item = OsString>,
@@ -67,14 +77,31 @@ pub fn options(
             }
             Some("--drive-hidden") => options.hidden = true,
             Some("--drive-strict") => options.strict = true,
+            Some("--interface-size") => {
+                let percent = args
+                    .next()
+                    .context("--interface-size needs a percentage.")?;
+                let percent = percent.to_str().and_then(|it| it.parse().ok());
+                let known = percent.filter(|it| interface_size::SIZES.contains(it));
+                options.interface_size = Some(
+                    known.with_context(|| format!("Use one of {:?}.", interface_size::SIZES))?,
+                );
+            }
             _ => rest.push(arg),
         }
     }
     let driving = !options.path.as_os_str().is_empty();
     ensure!(
-        driving || !(options.hidden || options.strict),
+        driving || !(options.hidden || options.strict || options.interface_size.is_some()),
         "Supply --drive SCRIPT with the drive flags."
     );
+    if driving && std::env::var("MOSS_DRIVE_VIRTUAL_INTERFACE").as_deref() == Ok("1") {
+        ensure!(
+            !options.hidden,
+            "MOSS_DRIVE_VIRTUAL_INTERFACE=1 needs a visible window. Leave out --drive-hidden."
+        );
+        options.virtual_interface = true;
+    }
     Ok((rest.into_iter(), driving.then_some(options)))
 }
 
@@ -138,7 +165,7 @@ struct Device {
 }
 impl Global for Device {}
 
-/// Before a project is shown, so that a script can never open the real one.
+/// Before a project is shown, so that a script hears only what it plays itself.
 pub fn without_microphone(mut session: Session, cx: &App) -> Session {
     if let Some(device) = cx.try_global::<Device>() {
         *device.microphone.borrow_mut() = Some(Microphone::new(&mut session));
@@ -193,6 +220,11 @@ fn advance_audio(step: Duration, cx: &mut App) {
     }
 }
 
+/// Of each hidden window at the usual size of the interface. TestPlatform says so.
+const SCALE: f32 = 2.0;
+/// Of a screen on which people want a larger interface.
+const SCREEN: gpui::Size<Pixels> = gpui::size(px(3840.0), px(2160.0));
+
 /// Moves a hidden window on after so much real time: its song, its timers and its picture,
 /// which was drawn `unseen` ago. TestPlatform has a manual clock and no display link.
 ///
@@ -203,6 +235,7 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
     let mut left = passed.min(4 * FRAME);
     while !left.is_zero() {
         let step = left.min(FRAME);
+        scale(cx);
         cx.update(|cx| advance_audio(step, cx));
         cx.advance_clock(step);
         left -= step;
@@ -219,6 +252,36 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
         }
         cx.update(|cx| marks::note_names(cx));
     }
+}
+
+/// What the wrapper around the window system does in a visible Moss, and what the system does after
+/// `Window::resize`, which a hidden window does not notice by itself. Before each step of the clock,
+/// so that no command that waits at all sees a window with the scale or the size from before.
+fn scale(cx: &mut HeadlessAppContext) {
+    let (handles, wanted) = cx.update(|cx| (cx.windows(), wanted_scale(cx)));
+    for handle in handles {
+        let now = cx.update_window(handle, |_, window, _| window.scale_factor());
+        if now.is_ok_and(|now| now != wanted) {
+            cx.simulate_window_scale_factor_change(handle, wanted);
+        }
+        let _ = cx.update_window(handle, |_, window, cx| {
+            if window.bounds().size != window.viewport_size() {
+                window.bounds_changed(cx);
+            }
+        });
+    }
+}
+
+/// Of the pictures of a hidden window.
+fn wanted_scale(cx: &App) -> f32 {
+    SCALE * interface_size::of(cx).factor()
+}
+
+/// Whether [`scale`] has something to do in this window.
+fn is_behind(window: &Window, cx: &App) -> bool {
+    cx.has_global::<Hidden>()
+        && (window.scale_factor() != wanted_scale(cx)
+            || window.bounds().size != window.viewport_size())
 }
 
 /// A visible script follows the clock of the real output.
@@ -306,6 +369,16 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Not before the profile is ours.
+    if let Some(percent) = options.interface_size
+        && let Err(error) = Settings::load(&folder).and_then(|(mut settings, _)| {
+            settings.interface_size = percent;
+            settings.save(&folder)
+        })
+    {
+        eprintln!("Cannot write the settings. {error}");
+        return ExitCode::FAILURE;
+    }
     // Not among the projects of the user, and not in their Trash.
     parts.store.projects = folder.join("Projects");
     parts.store.trash = Some(folder.join("Trash"));
@@ -344,31 +417,47 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             last = now;
         }
     }
-    gpui_platform::application()
+    let size = InterfaceSize::default();
+    interface_size::application(&size)
         .with_quit_mode(QuitMode::Explicit)
-        .run(open);
+        .run(move |cx| {
+            cx.set_global(size);
+            open(cx);
+        });
     outcome.get().unwrap_or(ExitCode::SUCCESS)
 }
 
 fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx: &mut App) {
     cx.set_global(Ending(script.outcome.clone()));
-    if script.options.hidden {
+    let Options {
+        hidden,
+        virtual_interface,
+        ..
+    } = script.options;
+    // Whatever a script chooses in the settings, it never hears a person.
+    moss_audio_engine::open_only_inputs(VIRTUAL_INTERFACE);
+    if hidden {
         parts.output = moss_project_session::Output::Offline;
         // The name of its audio device.
         marks::never_translated("Offline");
         cx.set_global(Hidden);
+    }
+    if script.options.hidden && script.options.interface_size.is_some() {
+        cx.set_global(interface_size::Screen(SCREEN));
     }
     cx.set_global(widgets::Still);
     cx.set_reduce_motion(true);
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
-    cx.set_global(Device {
-        pitch: Cell::new(Some(0.0)),
-        microphone: RefCell::default(),
-    });
-    if !cx.global::<Script>().options.hidden {
-        cx.spawn(async move |cx| feed(cx).await).detach();
+    if !virtual_interface {
+        cx.set_global(Device {
+            pitch: Cell::new(Some(0.0)),
+            microphone: RefCell::default(),
+        });
+        if !hidden {
+            cx.spawn(async move |cx| feed(cx).await).detach();
+        }
     }
     observe_fields(cx);
     application::install(args, parts, cx);
@@ -430,6 +519,7 @@ enum Action<'a> {
     Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
     Motion(&'a str),
+    NewSampler,
     Midi(u8, u8),
     Size(Position),
     FullScreen,
@@ -464,18 +554,15 @@ fn key(text: &str) -> Result<Keystroke> {
     Ok(key)
 }
 
-/// Scripts name Mac keys. This is what the keyboard of a Mac sends for one.
-#[cfg(target_os = "macos")]
+/// Scripts name Mac keys. Find the key held here before Shift folds into a sign.
 fn bound_here(mac: &Keystroke) -> Keystroke {
-    crate::commands::sent(mac.clone())
-}
-/// Scripts name Mac keys. This is the key bound in its place here.
-#[cfg(target_os = "linux")]
-fn bound_here(mac: &Keystroke) -> Keystroke {
-    let linux = crate::commands::bound(&mac.unparse(OperatingSystem::Mac)).into_owned();
-    Keystroke {
-        key_char: mac.key_char.clone(),
-        ..Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+    #[cfg(target_os = "macos")]
+    {
+        mac.clone()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::commands::keys_pc::on_keyboard(mac.clone())
     }
 }
 
@@ -485,6 +572,11 @@ fn modifiers(text: &str) -> Result<Modifiers> {
         stroke.key == "x" && stroke.modifiers.modified(),
         "Use cmd, shift, ctrl, alt or fn."
     );
+    #[cfg(not(target_os = "macos"))]
+    let stroke = Keystroke {
+        modifiers: crate::commands::keys_pc::on_mouse(stroke.modifiers),
+        ..stroke
+    };
     Ok(stroke.modifiers)
 }
 
@@ -604,6 +696,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             ensure!(is_known, "Use motion on, motion reduced or motion off.");
             Action::Motion(kind)
         }
+        "new-sampler" => Action::NewSampler,
         "midi" => {
             let (key, velocity): (u8, u8) = (word(&mut line)?.parse()?, word(&mut line)?.parse()?);
             ensure!(
@@ -884,20 +977,28 @@ impl Driver {
     /// Where the content of the window begins. Scripts give the places and
     /// sizes of a Mac, where the menu bar is not in the window.
     fn top(&self) -> Pixels {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         if let Some(window) = self.window
             && matches!(
                 window.root_entity_type_name().rsplit("::").next(),
                 Some("ProjectWindow" | "StartWindow")
             )
         {
-            return px(crate::app_menu_linux::STRIP_HEIGHT);
+            return px(crate::app_menu::STRIP_HEIGHT);
         }
         px(0.)
     }
 
     fn frame(&self, cx: &mut AsyncApp) -> Result<Vec<widgets::Control>> {
         self.update(cx, draw)
+    }
+
+    /// The controls as the last command has left them. The window learns only every 10 ms what
+    /// has changed. Until then the inspector has the strip of the track before, for example.
+    /// No person is that quick, but a script is.
+    async fn look(&self, cx: &mut AsyncApp) -> Result<Vec<widgets::Control>> {
+        pause(FRAME, cx).await;
+        self.frame(cx)
     }
 
     async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
@@ -968,19 +1069,24 @@ impl Driver {
                 "clock" => fs::write(path, cx.update(|cx| clock(cx))?)?,
                 "text" => {
                     let top = self.top();
-                    let mut controls = self.frame(cx)?;
+                    let mut controls = self.look(cx).await?;
                     for control in &mut controls {
                         control.bounds.origin.y -= top;
                     }
                     fs::write(path, dump(&controls))?
                 }
-                _ => self.update(cx, |w, cx| {
-                    draw(w, cx);
-                    let mut image = w.render_to_image()?;
-                    arrow(&mut image, self.pointer, w.scale_factor());
-                    image.save(path)?;
-                    Ok::<_, anyhow::Error>(())
-                })??,
+                _ => {
+                    if self.update(cx, |w, cx| is_behind(w, cx))? {
+                        pause(FRAME, cx).await;
+                    }
+                    self.update(cx, |w, cx| {
+                        draw(w, cx);
+                        let mut image = w.render_to_image()?;
+                        arrow(&mut image, self.pointer, w.scale_factor());
+                        image.save(path)?;
+                        Ok::<_, anyhow::Error>(())
+                    })??
+                }
             },
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
             Action::Menu(path) => self.choose_in_menu(path, cx).await?,
@@ -1024,7 +1130,13 @@ impl Driver {
                 cx.update(|cx| choose(answer, cx));
             }
             Action::Microphone(pitch) => {
-                cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
+                cx.update(|cx| {
+                    let device = cx
+                        .try_global::<Device>()
+                        .context("The virtual interface has replaced the pretended microphone.")?;
+                    device.pitch.set(pitch);
+                    Ok::<_, anyhow::Error>(())
+                })?;
             }
             Action::Motion(kind) => cx.update(|cx| {
                 if kind == "off" {
@@ -1034,6 +1146,7 @@ impl Driver {
                 }
                 cx.set_reduce_motion(kind != "on");
             }),
+            Action::NewSampler => crate::effect_panel::open_the_new_sampler(),
             Action::Midi(key, velocity) => cx.update(|cx| {
                 let workspace = application::project(cx).context("Open a project first.")?;
                 let session = workspace.read(cx).session();
@@ -1156,19 +1269,27 @@ impl Driver {
     async fn wait_idle(&self, cx: &mut AsyncApp) -> Result<()> {
         // Meters and the playhead keep animating. Wait for input and
         // the layout of controls to settle, not for all painting to stop.
-        let mut previous = None;
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
-            pause(FRAME, cx).await;
-            let controls = self.frame(cx)?;
+        let clock = cx.background_executor().clone();
+        let (mut previous, mut start) = (None, None);
+        loop {
+            // Two looks can lie further apart than the limit, and then a single change between
+            // them looks like one that goes on. So the last look begins after the limit.
+            let is_last = start.is_some_and(|start| clock.now() - start >= IDLE_LIMIT);
+            let controls = self.look(cx).await?;
             let pending = self.update(cx, |w, _| w.has_pending_keystrokes())?;
-            let current = (cx.update(|cx| cx.windows()), controls);
-            if !pending && previous.as_ref() == Some(&current) {
+            let current = Some((cx.update(|cx| cx.windows()), controls));
+            let same = previous == current;
+            if same && !pending {
                 return Ok(());
             }
-            previous = Some(current);
+            if is_last {
+                ensure!(!same, "A key command still waits for its next key.");
+                bail!("Controls are still changing. Wait for a specific label instead.");
+            }
+            // The first look can take that long, too.
+            start.get_or_insert_with(|| clock.now());
+            previous = current;
         }
-        bail!("Controls are still changing. Wait for a specific label instead.")
     }
 
     async fn wait_for(
@@ -1205,14 +1326,9 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
-        let shift = stroke.modifiers.shift;
-        #[cfg(not(windows))]
         let stroke = bound_here(&stroke);
-        // Shift is down, although the sign that it makes comes without it.
-        let held = Modifiers {
-            shift: shift || stroke.modifiers.shift,
-            ..stroke.modifiers
-        };
+        let held = stroke.modifiers;
+        let stroke = crate::commands::sent(stroke);
         self.frame(cx)?;
         self.update(cx, |w, cx| {
             change_modifiers(w, cx, held);
@@ -1244,9 +1360,12 @@ impl Driver {
         targets: [Target<'_>; N],
         cx: &mut AsyncApp,
     ) -> Result<[Position; N]> {
-        let start = Instant::now();
+        let clock = cx.background_executor().clone();
+        let mut start = None;
         loop {
-            let controls = self.frame(cx)?;
+            let controls = self.look(cx).await?;
+            // The first look can take longer than the limit.
+            let start = *start.get_or_insert_with(|| clock.now());
             let mut positions = [Position::default(); N];
             let mut missing = None;
             for (target, pos) in targets.iter().zip(&mut positions) {
@@ -1260,13 +1379,13 @@ impl Driver {
             let Some(target) = missing else {
                 return Ok(positions);
             };
-            let waited = start.elapsed();
+            let waited = clock.now() - start;
             ensure!(
                 waited < TARGET_LIMIT,
-                "Target {target:?} not found after {:.2} s. Check text output or use x,y.",
+                "Target {target:?} still not there {:.2} s after the first look. \
+                 Check text output or use x,y.",
                 waited.as_secs_f64()
             );
-            pause(FRAME, cx).await;
         }
     }
 
@@ -1476,10 +1595,12 @@ fn note_fields(window: &mut Window, cx: &mut App, controls: &mut Vec<widgets::Co
             .map(|quad| quad.bounds.map(|p| px(p.0 / window.scale_factor())))
             .collect();
         borders.dedup();
+        let size = interface_size::of(cx);
         field.update(cx, |field, cx| {
             if let Some(bounds) = borders.into_iter().rev().find(|b| {
+                let of_system = b.center().map(|v| size.to_system(v));
                 field
-                    .character_index_for_point(b.center(), window, cx)
+                    .character_index_for_point(of_system, window, cx)
                     .is_some()
             }) {
                 controls.push(widgets::Control {
@@ -1518,22 +1639,44 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn a_key_of_a_script_keeps_fn_and_what_it_types() {
-        for (named, mac, linux) in [
+        for (named, mac, pc) in [
             ("fn-r", "fn-r", "fn-r"),
             ("cmd-shift-z", "cmd-shift-z", "ctrl-shift-z"),
             ("shift-'", "\"", "\""),
+            ("ctrl-alt-.", "ctrl-alt-.", "alt->"),
+            ("alt-shift-r", "alt-shift-r", "f2"),
+            ("cmd-shift-a", "cmd-shift-a", "ctrl-shift-j"),
+            (
+                "ctrl-cmd-shift-backspace",
+                "ctrl-cmd-shift-backspace",
+                "alt-shift-backspace",
+            ),
+            ("ctrl-tab", "ctrl-tab", "ctrl-tab"),
+            ("ctrl-enter", "ctrl-enter", "shift-f10"),
             ("a->ä", "a->ä", "a->ä"),
         ] {
-            let sent = if cfg!(target_os = "macos") {
-                mac
-            } else {
-                linux
-            };
-            assert_eq!(bound_here(&key(named).unwrap()), key(sent).unwrap());
+            let sent = if cfg!(target_os = "macos") { mac } else { pc };
+            let stroke = bound_here(&key(named).unwrap());
+            assert_eq!(crate::commands::sent(stroke), key(sent).unwrap());
         }
+    }
+
+    #[test]
+    fn a_click_of_a_script_with_command_is_one_with_ctrl_on_a_pc() {
+        let command = if cfg!(target_os = "macos") {
+            Modifiers::command()
+        } else {
+            Modifiers::control()
+        };
+        assert_eq!(modifiers("cmd").unwrap(), command);
+        let both = Modifiers {
+            alt: true,
+            ..command
+        };
+        assert_eq!(modifiers("alt-cmd").unwrap(), both);
+        assert_eq!(modifiers("shift").unwrap(), Modifiers::shift());
     }
 
     #[test]
@@ -1678,6 +1821,8 @@ mod tests {
             })
             .detach();
         });
+        cx.run_until_parked();
+        cx.executor().advance_clock(FRAME);
         for _ in 0..4 {
             cx.run_until_parked();
             assert!(!finished.get());
@@ -1690,6 +1835,8 @@ mod tests {
     #[gpui::test]
     fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
         let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
         cx.update(|_, cx| {
             cx.spawn(async move |cx| {
                 let mut driver = Driver::default();
@@ -1701,10 +1848,16 @@ mod tests {
                     .update(cx, |w, _| assert!(w.modifiers().shift))
                     .unwrap();
                 driver.execute(Action::DropFile, cx).await.unwrap();
+                done.set(true);
             })
             .detach();
         });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(FRAME);
+        }
         cx.run_until_parked();
+        assert!(finished.get());
         assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
     }
 
@@ -1759,6 +1912,116 @@ mod tests {
         assert_eq!(step.get(), 2);
     }
 
+    /// Runs the lines in the start window and keeps what the last one has said.
+    fn spawn_lines(
+        lines: &'static [&'static str],
+        cx: &mut gpui::VisualTestContext,
+    ) -> Rc<RefCell<Option<Result<String, String>>>> {
+        let reply = Rc::new(RefCell::new(None));
+        let said = reply.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                for line in lines {
+                    let result = driver.execute(parse(line).unwrap(), cx).await;
+                    *said.borrow_mut() = Some(result.map_err(|error| error.to_string()));
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        reply
+    }
+
+    /// As if nothing had a turn for so long. `advance_clock` gives each timer one on the way.
+    fn stand_still(time: Duration, cx: &mut gpui::VisualTestContext) {
+        cx.dispatcher.scheduler().clock().advance(time);
+        cx.run_until_parked();
+    }
+
+    /// In a virtual Mac, the window can wait that long for its screen.
+    #[gpui::test]
+    fn a_first_look_that_takes_longer_than_the_limit_is_not_the_last(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = start_window(cx);
+        let idle = spawn_lines(&["wait-idle"], cx);
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), None, "there is nothing to compare it with");
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())));
+
+        let found = spawn_lines(&[r#"move "Continue""#], cx);
+        stand_still(2 * TARGET_LIMIT, cx);
+        assert_eq!(*found.borrow(), None, "it can come with the next picture");
+        let tab = cx.debug_bounds("join-invite").unwrap();
+        cx.simulate_click(tab.center(), Modifiers::default());
+        stand_still(2 * TARGET_LIMIT, cx);
+        assert_eq!(*found.borrow(), Some(Ok(String::new())));
+    }
+
+    #[gpui::test]
+    fn a_change_while_the_window_stood_still_is_not_one_that_goes_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = start_window(cx);
+        let idle = spawn_lines(&["wait-idle"], cx);
+        cx.update(|_, cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                gpui::AppContext::new(cx, |_| gpui::Empty)
+            })
+            .detach();
+        });
+        stand_still(2 * IDLE_LIMIT, cx);
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())), "both had it open");
+
+        let idle = spawn_lines(&["wait-idle"], cx);
+        stand_still(FRAME, cx);
+        cx.simulate_resize(gpui::size(px(900.), px(1100.)));
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), None, "one change, and a long time ago");
+        stand_still(FRAME, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())));
+    }
+
+    #[gpui::test]
+    fn a_wait_for_an_idle_window_ends_and_says_what_it_has_seen(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let reply = spawn_lines(&["wait-idle"], cx);
+        let (mut looks, mut wide) = (0, false);
+        while reply.borrow().is_none() {
+            assert!(looks < 1000, "it never ends");
+            wide = !wide;
+            let side = |is_long| px(if is_long { 1100. } else { 900. });
+            cx.simulate_resize(gpui::size(side(wide), side(!wide)));
+            stand_still(FRAME, cx);
+            looks += 1;
+        }
+        let waited = FRAME * looks;
+        assert!(
+            waited >= IDLE_LIMIT && waited < IDLE_LIMIT + 4 * FRAME,
+            "{waited:?}"
+        );
+        let error = reply.take().unwrap().unwrap_err();
+        assert!(error.starts_with("Controls are still changing."), "{error}");
+
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "f5 f6",
+                crate::commands::WhatsNew,
+                None,
+            )])
+        });
+        let reply = spawn_lines(&["key f5", "wait-idle"], cx);
+        for time in [FRAME, FRAME, IDLE_LIMIT, FRAME] {
+            stand_still(time, cx);
+        }
+        let error = reply.take().unwrap().unwrap_err();
+        assert!(error.starts_with("A key command still waits"), "{error}");
+    }
+
     #[gpui::test]
     fn join_text_dump_keeps_the_invite_private(cx: &mut gpui::TestAppContext) {
         let cx = start_window(cx);
@@ -1805,7 +2068,7 @@ mod tests {
         assert_eq!((id, text), ("play", "New Track"));
         assert_eq!(a, point(px(-1.), px(2.)));
         assert_eq!(b, point(px(3.), px(-4.)));
-        assert!(mods.platform && mods.shift);
+        assert!(crate::commands::as_mac(mods).platform && mods.shift);
         assert_eq!(duration, Duration::from_millis(75));
         assert!(matches!(
             parse("type 夜曲 #1").unwrap(),
@@ -1914,6 +2177,8 @@ mod tests {
                 path,
                 hidden: true,
                 strict: true,
+                interface_size: None,
+                virtual_interface: false,
             },
             outcome: outcome.clone(),
         };
@@ -1928,11 +2193,11 @@ mod tests {
             plugins: Rc::new(moss_project_session::SystemPlugins::default()),
             system: Rc::default(),
             output: moss_project_session::Output::Offline,
-            store: crate::presenters::projects::ProjectStore {
-                profile: folder.to_owned(),
-                projects: folder.join("Projects"),
-                trash: None,
-            },
+            store: crate::presenters::projects::ProjectStore::new(
+                folder.to_owned(),
+                folder.join("Projects"),
+                None,
+            ),
         };
         cx.update(|cx| open(script, args, parts, None, cx));
         (cx, outcome)
@@ -1998,6 +2263,122 @@ mod tests {
     fn a_hidden_window_drops_pictures_before_it_plays_slowly() {
         let (turns, _) = wait_and_drag("slow", |_| 3 * FRAME);
         assert!(turns < 60, "{turns} turns of 48 ms for two seconds");
+    }
+
+    /// Otherwise `wait-idle` and `shot` after a new size can show the window with the old one.
+    #[test]
+    fn a_late_hidden_window_has_its_scale_before_a_command_goes_on() {
+        let folder = script_folder("scale");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let seen = Rc::new(Cell::new(0.0));
+        let now = seen.clone();
+        cx.update(|cx| {
+            interface_size::of(cx).set(1.5);
+            let window = cx.windows()[0];
+            cx.spawn(async move |cx| {
+                pause(FRAME, cx).await;
+                let scale = window.update(cx, |_, window, _| window.scale_factor());
+                now.set(scale.unwrap());
+            })
+            .detach();
+        });
+        let mut unseen = Duration::ZERO;
+        turn(&mut cx, 4 * FRAME, &mut unseen);
+        assert_eq!(seen.get(), 1.5 * SCALE);
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A click on a size of the interface comes to its end before the scale can follow.
+    #[test]
+    fn a_picture_right_after_a_new_size_shows_that_size() {
+        let folder = script_folder("shot");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let path = folder.join("larger.png").display().to_string();
+        let wanted = cx.update(|cx| {
+            interface_size::of(cx).set(1.5);
+            let handle = cx.windows()[0];
+            let line = format!("shot {path}");
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                driver.execute(parse(&line).unwrap(), cx).await.unwrap();
+            })
+            .detach();
+            let size = handle.update(cx, |_, window, _| window.viewport_size());
+            size.unwrap().map(|it| (f32::from(it) * 1.5 * SCALE) as u32)
+        });
+        let mut unseen = Duration::ZERO;
+        cx.run_until_parked();
+        turn(&mut cx, 4 * FRAME, &mut unseen);
+        let size = image::image_dimensions(&path).unwrap();
+        assert_eq!(size, (wanted.width, wanted.height));
+        let is_behind = cx.update(|cx| {
+            let handle = cx.windows()[0];
+            handle.update(cx, |_, window, cx| is_behind(window, cx))
+        });
+        assert!(!is_behind.unwrap(), "the next picture takes no time");
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Otherwise it lands in the strip of the track before whenever the runner is quick.
+    #[test]
+    fn a_click_right_after_another_finds_the_strip_of_the_new_track() {
+        let folder = script_folder("strip");
+        let dir = folder.display();
+        // Drums and Bass.
+        let script = format!(
+            "click 303,272\nwait-idle\nclick 303,356\ntext {dir}/text\n\
+             click 303,272\nwait-idle\nclick 303,356\nclick #R\nwait-idle\nstate {dir}/state\nquit\n"
+        );
+        fs::write(folder.join("commands"), script).unwrap();
+        let (mut cx, outcome) = hidden_window(&folder);
+        let mut unseen = Duration::ZERO;
+        for _ in 0..100 {
+            turn(&mut cx, FRAME, &mut unseen);
+            if outcome.get().is_some() {
+                break;
+            }
+        }
+        assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
+        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+        let state = read("state");
+        let armed: Vec<_> = state
+            .lines()
+            .filter(|line| line.contains(" R true "))
+            .collect();
+        assert!(
+            armed.len() == 1 && armed[0].contains("\"Bass\""),
+            "{armed:?}"
+        );
+        let text = read("text");
+        let name = text.lines().find(|line| line.starts_with("#track-name "));
+        assert!(name.unwrap().contains("\"Bass\""), "{name:?}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Otherwise the lower part of a page of the settings stays black if the page before was lower.
+    #[test]
+    fn a_hidden_window_notices_that_moss_has_resized_it() {
+        let folder = script_folder("resized");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let window = cx.update(|cx| cx.windows()[0]);
+        let wanted = gpui::size(gpui::px(1300.0), gpui::px(700.0));
+        cx.update_window(window, |_, window, _| window.resize(wanted))
+            .unwrap();
+        let mut unseen = Duration::ZERO;
+        turn(&mut cx, FRAME, &mut unseen);
+        let seen = cx.update_window(window, |_, window, _| window.viewport_size());
+        assert_eq!(seen.unwrap(), wanted);
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

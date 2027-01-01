@@ -1,6 +1,6 @@
 //! Translate ticks into bars and beats.
 
-use crate::{Ticks, TimeSignature};
+use crate::{Ticks, TimeSignature, Weight};
 
 /// The time signatures of a project, and the bar lines that follow from them.
 ///
@@ -44,8 +44,7 @@ pub(crate) struct Stretch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Beat {
     pub start: Ticks,
-    /// Whether it is the first one of its bar.
-    pub opens_bar: bool,
+    pub weight: Weight,
 }
 
 impl Default for Bars {
@@ -64,6 +63,24 @@ impl Bars {
     /// Every signature with the time at which it starts.
     pub fn signatures(&self) -> impl ExactSizeIterator<Item = (Ticks, TimeSignature)> {
         self.sections.iter().map(|s| (s.start, s.signature))
+    }
+
+    pub(crate) fn signatures_from(
+        &self,
+        start: Ticks,
+    ) -> impl ExactSizeIterator<Item = (Ticks, TimeSignature)> {
+        let first = self.sections.partition_point(|s| s.start < start);
+        self.sections[first..]
+            .iter()
+            .map(|s| (s.start, s.signature))
+    }
+
+    /// Keep the initial signature and all changes before `end`.
+    pub fn before(&self, end: Ticks) -> Self {
+        let end = self.sections.partition_point(|s| s.start < end).max(1);
+        Self {
+            sections: self.sections[..end].to_vec(),
+        }
     }
 
     /// The signature that starts exactly at `start`.
@@ -121,15 +138,16 @@ impl Bars {
     pub fn next_beat(&self, tick: f64) -> Beat {
         let bar = self.at(tick.floor() as Ticks);
         let length = bar.signature.beat_length();
-        let beats = ((tick - bar.start as f64) / length as f64).ceil() as Ticks;
-        let start = bar.start + beats.max(0) * length;
+        let beat = ((tick - bar.start as f64) / length as f64).ceil() as Ticks;
+        let beat = beat.max(0);
+        let start = bar.start + beat * length;
         if start < bar.end {
-            let opens_bar = start == bar.start;
-            Beat { start, opens_bar }
+            let weight = bar.signature.weight(beat);
+            Beat { start, weight }
         } else {
             Beat {
                 start: bar.end,
-                opens_bar: true,
+                weight: Weight::Strong,
             }
         }
     }
@@ -173,6 +191,7 @@ impl Bars {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Weight::{Medium, Strong, Weak};
     use crate::{TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE};
 
     const BAR: Ticks = TICKS_PER_WHOLE;
@@ -249,24 +268,52 @@ mod tests {
         let mut from = 0.0;
         while beats.len() < 8 {
             let beat = bars.next_beat(from);
-            beats.push((beat.start, beat.opens_bar));
+            beats.push((beat.start, beat.weight));
             from = beat.start as f64 + 0.5;
         }
         assert_eq!(
             beats,
             [
-                (0, true),
-                (480 * T, false),
-                (960 * T, false),
-                (1_440 * T, true),
-                (1_800 * T, true),
-                (2_760 * T, false),
-                (3_720 * T, true),
-                (4_680 * T, false),
+                (0, Strong),
+                (480 * T, Medium),
+                (960 * T, Medium),
+                (1_440 * T, Strong),
+                (1_800 * T, Strong),
+                (2_760 * T, Medium),
+                (3_720 * T, Strong),
+                (4_680 * T, Medium),
             ]
         );
         assert_eq!(bars.next_beat((480 * T) as f64).start, 480 * T);
         assert_eq!(bars.next_beat((480 * T) as f64 + 0.001).start, 960 * T);
+    }
+
+    #[test]
+    fn six_eight_has_two_groups_and_counts_again_where_a_new_signature_cuts_it_short() {
+        // The second bar of 6/8 ends after its fifth beat, and 9/8 begins.
+        let bars = bars(&[(0, 6, 8), (11 * 480 * T, 9, 8)]);
+        let mut from = 0.0;
+        let weights: Vec<_> = (0..21)
+            .map(|n| {
+                let beat = bars.next_beat(from);
+                assert_eq!(beat.start, n * 480 * T);
+                from = beat.start as f64 + 0.5;
+                beat.weight
+            })
+            .collect();
+        assert_eq!(
+            weights,
+            [
+                &[Strong, Weak, Weak, Medium, Weak, Weak][..],
+                &[Strong, Weak, Weak, Medium, Weak],
+                &[
+                    Strong, Weak, Weak, Medium, Weak, Weak, Medium, Weak, Weak, Strong
+                ],
+            ]
+            .concat()
+        );
+        // From the middle of a bar on, as a cycle can begin there.
+        assert_eq!(bars.next_beat((2 * 480 * T) as f64 + 1.0).weight, Medium);
     }
 
     #[test]

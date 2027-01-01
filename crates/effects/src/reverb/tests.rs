@@ -2,7 +2,7 @@
 
 mod presets;
 
-use super::{Reverb, SPACES, reverb_cuts, reverb_decay, reverb_echoes};
+use super::{Reverb, SPACES, reverb_cuts, reverb_decay, reverb_echoes, reverb_wash};
 use crate::tests::{RATE, TRANSPORT, event, noise};
 use crate::{Controls, Dsp, Effect, create};
 use moss_audio_engine::{AudioProcessor, Transport};
@@ -588,6 +588,24 @@ fn the_picture_shows_the_space_and_not_the_mix() {
     assert!(in_a_mix == seen);
 }
 
+/// So a window can say how loud the space is on both sides, whatever Width does.
+#[test]
+fn a_window_sees_both_sides_of_the_space() {
+    let sound = noise(24000);
+    for width in [0., 60., 100.] {
+        let (mut p, controls) = wet(HALL, &[(9, width)], RATE);
+        controls.recent(&mut []);
+        let [l, r] = play(&mut *p, [sound.clone(), vec![0.; 24000]]);
+        let (mut left, mut right) = ([0.; 512], [0.; 512]);
+        assert_eq!(controls.recent_pair(&mut left, &mut right), 512);
+        for (heard, seen) in [(l, left), (r, right)] {
+            let far = heard[24000 - 512..].iter().zip(seen);
+            let far = far.map(|(heard, seen)| (heard - seen).abs());
+            assert!(far.fold(0., f32::max) < 1e-6, "Width {width}");
+        }
+    }
+}
+
 #[test]
 fn a_grown_type_is_reached_by_a_curve() {
     let (mut p, controls) = wet(HALL, &[], RATE);
@@ -756,6 +774,95 @@ fn the_picture_shows_the_first_reflections_where_they_are_heard() {
             .flatten()
             .all(|it| it.1 == 0.)
     );
+}
+
+/// The spaces without single reflections and without a chirp, which moves the lows a little.
+#[test]
+fn the_picture_shows_the_first_wash_as_it_is_heard() {
+    for (space, size, diffusion) in [
+        (BLOOM, 100., 100.),
+        (BLOOM, 60., 40.),
+        (BLOOM, 130., 0.),
+        (FOIL, 175., 80.),
+        (FOIL, 150., 0.),
+    ] {
+        let set = [(3, 40.), (8, diffusion), (DISTANCE, 0.), (SIZE, size)];
+        let wash = reverb_wash(&knobs(&[&set[..], &[(TYPE, space as f64)]].concat()));
+        let sound = impulse(space, &set, [1.; 2], 0.24);
+        let all: f64 = sound.iter().map(|ear| 0.5 * energy(ear)).sum();
+        let shown: f64 = wash.iter().map(|gain| gain * gain).sum();
+        for (i, gain) in wash.iter().enumerate() {
+            let from = 1920 + 480 * i;
+            let heard: f64 = sound
+                .iter()
+                .map(|x| 0.5 * energy(&x[from..from + 480]))
+                .sum();
+            let (heard, shown) = (heard / all, gain * gain / shown);
+            let note = format!("{}, {size} %, {diffusion}, {i}", NAMES[space]);
+            assert!(
+                (heard - shown).abs() < 0.04,
+                "{note}: {heard:.3}, {shown:.3}"
+            );
+        }
+    }
+    // Beside the reflections it has the right size: the energy of both together is 1.
+    for (space, wash, both) in [(ROOM, 0., 1.), (HALL, 0.25, 1.), (PLATE, 0.36, 0.36)] {
+        let set = [(TYPE, space as f64)];
+        let values = knobs(&set);
+        let shown: f64 = reverb_wash(&values).iter().map(|gain| gain * gain).sum();
+        check("the wash", space, shown, wash - 1e-6..=wash + 1e-6);
+        let first = reverb_echoes(&values, 120.).first;
+        let first: f64 = first.iter().flatten().map(|it| 0.5 * it.1 * it.1).sum();
+        check(
+            "all first sound",
+            space,
+            first + shown,
+            both - 0.01..=both + 0.01,
+        );
+    }
+}
+
+#[test]
+fn the_first_sound_arrives_later_in_a_larger_space() {
+    let at = |space: usize, size: f64| {
+        let set = [(TYPE, space as f64), (SIZE, size), (3, 20.)];
+        reverb_echoes(&knobs(&set), 120.).arrives_ms
+    };
+    assert_eq!([at(BLOOM, 100.), at(BLOOM, 50.)], [160., 90.]);
+    assert!(at(ROOM, 100.) < at(PLATE, 100.) && at(PLATE, 100.) < at(HALL, 100.));
+}
+
+/// Bloom showed it 51 ms late, 191 ms after the sound.
+#[test]
+fn the_picture_shows_the_tail_where_its_first_sound_is_heard() {
+    let mut wrong = vec![];
+    for space in ALL {
+        for diffusion in [0., 5., 20., 50., 100.] {
+            for (size, pre) in [(100., 0.), (40., 0.), (175., 30.)] {
+                // At this Distance only the tail is heard.
+                let set = [(DISTANCE, 100.), (SIZE, size), (3, pre), (8, diffusion)];
+                let all = [&set[..], &[(TYPE, space as f64)]].concat();
+                let shown = reverb_echoes(&knobs(&all), 120.).tail_from_ms;
+                let [l, r] = impulse(space, &set, [1.; 2], 1.);
+                let both: Vec<_> = l
+                    .iter()
+                    .zip(&r)
+                    .map(|(l, r)| l.abs().max(r.abs()))
+                    .collect();
+                let most = both.iter().copied().fold(0., f64::max);
+                let first = both.iter().position(|x| *x > 0.01 * most).unwrap();
+                let heard = first as f64 / 48.;
+                println!(
+                    "{}, Size {size}, Diffusion {diffusion}: shown at {shown:.1} ms, heard at {heard:.1}",
+                    NAMES[space]
+                );
+                if (shown - heard).abs() > 5. {
+                    wrong.push((NAMES[space], size, diffusion, shown, heard));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:.1?}");
 }
 
 /// Four seconds of a voice, then the gap after it with the noise of the track.
@@ -942,6 +1049,68 @@ fn only_what_rings_can_be_held() {
     rest(&mut *p, 1.);
     p.silence();
     check("after a jump, dB", &mut *p);
+}
+
+#[test]
+fn a_window_knows_whether_a_tail_is_held() {
+    let is_held = |controls: &Controls| controls.meters().held;
+    let sound = || [noise(4800), noise(4800)];
+    // Freeze that is on from the start holds nothing.
+    let (mut p, controls) = wet(HALL, &[(FREEZE, 1.)], RATE);
+    play(&mut *p, sound());
+    assert!(!is_held(&controls));
+
+    let (mut p, controls) = wet(HALL, &[], RATE);
+    play(&mut *p, sound());
+    assert!(!is_held(&controls));
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 0.1);
+    assert!(is_held(&controls));
+    controls.set(FREEZE, 0.);
+    rest(&mut *p, 0.1);
+    assert!(!is_held(&controls));
+
+    // Stop ends it, and the switch stays on.
+    play(&mut *p, sound());
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 0.1);
+    assert!(is_held(&controls));
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    p.process(
+        &stopped,
+        &[],
+        Instant::now(),
+        &mut [0.; 256],
+        &mut [0.; 256],
+    );
+    assert!(!is_held(&controls));
+    assert_eq!(controls.get(FREEZE), 1.);
+}
+
+/// The window shows them as without effect meanwhile.
+#[test]
+fn what_is_quiet_while_held_changes_nothing() {
+    let held = |turned: Option<u16>| {
+        let (mut p, controls) = wet(HALL, &[(SHIMMER, 20.)], RATE);
+        play(&mut *p, [noise(24_000), noise(24_000)]);
+        controls.set(FREEZE, 1.);
+        rest(&mut *p, 0.5);
+        assert!(controls.meters().held);
+        if let Some(id) = turned {
+            let p = &Effect::Reverb.parameters()[usize::from(id)];
+            let unit = p.to_unit(controls.get(id));
+            controls.set(id, p.from_unit(if unit < 0.5 { 0.9 } else { 0.1 }));
+        }
+        rest(&mut *p, 1.)
+    };
+    let before = held(None);
+    for id in [TYPE, SIZE, DECAY, DAMPING, MODULATION, 13, 14, 15, SHIMMER] {
+        assert!(held(Some(id)) == before, "parameter {id}");
+    }
+    assert!(held(Some(DISTANCE)) != before, "this one goes on working");
 }
 
 #[test]

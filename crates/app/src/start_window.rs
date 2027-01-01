@@ -227,6 +227,9 @@ enum Step {
     },
 }
 
+/// The pause before the disks are asked again that have not answered.
+pub const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
 pub struct StartWindow {
     profile: Option<Rc<Profile>>,
     groups: Vec<Group>,
@@ -252,6 +255,8 @@ pub struct StartWindow {
     looking: Option<gpui::Task<()>>,
     /// Reads the list of songs again.
     listing: Option<gpui::Task<()>>,
+    /// Waits to ask for songs again whose disk has not answered.
+    again: Option<gpui::Task<()>>,
     /// Of the song on the stage.
     waves: Option<Waves>,
     scroll: ScrollHandle,
@@ -300,7 +305,6 @@ impl StartWindow {
                 return;
             }
             this.refresh_sessions(cx);
-            this.look_for_changes(cx);
             crate::application::look_for_templates(cx);
             this.look_for_songs(cx);
         })
@@ -331,6 +335,7 @@ impl StartWindow {
             reading: None,
             looking: None,
             listing: None,
+            again: None,
             waves: None,
             scroll: ScrollHandle::new(),
             template_scroll: ScrollHandle::new(),
@@ -345,6 +350,7 @@ impl StartWindow {
             note: None,
         };
         this.read_pictures(cx);
+        this.look_again_if_waiting(cx);
         this
     }
 
@@ -467,6 +473,7 @@ impl StartWindow {
             self.suggest_again(window, cx);
         }
         self.read_pictures(cx);
+        self.look_again_if_waiting(cx);
         self.give_keys(self.is_in_list(window), window, cx);
     }
 
@@ -489,6 +496,7 @@ impl StartWindow {
     /// Somebody may have renamed or removed a song, or no longer shares it.
     pub fn look_for_songs(&mut self, cx: &mut Context<Self>) {
         let Some(data) = crate::application::start_data(cx) else {
+            self.look_for_changes(cx);
             return;
         };
         self.listing = Some(cx.spawn(async move |this, cx| {
@@ -505,16 +513,25 @@ impl StartWindow {
         self.keep_stage(place);
         self.let_go();
         self.read_pictures(cx);
+        self.look_for_changes(cx);
         self.read_waves(cx);
+        self.look_again_if_waiting(cx);
         cx.notify();
     }
 
-    /// Of songs that have left the lists. Another one can come to the same place.
+    /// A sleeping disk needs some seconds, and then its songs are there.
+    fn look_again_if_waiting(&mut self, cx: &mut Context<Self>) {
+        self.again = crate::application::waits_for_recents(cx).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOOK_AGAIN).await;
+                let _ = this.update(cx, |this, cx| this.look_for_songs(cx));
+            })
+        });
+    }
+
+    /// Of songs that have left the lists or no longer answer.
     fn let_go(&mut self) {
-        let recents = self.data.recents.iter().map(|it| &it.path);
-        let copies = self.data.copies.iter().map(|it| &it.0);
-        let templates = self.data.templates.iter().map(|it| &it.path);
-        let listed: HashSet<_> = recents.chain(copies).chain(templates).collect();
+        let listed: HashSet<_> = Self::picture_paths(&self.data).collect();
         self.pictures.retain(|path, _| listed.contains(path));
         self.stamps.retain(|path, _| listed.contains(path));
         // A song that is left only as a copy from a server has no menu.
@@ -523,6 +540,17 @@ impl StartWindow {
             self.menu = None;
             self.menu_keys.reset();
         }
+    }
+
+    fn picture_paths(data: &StartData) -> impl Iterator<Item = &PathBuf> {
+        let recents = data
+            .recents
+            .iter()
+            .filter(|it| !it.missing)
+            .map(|it| &it.path);
+        let copies = data.copies.iter().map(|it| &it.0);
+        let templates = data.templates.iter().map(|it| &it.path);
+        recents.chain(copies).chain(templates)
     }
 
     /// The next one has moved up to the `place` of a song that is gone.
@@ -572,6 +600,9 @@ impl StartWindow {
                 });
                 let (stamp, picture) = picture.await;
                 let _ = this.update(cx, |this, cx| {
+                    if !Self::picture_paths(&this.data).any(|it| it == &path) {
+                        return;
+                    }
                     if this.waves.as_ref().is_some_and(|it| it.song == path) {
                         // Those of what it was before.
                         this.waves = None;
@@ -624,7 +655,8 @@ impl StartWindow {
     /// The one whose arrangement is shown, if it is on this Mac.
     fn song_on_stage(&self) -> Option<&Path> {
         if matches!(self.page, Page::New) {
-            return self.stage.as_deref();
+            let recent = &self.data.recents[self.place_on_stage()?];
+            return (!recent.missing).then_some(recent.path.as_path());
         }
         let (group, song) = self.session_on_stage()?;
         Some(self.local_copy(&group.key(song))?.0)
@@ -862,6 +894,13 @@ impl StartWindow {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_os = "macos"))]
+        if crate::app_menu::has_taken_key(cx) {
+            return cx.stop_propagation();
+        }
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
@@ -886,6 +925,9 @@ impl StartWindow {
                 _ => return,
             }
             return cx.stop_propagation();
+        }
+        if !cfg!(target_os = "macos") && modifiers.control {
+            return;
         }
         // Only these leave the field, and not that of a copy. Editing and confirmation belong
         // to it, including the input method's candidate list.
@@ -1007,6 +1049,10 @@ impl StartWindow {
         !self.is_about_new && matches!(self.page, Page::New)
     }
 
+    pub(crate) fn shows_menu(&self) -> bool {
+        self.menu.is_some()
+    }
+
     fn open_menu(&self, cx: &Context<Self>) -> Option<Div> {
         let (_, at) = self.menu.as_ref()?;
         let list = div()
@@ -1037,6 +1083,21 @@ impl StartWindow {
             self.give_keys(matches!(subject, Subject::Project(_)), window, cx);
             self.menu = Some((subject.clone(), event.position));
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn project_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.place_on_stage() else {
+            return;
+        };
+        let Some(row) = self.scroll.bounds_for_item(i) else {
+            return;
+        };
+        let at = row.center() + self.scroll.offset();
+        let at = crate::app_menu::menu_position(at, self.scroll.bounds());
+        let subject = Subject::Project(self.data.recents[i].path.clone());
+        self.menu = Some((subject, at));
+        cx.notify();
     }
 
     /// Its line becomes a field.
@@ -1614,21 +1675,34 @@ impl Render for StartWindow {
             Page::New => self.new_page(window, cx),
             Page::Join(_) => self.join_page(window, cx),
         };
+        let keys = "TextField";
+        #[cfg(not(target_os = "macos"))]
+        let keys = if matches!(self.page, Page::New) && self.focus.is_focused(window) {
+            "TextField StartSelection"
+        } else {
+            keys
+        };
         let chooser = div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::panel())
-            .key_context("TextField")
+            .key_context(keys)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
-            .on_key_down(|_, _, cx| cx.stop_propagation())
+            .on_key_down(|event, _, cx| widgets::keep_key(&event.keystroke, cx))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(self.toolbar(cx))
             .child(page)
             .when(self.has_footer(cx), |it| it.child(self.footer(cx)));
-        #[cfg(target_os = "linux")]
-        let chooser = crate::app_menu_linux::above(chooser);
+        #[cfg(not(target_os = "macos"))]
+        let chooser = crate::app_menu::above(chooser.on_action(cx.listener(
+            |this, _: &crate::commands::OpenContextMenu, _, cx| {
+                if this.menu.is_none() {
+                    this.project_menu(cx);
+                }
+            },
+        )));
         let window = div()
             .size_full()
             .font(widgets::font())
@@ -1807,6 +1881,7 @@ pub(crate) mod preview {
                         view.set_data(
                             PeopleData {
                                 is_stuck: false,
+                                playback_differences: None,
                                 people,
                                 together: Some(Together::pretend(Me::Here, &["Jamie"], 1)),
                                 call: Some(CallData {
@@ -1970,6 +2045,7 @@ pub(crate) mod preview {
                             unsent: if name == "offline" { 4 } else { 0 },
                             uploads: Some(0),
                             upload_errors: vec![],
+                            downloads_to_retry: false,
                             invite,
                             people,
                             is_host,
@@ -2055,6 +2131,20 @@ mod tests {
         assert_eq!(data.suggested_name, "Untitled 3");
         assert!(!folder.join("Untitled 3.moss").exists());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_missing_song_on_the_stage_is_not_read_for_its_picture(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            StartWindow::new(with_songs(&["Chorus"]), false, window, cx)
+        });
+        cx.read(|cx| {
+            let start = view.read(cx);
+            assert!(start.stage.is_some());
+            assert!(start.unread().is_none());
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).pictures.is_empty()));
     }
 
     #[gpui::test]
@@ -2347,6 +2437,7 @@ mod tests {
             cx.run_until_parked();
             view.read_with(cx, |this, _| {
                 assert_eq!(this.stage.as_ref(), Some(&last));
+                assert!(!this.pictures.contains_key(&gone));
                 assert!(this.pictures[&last].is_ok());
                 assert_eq!(this.unread(), None);
             });
@@ -2417,6 +2508,53 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn the_menu_key_opens_the_chosen_project_menu_but_does_nothing_in_the_name(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::commands::bind_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
+        cx.simulate_keystrokes("menu");
+        assert!(cx.debug_bounds("project-show").is_none());
+        click(cx, "recent-2");
+        let focus = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_keystrokes("shift-f10");
+        assert!(cx.debug_bounds("project-show").is_some());
+        assert!(cx.debug_bounds("project-trash").is_some());
+        cx.simulate_keystrokes("down escape");
+        assert!(cx.debug_bounds("project-show").is_none());
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), focus);
+    }
+
+    #[gpui::test]
+    fn the_project_menu_hides_the_folder_tooltip(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
+        let go_to = |cx: &mut VisualTestContext, name: &'static str| {
+            let place = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_mouse_move(place, None, Default::default());
+        };
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        // It is on its way when the menu opens. A press takes away one that is there already.
+        go_to(cx, "recent-folder-2");
+        press(cx, "recent-folder-2", MouseButton::Right, 1);
+        rest(cx);
+        assert!(cx.debug_bounds("project-forget").is_some());
+        assert!(cx.debug_bounds("Music").is_none());
+
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("project-forget").is_none());
+        go_to(cx, "recent-name-2");
+        go_to(cx, "recent-folder-2");
+        rest(cx);
+        assert!(cx.debug_bounds("Music").is_some());
+    }
+
     #[gpui::test]
     fn the_right_button_opens_the_menu_of_a_project(cx: &mut TestAppContext) {
         let (view, cx) =
@@ -2456,12 +2594,10 @@ mod tests {
             matches!(events.try_recv(), Ok(StartEvent::Forget { path }) if path == Path::new("Music/Chorus"))
         );
 
-        // The picture on the stage has it, too, also with Control.
+        // The picture on the stage has it, too.
         click(cx, "recent-0");
         let position = cx.debug_bounds("stage").unwrap().center();
-        let modifiers = gpui::Modifiers::control();
-        cx.simulate_mouse_down(position, MouseButton::Left, modifiers);
-        cx.simulate_mouse_up(position, MouseButton::Left, modifiers);
+        crate::ui_tests::context_click(cx, position);
         assert!(cx.debug_bounds("project-trash").is_some());
         cx.simulate_keystrokes("up");
         view.update_in(cx, |this, window, cx| {
@@ -3072,6 +3208,19 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn altgr_and_super_do_not_open_a_project(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        cx.simulate_resize(size(px(425.), px(420. + MENUS_HEIGHT)));
+        cx.simulate_keystrokes("down ctrl-alt-enter super-enter");
+        assert!(events.try_recv().is_err());
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-enter"));
+        assert!(matches!(events.try_recv(), Ok(StartEvent::Open { .. })));
+    }
+
     #[gpui::test]
     fn default_name_and_no_escape_without_a_project(cx: &mut TestAppContext) {
         let (view, cx) =
@@ -3208,11 +3357,11 @@ mod session_tests {
                 .into(),
             )
             .unwrap();
-        let store = ProjectStore {
-            profile: rig.profile.folder().to_owned(),
-            projects: rig.folder().to_owned(),
-            trash: None,
-        };
+        let store = ProjectStore::new(
+            rig.profile.folder().to_owned(),
+            rig.folder().to_owned(),
+            None,
+        );
         std::fs::create_dir(rig.song()).unwrap();
         let data = store.start_data(None).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {

@@ -50,6 +50,9 @@ pub fn in_english() -> io::Result<Command> {
     let mut command = Command::new(env::current_exe()?);
     if cfg!(target_os = "macos") {
         command.args(["-AppleLanguages", "(en)"]);
+        // Otherwise the Qt in some plugins gives this process a Dock icon as soon as their
+        // code is loaded, until the main thread is free again.
+        command.env("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
     }
     Ok(command)
 }

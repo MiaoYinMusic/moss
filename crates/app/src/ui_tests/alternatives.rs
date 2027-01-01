@@ -135,6 +135,98 @@ fn the_open_list_gets_the_time_and_picture_of_work_elsewhere(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_deleted_open_alternative_is_selected_and_can_be_restored(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
+    });
+    assert!(r.told().is_some());
+
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    assert!(r.is_shown("alternative-0") && r.is_shown("alternative-1"));
+    let row = r.cx.debug_bounds("alternative-1").unwrap();
+    let selected = r.cx.update(|window, _| {
+        window.painted_quads().iter().any(|quad| {
+            let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+            quad.background.as_solid() == Some(theme::text())
+                && (bounds.left() - row.left() - px(8.0)).abs() <= px(1.0)
+                && (bounds.center().y - row.center().y).abs() <= px(1.0)
+                && (bounds.size.height - px(80.0)).abs() <= px(1.0)
+        })
+    });
+    assert!(selected);
+    assert!(r.is_shown("alternative-deleted-status"));
+    assert!(!r.is_shown("alternatives-deleted"));
+    assert!(!r.is_shown("alternative-delete-1"));
+    assert!(!r.is_shown("alternative-rename-1"));
+
+    r.click_and_draw("alternative-restore-1");
+    r.follow_ben(&mut ben, "both have Slow again", |anna, ben| {
+        !anna.alternatives()[1].is_gone && !ben.alternatives()[1].is_gone
+    });
+    assert_eq!(r.open_name(), "Slow");
+    assert!(r.is_shown("alternative-rename-1"));
+    assert!(!r.is_shown("alternative-deleted-status"));
+    assert!(!r.is_shown("alternative-restore-1"));
+}
+
+#[gpui::test]
+fn a_deleted_open_row_ends_its_rename_and_keeps_its_place(cx: &mut TestAppContext) {
+    let mut r = song(&["Short", "Slow", "Live"], cx);
+    let slow = r.alternatives()[2].id;
+    r.open_alternative(slow);
+    let mut ben = r.join_ben();
+    r.cx.dispatch_action(EditAlternatives);
+    r.click_and_draw("alternative-rename-2");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Slower");
+    assert!(r.is_shown("alternative-name"));
+
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[2].is_gone
+    });
+    assert!(!r.is_shown("alternative-name"));
+    r.type_keys("up backspace");
+    assert_eq!(r.shown_names(), ["Main", "Live"]);
+    assert_eq!(r.open_name(), "Slow");
+    assert!(r.is_shown("alternative-restore-2"));
+    assert!(!r.is_shown("alternative-restore-1"));
+    r.click_and_draw("alternative-0");
+    r.click_and_draw("alternative-2");
+    r.type_keys("down backspace");
+    assert_eq!(r.shown_names(), ["Main"]);
+}
+
+#[gpui::test]
+fn a_deleted_alternative_goes_under_deleted_alternatives_when_left(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
+    });
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    assert!(r.is_shown("alternative-restore-1"));
+    r.type_keys("escape");
+
+    r.open_alternative(ChangeId::MAIN);
+    assert!(r.tabs().is_empty());
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    assert!(!r.is_shown("alternative-1"));
+    r.click_and_draw("alternatives-deleted");
+    assert!(r.is_shown("alternative-restore-1"));
+    assert!(!r.is_shown("alternative-deleted-status"));
+}
+
+#[gpui::test]
 fn a_row_deleted_by_somebody_else_gives_the_keys_back_to_the_list(cx: &mut TestAppContext) {
     let mut r = song(&["Slow", "Short", "Live"], cx);
     let slow = r.alternatives()[1].id;
@@ -249,6 +341,30 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
     assert_eq!(r.shown_names(), ["Main", "Short"]);
     r.type_keys("escape");
     assert!(!r.is_shown("edit-alternatives"));
+}
+
+#[gpui::test]
+fn a_held_key_that_ends_a_rename_leaves_the_list_open(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    for (key, name) in [("enter", "Slower"), ("escape", "Ignored")] {
+        r.cx.dispatch_action(EditAlternatives);
+        r.click_and_draw("alternative-rename-1");
+        r.type_keys("cmd-a");
+        r.cx.simulate_input(name);
+        r.press(key, false);
+        r.frames();
+        assert!(!r.is_shown("alternative-name"), "{key}");
+        assert_eq!(r.shown_names(), ["Main", "Slower"]);
+        for _ in 0..2 {
+            r.press(key, true);
+            r.frames();
+            assert!(r.is_shown("edit-alternatives"), "{key}");
+        }
+        super::question::release(&mut r, key);
+        r.press(key, false);
+        r.frames();
+        assert!(!r.is_shown("edit-alternatives"), "{key}");
+    }
 }
 
 #[gpui::test]
@@ -795,6 +911,45 @@ fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppC
     assert!(r.project(|p| p.markers().is_empty()));
     let now = r.document.read_with(r.cx, |w, _| w.playhead());
     assert_eq!(now, after);
+}
+
+#[gpui::test]
+fn undo_can_retry_a_skip_after_the_disk_refuses_it(cx: &mut TestAppContext) {
+    let mut r = song(&[], cx);
+    let mut ben = r.join_ben();
+    let track = r.project(|p| p.tracks_in_order()[0].id);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.add_marker(0, "Verse")?;
+            e.rename_track(track, "Lead")
+        })
+        .unwrap();
+    });
+    r.follow_ben(&mut ben, "Ben has Anna's rename", |_, ben| {
+        ben.project().track(track).unwrap().name == "Lead"
+    });
+    ben.edit(|e| e.rename_track(track, "Choir")).unwrap();
+    r.follow_ben(&mut ben, "Anna has Ben's rename", |anna, _| {
+        anna.project().track(track).unwrap().name == "Choir"
+    });
+    r.document.update(r.cx, Workspace::undo);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.folder_mut().unwrap().break_log();
+            Ok(())
+        })
+        .unwrap();
+        w.undo(cx);
+        w.edit(cx, |e| {
+            e.folder_mut().unwrap().mend_log();
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert_eq!(r.project(|p| p.markers().len()), 1);
+    r.document.update(r.cx, Workspace::undo);
+    assert!(r.project(|p| p.markers().is_empty()));
+    assert!(r.project(|p| p.track(track).unwrap().name == "Choir"));
 }
 
 /// The menu bar of macOS lies outside of the window, so a press there closes nothing.

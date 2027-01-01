@@ -5,17 +5,20 @@
 
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
 use moss_plugin_host::{AudioConfig, Health, Timing};
-use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
+use moss_project_model::{Automated, EditError, FileHash, PluginFormat, Project, SlotId, TrackId};
 
 use super::built_in_effects::{SlotIndices, table_curves, unknown_in};
 use super::live_instance::{Event, Leaving, Live, Phase};
 use super::processor_connection::{ProcessorConnection, places};
 use super::state_saver::PluginStateSaver;
 use crate::effects::knobs_of;
+use crate::sounds::held_zones::HeldZones;
 use crate::sounds::{SlotState, SlotStatus};
 use crate::state::{Core, key_of};
 use crate::{SAMPLE_RATE, SessionError};
@@ -34,7 +37,9 @@ const _: () = assert!(EFFECTS == moss_project_model::Editor::MAX_AUDIO_EFFECTS);
 #[derive(Default)]
 pub(in crate::sounds) struct Slots {
     pub revision: u64,
+    pub held_zones: HeldZones,
     stats: RefCell<BTreeMap<moss_plugin_host::PluginId, Stats>>,
+    late_by_track: BTreeMap<TrackId, Arc<AtomicU64>>,
     pub(in crate::sounds) unset_at_open: BTreeSet<SlotId>,
     /// These tracks play a file, so nothing of them runs here.
     frozen: BTreeSet<TrackId>,
@@ -74,8 +79,12 @@ impl Slots {
     pub fn set_frozen(&mut self, tracks: BTreeSet<TrackId>) {
         if self.frozen != tracks {
             self.frozen = tracks;
-            self.look_at = Some(Instant::now());
+            self.look_again();
         }
+    }
+
+    pub fn look_again(&mut self) {
+        self.look_at = Some(Instant::now());
     }
 
     /// Makes plugins fit the project. Returns the tracks on which one has begun or
@@ -90,7 +99,8 @@ impl Slots {
         need: &NeedFirst,
     ) -> Vec<TrackId> {
         let now = Instant::now();
-        if has_edits || self.look_at.is_some_and(|at| now >= at) {
+        let look = has_edits || self.look_at.is_some_and(|at| now >= at);
+        if look {
             self.look_at = None;
             let unfound = std::mem::take(&mut self.unfound);
             self.follow(core, now);
@@ -100,19 +110,9 @@ impl Slots {
             });
             core.changed.slots.extend(turned.map(|(slot, _)| *slot));
             self.enter_frozen_builds(core);
-            for live in &mut self.live {
-                if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
-                    continue;
-                }
-                let samples = files.samples_for(core.editor.project().sounds(live.slot));
-                if !(samples.iter().map(|s| s.0)).eq(live.samples.iter().map(|s| s.0)) {
-                    // Notes of the other zones go on.
-                    if let Some(own) = &live.own {
-                        own.controls.set_samples(samples.clone());
-                    }
-                    live.samples = samples;
-                }
-            }
+        }
+        if std::mem::take(&mut self.held_zones.is_new) || look {
+            self.follow_zones(core.editor.project(), files);
         }
         self.start_next(core, now);
         self.ask_for_first(core, need);
@@ -122,11 +122,6 @@ impl Slots {
             }
             let build = core.plugins.build(&live.device);
             enter_build(live, build.map(|(hash, _)| hash), core);
-            let connected = core
-                .editor
-                .project()
-                .slot(live.slot)
-                .is_some_and(|s| s.side_chain.is_some());
             if live.is_mine
                 && live.device.is_instrument()
                 && let Some(r) = live.running()
@@ -142,18 +137,11 @@ impl Slots {
                     core.notice(SessionError::from(error).to_string());
                 }
             }
-            let outputs = if live.device.is_instrument() {
-                core.editor.project().output_mask(live.track)
-            } else {
-                0
-            };
+            let route = requested_route(live, core.editor.project());
             let rebuild = live.build != build;
-            let is_other = matches!(
-                live.device.plugin_key(),
-                Some(moss_project_model::PluginKey::Vst3(_))
-            ) && (connected != live.side_chain || outputs != live.outputs);
+            let is_other = route_changed(live, route);
             if !is_other {
-                live.saving_route = None;
+                live.clear_route_wait();
             }
             let reroute = rebuild || is_other && live.is_saved_for_route(now);
             if reroute {
@@ -165,8 +153,7 @@ impl Slots {
                     self.to_open.insert(live.slot);
                 }
                 live.build = build;
-                live.side_chain = connected;
-                live.outputs = outputs;
+                (live.side_chain, live.outputs) = route;
             }
             if reroute || live.has_to_start_again() {
                 self.leaving.extend(live.stop(Phase::Waiting));
@@ -216,7 +203,7 @@ impl Slots {
             }
         }
         self.seat(&mut core.engine, now);
-        self.turn_knobs(core, has_edits, now);
+        self.turn_knobs(core, look, now);
         let playing = self.live.iter().filter(|live| live.device.is_instrument());
         let playing = playing.filter(|live| !live.is_in_files && live.is_playing());
         let playing: BTreeSet<_> = playing.map(|live| live.track).collect();
@@ -290,14 +277,15 @@ impl Slots {
                 live.bypassed = slot.bypassed;
                 live.is_in_files =
                     in_files.contains(&slot.id) || needs_file && slot.device.is_instrument();
-                live.settings = slot.state;
+                live.request_settings(slot.state, core.editor.slot_state_revision(slot.id), now);
                 live.first_is_due |= plugin.is_some()
                     && slot.state.is_none()
                     && !self.unset_at_open.contains(&slot.id)
                     && !project.was_rendered_through(slot.id);
-                live.knobs = knobs_of(slot);
-                live.unknown = unknown_in(slot, project);
-                live.build_tables(table_curves(slot, project));
+                let heard = core.slot_heard(live.slot).unwrap_or(slot);
+                live.knobs = knobs_of(heard);
+                live.unknown = unknown_in(heard, project);
+                live.build_tables(table_curves(heard, project));
                 let has_failed = matches!(live.phase, Phase::Failed(_));
                 if plugin.is_some() {
                     live.set_curves(curves_of(project, slot.id));
@@ -343,6 +331,24 @@ impl Slots {
         for (slot, build) in new.collect::<Vec<_>>() {
             // The next look tries it again.
             let _ = core.editor.set_plugin_build(slot, Some(build));
+        }
+    }
+
+    /// The Samplers play the zones of the song, and those in a hand as it has them.
+    fn follow_zones(&mut self, project: &Project, files: &crate::sounds::Files) {
+        for live in &mut self.live {
+            if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
+                continue;
+            }
+            let held = self.held_zones.of(live.slot);
+            let samples = files.samples_for(project.sounds_with(live.slot, held));
+            if !(samples.iter().map(|s| s.0)).eq(live.samples.iter().map(|s| s.0)) {
+                // Notes of the other zones go on.
+                if let Some(own) = &live.own {
+                    own.controls.set_samples(samples.clone());
+                }
+                live.samples = samples;
+            }
         }
     }
 
@@ -417,14 +423,18 @@ impl Slots {
         let seats = leaving.chain(self.live.iter().map(|live| &live.seat));
         let mut taken: BTreeSet<_> = seats.filter_map(ProcessorConnection::place).collect();
         for live in &mut self.live {
-            if let ProcessorConnection::Waiting(_) = live.seat
-                && let Some(place) = live.wanted_place()
+            if let Some(place) = live.wanted_place()
+                && let ProcessorConnection::Waiting(processor) = &mut live.seat
                 && taken.insert(place)
             {
                 if self.gone.remove(&place.track) {
                     for index in 0..MAX_SLOTS {
                         engine.set_processor(key_of(place.track), index, None);
                     }
+                }
+                if live.device.plugin().is_some() {
+                    let counter = self.late_by_track.entry(place.track).or_default();
+                    processor.count_late_blocks_in(Arc::clone(counter));
                 }
                 live.seat.take(place, engine);
             }
@@ -433,20 +443,20 @@ impl Slots {
 
     /// Of Moss's own effects. The plan has the curves of those that move by
     /// themselves.
-    fn turn_knobs(&mut self, core: &mut Core, has_edits: bool, now: Instant) {
+    fn turn_knobs(&mut self, core: &mut Core, looked: bool, now: Instant) {
         let places = self.live.iter().filter(|live| live.is_playing());
         let places = places.filter_map(|live| Some((live.slot, live.seat.place()?.index)));
         let places: SlotIndices = places.collect();
         let has_moved = places != self.places;
         self.places = places;
         core.mix.is_new |= has_moved;
-        let is_due = has_edits || core.mix.is_new;
+        let is_due = looked || core.mix.is_new;
         for live in &mut self.live {
             let Some(own) = &mut live.own else {
                 continue;
             };
             own.tick(now);
-            if let Some(slot) = core.editor.project().slot(live.slot).filter(|_| is_due) {
+            if let Some(slot) = core.slot_heard(live.slot).filter(|_| is_due) {
                 own.follow(core, slot, now);
             }
         }
@@ -509,6 +519,19 @@ impl Slots {
     pub fn timings(&self) -> impl Iterator<Item = Timing> {
         let running = self.live.iter().filter_map(|live| live.running());
         running.map(|running| running.plugin.timing())
+    }
+
+    pub fn plugin_dropouts(&self, project: &Project) -> (u64, Option<TrackId>) {
+        let (mut total, mut most, mut track) = (0, 0, None);
+        for (&id, blocks) in &self.late_by_track {
+            let blocks = blocks.load(Relaxed);
+            total += blocks;
+            if blocks > most && project.track(id).is_some() {
+                most = blocks;
+                track = Some(id);
+            }
+        }
+        (total, track)
     }
 
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
@@ -601,6 +624,24 @@ impl Slots {
 
     // ---- settings -------------------------------------------------------------
 
+    pub fn look_in_open_editors(&mut self, core: &Core) {
+        for live in &mut self.live {
+            if live.request_is_current(&core.editor) {
+                live.look_in_open_editor();
+            }
+        }
+    }
+
+    /// Closing can save settings before a normal tick has followed the latest edits.
+    pub fn discard_superseded_saves(&mut self, core: &Core) {
+        let now = Instant::now();
+        for live in &mut self.live {
+            if live.is_mine && !live.request_is_current(&core.editor) {
+                live.discard_save(now);
+            }
+        }
+    }
+
     /// Puts changed settings into the project without waiting for a rest. See
     /// [`is_saved`](Self::is_saved).
     pub fn hurry(&mut self) {
@@ -650,6 +691,12 @@ impl Slots {
         left
     }
 
+    /// Whether the disk is what [`is_saved`](Self::is_saved) waits for.
+    pub fn is_writing(&self) -> bool {
+        let mut keepers = self.live.iter().filter_map(Live::keeper);
+        keepers.any(PluginStateSaver::is_writing)
+    }
+
     /// Whether every plugin plays with the settings of the project, or never will.
     pub fn is_settled(&self) -> bool {
         self.knows_all() && self.live.iter().all(Live::is_settled)
@@ -691,20 +738,21 @@ impl Slots {
     /// change even when the snapshot turns out to be identical.
     pub fn save(&mut self, core: &mut Core) -> bool {
         let now = Instant::now();
+        let notices = core.changed.notices.len();
         let mut changed = false;
         for live in &mut self.live {
             if let Some(event) = live.keep(&core.store, now) {
-                changed = true;
+                changed |= !matches!(&event, Event::SaveFailed { .. });
                 carry_out(event, live, core);
             }
         }
-        changed
+        changed || core.changed.notices.len() > notices
     }
 
     /// See [`Sounds::unsaved_plugins`](crate::sounds::Sounds::unsaved_plugins).
-    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (SlotId, &str, &str)> {
         let unsaved = self.live.iter().filter(|live| live.owes_settings());
-        unsaved.map(|live| (live.device.name().to_owned(), live.track_name.clone()))
+        unsaved.map(|live| (live.slot, live.device.name(), live.track_name.as_str()))
     }
 
     /// See [`Sounds::song_changed`](crate::sounds::Sounds::song_changed).
@@ -772,10 +820,56 @@ fn is_passed_by(live: &Live, playing: &BTreeSet<TrackId>) -> bool {
     live.bypassed || (live.is_in_files && !playing.contains(&live.track))
 }
 
+fn requested_route(live: &Live, project: &Project) -> (bool, u16) {
+    let Some(slot) = project.slot(live.slot) else {
+        return (false, 0);
+    };
+    let outputs = if live.device.is_instrument() {
+        project.output_mask(slot.track)
+    } else {
+        0
+    };
+    (slot.side_chain.is_some(), outputs)
+}
+
+fn route_changed(live: &Live, (connected, outputs): (bool, u16)) -> bool {
+    match live.device.plugin().map(|plugin| &plugin.format) {
+        Some(PluginFormat::Vst3) => connected != live.side_chain || outputs != live.outputs,
+        Some(PluginFormat::Clap) => outputs != live.outputs,
+        _ => false,
+    }
+}
+
+fn notice_settings_error(live: &mut Live, core: &mut Core, mut notice: String, blocks_route: bool) {
+    let route_waits =
+        blocks_route && route_changed(live, requested_route(live, core.editor.project()));
+    if !live
+        .keeper_mut()
+        .is_some_and(|keeper| keeper.report_failure(route_waits))
+    {
+        return;
+    }
+    if route_waits {
+        notice.push(' ');
+        notice.push_str(
+            "The side chain or output change will take effect after Moss saves the plug-in settings.",
+        );
+    }
+    core.notice(notice);
+}
+
 /// Does what a plugin has to say. Returns it if it has to close.
 fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> {
     match event {
         Event::Notice(text) => core.notice(text),
+        Event::SaveFailed {
+            notice,
+            blocks_route,
+        } => {
+            if live.request_is_current(&core.editor) {
+                notice_settings_error(live, core, notice, blocks_route);
+            }
+        }
         Event::Failed { why, notice, .. } => {
             if let Phase::Running(running) = &mut live.phase {
                 // Keep the accepted moves. Unanswered requests die with this instance.
@@ -785,18 +879,41 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             return live.stop(Phase::Failed(why));
         }
         Event::First(settings) => {
+            if !live.request_is_current(&core.editor) {
+                return None;
+            }
             match core.editor.set_first_state(live.slot, settings) {
                 Ok(()) => {
                     // It may have been removed meanwhile.
                     let slot = core.editor.project().slot(live.slot);
                     if slot.is_some_and(|slot| slot.state == Some(settings)) {
-                        live.saved(settings);
+                        live.saved(settings, &core.editor);
+                        core.profile.plugin_saved(&core.editor, live.slot);
+                    }
+                }
+                Err(error @ EditError::Disk(_)) => {
+                    let notice = SessionError::from(error).to_string();
+                    // The starting state alone does not hold a route back after a failure.
+                    let knob_is_unsaved = live.running().is_some_and(|running| {
+                        running
+                            .keeper
+                            .as_ref()
+                            .is_some_and(|keeper| keeper.is_touched(&*running.plugin))
+                    });
+                    if knob_is_unsaved {
+                        notice_settings_error(live, core, notice, true);
+                    } else {
+                        core.notice(notice);
                     }
                 }
                 Err(error) => core.notice(SessionError::from(error).to_string()),
             }
         }
         Event::Changed(settings, by) => {
+            // Undo or a collaborator can change the slot before the next normal tick.
+            if !live.request_is_current(&core.editor) {
+                return None;
+            }
             let save = |e: &mut moss_project_model::Editor| e.set_slot_state(live.slot, settings);
             let result = if by.is_some() {
                 crate::session::job_edit(&mut core.editor, by.as_ref(), "Change Plug-in", save)
@@ -804,11 +921,13 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
                 save(&mut core.editor)
             };
             match result {
-                Ok(()) => live.saved(settings),
+                Ok(()) => {
+                    live.saved(settings, &core.editor);
+                    core.profile.plugin_saved(&core.editor, live.slot);
+                }
                 Err(error @ EditError::Disk(_)) => {
-                    if live.not_saved(Instant::now()) {
-                        core.notice(SessionError::from(error).to_string());
-                    }
+                    live.not_saved(Instant::now());
+                    notice_settings_error(live, core, SessionError::from(error).to_string(), true);
                 }
                 // It was removed, or is not mine any more.
                 Err(_) => {}

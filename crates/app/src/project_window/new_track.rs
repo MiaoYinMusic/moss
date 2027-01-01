@@ -369,6 +369,8 @@ impl NewTrack {
             "enter" => (self.draft.card, true),
             "left" => (self.draft.card.beside(Card::ALL.len() - 1), false),
             "right" => (self.draft.card.beside(1), false),
+            // Shift+A is the project command for a new audio track.
+            "a" if !cfg!(target_os = "macos") && modifiers.shift => return false,
             key => match Card::from_key(key) {
                 Some(card) if letters => (card, true),
                 _ => return false,
@@ -410,6 +412,10 @@ impl NewTrack {
     /// Whether a list is open. It does not have the focus itself.
     pub fn has_menu(&self) -> bool {
         self.open_list().is_some()
+    }
+
+    pub(super) fn shows_browser(&self) -> bool {
+        matches!(self.open, Some(Open::Browser(_)))
     }
 
     fn open_list(&self) -> Option<List> {

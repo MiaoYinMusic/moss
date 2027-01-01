@@ -102,8 +102,6 @@ pub struct Rig {
     /// Frames that the engine is behind the clock. Negative if it is ahead: it only
     /// renders whole blocks.
     behind: f64,
-    /// The longest time that the sound card stood still because of a tick, see [`until`].
-    pub stood_still: Duration,
     /// The sharing server of the test that this person uses, see `support/server.rs`. It
     /// runs as long as somebody uses it.
     pub server: Option<Rc<dyn std::any::Any>>,
@@ -153,7 +151,6 @@ impl Rig {
             profile: Rc::new(profile),
             changes: Vec::new(),
             behind: 0.0,
-            stood_still: Duration::ZERO,
             server: None,
             folder,
         }
@@ -258,6 +255,54 @@ impl Rig {
         until([self], what, |[rig]| done(rig));
     }
 
+    /// A recording of snare-like hits that grow for 10 ms before they decay.
+    pub fn import_growing_hits(
+        &mut self,
+        starts: &[usize],
+    ) -> (
+        moss_project_model::ClipId,
+        std::sync::Arc<moss_project_session::Analysis>,
+    ) {
+        const MS: usize = 48;
+        let mut seed = 7u32;
+        let hit: Vec<_> = (0..80 * MS)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed as i32) as f32 / i32::MAX as f32;
+                let attack = (i as f32 / (10 * MS) as f32).min(1.);
+                let tail = i.saturating_sub(10 * MS) as f32 / MS as f32;
+                let strike = 0.7 * noise * (-tail / 2.).exp();
+                let body = (std::f64::consts::TAU * 190. * i as f64 / SAMPLE_RATE).sin() as f32;
+                attack * (strike + 0.35 * body * (-tail / 12.).exp())
+            })
+            .collect();
+        let mut samples = vec![0.; starts.last().unwrap() + 24_000];
+        for &start in starts {
+            samples[start..start + hit.len()].copy_from_slice(&hit);
+        }
+        let path = self.folder().join("Growing Hits.wav");
+        moss_media_files::write_wav(
+            &path,
+            &samples,
+            SAMPLE_RATE,
+            1,
+            moss_project_session::Format::Float32,
+        )
+        .unwrap();
+        self.import_audio(&path, None, 0).unwrap();
+        self.until("the growing hits are imported", |s| {
+            s.project().clips().len() == 1 && s.jobs().is_empty()
+        });
+        let clip = self.project().clips().next().unwrap();
+        let (id, file) = (clip.id, self.project().recording(clip.source).unwrap().file);
+        self.until("the growing hits are analysed", |s| {
+            s.analysis(file).is_some()
+        });
+        let found = self.analysis(file).unwrap();
+        assert_eq!(found.transients.len(), starts.len(), "{found:?}");
+        (id, found)
+    }
+
     pub fn notices(&self) -> Vec<String> {
         self.changes.iter().flat_map(texts).collect()
     }
@@ -279,7 +324,9 @@ impl Rig {
     }
 
     /// Everything that comes with Moss, on tracks of its own: instruments, MIDI effects, effects.
+    /// Also the Wave Synth, which all tests of the same process see from then on.
     pub fn every_device(&mut self) -> Vec<SlotId> {
+        moss_project_session::offer_wave_synth();
         let mut slots = Vec::new();
         for kind in moss_project_session::Instrument::ALL {
             let track = self.edit(|e| e.add_track(TrackKind::Instrument, kind.name(), None));
@@ -350,11 +397,17 @@ pub fn wait_for_message<const N: usize>(
     panic!("waited for too long: {what}");
 }
 
-/// Ticks several sessions until `done`. Their engines run in real time, as the
-/// clock of the server does. Fails with `what` after [`LIMIT`].
+thread_local! {
+    /// What goes on together with the engines in [`until`], such as the clock of the server.
+    pub static GOES_ON: Cell<fn(Duration)> = const { Cell::new(|_| {}) };
+}
+
+/// Ticks several sessions until `done`. Their engines run in real time. Fails with `what` after
+/// [`LIMIT`].
 ///
-/// A real sound card also goes on during a tick. Here a start by the clock of the server comes
-/// too early in the music, by as long as its tick has taken until then.
+/// A real sound card also goes on during a tick, and between two calls of this. Here it stands still
+/// and catches up after the tick. So a clock that does not wait for it, see [`GOES_ON`], makes a
+/// start come too early or too late in the music, by as long as the test has taken.
 pub fn until<const N: usize>(
     mut rigs: [&mut Rig; N],
     what: &str,
@@ -368,14 +421,13 @@ pub fn until<const N: usize>(
         for rig in rigs {
             rig.let_pass(now - last);
         }
+        GOES_ON.get()(now - last);
         last = now;
-        now
     };
     loop {
         for i in 0..N {
-            let since = play_on(&mut rigs);
+            play_on(&mut rigs);
             rigs[i].tick();
-            rigs[i].stood_still = rigs[i].stood_still.max(since.elapsed());
         }
         play_on(&mut rigs);
         if done(&mut rigs) {
@@ -424,6 +476,24 @@ pub fn effect() -> Plugin {
     plugin(2, "Fake Gain", false)
 }
 
+pub fn insert_preset_device(rig: &mut Rig, device: moss_project_session::FactoryDevice) -> SlotId {
+    use moss_project_session::FactoryDevice;
+
+    moss_project_session::offer_wave_synth();
+    let kind = match device {
+        FactoryDevice::Fx(_) => TrackKind::Audio,
+        FactoryDevice::Midi(_) | FactoryDevice::Instrument(_) => TrackKind::Instrument,
+    };
+    let track = rig
+        .edit(|e| e.add_track(kind, device.name(), None))
+        .unwrap();
+    match device {
+        FactoryDevice::Fx(effect) => rig.insert_effect(track, effect, None).unwrap(),
+        FactoryDevice::Midi(effect) => rig.insert_midi_effect(track, effect, None).unwrap(),
+        FactoryDevice::Instrument(instrument) => rig.insert_instrument(track, instrument).unwrap(),
+    }
+}
+
 fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
     Plugin {
         format: moss_project_model::PluginFormat::Vst3,
@@ -449,6 +519,8 @@ pub struct FakePlugins {
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
     pub outputs: RefCell<Vec<String>>,
+    /// The next instruments play a hit per note on their extra pair.
+    pub plays_hits: Cell<bool>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
     /// Moss does not let the next ones start.
@@ -542,6 +614,17 @@ impl PluginHost for FakePlugins {
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        self.load_routed(plugin, config, offline, false, 0)
+    }
+
+    fn load_routed(
+        &self,
+        plugin: &moss_project_model::Device,
+        config: AudioConfig,
+        offline: bool,
+        _side_chain: bool,
+        outputs: u16,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         if self.is_broken.get() || !self.is_installed(plugin) {
             let error = PluginError::NotStarted("it is broken".into());
             return Box::pin(future::ready(Err(error)));
@@ -589,12 +672,17 @@ impl PluginHost for FakePlugins {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
         }
         let processor: Box<dyn AudioProcessor> = match plugin.is_instrument {
+            true if self.plays_hits.get() => Box::new(FakeKit([0.; moss_audio_engine::MAX_BLOCK])),
             true => Box::new(FakeOrgan {
                 is_endless: self.are_endless.get(),
                 holds: offline.then(|| self.holds_renders.clone()),
-                ..FakeOrgan::new(settings, config.sample_rate)
+                ..FakeOrgan::new(settings, config.sample_rate, outputs)
             }),
-            false => Box::new(FakeGain(settings, None)),
+            false => Box::new(FakeGain {
+                settings,
+                side_chain: None,
+                track_late: None,
+            }),
         };
         let loaded: Box<dyn LoadedPlugin> = Box::new(Loaded(fake));
         let mut started = Some((loaded, processor));
@@ -655,6 +743,8 @@ struct Settings {
     other: AtomicU8,
     changes: AtomicU32,
     has_crashed: AtomicBool,
+    to_miss: AtomicU64,
+    missed: AtomicU64,
 }
 
 impl Settings {
@@ -663,9 +753,29 @@ impl Settings {
         self.knob.store(knob, Relaxed);
         self.other.store(other, Relaxed);
     }
+
+    fn misses_block(&self, track_late: Option<&AtomicU64>) -> bool {
+        if self.to_miss.load(Relaxed) == 0 {
+            return false;
+        }
+        self.to_miss.fetch_sub(1, Relaxed);
+        self.missed.fetch_add(1, Relaxed);
+        if let Some(counter) = track_late {
+            counter.fetch_add(1, Relaxed);
+        }
+        true
+    }
 }
 
 impl FakePlugin {
+    pub fn miss_blocks(&self, blocks: u64) {
+        self.settings.to_miss.fetch_add(blocks, Relaxed);
+    }
+
+    pub fn missed_blocks(&self) -> u64 {
+        self.settings.missed.load(Relaxed)
+    }
+
     /// As if the user had turned the only knob, from 0 to 255.
     pub fn turn_knob(&self, value: u8) {
         self.settings.knob.store(value, Relaxed);
@@ -939,7 +1049,12 @@ impl LoadedPlugin for Loaded {
     }
 
     fn timing(&self) -> moss_plugin_host::Timing {
-        self.0.timing
+        let missed = self.0.missed_blocks();
+        moss_plugin_host::Timing {
+            late: self.0.timing.late + missed,
+            silent: self.0.timing.silent + missed,
+            ..self.0.timing
+        }
     }
 }
 
@@ -947,6 +1062,7 @@ impl LoadedPlugin for Loaded {
 /// does not depend on how time is cut into blocks.
 struct FakeOrgan {
     output: [f32; moss_audio_engine::MAX_BLOCK],
+    output_mask: u16,
     settings: Arc<Settings>,
     rate: f64,
     keys: [Tone; 128],
@@ -954,6 +1070,7 @@ struct FakeOrgan {
     bend: f64,
     is_endless: bool,
     holds: Option<Arc<AtomicBool>>,
+    track_late: Option<Arc<AtomicU64>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -970,16 +1087,18 @@ struct Tone {
 const GLIDE: f32 = 0.004;
 
 impl FakeOrgan {
-    fn new(settings: Arc<Settings>, rate: f64) -> Self {
+    fn new(settings: Arc<Settings>, rate: f64, output_mask: u16) -> Self {
         Self {
             settings,
             rate,
+            output_mask,
             keys: [Tone::default(); 128],
             output: [0.; moss_audio_engine::MAX_BLOCK],
             sustain: false,
             bend: 0.0,
             is_endless: false,
             holds: None,
+            track_late: None,
         }
     }
 
@@ -1041,7 +1160,14 @@ impl FakeOrgan {
 }
 
 impl AudioProcessor for FakeOrgan {
+    fn count_late_blocks_in(&mut self, counter: Arc<AtomicU64>) {
+        self.track_late = Some(counter);
+    }
+
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        if pair >= 16 || self.output_mask & (1 << pair) == 0 {
+            return;
+        }
         for i in 0..l.len() {
             l[i] = self.output[i] * f32::from(pair) * 0.25;
             r[i] = -l[i];
@@ -1068,27 +1194,66 @@ impl AudioProcessor for FakeOrgan {
         while self.holds.as_ref().is_some_and(|holds| holds.load(Relaxed)) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let is_dead = self.settings.has_crashed.load(Relaxed);
+        let is_silent = self.settings.has_crashed.load(Relaxed)
+            || self.settings.misses_block(self.track_late.as_deref());
         let mut notes = notes.iter().peekable();
         for frame in 0..left.len() {
             while let Some(note) = notes.next_if(|note| note.offset as usize <= frame) {
                 self.handle(note);
             }
-            let sample = if is_dead { 0.0 } else { self.next_frame() };
+            let sample = if is_silent { 0.0 } else { self.next_frame() };
             self.output[frame] = sample;
             (left[frame], right[frame]) = (sample, sample);
         }
     }
 }
 
+struct FakeKit([f32; moss_audio_engine::MAX_BLOCK]);
+
+impl AudioProcessor for FakeKit {
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        left.fill(0.);
+        right.fill(0.);
+        let block = &mut self.0[..left.len()];
+        block.fill(0.);
+        for note in notes {
+            if let NoteKind::On { .. } = note.kind {
+                block[note.offset as usize] = 0.5;
+            }
+        }
+    }
+
+    fn output_pair(&self, pair: u8, left: &mut [f32], right: &mut [f32]) {
+        if pair == 1 {
+            left.copy_from_slice(&self.0[..left.len()]);
+            right.iter_mut().zip(&self.0).for_each(|(r, l)| *r = -*l);
+        }
+    }
+}
+
 /// At 0, the sound passes unchanged; at 255, nothing does.
-struct FakeGain(Arc<Settings>, Option<[f32; moss_audio_engine::MAX_BLOCK]>);
+struct FakeGain {
+    settings: Arc<Settings>,
+    side_chain: Option<[f32; moss_audio_engine::MAX_BLOCK]>,
+    track_late: Option<Arc<AtomicU64>>,
+}
 
 impl AudioProcessor for FakeGain {
+    fn count_late_blocks_in(&mut self, counter: Arc<AtomicU64>) {
+        self.track_late = Some(counter);
+    }
+
     fn side_chain(&mut self, l: &[f32], _: &[f32]) {
         let mut key = [0.; moss_audio_engine::MAX_BLOCK];
         key[..l.len()].copy_from_slice(l);
-        self.1 = Some(key);
+        self.side_chain = Some(key);
     }
     fn process(
         &mut self,
@@ -1098,23 +1263,30 @@ impl AudioProcessor for FakeGain {
         left: &mut [f32],
         right: &mut [f32],
     ) {
+        let is_silent = self.settings.has_crashed.load(Relaxed)
+            || self.settings.misses_block(self.track_late.as_deref());
         let mut notes = notes.iter().peekable();
         for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
             while let Some(note) = notes.next_if(|n| n.offset as usize <= i) {
                 if let NoteKind::Parameter { id: 7, value } = note.kind {
-                    self.0.knob.store((value * 255.0).round() as u8, Relaxed);
+                    self.settings
+                        .knob
+                        .store((value * 255.0).round() as u8, Relaxed);
                 }
             }
-            let gain = if self.0.has_crashed.load(Relaxed) {
+            let gain = if is_silent || self.settings.has_crashed.load(Relaxed) {
                 0.0
             } else {
-                1.0 - f32::from(self.0.knob.load(Relaxed)) / 255.0
+                1.0 - f32::from(self.settings.knob.load(Relaxed)) / 255.0
             };
-            let gain = self.1.as_ref().map_or(gain, |key| gain * key[i].abs());
+            let gain = self
+                .side_chain
+                .as_ref()
+                .map_or(gain, |key| gain * key[i].abs());
             *l *= gain;
             *r *= gain;
         }
-        self.1 = None;
+        self.side_chain = None;
     }
 }
 

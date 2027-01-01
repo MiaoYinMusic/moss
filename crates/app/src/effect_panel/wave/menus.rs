@@ -2,10 +2,8 @@
 //! the drawings that an LFO can begin with, and those of the Matrix and the presets.
 
 use super::lfo::DRAWINGS;
-use super::stage::sketch;
 use super::*;
 use gpui::{Deferred, deferred};
-use moss_project_session::instrument_presets;
 use moss_project_session::wave_synth::{CATEGORIES, table_sketch};
 use widgets::{MenuKey, MenuKeys};
 
@@ -18,7 +16,7 @@ const LINE: f32 = 26.;
 
 /// What a menu is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Of {
+pub(in crate::effect_panel) enum Of {
     /// The knob of a table.
     Table(u16),
     /// The shape of an LFO, for its drawings.
@@ -28,27 +26,27 @@ pub(super) enum Of {
     /// The preset that the page Presets has asked about, and where the menu is.
     Preset(Pos),
     /// Of a preset that is saved.
-    Category,
+    Category(Pos),
 }
 
 impl Of {
     /// Its items as the keys go through them, and how many are beside each other.
-    fn cells(self, browser: &Browser) -> (Vec<Option<usize>>, usize) {
+    fn cells(self, panel: &Panel) -> (Vec<Option<usize>>, usize) {
         let list = |count: usize| ((0..count).map(Some).collect(), 1);
         match self {
             Self::Table(_) => (tables(), CATEGORIES.len()),
             Self::Drawing(_) => list(DRAWINGS.len()),
             Self::Matrix(cell, _) => cell.items(),
-            Self::Preset(_) => list(browser.count_commands()),
-            Self::Category => list(instrument_presets::CATEGORIES.len()),
+            Self::Preset(_) => list(panel.browser.count_commands()),
+            Self::Category(_) => list(panel.data.effect.categories().len()),
         }
     }
 }
 
 pub(in crate::effect_panel) struct WaveMenu {
-    pub(super) of: Of,
+    pub(in crate::effect_panel) of: Of,
     /// Of the cells, row by row.
-    pub(super) keys: MenuKeys,
+    pub(in crate::effect_panel) keys: MenuKeys,
     pictures: Vec<Vec<f32>>,
 }
 
@@ -90,7 +88,12 @@ impl Panel {
     }
 
     /// With a mark on this cell.
-    pub(super) fn open_menu(&mut self, of: Of, marked: Option<usize>, cx: &mut Context<Self>) {
+    pub(in crate::effect_panel) fn open_menu(
+        &mut self,
+        of: Of,
+        marked: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let count = match of {
             Of::Table(_) => names().len(),
             _ => 0,
@@ -121,7 +124,7 @@ impl Panel {
         let Some(menu) = &self.menu else {
             return false;
         };
-        let (cells, columns) = menu.of.cells(&self.browser);
+        let (cells, columns) = menu.of.cells(self);
         let enabled: Vec<_> = cells.iter().map(Option::is_some).collect();
         match menu.keys.press_in_columns(event, &enabled, columns, cx) {
             Some(MenuKey::Choose(cell)) => {
@@ -139,10 +142,10 @@ impl Panel {
     }
 
     /// The menu that is open can be higher than the window. The keys go on where one sees them.
-    pub(super) fn show_mark(&self) {
+    pub(in crate::effect_panel) fn show_mark(&self) {
         let marked = self.menu.as_ref().and_then(|menu| {
             let cell = menu.keys.marked()?;
-            menu.of.cells(&self.browser).0.get(cell).copied().flatten()
+            menu.of.cells(self).0.get(cell).copied().flatten()
         });
         if let Some(item) = marked {
             self.reveal.want(Some(format!("menu-{item}")));
@@ -162,12 +165,12 @@ impl Panel {
             }
             Of::Matrix(cell, _) => self.choose_cell(cell, item, cx),
             Of::Preset(_) => self.use_command(item, w, cx),
-            Of::Category => self.choose_category(item, cx),
+            Of::Category(_) => self.choose_category(item, cx),
         }
         cx.notify();
     }
 
-    pub(super) fn menu_box(&self, frame: Frame, cx: &Context<Self>) -> Div {
+    pub(in crate::effect_panel) fn menu_box(&self, frame: Frame, cx: &Context<Self>) -> Div {
         placed(frame)
             .occlude()
             .bg(theme::panel())
@@ -178,7 +181,7 @@ impl Panel {
             .on_mouse_down_out(cx.listener(|p, _, _, cx| p.close_wave_menu(cx)))
     }
 
-    pub(super) fn menu_line(
+    pub(in crate::effect_panel) fn menu_line(
         &self,
         id: String,
         name: impl Into<gpui::SharedString>,

@@ -778,7 +778,7 @@ fn a_stopped_seek_lands_on_the_mute_step() {
     assert_eq!(rig.run(1, 1), [0., 0.]);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn offline_playback_flushes_tiny_samples_like_a_bounce() {
     let song = plan(125., vec![bus(1, Some(2), 0.5), bus(2, None, 1.)]);
@@ -804,7 +804,9 @@ fn offline_playback_flushes_tiny_samples_like_a_bounce() {
     engine.play();
     let live = engine.advance(Duration::from_millis(5));
     assert_eq!(bounce.samples[..8], [0., 0., 0., 0., 0., 0., 0.25, 0.]);
-    assert_eq!(live[40..48], bounce.samples[..8]);
+    for (played, bounced) in live[40..48].iter().zip(&bounce.samples[..8]) {
+        assert_eq!(played.to_bits(), bounced.to_bits());
+    }
 }
 
 #[test]

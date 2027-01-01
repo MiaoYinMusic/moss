@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioThreadGuard, MAX_BLOCK, NoteEvent};
+use moss_audio_engine::{AudioThreadGuard, MAX_BLOCK, NoteEvent, NoteKind, Transport};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -38,7 +38,7 @@ use objc2_foundation::{
 use super::protocol::{self, Reply, Request};
 use super::realtime::make_realtime;
 use super::settling::{Settling, Usage};
-use super::shared_memory::{QUIT, SharedMemory};
+use super::shared_memory::{QUIT, SharedMemory, has_signal};
 use super::workgroup::Workgroup;
 use super::{CLOSING_TIME, MissedNotes};
 use crate::editor_window::EditorWindow;
@@ -49,8 +49,15 @@ use crate::{AudioConfig, vst3::bundle};
 /// How often the main thread looks for requests and lets the plugin work.
 const TICK: Duration = Duration::from_millis(10);
 
+/// Every how many ticks it looks whether the plugin has given this process a Dock icon,
+/// which makes once a second. macOS takes 0.05 to 0.3 ms to answer.
+const DOCK_TICKS: u32 = 100;
+
 /// How soon the audio thread notices that it should stop, at the latest.
 const STOP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Even a plug-in that reports no tail can have a silent gap before an echo.
+const QUIET: Duration = Duration::from_secs(1);
 
 /// How long a plugin may load in the background before it gets its settings all the
 /// same, and before a render begins. The user waits for the first one.
@@ -112,6 +119,8 @@ struct Server {
     busy: Cell<bool>,
     /// Numbers of the windows that were visible at the last look.
     windows: RefCell<Vec<isize>>,
+    /// See [`leave_dock`](Self::leave_dock).
+    had_dock_icon: Cell<bool>,
 }
 
 impl Server {
@@ -147,6 +156,7 @@ impl Server {
             app: app.clone(),
             busy: Cell::new(false),
             windows: RefCell::default(),
+            had_dock_icon: Cell::default(),
         }));
         server.schedule_tick();
         app.run();
@@ -201,7 +211,10 @@ impl Server {
     }
 
     fn tick(&self) {
-        self.shared.heartbeat.fetch_add(1, Ordering::Relaxed);
+        let beat = self.shared.heartbeat.fetch_add(1, Ordering::Relaxed);
+        if beat.is_multiple_of(DOCK_TICKS) {
+            self.leave_dock();
+        }
         self.raise_new_windows();
         // Anything else could close what the plugin is using further up the stack.
         if self.busy.replace(true) {
@@ -323,6 +336,23 @@ impl Server {
     fn usage(&self) -> Usage {
         let audio = self.audio.borrow();
         Usage::now(audio.as_ref().map(|audio| audio.thread.as_pthread_t()))
+    }
+
+    /// Some plugins turn this process into an ordinary app, for example while they load
+    /// the Qt in them. The Dock would show Moss twice.
+    ///
+    /// Waits while a window of the plugin has the keyboard, which it might lose, and for a
+    /// second look. A window that has just opened gets the keyboard a moment later, and icons
+    /// that come and go within a second can pile up in the Dock (`Browser::DockHide` in Electron).
+    fn leave_dock(&self) {
+        let has_icon = !self.app.isActive()
+            && self.app.activationPolicy() == NSApplicationActivationPolicy::Regular;
+        if self.had_dock_icon.replace(has_icon) && has_icon {
+            self.app
+                .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            // If the plugin takes the next one at once, that stays for as long.
+            self.had_dock_icon.set(false);
+        }
     }
 
     /// Plugins open windows of their own, such as a licence dialog while loading.
@@ -490,6 +520,47 @@ struct AudioThread {
     refused: Arc<AtomicI32>,
 }
 
+#[derive(Default)]
+struct Activity {
+    // The advertised tail starts at the last input, even if output is still ringing.
+    input_quiet: u32,
+    output_quiet: u32,
+    keys: u128,
+    pedals: u8,
+    transport: Option<Transport>,
+    parameter_revision: u32,
+}
+
+impl Activity {
+    fn hear(&mut self, notes: &[NoteEvent]) {
+        for note in notes {
+            let key = 1u128 << (note.key & 127);
+            match note.kind {
+                NoteKind::On { .. } => self.keys |= key,
+                NoteKind::Off => self.keys &= !key,
+                NoteKind::Control {
+                    controller: 120 | 123,
+                    ..
+                } => self.keys = 0,
+                NoteKind::Control {
+                    controller: 121, ..
+                } => self.pedals = 0,
+                NoteKind::Control {
+                    controller: controller @ (64 | 66 | 69),
+                    value,
+                } => {
+                    let pedal = 1 << (controller - 64);
+                    self.pedals &= !pedal;
+                    if value >= 0.5 {
+                        self.pedals |= pedal;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl AudioThread {
     fn start(
         shared: &'static SharedMemory,
@@ -525,6 +596,8 @@ impl AudioThread {
                 let mut has_asked = false;
                 let mut last_block = None;
                 let mut was_refused = false;
+                let mut activity = Activity::default();
+                let quiet_frames = (QUIET.as_secs_f64() * config.sample_rate).ceil() as u32;
                 while !stop.load(Ordering::Relaxed) {
                     if !has_asked && let Some(group) = group.get() {
                         has_asked = true;
@@ -534,20 +607,7 @@ impl AudioThread {
                     }
                     let served = shared.serve(STOP_INTERVAL, |block| {
                         let _guard = AudioThreadGuard::enter();
-                        // Until the end of this block. If macOS refuses, it is only slower.
-                        let _open = member.as_mut().map(|m| m.begin(block.deadline));
-                        let next = frames();
-                        // Some devices ask for a few frames more or less each time.
-                        if !offline && next.abs_diff(current) > current / 8 {
-                            current = next;
-                            make_realtime(period(current));
-                        }
-                        if shared.silence.swap(false, Ordering::Acquire) {
-                            processor.silence();
-                        }
-                        if let Some([l, r]) = block.detector {
-                            processor.side_chain(l, r);
-                        }
+                        let silence = shared.silence.swap(false, Ordering::Acquire);
                         let input = if was_refused {
                             notes.clear();
                             let all = missed.iter().chain(block.notes.iter().copied());
@@ -556,6 +616,61 @@ impl AudioThread {
                         } else {
                             block.notes
                         };
+                        let active = !offline && {
+                            if silence {
+                                activity = Activity::default();
+                            }
+                            let transport = Transport {
+                                continuous_samples: 0,
+                                ..block.transport
+                            };
+                            let transport_changed =
+                                activity.transport.replace(transport) != Some(transport);
+                            let revision = shared.parameter_revision.load(Ordering::Acquire);
+                            let parameters_changed =
+                                mem::replace(&mut activity.parameter_revision, revision)
+                                    != revision;
+                            block.transport.playing
+                                || transport_changed
+                                || parameters_changed
+                                || silence
+                                || !input.is_empty()
+                                || activity.keys != 0
+                                || activity.pedals != 0
+                                || shared.editor_open.load(Ordering::Relaxed) != 0
+                                || shared.setting.load(Ordering::Relaxed) != 0
+                                || has_signal(block.left, block.right)
+                                || block.detector.is_some_and(|[l, r]| has_signal(l, r))
+                        };
+                        // Keep the thread ready for the first active block, and keep running DSP
+                        // through rests so a wrong tail cannot cut off sound.
+                        let _open = member
+                            .as_mut()
+                            .filter(|_| {
+                                active
+                                    || activity.output_quiet < quiet_frames
+                                    || activity.input_quiet
+                                        < shared
+                                            .tail
+                                            .load(Ordering::Acquire)
+                                            .saturating_add(shared.latency.load(Ordering::Acquire))
+                            })
+                            .map(|m| m.begin(block.deadline));
+                        if !offline {
+                            activity.hear(input);
+                        }
+                        let next = frames();
+                        // Some devices ask for a few frames more or less each time.
+                        if !offline && next.abs_diff(current) > current / 8 {
+                            current = next;
+                            make_realtime(period(current));
+                        }
+                        if silence {
+                            processor.silence();
+                        }
+                        if let Some([l, r]) = block.detector {
+                            processor.side_chain(l, r);
+                        }
                         processor.process(
                             &block.transport,
                             input,
@@ -564,9 +679,28 @@ impl AudioThread {
                             block.right,
                         );
                         let mut sent = block.sent;
-                        sent.write(processor.sent_notes());
-                        shared.write_outputs(&*processor, block.left.len());
+                        let sent_notes = processor.sent_notes();
+                        sent.write(sent_notes);
                         let refused = processor.has_refused();
+                        let look_for_sound =
+                            !offline && !active && !refused && sent_notes.is_empty();
+                        let frames = block.left.len();
+                        let extra_sound = shared.write_outputs(&*processor, frames, look_for_sound);
+                        if !offline {
+                            activity.input_quiet = if active {
+                                0
+                            } else {
+                                activity.input_quiet.saturating_add(frames as u32)
+                            };
+                            activity.output_quiet = if look_for_sound
+                                && !extra_sound
+                                && !has_signal(block.left, block.right)
+                            {
+                                activity.output_quiet.saturating_add(frames as u32)
+                            } else {
+                                0
+                            };
+                        }
                         if refused {
                             missed.refused(block.notes);
                         } else if was_refused {
@@ -581,9 +715,15 @@ impl AudioThread {
                     // Allow the next block to carry it while audio is running.
                     if served {
                         last_block = Some(Instant::now());
+                        // A quiet block that ran late can also hold up the next active block.
+                        if !offline && shared.late_nanos.load(Ordering::Relaxed) != 0 {
+                            activity.output_quiet = 0;
+                        }
                     } else if last_block.is_none_or(|at| at.elapsed() >= 2 * period(current)) {
                         let _guard = AudioThreadGuard::enter();
+                        shared.flush.fetch_add(1, Ordering::Relaxed);
                         processor.flush();
+                        shared.flush.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 processor.stop();
@@ -716,7 +856,7 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
 
 #[cfg(test)]
 mod tests {
-    use moss_audio_engine::{AudioProcessor, NoteKind, Transport, host_time_from_nanos};
+    use moss_audio_engine::{AudioProcessor, host_time_from_nanos};
 
     use super::super::workgroup::{Membership, has_begun, is_in_one, told};
     use super::*;
@@ -804,7 +944,7 @@ mod tests {
         left
     }
 
-    const LONG: Duration = Duration::from_secs(10);
+    const LONG: Duration = Duration::from_secs(30);
     const OUTSIDE: [f32; 3] = [0.; 3];
 
     fn soon() -> Instant {
@@ -853,6 +993,273 @@ mod tests {
             assert_eq!(late, [1., 1., 0.]);
             assert!(refusal.is_none(), "{refusal:?}");
         }
+    }
+
+    const FRAMES: usize = 480;
+    const QUIET_BLOCKS: usize = 100;
+
+    struct ReportsInterval {
+        reports: rtrb::Producer<bool>,
+        tone: Arc<AtomicBool>,
+        extra_output: bool,
+    }
+
+    impl HostedProcessor for ReportsInterval {}
+
+    impl AudioProcessor for ReportsInterval {
+        fn process(
+            &mut self,
+            transport: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            self.reports.push(told() != u64::MAX).unwrap();
+            if transport.playing || (!self.extra_output && self.tone.load(Ordering::Relaxed)) {
+                left.fill(0.5);
+            }
+        }
+
+        fn output_pair(&self, pair: u8, _: &mut [f32], right: &mut [f32]) {
+            if pair == 1 && self.tone.load(Ordering::Relaxed) {
+                right.fill(0.5);
+            }
+        }
+    }
+
+    struct Schedule {
+        shared: &'static SharedMemory,
+        reports: rtrb::Consumer<bool>,
+        tone: Arc<AtomicBool>,
+        transport: Transport,
+    }
+
+    impl Schedule {
+        fn block(
+            &mut self,
+            playing: bool,
+            signal: f32,
+            detector: Option<f32>,
+            notes: &[NoteEvent],
+        ) -> (bool, f32) {
+            self.transport.playing = playing;
+            let detector = detector.map(|sample| [[0.; MAX_BLOCK], [sample; MAX_BLOCK]]);
+            let (mut left, mut right) = ([0.; FRAMES], [signal; FRAMES]);
+            let receive_by = Instant::now() + LONG;
+            assert!(self.shared.send(
+                &self.transport,
+                notes.iter().copied(),
+                receive_by + LONG,
+                &left,
+                &right,
+                detector.as_ref(),
+            ));
+            assert!(
+                self.shared
+                    .receive_result(receive_by, || false, &mut left, &mut right)
+            );
+            self.transport.continuous_samples += FRAMES as i64;
+            (self.reports.pop().unwrap(), left[0])
+        }
+
+        fn quiet(&mut self, blocks: usize) -> bool {
+            let mut interval = false;
+            for _ in 0..blocks {
+                interval = self.block(false, 0., None, &[]).0;
+            }
+            interval
+        }
+    }
+
+    fn check_schedule(shared: &'static SharedMemory, check: impl FnOnce(&mut Schedule)) {
+        let (reports, heard) = rtrb::RingBuffer::new(1);
+        let tone = Arc::new(AtomicBool::new(false));
+        let probe = ReportsInterval {
+            reports,
+            tone: tone.clone(),
+            extra_output: shared.output_mask() != 0,
+        };
+        let mut audio = AudioThread::start(shared, Box::new(probe), CONFIG, false);
+        audio.look_after_workgroup(Workgroup::new);
+        let mut schedule = Schedule {
+            shared,
+            reports: heard,
+            tone,
+            transport: TRANSPORT,
+        };
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            wait_until(|| schedule.block(true, 0., None, &[]).0);
+            assert!(schedule.quiet(1));
+            check(&mut schedule);
+        }));
+        drop(audio.stop());
+        if let Err(error) = result {
+            panic::resume_unwind(error);
+        }
+    }
+
+    #[test]
+    fn a_quiet_plugin_opens_an_interval_on_the_first_playing_block() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        check_schedule(MEMORY.get_or_init(SharedMemory::for_test), |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            assert_eq!(schedule.block(true, 0., None, &[]), (true, 0.5));
+        });
+    }
+
+    #[test]
+    fn a_transport_change_opens_an_interval_while_stopped() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        check_schedule(MEMORY.get_or_init(SharedMemory::for_test), |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            schedule.transport.bpm = 132.;
+            assert!(schedule.quiet(1));
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+
+            schedule.transport.position_beats = 1.;
+            schedule.transport.position_samples = 21_818;
+            assert!(schedule.quiet(1));
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+        });
+    }
+
+    #[test]
+    fn a_parameter_revision_opens_an_interval_while_stopped() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        check_schedule(shared, |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            shared.parameter_revision.store(1, Ordering::Release);
+            assert!(schedule.quiet(1));
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+        });
+    }
+
+    #[test]
+    fn a_reported_tail_and_latency_keep_the_interval_through_a_silent_gap() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        shared
+            .tail
+            .store((2 * QUIET_BLOCKS * FRAMES) as u32, Ordering::Release);
+        shared.latency.store(FRAMES as u32, Ordering::Release);
+        check_schedule(shared, |schedule| {
+            assert!(schedule.quiet(2 * QUIET_BLOCKS));
+            assert!(schedule.quiet(1));
+            assert!(!schedule.quiet(1));
+        });
+    }
+
+    #[test]
+    fn live_audio_and_side_chain_open_an_interval_on_the_first_block() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        check_schedule(MEMORY.get_or_init(SharedMemory::for_test), |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            assert!(!schedule.block(false, 0., Some(0.), &[]).0);
+            assert!(schedule.block(false, 0., Some(0.25), &[]).0);
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            assert!(schedule.block(false, 0.25, None, &[]).0);
+        });
+    }
+
+    #[test]
+    fn a_late_quiet_block_brings_the_interval_back() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        check_schedule(shared, |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            let late = Instant::now() - Duration::from_millis(1);
+            let (mut left, mut right) = ([0.; FRAMES], [0.; FRAMES]);
+            assert!(shared.send(&TRANSPORT, std::iter::empty(), late, &left, &right, None));
+            assert!(shared.receive_result(Instant::now() + LONG, || false, &mut left, &mut right));
+            assert!(!schedule.reports.pop().unwrap());
+            assert!(schedule.quiet(1));
+            assert!(!schedule.quiet(QUIET_BLOCKS));
+        });
+    }
+
+    #[test]
+    fn held_keys_and_pedal_keep_an_interval_while_stopped() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        check_schedule(MEMORY.get_or_init(SharedMemory::for_test), |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            let key = |kind| NoteEvent {
+                offset: 7,
+                key: 60,
+                kind,
+            };
+            let control = |controller, value| NoteEvent {
+                offset: 7,
+                key: 0,
+                kind: NoteKind::Control { controller, value },
+            };
+            let pedal = |value| control(64, value);
+            let strike = key(NoteKind::On { velocity: 1. });
+            assert!(schedule.block(false, 0., None, &[strike]).0);
+            assert!(schedule.quiet(QUIET_BLOCKS + 1));
+            assert!(
+                schedule
+                    .block(false, 0., None, &[pedal(1.), key(NoteKind::Off)])
+                    .0
+            );
+            assert!(schedule.quiet(QUIET_BLOCKS + 1));
+            assert!(schedule.block(false, 0., None, &[pedal(0.)]).0);
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            let knob = key(NoteKind::Parameter { id: 1, value: 0.5 });
+            assert!(schedule.block(false, 0., None, &[knob]).0);
+            let hold = [strike, control(69, 1.), control(123, 0.)];
+            assert!(schedule.block(false, 0., None, &hold).0);
+            assert!(schedule.quiet(QUIET_BLOCKS + 1));
+            assert!(schedule.block(false, 0., None, &[control(121, 0.)]).0);
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+        });
+    }
+
+    #[test]
+    fn a_generator_still_makes_sound_after_a_quiet_gap() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        check_schedule(MEMORY.get_or_init(SharedMemory::for_test), |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            schedule.tone.store(true, Ordering::Relaxed);
+            assert_eq!(schedule.block(false, 0., None, &[]), (false, 0.5));
+            assert_eq!(schedule.block(false, 0., None, &[]), (true, 0.5));
+            schedule.tone.store(false, Ordering::Relaxed);
+            assert!(schedule.quiet(QUIET_BLOCKS));
+            assert!(!schedule.quiet(1));
+        });
+    }
+
+    #[test]
+    fn a_connected_extra_output_also_keeps_the_interval() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(|| SharedMemory::with_outputs(2).unwrap().0);
+        check_schedule(shared, |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            schedule.tone.store(true, Ordering::Relaxed);
+            assert_eq!(schedule.block(false, 0., None, &[]), (false, 0.));
+            let (mut left, mut right) = ([0.; FRAMES], [0.; FRAMES]);
+            shared.read_output(1, &mut left, &mut right);
+            assert_eq!(right, [0.5; FRAMES]);
+            assert!(schedule.quiet(QUIET_BLOCKS + 1));
+        });
+    }
+
+    #[test]
+    fn a_plugin_editor_keeps_receiving_blocks_with_an_interval() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        check_schedule(shared, |schedule| {
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            shared.publish_editor(true);
+            assert!(schedule.quiet(QUIET_BLOCKS + 1));
+            shared.publish_editor(false);
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+            shared.setting.store(1, Ordering::Relaxed);
+            assert!(schedule.quiet(1));
+            shared.setting.store(0, Ordering::Relaxed);
+            assert!(!schedule.quiet(QUIET_BLOCKS + 1));
+        });
     }
 
     #[test]
