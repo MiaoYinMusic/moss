@@ -12,11 +12,13 @@ pub(super) mod own;
 #[cfg(test)]
 mod ahead_tests;
 #[cfg(test)]
-mod ask_tests;
+pub(super) mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
+#[cfg(test)]
+mod hands_tests;
 #[cfg(test)]
 pub(super) mod homes;
 #[cfg(test)]
@@ -27,10 +29,12 @@ mod numbers_tests;
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
+pub(super) mod reverb;
+mod space;
 #[cfg(test)]
 mod strike_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,8 +72,13 @@ pub(super) struct Family {
 
 impl Family {
     /// None until a device has its new window.
-    pub(super) fn of(_face: Face) -> Option<&'static Self> {
-        None
+    pub(super) fn of(face: Face) -> Option<&'static Self> {
+        match face {
+            Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
+            Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
+            Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
+            _ => None,
+        }
     }
 
     pub(super) fn layout(&self, open: Open, room: Pixels) -> Layout {

@@ -13,11 +13,14 @@ use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
 };
 use moss_project_session::{
-    Changed, Effect, EffectSlice, Instrument, Session, SessionError, drums, sampler,
+    Changed, Effect, EffectSlice, Hand, Instrument, MatchLoudness, Session, SessionError, drums,
+    sampler,
 };
+use moss_ui_kit::words;
 
 use crate::effect_panel::{
-    Ask, Face, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView, shows_settings,
+    Ask, Face, Hands, Listening, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView,
+    shows_settings,
 };
 
 /// How much of the sound a spectrum is made of.
@@ -102,6 +105,8 @@ impl Ask for Asked<'_> {
 pub struct Effects {
     pub panels: Entity<Panels>,
     sound: Vec<f32>,
+    /// The jobs that listen to the song for a window. Each ends with its window.
+    listening: BTreeMap<SlotId, MatchLoudness>,
 }
 
 impl Effects {
@@ -109,6 +114,7 @@ impl Effects {
         Self {
             panels: cx.new(|_| Panels::default()),
             sound: vec![0.0; FRAMES],
+            listening: BTreeMap::new(),
         }
     }
 
@@ -162,6 +168,27 @@ impl Effects {
         }
     }
 
+    /// Several times a second: tells the others what the person here holds, and shows what they do.
+    pub fn hands(&self, session: &mut Session, cx: &mut App) {
+        let held = self.panels.update(cx, |panels, cx| panels.take_held(cx));
+        if let Some((slot, numbers)) = held {
+            session.show_hand(Hand {
+                device: SlotId::from_raw(slot),
+                numbers: numbers.map(|id| id.map(u32::from)),
+            });
+        }
+        let mut hands = Hands::new();
+        for (Hand { device, numbers }, name) in session.hands() {
+            for id in numbers.into_iter().flatten() {
+                let Ok(id) = u16::try_from(id) else { continue };
+                // Of two at one number, the first one counts.
+                let of = hands.entry((device.raw(), id));
+                of.or_insert_with(|| name.to_owned().into());
+            }
+        }
+        (self.panels).update(cx, |panels, cx| panels.set_hands(hands, cx));
+    }
+
     /// Several times a second: what moves by itself.
     pub fn frame(&mut self, session: &Session, cx: &mut App) {
         let song = song(session);
@@ -205,6 +232,42 @@ impl Effects {
         });
     }
 
+    /// Starts Match Loudness for this slot.
+    pub fn match_loudness(&mut self, session: &Session, slot: SlotId, cx: &mut App) {
+        let shown = match MatchLoudness::start(session, slot, None) {
+            Ok(job) => {
+                let shown = heard(&job);
+                self.listening.insert(slot, job);
+                shown
+            }
+            Err(why) => failed(&why),
+        };
+        show(&self.panels, slot, Some(shown), cx);
+    }
+
+    /// The job of this slot gives up without a word, and what it has said goes.
+    pub fn stop_listening(&mut self, slot: SlotId, cx: &mut App) {
+        self.listening.remove(&slot);
+        show(&self.panels, slot, None, cx);
+    }
+
+    /// After each tick: how far those jobs have come, and their end.
+    pub fn poll_listening(&mut self, session: &mut Session, cx: &mut App) {
+        let panels = &self.panels;
+        self.listening.retain(|&slot, job| {
+            if !panels.read(cx).is_open(slot.raw()) {
+                return false;
+            }
+            let result = job.poll(session);
+            let shown = match &result {
+                None => Some(heard(job)),
+                Some(result) => result.as_ref().err().map(failed),
+            };
+            show(panels, slot, shown, cx);
+            result.is_none()
+        });
+    }
+
     /// What somebody does in a panel.
     pub fn event(session: &mut Session, event: &PanelEvent) -> Result<(), SessionError> {
         match event {
@@ -219,6 +282,7 @@ impl Effects {
             | PanelEvent::NameMacro { .. }
             | PanelEvent::NamePreset { .. }
             | PanelEvent::SavePreset { .. }
+            | PanelEvent::ChangePad { .. }
             | PanelEvent::LoadPreset { .. }
             | PanelEvent::Preset(..)
             | PanelEvent::Chord(..)
@@ -239,6 +303,8 @@ impl Effects {
             | PanelEvent::Undraw
             | PanelEvent::Bypass { .. }
             | PanelEvent::RestartLoudness { .. }
+            | PanelEvent::MatchLoudness { .. }
+            | PanelEvent::StopListening { .. }
             | PanelEvent::SideChain { .. }
             | PanelEvent::OpenMenu { .. }
             | PanelEvent::Close { .. } => {}
@@ -346,6 +412,9 @@ impl Effects {
                         .edit(|e| move_inside(e, slot, effect, *place))
                         .map(drop)?)
                 }
+                PanelEvent::ChangePad { slot, knobs } => {
+                    session.change_pad(SlotId::from_raw(*slot), knobs)
+                }
                 PanelEvent::LoadPreset { slot, preset } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)
                 }
@@ -388,6 +457,20 @@ impl Effects {
             },
         }
     }
+}
+
+/// In whole seconds, so that its window is drawn once in each.
+fn heard(job: &MatchLoudness) -> Listening {
+    let all = MatchLoudness::SECONDS;
+    Listening::Heard((job.progress() * f32::from(all)) as u8, all)
+}
+
+fn failed(why: &SessionError) -> Listening {
+    Listening::Failed(words::say(&why.to_string()))
+}
+
+fn show(panels: &Entity<Panels>, slot: SlotId, listening: Option<Listening>, cx: &mut App) {
+    panels.update(cx, |p, cx| p.set_listening(slot.raw(), listening, cx));
 }
 
 pub fn song(session: &Session) -> Song {

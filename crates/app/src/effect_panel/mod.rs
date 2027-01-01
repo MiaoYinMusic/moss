@@ -9,7 +9,7 @@ pub use library::{install as install_presets, refresh as refresh_presets};
 pub use preview::SamplePreview;
 pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use wave::measure as measure_wave_synth;
+pub(crate) use {drums::measure as measure_drums, wave::measure as measure_wave_synth};
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -52,11 +52,13 @@ impl PartialEq for ZoneView {
     }
 }
 mod drawing;
+mod drums;
+mod dynamics;
 mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod hands;
 mod history;
 mod keys;
 mod layout;
@@ -75,7 +77,7 @@ mod capture;
 #[cfg(feature = "capture")]
 pub(crate) use capture::capture;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -92,6 +94,7 @@ use crate::{widgets, widgets::theme};
 use family::live::{Alive, Dots, Live};
 pub use family::live::{Ask, News, Song};
 use family::{Family, Layout};
+pub use hands::Hands;
 use paint::Monitor;
 use parts::look;
 use spectrum::SpectrumView;
@@ -181,6 +184,11 @@ pub enum PanelEvent {
         effect: &'static str,
         place: usize,
     },
+    /// Gives a pad of the Drums another sound, with one number or with all of them.
+    ChangePad {
+        slot: u128,
+        knobs: Vec<(u16, f64)>,
+    },
     LoadPreset {
         slot: u128,
         preset: Box<InstrumentPreset>,
@@ -224,6 +232,14 @@ pub enum PanelEvent {
     RestartLoudness {
         slot: u128,
     },
+    /// A Compressor listens to the song for its Makeup Gain. See [`Listening`].
+    MatchLoudness {
+        slot: u128,
+    },
+    /// It gives that up, or its message has been read.
+    StopListening {
+        slot: u128,
+    },
     Close {
         slot: u128,
     },
@@ -237,6 +253,15 @@ pub enum PanelEvent {
         knob: u16,
         at: Point<Pixels>,
     },
+}
+
+/// How a device does that listens to the song and then sets a knob, such as for Match Loudness.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Listening {
+    /// It has heard so many seconds of so many.
+    Heard(u8, u8),
+    /// Why it has set nothing.
+    Failed(String),
 }
 
 type Pos = Point<Pixels>;
@@ -256,6 +281,8 @@ pub struct Panels {
     moving: Option<(u128, Pos)>,
     /// The one that was opened or touched last, until a press outside.
     in_hand: Option<u128>,
+    /// What the others hold, also in windows that are closed.
+    hands: Hands,
     /// How each panel was left when it closed.
     left: BTreeMap<u128, (Face, Left)>,
 }
@@ -330,13 +357,15 @@ impl Panels {
             cx.emit(event.clone());
         })
         .detach();
-        self.stack.push(Floating {
+        let window = Floating {
             slot,
             effect,
             origin: None,
             extent: Size::default(),
             panel,
-        });
+        };
+        self.show_hands(&window, cx);
+        self.stack.push(window);
         cx.notify();
     }
 
@@ -569,8 +598,7 @@ impl Panels {
     pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                let has_notes = matches!(f.effect, Face::Fx(Effect::Delay | Effect::Reverb));
-                if p.tempo != bpm && has_notes {
+                if p.tempo != bpm && f.effect == Face::Fx(Effect::Delay) {
                     p.tempo = bpm;
                     cx.notify();
                 }
@@ -612,6 +640,18 @@ impl Panels {
         }
         if wants.controls {
             panel.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// What a job does that listens to the song for this slot. `None` when it has ended.
+    pub fn set_listening(&self, slot: u128, listening: Option<Listening>, cx: &mut App) {
+        if let Some(f) = self.get(slot) {
+            f.panel.update(cx, |p, cx| {
+                if p.listening != listening {
+                    p.listening = listening;
+                    cx.notify();
+                }
+            });
         }
     }
 
@@ -680,15 +720,15 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
-        Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
-        Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Reverb) => (900., 476.),
         Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
+        Face::Instrument(Instrument::Drums) | Face::Fx(Effect::Compressor | Effect::Reverb) => {
+            unreachable!("its family has the size")
+        }
     };
     size(px(w), px(h))
 }
@@ -862,6 +902,8 @@ struct Panel {
     rings: Option<Entity<wave::Rings>>,
     /// How far each source moves each knob.
     amounts: Option<Entity<Parameters>>,
+    /// Whose hand is where.
+    at_numbers: hands::AtNumbers,
     matrix: wave::Matrix,
     moved: Option<wave::Moved>,
     browser: presets::Browser,
@@ -874,6 +916,7 @@ struct Panel {
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
+    listening: Option<Listening>,
     layers: parts::over::Layers,
 }
 
@@ -929,29 +972,35 @@ impl Panel {
                 // The song keeps no fractions of them.
                 p.set_whole();
             }
+            if family.is_none() {
+                p.set_framed();
+            }
             data.sync_parameters(&mut p);
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
-            p.open_tables(list.0, cx)
+            match p.list_card(cx) {
+                Some(card) => p.ask_for_card(card, cx),
+                None => p.open_tables(list.0, cx),
+            }
         })
         .detach();
-        cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
+        cx.subscribe(&parameters, |this, set, edit: &Edit, cx| {
+            this.touch(&set, Some(edit), cx);
             this.changed(cx);
             cx.emit(this.event(edit.clone(), cx));
         })
         .detach();
-        cx.observe(&parameters, |p, _, cx| {
+        cx.observe(&parameters, |p, set, cx| {
+            p.touch(&set, None, cx);
             // Also when a hand takes a grip or lets go of it and turns nothing.
             p.follow_family(cx);
             cx.notify();
         })
         .detach();
         let monitor = match data.effect {
-            Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
-                if family.is_none() =>
-            {
-                Some(cx.new(|cx| Monitor::new(data.effect, parameters.read(cx).values())))
+            Face::Fx(Effect::Gate | Effect::Gain | Effect::Limiter) if family.is_none() => {
+                Some(cx.new(|_| Monitor::new(data.effect)))
             }
             _ => None,
         };
@@ -975,10 +1024,17 @@ impl Panel {
         let family = family.map(|family| {
             let live =
                 cx.new(|cx| Live::new(family, parameters.read(cx).values(), &data, open, alive));
+            // The pictures are a view of their own, which is drawn again without the controls.
+            cx.subscribe(&live, |_, _, _: &family::live::Arrived, cx| cx.notify())
+                .detach();
             (family, live)
         });
         let dots = family.as_ref().map(|(_, live)| {
-            let places = parameters.update(cx, |p, _| p.say_places());
+            let lists = live.read(cx).lists();
+            let places = parameters.update(cx, |p, _| {
+                p.set_own_lists(lists.map_or(&[], |(ids, _)| ids));
+                p.say_places()
+            });
             let live = live.clone();
             cx.new(|_| Dots { live, places })
         });
@@ -1004,9 +1060,17 @@ impl Panel {
                 p.sync(&wave::amounts_of(&data.wave), &data.automated);
                 p
             });
-            cx.subscribe(&amounts, |p, _, edit: &Edit, cx| p.turned(edit, cx))
-                .detach();
-            cx.observe(&amounts, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&amounts, |p, set, edit: &Edit, cx| {
+                p.touch(&set, Some(edit), cx);
+                p.turned(edit, cx);
+            })
+            .detach();
+            cx.observe(&amounts, |p, set, cx| {
+                p.touch(&set, None, cx);
+                p.follow_notes(cx);
+                cx.notify();
+            })
+            .detach();
             amounts
         });
         let rate = 48000.;
@@ -1039,6 +1103,7 @@ impl Panel {
             rings,
             amounts,
             matrix: wave::Matrix::default(),
+            at_numbers: hands::AtNumbers::default(),
             moved: None,
             browser: presets::Browser::default(),
             shelf,
@@ -1048,6 +1113,7 @@ impl Panel {
             reveal: reveal::Reveal::default(),
             menu: None,
             refused: None,
+            listening: None,
             layers: parts::over::Layers::new(cx),
         };
         panel.follow_family(cx);
@@ -1161,9 +1227,13 @@ impl Panel {
     }
 
     fn follow_family(&self, cx: &mut App) {
-        let Some((_, live)) = &self.family else {
-            return;
-        };
+        if let Some((_, live)) = &self.family {
+            self.follow_live(live, cx);
+        }
+        self.follow_notes(cx);
+    }
+
+    fn follow_live(&self, live: &Entity<Live>, cx: &mut App) {
         self.parameters.update(cx, |p, cx| {
             let numbers = self.numbers.as_ref().map(|numbers| numbers.read(cx));
             let is_pulled =
@@ -1177,19 +1247,23 @@ impl Panel {
             live.update(cx, |live, cx| {
                 let is_browsing = self.is_browsing();
                 live.follow(values, &self.data, is_browsing, self.open, is_pulled, cx);
+                live.hold(p.in_hand(), self.layers.open_card(), cx);
             });
         });
-        self.follow_notes(cx);
     }
 
+    /// What the window says about its numbers, and whose hand they have.
     fn follow_notes(&self, cx: &mut App) {
-        let Some((family, live)) = &self.family else {
-            return;
-        };
-        let notes = (family.notes)(&live.read(cx).shown());
-        for set in self.sets() {
+        let notes = self.family.as_ref();
+        let notes = notes.map(|(family, live)| (family.notes)(&live.read(cx).shown()));
+        let notes = notes.unwrap_or_default();
+        for set in self.all_sets() {
+            let mut notes = notes.clone();
+            for (id, name) in self.hands_of(set, cx) {
+                notes.entry(id).or_default().hand = Some(name);
+            }
             set.update(cx, |p, cx| {
-                if p.set_notes(notes.clone()) {
+                if p.set_notes(notes) {
                     cx.notify();
                 }
             });
@@ -1271,11 +1345,6 @@ impl Panel {
         if self.data.effect == Face::Fx(Effect::Eq) {
             self.curves
                 .update(self.parameters.read(cx).values(), self.rate);
-        } else if self.data.effect == Face::Fx(Effect::Compressor)
-            && let Some(m) = &self.monitor
-        {
-            self.parameters
-                .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
         self.check_gesture(cx);
         self.follow_family(cx);

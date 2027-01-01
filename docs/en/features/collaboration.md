@@ -64,7 +64,7 @@ You don’t have to do anything. The line goes when their Moss has taken the ste
 
 ⌘Z undoes your last step and ⇧⌘Z redoes it. If your collaborator trims the first half after you split a region, undoing the split would affect their work. Moss keeps the whole step and explains why. If you press ⌘Z again and the same step is still blocked in this alternative, Moss leaves it in place and tries to undo your preceding step. If both people delete the same region, both must undo before it returns.
 
-⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler and Load Preset. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
+⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler, Match Loudness of the Compressor, Load Preset and a sound chosen, pasted or reset for a pad of Drums. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
 
 An agent counts as a separate author. ⌘Z skips its edits. In History you can undo a specific step by you or an agent you authorized. Moss also undoes your later changes that depend on it. If another member has edited that work, Moss refuses.
 
@@ -80,6 +80,16 @@ If a shared project has [alternatives](../guide/key-commands.md#project-alternat
 - People names the track that somebody has selected or records on only if you are both in the same alternative.
 
 If somebody deletes the alternative that you have open, Moss tells you who it was. You stay in it and can go on. **Restore** in that message brings it back for all of you.
+
+## See whose hand is on a knob
+
+While somebody else turns a knob of one of Moss's own instruments or effects, the knob is violet in your window of that device, with their name. It stays until they let go, and up to half a second longer. If the knob is on a tile or a page that you have closed, a violet dot says that somebody is in there.
+
+- You see it only if you are both in the same alternative.
+- Nothing is locked. If you take the same knob, your own hand counts in your window, and no name stands there.
+- What an agent turns has no name.
+- Plug-ins from other makers, and the faders and pan knobs of the mixer, do not show it.
+- Both of you need a version of Moss after 0.2.14.
 
 ## Listen together
 

@@ -13,6 +13,10 @@ pub struct Note {
     /// What the window calls it where the whole name is too long, such as "Low Cut" for
     /// "Detector Low Cut". A reader and the tip say the whole one.
     pub name: Option<&'static str>,
+    /// What it is called here, also for a reader and in the tip, where the window says something
+    /// else of it than the song keeps, such as the seconds of High Decay for the per cent of
+    /// Damping.
+    pub whole_name: Option<&'static str>,
     /// Instead of the value of the table, such as "1/8 D" or "Off".
     pub says: Option<String>,
     /// Smaller behind the value, such as the "375 ms" of "1/8 D".
@@ -32,6 +36,7 @@ impl Note {
         self.quiet == other.quiet
             && self.hand == other.hand
             && self.name == other.name
+            && self.whole_name == other.whole_name
             && self.says == other.says
             && self.also == other.also
             && self.tip == other.tip
@@ -62,6 +67,12 @@ impl Parameters {
     /// The name as shown in the panel.
     pub fn name(&self, id: u16) -> &'static str {
         let own = self.note(id).and_then(|note| note.name);
+        own.unwrap_or_else(|| self.whole_name(id))
+    }
+
+    /// The name for a reader and for the tip.
+    pub fn whole_name(&self, id: u16) -> &'static str {
+        let own = self.note(id).and_then(|note| note.whole_name);
         own.unwrap_or_else(|| name_of(self.parameter(id)))
     }
 
@@ -125,13 +136,16 @@ impl Parameters {
         }
     }
 
-    pub(super) fn description(&self, id: u16) -> Option<String> {
+    /// What a screen reader says of the control for these numbers besides its value. Of a grip that
+    /// turns two, somebody else can hold either.
+    pub fn description(&self, ids: &[u16]) -> Option<String> {
+        let id = *ids.first()?;
         let mut words = Vec::new();
         words.extend(self.hint(None, &[id]));
         if self.automated.contains(&id) {
             words.push(crate::t!("Automated").into());
         }
-        if let Some(who) = self.note(id).and_then(|note| note.hand.as_ref()) {
+        if let Some(who) = ids.iter().find_map(|&id| self.hand(id)) {
             words.push(crate::t!("{who} is turning this control", who));
         }
         (!words.is_empty()).then(|| words.join(crate::t!(", " as list)))

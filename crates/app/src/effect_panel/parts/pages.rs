@@ -3,6 +3,7 @@
 
 use super::{Frame, look, placed};
 use crate::effect_panel::family::live::bounds;
+use crate::effect_panel::hands::Row;
 use crate::effect_panel::{Panel, Rect, instrument::named};
 use crate::widgets::{glide, light_at, parameters::centered, words::Text};
 use gpui::{
@@ -41,9 +42,11 @@ pub(in crate::effect_panel) fn pages(
         view.update(cx, |panel, cx| choose(panel, page, cx)).ok();
     });
     let key = row.name.0;
+    let buttons = Row { key, chosen, count };
     let pages = row.names.into_iter().enumerate().map(|(n, name)| {
         let is_open = n == chosen;
         let dot = div().flex_none().size(px(4.)).rounded_full();
+        let has_hand = panel.has_hand_on_page(buttons, n, cx);
         let dot = dot.bg(look::signal(on, look::GREEN));
         let face = centered()
             .rounded(px(5.))
@@ -51,9 +54,10 @@ pub(in crate::effect_panel) fn pages(
             .cursor_pointer()
             .text_color(name_color(is_open, on))
             .child(div().min_w_0().truncate().child(name.clone()))
-            .children(row.dots.contains(&n).then_some(dot));
+            .children(row.dots.contains(&n).then_some(dot))
+            .children(has_hand.then(look::hand_dot));
         let open = choose.clone();
-        let page = named(face, format!("{key}-{n}"), name)
+        let page = look::say_hand(named(face, format!("{key}-{n}"), name), has_hand)
             .role(Role::Tab)
             .aria_selected(is_open)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {

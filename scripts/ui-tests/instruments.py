@@ -1,4 +1,4 @@
-"""Two copies with empty plug-in lists, playing the same three instruments."""
+"""Two copies with empty plug-in lists, playing the same three instruments. Ben's Moss is in Chinese."""
 import math
 import struct
 import wave
@@ -30,7 +30,15 @@ agree()
 anna.do("click #instrument-presets", "click #preset-3", "click #effect-close",
         "click #instrument-slot+41,0", "type Drums", "key enter")
 expect('slot "Drums" of "everybody"')
-anna.do("click #pad-38", "shot Drums.png", "click #effect-close")
+anna.do("click #pad-38", "wait-for #strike-decay", "drag #strike-decay #strike-decay+60,0", "click #part-1",
+        "wait-idle", "shot Drums.png")
+expect('knob "Snare" "Decay"')
+anna.do("click #knob-2220", "wait-for #card-item-7", "click #card-item-7", "wait-idle", "shot Drums-sounds.png",
+        "key enter")
+expect('knob "Snare" "Sound" Wire Snare')
+ben.do("click 300,872", "click #instrument-slot", "wait-for #pad-38", "click #pad-38", "wait-idle",
+       "shot Drums.png", "click #effect-close")
+anna.do("click #effect-close")
 anna.do("click #instrument-slot+41,0", "type Sampler", "key enter")
 expect('slot "Sampler" of "everybody"')
 anna.do("click #effect-close")
@@ -56,7 +64,7 @@ agree()
 # Remove the old audio region. Only Sampler should be heard in the bounce.
 anna.do("click 515,288", "key backspace")
 agree()
-ben.do("click 300,872", "click #instrument-slot", "click #knob-2000", 'click "Low Pass"',
+ben.do("click 300,872", "click #instrument-slot", "click #knob-2000", 'click "低通"',
        "drag #knob-2001 #knob-2001+0,18", "click #effect-close")
 before = expect('knob "" "Filter" Low Pass')
 assert 'knob "" "Cutoff"' in before and 'region "pluck"' not in before
@@ -65,7 +73,7 @@ after = agree()
 assert after.count("    note ") > before.count("    note "), after
 for command in ("key cmd-b", "choose shared.wav", "click #bounce-ok"):
     together(command, command)
-for player in (anna, ben):
-    player.until("Bounced to “shared.wav”")
+anna.until("Bounced to “shared.wav”")
+ben.until("已并轨到“shared.wav”")
 _, _, peak, db = compare("shared.wav")
 assert 0.01 < peak < 1 and db == -math.inf

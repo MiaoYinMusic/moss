@@ -221,11 +221,7 @@ fn escape_restores_the_family_sound_without_a_history_step(cx: &mut TestAppConte
 fn turning_a_midi_knob_keeps_the_trial_before_the_turn_is_finished(cx: &mut TestAppContext) {
     const ARPEGGIATOR: Family = Family {
         sizes: |_| &[Layout::EFFECT],
-        title: |_, _, _| vec![],
-        stage: |_, _, _| div(),
-        cards: |_, _, _| div(),
-        sketch: |_, _| Sketch::default(),
-        ..preview::DRUMS
+        ..preview::EMPTY
     };
     let mut rig = Rig::untitled("Anna");
     let track = rig
@@ -807,11 +803,7 @@ fn the_sampler_note_sits_below_its_shelves_with_an_eight_point_bottom_inset(
 ) {
     const FAMILY: Family = Family {
         sizes: |_| &[Layout::LOW],
-        title: |_, _, _| vec![],
-        stage: |_, _, _| div(),
-        cards: |_, _, _| div(),
-        sketch: |_, _| Sketch::default(),
-        ..preview::DRUMS
+        ..preview::EMPTY
     };
     let face = Face::Instrument(Instrument::Sampler);
     let sound = Sound {
@@ -1429,4 +1421,14 @@ fn tab_comes_back_to_the_search(cx: &mut TestAppContext) {
     let mut back = around("shift-tab");
     back.reverse();
     assert_eq!(back, names);
+}
+
+#[test]
+fn a_long_name_of_a_preset_is_smaller_before_it_ends_in_dots() {
+    let size = |whole| super::presets::name_size(px(whole), px(173.));
+    assert_eq!(size(90.), px(23.));
+    assert_eq!(size(173.), px(23.));
+    // "Duck to Side Chain" of the Compressor.
+    assert_eq!(size(197.), px(20.));
+    assert_eq!(size(400.), px(18.));
 }

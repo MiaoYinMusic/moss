@@ -55,6 +55,8 @@ struct Editing {
 pub type Movement = dyn FnMut(&Parameters, Pos, Pos, &[(u16, f64)]) -> Changes;
 struct Drag {
     id: u16,
+    /// The first two that it can turn.
+    both: [Option<u16>; 2],
     key: Option<String>,
     held: Vec<u16>,
     last: Pos,
@@ -122,9 +124,14 @@ pub struct Parameters {
     drag: Option<Drag>,
     choices: Option<Choices>,
     watching: bool,
+    /// The person is in another app. A list stays open meanwhile.
+    is_away: bool,
     choice_position: Option<ChoicePosition>,
     own_lists: &'static [u16],
     places: Option<Places>,
+    is_framed: bool,
+    /// Those that get a control, while somebody wants to know it.
+    asked: RefCell<Option<BTreeSet<u16>>>,
     origin: Rc<Cell<Pos>>,
     view: gpui::WeakEntity<Self>,
 }
@@ -199,9 +206,12 @@ impl Parameters {
             drag: None,
             choices: None,
             watching: false,
+            is_away: false,
             choice_position,
             own_lists: &[],
             places: None,
+            is_framed: false,
+            asked: RefCell::default(),
             origin: Rc::default(),
             view: cx.weak_entity(),
         }
@@ -322,7 +332,8 @@ impl Parameters {
         }
         self.watching = true;
         cx.observe_window_activation(w, |p, w, cx| {
-            if !w.is_window_active() {
+            p.is_away = !w.is_window_active();
+            if p.is_away {
                 p.release(None, cx)
             }
         })
@@ -743,7 +754,9 @@ impl Parameters {
     /// The field for this number, while somebody types there. Whoever draws the number asks in each
     /// picture, because that says where the field can be.
     pub fn editor(&self, id: u16) -> Option<Div> {
-        self.stops.fields.borrow_mut().insert(id);
+        if !self.is_asked() {
+            self.stops.fields.borrow_mut().insert(id);
+        }
         let e = self.edit.as_ref()?;
         (e.id == id && e.at.is_none()).then(|| self.editor_of(e))
     }
@@ -810,6 +823,8 @@ pub use controls::{Handle, area, around, button, centered, circle, ring};
 mod envelope;
 pub use envelope::EnvelopeKnobs;
 pub use moss_sound_kit::envelope_level;
+
+mod hands;
 
 mod keys;
 pub use keys::Press;

@@ -8,7 +8,9 @@ pub use moss_instruments::drums::{
 use moss_project_model::{EditError, Editor, Slot, SlotId};
 
 use crate::effects::{instrument_of, write_as_a_whole};
-use crate::{Instrument, PADS};
+use crate::{Instrument, PADS, Session, SessionError};
+
+const LABEL: &str = "Change Pad";
 
 /// Whose sound a pad gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,5 +65,24 @@ pub fn set_pad(
     let knobs: Vec<_> = ids
         .filter_map(|(id, from)| Some((id, Some(value(from)?))))
         .collect();
-    write_as_a_whole(editor, "Change Pad", slot, &knobs, None, None)
+    write_as_a_whole(editor, LABEL, slot, &knobs, None, None)
+}
+
+impl Session {
+    /// Gives a pad these knobs in one step that Cmd-Z takes back, unlike that of a single knob.
+    /// What a hand has tried of them before ends. Curves stay, as with a preset.
+    pub fn change_pad(&mut self, slot: SlotId, knobs: &[(u16, f64)]) -> Result<(), SessionError> {
+        drums(&self.core.editor, slot)?;
+        let ids: Vec<_> = knobs.iter().map(|knob| knob.0).collect();
+        let clamped = |&(id, value): &(u16, f64)| {
+            let knob = Instrument::Drums.parameter(id);
+            let knob = knob.ok_or_else(|| SessionError::say("There is no such knob."))?;
+            Ok((id, Some(knob.clamp(value))))
+        };
+        let knobs = knobs.iter().map(clamped);
+        let knobs = knobs.collect::<Result<Vec<_>, SessionError>>()?;
+        self.drop_hold(slot, &ids);
+        let write = |e: &mut Editor| write_as_a_whole(e, LABEL, slot, &knobs, None, None);
+        Ok(self.load_over_rides(LABEL, slot, |id| ids.contains(&id), write)?)
+    }
 }

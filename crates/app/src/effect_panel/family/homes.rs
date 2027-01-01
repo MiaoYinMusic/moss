@@ -16,8 +16,9 @@ pub(in crate::effect_panel) struct Look {
 
 /// In each language and in each size, each number of the device and of `Family::own` has a knob, a
 /// field or tabs in one of these looks, and in no look two. An own number is also the home of the
-/// knobs that it turns. Tab reaches all that one sees. `test` is the path of the test that calls
-/// this, and it calls nothing else.
+/// knobs that it turns. Tab reaches all that one sees. Each says whose hand it is in, and so do the
+/// tiles and the pages that are closed. `test` is the path of the test that calls this, and it
+/// calls nothing else.
 pub(in crate::effect_panel) fn every_number_has_one_home(
     test: &str,
     device: Face,
@@ -38,6 +39,7 @@ fn faults(
     cx: &mut TestAppContext,
 ) -> Vec<String> {
     let mut faults = Vec::new();
+    let mut seen = Vec::new();
     let mut homeless = BTreeMap::<String, BTreeSet<u16>>::new();
     for look in looks {
         for layout in (family.sizes)(look.open) {
@@ -45,6 +47,12 @@ fn faults(
             let shown = Shown::of(device, family, *look, *layout, cx);
             let known = parameters(device, family).map(|knob| knob.id);
             let without = (homeless.entry(size.clone())).or_insert_with(|| known.collect());
+            let without_name = shown.without_name.iter();
+            faults.extend(without_name.map(|id| {
+                let name = name(device, family, *id);
+                format!("{size}: {name} does not say whose hand it is in")
+            }));
+            seen.push((*look, *layout, shown.homes.keys().copied().collect()));
             for (id, count) in shown.homes {
                 without.remove(&id);
                 let name = name(device, family, id);
@@ -68,7 +76,120 @@ fn faults(
         let missing = ids.into_iter().map(|id| name(device, family, id));
         faults.extend(missing.map(|name| format!("{size}: {name} has no home")));
     }
+    faults.extend(without_dot(device, family, &seen, cx));
     faults
+}
+
+/// The closed tiles and pages that say nothing of a hand in them, and the open tiles that say it of
+/// one that is seen. Of each, one number is enough.
+fn without_dot(
+    device: Face,
+    family: &'static Family,
+    seen: &[(Look, Layout, BTreeSet<u16>)],
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    let of_device: BTreeSet<_> = device.parameters().iter().map(|knob| knob.id).collect();
+    for (here, layout, near) in seen.iter().filter(|(here, ..)| here.open.part.is_some()) {
+        let is_other = |(there, other, _): &&(Look, Layout, _)| {
+            other == layout && there.open.part != here.open.part
+        };
+        let others = seen.iter().filter(is_other).flat_map(|(.., far)| far);
+        let others: BTreeSet<_> = others.collect();
+        let mut own = (near.iter()).filter(|id| of_device.contains(id) && !others.contains(id));
+        if let Some(&id) = own.next() {
+            let (_, panels, cx) = open(device, family, *here, *layout, cx);
+            show_hands(&panels, &[id], cx);
+            if cx.debug_bounds("hand-dot").is_some() {
+                let name = name(device, family, id);
+                faults.push(format!("{here:?} shows {name}, and a dot for it"));
+            }
+        }
+    }
+    for (n, (here, layout, near)) in seen.iter().enumerate() {
+        // From the first of its size to all others, and back.
+        let first = seen.iter().position(|(_, other, _)| other == layout);
+        let from_first = seen
+            .iter()
+            .enumerate()
+            .filter(|(to, _)| Some(n) == first || Some(*to) == first);
+        for (_, (there, other, far)) in from_first {
+            let is_closed = here.open.page != there.open.page
+                || there.open.part.is_some() && here.open.part != there.open.part;
+            let is_same = layout == other
+                && here.open.chosen == there.open.chosen
+                && here.values == there.values;
+            let mut hidden = far.difference(near).filter(|id| of_device.contains(id));
+            let Some(&id) = hidden.next().filter(|_| is_closed && is_same) else {
+                continue;
+            };
+            let (_, panels, cx) = open(device, family, *here, *layout, cx);
+            show_hands(&panels, &[id], cx);
+            if cx.debug_bounds("hand-dot").is_none() {
+                let name = name(device, family, id);
+                faults.push(format!(
+                    "{} × {}: in {here:?} nothing says that somebody is at {name} in {there:?}",
+                    layout.width, layout.height
+                ));
+            } else if !said(cx).contains(t!("Somebody else is in there")) {
+                faults.push(format!(
+                    "{} × {}: in {here:?} a reader does not hear of the dot for {there:?}",
+                    layout.width, layout.height
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// All that a screen reader can say of the window.
+pub(in crate::effect_panel) fn said(cx: &mut VisualTestContext) -> String {
+    cx.simulate_accessibility_activation();
+    cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.debug_a11y_tree_json().unwrap()
+    })
+}
+
+fn show_hands(panels: &Entity<Panels>, ids: &[u16], cx: &mut VisualTestContext) {
+    let hands = ids.iter().map(|&id| ((SLOT, id), "Anna".into()));
+    panels.update(cx, |panels, cx| panels.set_hands(hands.collect(), cx));
+    paint(cx);
+}
+
+const SLOT: u128 = 7;
+
+/// The window in this look, painted.
+fn open<'a>(
+    device: Face,
+    family: &'static Family,
+    look: Look,
+    layout: Layout,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Panel>, Entity<Panels>, &'a mut VisualTestContext) {
+    let (panels, cx) = cx.add_window_view(|_, cx| {
+        let sound = Sound {
+            device: Some(device),
+            ..Sound::default()
+        };
+        let mut data = preview::data(device, SLOT, sound);
+        data.values.extend(look.values.iter().copied());
+        let mut panels = Panels::default();
+        panels.open_as(data, Some(family), cx);
+        let panel = panels.get(SLOT).unwrap().panel.clone();
+        panel.update(cx, |panel, cx| panel.show(look.open, cx));
+        panels
+    });
+    // The largest size that fits is this one.
+    cx.simulate_resize(size(
+        px(layout.width + 64.),
+        px(BELOW_TITLE_ROW + layout.height),
+    ));
+    let panel = cx.read(|cx| panels.read(cx).get(SLOT).unwrap().panel.clone());
+    cx.update(|w, cx| assert_eq!(panel.read(cx).layout(w), Some(layout)));
+    paint(cx);
+    (panel, panels, cx)
 }
 
 fn parameters(device: Face, family: &Family) -> impl Iterator<Item = &'static Parameter> {
@@ -84,6 +205,8 @@ fn name(device: Face, family: &Family, id: u16) -> String {
 /// What one sees of the numbers, how often, and what Tab reaches.
 struct Shown {
     homes: BTreeMap<u16, usize>,
+    /// Those that somebody else can hold without a name beside them.
+    without_name: BTreeSet<u16>,
     tabbed: BTreeSet<u16>,
 }
 
@@ -95,31 +218,16 @@ impl Shown {
         layout: Layout,
         cx: &mut TestAppContext,
     ) -> Self {
-        let (panels, cx) = cx.add_window_view(|_, cx| {
-            let sound = Sound {
-                device: Some(device),
-                ..Sound::default()
-            };
-            let mut data = preview::data(device, 7, sound);
-            data.values.extend(look.values.iter().copied());
-            let mut panels = Panels::default();
-            panels.open_as(data, Some(family), cx);
-            let panel = panels.get(7).unwrap().panel.clone();
-            panel.update(cx, |panel, cx| panel.show(look.open, cx));
-            panels
-        });
-        // The largest size that fits is this one.
-        cx.simulate_resize(size(
-            px(layout.width + 64.),
-            px(BELOW_TITLE_ROW + layout.height),
-        ));
-        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
-        cx.update(|w, cx| assert_eq!(panel.read(cx).layout(w), Some(layout)));
+        let (panel, panels, cx) = open(device, family, look, layout, cx);
         let sets: Vec<_> = cx.read(|cx| panel.read(cx).sets().cloned().collect());
         let sets: Vec<_> = sets.iter().collect();
-        paint(cx);
         let homes = sets.iter().map(|set| cx.read(|cx| set.read(cx).homes()));
         let mut homes: BTreeMap<_, _> = homes.flatten().collect();
+        let of_device: Vec<_> = device.parameters().iter().map(|knob| knob.id).collect();
+        show_hands(&panels, &of_device, cx);
+        let is_nameless = |id: &u16| cx.debug_bounds(format!("hand-{id}").leak()).is_none();
+        let without_name = homes.keys().copied().filter(is_nameless).collect();
+        show_hands(&panels, &[], cx);
 
         let mut tabbed = BTreeSet::new();
         let mut first = None;
@@ -150,7 +258,11 @@ impl Shown {
                 tabbed.insert(id);
             }
         }
-        Self { homes, tabbed }
+        Self {
+            homes,
+            without_name,
+            tabbed,
+        }
     }
 }
 
@@ -165,6 +277,7 @@ fn paint(cx: &mut VisualTestContext) {
 mod tests {
     use super::*;
     use parts::look;
+    use parts::pages::{Pages, pages};
 
     const GAIN: Face = Face::Fx(Effect::Gain);
 
@@ -324,9 +437,32 @@ mod tests {
     /// The balance shares the place of the width, and the second page has the gain again.
     #[gpui::test]
     fn numbers_can_share_a_place_and_have_one_on_each_page(cx: &mut TestAppContext) {
+        // The lanes are four, and there are only two pages.
         const SHARED: Family = Family {
+            stage: |panel, _, cx| {
+                let row = |name, y, count: usize, chosen: usize| {
+                    let row = Pages {
+                        name,
+                        names: (0..count).map(|n| n.to_string().into()).collect(),
+                        chosen,
+                        dots: &[],
+                    };
+                    let choose = |panel: &mut Panel, page: usize, cx: &mut Context<Panel>| {
+                        let page = page as u8;
+                        panel.show(Open { page, ..panel.open }, cx);
+                    };
+                    pages(panel, (20., y, 200., 24.), row, choose, cx)
+                };
+                let page = panel.open.page.into();
+                let lanes = row(n!("Mode"), 210., 4, 0);
+                div().child(lanes).child(row(n!("Page"), 180., 2, page))
+            },
+            ..WITHOUT_BUTTONS
+        };
+        const WITHOUT_BUTTONS: Family = Family {
             sizes: |_| &[Layout::LARGE],
             cards: |panel, _, cx| {
+                assert!(panel.open.page < 2);
                 let is_loud = panel.parameters.read(cx).value(0) > 0.;
                 let hidden = if is_loud { 2 } else { 1 };
                 let page = all().filter(move |&id| id != hidden);
@@ -346,6 +482,9 @@ mod tests {
         };
         let looks = [look(0, &[]), look(0, &[(0, 3.)]), look(1, &[])];
         assert_eq!(faults(GAIN, &SHARED, &looks, cx), [""; 0]);
+        let found = faults(GAIN, &WITHOUT_BUTTONS, &looks, cx);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("nothing says that somebody is at 2 Stereo Width"));
         let found = faults(GAIN, &SHARED, &looks[1..], cx);
         assert_eq!(found, ["900 × 672: 2 Stereo Width has no home"]);
     }

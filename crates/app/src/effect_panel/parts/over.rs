@@ -14,7 +14,8 @@ use crate::widgets::words::Text;
 use crate::widgets::{self};
 use gpui::{
     App, BoxShadow, Canvas, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb, rgba,
+    MouseDownEvent, Pixels, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb,
+    rgba,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -22,12 +23,14 @@ use std::rc::{Rc, Weak};
 
 /// The stop for Tab that is all lines of a card.
 const LINES: &str = "card-lines";
+/// How high the title of a group is.
+const TITLE: Pixels = px(20.);
 
 /// A card of menu size over the right half of the stage. What somebody chooses in it is heard at
 /// once, and the card stays, so that he can go on trying. It closes with its cross, Return, Escape
 /// and a press beside it, and when the window shows another page or another thing.
 pub(in crate::effect_panel) struct Card {
-    pub name: Text,
+    pub name: fn(&Panel) -> Text,
     /// Its lines, column by column from the top down.
     pub columns: fn(&Panel) -> Vec<Vec<Line>>,
     /// How high a line is.
@@ -42,6 +45,9 @@ pub(in crate::effect_panel) struct Card {
     pub end: fn(&mut Panel, bool, &mut Context<Panel>),
     /// What stands beside its name, such as the buttons of two cards that belong together.
     pub head: fn(&Panel, &Context<Panel>) -> Div,
+    /// What stands at the left below the lines, such as a button, 24 high. In a high window long
+    /// columns go on beside it, so keep the first one short.
+    pub foot: Option<fn(&Panel, &Context<Panel>) -> Div>,
     /// What of the window one can press while it is open, such as the button that opens it.
     pub free: fn(Layout) -> Vec<Frame>,
 }
@@ -86,6 +92,7 @@ pub(in crate::effect_panel) struct Layers {
     pub row: FocusHandle,
     around_card: FocusHandle,
     card: Option<OpenCard>,
+    asked: Option<&'static Card>,
     lines: Reveal,
     /// Those with a menu that are in the picture.
     things: Rc<RefCell<BTreeMap<String, Thing>>>,
@@ -100,7 +107,8 @@ impl Layers {
             row: cx.focus_handle(),
             around_card: cx.focus_handle(),
             card: None,
-            lines: Reveal::default(),
+            asked: None,
+            lines: Reveal::below(TITLE),
             things: Rc::default(),
             menu: None,
             heir: None,
@@ -109,6 +117,10 @@ impl Layers {
 
     pub fn has_card(&self) -> bool {
         self.card.is_some()
+    }
+
+    pub fn open_card(&self) -> Option<&'static Card> {
+        self.card.as_ref().map(|open| open.card)
     }
 
     /// `gone` is not drawn from now on.
@@ -156,6 +168,29 @@ impl Panel {
         open.is_some_and(|open| std::ptr::eq(open.card, card))
     }
 
+    /// Opens a card with the next picture, for who has no `Window`, such as the command of a menu.
+    pub(in crate::effect_panel) fn ask_for_card(
+        &mut self,
+        card: &'static Card,
+        cx: &mut Context<Self>,
+    ) {
+        self.layers.asked = Some(card);
+        cx.notify();
+    }
+
+    /// Before the window is drawn anew.
+    pub(in crate::effect_panel) fn open_asked_card(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(card) = self.layers.asked.take()
+            && !self.has_card(card)
+        {
+            self.toggle_card(card, w, cx);
+        }
+    }
+
     /// Opens a card, also in the place of another one, or closes it if it is open.
     pub(in crate::effect_panel) fn toggle_card(
         &mut self,
@@ -184,8 +219,9 @@ impl Panel {
             }
         };
         self.layers.card = Some(OpenCard { card, before });
-        self.layers.lines = Reveal::default();
+        self.layers.lines = Reveal::below(TITLE);
         self.show_line((card.chosen)(self, cx));
+        self.follow_family(cx);
         cx.notify();
     }
 
@@ -203,6 +239,7 @@ impl Panel {
             self.layers.leaves(&card, before);
         }
         (open.card.end)(self, keep, cx);
+        self.follow_family(cx);
         cx.notify();
         true
     }
@@ -269,7 +306,7 @@ impl Panel {
     ) -> Option<Stateful<Div>> {
         let open = self.layers.card.as_ref()?;
         let card = open.card;
-        let name = card.name.look_up();
+        let name = (card.name)(self).look_up();
         let params = self.parameters.read(cx);
         let (x, y, wide, high) = layout.preset_places().whole;
         let close = cross(self, "card-close", cx, |p, cx| {
@@ -285,7 +322,7 @@ impl Panel {
         let columns = (card.columns)(self).into_iter().map(|lines| {
             let lines = lines.into_iter().map(|line| match line {
                 Line::Title(text) => div()
-                    .h(px(20.))
+                    .h(TITLE)
                     .pt(px(3.))
                     .px(px(6.))
                     .truncate()
@@ -329,6 +366,10 @@ impl Panel {
                 p.close_card(true, cx);
             }
         });
+        let foot = card.foot.map(|foot| foot(self, cx));
+        let is_low = high < 300.;
+        let under = if foot.is_some() && is_low { 36. } else { 0. };
+        let foot = foot.map(|foot| placed((10., high - 34., 120., 24.)).child(foot));
         let shadow = |color: u32| BoxShadow::new(px(-4.), px(1.), rgba(color).into());
         let face = super::card((x, y, wide, high), name)
             .debug_selector(|| "card-over-the-stage".into())
@@ -340,7 +381,8 @@ impl Panel {
             .child(
                 around(&self.layers.around_card)
                     .child(head)
-                    .child(placed((6., 38., wide - 12., high - 44.)).child(lines))
+                    .child(placed((6., 38., wide - 12., high - 44. - under)).child(lines))
+                    .children(foot)
                     .child(placed((wide - 32., 8., 24., 24.)).child(close)),
             );
         Some(face)

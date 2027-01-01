@@ -284,8 +284,16 @@ impl Panel {
             .cursor_pointer()
             .child(area(9., 12., 7., 12.).child(modulation::dots(theme::text_dim())))
             .child(area(23., 10., 84., 16.).child(heading(name).truncate().text_color(color)));
+        let is_behind = |held: u16| held != id && held / 100 == id / 100;
+        let has_hand = !is_open && self.hands_of_others().any(is_behind);
+        let dot = div()
+            .absolute()
+            .top(px(3.))
+            .right(px(3.))
+            .child(look::hand_dot());
+        let face = face.children(has_hand.then_some(dot));
         let text = format!("wave-effect-{id}");
-        let button = named(face, text, name)
+        let button = look::say_hand(named(face, text, name), has_hand)
             .role(gpui::Role::Tab)
             .aria_selected(is_open)
             .hover(lit_softly)

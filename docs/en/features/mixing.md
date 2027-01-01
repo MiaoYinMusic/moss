@@ -62,7 +62,11 @@ The **Presets** button in the panel header of an instrument or effect of Moss na
 
 **Click Presets in the panel and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
 
-The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness**, which agents can use, listens to your own track for five seconds and sets Makeup Gain to the same end. **Auto Gain** only guesses from the knobs.
+**The panel of the Compressor shows the last eight quarters while the song plays**: in silver what comes in, in green what goes out, in gold what is taken away, and in white a side chain. When the song stops, they stay there. Beside them you see how the settings answer to one hit, as an example, and the curve with a dot at the level of now. **Max** is the greatest reduction since you have opened the panel. Click it to begin anew.
+
+**Pull Threshold, Attack, Release, Knee and Ratio right in the picture**, or turn the knobs below, which are the same settings. Escape during a pull gives the old value back.
+
+The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness** does the same for your own track. Play a part and click it. It listens for five seconds, then sets Makeup Gain and turns Auto Gain off, in one step of the history. A second click or another preset ends it before that. Agents can use it, too. **Auto Gain** only guesses from the knobs.
 
 | Character | What it is good for |
 | --- | --- |
@@ -72,7 +76,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 
 - **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
 - **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
-- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it.
+- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it. Everybody in the song hears both, so the Compressor says it in its picture. Click that to hear the sound again.
 - **Limiter**: raise Input Gain until the song is loud enough. No peak passes the Ceiling, also not between the samples, and it stays 0.1 to 0.2 dB below. With Auto Release a short peak is forgotten at once and a loud part is not. A lookahead of 6 ms is cleaner on deep bass.
 - **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
 - **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
@@ -97,6 +101,10 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but doe
 
 **Click Presets in the panel and choose by purpose.** There are 17 for voices, drums, bass, guitars, piano, strings, pads and a whole mix. On a track each is about as loud as the sound without Reverb. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%, and there some are louder than others.
 
+**The panel draws the tail as a landscape.** From left to right is the time, from the front to the back are the lows and the highs, and the height is how loud it begins. At the end of the bright line each frequency has lost 60 dB. The lines on the left are the first reflections, and the grey one is the dry sound. While the song plays, each new sound runs along the tail as a crest, **Reverb Level** says how loud the tail is without the dry sound, and in gold you see how far Ducking turns it down.
+
+**Pull the grips in the picture**, or turn the knobs below, which are the same settings. Low Decay and High Decay also go up and down, which sets their frequency. The others are Decay, Pre-Delay, Low Cut and High Cut. During a pull a grey line stays where the tail ended before. Escape gives the old values back.
+
 | Type | What you hear |
 | --- | --- |
 | Room, Chamber, Hall | Single reflections first, then the tail. A sound on the left begins on the left |
@@ -104,10 +112,10 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but doe
 | Bloom | Swells slowly into a cloud, for pads and long notes |
 
 - **Distance** moves the sound away from you without changing how loud it is. At 0% you hear only the first sound, at 100% only the tail.
-- **Decay** is the time of the middle frequencies. **Low Decay** says how long the lows below Low Decay Frequency last compared with that. **Damping** shortens the highs above Damping Frequency.
+- **Decay** is the time of the middle frequencies. **Low Decay** says how long the lows below Low Decay Frequency last compared with that. **High Decay** is the time at Damping Frequency, and the highs above that are shorter still. You can type it in seconds. Automation and agents call this knob Damping, which counts the other way: more Damping, less High Decay.
 - With **Pre-Delay Sync** the reverb waits for the note in Pre-Delay Note and follows the tempo. A note longer than one second is halved until it fits.
 - **Ducking** turns the tail down while something plays, by up to this many decibels, and Ducking Release says how soon it comes back. It needs no side chain and no threshold.
-- **Freeze** holds what rings at that moment, and you can play over it. If nothing rings, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
+- **Freeze** holds what rings at that moment, and you can play over it. The panel then says Held, and the knobs that do nothing to a held sound are pale. If nothing rings, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
 - **Shimmer** lets a part of the tail climb by an octave each time it comes round.
 - While automation moves **Size**, one space blends into the next. The tail gets shorter, and a held note can get softer.
 

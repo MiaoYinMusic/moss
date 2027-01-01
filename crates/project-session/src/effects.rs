@@ -483,7 +483,7 @@ impl Session {
         }
     }
 
-    /// The same for both sides of a Gain and of the echoes of a Delay.
+    /// The same for both sides of a Gain, of the space of a Reverb and of the echoes of a Delay.
     pub fn effect_output_pair(&self, slot: SlotId, left: &mut [f32], right: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent_pair(left, right))

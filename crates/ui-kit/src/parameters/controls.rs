@@ -80,6 +80,8 @@ impl Parameters {
         self.watch(w, cx);
         self.release(None, cx);
         let value = self.value(id);
+        // These go from item to item. A press on any other choice opens its list.
+        let is_pulled = matches!(&target, Target::Ring(_) | Target::Handle(_));
         let ring_choice = matches!(&target, Target::Ring(_)) && p.items().is_some();
         if e.modifiers.alt {
             let ids = match target {
@@ -98,10 +100,14 @@ impl Parameters {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 && !ring_choice {
             self.type_beside(id, Some(e.position - self.origin.get()), w, cx);
-        } else if p.items().is_some() && !ring_choice && self.choice_position.is_none() {
+        } else if p.items().is_some() && !is_pulled && self.choice_position.is_none() {
             self.open_choices(id, cx);
             cx.notify();
         } else {
+            let both = match &target {
+                Target::Handle(h) => [0, 1].map(|n| h.ids().get(n).copied()),
+                _ => [Some(id), None],
+            };
             let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
                 (Some(h.key()), h.held(), h.drag())
             } else {
@@ -136,6 +142,7 @@ impl Parameters {
             let song = held.iter().map(|&id| (id, self.value(id))).collect();
             self.drag = Some(Drag {
                 id,
+                both,
                 key,
                 held,
                 last: e.position,
@@ -215,7 +222,7 @@ impl Parameters {
         let p = self.parameter(id);
         let label = match (&target, p.items()) {
             (Target::Tab(_, i), Some(items)) => text::item_of(p, items[*i]),
-            _ => name_of(p),
+            _ => self.whole_name(id),
         };
         let pressed = target.clone();
         let value = self.value(id);
@@ -227,12 +234,22 @@ impl Parameters {
             && self.note(id).is_some_and(|note| note.name.is_some());
         let tip = tip.or_else(|| is_short.then(|| label.to_owned()));
         let tip = self.hint(tip, ids);
+        if let Some(asked) = &mut *self.asked.borrow_mut() {
+            asked.extend(ids);
+        }
+        // Of a choice that lies open, only the chosen item stands for it.
+        let is_part = matches!(&target, Target::Tab(_, i) if p.item(value) != *i);
+        let is_grip = matches!(&target, Target::Handle(h) if !h.is_knob());
+        let element = element.id(key.clone());
+        let element = match is_part {
+            true => element,
+            false => self.framed(element, ids, is_grip),
+        };
         let button = element
-            .id(key.clone())
             .debug_selector(|| key.clone())
             .accessibility_id(key.clone())
             .aria_label(label)
-            .when_some(self.description(id), |button, description| {
+            .when_some(self.description(ids), |button, description| {
                 button.aria_description(description)
             })
             .map(|button| {
@@ -248,8 +265,7 @@ impl Parameters {
                 if let Target::Handle(ref g) = target
                     && let &[_, second] = g.ids()
                 {
-                    let other = self.parameter(second);
-                    let (name, value) = (name_of(other), self.spoken(second));
+                    let (name, value) = (self.whole_name(second), self.spoken(second));
                     text = format!("{text}, {name} {value}");
                 }
                 let button = button.aria_value(text);
@@ -640,7 +656,9 @@ impl Parameters {
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
-        self.stops.rows.borrow_mut().insert(id);
+        if !self.is_asked() {
+            self.stops.rows.borrow_mut().insert(id);
+        }
         let p = self.parameter(id);
         let open = p.item(self.value(id));
         frame.children(items.iter().enumerate().map(|(i, &label)| {

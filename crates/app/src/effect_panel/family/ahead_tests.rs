@@ -41,7 +41,14 @@ impl Alive for Waves {
 }
 
 static WAVES: Family = Family {
-    stage: |_, _, _| div(),
+    stage: |panel, _, cx| {
+        let arrived = panel.own::<Waves>(cx).arrived.lock().unwrap().len();
+        div().child(
+            div()
+                .size_full()
+                .debug_selector(move || format!("arrived-{arrived}")),
+        )
+    },
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
     live: || Box::new(Waves::default()),
@@ -146,6 +153,16 @@ fn ten_wishes_while_a_job_runs_lead_to_one_more_job(cx: &mut TestAppContext) {
     desk.set(60.);
     desk.choose(1);
     assert!(!desk.has_job(), "nothing is made again");
+}
+
+/// A grip or a name can stand where the wave ends.
+#[gpui::test]
+fn the_controls_are_drawn_with_a_result(cx: &mut TestAppContext) {
+    let desk = Desk::new(cx);
+    assert!(desk.cx.debug_bounds("arrived-0").is_some());
+    desk.cx.run_until_parked();
+    assert_eq!(desk.arrived(), [(1, 50.)]);
+    assert!(desk.cx.debug_bounds("arrived-1").is_some());
 }
 
 #[gpui::test]

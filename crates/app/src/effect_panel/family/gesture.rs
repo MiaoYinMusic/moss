@@ -41,7 +41,6 @@ impl Panel {
     /// gesture is given up. Nothing begins without it. `follow` hears of the press, of each
     /// movement and once of the end, whatever ends it: the hand, Escape, another page or another
     /// app, a window or a song that closes.
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(in crate::effect_panel) fn take_hold<T: PartialEq + 'static>(
         &mut self,
         press: &MouseDownEvent,

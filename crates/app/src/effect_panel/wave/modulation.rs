@@ -5,7 +5,7 @@
 use super::*;
 use crate::presenters::wave_synth::{FIRST_AMOUNT, amount_text};
 use gpui::{MouseMoveEvent, Task};
-use moss_project_session::wave_synth::{Part, is_centred, pair, unpair};
+use moss_project_session::wave_synth::{Part, is_centred, pair};
 use parts::arcs::{place, reach};
 use std::sync::OnceLock;
 use std::time::Duration;

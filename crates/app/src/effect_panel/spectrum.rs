@@ -17,6 +17,7 @@ pub(super) struct Spectrum {
     smooth: Option<f64>,
     last: Option<Instant>,
     bins: Vec<(f64, f64)>,
+    now: Vec<f32>,
     db: Vec<f32>,
 }
 
@@ -25,6 +26,7 @@ impl Spectrum {
     /// around it, and without it the highest peak between its neighbours.
     pub(super) fn new(columns: Vec<f64>, floor: f32, smooth: Option<f64>) -> Self {
         Self {
+            now: vec![floor; columns.len()],
             db: vec![floor; columns.len()],
             columns,
             floor,
@@ -36,6 +38,11 @@ impl Spectrum {
 
     pub(super) fn db(&self) -> &[f32] {
         &self.db
+    }
+
+    /// The same without the slow fall, to find what has come in.
+    pub(super) fn now(&self) -> &[f32] {
+        &self.now
     }
 
     // The stretch library's FFT is private to its C++ implementation. This
@@ -139,7 +146,8 @@ impl Spectrum {
         let mut changed = false;
         for x in 0..self.db.len() {
             let fallen = self.db[x] - FALL * elapsed.as_secs_f32();
-            let next = self.level(x, rate).max(fallen);
+            self.now[x] = self.level(x, rate);
+            let next = self.now[x].max(fallen);
             changed |= next != self.db[x];
             self.db[x] = next;
         }

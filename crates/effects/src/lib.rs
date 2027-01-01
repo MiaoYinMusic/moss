@@ -15,7 +15,7 @@ mod reverb;
 
 pub use delay::{Echo, delay_echoes, delay_times};
 pub use dynamics::{
-    Loudness, Piece, TRUE_PEAK_PHASES, answer, compressor_curve, matching_makeup,
+    Loudness, Piece, TRUE_PEAK_PHASES, answer, compressor_curve, compressor_knee, matching_makeup,
     side_filter_response,
 };
 pub use eq::{EqChannels, EqCurve, EqType};
@@ -116,7 +116,8 @@ struct Shared {
     history: Box<[AtomicU32]>,
     /// The sound that has come in, only for an EQ.
     input: Box<[AtomicU32]>,
-    /// Half of the difference of both sides beside `history`, only for a Gain and a Delay.
+    /// Half of the difference of both sides beside `history`, only for a Gain, a Reverb and a
+    /// Delay.
     sides: Box<[AtomicU32]>,
     written: AtomicU64,
     /// None for an EQ and a Reverb.
@@ -244,7 +245,8 @@ impl Controls {
     pub fn recent_input(&self, into: &mut [f32]) -> usize {
         self.read([&self.0.input], into.len(), |i, [mono]| into[i] = mono)
     }
-    /// The same for both sides of a Gain and of the echoes of a Delay. Others give nothing.
+    /// The same for both sides of a Gain, of the space of a Reverb and of the echoes of a Delay.
+    /// Others give nothing.
     pub fn recent_pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
         let rings: [&[AtomicU32]; 2] = [&self.0.history, &self.0.sides];
         self.read(rings, left.len().min(right.len()), |i, [mono, side]| {
@@ -341,7 +343,7 @@ pub fn create(
         history: ring(RING),
         input: ring(if effect == Effect::Eq { RING } else { 0 }),
         sides: ring(match effect {
-            Effect::Gain | Effect::Delay => RING,
+            Effect::Gain | Effect::Reverb | Effect::Delay => RING,
             _ => 0,
         }),
         written: AtomicU64::new(0),

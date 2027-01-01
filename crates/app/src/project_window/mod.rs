@@ -476,6 +476,9 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        let effects = &mut self.effects;
+        self.document
+            .update(cx, |w, cx| effects.poll_listening(w.session_mut(), cx));
         let shows_card = self.shows_card(cx);
         self.alternatives
             .update(cx, |pictures, cx| pictures.tick(&changed, shows_card, cx));
@@ -618,6 +621,7 @@ impl ProjectWindow {
 
     fn read_meters(&mut self, cx: &mut Context<Self>) {
         let new = (self.document).update(cx, |w, cx| {
+            self.effects.hands(w.session_mut(), cx);
             self.effects.frame(w.session(), cx);
             self.mixing.frame(w.session(), cx)
         });
@@ -879,7 +883,20 @@ impl ProjectWindow {
     }
 
     fn panel_event(&mut self, event: &PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Who tries a preset knows that a number for the knobs of before is of no use.
+        if let PanelEvent::StopListening { slot }
+        | PanelEvent::TryPreset { slot, .. }
+        | PanelEvent::LoadPreset { slot, .. } = *event
+        {
+            self.effects.stop_listening(SlotId::from_raw(slot), cx);
+        }
         match *event {
+            PanelEvent::MatchLoudness { slot } => {
+                let (effects, slot) = (&mut self.effects, SlotId::from_raw(slot));
+                self.document
+                    .update(cx, |w, cx| effects.match_loudness(w.session(), slot, cx));
+            }
+            PanelEvent::StopListening { .. } => {}
             PanelEvent::DropSamples(ref files) => {
                 if files::samples(files.paths()) {
                     self.dropped(files, window, cx);

@@ -305,7 +305,7 @@ fn a_menu_that_stands_for_two_knobs_turns_both_in_one_step(cx: &mut TestAppConte
 #[gpui::test]
 fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestAppContext) {
     static CARD: Card = Card {
-        name: crate::widgets::words::Text("Chords"),
+        name: |_| crate::widgets::words::Text("Chords"),
         columns: |_| vec![vec![Line::Item(0, "Major".into())]],
         height: 26.,
         chosen: |_, _| None,
@@ -313,6 +313,7 @@ fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestApp
         choose: |_, _, _| (),
         end: |_, _, _| (),
         head: |_, _| div(),
+        foot: None,
         free: |_| Vec::new(),
     };
     let song = data(MidiEffect::Chord, &stored(60, &[50, 57]));

@@ -941,6 +941,7 @@ impl Session {
     /// same way. A knob that the sound leaves alone goes on.
     pub(crate) fn load_over_rides(
         &mut self,
+        label: &str,
         slot: SlotId,
         has: impl Fn(u16) -> bool,
         load: impl FnOnce(&mut Editor) -> Result<(), EditError>,
@@ -969,7 +970,7 @@ impl Session {
             load(&mut core.editor)?;
         } else {
             let cycle = core.transport.active_cycle();
-            core.editor.group("Load Preset", |editor| {
+            core.editor.group(label, |editor| {
                 load(editor)?;
                 write_passes(editor, finished, cycle)
             })?;

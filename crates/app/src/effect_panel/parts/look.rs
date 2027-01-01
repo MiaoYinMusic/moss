@@ -2,18 +2,18 @@
 
 use super::tags::{Name, Side};
 use super::{Frame, card, heading, placed};
-use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
+use crate::effect_panel::drawing::{Shape, orbit, rounded};
+use crate::effect_panel::{Listening, Panel, PanelEvent, Pos, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{
-    Handle, Lines, List, Parameters, around, centered, circle, name_of,
-};
+use crate::widgets::parameters::{Handle, Lines, List, Parameters, around, centered, circle};
+use crate::widgets::theme;
 use crate::widgets::tip;
 use crate::widgets::words::Text;
 use gpui::{
     AnyElement, App, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, Pixels,
-    SharedString, Stateful, Svg, Window, canvas, div, fill, hsla, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    SharedString, Stateful, Svg, Window, canvas, div, fill, linear_color_stop, linear_gradient,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
 use std::rc::Rc;
@@ -22,7 +22,7 @@ use std::time::SystemTime;
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
 pub(in crate::effect_panel) const INK: u32 = 0xe8eaea; // Values and pointers.
-pub(super) const DIM: u32 = 0xb6bcbd; // Secondary labels.
+pub(in crate::effect_panel) const DIM: u32 = 0xb6bcbd; // Secondary labels.
 const LEAD: u32 = 0xd4d8d9; // The names of large knobs.
 const FIELD: u32 = 0x363a3c; // Stage choices and the off button.
 const DATUM: u32 = 0x343839; // Compact fields.
@@ -36,7 +36,8 @@ const GRIP: u32 = 0xeef3ee; // A handle on a picture.
 pub(in crate::effect_panel) const HELD: u32 = 0xc7ff90; // A grip in the hand.
 pub(in crate::effect_panel) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
 const OUTLINE: u32 = 0x0c100f; // Around a grip.
-pub(in crate::effect_panel) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
+pub(in crate::effect_panel) const VIOLET: Hsla = theme::other_hand();
+const WHOLE_RANGE: f32 = 160.; // How far a hand pulls from one end to the other, as at a knob.
 const DISC: u32 = 0x17191a; // The shadow under the knob.
 const MARK: u32 = 0x666b6c; // A short tick around a large knob.
 pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc and long ticks.
@@ -189,10 +190,6 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
         .children(layer(0., color, HELD))
 }
 
-fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
-    params.note(id)?.hand.clone()
-}
-
 /// The name of a grip at `at` that turns these numbers, for `tags::names`.
 pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -> Name {
     Name {
@@ -200,17 +197,44 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         says: (ids.iter())
             .map(|&id| (params.name(id).to_owned(), params.says(id)))
             .collect(),
-        hand: ids.iter().find_map(|&id| hand(params, id)),
+        hand: ids.iter().find_map(|&id| params.hand(id).cloned()),
         is_held: ids.iter().any(|&id| params.holds(id)),
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
         side: Side::Right,
+        has_grip: true,
+        is_needed: false,
+        ink: INK,
+        handle: None,
         bounds: None,
     }
 }
 
+/// The name of something that has no grip, such as a layer of a sound that ends at `at`. A hand
+/// pulls the name itself up and down.
+pub(in crate::effect_panel) fn name_to_pull(
+    params: &Parameters,
+    at: Pos,
+    id: u16,
+    key: String,
+) -> Name {
+    let pull = Pull::new(key, None, Some((id, WHOLE_RANGE)));
+    let tip = grip_tip(params, &pull);
+    let face = div()
+        .size_full()
+        .rounded(px(3.))
+        .cursor(Way::Up.cursor())
+        .hover(|s| s.bg(rgba(0xffffff18)));
+    let handle = params.handle(face, pull.says(tip)).occlude();
+    Name {
+        handle: Some(handle),
+        ..name(params, at, &[id])
+    }
+    .without_grip()
+}
+
 /// What a grip says under the pointer.
 fn grip_tip(params: &Parameters, pull: &Pull) -> String {
-    let says = |&id: &u16| format!("{} {}", name_of(params.parameter(id)), params.says(id));
+    let says = |&id: &u16| format!("{} {}", params.whole_name(id), params.says(id));
     let said: Vec<_> = pull.ids().iter().map(says).collect();
     said.join(" · ")
 }
@@ -254,12 +278,16 @@ fn grip(
 ) -> Div {
     let ids = pull.ids();
     let held = ids.iter().any(|&id| params.holds(id));
-    let others = ids.iter().any(|&id| hand(params, id).is_some());
+    let others = ids.iter().any(|&id| params.hand(id).is_some());
     let quiet = ids.iter().all(|&id| is_quiet(params, id));
     let bars = grip_face(way, grip_color(held, others, quiet), held)
         .absolute()
         .left(at.x - px(12.) - x)
         .top(at.y - px(12.) - y);
+    let key = pull.key();
+    let bars = bars.when(others, |bars| {
+        bars.debug_selector(move || format!("hand-on-{key}"))
+    });
     let face = div()
         .relative()
         .size_full()
@@ -385,7 +413,7 @@ pub(super) fn dial(params: &Parameters, slot: &Slot, on: bool) -> Div {
     let &Slot { id, ring, .. } = slot;
     let p = params.parameter(id);
     let unit = params.unit(id);
-    let others = hand(params, id).is_some();
+    let others = params.hand(id).is_some();
     let turned = params.note(id).is_some_and(|note| note.turned);
     let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
     let from = zero.unwrap_or(if turned { 1. } else { 0. });
@@ -417,7 +445,7 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         return root.child(editor);
     }
     let quiet = is_quiet(params, id);
-    let large = ring.large();
+    let large = ring.large() || slot.leads;
     let ink = if params.holds(id) {
         signal(on, HELD_TEXT)
     } else {
@@ -467,6 +495,7 @@ pub(in crate::effect_panel) struct Slot {
     pub(super) id: u16,
     ring: Ring,
     is_level: bool,
+    leads: bool,
     width: Option<f32>,
     beside: Vec<AnyElement>,
 }
@@ -477,6 +506,7 @@ impl Slot {
             id,
             ring,
             is_level: false,
+            leads: false,
             width: None,
             beside: Vec::new(),
         }
@@ -485,6 +515,12 @@ impl Slot {
     /// An amount of sound, such as the level of a drum: its arc fills from the left end.
     pub fn level(mut self) -> Self {
         self.is_level = true;
+        self
+    }
+
+    /// One of the main knobs, also where the window has no room for a large ring.
+    pub fn leads(mut self) -> Self {
+        self.leads = true;
         self
     }
 
@@ -639,6 +675,11 @@ pub(in crate::effect_panel) fn detail_card(
         )
 }
 
+/// The dark ground of a small picture on a card, as its first shape.
+pub(in crate::effect_panel) fn ground(b: super::Rect) -> Option<Shape> {
+    rounded(b, px(5.), rgb(STAGE_OFF[1]))
+}
+
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
     let p = params.parameter(id);
     let quiet = is_quiet(params, id);
@@ -659,7 +700,7 @@ pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
                 .child(drawn_name(params, id))
                 .children(automation(params, id, true)),
         )
-        .children(hand_tag(params, id))
+        .children(hand_on_corner(params, id))
         .child(value(params, id, true))
         .children(triangle(params, id));
     edited(params, id, face)
@@ -678,7 +719,7 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
         .children(params.place(id))
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .children(automation(params, id, true))
-        .children(hand_tag(params, id))
+        .children(hand_on_corner(params, id))
         .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true))
         .children(triangle(params, id));
@@ -731,21 +772,25 @@ pub(super) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> 
 }
 
 pub(in crate::effect_panel) fn hand_tag(params: &Parameters, id: u16) -> Option<Div> {
-    let name = hand(params, id)?;
-    Some(
-        div()
-            .max_w(px(56.))
-            .flex_none()
-            .truncate()
-            .px(px(3.))
-            .rounded(px(5.))
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(0x151219))
-            .bg(VIOLET)
-            .child(name),
-    )
+    params.hand_tag(id)
+}
+
+/// On the button of something that is closed: somebody else is in there.
+pub(in crate::effect_panel) fn hand_dot() -> Div {
+    let dot = div().debug_selector(|| "hand-dot".into());
+    dot.flex_none().size(px(6.)).rounded_full().bg(VIOLET)
+}
+
+/// The same for a screen reader, which does not see the dot.
+pub(in crate::effect_panel) fn say_hand(button: Stateful<Div>, has_hand: bool) -> Stateful<Div> {
+    button.when(has_hand, |button| {
+        button.aria_description(t!("Somebody else is in there"))
+    })
+}
+
+/// The name for a field or a button, which has no room for one more: over its upper corner.
+fn hand_on_corner(params: &Parameters, id: u16) -> Option<Div> {
+    params.hand_over_corner(id, 8.)
 }
 
 fn field(background: u32, inset: f32, quiet: bool) -> Div {
@@ -781,12 +826,25 @@ pub(super) fn value(params: &Parameters, id: u16, on: bool) -> Div {
 /// A button that is green while its switch is on. It is as wide as its name unless it is told
 /// otherwise.
 pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) -> Stateful<Div> {
+    switch_with(params, id, None, name)
+}
+
+/// The same with a sign before its name.
+pub(in crate::effect_panel) fn switch_with(
+    params: &Parameters,
+    id: u16,
+    shape: Option<Icon>,
+    name: Text,
+) -> Stateful<Div> {
     let is_lit = params.value(id) != 0.;
-    let face = button(is_lit, is_quiet(params, id))
+    let quiet = is_quiet(params, id);
+    let color = field_color(button_ink(is_lit, quiet), quiet);
+    let face = button(is_lit, quiet)
         .children(params.place(id))
+        .children(shape.map(|shape| icon(shape, 16., color)))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
 }
 
@@ -825,16 +883,27 @@ fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
 
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(params, id, 4., |button| button.flex_1())
+}
+
+/// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
+pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(params, id, 2., |button| button.w(px(24.)).px_0())
+}
+
+fn tabs_of(params: &Parameters, id: u16, gap: f32, size: impl Fn(Div) -> Div) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
         .relative()
         .flex()
-        .gap(px(4.))
+        .gap(px(gap))
         .children(params.place(id));
-    params.each_item(frame, id, |label, is_lit| {
-        let dot = automation(params, id, true).filter(|_| is_lit);
-        button(is_lit, quiet).flex_1().child(label).children(dot)
-    })
+    params
+        .each_item(frame, id, |label, is_lit| {
+            let dot = automation(params, id, true).filter(|_| is_lit);
+            size(button(is_lit, quiet)).child(label).children(dot)
+        })
+        .children(hand_on_corner(params, id))
 }
 
 /// The same for a switch that lets one hear something else than the sound, such as the detector:
@@ -856,8 +925,69 @@ pub(in crate::effect_panel) fn monitor(
         .children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
         .child(name.look_up())
         .children(automation(params, id, true))
-        .children(hand_tag(params, id));
+        .children(hand_on_corner(params, id));
     params.knob(face, id)
+}
+
+/// A button that does something once and is no number, such as Reset. It fills the width around it.
+pub(in crate::effect_panel) fn action(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    is_quiet: bool,
+    press: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let name = name.look_up();
+    let face = named(button(false, is_quiet).child(name), key.into(), name).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
+}
+
+/// The same button while that takes its time. `says` stands in it, and a click ends it.
+pub(in crate::effect_panel) fn running(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    says: SharedString,
+    end: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let face = named(button(true, false).child(says), key.into(), name.look_up()).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
+}
+
+/// How a device does that listens to the song, or why it has set nothing. A click ends that. A
+/// reason takes the width around it and as many lines as it needs, so draw it after what may lie
+/// below.
+pub(in crate::effect_panel) fn message(
+    panel: &Panel,
+    listening: &Listening,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let key = "listening";
+    let cross = |ink: u32| icon(Icon::Close, 14., rgb(ink).into());
+    let face = match listening {
+        Listening::Heard(n, all) => {
+            let says: SharedString = t!("Listening {n} / {all} s", n, all).into();
+            let words = div().whitespace_nowrap().child(says.clone());
+            let face = button(true, false).child(words).child(cross(LIT));
+            named(face, key.into(), says).w_auto().h(px(24.))
+        }
+        Listening::Failed(why) => {
+            let says: SharedString = why.clone().into();
+            let words = div().flex_1().min_w_0().line_height(px(16.));
+            let words = words.child(says.clone());
+            let face = button(false, false).child(words).child(cross(INK));
+            named(face, key.into(), says).w_full().h_auto().py(px(4.))
+        }
+    };
+    let slot = panel.data.slot;
+    let end = move |_: &mut Panel, _, _: &mut Window, cx: &mut Context<Panel>| {
+        cx.emit(PanelEvent::StopListening { slot });
+    };
+    let face = face.gap(px(6.)).tooltip(tip(t!("Click to end")));
+    let face = face.occlude();
+    panel.pressed(face, key, cx, end)
 }
 
 /// Says in the preset row that one hears something else than the sound. All of it, not only its
@@ -882,12 +1012,16 @@ pub(in crate::effect_panel) fn notice(
     panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
 }
 
-fn button(is_lit: bool, quiet: bool) -> Div {
-    let ink = match (quiet, is_lit) {
+fn button_ink(is_lit: bool, quiet: bool) -> u32 {
+    match (quiet, is_lit) {
         (true, _) => DIM,
         (_, true) => LIT,
         (_, false) => INK,
-    };
+    }
+}
+
+fn button(is_lit: bool, quiet: bool) -> Div {
+    let ink = button_ink(is_lit, quiet);
     match is_lit {
         true => push_button(ink, LIT_FIELD, LIT_FIELD, quiet),
         false => push_button(ink, FIELD, HOVER, quiet),
@@ -957,6 +1091,53 @@ pub(in crate::effect_panel) fn double(
         }))
 }
 
+/// One of the numbers of [`shares`].
+#[derive(Clone, Copy)]
+pub(in crate::effect_panel) struct Share {
+    pub id: u16,
+    /// In points. All of them together are as wide as the field.
+    pub width: f32,
+    /// Its name stands at the left and its value at the right. Else the value stands in the middle.
+    pub has_name: bool,
+}
+
+/// A field whose numbers keep their shares of it, so that the line between them and what stands
+/// beside it stay where they are while a number changes. The name belongs to the first number and
+/// turns it, too.
+pub(in crate::effect_panel) fn shares<const N: usize>(
+    params: &Parameters,
+    shares: [Share; N],
+    inset: f32,
+) -> Div {
+    let quiet = shares.iter().all(|share| is_quiet(params, share.id));
+    let parts = (0..).zip(shares).map(|(n, share)| {
+        let Share {
+            id,
+            width,
+            has_name,
+        } = share;
+        let name = has_name.then(|| {
+            let name = drawn_name(params, id).text_color(rgb(DIM));
+            name.flex_1()
+        });
+        let face = half(params, id)
+            .w_full()
+            .when(has_name, |face| face.px(px(inset)))
+            .children(name)
+            .children(readout(params, id));
+        let line = divider().absolute().left_0().top(gpui::relative(0.22));
+        div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .child(edited_half(params, id, face))
+            .when(n > 0, |part| part.child(line.h(gpui::relative(0.56))))
+    });
+    let parts: Vec<_> = parts.collect();
+    field(DATUM, 0., quiet).h(px(24.)).gap_0().children(parts)
+}
+
 fn half(params: &Parameters, id: u16) -> Div {
     centered()
         .relative()
@@ -975,7 +1156,7 @@ fn half(params: &Parameters, id: u16) -> Div {
 fn readout(params: &Parameters, id: u16) -> impl Iterator<Item = AnyElement> {
     let parts = [
         automation(params, id, true).map(Div::into_any_element),
-        hand_tag(params, id).map(Div::into_any_element),
+        hand_on_corner(params, id).map(Div::into_any_element),
         Some(value(params, id, true).into_any_element()),
         triangle(params, id).map(Svg::into_any_element),
     ];
@@ -1037,7 +1218,7 @@ pub(in crate::effect_panel) fn list_and_number(
 mod tests {
     use super::*;
     use crate::effect_panel::tests::{center, double as double_click};
-    use crate::widgets::parameters::Note;
+    use crate::widgets::parameters::{Note, name_of};
     use gpui::{
         Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext,
         VisualTestContext,
@@ -1070,6 +1251,48 @@ mod tests {
                 size(px(320.), px(200.)),
             )
         }
+    }
+
+    struct Shared(Entity<Parameters>);
+
+    impl Render for Shared {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let share = |id, width, has_name| Share {
+                id,
+                width,
+                has_name,
+            };
+            let field = shares(p, [share(13, 110., true), share(14, 60., false)], 5.);
+            let field = placed((20., 18., 170., 24.)).child(field);
+            p.panel(div().size_full().child(field), size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn numbers_keep_their_shares_of_a_field_whatever_they_say(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+            cx.observe(&p, |_, _, cx| cx.notify()).detach();
+            Shared(p)
+        });
+        cx.simulate_resize(size(px(320.), px(200.)));
+        let halves = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            ["knob-13", "knob-14"].map(|id| cx.debug_bounds(id).unwrap())
+        };
+        let [amount, hertz] = halves(cx);
+        assert_eq!([amount, hertz].map(|b| b.size.width), [px(110.), px(60.)]);
+        assert_eq!(hertz.left(), amount.right());
+        let p = cx.read(|cx| view.read(cx).0.clone());
+        p.update(cx, |p, cx| p.set(vec![(13, 25.), (14, 1000.)], cx));
+        assert_eq!(halves(cx), [amount, hertz]);
+        // Its name turns the first number.
+        let name = cx.debug_bounds("name-13").unwrap();
+        assert!(amount.contains(&name.center()) && name.left() < amount.center().x);
+        let old = cx.read(|cx| p.read(cx).value(13));
+        drag_up(cx, "name-13");
+        cx.read(|cx| assert!(p.read(cx).value(13) > old));
     }
 
     /// The filter of the side chain in the Compressor: Off, Low Cut or High Cut, and its place.
@@ -1192,6 +1415,38 @@ mod tests {
         let before = cx.read(|cx| p.read(cx).value(2));
         drag_up(cx, "knob-2");
         cx.read(|cx| assert!(p.read(cx).value(2) > before));
+    }
+
+    #[gpui::test]
+    fn a_number_that_says_something_else_has_that_name_for_a_reader_and_in_the_tip(
+        cx: &mut TestAppContext,
+    ) {
+        let (p, cx) = controls(cx);
+        cx.update(|_, cx| {
+            p.update(cx, |p, cx| {
+                let note = Note {
+                    whole_name: Some(t!("High Decay")),
+                    says: Some("1.5 s".into()),
+                    ..Note::default()
+                };
+                p.set_notes([(1, note)].into());
+                cx.notify();
+            });
+        });
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        });
+        let song = name_of(&Effect::Reverb.parameters()[1]);
+        assert!(
+            tree.contains(t!("High Decay")) && !tree.contains(song),
+            "{tree}"
+        );
+        let pull = Pull::new("tail".into(), Some((1, 20.)), None);
+        let tip = cx.read(|cx| grip_tip(p.read(cx), &pull));
+        assert_eq!(tip, format!("{} 1.5 s", t!("High Decay")));
     }
 
     #[gpui::test]

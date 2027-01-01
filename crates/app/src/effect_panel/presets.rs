@@ -17,6 +17,20 @@ use gpui::{
 use moss_project_session::instrument_presets::{InstrumentPresets, checked, next_to};
 use moss_project_session::{GROUPS, SessionError};
 
+/// The size of the name in the row of the window.
+const NAME: Pixels = px(23.);
+/// What the arrow of the list, the star, the steps and the space between them take of that row.
+const BESIDE_NAME: f32 = 129.;
+
+/// A name that is too long for its room is smaller, as long as one can still read it as the title.
+/// `whole` is how wide it is in the usual size.
+pub(super) fn name_size(whole: Pixels, room: Pixels) -> Pixels {
+    if whole <= room {
+        return NAME;
+    }
+    (NAME * (room / whole)).floor().max(px(18.))
+}
+
 /// Frames inside the browser card, except for the card itself.
 #[derive(Clone, Copy)]
 pub(super) struct Places {
@@ -1421,9 +1435,24 @@ impl Panel {
         }
     }
 
-    pub(super) fn family_preset_row(&self, layout: Layout, cx: &Context<Self>) -> Div {
+    pub(super) fn family_preset_row(&self, layout: Layout, w: &Window, cx: &Context<Self>) -> Div {
         let all = self.preset_list(cx);
         let (name, edited) = self.sound_name(&all);
+        // It can come from the song of somebody else, and only a single line can be measured.
+        let name = name.replace(['\n', '\r'], " ");
+        let run = gpui::TextRun {
+            len: name.len(),
+            font: gpui::Font {
+                weight: FontWeight::SEMIBOLD,
+                ..crate::widgets::font()
+            },
+            color: theme::text(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let whole = (w.text_system()).shape_line(name.clone().into(), NAME, &[run], None);
+        let size = name_size(whole.width, px(layout.preset_row().2 - BESIDE_NAME));
         let on = !self.data.bypassed;
         let browsing = self.is_browsing();
         let sign = if browsing {
@@ -1434,7 +1463,7 @@ impl Panel {
         let label = div()
             .min_w_0()
             .truncate()
-            .text_size(px(23.))
+            .text_size(size)
             .line_height(px(30.))
             .font_weight(FontWeight::SEMIBOLD);
         let face = div()

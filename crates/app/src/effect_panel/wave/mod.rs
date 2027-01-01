@@ -42,7 +42,7 @@ pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
 use moss_effects::Kind;
-use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
+use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View, unpair};
 pub(super) use presets::{PLACES, preset_sketch};
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
@@ -397,6 +397,24 @@ fn oscillator_id(osc: usize) -> u16 {
     4100 + 30 * osc as u16
 }
 
+/// Where one sees this number, or the amount of a pair. The macros count as the first page, and are
+/// on most of them.
+fn page_of(id: u16) -> Page {
+    match id {
+        ..4100 => match id {
+            4010..4014 => Page::Sound,
+            _ => Page::Voices,
+        },
+        4100..4160 => Page::Osc(usize::from(id - 4100) / 30),
+        4160..4200 => Page::Sub,
+        4200..4300 => Page::Filter,
+        4300..4400 => Page::Source(usize::from(id - 4300) / 20),
+        4400..4800 => Page::Source(sources::ENVELOPES + usize::from(id - 4400) / 100),
+        _ if unpair(id).is_some() => Page::Matrix,
+        _ => Page::Effects,
+    }
+}
+
 /// The group of a knob in the language of the window, such as “Osc A”.
 fn group_of(id: u16) -> &'static str {
     group_name(parameter(id).group)
@@ -558,6 +576,13 @@ impl Panel {
     ) -> Stateful<Div> {
         // The driver takes an ID without spaces only.
         let id = format!("wave-{}", name.replace(" + ", "-").replace(' ', "-"));
+        let dot = div()
+            .absolute()
+            .top(px(3.))
+            .right(px(3.))
+            .child(look::hand_dot());
+        let has_hand = self.has_hand_behind(open);
+        let dot = has_hand.then_some(dot);
         let marks = self
             .rings
             .as_ref()
@@ -568,10 +593,30 @@ impl Panel {
             };
             canvas(|_, _, _| (), note).absolute().inset_0()
         });
-        named(element.children(door), id, text).on_mouse_down(
+        let button = named(element.children(door).children(dot), id, text);
+        look::say_hand(button, has_hand).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |p, _, _, cx| p.go(open, cx)),
         )
+    }
+
+    /// Whether somebody else is at a number that one sees only where this goes.
+    fn has_hand_behind(&self, open: Open) -> bool {
+        let now = self.wave;
+        let is_far = matches!(now.page, Page::Matrix | Page::Presets);
+        // Level is in the title of all pages.
+        let mut ids = self.hands_of_others().filter(|id| *id != 4000);
+        ids.any(|id| match page_of(id) {
+            // The first page has a door to each part.
+            Page::Sound => open.page == Page::Sound && is_far,
+            page @ (Page::Effects | Page::Matrix) => open.page == page && now.page != page,
+            _ if !now.has_modulators() => open.page == Page::Sound,
+            Page::Source(source) => {
+                let is_tile = open.page == now.page || open.page == Page::Source(source);
+                is_tile && open.source() == Some(source) && now.source() != Some(source)
+            }
+            page => open.page == page && now.page != page,
+        })
     }
 
     pub(super) fn wave_header(&self, cx: &Context<Self>) -> Option<[Div; 2]> {

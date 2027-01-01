@@ -26,7 +26,6 @@ impl Panel {
         div().child(widgets::findable(menu, "side-chain", t!("Side Chain")))
     }
 
-    #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
     pub(super) fn title_side_chain(&self, layout: Layout, cx: &Context<Self>) -> (Frame, Div) {
         let label = t!("Side Chain");
         let source = self.data.side_chain.as_deref().unwrap_or(t!("None"));
@@ -101,7 +100,7 @@ impl Panel {
         let is_look = self.family.is_some();
         let is_held = is_look && params.holds(id);
         let on = !is_look || !self.data.bypassed;
-        let others = look::hand_tag(params, id);
+        let others = look::hand_tag(params, id).filter(|_| is_look);
         let slider = area(x - 5., 1., track + 10., 22.).cursor_pointer().child(
             area(5., 9., track, 4.)
                 .rounded_full()
@@ -278,11 +277,7 @@ impl Panel {
             .when(!family, |header| header.children(self.preset_button(cx)))
             .children(self.wave_header(cx).into_iter().flatten())
             .when(
-                !family
-                    && matches!(
-                        self.data.effect,
-                        Face::Fx(Effect::Compressor | Effect::Gate | Effect::Eq)
-                    ),
+                !family && matches!(self.data.effect, Face::Fx(Effect::Gate | Effect::Eq)),
                 |header| header.child(self.side_chain(cx)),
             )
             // Before Close, because Tab goes from left to right.
@@ -308,6 +303,7 @@ impl Render for Panel {
             rings.read(cx).forget();
             self.move_on(w, cx);
         }
+        self.open_asked_card(w, cx);
         self.layers.begin(w, cx);
         if let Some(dots) = &self.dots {
             dots.read(cx).forget();
@@ -316,6 +312,7 @@ impl Render for Panel {
             live.read(cx).move_scales(w, cx);
         }
         let layout = self.layout(w);
+        self.find_hands(layout, cx);
         let extent = self.extent(layout);
         let family_title = self
             .family
@@ -352,7 +349,7 @@ impl Render for Panel {
                 .inset_0()
                 .child(last(stage))
                 .children(cards.map(last))
-                .child(self.family_preset_row(layout, cx));
+                .child(self.family_preset_row(layout, w, cx));
             if browsing {
                 self.preset_page(body, places, (layout.width, layout.height), cx)
             } else {

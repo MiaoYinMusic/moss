@@ -1,0 +1,85 @@
+# scripts/ui-tests/run-one-window.sh target/drums scripts/ui-tests/drums.txt --demo --clips 0
+# Also with MOSS_DRIVE_LANGUAGE=zh-Hans, for the pictures.
+window main
+size 1440,928
+wait-idle
+click 306,188
+click #instrument-slot
+type Drums
+key enter
+wait-for #pad-38
+# A hit near the top is loud and one near the foot is soft.
+click #pad-38+0,-20
+wait 0.05
+shot loud.png
+click #pad-38+0,30
+wait 0.05
+shot soft.png
+# The end of the hit, the level of a layer, and a pull that is given up.
+wait-for #strike-decay
+drag #strike-decay #strike-decay+60,0
+wait-state "Decay"
+drag #layer-2223 #layer-2223+0,20
+wait-state "Noise"
+down #strike-hold
+move #strike-hold+30,0
+move #strike-hold+30,0
+wait-idle
+shot pull.png
+key escape
+up #strike-hold
+wait-idle
+wait-state 0 "Hold"
+click #part-1
+wait-idle
+shot shape.png
+key escape
+# Return keeps the sound that was tried last, and one undo takes back only that.
+right #pad-38
+wait-idle
+shot menu.png
+key down
+key down
+key down
+key enter
+wait-for #card-item-5
+key down
+key down
+wait-idle
+shot sounds.png
+key enter
+wait-state "Wire Snare"
+key cmd-z
+wait-state 0 "Wire Snare"
+wait-state "Decay"
+drag #pad-38 #pad-37 alt
+wait-state 2 "Decay"
+click #View-1
+wait-idle
+drag #mix-level-1 #mix-level-1+-60,0
+wait-state "Level"
+midi 36 110
+midi 42 80
+midi 49 100
+wait 0.08
+shot mix.png
+midi 36 0
+midi 42 0
+midi 49 0
+click #View-0
+wait-idle
+midi 38 110
+midi 46 90
+wait 0.08
+shot playing.png
+midi 38 0
+midi 46 0
+size 1120,620
+wait-idle
+midi 38 110
+wait 0.08
+shot low.png
+midi 38 0
+click #effect-close
+wait-gone #pad-38
+quit

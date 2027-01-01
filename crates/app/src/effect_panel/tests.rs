@@ -78,7 +78,7 @@ pub(super) fn tap(cx: &mut VisualTestContext, position: Pos) {
 }
 
 /// The name of what has the keys, as a screen reader says it.
-pub(super) fn name_in_focus(cx: &mut VisualTestContext) -> String {
+pub(crate) fn name_in_focus(cx: &mut VisualTestContext) -> String {
     name_of(cx, "gpui_focus")
 }
 
@@ -330,7 +330,7 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
         v.open(
             PanelData {
                 slot: 8,
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         )
@@ -356,7 +356,7 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
         v.open(
             PanelData {
                 slot: 8,
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         );
@@ -375,6 +375,7 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
     });
 }
 
+/// Of a `Monitor`. The last window that has one takes this test with it.
 #[gpui::test]
 fn only_changed_readings_notify(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Gain);
@@ -443,7 +444,7 @@ fn click_through_and_project_space_except_during_entry(cx: &mut TestAppContext) 
         focus.focus(w, cx);
         let layer = cx.new(|cx| {
             let mut v = Panels::default();
-            v.open(data(Effect::Gain), cx);
+            v.open(data(Effect::Compressor), cx);
             v
         });
         Project {
@@ -499,7 +500,9 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
         }
         seen
     };
-    for &effect in Effect::ALL {
+    // A new window has a test of this for each of its looks: `homes`.
+    let is_old = |effect: &&Effect| !shows_settings(Face::Fx(**effect));
+    for &effect in Effect::ALL.iter().filter(is_old) {
         let (view, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
         cx.simulate_resize(MIN_WINDOW);
         let mut ids = BTreeSet::new();
@@ -590,7 +593,7 @@ fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
 /// A friend has removed it, or has frozen the track.
 #[gpui::test]
 fn a_device_that_goes_during_a_drag_gets_no_last_value(cx: &mut TestAppContext) {
-    let (view, cx) = setup(cx, Effect::Gain);
+    let (view, cx) = setup(cx, Effect::Compressor);
     let mut events = cx.events(&view);
     let at = center(cx, "knob-0");
     let none = Modifiers::none();
@@ -688,7 +691,7 @@ fn sampler_panel(cx: &mut TestAppContext, start: u64) -> (Entity<Panels>, &mut V
                     peaks: None,
                     state: moss_project_session::FileState::Ready,
                 }],
-                ..data(Effect::Gain)
+                ..data(Effect::Compressor)
             },
             cx,
         );
@@ -2212,64 +2215,6 @@ fn wheel_finishes_release_before_one_shot(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppContext) {
-    for drag in [false, true] {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut layer = Panels::default();
-            layer.open(
-                PanelData {
-                    effect: Face::Instrument(Instrument::Drums),
-                    ..data(Effect::Gain)
-                },
-                cx,
-            );
-            layer
-        });
-        cx.simulate_resize(MIN_WINDOW);
-        let mut events = cx.events(&view);
-        let none = Modifiers::none();
-        if drag {
-            let at = center(cx, "knob-2100");
-            cx.simulate_mouse_down(at, MouseButton::Left, none);
-            cx.simulate_mouse_move(at - point(px(0.), px(40.)), MouseButton::Left, none);
-            assert_eq!(events.try_recv().unwrap(), turn(2100, 6., false));
-        } else {
-            double(cx, "knob-2100");
-            cx.simulate_input("5");
-        }
-        click(cx, "pad-38");
-        if drag {
-            assert_eq!(events.try_recv().unwrap(), turn(2100, 6., true));
-        }
-        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
-        assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 38));
-        assert!(events.try_recv().is_err());
-    }
-}
-
-#[gpui::test]
-fn a_quick_tap_lets_go_of_its_pad(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut layer = Panels::default();
-        layer.open(
-            PanelData {
-                effect: Face::Instrument(Instrument::Drums),
-                ..data(Effect::Gain)
-            },
-            cx,
-        );
-        layer
-    });
-    cx.simulate_resize(MIN_WINDOW);
-    let mut events = cx.events(&view);
-    let pad = center(cx, "pad-38");
-    tap(cx, pad);
-    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
-    assert_eq!(events.try_recv().unwrap(), PanelEvent::Release(7, 38));
-    assert!(events.try_recv().is_err());
-}
-
-#[gpui::test]
 fn a_quick_tap_lets_go_of_its_zone(cx: &mut TestAppContext) {
     let (view, cx) = sampler_panel(cx, 0);
     let mut events = cx.events(&view);
@@ -2279,35 +2224,6 @@ fn a_quick_tap_lets_go_of_its_zone(cx: &mut TestAppContext) {
     assert_eq!(events.try_recv().unwrap(), PanelEvent::Preview(id, true));
     assert_eq!(events.try_recv().unwrap(), PanelEvent::Preview(id, false));
     assert!(events.try_recv().is_err());
-}
-
-/// “V” hides all panels, also while the button is down on a pad.
-#[gpui::test]
-fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut layer = Panels::default();
-        layer.open(
-            PanelData {
-                effect: Face::Instrument(Instrument::Drums),
-                ..data(Effect::Gain)
-            },
-            cx,
-        );
-        layer
-    });
-    cx.simulate_resize(MIN_WINDOW);
-    let mut events = cx.events(&view);
-    let pad = center(cx, "pad-38");
-    cx.simulate_mouse_down(pad, MouseButton::Left, Modifiers::none());
-    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, None));
-    view.update(cx, |panels, cx| panels.close(7, cx));
-    cx.run_until_parked();
-    cx.simulate_mouse_up(pad, MouseButton::Left, Modifiers::none());
-    assert_eq!(
-        events.try_recv().ok(),
-        Some(PanelEvent::Release(7, 38)),
-        "the note sounds on"
-    );
 }
 
 #[cfg(feature = "drive")]

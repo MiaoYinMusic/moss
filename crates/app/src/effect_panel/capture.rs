@@ -42,13 +42,16 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 6] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 9] = [
+    drums::captures::ROWS,
+    dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
     examples::dynamics::captures::ROWS,
     examples::notes::captures::ROWS,
     examples::random::captures::ROWS,
     examples::tiles::captures::ROWS,
     families::captures::ROWS,
+    family::reverb::captures::ROWS,
 ];
 
 fn families() -> impl Iterator<Item = &'static (&'static str, FamilyCapture)> {
@@ -95,11 +98,10 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
     let Some((path, delay)) = args.capture.as_ref().filter(|_| args.mute) else {
         return Err("Use --mute --capture PATH 0 with --show.".into());
     };
-    let effect = Effect::ALL
-        .iter()
-        .copied()
-        .find(|e| show == format!("effect-{}", e.name().to_lowercase()));
     let family = families().find_map(|&(name, family)| (name == show).then_some(family));
+    let named = |effect: &Effect| show == format!("effect-{}", effect.name().to_lowercase());
+    // A new window has the name of the old one that it will replace.
+    let effect = (Effect::ALL.iter().copied()).find(|effect| family.is_none() && named(effect));
     let extent = family
         .map(|family| family.layout.extent())
         .or_else(|| effect.map(|effect| dimensions(Face::Fx(effect))))
@@ -185,6 +187,12 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
         cx.run_until_parked();
+        // What is made behind the window begins with a picture, and the next with that of the last.
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            cx.run_until_parked();
+        }
     }
     cx.advance_clock(*delay);
     cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
@@ -370,7 +378,6 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             (800, 1.),
         ]),
         Effect::Delay => BTreeMap::from([(3, 66.), (4, 1.), (5, 20.), (11, 65.)]),
-        Effect::Reverb => BTreeMap::from([(2, 3.6), (3, 80.), (11, 80.)]),
         _ => BTreeMap::new(),
     };
     let automated = BTreeSet::from([if effect == Effect::Eq { 502 } else { 2 }]);

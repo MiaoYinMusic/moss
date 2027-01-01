@@ -588,6 +588,24 @@ fn the_picture_shows_the_space_and_not_the_mix() {
     assert!(in_a_mix == seen);
 }
 
+/// So a window can say how loud the space is on both sides, whatever Width does.
+#[test]
+fn a_window_sees_both_sides_of_the_space() {
+    let sound = noise(24000);
+    for width in [0., 60., 100.] {
+        let (mut p, controls) = wet(HALL, &[(9, width)], RATE);
+        controls.recent(&mut []);
+        let [l, r] = play(&mut *p, [sound.clone(), vec![0.; 24000]]);
+        let (mut left, mut right) = ([0.; 512], [0.; 512]);
+        assert_eq!(controls.recent_pair(&mut left, &mut right), 512);
+        for (heard, seen) in [(l, left), (r, right)] {
+            let far = heard[24000 - 512..].iter().zip(seen);
+            let far = far.map(|(heard, seen)| (heard - seen).abs());
+            assert!(far.fold(0., f32::max) < 1e-6, "Width {width}");
+        }
+    }
+}
+
 #[test]
 fn a_grown_type_is_reached_by_a_curve() {
     let (mut p, controls) = wet(HALL, &[], RATE);
@@ -1070,6 +1088,29 @@ fn a_window_knows_whether_a_tail_is_held() {
     );
     assert!(!is_held(&controls));
     assert_eq!(controls.get(FREEZE), 1.);
+}
+
+/// The window shows them as without effect meanwhile.
+#[test]
+fn what_is_quiet_while_held_changes_nothing() {
+    let held = |turned: Option<u16>| {
+        let (mut p, controls) = wet(HALL, &[(SHIMMER, 20.)], RATE);
+        play(&mut *p, [noise(24_000), noise(24_000)]);
+        controls.set(FREEZE, 1.);
+        rest(&mut *p, 0.5);
+        assert!(controls.meters().held);
+        if let Some(id) = turned {
+            let p = &Effect::Reverb.parameters()[usize::from(id)];
+            let unit = p.to_unit(controls.get(id));
+            controls.set(id, p.from_unit(if unit < 0.5 { 0.9 } else { 0.1 }));
+        }
+        rest(&mut *p, 1.)
+    };
+    let before = held(None);
+    for id in [TYPE, SIZE, DECAY, DAMPING, MODULATION, 13, 14, 15, SHIMMER] {
+        assert!(held(Some(id)) == before, "parameter {id}");
+    }
+    assert!(held(Some(DISTANCE)) != before, "this one goes on working");
 }
 
 #[test]

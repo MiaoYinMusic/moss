@@ -12,7 +12,7 @@ use moss_instruments::drums::{NAMES, sound_knobs};
 use moss_project_model::{
     Automated, EditError, Editor, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, TrackKind, UndoScope,
 };
-use moss_project_session::drums::{PadSource, knobs_of_pad, set_pad};
+use moss_project_session::drums::{Of, PadSource, knobs_of_pad, set_pad};
 use moss_project_session::instrument_presets::load;
 use moss_project_session::{
     BounceRange, Effect, FactoryDevice, Format, Instrument, PADS, SharingStatus, SlotStatus,
@@ -209,6 +209,29 @@ fn the_same_kit_again_is_no_step() {
     assert_eq!(steps(&rig), count + 1);
     rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(stands(&rig, slot), Instrument::Drums.preset(0).unwrap());
+}
+
+/// A window tries a sound with a held knob before it keeps it.
+#[test]
+fn a_sound_that_was_tried_is_one_step_when_it_is_kept() {
+    let mut rig = Rig::new("Anna");
+    let slot = drums(&mut rig, [KICK; 4]);
+    let all = knobs_of_pad(pad("Snare"));
+    let [tune, sound] = [Of::Tune, Of::Sound].map(|of| all[of as usize]);
+    rig.turn_knobs(slot, &[(tune, Some(5.))]).unwrap();
+    let (new, steps) = (stands(&rig, slot), rig.editor().history().len());
+    for n in [7., 8.] {
+        rig.turn_by_hand(slot, &[(sound, n)], false).unwrap();
+    }
+    assert_eq!(rig.editor().history().len(), steps);
+    rig.change_pad(slot, &[(sound, 8.)]).unwrap();
+    assert_eq!(rig.held_knobs().count(), 0);
+    let knobs = |rig: &Rig| rig.project().slot(slot).unwrap().knobs.clone();
+    assert_eq!(knobs(&rig).get(&sound), Some(&8.));
+    assert_eq!(rig.editor().history().len(), steps + 1);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(stands(&rig, slot), new);
+    assert!(rig.change_pad(slot, &[(9999, 1.)]).is_err());
 }
 
 #[test]

@@ -63,10 +63,13 @@ Each Mac merges documents and renders audio locally.
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.
 
-- **Outside Main, the last field says it.** `elsewhere` holds the ID of the alternative and what the person does there. All fields in front of it are empty then, because an older Moss takes them for Main, where the same tracks have the same IDs. Only `formats` stays: with 0, versions 0.2.7 to 0.2.13 would say that somebody is using an older Moss.
-- **Whoever sends a status without that field knows only Main.** Versions up to 0.2.13 end in front of it, and skip it when they receive it. Moss 0.2.14 reads it and leaves it out all the same, because it opens only Main. `PersonState::knows_only_main` says so.
+- **Outside Main, `elsewhere` says it.** It holds the ID of the alternative and what the person does there. All fields in front of it are empty then, because an older Moss takes them for Main, where the same tracks have the same IDs. Only `formats` stays: with 0, versions 0.2.7 to 0.2.13 would say that somebody is using an older Moss.
+- **Whoever sends a status without that field knows only Main.** Versions up to 0.2.14 end in front of it, and skip it when they receive it. `PersonState::knows_only_main` says so.
 - **One person has one place.** The server passes on one status for each person, the newest. Whoever opens copies of the same song on two computers is one person, so their place changes with each status if the two are in different alternatives.
-- A new field has to come behind the last one, and `Status::read` has to supply it where it is missing.
+- **`hand` says which number of a device somebody holds.** `Hand` has the ID of the device, which is the same for everybody, and room for two numbers, because a grip can turn two. It takes at most 32 bytes. `Panels::take_held` fills it for every window from what is pulled, typed or chosen there, so a window needs no line for it. An agent that turns a knob holds nothing.
+- **A hand ends by itself.** Nobody sends that they let go. Each Moss drops a hand that no window has renewed for half a second, so a closed window, a deleted device, a closed song or a computer that sleeps leaves none behind. A list that stays open while its person is in another app is no hand either. A touch shorter than a frame is told for the same half second, or else it would be lost between two statuses. The name therefore stands up to half a second longer than the hand.
+- **At one's own hand no other name stands, and two people have one name.** `Session::hands` gives the hands of the others in the open alternative. For two on one number it takes the person who comes first by ID, so that it does not flicker and is the same for everybody else.
+- A new field has to come behind the last one, and `Status::read` has to supply it where it is missing. Versions up to 0.2.14 skip `hand`.
 
 Two questions about the others look alike:
 
