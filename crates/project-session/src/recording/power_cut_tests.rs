@@ -2540,8 +2540,14 @@ fn play_leaves_later_edits_waiting_if_the_tempo_can_already_go_out() {
     send_to(&mut player, &mut carla, &song);
 }
 
-/// From here on, nobody goes back, and `leader` keeps the lead.
-fn go_on_together(ben: &mut Rig, carla: &mut Rig, bpm: Bpm, leader: PersonId, case: &str) {
+/// Nobody goes back. Once the new leader takes over, they keep the lead.
+fn go_on_together(
+    ben: &mut Rig,
+    carla: &mut Rig,
+    bpm: Bpm,
+    (mut current, leader): (PersonId, PersonId),
+    case: &str,
+) {
     let mut last = [ben.playhead(), carla.playhead()];
     let mut steps_together = 0;
     crate::support::until([ben, carla], case, |rigs| {
@@ -2550,9 +2556,14 @@ fn go_on_together(ben: &mut Rig, carla: &mut Rig, bpm: Bpm, leader: PersonId, ca
         let goes_on = |nth: usize| now[nth] >= last[nth] - 1.;
         assert!(goes_on(0) && goes_on(1), "{case}: {last:?}, {now:?}");
         last = now;
-        assert_eq!(rigs[1].follow_state().leader, Some(leader), "{case}");
+        let heard = rigs[1].follow_state().leader;
+        if heard == Some(leader) {
+            current = leader;
+        }
+        assert_eq!(heard, Some(current), "{case}");
         let is_near = now[0] > 0. && (now[0] - now[1]).abs() < BEAT as f64 / 4.0;
-        steps_together = match is_near && rigs.iter().all(|rig| rig.project().bpm() == bpm) {
+        let agrees = current == leader && rigs.iter().all(|rig| rig.project().bpm() == bpm);
+        steps_together = match is_near && agrees {
             true => steps_together + 1,
             false => 0,
         };
@@ -2615,7 +2626,7 @@ fn everybody_gets_a_new_tempo_as_soon_as_somebody_begins_to_play() {
                 ben,
                 &mut carla,
                 bpm,
-                leader,
+                (leader, leader),
                 &format!("{then:?}, {at_once}"),
             );
             let disk = player.disk.0.clone();
@@ -2638,15 +2649,23 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
                 player.disk.let_go();
             }
             let ben = &mut player.rig;
+            let (ben_id, carla_id) = (ben.editor().me(), carla.editor().me());
             follow_each_other(ben, &mut carla);
-            ben.play_from(0);
+            let start = if stands { 0 } else { 8 * BAR };
+            ben.play_from(start);
             crate::support::until([&mut *ben, &mut carla], "both play", |rigs| {
-                rigs.iter().all(|rig| rig.playhead() > 2. * BEAT as f64)
+                rigs.iter()
+                    .all(|rig| rig.playhead() > (start + 2 * BEAT) as f64)
+                    && rigs[0].people().iter().any(|person| {
+                        person.id == carla_id && person.is_playing && person.is_following
+                    })
             });
             let bpm = Bpm::new(200.).unwrap();
             ben.follow(false);
             if stands {
                 ben.stop();
+            } else {
+                ben.seek(0);
             }
             ben.edit(|e| e.set_bpm(bpm)).unwrap();
             ben.tick();
@@ -2659,8 +2678,8 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
                 ben.follow(true);
             }
             let case = format!("slow {is_slow}, stands {stands}, changes {changes_mind}");
-            let leader = ben.editor().me();
-            go_on_together(ben, &mut carla, bpm, leader, &case);
+            let leader = if stands { ben_id } else { carla_id };
+            go_on_together(ben, &mut carla, bpm, (ben_id, leader), &case);
         }
     }
 }
