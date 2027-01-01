@@ -534,6 +534,15 @@ impl Slots {
         (total, track)
     }
 
+    /// Of each Limiter.
+    pub fn restart_loudness(&self) {
+        for live in &self.live {
+            if let Some(controls) = self.controls(live.slot) {
+                controls.restart_loudness();
+            }
+        }
+    }
+
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
         let live = self.live.iter().find(|live| live.slot == slot)?;
         match &live.own.as_ref()?.controls {

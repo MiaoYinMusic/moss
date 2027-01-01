@@ -541,6 +541,10 @@ fn unmonitored(values: &Values, reading: &Reading) -> f32 {
 }
 
 impl Alive for Compressor {
+    fn forget(&mut self) {
+        self.pass.forget();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let heard = |p: &Parameter| (p.id, news.heard.get(&p.id).copied().unwrap_or(p.default));
         let heard: Values = Effect::Compressor.parameters().iter().map(heard).collect();
@@ -1077,6 +1081,63 @@ mod tests {
 
     fn values(changes: &[(u16, f64)]) -> Values {
         test_parts::values(DEVICE, changes)
+    }
+
+    #[gpui::test]
+    fn another_alternative_begins_with_an_empty_history(cx: &mut TestAppContext) {
+        use crate::effect_panel::family::ask_tests::Desk;
+        use moss_project_model::ChangeId;
+        use std::time::Duration;
+
+        let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+        let slot = desk.insert(Effect::Compressor);
+        let knobs = [
+            (THRESHOLD, Some(-50.)),
+            (RATIO, Some(10.)),
+            (LOOKAHEAD, Some(5.)),
+        ];
+        desk.rig.turn_knobs(slot, &knobs).unwrap();
+        desk.run();
+        let other = desk.rig.new_alternative("Slow").unwrap();
+        let device = desk.rig.effect_number(slot).unwrap();
+        desk.open(slot, &COMPRESSOR, cx);
+
+        for (closed, alternative) in [(true, ChangeId::MAIN), (false, other)] {
+            desk.play();
+            desk.frame(200, cx);
+            desk.frame(200, cx);
+            desk.own(slot, cx, |own: &Compressor| {
+                assert!(own.pass.last.is_some());
+                assert!(own.pass.max.is_some_and(|db| db > 0.));
+                assert!(own.pass.now.is_some());
+            });
+            if closed {
+                cx.update(|cx| {
+                    desk.effects
+                        .panels
+                        .update(cx, |p, cx| p.close(slot.raw(), cx))
+                });
+            }
+            // The device has played more than this window has read, even after it has gone quiet.
+            desk.rig.play_for(Duration::from_millis(400));
+            desk.rig.stop();
+            desk.rig.play_for(Duration::from_millis(500));
+            desk.rig.open_alternative(alternative).unwrap();
+            cx.update(|cx| desk.effects.panels.update(cx, |p, cx| p.song_changed(cx)));
+            assert_eq!(desk.rig.effect_number(slot), Some(device));
+
+            if closed {
+                desk.rig.play_for(Duration::from_secs(1));
+                desk.open(slot, &COMPRESSOR, cx);
+            }
+            desk.frame(40, cx);
+            desk.own(slot, cx, |own: &Compressor| {
+                assert!(own.pass.last.is_none());
+                assert!(own.pass.highest_level().is_none());
+                assert!(own.pass.max.is_none());
+                assert!(own.pass.now.is_none());
+            });
+        }
     }
 
     #[test]

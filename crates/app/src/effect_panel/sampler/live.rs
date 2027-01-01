@@ -78,6 +78,13 @@ fn seen(shown: &Shown) -> Option<InHand> {
 }
 
 impl Alive for Sounding {
+    fn forget(&mut self) {
+        self.heard = Heard::default();
+        self.stays.set(None);
+        self.cutting.forget();
+        self.mapping.forget();
+    }
+
     fn let_go(&self, numbers: &BTreeMap<u16, f64>, shown: &Shown, is_kept: bool) {
         self.zoom.let_go(is_kept);
         cuts::let_go(self, numbers, shown, is_kept);

@@ -302,6 +302,12 @@ pub(super) fn plot(shown: &Shown) -> Plot {
 }
 
 impl Alive for Eq {
+    fn forget(&mut self) {
+        self.heard = Heard::default();
+        self.is_playing = false;
+        self.ride.get_mut().take();
+    }
+
     fn hear(&mut self, news: &News, open: Open) -> Wants {
         let before = self.heard.movement();
         let is_other = self.heard.hear(news, self.analyzer);

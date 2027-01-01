@@ -157,6 +157,10 @@ struct Gate {
 }
 
 impl Alive for Gate {
+    fn forget(&mut self) {
+        self.pass.forget();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let listen = news.heard.get(&LISTEN).is_some_and(|value| *value != 0.);
         let controls = std::mem::replace(&mut self.listen, listen) != listen;

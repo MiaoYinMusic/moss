@@ -34,6 +34,14 @@ pub(super) struct State {
     rows: Waves,
 }
 
+impl State {
+    pub(super) fn forget(&mut self) {
+        self.first.set(0);
+        self.chosen.set(None);
+        self.wheel.set(0.);
+    }
+}
+
 fn recordings(data: &PanelData, first: ZoneId) -> impl Iterator<Item = &ZoneView> {
     let zone = data.zones.iter().filter(move |view| view.id == first);
     let turns = data

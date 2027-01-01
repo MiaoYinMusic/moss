@@ -122,6 +122,31 @@ fn the_lines_are_where_each_side_alone_comes_out() {
 }
 
 #[test]
+fn another_song_starts_without_the_old_peaks_or_fan() {
+    let mut own = Gain::default();
+    let mut bench = bench(&[]);
+    listen(&mut own, &mut bench);
+    bench.play(4096, &tone(-6.), None);
+    hear(&mut own, &bench);
+    assert!(own.readings.high.is_some() && own.readings.correlation.is_some());
+    assert!(own.bins.iter().any(|bin| *bin > 0.));
+    assert!(own.readings.bars[0][0] > 0.);
+    bench.play(4096, &tone(-3.), None);
+    bench.stand(4096, &silence);
+
+    own.forget();
+    hear(&mut own, &bench);
+    assert!(own.readings.high.is_none() && own.readings.correlation.is_none());
+    assert_eq!(own.readings.bars, [[0.; 2]; 2]);
+    assert_eq!(own.bins, [0.; BINS]);
+
+    bench.stand(4096, &silence);
+    hear(&mut own, &bench);
+    assert!(own.readings.high.is_none());
+    assert_eq!(own.bins, [0.; BINS]);
+}
+
+#[test]
 fn the_fan_leans_to_the_louder_side() {
     for right in [false, true] {
         let mut own = Gain::default();

@@ -231,6 +231,11 @@ struct Limiter {
 }
 
 impl Alive for Limiter {
+    fn forget(&mut self) {
+        self.pass.forget();
+        self.readings = Readings::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let output = |reading: &Reading| reading.level - reading.reduction;
         // This window has no dot.
@@ -625,6 +630,29 @@ mod tests {
             CEILING => "limiter-1",
             _ => unreachable!("only Input Gain and Ceiling have grips"),
         }
+    }
+
+    #[test]
+    fn another_song_has_no_readings_from_the_same_limiter() {
+        let mut own = Limiter::default();
+        let mut bench = Bench::new(Effect::Limiter, &values(DEVICE, &[(CEILING, -14.)]));
+        bench.tell(|news| own.hear(news, Open::default()));
+        bench.play(48_000, &tone(-3.), None);
+        bench.tell(|news| own.hear(news, Open::default()));
+        assert!(own.readings.integrated.is_some() && own.readings.peak.is_some());
+        assert!(own.readings.momentary.is_some() && own.readings.short_term.is_some());
+        assert!(own.pass.max.is_some());
+
+        bench.stand(4096, &silence);
+        own.forget();
+        bench.controls.restart_loudness();
+        bench.tell(|news| own.hear(news, Open::default()));
+        assert_eq!(own.readings, Readings::default());
+        assert!(own.pass.highest_level().is_none() && own.pass.max.is_none());
+
+        bench.stand(4096, &silence);
+        bench.tell(|news| own.hear(news, Open::default()));
+        assert_eq!(own.readings, Readings::default());
     }
 
     #[test]

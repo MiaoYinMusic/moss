@@ -79,6 +79,16 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn forget(&mut self) {
+        // Refit the keys to the other map and discard the zones from the last picture.
+        self.seen.set(None);
+        self.lowest.set(None);
+        self.over.set(None);
+        self.wheel.set(0.);
+        *self.visible.get_mut() = art::Visible::default();
+        self.cards.forget();
+    }
+
     fn lowest(&self, shown: &Shown, chosen: Option<&InHand>) -> u8 {
         let chosen = chosen.map(|now| (now.view.id, now.view.zone.keys));
         if let Some(lowest) = self.lowest.get() {

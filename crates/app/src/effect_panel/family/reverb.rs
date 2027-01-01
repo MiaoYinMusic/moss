@@ -378,6 +378,10 @@ impl Reverb {
 }
 
 impl Alive for Reverb {
+    fn forget(&mut self) {
+        self.sounding = Sounding::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let room = self.room(news.heard, news.song);
         self.sounding.hear(news, &room)

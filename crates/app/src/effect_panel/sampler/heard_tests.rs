@@ -44,6 +44,21 @@ fn of(stand: &Stand, picture: usize, cx: &VisualTestContext) -> Vec<f64> {
 }
 
 #[gpui::test]
+fn another_song_has_no_notes_of_the_one_before(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE);
+    let heard = |cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            shown.own::<live::Sounding>().heard.0
+        })
+    };
+    hear(&stand, notes(&[(2, 50_400, 0.7)]), cx);
+    assert_eq!(heard(cx).count, 1);
+    (stand.panels).update(cx, |panels, cx| panels.song_changed(cx));
+    assert_eq!(heard(cx), View::SILENT);
+}
+
+#[gpui::test]
 fn a_note_moves_its_line_and_then_rests(cx: &mut TestAppContext) {
     let (stand, cx) = Stand::new(cx, LARGE);
     let count = |stand: &Stand, cx: &VisualTestContext| made(stand, LINES, cx);

@@ -126,6 +126,12 @@ pub(super) struct Cutting {
 }
 
 impl Cutting {
+    pub(super) fn forget(&mut self) {
+        self.stops_waiting();
+        // The other song can use the same file with different slices.
+        self.notice.get_mut().take();
+    }
+
     fn keep(&self, settings: Settings, cut: &Cut, view: &ZoneView) {
         self.settings.set(settings);
         let notice = (view.zone.file, cut.notice.clone());

@@ -614,6 +614,7 @@ impl Panels {
                 p.solo = false;
                 if let Some((_, live)) = &p.family {
                     live.update(cx, Live::forget);
+                    p.follow_notes(cx);
                 }
                 cx.notify();
             });

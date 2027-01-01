@@ -527,8 +527,9 @@ impl Session {
     }
 
     /// How loud a Limiter's sound is now, and how loud the song has been since the Limiter was
-    /// loaded or since somebody has called [`Self::restart_effect_loudness`]. Stop, Play and jumps
-    /// end nothing, and what sounds while the song stands does not count.
+    /// loaded, since this alternative was opened or since somebody has called
+    /// [`Self::restart_effect_loudness`]. Stop, Play and jumps end nothing, and what
+    /// sounds while the song stands does not count.
     pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
         self.sounds.controls(slot)?.loudness()
     }

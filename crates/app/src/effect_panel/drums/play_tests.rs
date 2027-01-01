@@ -137,6 +137,42 @@ fn a_hit_lights_its_pad_and_goes_out(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn another_song_lights_no_pad_for_the_hits_of_the_one_before(cx: &mut TestAppContext) {
+    use crate::effect_panel::family::ask_tests::Desk;
+    use moss_project_model::ChangeId;
+
+    let (mut desk, slot) = Desk::with(Instrument::Drums, cx);
+    desk.run();
+    desk.rig.new_alternative("Slow").unwrap();
+    desk.open(slot, &DRUMS, cx);
+    // The Drums answer from the second picture on.
+    desk.frame(40, cx);
+    desk.frame(40, cx);
+    let light = |desk: &Desk, cx: &TestAppContext| {
+        cx.read(|cx| {
+            let panels = desk.effects.panels.read(cx);
+            let panel = panels.get(slot.raw()).unwrap().panel.read(cx);
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            shown.own::<Beat>().heard.light(0, &shown)
+        })
+    };
+    desk.rig.play_pad(slot, 36, Some(127)).unwrap();
+    desk.frame(40, cx);
+    assert!(light(&desk, cx) > 0.);
+
+    desk.rig.open_alternative(ChangeId::MAIN).unwrap();
+    cx.update(|cx| desk.effects.panels.update(cx, |p, cx| p.song_changed(cx)));
+    assert_eq!(light(&desk, cx), 0.);
+    desk.frame(40, cx);
+    assert_eq!(light(&desk, cx), 0.);
+
+    desk.rig.release_pad(slot, 36);
+    desk.rig.play_pad(slot, 36, Some(96)).unwrap();
+    desk.frame(40, cx);
+    assert!(light(&desk, cx) > 0.);
+}
+
+#[gpui::test]
 fn reduce_motion_ends_at_once(cx: &mut TestAppContext) {
     let (mut player, cx) = Player::new(cx, LARGE);
     player.hit(3, 127);
