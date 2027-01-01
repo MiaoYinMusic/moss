@@ -29,12 +29,20 @@ enum Grip {
 /// Where the grip is at the press, and what a place says.
 type Place = (Pos, Rc<dyn Fn(Pos) -> Changes>);
 
+/// A number that the hand has not moved yet is not in the answer. Its curve would end there.
 fn to_place((from, value): Place) -> Box<Movement> {
     Box::new(move |params, _, travel, held| {
         let mut turns = held.to_vec();
-        for (id, value) in value(from + travel) {
-            turns.retain(|turn| turn.0 != id);
-            turns.push((id, params.parameter(id).clamp(value)));
+        let at_press = value(from);
+        for turn @ (id, value) in value(from + travel) {
+            let knob = params.parameter(id);
+            let value = knob.clamp(value);
+            let [old, new] = [params.value(id), value].map(|value| knob.to_unit(value));
+            let was_moved = turns.iter().any(|turn| turn.0 == id);
+            if was_moved || !at_press.contains(&turn) || (new - old).abs() > 1e-6 {
+                turns.retain(|turn| turn.0 != id);
+                turns.push((id, value));
+            }
         }
         turns
     })
