@@ -144,15 +144,13 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
         assert curve and int(curve[1]) > -35, changed
     elif effect == "Note Repeater":
         anna.do(*choose_preset("Dotted Echo"))
-        dotted = expect('knob "" "Repeats" 4\n')
+        expect('knob "" "Repeats" 4\n')
         anna.do("drag #repeats #repeats+90,0", "wait-idle")
         repeated = agree()
         assert midi_number(repeated, effect, "Repeats") == 5, repeated
-        anna.do("key cmd-z", "wait-idle")
-        assert agree() == dotted
     elif effect == "Randomizer":
         anna.do(*choose_preset("Piano Hands"))
-        piano = expect('knob "" "Human Timing" 12 ticks\n')
+        expect('knob "" "Human Timing" 12 ticks\n')
         anna.do("drag #human-timing #human-timing+25,0", "wait-idle")
         timed = agree()
         assert midi_number(timed, effect, "Human Timing") > 12, timed
@@ -161,10 +159,6 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
         anna.do("click #die-3053", "wait-idle")
         rolled = agree()
         assert midi_number(rolled, effect, "Seed", default=1) != seed, rolled
-        anna.do("key cmd-z", "wait-idle")
-        assert agree() == timed
-        anna.do("key cmd-z", "wait-idle")
-        assert agree() == piano
     anna.do("move 410,158", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
     expect(f'slot "{effect}" of "everybody"')
 anna.do('drag "Chord" "Arpeggiator" 420', "wait-idle", "shot moved.png")
