@@ -874,7 +874,7 @@ fn the_grip_of_the_curve_follows_what_is_automated(cx: &mut TestAppContext) {
             touch(shown.heard, own.curve_key(shown), 64)
         })
     };
-    let mut is_on_curve = |hands: &mut midi::desk::Hands<'_, Velocity>| {
+    let is_on_curve = |hands: &mut midi::desk::Hands<'_, Velocity>| {
         let out = middle(hands);
         let [grip, maximum] =
             ["curve", "maximum"].map(|name| hands.cx.debug_bounds(name).unwrap().center());
