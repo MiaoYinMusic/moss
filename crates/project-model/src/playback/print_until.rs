@@ -8,7 +8,7 @@ use crate::{FlexMap, Passage, PassageSound, Print, Project, SAMPLE_RATE, Segment
 pub const PRINT_RINGS_ON: f64 = 0.05 * SAMPLE_RATE;
 
 /// How far a print follows the song, in ticks of the song.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PrintUntil {
     /// What begins before this is in the file: regions and notes, also on a strip that steers, and
     /// tempo and time signatures. The end of the passage, or [`Self::until`] during a hold.

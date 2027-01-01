@@ -4,7 +4,7 @@
 use crate::{Automated, Device, Project, Slot};
 
 /// For what a device is hashed.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Hashed {
     /// For what is heard now. So it has the number of the algorithm.
     Now,

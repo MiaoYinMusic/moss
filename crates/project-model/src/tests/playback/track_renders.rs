@@ -202,6 +202,135 @@ fn each_owner_works_on_the_print_before() {
 }
 
 #[test]
+fn four_owners_hash_the_synth_only_once_each_way_per_passage() {
+    use crate::playback::track_renders::EFFECT_HASH_RUNS;
+
+    for owners in [4, 1] {
+        let mut band = Band::new(owners);
+        let anna = &mut band.editors[0];
+        let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+        let synth = Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        let synth = anna.add_slot(track, synth, None, None).unwrap();
+        anna.chords(track, BAR, BAR);
+        for knob in 2000..2020 {
+            anna.add_points(
+                Automated::Knob(synth, knob),
+                &[(0, 0.2), (3 * BAR, 0.8)],
+            )
+            .unwrap();
+        }
+        band.sync_all();
+        for index in 0..4 {
+            band.editors[index % owners]
+                .add_slot(track, plugin("Echo", false), None, None)
+                .unwrap();
+            band.sync_all();
+        }
+        let look = |editor: &Editor, file: u8| {
+            EFFECT_HASH_RUNS.set(Some((synth, 0)));
+            let found = exact(editor, track);
+            let (_, count) = EFFECT_HASH_RUNS.replace(None).unwrap();
+            assert_eq!(found, [file]);
+            count
+        };
+        let look_while_files_are_missing = |editor: &Editor, file: u8| {
+            let project = editor.project();
+            let segments = project.segments(track);
+            assert_eq!(segments.len(), owners);
+            let passages = project.passages(track);
+            let mut prints = project.prints_for(&passages[0]);
+            EFFECT_HASH_RUNS.set(Some((synth, 0)));
+            for (index, segment) in segments.iter().rev().enumerate() {
+                let exact = prints.exact(segment);
+                if index == 0 {
+                    assert_eq!(exact.map_or(0, |print| print.file.0[0]), file);
+                }
+                assert!(prints.older(segment, |_| true, |_| false).is_none());
+                assert!(prints.older(segment, |_| true, |_| false).is_none());
+                let older = prints.older(segment, |_| true, |_| exact.is_none());
+                assert!(older.is_none());
+                let available = |file| exact.is_some_and(|print| print.file == file);
+                let older = prints.older(segment, |_| true, available);
+                assert_eq!(
+                    older.as_ref().and_then(|parts| parts.first()).map(|part| part.file),
+                    exact.map(|print| print.file)
+                );
+            }
+            let (_, count) = EFFECT_HASH_RUNS.replace(None).unwrap();
+            count
+        };
+        let missing = look(&band.editors[0], 0);
+        let looking_while_missing = look_while_files_are_missing(&band.editors[0], 0);
+        for index in 0..owners - 1 {
+            assert_eq!(print(&mut band.editors[index], 100 + index as u8), 1);
+            band.sync_all();
+        }
+        let last = &mut band.editors[owners - 1];
+        EFFECT_HASH_RUNS.set(Some((synth, 0)));
+        let todo = jobs(last);
+        let (_, planning) = EFFECT_HASH_RUNS.replace(None).unwrap();
+        assert_eq!(todo.len(), 1);
+        publish(last, &todo[0], 110);
+        assert_eq!(
+            [
+                missing,
+                looking_while_missing,
+                planning,
+                look(last, 110),
+                look_while_files_are_missing(last, 110),
+            ],
+            [2; 5],
+            "{owners} owners"
+        );
+    }
+}
+
+#[test]
+fn the_next_owner_keeps_using_an_older_print_until_it_is_replaced() {
+    let (mut band, track, _, comp) = duet();
+    let ben = &mut band.editors[1];
+    let end = ben.project().passages(track)[0].end;
+    ben.add_points(
+        Automated::Parameter(comp, 1),
+        &[(end, 0.), (end + BEAT, 1.)],
+    )
+    .unwrap();
+    let current = jobs(ben).remove(0);
+    let old = ben.project().print_of_0_2_13(&current);
+    assert_eq!(old.key.recipe, current.key.recipe);
+    assert_ne!(old.key.effects, current.key.effects);
+    publish(ben, &old, 100);
+    band.sync_all();
+    band.editors[0]
+        .add_slot(track, plugin("Tape", false), None, None)
+        .unwrap();
+    band.sync_all();
+
+    let input = |editor: &Editor, job: &PrintJob| {
+        editor.project().print(job.input.unwrap()).unwrap().file
+    };
+    let anna = &mut band.editors[0];
+    let follows_old = jobs(anna).remove(0);
+    assert_eq!(input(anna, &follows_old), hash(100));
+    publish(anna, &follows_old, 101);
+    assert_eq!(exact(anna, track), [0]);
+    assert!(jobs(anna).is_empty());
+
+    publish(&mut band.editors[1], &current, 102);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let follows_current = jobs(anna).remove(0);
+    assert_eq!(input(anna, &follows_current), hash(102));
+    assert_eq!(follows_current.key.recipe, follows_old.key.recipe);
+    assert_ne!(follows_current.recipe, follows_old.recipe);
+    publish(anna, &follows_current, 103);
+    assert_eq!(exact(anna, track), [103]);
+}
+
+#[test]
 fn a_trimmed_region_plays_a_part_of_the_older_print() {
     let (mut band, track, clip, slot) = duet();
     print(&mut band.editors[1], 100);

@@ -902,12 +902,13 @@ fn prints_of(
             continue;
         }
         for passage in project.passages(track.id) {
+            let mut prints = project.prints_for(&passage);
             for segment in segments.iter().rev() {
-                let exact = project.exact_print(&passage, segment);
+                let exact = prints.exact(segment);
                 // An older one stands in until there is a new one, first of all one that is here.
-                let older = |must_fit: &dyn Fn(SlotId) -> bool| {
-                    let newest = project.older_print(&passage, segment, must_fit, |_| true)?;
-                    let here = project.older_print(&passage, segment, must_fit, is_here);
+                let mut older = |must_fit: &dyn Fn(SlotId) -> bool| {
+                    let newest = prints.older(segment, must_fit, |_| true)?;
+                    let here = prints.older(segment, must_fit, is_here);
                     Some(here.unwrap_or(newest))
                 };
                 let found = match exact {
