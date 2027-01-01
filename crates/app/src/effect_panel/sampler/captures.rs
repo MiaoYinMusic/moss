@@ -1,6 +1,6 @@
 //! The pictures of `--capture`.
 
-use super::controls::{AFTER, CROSSFADE, END, LOOP, LOOP_END, LOOP_START, REVERSE};
+use super::controls::{AFTER, CROSSFADE, END, KEYS_HIGH, LOOP, LOOP_END, LOOP_START, REVERSE};
 use super::cuts::{BORDER, FIRST_KEY};
 use super::ends::across;
 use super::example::{one_break, one_hit, open, samples, second, slices};
@@ -104,7 +104,111 @@ const MODS_PLAYING: FamilyCapture = modulation_page(|panels, data, cx| {
     play_modulation(panels, cx);
 });
 
+const MAP: FamilyCapture = on_the_map(|panels, data, cx| map_piano(panels, data, cx));
+const MAP_KIT: FamilyCapture = on_the_map(|panels, mut data, cx| {
+    example::kit(&mut data);
+    show(panels, data, "Whole Hits", example::mapped(7), cx);
+});
+
+const fn on_the_map(prepare: Prepare) -> FamilyCapture {
+    FamilyCapture {
+        prepare: Some(prepare),
+        ..FamilyCapture::new(FACE, LARGE_PAGE, &SAMPLER)
+    }
+}
+
 pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
+    ("effect-sampler-mapping", MAP),
+    (
+        "effect-sampler-small-mapping",
+        FamilyCapture {
+            layout: LOW_PAGE,
+            ..MAP
+        },
+    ),
+    ("effect-sampler-mapping-kit", MAP_KIT),
+    (
+        "effect-sampler-small-mapping-kit",
+        FamilyCapture {
+            layout: LOW_PAGE,
+            ..MAP_KIT
+        },
+    ),
+    (
+        "effect-sampler-mapping-stack",
+        on_the_map(|panels, mut data, cx| {
+            example::stacked(&mut data);
+            show(panels, data, "Velocity Piano", example::mapped(8), cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-playing",
+        on_the_map(|panels, data, cx| {
+            map_piano(panels, data, cx);
+            let mut view = heard::notes(&[(7, 600, 0.6), (17, 1_900, 0.95), (12, 300, 1.)]);
+            for (voice, key) in view.voices.iter_mut().flatten().zip([62, 66, 82]) {
+                voice.key = key;
+            }
+            let values = BTreeMap::new();
+            let news = News {
+                ask: &heard::Plays(view),
+                ..News::quiet(&values)
+            };
+            panels.hear(1, &news, cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-hand",
+        on_the_map(|panels, data, cx| {
+            map_piano(panels, data, cx);
+            panels.set_hands([((1, KEYS_HIGH), "Anna".into())].into(), cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-held",
+        FamilyCapture {
+            input: Some(pull_the_side),
+            ..MAP
+        },
+    ),
+    (
+        "effect-sampler-mapping-empty",
+        on_the_map(|panels, mut data, cx| {
+            data.zones.clear();
+            data.turns.clear();
+            show(panels, data, "Plain Notes", example::mapped(0), cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-presets",
+        FamilyCapture {
+            browse: true,
+            ..MAP
+        },
+    ),
+    (
+        "effect-sampler-mapping-one",
+        on_the_map(|panels, mut data, cx| {
+            example::one_hit(&mut data);
+            show(panels, data, "Plain Notes", example::mapped(1), cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-outside",
+        on_the_map(|panels, mut data, cx| {
+            example::piano(&mut data);
+            data.zones[0].zone.keys.0 = 24;
+            data.zones[14].zone.keys.1 = 107;
+            show(panels, data, "Velocity Piano", example::mapped(8), cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-off",
+        on_the_map(|panels, mut data, cx| {
+            data.bypassed = true;
+            map_piano(panels, data, cx);
+        }),
+    ),
     ("effect-sampler-modulation", MODS),
     ("effect-sampler-small-modulation", small_modulation(MODS)),
     ("effect-sampler-modulation-playing", MODS_PLAYING),
@@ -524,4 +628,36 @@ fn pull_the_loop(panels: &Entity<Panels>, is_done: bool, w: &mut Window, cx: &mu
         };
         w.dispatch_event(PlatformInput::MouseUp(release), cx);
     }
+}
+
+fn map_piano(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+    example::piano(&mut data);
+    show(panels, data, "Velocity Piano", example::mapped(8), cx);
+}
+
+/// The right side moves towards the root, and the hand stays for the picture.
+fn pull_the_side(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let Some(origin) = panels.read(cx).get(1).and_then(|window| window.origin) else {
+        return;
+    };
+    let from = origin + point(px(544.5), px(226.));
+    let button = MouseButton::Left;
+    w.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: from,
+            button,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+        cx,
+    );
+    w.draw(cx).clear(cx);
+    w.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: from - point(px(42.), px(0.)),
+            pressed_button: Some(button),
+            ..MouseMoveEvent::default()
+        }),
+        cx,
+    );
 }

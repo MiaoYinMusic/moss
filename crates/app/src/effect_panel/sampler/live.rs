@@ -23,6 +23,7 @@ pub(super) struct Sounding {
     pub cutting: Cutting,
     /// The route that Tab returns to on the Modulation page.
     pub route: Cell<Option<u16>>,
+    pub mapping: mapping::State,
     heard: Heard,
     outlines: Outlines,
 }
@@ -35,6 +36,7 @@ impl Default for Sounding {
             stays: Cell::default(),
             cutting: Cutting::default(),
             route: Cell::default(),
+            mapping: mapping::State::default(),
             heard: Heard::default(),
             outlines: Outlines::default(),
         }
@@ -82,7 +84,7 @@ impl Alive for Sounding {
     }
 
     fn hear(&mut self, news: &News, open: Open) -> Wants {
-        Wants::pictures(self.heard.hear(news, open))
+        Wants::pictures(self.heard.hear(news, open, &self.mapping))
     }
 
     fn grounds(&self, shown: &Shown, layout: Layout) -> Vec<Frame> {
@@ -108,7 +110,7 @@ impl Alive for Sounding {
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         if shown.open.page == MAPPING {
-            return mapping::words(shown, layout);
+            return mapping::words(shown, &self.heard.0, layout);
         }
         let Some(now) = seen(shown) else {
             return Vec::new();

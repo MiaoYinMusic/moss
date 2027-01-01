@@ -24,18 +24,13 @@ impl Default for Heard {
 
 impl Heard {
     /// Returns whether a picture is different now.
-    pub fn hear(&mut self, news: &News, open: Open) -> bool {
+    pub fn hear(&mut self, news: &News, open: Open, map: &mapping::State) -> bool {
         let now = news.ask.sampler().unwrap_or(View::SILENT);
         let old = std::mem::replace(&mut self.0, now);
         match open.page {
-            SAMPLE => {
-                let notes = |view: View| {
-                    view.voices
-                        .map(|voice| voice.map(|it| (it.zone, it.frame, it.level)))
-                };
-                (notes(old), old.envelopes) != (notes(now), now.envelopes)
-            }
-            MAPPING => mapping::is_new(&old, &now),
+            // The LFOs go on without a note, and nothing here shows them.
+            SAMPLE => (old.voices, old.envelopes) != (now.voices, now.envelopes),
+            MAPPING => mapping::is_new(map, &old, &now),
             _ => self.1.hear(news, &old, &now),
         }
     }

@@ -146,8 +146,8 @@ pub(super) fn let_go(cx: &mut VisualTestContext, at: Pos) {
     paint(cx);
 }
 
-/// Layer Fade will have its home on the Mapping page.
-const OF_THE_OTHER_PAGES: &[u16] = &[2048];
+/// The card of the zone on the page Mapping will have these five as fields.
+const OF_THE_CARD: [u16; 5] = controls::MAPPED;
 
 #[gpui::test]
 fn every_number_has_one_home(cx: &mut TestAppContext) {
@@ -199,7 +199,9 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
     }));
     looks.push(look(example::open(1), &[], example::slices));
     looks.extend(modulation_tests::looks());
-    homes::every_number_but(OF_THE_OTHER_PAGES, TEST, FACE, &SAMPLER, &looks, cx);
+    looks.push(look(example::mapped(8), &[], example::piano));
+    looks.push(look(example::mapped(7), &[], example::kit));
+    homes::every_number_but(&OF_THE_CARD, TEST, FACE, &SAMPLER, &looks, cx);
 }
 
 #[gpui::test]
@@ -985,6 +987,29 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
         let words = [t!("Keep Looping"), t!("Play to End")];
         let needed = words.map(|name| width(name, 0.6) + 20.).iter().sum::<f32>() + 4.;
         fits(format!("{size}: After Release"), needed, both);
+        stand.show(cx, example::mapped(2));
+        let field = place(cx, "mapping-layer-fade").unwrap().size.width * 0.95;
+        let mut measured = |text: &str, weight| {
+            let mut font = widgets::font();
+            font.weight = weight;
+            let run = gpui::TextRun {
+                len: text.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            cx.update(|w, _| {
+                w.text_system()
+                    .shape_line(text.to_owned().into(), px(11.), &[run], None)
+                    .width
+            })
+        };
+        let needed = measured(t!("Layer Fade"), gpui::FontWeight::NORMAL)
+            + measured("40", gpui::FontWeight::SEMIBOLD)
+            + px(10.);
+        fits(format!("{size}: Layer Fade"), needed.into(), field);
     }
     assert!(tight.is_empty(), "\n{}", tight.join("\n"));
 }

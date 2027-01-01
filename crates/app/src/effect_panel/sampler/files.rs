@@ -51,6 +51,17 @@ pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -
         return div().children(cover).child(line).child(words);
     }
     if panel.open.page != SAMPLE {
+        if panel.open.page == MAPPING && panel.data.zones.is_empty() && !panel.is_browsing() {
+            let says = t!("Drop an audio file or region here to load a sample");
+            let face = centered().flex_col().gap(px(9.)).size_full();
+            let words = parts::placed(mapping::empty_frame(layout))
+                .debug_selector(|| "empty".into())
+                .id("mapping-empty")
+                .role(Role::Note)
+                .aria_label(says)
+                .child(face.children(empty(panel, says, cx)));
+            return div().child(words);
+        }
         return div();
     }
     let Some(view) = sample(&panel.data, panel.open) else {

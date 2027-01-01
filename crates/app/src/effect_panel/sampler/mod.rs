@@ -30,7 +30,7 @@ mod heard;
 #[cfg(test)]
 mod heard_tests;
 mod live;
-mod mapping;
+pub(super) mod mapping;
 mod matrix;
 mod modulation;
 #[cfg(test)]
@@ -81,7 +81,7 @@ pub(super) const SAMPLER: Family = Family {
 
 /// The pages, as `Open::page`.
 const SAMPLE: u8 = 0;
-const MAPPING: u8 = 1;
+pub(super) const MAPPING: u8 = 1;
 const MODULATION: u8 = 2;
 
 const FILTER: u16 = 2000;

@@ -1341,6 +1341,9 @@ msgstr "合唱团"
 msgid "Choke"
 msgstr "专用组"
 
+msgid "Choke {choke}"
+msgstr "专用组 {choke}"
+
 msgid "Choose"
 msgstr "选取"
 
@@ -5370,6 +5373,9 @@ msgstr "最新的在前"
 msgid "New…"
 msgstr "新建…"
 
+msgid "Next Octave"
+msgstr "下一八度"
+
 msgid "Next Preset"
 msgstr "下一个预置"
 
@@ -6519,6 +6525,9 @@ msgstr "{key} 的压力（{pressure}）"
 
 msgid "Preview   ·   {file}    {duration}    ·    Drop to load"
 msgstr "预览   ·   {file}    {duration}    ·    松开以载入"
+
+msgid "Previous Octave"
+msgstr "上一八度"
 
 msgid "Previous Preset"
 msgstr "上一个预置"
@@ -12027,6 +12036,9 @@ msgstr "{name} 已移除"
 msgid "{name} · {n} region selected"
 msgid_plural "{name} · {n} regions selected"
 msgstr[0] "{name} · 已选择 {n} 个片段"
+
+msgid "{name}, keys {low} to {high}, velocity {soft} to {hard}"
+msgstr "{name}，琴键 {low} 到 {high}，力度 {soft} 到 {hard}"
 
 msgid "{n} Bar"
 msgid_plural "{n} Bars"

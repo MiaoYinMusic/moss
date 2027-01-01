@@ -309,14 +309,27 @@ impl Panel {
             }
             return;
         }
+        let mapped = self.open.page == sampler::MAPPING;
         let now = sampler::sample(&self.data, self.open).map(|view| view.id);
         let numbers = self.numbers.as_ref();
         let is_held =
             self.gesture.is_some() || numbers.is_some_and(|set| set.read(cx).in_hand().is_some());
         let old = self.data.samples().collect::<Vec<_>>();
         let new = data.samples().collect::<Vec<_>>();
-        let next = next_zone(now, [&old, &new], is_held);
-        if next != now {
+        let mut next = next_zone(now, [&old, &new], is_held);
+        let mut changed_in_hand = false;
+        if mapped && let Some(before) = sampler::mapping::selected(&self.data, self.open) {
+            match data.zones.iter().find(|view| view.id == before.id) {
+                None => next = sampler::mapping::after_removal(&self.data, data, before.id),
+                Some(after) => {
+                    changed_in_hand = is_held && before.zone != after.zone;
+                    if next.is_none() {
+                        next = Some(after.id);
+                    }
+                }
+            }
+        }
+        if next != now || changed_in_hand {
             // What is in the hand is no number of the sample that comes.
             self.give_up_numbers(cx);
             self.let_go(false, cx);

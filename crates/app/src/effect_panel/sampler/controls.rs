@@ -24,6 +24,13 @@ pub(super) const START: u16 = 60105;
 pub(super) const END: u16 = 60106;
 pub(super) const LOOP_START: u16 = 60107;
 pub(super) const LOOP_END: u16 = 60108;
+pub(super) const ROOT: u16 = 60118;
+pub(super) const KEYS_LOW: u16 = 60119;
+pub(super) const KEYS_HIGH: u16 = 60120;
+pub(super) const VELOCITY_LOW: u16 = 60121;
+pub(super) const VELOCITY_HIGH: u16 = 60122;
+pub(super) const MAPPED: [u16; 5] = [ROOT, KEYS_LOW, KEYS_HIGH, VELOCITY_LOW, VELOCITY_HIGH];
+
 /// As `Trim` counts them.
 const PLACES: [u16; 4] = [START, END, LOOP_START, LOOP_END];
 
@@ -67,14 +74,40 @@ const OF_THE_ZONE: [Parameter; 8] = [
     Parameter::new(LOOP_END, n!("Loop End").0, PLACE, 0.),
 ];
 
+const KEY: Kind = Kind::Range {
+    min: 0.,
+    mid: 60.,
+    max: 127.,
+    unit: Unit::Key,
+};
+
+const VELOCITY_EDGE: Kind = Kind::Range {
+    min: 1.,
+    mid: 64.,
+    max: 127.,
+    unit: Unit::Count,
+};
+
+const OF_THE_MAP: [Parameter; 5] = [
+    Parameter::new(ROOT, n!("Root").0, KEY, 60.),
+    Parameter::new(KEYS_LOW, n!("Low").0, KEY, 0.),
+    Parameter::new(KEYS_HIGH, n!("High").0, KEY, 127.),
+    Parameter::new(VELOCITY_LOW, n!("Low").0, VELOCITY_EDGE, 1.),
+    Parameter::new(VELOCITY_HIGH, n!("High").0, VELOCITY_EDGE, 127.),
+];
+
 static NUMBERS: LazyLock<Vec<Parameter>> = LazyLock::new(|| {
     let all = OF_THE_ZONE.into_iter().chain(cuts::NUMBERS);
-    all.collect()
+    all.chain(OF_THE_MAP).collect()
 });
 
 pub(super) const OF_THE_SAMPLE: Own = Own {
     parameters: || &NUMBERS,
     values: |shown| {
+        if shown.open.page == MAPPING {
+            return mapping::selected(shown.data, shown.open)
+                .map_or_else(BTreeMap::new, |view| mapping_values(view.zone).into());
+        }
         let view = sample(shown.data, shown.open);
         view.map_or_else(BTreeMap::new, |view| values(shown, view))
     },
@@ -136,7 +169,38 @@ fn longest_fade(view: &ZoneView) -> u64 {
     }
 }
 
+fn mapping_values(zone: Zone) -> [(u16, f64); 5] {
+    let (low, high) = zone.keys;
+    let (soft, hard) = zone.velocities;
+    let values = [zone.root, low, high, soft, hard];
+    std::array::from_fn(|i| (MAPPED[i], f64::from(values[i])))
+}
+
+fn mapped(view: &ZoneView, numbers: &BTreeMap<u16, f64>) -> Zone {
+    let mut zone = view.zone;
+    let value = |id, before| numbers.get(&id).map_or(before, |v| v.round() as u8);
+    let ends = |(first, last), low, high| {
+        let a = value(low, first);
+        let b = value(high, last);
+        if a <= b {
+            (a, b)
+        } else if a != first {
+            (b, b)
+        } else {
+            (a, a)
+        }
+    };
+    zone.root = value(ROOT, zone.root);
+    zone.keys = ends(zone.keys, KEYS_LOW, KEYS_HIGH);
+    zone.velocities = ends(zone.velocities, VELOCITY_LOW, VELOCITY_HIGH);
+    zone
+}
+
 fn turn(numbers: &BTreeMap<u16, f64>, shown: &Shown) -> Turned {
+    if shown.open.page == MAPPING {
+        return mapping::selected(shown.data, shown.open)
+            .map_or(NEUTRAL, |view| Turned::Zone(view.id, mapped(view, numbers)));
+    }
     let Some(view) = sample(shown.data, shown.open) else {
         return Turned::Knobs(Vec::new());
     };
@@ -240,6 +304,11 @@ pub(super) struct InHand {
 
 impl InHand {
     pub fn of(shown: &Shown) -> Option<Self> {
+        if shown.open.page == MAPPING {
+            let mut view = mapping::selected(shown.data, shown.open)?.clone();
+            view.zone = mapped(&view, shown.values);
+            return Some(Self { view, slices: None });
+        }
         let mut view = sample(shown.data, shown.open)?.clone();
         let turned = turn(shown.values, shown);
         let slices = Slices::in_hand(shown, &view, &turned);
@@ -263,6 +332,34 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let Some(now) = InHand::of(shown) else {
         return BTreeMap::new();
     };
+    if shown.open.page == MAPPING {
+        let key = |id: u16, value: f64| {
+            let whole_name = match id {
+                KEYS_LOW => Some(t!("Key Low")),
+                KEYS_HIGH => Some(t!("Key High")),
+                VELOCITY_LOW => Some(t!("Velocity Low")),
+                VELOCITY_HIGH => Some(t!("Velocity High")),
+                _ => None,
+            };
+            let says = if id <= KEYS_HIGH {
+                parts::notes::key_name(value as u8)
+            } else {
+                value.to_string()
+            };
+            (
+                id,
+                Note {
+                    says: Some(says),
+                    whole_name,
+                    ..Note::default()
+                },
+            )
+        };
+        return mapping_values(now.view.zone)
+            .into_iter()
+            .map(|(id, value)| key(id, value))
+            .collect();
+    }
     let (view, ends) = (&now.view, now.ends());
     let pulled = shown.values.get(&CROSSFADE).copied().unwrap_or_default();
     let heard = milliseconds(view.zone.crossfade);

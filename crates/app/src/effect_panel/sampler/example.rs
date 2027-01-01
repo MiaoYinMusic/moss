@@ -191,3 +191,156 @@ pub(super) fn minutes(data: &mut PanelData) {
     view.release = Some(true);
     data.zones[1] = view;
 }
+
+/// The five octaves of a piano, with three strengths and three recordings of the middle F.
+pub(super) fn piano(data: &mut PanelData) {
+    fn root(index: usize) -> u8 {
+        41 + 12 * (index / 3) as u8
+    }
+
+    static PIANO: LazyLock<[Sound; 17]> = LazyLock::new(|| {
+        std::array::from_fn(|take| {
+            let index = if take < 15 { take } else { 7 };
+            let pitch = 440. * ((f64::from(root(index)) - 69.) / 12.).exp2();
+            let strength = (index % 3) as f64;
+            let difference = if take < 15 {
+                0.
+            } else {
+                (take - 14) as f64 * 0.08
+            };
+            sound(1.6, |t, noise| {
+                let phase = TAU * pitch * t;
+                let weight = 0.14 + 0.10 * strength + difference;
+                let body = phase.sin()
+                    + weight * (phase * 2.003 + difference).sin()
+                    + 0.12 * (phase * 3.01).sin()
+                    + weight * (phase * 4.02).sin();
+                let attack = (1. - (-900. * t).exp()) * (-3.8 * t).exp();
+                let felt = 0.15 * noise * (-65. * t).exp();
+                (0.26 + 0.15 * strength) * attack * body + felt
+            })
+        })
+    });
+    let layers = [("p", (1, 43)), ("mf", (44, 87)), ("f", (88, 127))];
+    data.zones = (0..15)
+        .map(|index| {
+            let id = index as u128 + 1;
+            let (strength, velocities) = layers[index % 3];
+            let suffix = if id == 8 { " 1" } else { "" };
+            let octave = index / 3 + 1;
+            let name = format!("Felt Piano F{octave} {strength}{suffix}");
+            let root = root(index);
+            let low = root - 5;
+            let mut view = recording(id, &name, 1.6).with(&PIANO[index]);
+            view.zone.keys = (low, low + 11);
+            view.zone.root = root;
+            view.zone.velocities = velocities;
+            view
+        })
+        .collect();
+    data.turns = [2, 3]
+        .map(|take| {
+            let first = &data.zones[7];
+            let name = format!("Felt Piano F3 mf {take}");
+            let mut view = recording(15 + take, &name, 1.6).with(&PIANO[13 + take as usize]);
+            view.turn_of = Some(first.id);
+            view.zone = Zone {
+                root: first.zone.root,
+                keys: first.zone.keys,
+                velocities: first.zone.velocities,
+                ..view.zone
+            };
+            view
+        })
+        .into();
+    data.values.insert(mapping::LAYER_FADE, 16.);
+}
+
+/// Two recordings share one key and velocity rectangle.
+pub(super) fn stacked(data: &mut PanelData) {
+    piano(data);
+    // Use the same place and another waveform, and leave the original recordings in the zone.
+    let mut other = data.zones[7].clone();
+    other.id = ZoneId::from_raw(20);
+    other.name = "Felt Piano F3 mf Layer".into();
+    other.zone.reverse = true;
+    data.zones.push(other);
+}
+
+/// A single recording of sixteen hits. Each zone trims it to its own sound.
+pub(super) fn kit(data: &mut PanelData) {
+    const LENGTH: f64 = 0.68;
+    const FRAMES: u64 = (LENGTH * SECOND as f64) as u64;
+    static DRUMS: LazyLock<Sound> = LazyLock::new(|| {
+        sound(16. * LENGTH, |time, noise| {
+            let hit = (time / LENGTH) as usize;
+            let t = time - hit as f64 * LENGTH;
+            let (hz, tail, grain) = match hit {
+                0 => (48., 11., 0.10),
+                1 => (750., 48., 0.35),
+                2 => (185., 13., 0.66),
+                3 => (900., 19., 0.90),
+                4 => (105., 11., 0.12),
+                5..=7 => (446., 38. - (hit - 5) as f64 * 5., 0.88),
+                8 => (580., 28., 0.80),
+                9 => (139., 13., 0.13),
+                10 => (540., 7., 0.83),
+                11 => (215., 15., 0.20),
+                12 | 13 => (390., 5. + (hit - 12) as f64, 0.69),
+                14 => (540., 6., 0.48),
+                _ => (562., 12., 0.07),
+            };
+            let phase = TAU * hz * (t + (1. - (-20. * t).exp()) * 0.02);
+            let ring = 0.62 * phase.sin() + 0.29 * (1.48 * phase).sin();
+            let noise = noise * (0.8 + 0.2 * (TAU * 613. * t).sin());
+            let end = (1. - t / LENGTH).clamp(0., 1.).sqrt();
+            ((1. - grain) * ring + grain * noise) * (-tail * t).exp() * end
+        })
+    });
+    let hits = [
+        ("Kick", 36, (1, 127), 0),
+        ("Side Stick", 37, (1, 127), 0),
+        ("Snare", 38, (1, 127), 0),
+        ("Clap", 39, (1, 127), 0),
+        ("Low Tom", 41, (1, 127), 0),
+        ("Hat Closed 1", 42, (1, 43), 1),
+        ("Hat Closed 2", 42, (44, 87), 1),
+        ("Hat Closed 3", 42, (88, 127), 1),
+        ("Hat Pedal", 44, (1, 127), 1),
+        ("Mid Tom", 45, (1, 127), 0),
+        ("Hat Open", 46, (1, 127), 1),
+        ("High Tom", 48, (1, 127), 0),
+        ("Crash 1", 49, (1, 70), 0),
+        ("Crash 2", 49, (71, 127), 0),
+        ("Ride", 51, (1, 127), 0),
+        ("Cowbell", 56, (1, 127), 0),
+    ];
+    let whole = recording(32, "Drum Kit", 16. * LENGTH).with(&DRUMS);
+    data.zones = hits
+        .into_iter()
+        .enumerate()
+        .map(|(n, (name, key, velocities, choke))| {
+            let mut view = whole.clone();
+            view.id = ZoneId::from_raw(n as u128 + 1);
+            view.name = name.into();
+            view.zone = Zone {
+                root: key,
+                keys: (key, key),
+                velocities,
+                choke,
+                start: n as u64 * FRAMES,
+                end: (n as u64 + 1) * FRAMES,
+                ..view.zone
+            };
+            view
+        })
+        .collect();
+    data.turns.clear();
+}
+
+pub(super) fn mapped(chosen: u128) -> Open {
+    Open {
+        page: MAPPING,
+        ..open(chosen)
+    }
+}
