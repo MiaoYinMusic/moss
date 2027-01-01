@@ -2,7 +2,7 @@
 
 use crate::effect_panel::News;
 use moss_project_model::{
-    MidiLight, MidiLightKind, PlayNote, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
+    MidiChain, MidiLight, MidiLightKind, PlayNote, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
 };
 use std::collections::VecDeque;
 
@@ -106,6 +106,29 @@ impl Strikes {
     ///
     /// [`Alive::hear`]: crate::effect_panel::family::live::Alive::hear
     pub fn hear(&mut self, news: &News) -> bool {
+        self.hear_strikes(news, AT_ONCE, |_, _| {})
+    }
+
+    /// Reports every new strike as it is heard, even when a chord is too large for the history.
+    pub fn hear_each(
+        &mut self,
+        news: &News,
+        each: impl FnMut(&Strike, Option<&MidiChain>),
+    ) -> bool {
+        self.hear_strikes(news, usize::MAX, each)
+    }
+
+    /// A Clear and its replacement lights can arrive in separate frames.
+    pub fn keeps(&self, note: Down) -> bool {
+        self.held.contains(&note) || self.cleared.1.contains(&note)
+    }
+
+    fn hear_strikes(
+        &mut self,
+        news: &News,
+        limit: usize,
+        mut each: impl FnMut(&Strike, Option<&MidiChain>),
+    ) -> bool {
         let Some(lights) = news.ask.lights() else {
             return self.clear(Ticks::MIN);
         };
@@ -147,7 +170,7 @@ impl Strikes {
             self.at = Ticks::MIN;
         }
 
-        let from = struck.len().saturating_sub(AT_ONCE);
+        let from = struck.len().saturating_sub(limit);
         let chain = (self.reach > 0 && !struck.is_empty()).then(|| news.ask.chain());
         for &note in &struck[from..] {
             let end = note.tick + self.reach;
@@ -161,7 +184,9 @@ impl Strikes {
             let chain = chain.as_ref().and_then(Option::as_ref);
             let out = chain.map(|chain| chain.clone().plays(&[alone], end));
             let out = out.unwrap_or_default();
-            self.last.push(Strike { note, out });
+            let strike = Strike { note, out };
+            each(&strike, chain);
+            self.last.push(strike);
         }
         self.last.drain(..self.last.len().saturating_sub(KEPT));
         is_new
