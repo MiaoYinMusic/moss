@@ -196,6 +196,10 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         }
     }
     cx.advance_clock(*delay);
+    // A display that is no Retina display has one pixel for a point.
+    if std::env::var_os("MOSS_CAPTURE_SCALE").is_some_and(|scale| scale == "1") {
+        cx.simulate_window_scale_factor_change(window.into(), 1.);
+    }
     cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
         .map_err(|e| e.to_string())?;
     cx.capture_screenshot(window.into())
