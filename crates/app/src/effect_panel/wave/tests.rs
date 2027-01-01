@@ -12,6 +12,7 @@ mod effects;
 mod hands;
 mod modulation;
 mod motion;
+mod places;
 mod rings;
 
 const SLOT: u128 = 7;
