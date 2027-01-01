@@ -11091,6 +11091,11 @@ msgstr "声音可以送到总线或主输出，不能送到其他轨道"
 msgid "sounds"
 msgstr "发声"
 
+# In the narrow fields of the Chord, where 半音 has no room.
+msgctxt "short"
+msgid "st"
+msgstr "st"
+
 msgctxt "what"
 msgid "such class"
 msgstr "这个类"

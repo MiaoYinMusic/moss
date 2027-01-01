@@ -92,7 +92,7 @@ pub(super) fn says_keys(state: State, keys: &[u8], width: f32, most: usize) -> D
     let of_word = |letter: char| if letter.is_ascii() { 6.2 } else { 11.5 };
     let mut room = width - word.chars().map(of_word).sum::<f32>() - 8.;
     let names: Vec<_> = (keys.iter())
-        .map(|key| crate::piano_roll::key_name(*key))
+        .map(|key| parts::notes::key_name(*key))
         .collect();
     let wide = |name: &String| name.chars().count() as f32 * LETTER + GAP;
     let all: f32 = names.iter().map(wide).sum();

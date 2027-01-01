@@ -6,7 +6,6 @@ use crate::effect_panel::drawing::{Shape, circle_contour};
 use crate::effect_panel::family::live::{self, Picture, Shown};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Panel, Pos, Rect};
-use crate::piano_roll::key_name;
 use crate::widgets::{
     self,
     parameters::{Note, Parameters, ms, read_ms},
@@ -125,12 +124,10 @@ impl Keys {
                     self.outline(edges, b, key, px(1.25));
                 }
                 if marks.dots.contains(&key) {
-                    let dots = match look {
-                        Some(Look::Pressed | Look::Sounds) => &mut dark,
-                        _ => &mut dots,
-                    };
+                    let is_bright = matches!(look, Some(Look::Pressed | Look::Sounds));
+                    let dots = if is_bright { &mut dark } else { &mut dots };
                     let dots = dots.get_or_insert_with(PathBuilder::fill);
-                    circle_contour(dots, dot_place(key, rect), px(2.));
+                    circle_contour(dots, dot_place(key, is_bright, rect), px(2.));
                 }
             }
             shapes.extend(fills(faces, on));
@@ -196,7 +193,7 @@ impl Keys {
                 let colors = color.map_or(default, |&(_, color)| [color; 2]);
                 face(&mut faces, rect, colors);
                 if dots.contains(&key) {
-                    let middle = dot_place(key, rect);
+                    let middle = dot_place(key, false, rect);
                     for (path, radius) in [(&mut edges, 3.75), (&mut middles, 2.25)] {
                         let path = path.get_or_insert_with(PathBuilder::fill);
                         circle_contour(path, middle, px(radius));
@@ -222,16 +219,14 @@ impl Keys {
             .collect()
     }
 
-    /// The same on a dark keyboard, where those that are `bright` have a name as well. Below C0 a
-    /// name is wider than its key, and there is none beside another.
+    /// The same on a dark keyboard, where those that are `bright` have a name as well.
     pub fn names_on_dark(self, at: Frame, bright: &[u8]) -> Vec<(Frame, Div)> {
         let all = self.places(live::bounds(at));
-        let names = all.filter_map(|(key, sharp, rect)| {
+        let names = all.filter_map(|(key, _, rect)| {
             let is_bright = bright.contains(&key);
-            let has_room = !sharp && (key % 12 == 0 || is_bright && key >= 24);
             let ink = if is_bright { DARK } else { look::INK };
             // One with an octave below 0 is a little wider than a narrow key.
-            has_room.then(|| name_on(key, rect, 4., ink))
+            is_named(key, is_bright).then(|| name_on(key, rect, 4., ink))
         });
         names.collect()
     }
@@ -431,13 +426,23 @@ fn edge(path: &mut PathBuilder, b: Rect, width: Pixels) {
     }
 }
 
-/// The middle of the dot on a key.
-fn dot_place(key: u8, b: Rect) -> Pos {
-    let up = match (sharp(key), key % 12) {
-        (true, _) => 8.,
-        // Above its name.
-        (_, 0) => 21.,
-        _ => 10.,
+/// How a window of one of our own devices writes it, with the minus of its numbers.
+pub(in crate::effect_panel) fn key_name(key: u8) -> String {
+    crate::piano_roll::key_name(key).replace('-', "−")
+}
+
+/// Whether a dark keyboard says what it is. Below C0 a name is wider than its key, and there is
+/// none beside another.
+fn is_named(key: u8, is_bright: bool) -> bool {
+    !sharp(key) && (key % 12 == 0 || is_bright && key >= 24)
+}
+
+/// The middle of the dot on a key, above its name.
+fn dot_place(key: u8, is_bright: bool, b: Rect) -> Pos {
+    let up = match is_named(key, is_bright) {
+        true => 21.,
+        false if sharp(key) => 8.,
+        false => 10.,
     };
     point(b.center().x, b.bottom() - px(up))
 }
@@ -852,6 +857,28 @@ mod tests {
         assert_eq!(named(&[]), [0, 12, 24, 36, 48]);
         // A sharp is too narrow, and D−1 has no room beside C−1.
         assert_eq!(named(&[14, 37, 38, 48]), [0, 12, 24, 36, 38, 48]);
+    }
+
+    #[test]
+    fn no_dot_lies_on_a_name() {
+        let keys = Keys {
+            from: 48,
+            count: 25,
+        };
+        let at = (24., 225., 551., 66.);
+        for bright in [&[][..], &[48, 50, 61, 72]] {
+            let names = keys.names_on_dark(at, bright);
+            for (key, _, rect) in keys.places(live::bounds(at)) {
+                let dot = dot_place(key, bright.contains(&key), rect);
+                let dot = Rect::centered_at(dot, size(px(4.), px(4.)));
+                let on = |((x, y, w, h), _): &(Frame, Div)| {
+                    // The digits begin two points below the edge of their line.
+                    let name = live::bounds((*x, y + 2., *w, h - 2.));
+                    x + w / 2. == f32::from(rect.center().x) && name.intersects(&dot)
+                };
+                assert!(!names.iter().any(on), "{key}");
+            }
+        }
     }
 
     #[test]

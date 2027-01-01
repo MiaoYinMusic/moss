@@ -403,7 +403,7 @@ impl Alive for Arpeggio {
         let mut words = vec![(KEYS, self.says_keys())];
         let octaves = pictures::Heights::of(&self.pass).octaves();
         words.extend(octaves.into_iter().map(|(key, y)| {
-            let name = crate::piano_roll::key_name(key);
+            let name = parts::notes::key_name(key);
             ((12., y - 8., 42., 16.), label(name))
         }));
         if self.pass.bars.is_empty() && !self.pass.lines.is_empty() {

@@ -681,9 +681,19 @@ pub(in crate::effect_panel) fn ground(b: super::Rect) -> Option<Shape> {
 }
 
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
+    datum_with(params, id, 6., 4.)
+}
+
+/// The same where a row of them has little room.
+pub(in crate::effect_panel) fn narrow_datum(params: &Parameters, id: u16) -> Div {
+    datum_with(params, id, 4., 2.)
+}
+
+fn datum_with(params: &Parameters, id: u16, inset: f32, gap: f32) -> Div {
     let p = params.parameter(id);
     let quiet = is_quiet(params, id);
-    let face = field(DATUM, 6., quiet)
+    let face = field(DATUM, inset, quiet)
+        .gap(px(gap))
         .children(params.place(id))
         .justify_between()
         .when(matches!(p.kind, Kind::Range { .. }), |d| {
