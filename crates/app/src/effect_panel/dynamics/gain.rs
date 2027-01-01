@@ -438,8 +438,6 @@ impl Readings {
 
 struct Gain {
     seen: u64,
-    /// The next answer is still about another song.
-    skips: bool,
     ear: Ear,
     /// Whether the bars, the fan and the correlation are those of now.
     is_live: bool,
@@ -454,7 +452,6 @@ impl Default for Gain {
     fn default() -> Self {
         Self {
             seen: 0,
-            skips: false,
             ear: Ear::default(),
             is_live: false,
             readings: Readings::default(),
@@ -512,10 +509,7 @@ impl Gain {
         let before = self.readings;
         let old_bins = self.bins;
         let seen = self.seen;
-        let mut slices = news.ask.slices(&mut self.seen);
-        if std::mem::take(&mut self.skips) {
-            slices.clear();
-        }
+        let slices = news.ask.slices(&mut self.seen);
         let was_song = self.ear.is_song;
         let is_live = self.ear.hear(&slices, news);
         let was_live = std::mem::replace(&mut self.is_live, is_live);
@@ -573,11 +567,7 @@ impl Gain {
 
 impl Alive for Gain {
     fn forget(&mut self) {
-        *self = Self {
-            seen: self.seen,
-            skips: true,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
 
     fn hear(&mut self, news: &News, _: Open) -> Wants {

@@ -158,7 +158,7 @@ struct Gate {
 
 impl Alive for Gate {
     fn forget(&mut self) {
-        self.pass.forget();
+        self.pass = Pass::default();
     }
 
     fn hear(&mut self, news: &News, _: Open) -> Wants {

@@ -28,6 +28,7 @@ fn the_gate_forgets_its_history_and_max_with_the_same_device() {
 
     bench.stand(4096, &silence);
     gate.forget();
+    bench.controls.begin_history();
     bench.tell(|news| gate.hear(news, Open::default()));
     assert!(gate.pass.highest_level().is_none());
     assert!(gate.pass.max.is_none() && gate.pass.now.is_none());

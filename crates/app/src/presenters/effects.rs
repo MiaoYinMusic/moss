@@ -58,6 +58,7 @@ impl Ask for Asked<'_> {
         } else {
             0
         };
+        let known = known.max(self.session.effect_history_begins(self.slot));
         let mut slices = vec![EffectSlice::default(); SLICES];
         let count = self.session.effect_history(self.slot, known, &mut slices);
         slices.truncate((count - known) as usize);

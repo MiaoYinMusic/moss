@@ -44,8 +44,6 @@ impl Held {
 pub(super) struct Sounding {
     /// How far it has read, for the next question.
     seen: u64,
-    /// The next answer is still about another song.
-    skips: bool,
     /// The time of the picture before and of this one.
     times: Option<[Instant; 2]>,
     /// What came in, as far back as an echo on the stage can bring it. What could light none of
@@ -69,14 +67,6 @@ pub(super) struct Sounding {
 }
 
 impl Sounding {
-    pub(super) fn forget(&mut self) {
-        *self = Self {
-            seen: self.seen,
-            skips: true,
-            ..Self::default()
-        };
-    }
-
     /// Whether Freeze holds a sound. Returns true if that is new.
     pub(super) fn catch(&mut self, news: &News) -> bool {
         let was_held = self.held.is_some();
@@ -101,10 +91,7 @@ impl Sounding {
         let then = last.map_or(now, |last| last.max(before(LONGEST)));
         self.times = Some([then, now]);
 
-        let mut slices = news.ask.slices(&mut self.seen);
-        if std::mem::take(&mut self.skips) {
-            slices.clear();
-        }
+        let slices = news.ask.slices(&mut self.seen);
         let count = (slices.len() * EffectSlice::FRAMES).min(KEPT);
         self.sides
             .iter_mut()

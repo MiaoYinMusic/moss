@@ -534,10 +534,11 @@ impl Slots {
         (total, track)
     }
 
-    /// Of each Limiter.
-    pub fn restart_loudness(&self) {
+    /// What the windows read of each effect begins anew in another song.
+    pub fn begin_histories(&self) {
         for live in &self.live {
             if let Some(controls) = self.controls(live.slot) {
+                controls.begin_history();
                 controls.restart_loudness();
             }
         }

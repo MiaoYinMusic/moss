@@ -135,6 +135,7 @@ fn another_song_starts_without_the_old_peaks_or_fan() {
     bench.stand(4096, &silence);
 
     own.forget();
+    bench.controls.begin_history();
     hear(&mut own, &bench);
     assert!(own.readings.high.is_none() && own.readings.correlation.is_none());
     assert_eq!(own.readings.bars, [[0.; 2]; 2]);

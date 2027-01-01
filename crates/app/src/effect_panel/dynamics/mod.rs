@@ -146,8 +146,6 @@ fn tenths(db: f32) -> i32 {
 pub(super) struct Pass {
     seen: u64,
     has_asked: bool,
-    /// The next answer is still about another song.
-    skips: bool,
     /// Slices whose sound has not come out yet, with their places in quarters.
     waiting: VecDeque<(Option<f64>, EffectSlice)>,
     history: History<4>,
@@ -162,14 +160,6 @@ pub(super) struct Pass {
 }
 
 impl Pass {
-    fn forget(&mut self) {
-        *self = Self {
-            seen: self.seen,
-            skips: true,
-            ..Self::default()
-        };
-    }
-
     /// `dot` is what moves the dot of this window, in dB, and `output` is what the line of the
     /// output shows for a reading. True if a picture or a word changes.
     pub fn hear(
@@ -189,10 +179,7 @@ impl Pass {
         // The first answer is from before the window was open. Only its end is now.
         let is_first = !std::mem::replace(&mut self.has_asked, true);
         let mut now = None::<Now>;
-        let mut slices = news.ask.slices(&mut self.seen);
-        if std::mem::take(&mut self.skips) {
-            slices.clear();
-        }
+        let slices = news.ask.slices(&mut self.seen);
         let is_live = self.ear.hear(&slices, news);
         let is_song = self.ear.is_song;
         for (at, slice) in slices {

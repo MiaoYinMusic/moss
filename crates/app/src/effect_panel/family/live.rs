@@ -420,6 +420,8 @@ impl Live {
 
     pub(in crate::effect_panel) fn forget(&mut self, cx: &mut Context<Self>) {
         self.alive.forget();
+        // A history counts its pictures anew.
+        self.kept.clear();
         cx.notify();
     }
 

@@ -542,7 +542,7 @@ fn unmonitored(values: &Values, reading: &Reading) -> f32 {
 
 impl Alive for Compressor {
     fn forget(&mut self) {
-        self.pass.forget();
+        self.pass = Pass::default();
     }
 
     fn hear(&mut self, news: &News, _: Open) -> Wants {
@@ -1138,6 +1138,23 @@ mod tests {
                 assert!(own.pass.now.is_none());
             });
         }
+
+        // What the song plays before the window opens again is its own.
+        cx.update(|cx| {
+            desk.effects
+                .panels
+                .update(cx, |p, cx| p.close(slot.raw(), cx))
+        });
+        desk.rig.open_alternative(ChangeId::MAIN).unwrap();
+        cx.update(|cx| desk.effects.panels.update(cx, |p, cx| p.song_changed(cx)));
+        desk.play();
+        desk.rig.play_for(Duration::from_millis(400));
+        desk.rig.stop();
+        desk.open(slot, &COMPRESSOR, cx);
+        desk.frame(40, cx);
+        desk.own(slot, cx, |own: &Compressor| {
+            assert!(own.pass.last.is_some())
+        });
     }
 
     #[test]

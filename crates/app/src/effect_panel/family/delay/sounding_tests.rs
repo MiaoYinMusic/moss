@@ -510,6 +510,7 @@ fn another_song_lights_no_echoes_of_the_one_before() {
     bench.play(PICTURE, &drums, None);
 
     delay.forget();
+    bench.controls.begin_history();
     hear(&mut delay, &bench);
     assert!(delay.sounding.dry.db().is_none());
 }

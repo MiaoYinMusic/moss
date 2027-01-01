@@ -422,7 +422,7 @@ impl Delay {
 
 impl Alive for Delay {
     fn forget(&mut self) {
-        self.sounding.forget();
+        self.sounding = Sounding::default();
     }
 
     fn hear(&mut self, news: &News, _: Open) -> Wants {

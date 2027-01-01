@@ -232,7 +232,7 @@ struct Limiter {
 
 impl Alive for Limiter {
     fn forget(&mut self) {
-        self.pass.forget();
+        self.pass = Pass::default();
         self.readings = Readings::default();
     }
 
@@ -645,6 +645,7 @@ mod tests {
 
         bench.stand(4096, &silence);
         own.forget();
+        bench.controls.begin_history();
         bench.controls.restart_loudness();
         bench.tell(|news| own.hear(news, Open::default()));
         assert_eq!(own.readings, Readings::default());

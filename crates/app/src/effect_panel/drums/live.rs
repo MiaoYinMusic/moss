@@ -288,7 +288,7 @@ fn height_of(shown: &Shown, pad: usize, of: Of) -> f32 {
 
 impl Alive for Beat {
     fn forget(&mut self) {
-        self.heard = Heard::default();
+        self.heard.forget();
         // Paste reads this pad's current knobs, so a copy by pad number belongs to one song.
         self.copied = None;
     }

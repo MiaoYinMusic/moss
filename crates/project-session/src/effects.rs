@@ -521,6 +521,12 @@ impl Session {
         controls.map_or(0, |controls| controls.since(seen, into))
     }
 
+    /// See [`moss_effects::Controls::history_begins`].
+    pub fn effect_history_begins(&self, slot: SlotId) -> u64 {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.history_begins())
+    }
+
     /// See [`moss_effects::Controls::number`]. `None` while the device does not run.
     pub fn effect_number(&self, slot: SlotId) -> Option<u64> {
         Some(self.sounds.controls(slot)?.number())

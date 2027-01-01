@@ -153,23 +153,26 @@ fn another_song_lights_no_pad_for_the_hits_of_the_one_before(cx: &mut TestAppCon
             let panels = desk.effects.panels.read(cx);
             let panel = panels.get(slot.raw()).unwrap().panel.read(cx);
             let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
-            shown.own::<Beat>().heard.light(0, &shown)
+            let heard = &shown.own::<Beat>().heard;
+            (heard.light(0, &shown), heard.velocities[0])
         })
     };
     desk.rig.play_pad(slot, 36, Some(127)).unwrap();
     desk.frame(40, cx);
-    assert!(light(&desk, cx) > 0.);
+    let (bright, velocity) = light(&desk, cx);
+    assert!(bright > 0. && velocity == 127);
 
     desk.rig.open_alternative(ChangeId::MAIN).unwrap();
     cx.update(|cx| desk.effects.panels.update(cx, |p, cx| p.song_changed(cx)));
-    assert_eq!(light(&desk, cx), 0.);
+    assert_eq!(light(&desk, cx), (0., 0));
     desk.frame(40, cx);
-    assert_eq!(light(&desk, cx), 0.);
+    assert_eq!(light(&desk, cx), (0., 0));
 
     desk.rig.release_pad(slot, 36);
     desk.rig.play_pad(slot, 36, Some(96)).unwrap();
     desk.frame(40, cx);
-    assert!(light(&desk, cx) > 0.);
+    let (bright, velocity) = light(&desk, cx);
+    assert!(bright > 0. && velocity == 96);
 }
 
 #[gpui::test]
