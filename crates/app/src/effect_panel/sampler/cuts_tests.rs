@@ -550,16 +550,20 @@ fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_sample_that_cannot_be_read_waits_for_no_hits(cx: &mut TestAppContext) {
     let unsupported = FileState::Unsupported("Audio files can't be read on Linux yet.");
-    for state in [FileState::Damaged, unsupported] {
+    let cases = [
+        (FileState::Damaged, "1 slice"),
+        (unsupported, "Can't be read yet"),
+    ];
+    for (state, notice) in cases {
         let (mut stand, cx) = uncut(cx);
         let known = stand.data.zones[0].analysis.take();
         stand.change(cx, |data| data.zones[0].state = FileState::Loading(0.));
         let by_hits = [(CUT_BY, BY_HITS), (SENSITIVITY, 100.)];
         give(&stand, &by_hits, cx);
-        assert_ne!(says(&stand, cx), "1 slice");
+        assert_eq!(says(&stand, cx), "Waiting for hits…");
         // The read fails.
         stand.change(cx, |data| data.zones[0].state = state);
-        assert_eq!(says(&stand, cx), "1 slice");
+        assert_eq!(says(&stand, cx), notice);
         // Nor do hits cut it that were found before it was damaged.
         if state == FileState::Damaged {
             stand.change(cx, |data| data.zones[0].analysis = known);

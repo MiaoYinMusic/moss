@@ -66,6 +66,9 @@ const QUIET: Duration = Duration::from_secs(2);
 /// 64 at once.
 const MANY_CHANGES: usize = 32;
 
+/// The number of a shared project, and its invitation as soon as others can have it.
+pub type SharedAs = (moss_sharing::Id, Option<String>);
+
 /// How long the editor waits for more of them.
 const COLLECTING: Duration = Duration::from_millis(500);
 
@@ -1509,6 +1512,11 @@ impl Sharing {
 
     pub fn is_shared(&self) -> bool {
         self.invite.is_some()
+    }
+
+    pub fn shared_as(&self) -> Option<SharedAs> {
+        let invite = self.invite.as_ref()?;
+        Some((invite.project, self.state.invite.clone()))
     }
 
     /// Whether what others did is probably all here. What Moss writes by itself

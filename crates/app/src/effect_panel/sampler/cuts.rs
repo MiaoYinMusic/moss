@@ -565,13 +565,13 @@ impl Panel {
         let cutting = &shown.own::<Sounding>().cutting;
         let mut edit = None;
         // The hits of a file that cannot be read never come.
-        let cannot_be_read =
-            |view: &ZoneView| matches!(view.state, FileState::Damaged | FileState::Unsupported(_));
-        let readable = open.filter(|view| !cannot_be_read(view));
+        let readable = open.filter(|view| view.state != FileState::Damaged);
         if cutting.waiting.get() != readable.map(|view| (view.id, view.zone.file)) {
             cutting.stops_waiting();
-        } else if let Some(view) = open.filter(|view| view.analysis.is_some() && !is_busy)
+        } else if let Some(view) = readable
             && cutting.waiting.get().is_some()
+            && (view.analysis.is_some() || matches!(view.state, FileState::Unsupported(_)))
+            && !is_busy
         {
             let set = set_of(&shown, view);
             let mut settings = settings(&shown, &set);

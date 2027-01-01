@@ -21,7 +21,7 @@ use moss_project_model::{
 use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
 use crate::recording::{CopiedRecovery, Recording, RecoveryCopy};
-use crate::sharing::{MissingFiles, Sharing};
+use crate::sharing::{MissingFiles, SharedAs, Sharing};
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
     Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TemporaryMedia,
@@ -91,7 +91,7 @@ struct SavingProject {
     alternatives: Vec<ChangeId>,
     recovery: RecoveryCopy,
     unconfirmed_audio: Vec<FileHash>,
-    sharing: Option<String>,
+    shared_as: Option<SharedAs>,
     not_settled: Vec<(ChangeId, String)>,
     temporary: Option<Arc<TemporaryMedia>>,
     media: Vec<MediaStamp>,
@@ -103,7 +103,7 @@ pub struct SavedProject {
     project: WrittenProject<(Store, CopiedRecovery)>,
     path: PathBuf,
     recovery: RecoveryCopy,
-    sharing: Option<String>,
+    shared_as: Option<SharedAs>,
     not_settled: Vec<(ChangeId, String)>,
     freeze_error: Option<io::Error>,
     first_save: Option<Vec<FileHash>>,
@@ -178,7 +178,7 @@ impl SavingProject {
             project,
             path: self.path,
             recovery: self.recovery,
-            sharing: self.sharing,
+            shared_as: self.shared_as,
             not_settled: self.not_settled,
             freeze_error,
             first_save,
@@ -716,14 +716,27 @@ impl Session {
     }
 
     /// Does all of [`prepare_save_as`](Self::prepare_save_as) at once. Nobody can edit before
-    /// the copy is whole, but the caller waits for the disk.
+    /// the copy is whole, but the caller waits for the disk. `shared_as` is from when the person
+    /// has chosen Save As.
     pub fn save_as_without(
         &mut self,
         path: &Path,
         without: &BTreeSet<FileHash>,
+        shared_as: Option<&SharedAs>,
     ) -> Result<(), SessionError> {
+        self.check_shared_as(shared_as)?;
         let plan = self.plan_save_as(path, Some(without), true)?;
         self.save_at_once(plan)
+    }
+
+    /// Whoever has come to the original since then would lose it without a question. A share that
+    /// has failed or ended has nobody left.
+    fn check_shared_as(&self, before: Option<&SharedAs>) -> Result<(), SessionError> {
+        let now = self.shared_as();
+        if now.is_some() && now.as_ref() != before {
+            return Err(SessionError::say(CHANGED_MEANWHILE));
+        }
+        Ok(())
     }
 
     fn save_at_once(&mut self, plan: SavingProject) -> Result<(), SessionError> {
@@ -814,7 +827,7 @@ impl Session {
             alternatives,
             recovery: self.recording.recovery_copy(),
             unconfirmed_audio: self.recording.unconfirmed_audio(),
-            sharing: self.sharing().invite.clone(),
+            shared_as: self.shared_as(),
             not_settled,
             temporary,
             media,
@@ -828,10 +841,7 @@ impl Session {
     /// unaccepted copy or the last temporary media of a first save.
     pub fn finish_save_as(&mut self, copy: &mut SavedProject) -> Result<bool, SessionError> {
         self.check_recordings()?;
-        // Whoever has come to the original since then would lose it without a question.
-        if self.sharing().invite != copy.sharing {
-            return Err(SessionError::say(CHANGED_MEANWHILE));
-        }
+        self.check_shared_as(copy.shared_as.as_ref())?;
         if self.recording.is_waiting_for_disk(&mut self.core)
             || !self.core.editor.copy_is_current(&copy.project)
             || self.recording.recovery_copy() != copy.recovery

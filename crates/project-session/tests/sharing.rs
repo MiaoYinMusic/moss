@@ -5377,6 +5377,25 @@ fn play_and_stop() -> bool {
     on_time
 }
 
+/// Anna and Ben, both as far away, are in the room.
+fn both_far_from_the_server() -> (
+    TempFolder,
+    moss_sharing::Server,
+    moss_sharing::test_relay::Relay,
+    Rig,
+    Rig,
+) {
+    let (folder, server, relay, mut a) = far_from_the_server();
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_tls_options(relay.options());
+    a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    a.follow(true);
+    b.follow(true);
+    (folder, server, relay, a, b)
+}
+
 /// Until the answer comes, the last command is still the old one, and Anna tells the room more than
 /// once where she is. Each time, that is another place.
 #[test]
@@ -5388,7 +5407,7 @@ fn nobody_goes_back_when_the_time_changes_far_from_the_server() {
     fn set_bpm(rig: &mut Rig, bpm: f64) {
         rig.edit(|e| e.set_bpm(Bpm::new(bpm).unwrap())).unwrap();
     }
-    let cases: [(&str, &[Change]); 4] = [
+    let cases: [(&str, &[Change]); 3] = [
         ("one tempo", &[|a| set_bpm(a, 130.)]),
         ("two tempos", &[|a| set_bpm(a, 140.), |a| set_bpm(a, 150.)]),
         (
@@ -5398,24 +5417,8 @@ fn nobody_goes_back_when_the_time_changes_far_from_the_server() {
                 |a| a.set_cycle(Some((0, 500 * BAR)), true),
             ],
         ),
-        (
-            "back from a rest",
-            &[|a| {
-                a.follow(false);
-                a.stop();
-                set_bpm(a, 160.);
-                a.follow(true);
-            }],
-        ),
     ];
-    let (_folder, _server, relay, mut a) = far_from_the_server();
-    let mut b = Rig::without_project("Ben");
-    b.profile.set_tls_options(relay.options());
-    a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
-    b.join(&invite(&a));
-    agree(&mut a, &mut b);
-    a.follow(true);
-    b.follow(true);
+    let (_folder, _server, _relay, mut a, mut b) = both_far_from_the_server();
     a.play_from(0);
     let mut wrong = Vec::new();
     for (case, changes) in cases {
@@ -5439,4 +5442,30 @@ fn nobody_goes_back_when_the_time_changes_far_from_the_server() {
         assert_eq!(b.follow_state().leader, Some(a.editor().me()), "{case}");
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Ben plays and tells the new tempo 1.5 s after he has it. Here Anna hears that about 3.5 s after
+/// her return, and must not have told her own place before.
+#[test]
+fn who_returns_from_a_rest_far_from_the_server_moves_nobody() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    // On a busy computer it can take longer than she waits.
+    timing::check(|| {
+        let (_folder, _server, _relay, mut a, mut b) = both_far_from_the_server();
+        a.play_from(0);
+        play_together(&mut a, &mut b, 0, 400 * BAR);
+        a.follow(false);
+        a.stop();
+        a.edit(|e| e.set_bpm(Bpm::new(160.).unwrap())).unwrap();
+        a.follow(true);
+        let start = Instant::now();
+        let moved = jumps_until([&mut a, &mut b], "she plays again", |_| {
+            start.elapsed() > Duration::from_secs(9)
+        });
+        play_together(&mut a, &mut b, 0, 400 * BAR);
+        let leads = b.follow_state().leader == Some(b.editor().me());
+        leads && moved.iter().all(|(nth, from, to)| *nth == 0 && to > from)
+    });
 }

@@ -1007,9 +1007,15 @@ pub fn save_project_as(
         return;
     }
     let write = document.update(cx, |w, cx| {
-        w.change(cx, |session| session.prepare_save_as(path, without))
+        w.change(cx, |session| {
+            let shared_as = session.shared_as();
+            let write = session.prepare_save_as(path, without);
+            write.map(|write| (write, shared_as))
+        })
     });
-    let Some(write) = write else { return };
+    let Some((write, shared_as)) = write else {
+        return;
+    };
     let (path, without) = (path.to_owned(), without.clone());
     cx.global_mut::<Application>().copying = Some(SavingAs::default());
     document.update(cx, |w, cx| {
@@ -1028,7 +1034,8 @@ pub fn save_project_as(
                 cx.background_spawn(async move { drop(copy) }).await;
                 let again = |w: &mut Workspace, cx: &mut Context<Workspace>| {
                     // Somebody has edited the song meanwhile, and can go on with that for ever.
-                    let save = |s: &mut Session| s.save_as_without(&path, &without);
+                    let save =
+                        |s: &mut Session| s.save_as_without(&path, &without, shared_as.as_ref());
                     (!w.is_closed()).then(|| w.change(cx, save))?
                 };
                 let saved = match saved {

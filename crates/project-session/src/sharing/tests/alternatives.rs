@@ -1543,6 +1543,10 @@ fn many_edits_that_cross_after_a_time_apart_give_few_messages() {
     a.until("the server has what Anna did", |a| {
         a.editor().unsent().next().is_none()
     });
+    // A slow line can bring them in several parts, and each has messages of its own.
+    b.sharing.waiting_until = Some(Instant::now() + 2 * crate::support::LIMIT);
+    b.until("Ben has got all of it", |b| b.sharing.waiting.len() >= 40);
+    b.sharing.waiting_until = Some(Instant::now());
     agree([&mut a, &mut b]);
     let notices = b.notices();
     assert_eq!(notices.len(), 4, "{notices:#?}");
