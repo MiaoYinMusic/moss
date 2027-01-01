@@ -1956,6 +1956,8 @@ fn a_bounce_in_another_alternative_waits_again() {
     is_refused(bounce(&mut stage));
     stage.rig.open_alternative(slow).unwrap();
     is_refused(bounce(&mut stage));
+    stage.rig.new_alternative("Fast").unwrap();
+    is_refused(bounce(&mut stage));
     assert!(bounce(&mut stage).is_ok(), "he asks for the same again");
 }
 

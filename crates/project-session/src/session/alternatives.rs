@@ -46,7 +46,7 @@ impl Session {
                  be copied: {error}."
             ));
         }
-        self.sounds.go_on_frozen(&mut self.core);
+        self.sounds.fork_song(&mut self.core);
         self.forget_song();
         // The song is the same, and so is all that was made of it.
         self.core.changed.project.other = true;

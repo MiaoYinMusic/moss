@@ -1049,27 +1049,143 @@ fn who_has_no_plug_in_freezes_only_its_newest_sound() {
     assert!(why.contains("Anna, who is not connected"), "{why}");
 }
 
-/// Anna is there, but the Mac that she works at today does not have her plug-in.
-#[test]
-fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
+fn share_a_print() -> (Rig, Rig, TrackId, ClipId) {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 1);
     add_effect(&mut anna, track, effect(), 128);
     let mut ben = share(&mut anna);
     agree(&mut anna, &mut ben);
     hear_the_same(&mut anna, &mut ben);
+    (anna, ben, track, clip)
+}
+
+/// Anna is there, but the Mac that she works at today does not have her plug-in.
+fn change_gain_without_a_new_print(anna: &mut Rig, ben: &mut Rig, clip: ClipId) {
     anna.close();
     anna.plugins.uninstall(&effect());
     anna.open();
     ben.edit(|e| e.set_clip_gain(&[clip], -6.)).unwrap();
     until(
-        [&mut anna, &mut ben],
-        "both have the edit",
+        [anna, ben],
+        "Anna is back and Ben has the older sound",
         |[anna, ben]| {
             anna.editor().document() == ben.editor().document()
-                && ben.people().iter().all(|p| p.is_online)
+                && ben.region_sound(clip) == Some(RegionSound::Older)
+                && ben.people().iter().any(|person| {
+                    person.id == anna.editor().me()
+                        && person.alternative == Some(ben.editor().alternative())
+                })
         },
     );
+}
+
+#[track_caller]
+fn bounce_is_refused_while_a_print_is_late(ben: &mut Rig) {
+    let path = ben.folder().join("Song.wav");
+    let job = ben
+        .bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    done(ben);
+    let why = ben.take_finished_job(job).unwrap().unwrap_err();
+    assert!(why.contains("on its way"), "{why}");
+    assert!(why.contains("try again"), "{why}");
+    assert!(!path.exists());
+}
+
+#[track_caller]
+fn bounce_to_a_folder_that_disappears(ben: &mut Rig) {
+    let folder = ben.folder().join("Export");
+    std::fs::create_dir(&folder).unwrap();
+    let job = ben
+        .bounce(&folder.join("Song.wav"), BounceRange::Song, Format::Float32)
+        .unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+    done(ben);
+    let why = ben.take_finished_job(job).unwrap().unwrap_err();
+    assert!(why.contains("Choose a writable folder"), "{why}");
+}
+
+#[test]
+fn a_write_error_does_not_let_the_next_bounce_use_older_sound() {
+    let (mut anna, mut ben, _, clip) = share_a_print();
+    bounce_to_a_folder_that_disappears(&mut ben);
+    change_gain_without_a_new_print(&mut anna, &mut ben, clip);
+    bounce_is_refused_while_a_print_is_late(&mut ben);
+}
+
+#[test]
+fn a_failed_bounce_retry_keeps_the_retry_available() {
+    let (mut anna, mut ben, _, clip) = share_a_print();
+    change_gain_without_a_new_print(&mut anna, &mut ben, clip);
+    bounce_is_refused_while_a_print_is_late(&mut ben);
+
+    bounce_to_a_folder_that_disappears(&mut ben);
+    assert!(!bounce(&mut ben).is_empty());
+    bounce_is_refused_while_a_print_is_late(&mut ben);
+}
+
+#[test]
+fn a_cancelled_bounce_retry_keeps_the_retry_available() {
+    let (mut anna, mut ben, _, clip) = share_a_print();
+    change_gain_without_a_new_print(&mut anna, &mut ben, clip);
+    bounce_is_refused_while_a_print_is_late(&mut ben);
+
+    let path = ben.folder().join("Cancelled.wav");
+    let job = ben
+        .bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    assert!(ben.cancel(job));
+    assert!(ben.take_finished_job(job).unwrap().is_err());
+    assert!(!path.exists());
+    assert!(!bounce(&mut ben).is_empty());
+}
+
+#[test]
+fn an_explicit_render_policy_leaves_the_bounce_retry_available() {
+    let (mut anna, mut ben, _, clip) = share_a_print();
+    change_gain_without_a_new_print(&mut anna, &mut ben, clip);
+    bounce_is_refused_while_a_print_is_late(&mut ben);
+
+    let heard = bounce_with(&mut ben, Some(Late::GoOn));
+    assert_same_sound(&bounce(&mut ben), &heard);
+}
+
+#[test]
+fn a_measurement_leaves_the_next_bounce_free_to_use_older_sound() {
+    let (mut anna, mut ben, track, clip) = share_a_print();
+    change_gain_without_a_new_print(&mut anna, &mut ben, clip);
+    bounce_is_refused_while_a_print_is_late(&mut ben);
+
+    let job = ben
+        .render_measurements(&[track], BounceRange::Song, |_, _| {
+            Ok(Some(|_: &[f32], _, _: &dyn Fn(f32) -> bool| Ok(())))
+        })
+        .unwrap();
+    done(&mut ben);
+    let result = ben.take_finished_job(job).unwrap().unwrap();
+    let remarks = result.track_remarks;
+    assert!(
+        remarks
+            .iter()
+            .any(|(_, why)| why.contains("before the last changes")),
+        "{remarks:?}"
+    );
+
+    let path = ben.folder().join("Retry.wav");
+    let job = ben
+        .bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    done(&mut ben);
+    let result = ben.take_finished_job(job).unwrap().unwrap();
+    assert!(result.remarks.concat().contains("Not with the last edits"));
+    let level = 0.4 * 10f32.powf(-6. / 20.) * left(128);
+    assert_loud(&read(&path), 0, 4, level);
+}
+
+#[test]
+fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
+    let (mut anna, mut ben, track, clip) = share_a_print();
+    change_gain_without_a_new_print(&mut anna, &mut ben, clip);
     // A file that lacks something does not count, however often he asks.
     let not_frozen = |ben: &mut Rig| {
         let job = ben.freeze_track(track).unwrap();
@@ -1078,11 +1194,7 @@ fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
     };
     for _ in 0..2 {
         not_frozen(&mut ben);
-        let path = ben.folder().join("Song.wav");
-        let job = ben.bounce(&path, BounceRange::Song, Format::Float32);
-        done(&mut ben);
-        let why = ben.take_finished_job(job.unwrap()).unwrap().unwrap_err();
-        assert!(why.contains("try again"), "{why}");
+        bounce_is_refused_while_a_print_is_late(&mut ben);
         not_frozen(&mut ben);
         // The volume of a region needs no new print.
         let level = 0.4 * 10f32.powf(-6. / 20.) * left(128);

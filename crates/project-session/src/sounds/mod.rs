@@ -125,8 +125,8 @@ pub(crate) struct Sounds {
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
     bouncing: std::collections::VecDeque<Bouncing>,
-    /// The last bounce did not want to go on without a sound, see [`Late::Wait`].
-    was_refused: bool,
+    /// Only jobs ordered after the refusal can be retries.
+    retry_after: Option<u64>,
     next_job: u64,
     measurements: export::levels::Measurements,
     joins: export::join::Joins,
@@ -285,7 +285,12 @@ impl Sounds {
                     self.slots.hurry_on(strip);
                 }
             }
-            if let Some(result) = bouncing.tick(core, self, around.sharing) {
+            let waits = *bouncing.late() == Late::Wait && bouncing.freezes().is_none();
+            let retry = waits && self.retry_after.is_some_and(|after| bouncing.id.0 > after);
+            if let Some(result) = bouncing.tick(core, self, around.sharing, retry) {
+                if retry && result.is_ok() {
+                    self.retry_after = None;
+                }
                 if result.is_ok()
                     && let Some((track, key, sound)) = bouncing.take_frozen()
                 {
@@ -298,7 +303,12 @@ impl Sounds {
                     }
                 }
                 core.changed.jobs = true;
-                self.was_refused |= *bouncing.late() == Late::Wait && result.is_err();
+                let result = result.map_err(|error| {
+                    if waits && matches!(error, SessionError::Late(_)) {
+                        self.retry_after.get_or_insert(self.next_job);
+                    }
+                    bouncing.report_failure(core, error)
+                });
                 self.finished.push((bouncing.id, result));
             } else {
                 self.bouncing.push_front(bouncing);
@@ -489,17 +499,12 @@ impl Sounds {
             ));
         }
         // It asks only the plug-ins of its track, and never goes on without a sound.
-        let is_freeze = matches!(request.purpose, Purpose::Freeze(_));
-        if !is_freeze {
+        if !matches!(request.purpose, Purpose::Freeze(_)) {
             self.slots.hurry();
         }
         self.next_job += 1;
         let id = JobId(self.next_job);
-        let mut bouncing = Bouncing::new(id, core, self, request);
-        // The owner can be there without the plug-in, so asking again has to work.
-        if !is_freeze && std::mem::take(&mut self.was_refused) {
-            *bouncing.late() = Late::GoOn;
-        }
+        let bouncing = Bouncing::new(id, core, self, request);
         self.bouncing.push_back(bouncing);
         Ok(id)
     }
@@ -603,7 +608,8 @@ impl Sounds {
     }
 
     /// A new alternative is open, with copies of the files of frozen tracks.
-    pub fn go_on_frozen(&mut self, core: &mut Core) {
+    pub fn fork_song(&mut self, core: &mut Core) {
+        self.retry_after = None;
         self.frozen.store_changed(core);
     }
 
@@ -611,7 +617,7 @@ impl Sounds {
     /// the former song has left a controller somewhere of which this one does not know.
     pub fn song_changed(&mut self, core: &mut Core, moved: &BTreeSet<SlotId>) {
         self.renders = Renders::default();
-        self.was_refused = false;
+        self.retry_after = None;
         self.frozen.open(core);
         self.slots.set_frozen(self.frozen.without_plugins());
         self.slots.unset_at_open = unset_slots(core.editor.project());

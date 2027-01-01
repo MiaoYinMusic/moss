@@ -281,4 +281,4 @@ A bounce captures the full mix, including buses, Stereo Out and current solos.
 - Moss skips muted regions in a selection. If all are muted, it asks you to unmute them first. Region export includes covered passages. Bounce in place takes only what you originally heard.
 - If moving a source region away would uncover others, Moss tells you which regions would sound. Tails and region removal never extend other loops. Moss flags silent files and keeps their sources when bouncing in place.
 
-If a new render is still on its way, Moss first asks you to retry later. On retry or when the owner is offline, Moss uses what you hear now and tells you. A bounce set to delete source regions mutes them instead so you keep the originals.
+If a new render is still on its way, Moss first asks you to retry later. On retry or when the owner is offline, Moss uses what you hear now and tells you. Other bounce errors and measurements leave the retry available. A bounce set to delete source regions mutes them instead so you keep the originals.

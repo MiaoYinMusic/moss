@@ -46,6 +46,7 @@ pub(in crate::sounds) struct Bouncing {
     pub id: JobId,
     request: Request,
     snapshot: Snapshot,
+    late: Late,
     since: Instant,
     step: Step,
     done: usize,
@@ -208,7 +209,7 @@ pub(crate) fn remove_old_measurements(project: &Path) {
 
 impl Bouncing {
     pub fn new(id: JobId, core: &Core, sounds: &Sounds, mut request: Request) -> Self {
-        let mut snapshot = Snapshot::new(
+        let snapshot = Snapshot::new(
             core,
             sounds,
             !matches!(request.purpose, Purpose::Export)
@@ -216,9 +217,10 @@ impl Bouncing {
             matches!(request.purpose, Purpose::Place(..) | Purpose::Sample(..)),
         );
         // A measurement changes nothing, and has its remarks.
-        if matches!(request.purpose, Purpose::Measure(_)) {
-            snapshot.late = Late::GoOn;
-        }
+        let late = match request.purpose {
+            Purpose::Measure(_) => Late::GoOn,
+            _ => Late::Wait,
+        };
         // What is left of a sound after ten seconds does not move a meter.
         let tail = match request.purpose {
             Purpose::Measure(_) => 10.,
@@ -251,6 +253,7 @@ impl Bouncing {
             folder: None,
             request,
             snapshot,
+            late,
             since: Instant::now(),
             step: Step::Settling,
             done: 0,
@@ -311,7 +314,7 @@ impl Bouncing {
     }
 
     pub fn late(&mut self) -> &mut Late {
-        &mut self.snapshot.late
+        &mut self.late
     }
 
     pub fn reserved(&self) -> impl Iterator<Item = PathBuf> {
@@ -358,8 +361,9 @@ impl Bouncing {
         core: &mut Core,
         sounds: &Sounds,
         sharing: &Sharing,
-    ) -> Option<Result<BounceResult, String>> {
-        match self.go_on(core, sounds, sharing) {
+        retry: bool,
+    ) -> Option<Result<BounceResult, SessionError>> {
+        match self.go_on(core, sounds, sharing, retry) {
             Ok(false) => None,
             // Another track of the mix is not ready or has failed. It is not in these
             // files, so each of them then ends with its own tail.
@@ -404,15 +408,17 @@ impl Bouncing {
                 }
                 Some(Ok(std::mem::take(&mut self.result)))
             }
-            Err(error) => {
-                let text = self.failure(error);
-                // Nothing has failed for the user. Whoever measures gets the reason.
-                if !matches!(self.request.purpose, Purpose::Measure(_)) {
-                    core.notice(&text);
-                }
-                Some(Err(text))
-            }
+            Err(error) => Some(Err(error)),
         }
+    }
+
+    pub fn report_failure(&self, core: &mut Core, error: SessionError) -> String {
+        let text = self.failure(error);
+        // Nothing has failed for the user. Whoever measures gets the reason.
+        if !matches!(self.request.purpose, Purpose::Measure(_)) {
+            core.notice(&text);
+        }
+        text
     }
 
     /// Drops the mix in front of the stems, see [`Request::is_reference`].
@@ -458,6 +464,7 @@ impl Bouncing {
         core: &mut Core,
         sounds: &Sounds,
         sharing: &Sharing,
+        retry: bool,
     ) -> Result<bool, SessionError> {
         if matches!(self.step, Step::Settling | Step::Checking)
             && let Purpose::Freeze(freeze) = &mut self.request.purpose
@@ -474,7 +481,7 @@ impl Bouncing {
             self.snapshot = Snapshot::new(core, sounds, false, false);
             // It is to be a new one. Another frozen track steers this one with its file.
             self.snapshot.frozen.remove(&freeze.track);
-            self.snapshot.late = Late::Refuse("");
+            self.late = Late::Refuse("");
         }
         let piece = &self.request.pieces[self.done];
         let options = self.request.render;
@@ -514,6 +521,7 @@ impl Bouncing {
                     &mut remarks,
                     !measuring && self.request.pieces.len() > 1,
                     Report {
+                        late: if retry { Late::GoOn } else { self.late },
                         needs_files: matches!(
                             self.request.purpose,
                             Purpose::Sample(..) | Purpose::Freeze(_)
@@ -1160,7 +1168,7 @@ mod tests {
         let mut job = session.sounds.bouncing.pop_front().unwrap();
         assert_eq!(job.request.pieces[0].lead.start, 0);
         job.step = Step::Reading(Vec::new());
-        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing);
+        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing, false);
         assert!(result.unwrap_err().to_string().contains("4 GB"));
         assert!(!path.exists());
     }
@@ -1196,7 +1204,7 @@ mod tests {
         assert!(job.is_measuring_the_end());
         job.stem_samples = Some(2 * 715_827_877);
         job.begin_stems(&session.sounds);
-        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing);
+        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing, false);
         assert!(result.unwrap_err().to_string().contains("4 GB"));
         assert!(!folder.join("Keys.wav").exists());
     }
