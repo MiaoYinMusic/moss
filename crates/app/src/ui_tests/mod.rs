@@ -70,6 +70,7 @@ use crate::timeline::Timeline;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::Snap;
 use crate::timeline::paint::clip_title_bottom;
+use crate::timeline::ruler::Locators;
 use crate::timeline::viewport::Viewport;
 
 struct Rig<'a> {
@@ -1106,6 +1107,144 @@ fn moving_a_cycle_keeps_a_length_changed_during_the_drag(cx: &mut TestAppContext
     r.cx.simulate_mouse_move(to, MouseButton::Left, none);
     r.cx.simulate_mouse_up(to, MouseButton::Left, none);
     assert_eq!(r.cycle(), (BAR, 6 * BAR, true));
+}
+
+#[gpui::test]
+fn a_cycle_thinner_than_a_pixel_is_there_on_every_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let window = rig.cx.window_handle();
+        rig.cx.simulate_window_scale_factor_change(window, scale);
+        rig.cx.run_until_parked();
+        for step in 0..16 {
+            let start = (400 + 17 * step) * BAR / 100;
+            let cycle = Locators {
+                start,
+                end: start + TICKS_PER_QUARTER,
+                is_on: true,
+            };
+            rig.timeline.update(rig.cx, |timeline, cx| {
+                let extent = timeline.extent(cx);
+                timeline.viewport.zoom_at(0., 1e-9, extent);
+                timeline.set_cycle(cycle, cx);
+            });
+            rig.cx.run_until_parked();
+            let strip = rig.timeline(|timeline| timeline.areas.cycle);
+            let is_there = rig.cx.update(|window, _| {
+                window.painted_quads().iter().any(|quad| {
+                    let bounds = quad.bounds.map(|v| px(v.0 / scale));
+                    quad.background.as_solid() == Some(crate::widgets::theme::cycle())
+                        && strip.contains(&bounds.center())
+                        && quad.bounds.size.width.0 >= 1.
+                        && quad.bounds.size.height.0 >= 1.
+                })
+            });
+            assert!(is_there, "at {scale}, step {step}");
+        }
+    }
+}
+
+/// A project with one more track, whose regions have a note of a sixteenth each. They
+/// are `(start, length, note)`, and the note counts from the start of its region.
+fn with_sixteenths(
+    regions: impl Iterator<Item = (Ticks, Ticks, Ticks)>,
+    cx: &mut TestAppContext,
+) -> (Rig<'_>, TrackId) {
+    let parts = support::Rig::without_project("window");
+    let session = Session::with_editor(demo::editor(2, 7), parts.setup()).unwrap();
+    let rig = Rig::with(session, parts, cx);
+    let track = rig.document.update(rig.cx, |w, cx| {
+        let track = w.edit(cx, |e| {
+            let track = e.add_track(TrackKind::Instrument, "Sixteenths", None)?;
+            for (start, length, note) in regions {
+                let clip = e.add_midi_clip(track, start, length, "")?;
+                let clip = e.project().clip(clip).unwrap().clone();
+                let note = moss_project_model::NewNote {
+                    start: clip.source_start + note,
+                    length: BAR / 16,
+                    key: 60,
+                    velocity: 100,
+                    hold: Default::default(),
+                };
+                e.add_notes(clip.source, &[note])?;
+            }
+            Ok(track)
+        });
+        track.unwrap()
+    });
+    (rig, track)
+}
+
+/// The right edges of the notes of this track, and where `ticks` lie, in whole pixels.
+fn notes_and_places(
+    rig: &mut Rig,
+    track: TrackId,
+    scale: f32,
+    points_for_a_bar: f64,
+    ticks: impl Iterator<Item = Ticks>,
+) -> [Vec<f32>; 2] {
+    let window = rig.cx.window_handle();
+    rig.cx.simulate_window_scale_factor_change(window, scale);
+    rig.cx.run_until_parked();
+    rig.timeline.update(rig.cx, |timeline, cx| {
+        let extent = timeline.extent(cx);
+        let factor = timeline.viewport.ticks_per_px() * points_for_a_bar / BAR as f64;
+        timeline.viewport.zoom_at(0., factor, extent);
+        timeline.viewport.pan(0., -1e6, extent);
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+    let (row, ink) = rig.project(|project| {
+        let tracks = project.tracks_in_order();
+        let row = tracks.iter().position(|it| it.id == track).unwrap();
+        let colors = crate::timeline::paint::colors(tracks[row].created, None, false);
+        (row, colors.wave)
+    });
+    let (lane, places) = rig.timeline(|timeline| {
+        let left = timeline.areas.lanes.left();
+        let places = ticks.map(|tick| left + px(timeline.viewport.x_of(tick as f64)));
+        (timeline.lane_bounds(row), places.collect::<Vec<_>>())
+    });
+    rig.cx.update(|window, _| {
+        let quads = window.painted_quads();
+        let notes = quads.iter().filter(|quad| {
+            let bounds = quad.bounds.map(|v| px(v.0 / scale));
+            quad.background.as_solid() == Some(ink) && lane.contains(&bounds.center())
+        });
+        let places = places.iter().map(|&x| window.pixel_snap(x) * scale);
+        [
+            notes.map(|quad| quad.bounds.right().0).collect(),
+            places.map(|x| f32::from(x).round()).collect(),
+        ]
+    })
+}
+
+#[gpui::test]
+fn a_note_at_the_end_of_its_region_is_there_and_not_beside_it(cx: &mut TestAppContext) {
+    // So that they end everywhere between two pixels.
+    let starts = (0..60).map(|i| i * 337 * BAR / 100);
+    let regions = starts
+        .clone()
+        .map(|start| (start, 2 * BAR, 2 * BAR - BAR / 16));
+    let (mut rig, track) = with_sixteenths(regions, cx);
+    for scale in [1., 1.25, 1.5, 2.] {
+        for zoom in [2., 4.] {
+            let ends = starts.clone().map(|start| start + 2 * BAR);
+            let [notes, ends] = notes_and_places(&mut rig, track, scale, zoom, ends);
+            assert_eq!(notes, ends, "at {scale}, {zoom} points for a bar");
+        }
+    }
+}
+
+/// A pixel between two others can be lost, if its edges are no exact numbers.
+#[gpui::test]
+fn each_short_note_of_a_song_is_there_on_every_display(cx: &mut TestAppContext) {
+    let regions = (0..200).map(|i| (i * 2 * BAR, 2 * BAR, 0));
+    let (mut rig, track) = with_sixteenths(regions, cx);
+    for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
+        let [notes, _] = notes_and_places(&mut rig, track, scale, 1.5, std::iter::empty());
+        assert_eq!(notes.len(), 200, "at {scale}");
+    }
 }
 
 #[gpui::test]

@@ -130,6 +130,12 @@ impl MatchLoudness {
         if self.progress() < 1.0 && session.transport().playing {
             return None;
         }
+        // What a hand holds is not in the song yet.
+        let knobs = Effect::Compressor.parameters().iter();
+        let mut knobs = knobs.map(|knob| Automated::Knob(self.slot, knob.id));
+        if knobs.any(|knob| session.is_held(knob)) {
+            return None;
+        }
         Some(self.finish(session))
     }
 
