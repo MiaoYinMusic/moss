@@ -42,14 +42,12 @@ The server has six jobs.
 
 1. Store groups of changes in order and send new ones to people online. On reconnect, send only missing changes.
 2. Store audio files and plug-in settings.
-3. Check the server key when someone creates a project or opens the session list. Check the project key in the invitation when someone joins an existing project. On a standalone server, anyone with the invitation can edit that project.
+3. Check the server key when someone creates a project or opens the session list. Check the project key in the invitation when someone joins an existing project. Anyone with an invitation can edit that project.
 4. Forward room state and temporary information such as cursor positions and recording status.
 5. Synchronize clocks.
 6. Relay call audio without storing it.
 
 Each Mac merges documents and renders audio locally.
-
-The server inside Moss admits guests only while an owner session hosts the project. When the last owner session stops sharing or closes, the server disconnects that project's clients. Its history and files stay on disk, even if the owner's project folder goes to the Trash. Sharing here again reuses the invitation if the port is still available.
 
 **A change gets a number only if everybody can read it.** The server cannot take a change out of a history again, and whoever cannot read one stops there, because leaving it out would make another song of it. So `Log::append` reads each new change as far as `Change::from_bytes` does and refuses one that is damaged. [change_check.rs](../../../crates/sharing/src/change_check.rs) does it on its own, because the server knows nothing of the project model. A test in `project-session` shares songs of all released versions through it, and another one compares both readers with many damaged changes. What somebody has done in an alternative stands behind a change that does nothing. The server reads that, too, or nobody could go on in that alternative. Only whoever shares a song may bring one that has such an alternative already. A format that is newer than the server passes unread. If nobody can read a change all the same, `moss-server --history` finds it and [ends the history before it](../guide/sharing-server-linux.md#if-nobody-can-read-a-change).
 
@@ -63,7 +61,7 @@ The server inside Moss admits guests only while an owner session hosts the proje
 
 On macOS, the server uses ordinary sync for invitations, its log and files when its disk cannot do a full flush. Data can still be in the disk’s cache when the server confirms a write.
 
-While a project is closed, the local server lets nobody into it. So a move soon after it is opened gives collaborators up to 6 seconds to reconnect. If a failed move reopens the local share, Moss gives them the same time. At the move deadline Moss applies collected edits and settles crossed edits before checking whether the copy has caught up. If it is still behind, Moss checks once more before refusing the move.
+A move soon after a project is opened gives collaborators up to 6 seconds to reconnect. If a failed move reopens the local share, Moss gives them the same time. At the move deadline Moss applies collected edits and settles crossed edits before checking whether the copy has caught up. If it is still behind, Moss checks once more before refusing the move.
 
 ## Who is where
 

@@ -39,7 +39,7 @@ pub use clock_correction::ClockCorrection;
 pub use connection::{Address, TlsOptions, UNENCRYPTED};
 pub use history_cut::History;
 pub use moss_sharing_network::Route;
-pub use server::{ClosedProject, HostedProject, ProjectLimits, Server, retire_project};
+pub use server::{ClosedProject, ProjectLimits, Server, retire_project};
 pub use voice_chat::{MAX_PACKET, Spoken, Talker, VoiceConnection, VoiceState};
 
 pub type Id = [u8; 16];
