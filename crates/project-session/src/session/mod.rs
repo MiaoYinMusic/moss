@@ -792,7 +792,7 @@ impl Session {
             alternatives,
             recovery: self.recording.recovery_copy(),
             unconfirmed_audio: self.recording.unconfirmed_audio(),
-            sharing: self.sharing().invite,
+            sharing: self.sharing().invite.clone(),
             not_settled,
             temporary,
             media,

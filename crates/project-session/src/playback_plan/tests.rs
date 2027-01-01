@@ -1625,7 +1625,7 @@ fn a_later_tempo_leaves_the_input_release_of_a_side_chain_print_in_place() {
         .unwrap();
     e.set_side_chain(&[gate], Some(key)).unwrap();
     let file = publish(&mut e, track, &clip);
-    let material = Fake::with_file(file, 100 + 3 * FRAMES_PER_BAR);
+    let material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
     let plan = |e: &Editor| {
         let project = e.project();
         let job = project

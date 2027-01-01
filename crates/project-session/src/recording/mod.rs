@@ -56,7 +56,7 @@ pub use keyboards::Keyboards;
 
 use crate::playback_plan::{Overlay, plan_control};
 use crate::session::{DISK_FULL, STILL_WRITING};
-use crate::state::{Core, key_of};
+use crate::state::{Core, UNFINISHED, key_of};
 use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::{AudioTake, note_of};
 use keyboards::Played;
@@ -190,7 +190,7 @@ enum CallInput {
     #[default]
     Shared,
     /// Opened for the call while the recording input is away. Empty during a buffer size change.
-    Separate(Option<AudioInput>),
+    Separate(Option<Box<AudioInput>>),
 }
 
 impl Talking {
@@ -1348,7 +1348,7 @@ impl Recording {
             && input.is_none()
             && let Some(id) = &talking.device
         {
-            *input = find_input(core, id);
+            *input = find_input(core, id).map(Box::new);
             self.listen_to_talk();
         }
     }
@@ -1717,7 +1717,7 @@ impl Recording {
                 if !lost.id.is_empty() && input.info().id == lost.id {
                     self.use_input(core, input);
                 } else {
-                    talking.input = CallInput::Separate(Some(input));
+                    talking.input = CallInput::Separate(Some(Box::new(input)));
                 }
             }
             let shares_input = talking.shares_input();
@@ -1757,7 +1757,7 @@ impl Recording {
         };
         let input = match &mut talking.input {
             CallInput::Shared => self.input.as_mut(),
-            CallInput::Separate(input) => input.as_mut(),
+            CallInput::Separate(input) => input.as_deref_mut(),
         };
         let Some(input) = input.filter(|input| input.is_connected()) else {
             return;

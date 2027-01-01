@@ -521,10 +521,7 @@ mod tests {
         let (track, clip) = recording(&mut rig, FileHash([42; 32]));
         let quantize = crate::presenters::mixing::quantize(&mut rig, &[clip], 960);
         let flex = edit(&mut rig, track, &[clip], &AudioEvent::ToggleFlex);
-        let expected = match moss_media_files::CANNOT_READ {
-            Some(reason) => reason,
-            None => "is not on this Mac yet",
-        };
+        let expected = moss_media_files::CANNOT_READ.unwrap_or("is not on this Mac yet");
         for why in [quantize.unwrap_err(), flex.unwrap_err()] {
             assert!(why.to_string().contains(expected), "{why}");
         }

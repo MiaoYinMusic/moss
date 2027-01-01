@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use moss_audio_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack, Tail};
 use moss_project_model::{
-    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, Passage, PassageSound, PrintJob,
-    PrintUntil, Printed, Project, Segment, SlotId, Ticks, TrackId, TrackKind,
+    AudioSpan, Automated, Bars, ClipId, Curve, Fit, Passage, PassageSound, PrintJob, PrintUntil,
+    Printed, Project, Segment, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use super::{

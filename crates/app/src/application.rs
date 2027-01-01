@@ -88,9 +88,11 @@ pub struct Application {
 
 impl Global for Application {}
 
+type AfterSaveAs = Box<dyn FnOnce(&mut App)>;
+
 #[derive(Default)]
 struct SavingAs {
-    after: Option<Box<dyn FnOnce(&mut App)>>,
+    after: Option<AfterSaveAs>,
 }
 
 enum PendingOpen {
