@@ -223,6 +223,7 @@ impl ZoneView {
     pub(super) fn label(&self) -> String {
         match self.state {
             FileState::Ready | FileState::Unsupported(_) => self.name.clone(),
+            FileState::Damaged => t!("Damaged").into(),
             _ => t!("Waiting").into(),
         }
     }

@@ -402,6 +402,12 @@ impl Panel {
             } else {
                 tip
             };
+            let tip = if s.state == FileState::Damaged {
+                let why = t!("The audio file is damaged. Restore a complete copy.");
+                format!("{tip}\n{why}")
+            } else {
+                tip
+            };
             let zone = s.id;
             body = body.child(
                 area(45. + (i - first) as f32 * 81., 327., 76., 36.).child(

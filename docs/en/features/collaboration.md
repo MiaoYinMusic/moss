@@ -33,7 +33,7 @@ Solo, take auditions, headphone volume, audio device and record enable affect on
 
 ## While you wait for a new sound
 
-If the instrument can run locally, you can hear it directly. Otherwise Moss plays the previous render and shows Older sound before the region name. With no earlier version, Moss shows Waiting for sound and the region stays silent. If part of the effects chain is missing, you hear the sound without that part, marked Without effects. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
+If the instrument can run locally, you can hear it directly. Otherwise Moss plays the previous render and shows Older sound before the region name. If there is no earlier version, the region stays silent and shows Waiting for sound while the file is on its way. If a region has to play a damaged recording or render, it shows Damaged sound. Restore a complete copy. If part of the effects chain is missing, you hear the sound without that part, marked Without effects. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
 
 When the owner is offline, a collaborator with the same plug-in version can render for them. Ownership stays the same. Third-party plug-ins on buses and Stereo Out require a local installation.
 

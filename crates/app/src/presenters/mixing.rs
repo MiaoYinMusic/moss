@@ -791,6 +791,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
             Some(RegionSound::UpToDate) => t!("Up to date"),
             Some(RegionSound::Older) => t!("Older"),
             Some(RegionSound::Pinned) => t!("Pinned"),
+            Some(RegionSound::Damaged) => t!("Damaged"),
             // Where Moss reads no audio files, no waiting helps.
             Some(RegionSound::Loading) => match moss_media_files::CANNOT_READ {
                 Some(_) => t!("Can't be read yet"),

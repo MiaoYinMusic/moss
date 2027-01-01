@@ -122,6 +122,8 @@ pub enum SoundMark {
     Waiting,
     /// Nothing is heard, for this reason. Its file may be here.
     Unsupported(&'static str),
+    /// A file needed by this region must be restored.
+    Damaged,
     /// The sound from before the last changes plays.
     Older,
     /// Effects of somebody else are not in it yet.
@@ -140,6 +142,7 @@ impl SoundMark {
         match self {
             Self::Waiting => t!("Waiting for sound · "),
             Self::Unsupported(_) => t!("Can't be read yet · "),
+            Self::Damaged => t!("Damaged sound · "),
             Self::Older => t!("Older sound · "),
             Self::WithoutEffects => t!("Without effects · "),
         }
@@ -1138,6 +1141,7 @@ impl Workspace {
         match sound? {
             RegionSound::UpToDate | RegionSound::Pinned => None,
             RegionSound::Older => Some(SoundMark::Older),
+            RegionSound::Damaged => Some(SoundMark::Damaged),
             RegionSound::Loading => Some(SoundMark::SILENT),
             // My own track without an instrument is silent, as in Logic.
             RegionSound::NoSound => self
@@ -1156,6 +1160,9 @@ impl Workspace {
                 computer = computer!()
             ),
             SoundMark::Unsupported(reason) => moss_ui_kit::words::text("", reason).to_owned(),
+            SoundMark::Damaged => {
+                t!("The audio file is damaged. Restore a complete copy.").to_owned()
+            }
             SoundMark::Older => {
                 t!("You hear it as it was before the last changes. The new sound follows.")
                     .to_owned()

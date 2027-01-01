@@ -23,6 +23,7 @@ const FRAMES_PER_BAR: u64 = 96_000;
 struct Fake {
     files: HashMap<FileHash, Arc<[f32]>>,
     stretched: HashMap<FileHash, Samples>,
+    damaged: HashSet<FileHash>,
     live: HashSet<TrackId>,
     /// On the disk, and not loaded.
     here: HashSet<FileHash>,
@@ -63,9 +64,12 @@ impl Material for Fake {
     }
 
     fn file_state(&self, file: FileHash) -> FileState {
-        match self.files.contains_key(&file) {
-            true => FileState::Ready,
-            false => FileState::Missing,
+        if self.files.contains_key(&file) {
+            FileState::Ready
+        } else if self.damaged.contains(&file) {
+            FileState::Damaged
+        } else {
+            FileState::Missing
         }
     }
 
@@ -371,6 +375,29 @@ fn a_new_note_makes_the_file_older() {
     assert_eq!(sound, RegionSound::Older);
     let played = plan(&mut Planner::default(), &editor, &material);
     assert_eq!(played.tracks[0].clips.len(), 1, "better than silence");
+}
+
+#[test]
+fn a_damaged_render_only_marks_a_region_when_no_older_sound_plays() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let older = publish(&mut editor, track, &clip);
+    add_note(&mut editor, &clip, 64);
+    let damaged = publish_as(&mut editor, track, &clip, file(2));
+    let mut material = Fake::default();
+    material.here.insert(damaged);
+    material.damaged.insert(damaged);
+    let sound = |material: &Fake| region_sound(editor.project(), material, &clip, None);
+    assert_eq!(sound(&material), RegionSound::Damaged);
+    let range = clip.start..clip.repeats_until;
+    let versions = awaited(editor.project(), &material, &clip, &range);
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].file, damaged);
+
+    material.add(older, 100 + 3 * FRAMES_PER_BAR);
+    assert_eq!(sound(&material), RegionSound::Older);
+    material.add(damaged, 100 + 3 * FRAMES_PER_BAR);
+    assert_eq!(sound(&material), RegionSound::UpToDate);
 }
 
 #[test]

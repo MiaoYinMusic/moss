@@ -1954,6 +1954,9 @@ msgstr "直流滤波"
 msgid "Damaged"
 msgstr "已损坏"
 
+msgid "Damaged sound · "
+msgstr "声音已损坏 · "
+
 msgid "Damping"
 msgstr "阻尼"
 
