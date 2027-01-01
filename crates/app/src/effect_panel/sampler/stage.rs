@@ -177,10 +177,10 @@ fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
     let is_slicing = panel.value(MODE, cx) == SLICE;
     let (all, chosen) = listed(&panel.data, is_slicing, view.turn_of.unwrap_or(view.id));
     let names = names(&all);
-    let now = if view.turn_of.is_some() && &*names[chosen] == all[chosen].name.as_str() {
-        view.name.clone().into()
-    } else {
-        names[chosen].clone()
+    // Another recording of a round robin can be open, and the list has only the first one.
+    let now = match view.name == all[chosen].name {
+        true => names[chosen].clone(),
+        false => view.name.clone().into(),
     };
     let ids: Vec<_> = all.iter().map(|view| view.id).collect();
     let (n, count) = (chosen + 1, all.len());

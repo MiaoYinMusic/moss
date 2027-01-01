@@ -1299,6 +1299,36 @@ fn play_sounds_as_long_as_it_is_held(cx: &mut TestAppContext) {
     }
 }
 
+/// The waveform is that of the recording, and so is the name beside it.
+#[gpui::test]
+fn the_field_names_the_recording_that_is_open(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        for zone in [2, 3] {
+            data.zones[zone].name = "Snare".into();
+        }
+        data.turns[0].name = "Snare Rim".into();
+        data.turns[1].name = "Snare".into();
+    });
+    let said = |stand: &Stand, chosen, cx: &mut VisualTestContext| {
+        let chosen = Some(chosen);
+        stand.show(
+            cx,
+            Open {
+                chosen,
+                ..second(None)
+            },
+        );
+        homes::said(cx)
+    };
+    let key = parts::notes::key_name(stand.data.zones[2].zone.root);
+    let first = format!("Snare  {key}");
+    assert!(said(&stand, 3, cx).contains(&first));
+    let turn = said(&stand, 10, cx);
+    assert!(turn.contains("Snare Rim") && !turn.contains(&first));
+    assert!(said(&stand, 11, cx).contains(&first));
+}
+
 #[gpui::test]
 fn without_a_sample_one_can_add_one(cx: &mut TestAppContext) {
     for layout in SIZES {
