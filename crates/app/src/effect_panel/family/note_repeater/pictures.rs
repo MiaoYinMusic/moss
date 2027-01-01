@@ -309,7 +309,7 @@ fn word_at(x: f32, y: f32, width: f32, word: String, bright: bool) -> (Frame, Di
     ((x, y - 8., width, 16.), text)
 }
 
-fn room_for(word: &str) -> f32 {
+pub(super) fn room_for(word: &str) -> f32 {
     // The axis needs room for CJK glyphs as well as for dotted bar and beat numbers.
     1.05 * word
         .chars()

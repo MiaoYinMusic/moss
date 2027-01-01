@@ -941,6 +941,25 @@ fn in_other_meters_an_echo_stands_at_its_part_of_the_beat(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_spacing_measures_use_the_tempo_of_the_song(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.bench.bpm = 60.;
+    desk.set(&[(INTERVAL, 1.), (REPEATS, 2.)]);
+    desk.rest();
+    let knob = desk.cx.debug_bounds("knob-4353").unwrap().center();
+    desk.cx
+        .simulate_mouse_down(knob, MouseButton::Left, Modifiers::none());
+    desk.paint();
+    let width = desk.with_shown(|own, shown| {
+        let row = own.row(own.state(shown.is_on));
+        let plot = own.plot(row, shown.scale("beats"));
+        let (frame, _) = &pictures::measure_words(row, plot, shown)[0];
+        frame.2
+    });
+    assert_eq!(width, pictures::room_for("1000 ms"));
+}
+
+#[gpui::test]
 fn every_number_and_grip_shows_whose_hand_it_is_in(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     desk.set(&[(PITCH, 3.)]);
@@ -1025,6 +1044,23 @@ fn the_grips_stay_under_the_hand_while_other_keys_are_played(cx: &mut TestAppCon
     desk.play_to(2.6);
     assert_eq!(desk.own(|own| own.state(true)), State::Playing);
     assert_ne!(places(&mut desk)[1], before[1]);
+}
+
+#[gpui::test]
+fn a_strike_waiting_for_the_hand_stays_in_its_song(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let ratio = desk.cx.debug_bounds("velocity-ratio").unwrap().center();
+    desk.cx
+        .simulate_mouse_down(ratio, MouseButton::Left, Modifiers::none());
+    desk.bench.notes.push(held(64, 0.5, 2.));
+    desk.play_to(0.6);
+    assert_eq!(desk.own(|own| own.waiting.map(|note| note.key)), Some(64));
+
+    desk.panels
+        .update(desk.cx, |panels, cx| panels.song_changed(cx));
+    desk.bench = Bench::new(EFFECT, &[]);
+    desk.hear();
+    assert!(desk.own(|own| own.waiting.is_none() && own.played.is_none()));
 }
 
 #[test]

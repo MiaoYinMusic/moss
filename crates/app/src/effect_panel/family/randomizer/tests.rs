@@ -239,6 +239,21 @@ fn the_time_scale_keeps_an_exact_boundary() {
     assert_eq!(time_scale(1200, 30.), 4000.);
 }
 
+#[gpui::test]
+fn the_time_scale_keeps_a_note_played_with_a_longer_delay(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(DELAY, 960.), (SEED, 283.)]);
+    desk.bench.song = Some(MidiChain::alone(EFFECT, &desk.bench.values));
+    desk.bench.notes.push(held(60, 0., 1.));
+    desk.play_to(2.);
+    desk.set(&[(DELAY, 0.)]);
+    desk.with_shown(|own, shown| {
+        let played = own.throws(own.state(shown.is_on));
+        assert_eq!(played[0].out.unwrap().delay, 480 * TICKS_PER_SHOWN_TICK);
+        assert_eq!(own.scales(shown)[0], (TIME_SCALE, 250.));
+    });
+}
+
 #[test]
 fn each_note_has_its_own_answer() {
     let mut bench = Bench::new(EFFECT, &[]);
@@ -645,6 +660,19 @@ fn delays_that_overtake_each_other_keep_their_notes() {
     own.hear(&bench.news(), Open::default());
     assert_eq!(own.state(true), State::LastPlayed);
     assert_eq!(own.keys(State::LastPlayed), (48..64).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_note_delayed_by_more_than_a_beat_is_shown_as_played() {
+    let mut bench = Bench::new(EFFECT, &[(DELAY, 960.), (TIMING, 60.), (SEED, 57.)]);
+    let out = answer(&mut bench, held(60, 0., 2.)).unwrap();
+    assert_eq!(out.delay, 1153 * TICKS_PER_SHOWN_TICK);
+
+    let mut own = Randomizer::default();
+    own.hear(&bench.news(), Open::default());
+    bench.play_to(1.5);
+    own.hear(&bench.news(), Open::default());
+    assert_eq!(own.throws(State::Playing)[0].out, Some(out));
 }
 
 #[gpui::test]

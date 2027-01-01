@@ -10,7 +10,6 @@ use moss_project_model::{
 use std::cell::Cell;
 use std::time::Instant;
 
-const BPM: f64 = 120.;
 /// The song ends here.
 const END: Ticks = 64 * TICKS_PER_WHOLE;
 
@@ -19,6 +18,7 @@ pub(in crate::effect_panel::family) struct Bench {
     effect: MidiEffect,
     pub values: BTreeMap<u16, f64>,
     pub beat: f64,
+    pub bpm: f64,
     pub is_playing: bool,
     /// What the song plays into it.
     pub notes: Vec<PlayNote>,
@@ -186,6 +186,7 @@ impl Bench {
             effect,
             values,
             beat: 0.,
+            bpm: 120.,
             is_playing: false,
             notes: Vec::new(),
             keys: Vec::new(),
@@ -259,7 +260,7 @@ impl Bench {
             meters: Meters::default(),
             song: Song {
                 beat: self.beat,
-                bpm: BPM,
+                bpm: self.bpm,
                 rate: 48_000.,
                 is_playing: self.is_playing,
             },
