@@ -362,6 +362,7 @@ fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
         Face::Fx(Effect::Delay),
         Face::Fx(Effect::Reverb),
         Face::Fx(Effect::Compressor),
+        Face::Fx(Effect::Eq),
         Face::Instrument(Instrument::Drums),
         Face::Midi(MidiEffect::Arpeggiator),
         Face::Midi(MidiEffect::Chord),

@@ -143,8 +143,20 @@ impl Ask for Bench {
         slices.into_iter().map(placed).collect()
     }
 
+    fn output(&self, into: &mut [f32]) -> usize {
+        self.controls.recent(into)
+    }
+
+    fn input(&self, into: &mut [f32]) -> usize {
+        self.controls.recent_input(into)
+    }
+
     fn pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
         self.controls.recent_pair(left, right)
+    }
+
+    fn bands(&self) -> Option<[(f32, f32); 8]> {
+        Some(self.controls.bands())
     }
 
     fn latency(&self) -> u32 {

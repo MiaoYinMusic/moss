@@ -45,7 +45,7 @@ impl Render for Picture {
 
 fn picture(cx: &mut TestAppContext) -> (Entity<Parameters>, Rc<Cell<f64>>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let p = cx.new(|cx| Parameters::new(PLACES, None, cx));
+        let p = cx.new(|cx| Parameters::new(PLACES, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         Picture(p, Rc::default())
     });

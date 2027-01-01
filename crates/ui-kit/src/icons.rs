@@ -108,6 +108,19 @@ icons! {
     UpDown = r##"<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>"##;
     Return = r##"<path d="M20 5v10H4l5-5M4 15l5 5"/>"##;
     OneWay = r##"<path d="M4 12h16M16.8 8.8L20 12l-3.2 3.2"/>"##;
+    // The EQ signs fit a 26 by 16 field at the centre of the square.
+    EqBell = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M1 12H5C11 12 8 2 13 2S15 12 21 12H25"/>"##;
+    EqLowShelf = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M1 3H8C14 3 12 11 18 11H25"/>"##;
+    EqHighShelf = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M1 11H8C14 11 12 3 18 3H25"/>"##;
+    EqLowCut = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M2 14L8 5Q10 2 14 2H25"/>"##;
+    EqHighCut = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M1 2H12Q16 2 18 5L24 14"/>"##;
+    EqNotch = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M1 2H7Q10 2 13 14Q16 2 19 2H25"/>"##;
+    EqTilt = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M1 13L25 2"/>"##;
+    EqStereo = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M12 7a5 5 0 1 0 0 .1M24 7a5 5 0 1 0 0 .1"/>"##;
+    EqLeft = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M12 7a5 5 0 1 0 0 .1M16 7H24"/>"##;
+    EqRight = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M24 7a5 5 0 1 0 0 .1M2 7H10"/>"##;
+    EqMid = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M13 1V14M2 7H9M17 7H24"/>"##;
+    EqSide = r##"<path transform="scale(.923077) translate(0 5)" stroke-width="1.65" d="M2 1V14M24 1V14M7 7H19"/>"##;
     Headphones = r##"<path d="M3 17v-6a9 9 0 0 1 18 0v6M3 14q0-2 4-2v8q-4 0-4-2zM21 14q0-2-4-2v8q4 0 4-2z"/>"##;
     Close = r##"<path stroke-width="2" d="M7 7l10 10M17 7L7 17"/>"##;
     Search = r##"<path stroke-width="2" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6"/>"##;

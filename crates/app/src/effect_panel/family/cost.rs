@@ -51,6 +51,7 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "delay" => delay::cost::delay("Lead Dotted"),
         "delay-dense" => delay::cost::delay(delay::DENSE_PRESET),
         "drums" => drums::cost::drums(),
+        "eq" => eq::cost::measure::case(),
         _ => return None,
     };
     let renderer = gpui_platform::current_headless_renderer();

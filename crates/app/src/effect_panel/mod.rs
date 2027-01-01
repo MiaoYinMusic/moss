@@ -67,7 +67,6 @@ impl PartialEq for ZoneView {
 mod drawing;
 mod drums;
 mod dynamics;
-mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
@@ -115,7 +114,6 @@ use family::{Family, Layout};
 pub use hands::Hands;
 use paint::Monitor;
 use parts::look;
-use spectrum::SpectrumView;
 use widgets::parameters::{Edit, Note, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
 
@@ -283,6 +281,15 @@ pub enum PanelEvent {
     MatchLoudness {
         slot: u128,
     },
+    /// An EQ plays its chosen band alone now.
+    Solo {
+        slot: u128,
+    },
+    /// An EQ listens to a band's detector to set its Threshold.
+    SetThreshold {
+        slot: u128,
+        band: u16,
+    },
     /// It gives that up, or its message has been read.
     StopListening {
         slot: u128,
@@ -405,8 +412,10 @@ impl Panels {
         let left = left.map(|(_, left)| left).unwrap_or_default();
         let panel = cx.new(|cx| Panel::new(data, left, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
-            if let PanelEvent::Close { slot } = *event {
-                this.close(slot, cx);
+            match *event {
+                PanelEvent::Close { slot } => this.close(slot, cx),
+                PanelEvent::Solo { slot } => this.end_solo_besides(slot, cx),
+                _ => {}
             }
             cx.emit(event.clone());
         })
@@ -592,6 +601,9 @@ impl Panels {
                 p.let_go(false, cx);
                 p.close_card(false, cx);
                 p.stop_waiting(cx);
+                if std::mem::take(&mut p.solo) {
+                    cx.notify();
+                }
             });
         }
     }
@@ -725,6 +737,25 @@ impl Panels {
         }
     }
 
+    /// Of two bands of two devices, one behind the other, often nothing would be left.
+    fn end_solo_besides(&self, slot: u128, cx: &mut App) {
+        for f in self.stack.iter().filter(|f| f.slot != slot) {
+            f.panel.update(cx, |p, cx| {
+                if std::mem::take(&mut p.solo) {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// The window that asks to hear a band alone, even behind other windows.
+    pub fn solo_bands(&self, cx: &App) -> BTreeMap<u128, u16> {
+        self.stack
+            .iter()
+            .filter_map(|f| Some((f.slot, family::eq::alone(f.panel.read(cx), cx)?)))
+            .collect()
+    }
+
     /// What a Sampler does just now for its window. `None` when that has ended.
     pub fn set_running(&self, slot: u128, running: Option<Running>, cx: &mut App) {
         if let Some(f) = self.get(slot) {
@@ -760,25 +791,6 @@ impl Panels {
             panel.update(cx, |p, cx| p.hear(view(slot), cx));
         }
     }
-
-    /// A snapshot of the most recent output, oldest sample first.
-    pub fn set_sound(&mut self, slot: u128, sound: &[f32], sample_rate: f64, cx: &mut App) {
-        if let Some(f) = self.get(slot)
-            && f.effect == Face::Fx(Effect::Eq)
-        {
-            f.panel.update(cx, |p, cx| {
-                if (8000.0..=384000.).contains(&sample_rate) && sample_rate != p.rate {
-                    p.rate = sample_rate;
-                    p.changed(cx);
-                }
-                if let Some(spectrum) = &p.spectrum {
-                    spectrum.update(cx, |s, cx| {
-                        s.update(sound, p.rate, std::time::Instant::now(), cx)
-                    });
-                }
-            });
-        }
-    }
 }
 
 /// Which of these windows, the front one last, get a new picture now: the front one, and of those
@@ -804,12 +816,11 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
         Face::Instrument(Instrument::Drums)
-        | Face::Fx(Effect::Compressor | Effect::Reverb | Effect::Delay) => {
+        | Face::Fx(Effect::Eq | Effect::Compressor | Effect::Reverb | Effect::Delay) => {
             unreachable!("its family has the size")
         }
     };
@@ -954,7 +965,6 @@ impl Render for Panels {
 struct Panel {
     data: PanelData,
     preview: Option<SamplePreview>,
-    rate: f64,
     parameters: Entity<Parameters>,
     /// Those of `Family::own`.
     numbers: Option<Entity<Parameters>>,
@@ -972,10 +982,6 @@ struct Panel {
     /// Title controls and width as drawn by this cached view.
     title_frames: Vec<Rect>,
     title_width: Pixels,
-    spectrum: Option<Entity<SpectrumView>>,
-    curves: eq::Curves,
-    /// The band of an EQ whose other knobs are shown, from 0 on.
-    band: usize,
 
     selection: Selection,
     wave: wave::Open,
@@ -998,6 +1004,8 @@ struct Panel {
     /// Why the last press did nothing.
     refused: Option<&'static str>,
     listening: Option<Listening>,
+    /// Whether this window wants to hear its chosen EQ band alone.
+    solo: bool,
     running: Option<Running>,
     layers: parts::over::Layers,
 }
@@ -1052,12 +1060,7 @@ impl Panel {
             alive,
         } = left;
         let parameters = cx.new(|cx| {
-            let mut p = Parameters::new(
-                data.effect.parameters(),
-                (family.is_none() && data.effect == Face::Fx(Effect::Eq))
-                    .then_some(eq::choice_position),
-                cx,
-            );
+            let mut p = Parameters::new(data.effect.parameters(), cx);
             if matches!(data.effect, Face::Midi(_)) {
                 // The song keeps no fractions of them.
                 p.set_whole();
@@ -1094,8 +1097,6 @@ impl Panel {
             }
             _ => None,
         };
-        let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
-            .then(|| cx.new(|_| SpectrumView::default()));
         let is_whole = matches!(data.effect, Face::Midi(_));
         let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
         let (draw, picture): (library::Draw, _) = match family {
@@ -1146,7 +1147,7 @@ impl Panel {
         });
         let amounts = rings.is_some().then(|| {
             let amounts = cx.new(|cx| {
-                let mut p = Parameters::new(wave::amounts(), None, cx);
+                let mut p = Parameters::new(wave::amounts(), cx);
                 p.sync(&wave::amounts_of(&data.wave), &data.automated);
                 p
             });
@@ -1163,15 +1164,9 @@ impl Panel {
             .detach();
             amounts
         });
-        let rate = 48000.;
-        let mut curves = eq::Curves::default();
-        if spectrum.is_some() {
-            curves.update(parameters.read(cx).values(), rate);
-        }
         let panel = Self {
             data,
             preview: None,
-            rate,
             monitor,
             family,
             open,
@@ -1181,9 +1176,6 @@ impl Panel {
             is_watching: false,
             title_frames: Vec::new(),
             title_width: px(0.),
-            spectrum,
-            curves,
-            band: 2,
             parameters,
             numbers,
             selection: Selection::default(),
@@ -1203,6 +1195,7 @@ impl Panel {
             menu: None,
             refused: None,
             listening: None,
+            solo: false,
             running: None,
             layers: parts::over::Layers::new(cx),
         };
@@ -1345,6 +1338,14 @@ impl Panel {
         if (open.page, open.chosen) != (self.open.page, self.open.chosen) {
             self.close_card(true, cx);
         }
+        if self.data.effect == Face::Fx(Effect::Eq)
+            && self.listening.is_some()
+            && family::eq::chosen(open) != family::eq::chosen(self.open)
+        {
+            cx.emit(PanelEvent::StopListening {
+                slot: self.data.slot,
+            });
+        }
         self.open = open;
         self.follow_family(cx);
         self.check_waiting(cx);
@@ -1416,15 +1417,6 @@ impl Panel {
             .when_some(self.monitor.clone(), |d, m| {
                 d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
             })
-            .when_some(self.spectrum.clone(), |d, s| {
-                d.child(area(10., 69., 720., 162.).bg(theme::lcd()).rounded(px(6.)))
-                    .child(
-                        eq::plot_area()
-                            .debug_selector(|| "spectrum".into())
-                            .bg(theme::lcd())
-                            .child(s.cached(full)),
-                    )
-            })
     }
 
     /// What lies above the controls.
@@ -1443,6 +1435,9 @@ impl Panel {
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
         self.sync_amounts(&mut data, cx);
+        if data.bypassed {
+            self.solo = false;
+        }
         // Whatever has ended the trial also ends the wait for the one chosen after it.
         let is_over = self.data.is_tried && !data.is_tried;
         self.loading
@@ -1471,10 +1466,6 @@ impl Panel {
             {
                 cx.emit(PanelEvent::edit(self.data.slot, edit));
             }
-        }
-        if self.data.effect == Face::Fx(Effect::Eq) {
-            self.curves
-                .update(self.parameters.read(cx).values(), self.rate);
         }
         self.check_gesture(cx);
         self.follow_power(cx);

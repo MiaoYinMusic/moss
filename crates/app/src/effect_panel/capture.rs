@@ -43,7 +43,7 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 13] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 14] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
@@ -55,6 +55,7 @@ const FAMILIES: [&[(&str, FamilyCapture)]; 13] = [
     family::arpeggiator::captures::ROWS,
     family::chord::captures::ROWS,
     family::delay::captures::ROWS,
+    family::eq::captures::ROWS,
     family::reverb::captures::ROWS,
     sampler::captures::ROWS,
 ];
@@ -105,8 +106,9 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
     };
     let family = families().find_map(|&(name, family)| (name == show).then_some(family));
     let named = |effect: &Effect| show == format!("effect-{}", effect.name().to_lowercase());
-    // A new window has the name of the old one that it will replace.
-    let effect = (Effect::ALL.iter().copied()).find(|effect| family.is_none() && named(effect));
+    let effect = Effect::ALL.iter().copied().find(|effect| {
+        family.is_none() && Family::of(Face::Fx(*effect)).is_none() && named(effect)
+    });
     let extent = family
         .map(|family| family.layout.extent())
         .or_else(|| effect.map(|effect| dimensions(Face::Fx(effect))))
@@ -367,23 +369,8 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
     Ok(sound)
 }
 
-pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
+fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
     let mut panels = Panels::default();
-    let values = match effect {
-        Effect::Eq => BTreeMap::from([
-            (100, 1.),
-            (101, 57.),
-            (202, 5.),
-            (302, -5.),
-            (403, 2.),
-            (502, 7.),
-            (602, -4.),
-            (702, 4.),
-            (800, 1.),
-        ]),
-        _ => BTreeMap::new(),
-    };
-    let automated = BTreeSet::from([if effect == Effect::Eq { 502 } else { 2 }]);
     panels.open(
         PanelData {
             slot: 1,
@@ -393,8 +380,8 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             track: "Glass Piano".into(),
             side_chain: None,
             bypassed: false,
-            values,
-            automated,
+            values: BTreeMap::new(),
+            automated: BTreeSet::from([2]),
             sound: Sound::default(),
             is_tried: false,
             fitted: Vec::new(),
@@ -403,9 +390,6 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
         cx,
     );
     readings(&mut panels, cx);
-    if effect == Effect::Eq {
-        panels.set_sound(1, &example_sound(), 48000., cx);
-    }
     panels
 }
 
@@ -427,19 +411,6 @@ pub(super) fn readings(panels: &mut Panels, cx: &mut App) {
     for slot in panels.listening(cx) {
         panels.hear(slot, &news, cx);
     }
-}
-
-fn example_sound() -> Vec<f32> {
-    (0..4096)
-        .map(|i| {
-            (1..=48)
-                .map(|k| {
-                    (std::f32::consts::TAU * 110. * k as f32 * i as f32 / 48000.).sin() * 0.32
-                        / k as f32
-                })
-                .sum()
-        })
-        .collect()
 }
 
 #[cfg(test)]

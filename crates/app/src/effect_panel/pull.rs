@@ -183,7 +183,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (picture, cx) = cx.add_window_view(|_, cx| {
-            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), None, cx));
+            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), cx));
             cx.observe(&params, |_, _, cx| cx.notify()).detach();
             Picture { params, scale: 20. }
         });
