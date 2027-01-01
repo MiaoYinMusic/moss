@@ -700,6 +700,31 @@ fn a_strike_stays_as_it_was_played_when_a_knob_turns(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_fixed_velocity_strike_keeps_its_bar_and_readout_when_fixed_turns_before_the_picture(
+    cx: &mut TestAppContext,
+) {
+    let mut desk = open(cx);
+    desk.set(&[(FIXED, 32.)]);
+    play(&mut desk, 60, 84, 0., 1.);
+    desk.bench.play_to(0.5);
+    desk.set(&[(FIXED, 90.)]);
+
+    desk.with_shown(|own, shown| {
+        assert_eq!(shown.heard[&FIXED], 90.);
+        let [pair] = own.pairs(State::Playing) else {
+            panic!("expected one bar");
+        };
+        assert_eq!(pair.output, 32);
+        assert_eq!(
+            pictures::output_bar(KEPT - 1, *pair).1,
+            pictures::velocity_y(32)
+        );
+    });
+    let words = homes::said(desk.cx);
+    assert!(words.contains("84 → 32"), "{words}");
+}
+
+#[gpui::test]
 fn the_curve_is_made_anew_only_for_a_key_that_differs(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     desk.set(&[(HIGH, 72.)]);
