@@ -3,15 +3,16 @@
 use super::bench::{Bench, RATE};
 use super::*;
 use family::Open;
-use family::cost::{Case, Heard, PACE};
+use family::cost::{Case, Heard, PACE, Setup};
 
 pub(in crate::effect_panel) fn compressor() -> Case {
     Case {
         face: Face::Fx(Effect::Compressor),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (0, -24., 12.),
-        heard: |sound| Box::new(Bench::new(Effect::Compressor, &sound.knobs)),
+        setup: Setup::Number((0, -24., 12.), |sound| {
+            Box::new(Bench::new(Effect::Compressor, &sound.knobs))
+        }),
     }
 }
 

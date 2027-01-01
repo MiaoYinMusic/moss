@@ -11,11 +11,11 @@ use parts::Frame;
 use parts::look::{Ring::*, Slot, knob_row_behind, named_knob_row};
 use parts::pages::{Pages, pages};
 
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-mod bench;
 #[cfg(feature = "capture")]
 pub(super) mod captures;
 mod controls;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 mod cuts;
 #[cfg(test)]
 mod cuts_tests;
@@ -37,9 +37,6 @@ mod wave;
 #[cfg(test)]
 mod wave_tests;
 mod zoom;
-
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use bench::measure;
 
 const LARGE: Layout = Layout::LARGE;
 const LOW: Layout = Layout::LOW;

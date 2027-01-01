@@ -176,7 +176,7 @@ pub(super) fn open(chosen: u128) -> Open {
 }
 
 /// Ten minutes of sound with a loop of nine, such as a whole performance.
-#[cfg(feature = "offscreen")]
+#[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(super) fn minutes(data: &mut PanelData) {
     static LONG: LazyLock<Sound> = LazyLock::new(|| {
         sound(600., |t, noise| {

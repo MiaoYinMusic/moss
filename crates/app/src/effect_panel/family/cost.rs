@@ -1,5 +1,5 @@
 //! What the window of one of Moss's own devices costs: how many pictures it asks for while it
-//! rests, while a song plays and while a hand pulls one of its numbers, and how long they take. It
+//! rests, while a song plays and while a hand pulls a control, and how long they take. It
 //! needs `--release --features offscreen,capture`.
 
 use super::*;
@@ -21,9 +21,17 @@ pub(in crate::effect_panel) struct Case {
     pub face: Face,
     pub open: Open,
     pub sound: Sound,
+    pub setup: Setup,
+}
+
+pub(in crate::effect_panel) enum Setup {
     /// The number that the hand pulls, where it begins, and how far it goes to both sides.
-    pub pulled: (u16, f64, f64),
-    pub heard: fn(&Sound) -> Box<dyn Heard>,
+    Number((u16, f64, f64), fn(&Sound) -> Box<dyn Heard>),
+    Window {
+        family: &'static Family,
+        fill: fn(&mut PanelData),
+        heard: Box<dyn Fn() -> Box<dyn Heard>>,
+    },
 }
 
 /// What the windows hear while they are measured.
@@ -32,6 +40,16 @@ pub(in crate::effect_panel) trait Heard {
     fn play(&mut self);
     /// This number is in a hand.
     fn pull(&mut self, _id: u16, _value: f64) {}
+    fn in_window(
+        &mut self,
+        _n: usize,
+        _way: f64,
+        _is_pulled: bool,
+        _panels: &Entity<Panels>,
+        _w: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
     fn tell(&self, hear: &mut dyn FnMut(&News));
 }
 
@@ -42,6 +60,8 @@ enum Now {
     IsPulled,
 }
 
+const ROWS: [Now; 3] = [Now::Rests, Now::Plays, Now::IsPulled];
+
 /// `None` if nobody measures a window of this name.
 pub(crate) fn measure(show: &str) -> Option<ExitCode> {
     let case = match show {
@@ -51,29 +71,46 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "delay" => delay::cost::delay("Lead Dotted"),
         "delay-dense" => delay::cost::delay("Guitar Ambient"),
         "drums" => drums::cost::drums(),
-        _ => return None,
+        "sampler-moves" => {
+            let cases = sampler::cost::moving().map(|(name, case)| (Some(name), case));
+            return Some(run(cases, &[1], &[Now::IsPulled]));
+        }
+        _ => return Some(run([(None, sampler::cost::case(show)?)], &[1], &ROWS)),
     };
+    Some(run([(None, case)], &[1, 10], &ROWS))
+}
+
+fn run(
+    cases: impl IntoIterator<Item = (Option<&'static str>, Case)>,
+    counts: &[u128],
+    rows: &[Now],
+) -> ExitCode {
     let renderer = gpui_platform::current_headless_renderer();
     let Ok(Some(renderer)) = renderer else {
         eprintln!("This computer cannot draw without a window.");
-        return Some(ExitCode::FAILURE);
+        return ExitCode::FAILURE;
     };
     let renderer: SharedRenderer = Rc::new(RefCell::new(renderer));
-    for slots in [1, 10] {
-        for now in [Now::Rests, Now::Plays, Now::IsPulled] {
-            let for_window = renderer.clone();
-            let mut cx = gpui::HeadlessAppContext::with_platform(
-                gpui_platform::bench_text_system(),
-                Arc::new(()),
-                move || Ok(Some(Box::new(WithoutReadback(for_window.clone())))),
-            );
-            if let Err(error) = row(&case, now, slots, &renderer, &mut cx) {
-                eprintln!("{error}");
-                return Some(ExitCode::FAILURE);
+    for (name, case) in cases {
+        if let Some(name) = name {
+            println!("{name}");
+        }
+        for &slots in counts {
+            for &now in rows {
+                let for_window = renderer.clone();
+                let mut cx = gpui::HeadlessAppContext::with_platform(
+                    gpui_platform::bench_text_system(),
+                    Arc::new(()),
+                    move || Ok(Some(Box::new(WithoutReadback(for_window.clone())))),
+                );
+                if let Err(error) = row(&case, now, slots, &renderer, &mut cx) {
+                    eprintln!("{error}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
     }
-    Some(ExitCode::SUCCESS)
+    ExitCode::SUCCESS
 }
 
 fn row(
@@ -88,7 +125,14 @@ fn row(
         cx.new(|cx| {
             let mut panels = Panels::default();
             for slot in 0..slots {
-                panels.open(data(slot), cx);
+                let mut data = data(slot);
+                match &case.setup {
+                    Setup::Number(..) => panels.open(data, cx),
+                    Setup::Window { family, fill, .. } => {
+                        fill(&mut data);
+                        panels.open_as(data, Some(*family), cx);
+                    }
+                }
                 let panel = panels.get(slot).expect("a window").panel.clone();
                 panel.update(cx, |panel, cx| panel.show(case.open, cx));
             }
@@ -108,21 +152,32 @@ fn row(
             cx.observe(&live, move |_, _| seen.set(true)).detach();
         }
     });
-    let (mut heard, start) = ((case.heard)(&case.sound), Instant::now());
-    let (id, middle, far) = case.pulled;
+    let (mut heard, number, warm) = match &case.setup {
+        Setup::Number(pulled, heard) => (heard(&case.sound), Some(*pulled), WARM),
+        Setup::Window { heard, .. } => (heard(), None, PACE),
+    };
+    let start = Instant::now();
     let mut times = Vec::new();
-    for n in 0..WARM + LONG {
-        let value = middle + far * (n as f64 * 0.05).sin();
-        match now {
-            Now::Rests => {}
-            Now::Plays => heard.play(),
-            Now::IsPulled => heard.pull(id, value),
+    for n in 0..warm + LONG {
+        let way = (n as f64 * 0.05).sin();
+        let is_pulled = now == Now::IsPulled;
+        let pulled = number
+            .filter(|_| is_pulled)
+            .map(|(id, middle, far)| (id, middle + far * way));
+        if now == Now::Plays {
+            heard.play();
+        }
+        if let Some((id, value)) = pulled {
+            heard.pull(id, value);
         }
         let begun = Instant::now();
         cx.update_window(window.into(), |_, w, cx| {
             w.simulate_next_frame(cx);
+            if number.is_none() {
+                heard.in_window(n, way, is_pulled, &panels, w, cx);
+            }
             panels.update(cx, |panels, cx| {
-                if now == Now::IsPulled {
+                if let Some((id, value)) = pulled {
                     let all = (0..slots).map(|slot| {
                         let mut data = data(slot);
                         data.values.insert(id, value);
@@ -152,7 +207,7 @@ fn row(
         let behind = begun.elapsed();
         let gpu = renderer.borrow_mut().take_gpu_stats();
         let gpu = gpu.ok().and_then(|stats| stats.frame_times.last().copied());
-        if n >= WARM {
+        if n >= warm {
             times.push((drawn, gpu.filter(|_| drawn.is_some()), behind));
         }
     }
