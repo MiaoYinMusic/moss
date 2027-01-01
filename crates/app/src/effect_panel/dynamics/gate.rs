@@ -299,7 +299,7 @@ fn status_words(layout: Layout, shown: &Shown, reduction: Option<f32>) -> Vec<(F
 fn state(duck: bool, reduction: Option<f32>) -> (&'static str, bool) {
     match reduction {
         Some(db) if is_open(db) => (t!("Open" as gate), !duck),
-        Some(_) if duck => (t!("Ducking"), true),
+        Some(_) if duck => (t!("Ducking" as gate), true),
         Some(_) => (t!("Closed" as gate), false),
         None => ("—", false),
     }

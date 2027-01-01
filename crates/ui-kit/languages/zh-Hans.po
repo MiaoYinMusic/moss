@@ -2415,6 +2415,10 @@ msgstr "跟随侧链闪避"
 msgid "Ducking"
 msgstr "闪避"
 
+msgctxt "gate"
+msgid "Ducking"
+msgstr "闪避中"
+
 msgid "Ducking Release"
 msgstr "闪避释音"
 
