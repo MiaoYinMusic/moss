@@ -196,6 +196,18 @@ On the right you see the same notes in time. Pull the last note to set Strum, an
 
 With Mode on Per Key, each key has a chord of its own. A dot marks the keys that have one. All others are silent. Choose a key with a click or play it on your MIDI keyboard, then click its notes below, here without the limit of two octaves. Store for Key takes what the six voices of Transpose make of this key. One chord is one step to undo. While a song plays, the key you edit stays open and has a green edge.
 
+### Map keys in the Transposer
+
+The upper keyboard shows two octaves of input keys. A line from each key shows what it becomes below. A grey line marks a note corrected to the scale. A line ending in a cross marks a note left out. The played keys light up while they sound.
+
+Pull the grip on the ruler to set Transpose. Choose a scale from the Scale menu. With Song Key selected, the window shows the key of the song. Click a key below to add its tone to the scale or take it away in every octave. The scale becomes Own Notes. One click is one step to undo.
+
+### Shape the touch in Velocity
+
+The left side shows the last sixteen strikes. The thin line shows the velocity that came in, and the bar shows what went out. The curve is on the right. Before you play, the window shows an example.
+
+Pull the curve to set Curve. Pull the Maximum and Minimum lines up or down and the Center grip below the curve left or right. Minimum wins if it is higher than Maximum. A dot on a bar marks a velocity at a limit. The bars for notes outside Low Key and High Key are outlines.
+
 ### Patterns and presets
 
 Every effect has presets, from 12 to 20. The list shows what each of them is good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.

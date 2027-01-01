@@ -41,9 +41,7 @@ mod space;
 mod strike_tests;
 #[cfg(test)]
 pub(super) mod tests;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod transposer;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod velocity;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
@@ -90,6 +88,8 @@ impl Family {
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
             Face::Midi(MidiEffect::Arpeggiator) => Some(&arpeggiator::ARPEGGIATOR),
             Face::Midi(MidiEffect::Chord) => Some(&chord::CHORD),
+            Face::Midi(MidiEffect::Transposer) => Some(&transposer::TRANSPOSER),
+            Face::Midi(MidiEffect::Velocity) => Some(&velocity::VELOCITY),
             #[cfg(feature = "drive")]
             Face::Instrument(Instrument::Sampler) if sampler::is_asked_for() => {
                 Some(&sampler::SAMPLER)

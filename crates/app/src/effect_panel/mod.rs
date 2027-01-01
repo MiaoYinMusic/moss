@@ -68,8 +68,6 @@ mod drawing;
 mod drums;
 mod dynamics;
 mod eq;
-// Card placement and the picture inputs first have a caller in the example.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
 mod hands;
 mod history;
@@ -780,10 +778,13 @@ pub fn shows_settings(face: Face) -> bool {
 
 fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
-        Face::Midi(MidiEffect::Arpeggiator | MidiEffect::Chord) => {
-            unreachable!("its family has the size")
-        }
-        Face::Midi(_) => (492., 202.),
+        Face::Midi(
+            MidiEffect::Arpeggiator
+            | MidiEffect::Chord
+            | MidiEffect::Transposer
+            | MidiEffect::Velocity,
+        ) => unreachable!("its family has the size"),
+        Face::Midi(MidiEffect::NoteRepeater | MidiEffect::Randomizer) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Sampler) => (900., 664.),

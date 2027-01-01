@@ -160,6 +160,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 用手画 Arpeggiator 的步骤时，每次移动都发送 `PanelEvent::Draw`，`finished` 之前只有这台电脑会播放。放弃手势时发送 `Undraw`。
 `parts/strikes.rs` 里的 `Strikes` 跟随听到的声音，记下 MIDI 效果的音符：哪些正按着，哪些正在响，以及播放器怎样处理最近 16 个音符中的每一个。它还说明图上显示的是不是示例。
 `family/midi.rs` 放着各个 MIDI 效果窗口共用的内容：图的坐标、几种绿色，以及写出正在弹的键的文字。其中的 `bench` 不需要歌曲就能播放一个效果，供测试和截图使用，`desk` 在它上面或在一首歌里打开窗口。有人在 MIDI 键盘上按下一个键之后打开什么，由 `Alive::learns` 回答。
+[Transposer](../../../crates/app/src/effect_panel/family/transposer.rs) 用共用的键盘画出从按下的键到发声的键的连线。[Velocity](../../../crates/app/src/effect_panel/family/velocity.rs) 用共用的键范围卡片，在曲线旁画出输入和输出的力度。
 在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。拖动时就可以移动的刻度，例如 Delay 的左右两行，由 `Alive::waits` 说明。
 旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区，每一行里用 `tiles::knobs` 排旋钮。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。`Alive::part_says` 在一块的图上写一个数值，别人正拿着里面的数值时，这一块会自动显示紫点。[Drums 的窗口](../../../crates/app/src/effect_panel/drums/mod.rs)是真正在用的一个，这些都用到了。
 一帧之内画不完的图，用 `Alive::ahead` 交出一个 `Job`，结果送到 `Alive::arrive`。同一时间只跑一个，等着的只有最新的数值。预置或对象已经换了，结果就丢掉，所以在新结果到来之前一直画上一次的。

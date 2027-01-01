@@ -2902,9 +2902,6 @@ msgstr "固定"
 msgid "Fixed Pitch"
 msgstr "固定音高"
 
-msgid "Fixed at 0 uses Scale. Key Track pivots at C3."
-msgstr "“固定”为 0 时使用“缩放”。“按键跟踪”以 C3 为中心。"
-
 msgid "Fixed replaces it"
 msgstr "已由固定力度替代"
 
@@ -7602,9 +7599,6 @@ msgstr "人声里刺耳的齿音"
 
 msgid "Sharp voice and loud S sounds"
 msgstr "刺耳的人声和过重的齿音"
-
-msgid "Shift first, then round to the nearest scale tone."
-msgstr "先移调，再对齐到音阶中最近的音。"
 
 msgid "Shimmer"
 msgstr "微光"

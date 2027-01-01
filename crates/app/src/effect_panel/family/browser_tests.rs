@@ -553,6 +553,11 @@ fn a_small_picture_fits_its_list(cx: &mut TestAppContext) {
     let rig = Rig::without_project("Mei");
     cx.update(|cx| library::install(&rig.profile, cx));
     let compressor = Face::Fx(Effect::Compressor);
+    let midi_window = |effect| {
+        let device = Face::Midi(effect);
+        let family = Family::of(device).unwrap();
+        (device, family, (family.sizes)(Open::default())[0], 82.)
+    };
     let windows = [
         (
             compressor,
@@ -569,6 +574,8 @@ fn a_small_picture_fits_its_list(cx: &mut TestAppContext) {
         ),
         (DRUMS, &preview::DRUMS, Layout::LARGE, 40.),
         (DRUMS, &preview::DRUMS, Layout::LOW, 40.),
+        midi_window(MidiEffect::Transposer),
+        midi_window(MidiEffect::Velocity),
     ];
     for (device, family, layout, width) in windows {
         let sound = Sound {
