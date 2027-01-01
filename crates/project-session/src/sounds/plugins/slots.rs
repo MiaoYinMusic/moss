@@ -585,19 +585,10 @@ impl Slots {
 
     /// Whether settings of plugins on this track will soon be others.
     pub fn is_unsaved(&self, track: TrackId) -> bool {
-        self.has_unsaved(track, PluginStateSaver::is_unsaved)
-    }
-
-    /// Let sharing render the saved settings when a plug-in keeps reporting unchanged ones.
-    pub fn is_unsaved_for_sharing(&self, track: TrackId) -> bool {
-        self.has_unsaved(track, PluginStateSaver::is_unsaved_for_sharing)
-    }
-
-    fn has_unsaved(&self, track: TrackId, is_unsaved: impl Fn(&PluginStateSaver) -> bool) -> bool {
         let mut live = self.live.iter().filter(|live| live.track == track);
         live.any(|live| {
             live.waits_for_first()
-                || live.keeper().is_some_and(&is_unsaved)
+                || live.keeper().is_some_and(PluginStateSaver::is_unsaved)
                 || live.running().is_some_and(|r| r.parameters.is_setting())
         })
     }

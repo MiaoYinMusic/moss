@@ -22,8 +22,6 @@ pub enum HostError {
     NoEditor,
     /// Saved state is damaged or belongs to another plugin.
     InvalidState(&'static str),
-    /// Queued parameter changes still need the processor.
-    PendingParameterEdits,
 }
 
 impl HostError {
@@ -48,9 +46,6 @@ impl fmt::Display for HostError {
             HostError::Unsupported(what) => write!(f, "the plugin has no {what}"),
             HostError::NoEditor => f.write_str("the plugin has no editor"),
             HostError::InvalidState(why) => write!(f, "the saved plugin state is invalid: {why}"),
-            HostError::PendingParameterEdits => {
-                f.write_str("the plug-in still has pending parameter changes")
-            }
         }
     }
 }

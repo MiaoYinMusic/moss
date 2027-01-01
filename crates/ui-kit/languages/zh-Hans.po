@@ -11254,9 +11254,6 @@ msgctxt "thing"
 msgid "the pitch note"
 msgstr "Flex Pitch 音符"
 
-msgid "the plug-in still has pending parameter changes"
-msgstr "插件还有参数改动未生效"
-
 msgctxt "thing"
 msgid "the plug-in “{plugin}”"
 msgstr "插件“{plugin}”"

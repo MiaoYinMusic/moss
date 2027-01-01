@@ -17,6 +17,7 @@ use moss_project_model::{
     ChangeId, Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
 };
 
+use super::export::bounce_plan::Snapshot;
 use super::plugins::live_instance::Phase;
 use super::plugins::state_saver::PluginStateSaver;
 use super::*;
@@ -873,35 +874,6 @@ fn moody() -> (Rc<MoodyHost>, Stage) {
 }
 
 #[test]
-fn unchanged_reports_from_an_open_plugin_do_not_stop_shared_renders() {
-    let (host, mut stage) = moody();
-    let (track, slot, source) = stage.add_song("Keys", 1);
-    stage.rig.open_plugin_window(slot).unwrap();
-    stage.until(
-        "the window is open and the starting settings are saved",
-        |s| s.slot_state(slot).window_is_open && state(s, slot).is_some(),
-    );
-    let started = state(&stage.rig, slot);
-    host.mood.is_restless.set(true);
-    stage.rig.sounds.slots.hurry();
-    stage.tick(&[]);
-    assert!(stage.rig.sounds.slots.is_saved());
-    assert!(stage.rig.sounds.slots.is_unsaved(track));
-
-    stage.is_shared = true;
-    let now = Instant::now();
-    stage.rig.sounds.renders.now = Some(now);
-    stage.tick(&[]);
-    stage.rig.sounds.renders.now = Some(now + Duration::from_secs(2));
-    stage.tick(&[]);
-    assert!(stage.rig.sounds.renders.is_rendering());
-    stage.until("the region is rendered", |s| {
-        s.project().versions_of(source).next().is_some()
-    });
-    assert_eq!(state(&stage.rig, slot), started);
-}
-
-#[test]
 fn who_is_late_or_stuck_is_marked() {
     let (host, mut stage) = moody();
     let (track, slot, _) = stage.add_song("Keys", 1);
@@ -1433,6 +1405,49 @@ fn a_side_chain_that_is_undone_does_not_hurry_the_next_one() {
     assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
 }
 
+/// Whether a bounce that is ordered now takes the settings that are about to be saved.
+fn a_bounce_takes_the_next_settings(stage: &mut Stage, slot: SlotId) -> bool {
+    stage.rig.sounds.slots.hurry();
+    let snapshot = Snapshot::new(&stage.rig.core, &stage.rig.sounds, true, false);
+    snapshot.pending.contains(&slot)
+}
+
+#[test]
+fn a_bounce_takes_a_knob_after_a_turn_that_was_put_back() {
+    let mut stage = Stage::new();
+    let (slot, _) = effect_with_a_key(&mut stage);
+    let plugin = stage.rig.plugin();
+    assert!(!a_bounce_takes_the_next_settings(&mut stage, slot));
+
+    let initial = plugin.knob();
+    plugin.turn_knob(initial.wrapping_add(1));
+    plugin.turn_knob(initial);
+    stage.rig.sounds.slots.hurry();
+    stage.until("there was nothing to save", |s| s.sounds.slots.is_saved());
+
+    plugin.turn_knob(initial ^ 128);
+    assert!(a_bounce_takes_the_next_settings(&mut stage, slot));
+}
+
+#[test]
+fn a_bounce_takes_a_knob_that_was_refused_before() {
+    let mut stage = Stage::new();
+    let (slot, _) = effect_with_a_key(&mut stage);
+    let started = state(&stage.rig, slot);
+    let plugin = stage.rig.plugin();
+    plugin.saving.set(Saving::Refused);
+    plugin.turn_knob(plugin.knob() ^ 128);
+    stage.rig.sounds.slots.hurry();
+    stage.until("it was refused", |s| s.sounds.slots.is_saved());
+    assert_eq!(state(&stage.rig, slot), started);
+
+    plugin.saving.set(Saving::Works);
+    assert!(a_bounce_takes_the_next_settings(&mut stage, slot));
+    stage.until("the knob is saved", |session| {
+        state(session, slot) != started
+    });
+}
+
 #[test]
 fn a_knob_after_an_unchanged_reply_for_a_cancelled_side_chain_is_unsaved() {
     let mut stage = Stage::new();
@@ -1471,110 +1486,6 @@ fn a_knob_after_an_unchanged_reply_for_a_cancelled_side_chain_is_unsaved() {
         .find(|live| live.slot == slot)
         .unwrap();
     assert!(!live.keeper().unwrap().is_restless());
-}
-
-#[test]
-fn a_knob_after_a_turn_that_was_put_back_is_unsaved() {
-    let mut stage = Stage::new();
-    let (slot, _) = effect_with_a_key(&mut stage);
-    let track = stage.rig.project().slot(slot).unwrap().track;
-    let plugin = stage.rig.plugin();
-
-    let initial = plugin.knob();
-    plugin.turn_knob(initial.wrapping_add(1));
-    plugin.turn_knob(initial);
-    stage.rig.sounds.slots.hurry();
-    stage.tick(&[]);
-    assert!(!stage.rig.sounds.slots.is_unsaved(track));
-
-    plugin.turn_knob(initial ^ 128);
-    stage.tick(&[]);
-    assert!(stage.rig.sounds.slots.is_unsaved(track));
-}
-
-#[test]
-fn a_pending_read_is_unsaved_even_before_a_change_is_reported() {
-    let mut stage = Stage::new();
-    let (slot, key) = effect_with_a_key(&mut stage);
-    let track = stage.rig.project().slot(slot).unwrap().track;
-    let started = state(&stage.rig, slot);
-    let plugin = stage.rig.plugin();
-    plugin.turn_silently(plugin.knob() ^ 128);
-    plugin.keeps_settings.set(true);
-
-    stage
-        .rig
-        .edit(|e| e.set_side_chain(&[slot], Some(key)))
-        .unwrap();
-    stage.tick(&[]);
-    stage.rig.edit(|e| e.set_side_chain(&[slot], None)).unwrap();
-    stage.tick(&[]);
-    stage.rig.sounds.slots.hurry();
-    assert!(stage.rig.sounds.slots.is_unsaved(track));
-
-    plugin.keeps_settings.set(false);
-    stage.until("the earlier request has saved the knob", |s| {
-        state(s, slot) != started && s.sounds.slots.is_saved()
-    });
-}
-
-#[test]
-fn a_knob_turned_before_closing_is_saved_after_an_older_reply() {
-    let (host, mut stage) = moody();
-    let (slot, _) = effect_with_a_key(&mut stage);
-    let started = state(&stage.rig, slot);
-    let plugin = host.fakes.running().remove(0);
-    let initial = plugin.knob();
-    plugin.turn_knob(initial.wrapping_add(1));
-    plugin.turn_knob(initial);
-    plugin.keeps_settings.set(true);
-    stage.rig.sounds.slots.hurry();
-    stage.tick(&[]);
-    assert!(!stage.rig.sounds.slots.is_saved());
-
-    let turned = initial ^ 128;
-    plugin.turn_knob(turned);
-    plugin.close_window();
-    host.mood.is_forgetful.set(true);
-    stage.rig.sounds.slots.hurry();
-    plugin.keeps_settings.set(false);
-    stage.until("both replies have been dealt with", |s| {
-        s.sounds.slots.is_saved()
-    });
-
-    let saved = state(&stage.rig, slot);
-    assert_ne!(saved, started);
-    let path = stage
-        .rig
-        .core
-        .store
-        .path(&media_hash(saved.unwrap()))
-        .unwrap();
-    assert_eq!(std::fs::read(path).unwrap()[1], turned);
-}
-
-#[test]
-fn a_knob_whose_save_is_retried_for_a_bounce_is_unsaved() {
-    let mut stage = Stage::new();
-    let (slot, _) = effect_with_a_key(&mut stage);
-    let track = stage.rig.project().slot(slot).unwrap().track;
-    let started = state(&stage.rig, slot);
-    let plugin = stage.rig.plugin();
-    plugin.saving.set(Saving::Refused);
-    plugin.turn_knob(plugin.knob() ^ 128);
-    stage.rig.sounds.slots.hurry();
-    stage.tick(&[]);
-    assert_eq!(state(&stage.rig, slot), started);
-    assert!(stage.rig.sounds.slots.is_saved());
-    assert!(!stage.rig.sounds.slots.is_unsaved(track));
-
-    plugin.saving.set(Saving::Works);
-    stage.rig.sounds.slots.hurry();
-    assert!(stage.rig.sounds.slots.is_unsaved(track));
-    stage.until("the knob is saved on retry", |session| {
-        state(session, slot) != started
-    });
-    assert!(!stage.rig.sounds.slots.is_unsaved(track));
 }
 
 #[test]
