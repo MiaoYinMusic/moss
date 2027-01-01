@@ -829,7 +829,7 @@ impl Session {
             // What such a change has written stays, so nothing here is the opposite of anything.
             match e.undo(scope) {
                 Ok(_) if self.rng.below(2) == 0 => drop(e.redo(scope)),
-                Err(EditError::UndoBlocked { .. }) => e.skip_undo(scope),
+                Err(EditError::UndoBlocked { .. }) => e.skip_undo(scope).unwrap(),
                 _ => {}
             }
             return;
@@ -838,7 +838,7 @@ impl Session {
             Ok(_) => {}
             Err(EditError::UndoBlocked { .. }) => {
                 assert_eq!(*e.project(), before, "refused, but not without a trace");
-                e.skip_undo(scope);
+                e.skip_undo(scope).unwrap();
                 return;
             }
             Err(EditError::NothingToUndo) => return,

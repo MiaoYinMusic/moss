@@ -41,12 +41,13 @@ pub use sampler::{LoopWay, SampleTarget, SliceAt, SliceBy, recorded_tempos, slic
 mod background_task;
 mod temporary_file;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, TryReserveError};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use moss_audio_engine::offline_frames;
 use moss_media_files::Peaks;
 use moss_plugin_host::Timing;
 use moss_project_model::{
@@ -69,7 +70,7 @@ pub(crate) use preview::Preview;
 
 use crate::playback_plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
-use crate::{Job, SessionError};
+use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 use audio_cache::Files;
 use controls::Import;
 use export::bounce::Bouncing;
@@ -82,6 +83,10 @@ use plugins::slots::Slots;
 pub(crate) use plugins::slots::still_looking_for;
 pub use sample_search::SampleSearch;
 use shared_renders::Renders;
+
+fn render_memory_error(_: TryReserveError) -> SessionError {
+    SessionError::say("There is not enough memory to render this range. Choose a shorter range.")
+}
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
 pub(crate) struct Surroundings<'a> {
@@ -121,8 +126,8 @@ pub(crate) struct Sounds {
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
     bouncing: std::collections::VecDeque<Bouncing>,
-    /// The last bounce did not want to go on without a sound, see [`Late::Wait`].
-    was_refused: bool,
+    /// Only jobs ordered after the refusal can be retries.
+    retry_after: Option<u64>,
     next_job: u64,
     measurements: export::levels::Measurements,
     joins: export::join::Joins,
@@ -186,7 +191,7 @@ impl Sounds {
         // An old project can have settings missing even for a plug-in that
         // never rendered anything. Just looking at it must not make an edit.
         self.slots.unset_at_open = unset_slots(core.editor.project());
-        self.files.look_into(&core.store);
+        self.files = Files::open(&core.store);
         self.frozen.open(core);
         self.slots.set_frozen(self.frozen.without_plugins());
         self.imports.open(core);
@@ -220,6 +225,8 @@ impl Sounds {
             self.files.insert(file, sound);
             files.push(file);
         }
+        self.files
+            .check_recording_memory(core, has_edits || !files.is_empty());
         let urgent = self.bouncing.front().map_or(&[][..], Bouncing::needs);
         let needs = urgent.iter().chain(around.needs);
         let needs = needs
@@ -279,7 +286,12 @@ impl Sounds {
                     self.slots.hurry_on(strip);
                 }
             }
-            if let Some(result) = bouncing.tick(core, self, around.sharing) {
+            let waits = *bouncing.late() == Late::Wait && bouncing.freezes().is_none();
+            let retry = waits && self.retry_after.is_some_and(|after| bouncing.id.0 > after);
+            if let Some(result) = bouncing.tick(core, self, around.sharing, retry) {
+                if retry && result.is_ok() {
+                    self.retry_after = None;
+                }
                 if result.is_ok()
                     && let Some((track, key, sound)) = bouncing.take_frozen()
                 {
@@ -292,7 +304,12 @@ impl Sounds {
                     }
                 }
                 core.changed.jobs = true;
-                self.was_refused |= *bouncing.late() == Late::Wait && result.is_err();
+                let result = result.map_err(|error| {
+                    if waits && matches!(error, SessionError::Late(_)) {
+                        self.retry_after.get_or_insert(self.next_job);
+                    }
+                    bouncing.report_failure(core, error)
+                });
                 self.finished.push((bouncing.id, result));
             } else {
                 self.bouncing.push_front(bouncing);
@@ -309,8 +326,13 @@ impl Sounds {
     /// Says when a progress display has to be drawn again.
     fn tell_jobs(&mut self, core: &mut Core) {
         let mut jobs = self.jobs(core.editor.project());
-        for fraction in jobs.iter_mut().filter_map(|job| job.fraction.as_mut()) {
-            *fraction = (*fraction * 100.0).round();
+        for job in &mut jobs {
+            // A percent of a long bounce takes seconds.
+            let steps = match job.kind {
+                JobKind::Bouncing => 1_000.0,
+                _ => 100.0,
+            };
+            job.fraction = job.fraction.map(|fraction| (fraction * steps).round());
         }
         if jobs != self.shown {
             self.shown = jobs;
@@ -468,6 +490,13 @@ impl Sounds {
     }
 
     fn enqueue(&mut self, core: &Core, request: Request) -> Result<JobId, SessionError> {
+        let tempo = core.editor.project().tempo();
+        for piece in &request.pieces {
+            let (start, end) = piece.range;
+            let frames = offline_frames(tempo, start..end, SAMPLE_RATE).round() as u64;
+            let has_tempo = request.include_tempo && tempo.steady(start, end).is_some();
+            request.format.check_wav_frames(frames, has_tempo)?;
+        }
         let reserved = self.reserved();
         let mut paths = request.pieces.iter().filter_map(|p| p.path.as_deref());
         if paths.any(|path| reserved.contains(&export::file_key(path))) {
@@ -476,17 +505,12 @@ impl Sounds {
             ));
         }
         // It asks only the plug-ins of its track, and never goes on without a sound.
-        let is_freeze = matches!(request.purpose, Purpose::Freeze(_));
-        if !is_freeze {
+        if !matches!(request.purpose, Purpose::Freeze(_)) {
             self.slots.hurry();
         }
         self.next_job += 1;
         let id = JobId(self.next_job);
-        let mut bouncing = Bouncing::new(id, core, self, request);
-        // The owner can be there without the plug-in, so asking again has to work.
-        if !is_freeze && std::mem::take(&mut self.was_refused) {
-            *bouncing.late() = Late::GoOn;
-        }
+        let bouncing = Bouncing::new(id, core, self, request);
         self.bouncing.push_back(bouncing);
         Ok(id)
     }
@@ -590,7 +614,8 @@ impl Sounds {
     }
 
     /// A new alternative is open, with copies of the files of frozen tracks.
-    pub fn go_on_frozen(&mut self, core: &mut Core) {
+    pub fn fork_song(&mut self, core: &mut Core) {
+        self.retry_after = None;
         self.frozen.store_changed(core);
     }
 
@@ -598,7 +623,7 @@ impl Sounds {
     /// the former song has left a controller somewhere of which this one does not know.
     pub fn song_changed(&mut self, core: &mut Core, moved: &BTreeSet<SlotId>) {
         self.renders = Renders::default();
-        self.was_refused = false;
+        self.retry_after = None;
         self.frozen.open(core);
         self.slots.set_frozen(self.frozen.without_plugins());
         self.slots.unset_at_open = unset_slots(core.editor.project());

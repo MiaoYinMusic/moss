@@ -9,7 +9,7 @@ mod stretches;
 
 use super::{finite, title};
 use crate::change::MixEdit;
-use crate::project::value::Birth;
+use crate::project::value::{Birth, Value};
 use crate::{
     Automated, Bend, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, Motion,
     PersonId, Point, PointId, Ticks, TrackId,
@@ -65,13 +65,42 @@ impl AutomationPass {
             .filter(|p| range.contains(&p.tick))
             .filter_map(|p| Self::concurrent(start, editor, p.id))
             .collect();
+        if overlapping.is_empty() {
+            return points.collect();
+        }
         points
             .filter(|p| {
-                overlapping.is_empty()
-                    || Self::concurrent(start, editor, p.id)
-                        .is_none_or(|id| !overlapping.contains(&id))
+                Self::concurrent(start, editor, p.id).is_none_or(|id| !overlapping.contains(&id))
+            })
+            .map(|mut point| {
+                let bend = editor.document.entry(point.id.0, Field::LINE_BEND);
+                if bend.is_some_and(|bend| overlapping.contains(&bend.origin)) {
+                    point.bend = Self::bend_before(&overlapping, editor, point.id);
+                }
+                point
             })
             .collect()
+    }
+
+    /// The bend of a point before the last of these changes that gave it one.
+    fn bend_before(changes: &BTreeSet<ChangeId>, editor: &Editor, of: PointId) -> Bend {
+        let steps = editor.history.steps.iter().map(|step| &step.change);
+        let writes = steps.flat_map(|c| c.writes.iter().map(move |write| (c.id, write)));
+        let mut bends: Vec<_> = writes
+            .filter(|(_, write)| (write.object, write.field) == (of.0, Field::LINE_BEND))
+            .map(|(id, write)| (id, write.origin.unwrap_or(id), &write.value))
+            .collect();
+        bends.sort_unstable_by_key(|bend| bend.0);
+        while let Some((_, origin, value)) = bends.pop() {
+            if changes.contains(&origin) {
+                bends.retain(|bend| bend.0 < origin);
+            } else if let Value::Number(bend) = value {
+                return Bend::new(*bend).unwrap_or_default();
+            } else {
+                break;
+            }
+        }
+        Bend::STRAIGHT
     }
 }
 
@@ -447,8 +476,8 @@ impl Editor {
                     "the tempo is not written like a fader. Write its changes with write_tempo",
                 ));
             }
-            let list = editor.project.points(of);
-            let list = pass.before_write(editor, &range, list.iter().copied());
+            let live = editor.project.points(of);
+            let list = pass.before_write(editor, &range, live.iter().copied());
             let old = Curve::of(of.motion(), &list);
             let was = |tick: Ticks| old.as_ref().map_or(fixed, |curve| curve.at(tick as f64));
             let bend = |from, to| (old.as_ref()).map_or(Bend::STRAIGHT, |c| c.bend_at(from, to));
@@ -476,9 +505,7 @@ impl Editor {
             let [(before, left), (after, right)] = ends;
             // The line that is cut goes on behind the range.
             let rest = bend(after, MAX_TIME);
-            if let Some(point) = list.iter().rfind(|p| p.tick <= before) {
-                editor.bend_line(point, bend(point.tick, before));
-            }
+            editor.bend_before_write(&live, &list, before, bend);
             let first = new.first().map_or(right, |p| p.1);
             if before >= 0
                 && !is_there(before)
@@ -652,6 +679,24 @@ impl Editor {
     pub(super) fn bend_line(&mut self, point: &Point, bend: Bend) {
         if bend != point.bend {
             self.put(point.id, Field::LINE_BEND, bend);
+        }
+    }
+
+    pub(super) fn bend_before_write(
+        &mut self,
+        live: &[Point],
+        kept: &[Point],
+        before: Ticks,
+        bend: impl FnOnce(Ticks, Ticks) -> Bend,
+    ) {
+        // A guard from an earlier ride can still end the live line.
+        if let Some(point) = live.iter().rfind(|p| p.tick <= before)
+            && kept
+                .iter()
+                .rfind(|p| p.tick <= before)
+                .is_some_and(|p| p.id == point.id)
+        {
+            self.bend_line(point, bend(point.tick, before));
         }
     }
 

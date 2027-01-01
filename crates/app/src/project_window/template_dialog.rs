@@ -10,6 +10,7 @@ use moss_project_session::{Template, TemplateCopy};
 use moss_ui_kit::words;
 
 use crate::project_window::ask_to_wait;
+use crate::project_window::missing_files::template_detail;
 use crate::project_window::workspace::Workspace;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{application, file_dialogs, widgets, widgets::theme};
@@ -134,15 +135,11 @@ impl TemplateDialog {
             Ok(copy) => copy,
             Err(problem) => return self.complain(problem, cx),
         };
-        let files = copy.missing();
+        let files = copy.initially_missing();
         if files == 0 {
             return self.save(copy, replace, false, cx);
         }
-        let detail = t!(
-            "Without them, their regions stay silent in the template for good. \
-             Moss can wait, and then save the template by itself."
-        );
-        let answer = ask_to_wait(files, detail, window, cx);
+        let answer = ask_to_wait(files, template_detail(), window, cx);
         self.asking = Some(cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {

@@ -1461,6 +1461,115 @@ fn the_pencil_thins_a_straight_stroke_and_leaves_the_rest_alone(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_pencil_preview_returns_to_the_curve_behind_the_stroke(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.edit(|e| {
+        let bend = Bend::new(0.6).unwrap();
+        e.add_course(PAN, &[(0, -0.5, bend), (6 * BEAT, 0.5, Bend::STRAIGHT)])
+            .unwrap();
+    });
+    r.click_widget("tool-pencil");
+    let a = r.on_curve(lane, BEAT, 0.75);
+    let b = r.on_curve(lane, 3 * BEAT, -0.75);
+    let none = Modifiers::default();
+    r.cx.simulate_mouse_down(a, MouseButton::Left, none);
+    r.cx.simulate_mouse_move(b, MouseButton::Left, none);
+    let points = r
+        .timeline
+        .update(r.cx, |t, cx| t.shown_curve(&lane, cx).points);
+    let preview = moss_project_model::Curve::bent(
+        PAN.motion(),
+        points.iter().map(|p| (p.tick, p.value, p.bend)),
+    )
+    .unwrap();
+    r.lift(b);
+    let saved = r.project(|p| p.curve(PAN).unwrap().clone());
+    let end = saved.points().iter().rev().nth(1).unwrap().0;
+    for tick in [end - 1, end, end + 1, 4 * BEAT, 6 * BEAT] {
+        close(preview.at(tick as f64), saved.at(tick as f64));
+    }
+}
+
+#[gpui::test]
+fn a_pencil_preview_returns_to_the_fader_setting_without_an_old_curve(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    r.frames();
+    let lane = r.lanes(0)[0];
+    assert_eq!(lane.of, VOLUME);
+    assert!(r.points(VOLUME).is_empty());
+    let fixed = r.value(VOLUME);
+    r.click_widget("tool-pencil");
+    let a = r.on_curve(lane, BEAT, -6.);
+    let b = r.on_curve(lane, 2 * BEAT, -12.);
+    let none = Modifiers::default();
+    r.cx.simulate_mouse_down(a, MouseButton::Left, none);
+    r.cx.simulate_mouse_move(b, MouseButton::Left, none);
+    let points = r
+        .timeline
+        .update(r.cx, |t, cx| t.shown_curve(&lane, cx).points);
+    r.lift(b);
+    let saved = r.points(VOLUME);
+    let right = saved.last().unwrap().tick;
+    let boundary: Vec<_> = points.iter().filter(|p| p.tick == right).collect();
+    assert_eq!(boundary.len(), 2);
+    close(boundary[0].value, saved[saved.len() - 2].value);
+    close(boundary[1].value, fixed);
+}
+
+#[gpui::test]
+fn a_pencil_preview_keeps_the_right_sides_of_existing_jumps(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    r.frames();
+    let lane = r.lanes(0)[0];
+    assert_eq!(lane.of, VOLUME);
+    r.click_widget("tool-pencil");
+    let step = r.timeline(|t| t.grid.division_length());
+    let right = 2 * BEAT + step;
+    let bend = Bend::new(0.6).unwrap();
+    r.edit(|e| {
+        e.add_course(
+            VOLUME,
+            &[
+                (0, -6., bend),
+                (BEAT, -18., Bend::STRAIGHT),
+                (BEAT, -2., Bend::STRAIGHT),
+                (right, -18., Bend::STRAIGHT),
+                (right, -4., bend),
+                (4 * BEAT, -10., Bend::STRAIGHT),
+            ],
+        )
+        .unwrap();
+    });
+    let a = r.on_curve(lane, BEAT + step / 2, -6.);
+    let b = r.on_curve(lane, 2 * BEAT + step / 2, -12.);
+    let alt = Modifiers::alt();
+    r.cx.simulate_mouse_down(a, MouseButton::Left, alt);
+    r.cx.simulate_mouse_move(b, MouseButton::Left, alt);
+    let points = r
+        .timeline
+        .update(r.cx, |t, cx| t.shown_curve(&lane, cx).points);
+    r.lift(b);
+    let preview = moss_project_model::Curve::bent(
+        VOLUME.motion(),
+        points.iter().map(|p| (p.tick, p.value, p.bend)),
+    )
+    .unwrap();
+    let saved = r.project(|p| p.curve(VOLUME).unwrap().clone());
+    assert_eq!(saved.points().iter().filter(|p| p.0 == right).count(), 2);
+    for tick in [
+        BEAT as f64 - 0.5,
+        right as f64 - 0.5,
+        right as f64,
+        (3 * BEAT) as f64,
+    ] {
+        close(preview.at(tick), saved.at(tick));
+    }
+}
+
+#[gpui::test]
 fn a_fast_option_pencil_stroke_holds_each_grid_step(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let lane = r.pan_lane();
@@ -3037,17 +3146,50 @@ fn a_fine_drag_ends_while_control_is_still_held(cx: &mut TestAppContext) {
     let lane = r.pan_lane();
     r.add_points(PAN, &[(0, 1.), (8 * BEAT, -1.)]);
     let old = r.points(PAN);
+    let (button, modifiers) = if cfg!(target_os = "macos") {
+        (MouseButton::Right, Modifiers::default())
+    } else {
+        (MouseButton::Left, Modifiers::control())
+    };
     for beat in [8, 4] {
         let from = r.on_line(lane, beat * BEAT);
         let to = from - point(px(0.), px(20.));
         r.drag_moves(from, to, Modifiers::control());
-        (r.cx).simulate_mouse_up(to, MouseButton::Right, Modifiers::default());
+        r.cx.simulate_mouse_up(to, button, modifiers);
         assert!(r.timeline(|t| t.gesture.is_none()), "at beat {beat}");
         assert_ne!(r.points(PAN), old);
         assert_eq!(r.shell(|s| s.open_popup), None);
         r.press("cmd-z", false);
         assert_eq!(r.points(PAN), old);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_right_button_does_not_end_a_fine_bend(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.bend_course(PAN, &[(0, -1., 0.5), (8 * BEAT, 1., 0.)]);
+    let old = r.points(PAN);
+    let dot = r.dots(lane)[0];
+    let halfway = dot - point(px(0.), px(10.));
+    let end = dot - point(px(0.), px(20.));
+    let fine = Modifiers::control();
+    r.drag_moves(dot, halfway, fine);
+    let halfway_bend = r.shown(lane)[0].bend.get();
+    assert!(halfway_bend > old[0].bend.get());
+    r.cx.simulate_mouse_down(halfway, MouseButton::Right, fine);
+    r.cx.simulate_mouse_up(halfway, MouseButton::Right, fine);
+    assert!(r.timeline(|t| t.gesture.is_some()));
+    assert_eq!(r.points(PAN), old);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    r.cx.simulate_mouse_move(end, MouseButton::Left, fine);
+    r.cx.simulate_mouse_up(end, MouseButton::Left, fine);
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    assert!(r.bends(PAN)[0] > halfway_bend);
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), old);
 }
 
 #[gpui::test]

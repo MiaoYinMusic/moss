@@ -408,9 +408,7 @@ impl Editor {
                 .chain(own)
                 .flat_map(|c| c.points().iter().map(|p| p.0))
                 .collect();
-            let at = |tick: Ticks| {
-                let x = remote.map_or(a.volume_db, |c| c.at(tick as f64));
-                let y = own.map_or(b.volume_db, |c| c.at(tick as f64));
+            let together = |x, y| {
                 if volume {
                     combine(x, y)
                 } else {
@@ -418,6 +416,12 @@ impl Editor {
                         remote.map_or(a.muted, |_| x >= 0.5) || own.map_or(b.muted, |_| y >= 0.5),
                     ))
                 }
+            };
+            let at = |tick: Ticks| {
+                together(
+                    remote.map_or(a.volume_db, |c| c.at(tick as f64)),
+                    own.map_or(b.volume_db, |c| c.at(tick as f64)),
+                )
             };
             // Where only one of the two moves, its line stays one that people can bend.
             let bend = |from: Ticks, to: Ticks| {
@@ -430,10 +434,31 @@ impl Editor {
             };
             let mut merged = Vec::new();
             for tick in ticks {
-                let value = at(tick)?;
-                if volume {
-                    refine(&mut merged, (tick, value), &at, &bend)?;
-                }
+                let value = if volume {
+                    let last_at = |curve: &Curve| {
+                        let points = curve.points();
+                        let after = points.partition_point(|p| p.0 <= tick);
+                        match points[..after].last() {
+                            Some(&(at, value, _)) if at == tick => value,
+                            _ => curve.at(tick as f64),
+                        }
+                    };
+                    let value = together(
+                        remote.map_or(a.volume_db, last_at),
+                        own.map_or(b.volume_db, last_at),
+                    )?;
+                    let before = together(
+                        remote.map_or(a.volume_db, |c| c.before(tick)),
+                        own.map_or(b.volume_db, |c| c.before(tick)),
+                    )?;
+                    refine(&mut merged, (tick, before), &at, &bend)?;
+                    if before != value {
+                        merged.push((tick, before, Bend::STRAIGHT));
+                    }
+                    value
+                } else {
+                    at(tick)?
+                };
                 merged.push((tick, value, Bend::STRAIGHT));
             }
             self.drop_points(of(id), |_| true);

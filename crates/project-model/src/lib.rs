@@ -24,6 +24,8 @@ pub mod demo;
 mod edit;
 mod editor;
 pub mod file_name;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 mod history;
 mod midi_effects;
 mod project_folder;
@@ -59,7 +61,8 @@ pub use edit::{
     Step, Stroke, begins_behind, passed_controls,
 };
 pub use editor::{
-    Clock, EditError, Editor, Kept, Landed, Look, ReadAlternative, Settled, ToSettle,
+    Clock, EditError, Editor, Kept, Landed, Look, ProjectCopy, ReadAlternative, Settled, ToSettle,
+    WrittenProject,
 };
 pub use history::{
     HistoryEntry, HistoryObject, HistorySlot, HistoryWrites, LeftOut, StepAction, UndoScope,
@@ -68,7 +71,7 @@ pub use playback::freeze_key::{FreezeKey, LONGEST_TAIL_SECONDS};
 pub use playback::instrument_renders::{Fit, RenderJob};
 pub use playback::print_until::{PRINT_RINGS_ON, PrintUntil};
 pub use playback::track_renders::{
-    NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
+    NewPrint, Passage, PassagePrints, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
 };
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use project::arrangement::{Marker, SongSection};

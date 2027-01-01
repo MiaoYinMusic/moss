@@ -33,9 +33,11 @@ Solo, take auditions, headphone volume, audio device and record enable affect on
 
 ## While you wait for a new sound
 
-If the instrument can run locally, you can hear it directly. Otherwise Moss plays the previous render and shows Older sound before the region name. With no earlier version, Moss shows Waiting for sound and the region stays silent. If part of the effects chain is missing, you hear the sound without that part, marked Without effects. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
+If the instrument can run locally, you can hear it directly. Otherwise Moss plays the previous render and shows Older sound before the region name. If there is no earlier version, the region stays silent and shows Waiting for sound while the file is on its way. If a region has to play a damaged recording or render, it shows Damaged sound. Restore a complete copy. If part of the effects chain is missing, you hear the sound without that part, marked Without effects. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
 
 When the owner is offline, a collaborator with the same plug-in version can render for them. Ownership stays the same. Third-party plug-ins on buses and Stereo Out require a local installation.
+
+In Main, **People** names the instruments and effects that can sound different on a collaborator’s older Moss. The warning is under their name while they are online and the affected devices are in use. Ask them to update Moss so you can compare the same sound.
 
 ## When two people edit at once
 
@@ -54,6 +56,8 @@ Splitting one region at different positions leaves both cuts. Two cuts at the sa
 
 If someone else has already built on that work, both operations stand. Moss tells you where to check. Recordings always survive. See the [simultaneous edits table](../development/project-model.md#when-two-people-edit-at-once) for more cases.
 
+When Moss reports crossed edits together, it shows up to three details across the alternatives. Identical messages show how often they occurred. If there are more than three reports before grouping, a final message gives the total number of affected edits and points to Undo History.
+
 ### A step is not taken back yet
 
 Only the Moss of the person who made an operation can roll it back, and only while it is connected and not recording. If that person has another [alternative](../guide/key-commands.md#project-alternatives) open, it takes a few seconds more. Up to 0.2.14, Moss does it only in Main. Until then, everybody else has both operations. A region can be in the wrong place, or music can play twice. If that lasts longer than five seconds, Moss tells you once, and an orange line appears below that person in People.
@@ -62,7 +66,7 @@ You don’t have to do anything. The line goes when their Moss has taken the ste
 
 ## Undo and history
 
-⌘Z undoes your last step and ⇧⌘Z redoes it. If your collaborator trims the first half after you split a region, undoing the split would affect their work. Moss keeps the whole step and explains why. If you press ⌘Z again and the same step is still blocked in this alternative, Moss leaves it in place and tries to undo your preceding step. If both people delete the same region, both must undo before it returns.
+⌘Z undoes your last step and ⇧⌘Z redoes it. If your collaborator trims the first half after you split a region, undoing the split would affect their work. Moss keeps the whole step and explains why. If you press ⌘Z again and the same step is still blocked in this alternative, Moss leaves it in place and tries to undo your preceding step. Moss remembers the skip when you reopen the project or return to the alternative. If both people delete the same region, both must undo before it returns.
 
 ⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler, Match Loudness of the Compressor, Load Preset, a sound chosen, pasted or reset for a pad of Drums, steps drawn in the Arpeggiator, and a chord built on the keys of the Chord. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
 
@@ -121,7 +125,7 @@ Calls need a project shared through a server. A project shared with **This Mac o
 
 A green ring in People shows who is speaking. Adjust each person’s volume here or turn off Hear the call. Master volume leaves calls alone. Call audio stays out of recordings, meters and bounce files. Uploads and downloads give speech priority.
 
-Choose Call Input in Settings → Audio. Calls and recording share an input device but can use different channels. When listening through Bluetooth headphones, choose a separate microphone to avoid a drop in sound quality and volume.
+Choose Call Input in Settings → Audio. Calls and recording usually share an input device and can use different channels. If the device selected through System Setting goes away, the call microphone button can open the current system input while no audio track is armed, monitored or recording. That input is only for the call. An input test can keep waiting for the original device. When listening through Bluetooth headphones, choose a separate microphone to avoid a drop in sound quality and volume.
 
 **Only you can turn on your microphone.** It starts off whenever you open a project. Moss forgets its previous state. If the computer sleeps, the connection drops for more than 10 seconds or you unplug the microphone, Moss turns it off and explains why.
 

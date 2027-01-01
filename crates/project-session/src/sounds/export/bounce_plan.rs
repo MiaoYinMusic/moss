@@ -192,7 +192,6 @@ pub(in crate::sounds) struct Snapshot {
     pub missing: BTreeSet<ClipId>,
     /// They are in it, but not as they sound now.
     pub older: BTreeSet<ClipId>,
-    pub late: Late,
     /// The files that frozen tracks play. They come with the order, because a track can be
     /// unfrozen before it is its turn.
     pub frozen: BTreeMap<TrackId, Arc<[f32]>>,
@@ -202,7 +201,8 @@ pub(in crate::sounds) struct Snapshot {
     mix: Mix,
     live: BTreeSet<TrackId>,
     places: BTreeMap<SlotId, usize>,
-    pending: BTreeSet<SlotId>,
+    /// Their settings are about to be saved, so the bounce takes what the project has then.
+    pub pending: BTreeSet<SlotId>,
     /// Why these do not run here.
     silent: BTreeMap<SlotId, String>,
     /// Moss was still looking for these.
@@ -223,7 +223,7 @@ impl Snapshot {
             .live
             .iter()
             .filter(|slot| {
-                slot.keeper().is_some_and(|keeper| keeper.is_unsaved())
+                (slot.keeper()).is_some_and(|keeper| keeper.is_unsaved() || !keeper.is_settled())
                     || slot.running().is_some_and(|r| r.parameters.is_setting())
             })
             .map(|slot| slot.slot)
@@ -285,7 +285,6 @@ impl Snapshot {
             project,
             missing: BTreeSet::new(),
             older: BTreeSet::new(),
-            late: Late::Wait,
             frozen: BTreeMap::new(),
             in_place,
             mix: mixer,
@@ -342,10 +341,10 @@ impl Snapshot {
     }
 
     /// Why this has to wait for plug-ins of somebody else, if so.
-    fn wait_for(&self, slots: &[SlotId]) -> Result<(), SessionError> {
+    fn wait_for(&self, slots: &[SlotId], late: Late) -> Result<(), SessionError> {
         let is_away = |slot: &&SlotId| self.theirs.get(slot) == Some(&false);
         let away = slots.iter().find(is_away);
-        let hint = match self.late {
+        let hint = match late {
             Late::Wait if away.is_none() => "",
             Late::Refuse(hint) => hint,
             Late::Wait | Late::GoOn => return Ok(()),
@@ -355,7 +354,7 @@ impl Snapshot {
             return Ok(());
         };
         let why = self.silent.get(slot).map_or("", String::as_str);
-        Err(SessionError::Say(format!("{why} {hint}").trim().into()))
+        Err(SessionError::Late(format!("{why} {hint}").trim().into()))
     }
 
     pub fn settle(&mut self, core: &Core) {
@@ -867,6 +866,7 @@ impl Material for Input<'_> {
 }
 
 pub(in crate::sounds) struct Report<'a> {
+    pub late: Late,
     /// One that is missing is an error.
     pub needs_files: bool,
     pub measured: Option<&'a mut Vec<(TrackId, String)>>,
@@ -998,7 +998,7 @@ fn remarks<'a>(
             if !slots.is_empty()
                 && (sounds.role != Role::Mix || project.needed_in_mix(clip.track, (start, end)))
             {
-                snapshot.wait_for(&slots)?;
+                snapshot.wait_for(&slots, report.late)?;
             }
             let unheard = behind.into_iter().flat_map(|behind| &behind.missing);
             let unheard = unheard.filter_map(|slot| project.slot(*slot));

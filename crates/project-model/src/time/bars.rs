@@ -65,6 +65,24 @@ impl Bars {
         self.sections.iter().map(|s| (s.start, s.signature))
     }
 
+    pub(crate) fn signatures_from(
+        &self,
+        start: Ticks,
+    ) -> impl ExactSizeIterator<Item = (Ticks, TimeSignature)> {
+        let first = self.sections.partition_point(|s| s.start < start);
+        self.sections[first..]
+            .iter()
+            .map(|s| (s.start, s.signature))
+    }
+
+    /// Keep the initial signature and all changes before `end`.
+    pub fn before(&self, end: Ticks) -> Self {
+        let end = self.sections.partition_point(|s| s.start < end).max(1);
+        Self {
+            sections: self.sections[..end].to_vec(),
+        }
+    }
+
     /// The signature that starts exactly at `start`.
     pub fn signature_at(&self, start: Ticks) -> Option<TimeSignature> {
         let found = self.sections.binary_search_by_key(&start, |s| s.start);

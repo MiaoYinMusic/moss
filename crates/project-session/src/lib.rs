@@ -33,6 +33,8 @@ pub use effects::{
 };
 pub use moss_project_model::MidiEffect;
 mod error;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 mod match_loudness;
 pub use match_loudness::MatchLoudness;
 mod midi_files;
@@ -63,10 +65,10 @@ pub use profile::{Profile, SavedServer};
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview, TestedInput,
 };
-pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
+pub use session::{AgentEdit, SavedProject, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
     FollowState, Hand, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget,
-    SharedCopy, SharingState, SharingStatus,
+    SharedAs, SharedCopy, SharingState, SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
@@ -83,7 +85,7 @@ pub use state::{
     Output, Preferences, Setup, Silence, TrackState, transposed,
 };
 pub use take_audition::AuditionedTake;
-pub use templates::{SavingTemplate, Template, TemplateCopy};
+pub use templates::{PreparedTemplate, SavingTemplate, Template, TemplateCopy};
 pub use transport::{Audition, Transport};
 pub use voice_chat::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 

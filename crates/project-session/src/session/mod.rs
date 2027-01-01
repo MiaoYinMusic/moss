@@ -3,27 +3,29 @@
 pub(crate) mod alternatives;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use moss_audio_engine::{Engine, EngineError, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
     Automated, ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field,
-    FileHash, HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks,
-    TrackId, TrackKind, UndoScope, project_file,
+    FileHash, FolderError, HistoryEntry, InputChannels, Outcome, Project, ProjectCopy,
+    ProjectFolder, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope, WrittenProject,
+    project_file,
 };
 
 use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
-use crate::recording::Recording;
-use crate::sharing::{MissingFiles, Sharing};
+use crate::recording::{CopiedRecovery, Recording, RecoveryCopy};
+use crate::sharing::{MissingFiles, SharedAs, Sharing};
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
-    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TrackState,
-    file_hash, key_of,
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TemporaryMedia,
+    TrackState, file_hash, key_of, media_hash,
 };
 use crate::voice_chat::Call;
 use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
@@ -77,11 +79,120 @@ pub struct Session {
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
     /// The folder of a new song before its first save, until the disk has confirmed that one.
-    saved_from: Option<PathBuf>,
+    saved_from: Option<Arc<TemporaryMedia>>,
+}
+
+struct SavingProject {
+    project: ProjectCopy,
+    source: Option<PathBuf>,
+    /// Also of a song that was never saved: its frozen tracks are there, too.
+    place: Option<PathBuf>,
+    path: PathBuf,
+    alternatives: Vec<ChangeId>,
+    recovery: RecoveryCopy,
+    unconfirmed_audio: Vec<FileHash>,
+    shared_as: Option<SharedAs>,
+    not_settled: Vec<(ChangeId, String)>,
+    temporary: Option<Arc<TemporaryMedia>>,
+    media: Vec<MediaStamp>,
+    background: bool,
+}
+
+/// A copy on disk whose source session has yet to go on in it.
+pub struct SavedProject {
+    project: WrittenProject<(Store, CopiedRecovery)>,
+    path: PathBuf,
+    recovery: RecoveryCopy,
+    shared_as: Option<SharedAs>,
+    not_settled: Vec<(ChangeId, String)>,
+    freeze_error: Option<io::Error>,
+    first_save: Option<Vec<FileHash>>,
+    media: Vec<MediaStamp>,
+    _temporary: Option<Arc<TemporaryMedia>>,
+}
+
+/// Finished recordings and renders are published by adding or replacing directory entries.
+struct MediaStamp {
+    path: PathBuf,
+    version: Option<(project_file::FileId, SystemTime)>,
+}
+
+impl MediaStamp {
+    fn read(path: PathBuf) -> Self {
+        let version = Self::version(&path);
+        Self { path, version }
+    }
+
+    fn version(path: &Path) -> Option<(project_file::FileId, SystemTime)> {
+        let id = project_file::id_at(path).ok()?;
+        let modified = path.symlink_metadata().ok()?.modified().ok()?;
+        Some((id, modified))
+    }
+
+    fn is_current(&self) -> bool {
+        Self::version(&self.path) == self.version
+    }
+}
+
+impl SavingProject {
+    fn write(self) -> Result<SavedProject, SessionError> {
+        if self.background
+            && let Some(source) = &self.source
+        {
+            check_media_tree(&source.join("files"))?;
+        }
+        let mut project = self.project.write(self.recovery.has_files(), |folder| {
+            let store = open_store(&folder.files())?;
+            let recovery = self
+                .recovery
+                .write(folder.path())
+                .map_err(|error| FolderError::Io(folder.path().to_owned(), error))?;
+            for file in self.unconfirmed_audio {
+                if !store.verify(&media_hash(file))? {
+                    return Err(SessionError::Io(
+                        "The recording could not be recovered",
+                        io::ErrorKind::InvalidData.into(),
+                    ));
+                }
+            }
+            Ok((store, recovery))
+        })?;
+        let freeze_error = self
+            .place
+            .as_ref()
+            .and_then(|from| freeze::copy_all(from, &self.path, self.alternatives).err());
+        let first_save = if let Some(from) = self.temporary.as_ref().filter(|_| self.background) {
+            let (folder, (store, _)) = project.parts_mut();
+            let mut written = Vec::new();
+            project_file::check_directory(&from.path)
+                .map_err(|why| FolderError::Io(from.path.clone(), why))?;
+            copy_missing(&from.path, store, &mut written)?;
+            project_file::if_possible(project_file::sync_folder(&folder.files()))
+                .and_then(|()| folder.flush())
+                .map_err(|why| FolderError::Io(folder.path().to_owned(), why))?;
+            Some(written)
+        } else {
+            None
+        };
+        Ok(SavedProject {
+            project,
+            path: self.path,
+            recovery: self.recovery,
+            shared_as: self.shared_as,
+            not_settled: self.not_settled,
+            freeze_error,
+            first_save,
+            media: self.media,
+            _temporary: self.temporary,
+        })
+    }
 }
 
 pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
      project yet. Free some disk space, or save the project on another disk.";
+
+const CHANGED_MEANWHILE: &str =
+    "The project changed while Moss was copying it. Choose Save As again.";
 
 pub(crate) const STILL_WRITING: &str =
     "The last recording is still being written. Try again in a moment.";
@@ -90,8 +201,53 @@ pub(crate) fn settings_lost(plugin: &str, track: &str) -> String {
     format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
 }
 
-/// How many edits of one agent that others have crossed the window tells one by one.
+/// How many details the window shows before a total.
 const SHOWN_CROSSINGS: usize = 3;
+
+/// Notices about a person's own edits from one round of settling alternatives.
+#[derive(Default)]
+struct CrossingNotices {
+    place: Option<usize>,
+    details: Vec<(String, usize)>,
+    edits: HashSet<ChangeId>,
+    reports: usize,
+}
+
+impl CrossingNotices {
+    fn add(&mut self, why: String, changes: Vec<ChangeId>, place: usize) {
+        self.place = Some(place);
+        self.edits.extend(changes);
+        self.reports += 1;
+        if let Some((_, count)) = self.details.iter_mut().find(|(text, _)| *text == why) {
+            *count += 1;
+        } else if self.details.len() < SHOWN_CROSSINGS {
+            self.details.push((why, 1));
+        }
+    }
+
+    fn show(self, core: &mut Core) {
+        let Some(place) = self.place else {
+            return;
+        };
+        let end = core.changed.notices.len();
+        for (why, n) in self.details {
+            if n == 1 {
+                core.notice(why);
+            } else {
+                let repeated = format!("Repeated {n} times.");
+                core.notice(format!("{why} {repeated}"));
+            }
+        }
+        if self.reports > SHOWN_CROSSINGS {
+            let n = self.edits.len();
+            core.notice(format!(
+                "This has happened to {n} of your edits in all. Look at Undo History."
+            ));
+        }
+        // A later notice, such as a disk error, should still be the banner.
+        core.changed.notices[place..].rotate_left(end - place);
+    }
+}
 
 /// Kept with a job until its one edit is ready to commit.
 #[derive(Clone)]
@@ -181,17 +337,17 @@ impl Session {
 
     /// Takes back what does not fit together with what others did at the same time. Tells
     /// the person in the window, and keeps it for the agent that has done it.
-    fn settle_crossings(&mut self) {
+    fn settle_crossings(&mut self, notices: &mut CrossingNotices) {
         if self.is_in_a_recording() {
             return;
         }
         match self.core.editor.settle_crossings() {
-            Ok(crossings) => self.tell(None, crossings),
+            Ok(crossings) => self.tell(None, crossings, notices),
             // The song shows it already. What their authors should know comes in the next tick.
             Err(EditError::Disk(error)) => self.core.notice(format!(
                 "Somebody else has edited the song at the same moment as you. Moss has put both \
-                 together, but could not save that yet: {error}. Check that the disk is connected \
-                 and has free space. The others get it after your next edit."
+                 together, but could not save that yet: {error}. Moss will try again. Check that \
+                 the disk is connected and has free space."
             )),
             Err(error) => self.core.notice(format!(
                 "Somebody else has edited the song at the same moment as you, and Moss could \
@@ -202,11 +358,11 @@ impl Session {
 
     /// The same in the alternatives that are closed here, some time after it has come. A thread
     /// does the work.
-    fn settle_elsewhere(&mut self) {
+    fn settle_elsewhere(&mut self, notices: &mut CrossingNotices) {
         let is_recording = self.is_in_a_recording();
         let told = (self.sharing).settle_elsewhere(&mut self.core, is_recording);
         match told {
-            Some((id, Ok(crossings))) => self.tell(Some(id), crossings),
+            Some((id, Ok(crossings))) => self.tell(Some(id), crossings, notices),
             Some((id, Err(why))) => {
                 let why = why.trim_end_matches('.');
                 self.core.notice(self.in_place(
@@ -242,7 +398,12 @@ impl Session {
 
     /// What has become of edits of this person and their agents, in the open alternative or in a
     /// closed one.
-    fn tell(&mut self, closed: Option<ChangeId>, crossings: Vec<EditConflict>) {
+    fn tell(
+        &mut self,
+        closed: Option<ChangeId>,
+        crossings: Vec<EditConflict>,
+        notices: &mut CrossingNotices,
+    ) {
         // An agent can have made hundreds of steps without a connection.
         let mut of_agents = BTreeMap::<String, usize>::new();
         for crossing in crossings {
@@ -250,10 +411,13 @@ impl Session {
             // names can be others, but not the edits.
             let key = (crossing.changes.clone(), crossing.theirs, crossing.outcome);
             let is_new = self.told_crossings.insert(key);
-            let why = self.in_place(closed, crossing.text.clone());
             let Some(agent) = &crossing.author.agent else {
                 if is_new {
-                    self.core.notice(why);
+                    notices.add(
+                        self.in_place(closed, crossing.text),
+                        crossing.changes,
+                        self.core.changed.notices.len(),
+                    );
                 }
                 continue;
             };
@@ -263,6 +427,7 @@ impl Session {
                 *count += 1;
                 if *count <= SHOWN_CROSSINGS {
                     let agent = &agent.name;
+                    let why = self.in_place(closed, crossing.text.clone());
                     self.core.notice(format!("For {agent}: {why}"));
                 }
             }
@@ -295,11 +460,12 @@ impl Session {
     /// name.
     pub fn create(path: &Path, setup: Setup) -> Result<Self, SessionError> {
         let me = setup.profile.me().clone();
-        let mut editor = Editor::create(path, me)?;
-        if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
-            editor.rename_project(name)?;
-        }
-        Self::new(editor, setup)
+        Editor::create(path, me)?.finish_creation(|mut editor| {
+            if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
+                editor.rename_project(name)?;
+            }
+            Self::new(editor, setup)
+        })
     }
 
     /// Opens a project. The string tells the user what had to be repaired. Takes
@@ -340,8 +506,17 @@ impl Session {
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
             editor.introduce(&me)?;
         }
-        let temporary = editor.folder().is_none().then(temporary_folder);
-        let store = open_store(&editor, temporary.as_deref())?;
+        let (files, temporary) = match editor.folder() {
+            Some(folder) => (folder.files(), None),
+            None => {
+                let temporary = temporary_folder();
+                (
+                    temporary.clone(),
+                    Some(Arc::new(TemporaryMedia::new(temporary))),
+                )
+            }
+        };
+        let store = open_store(&files)?;
         let is_offline = setup.output == Output::Offline;
         let engine = match setup.output {
             Output::Offline => Engine::offline(Plan::default(), SAMPLE_RATE),
@@ -393,6 +568,7 @@ impl Session {
                 },
                 jumps: 0,
                 starts: 0,
+                stops: 0,
                 started_at: 0,
                 changed: Changed::default(),
             },
@@ -431,8 +607,7 @@ impl Session {
     /// Refuses while files of the others are on their way, or disconnecting
     /// would interrupt work for the original on the sharing server.
     pub fn save_as(&mut self, path: &Path) -> Result<(), SessionError> {
-        self.check_incoming()?;
-        self.save_as_it_is(path)
+        self.save_as_protecting_outgoing(path, false)
     }
 
     /// Nothing that somebody plays may be missing in a copy.
@@ -452,9 +627,12 @@ impl Session {
         Ok(())
     }
 
-    fn check_incoming(&self) -> Result<(), SessionError> {
-        Err(SessionError::Say(match self.files_on_their_way() {
-            0 => return Ok(()),
+    fn check_incoming(&self, without: &BTreeSet<FileHash>) -> Result<(), SessionError> {
+        let missing = self.sharing.missing_in_all(&self.core);
+        if missing.is_subset(without) {
+            return Ok(());
+        }
+        Err(SessionError::Say(match missing.len() {
             1 => "One file of this project has not arrived from the others yet, and would be \
                   missing in the copy. Wait until everything is here, and save the copy then."
                 .to_owned(),
@@ -465,8 +643,8 @@ impl Session {
         }))
     }
 
-    /// How many recordings, renders and settings of a shared project, with all its
-    /// alternatives, are not on this computer yet. Reads the folder: do not ask in every frame.
+    /// How many recordings, renders and settings are missing across all alternatives of a
+    /// current or former share. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
         self.sharing.missing_in_all(&self.core).len()
     }
@@ -476,23 +654,24 @@ impl Session {
         self.sharing.missing_files(&self.core)
     }
 
-    /// Those of these files that the project still needs and does not have, also if it is not
-    /// shared any more. Do not ask in every frame.
-    pub fn missing_of(&self, files: &BTreeSet<FileHash>) -> BTreeSet<FileHash> {
-        let missing = self.sharing.missing_to_move(&self.core, None);
-        missing.intersection(files).copied().collect()
-    }
-
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
     /// regions stay silent in the copy. For somebody who does not want to wait, or if
     /// nobody is there who has them. Still protects outgoing work.
     pub fn save_as_it_is(&mut self, path: &Path) -> Result<(), SessionError> {
+        self.save_as_protecting_outgoing(path, true)
+    }
+
+    fn save_as_protecting_outgoing(
+        &mut self,
+        path: &Path,
+        allow_missing: bool,
+    ) -> Result<(), SessionError> {
         if let Some(reason) = self.prepare_to_disconnect() {
             return Err(SessionError::say(format!(
                 "{reason} Wait for sharing to finish before saving a copy."
             )));
         }
-        self.save_as_confirmed(path, true)
+        self.save_as_confirmed(path, allow_missing)
     }
 
     /// Waits until the disk has the song. After its first save, that includes the audio files of
@@ -500,7 +679,12 @@ impl Session {
     fn flush_song(&mut self) -> Result<(), SessionError> {
         let failed = |error| SessionError::Io("The project could not be saved", error);
         if let Some(temporary) = self.saved_from.clone() {
-            self.copy_missing(&temporary).map_err(|error| match error {
+            copy_missing(
+                &temporary.path,
+                &self.core.store,
+                &mut self.recording.written,
+            )
+            .map_err(|error| match error {
                 MediaError::Io(error) => failed(error),
                 error => error.into(),
             })?;
@@ -515,29 +699,8 @@ impl Session {
             project_file::if_possible(synced).map_err(failed)?;
         }
         folder.flush().map_err(failed)?;
-        if let Some(temporary) = self.saved_from.take() {
-            remove_temporary(&temporary);
-        }
+        self.saved_from = None;
         Ok(())
-    }
-
-    /// The editor knows only the files of a folder of its own. One that cannot be copied is no
-    /// reason to leave out the others.
-    fn copy_missing(&mut self, from: &Path) -> Result<(), MediaError> {
-        let from = Store::open(from)?;
-        let mut result = Ok(());
-        for file in from.list()? {
-            if !self.core.store.contains(&file)
-                && let Some(path) = from.path(&file)
-            {
-                match self.core.store.put_file(path) {
-                    // What needs it can have looked for it already.
-                    Ok(_) => self.recording.written.push(file_hash(file)),
-                    Err(error) => result = Err(error),
-                }
-            }
-        }
-        result
     }
 
     /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
@@ -547,32 +710,157 @@ impl Session {
         path: &Path,
         allow_missing: bool,
     ) -> Result<(), SessionError> {
-        if !allow_missing {
-            self.check_incoming()?;
+        let without = BTreeSet::new();
+        let plan = self.plan_save_as(path, (!allow_missing).then_some(&without), false)?;
+        self.save_at_once(plan)
+    }
+
+    /// Does all of [`prepare_save_as`](Self::prepare_save_as) at once. Nobody can edit before
+    /// the copy is whole, but the caller waits for the disk. `shared_as` is from when the person
+    /// has chosen Save As.
+    pub fn save_as_without(
+        &mut self,
+        path: &Path,
+        without: &BTreeSet<FileHash>,
+        shared_as: Option<&SharedAs>,
+    ) -> Result<(), SessionError> {
+        self.check_shared_as(shared_as)?;
+        let plan = self.plan_save_as(path, Some(without), true)?;
+        self.save_at_once(plan)
+    }
+
+    /// Whoever has come to the original since then would lose it without a question. A share that
+    /// has failed or ended has nobody left.
+    fn check_shared_as(&self, before: Option<&SharedAs>) -> Result<(), SessionError> {
+        let now = self.shared_as();
+        if now.is_some() && now.as_ref() != before {
+            return Err(SessionError::say(CHANGED_MEANWHILE));
         }
+        Ok(())
+    }
+
+    fn save_at_once(&mut self, plan: SavingProject) -> Result<(), SessionError> {
+        let mut copy = plan.write()?;
+        match self.finish_save_as(&mut copy)? {
+            true => Ok(()),
+            false => Err(SessionError::say(CHANGED_MEANWHILE)),
+        }
+    }
+
+    /// Prepares the same operation as [`save_as_confirmed`](Self::save_as_confirmed).
+    /// `without` lists the files the person has agreed to leave out if still missing.
+    /// The returned work can run on another thread. The session stays in the source
+    /// project until [`finish_save_as`](Self::finish_save_as) accepts the result.
+    pub fn prepare_save_as(
+        &mut self,
+        path: &Path,
+        without: &BTreeSet<FileHash>,
+    ) -> Result<impl FnOnce() -> Result<SavedProject, SessionError> + Send + use<>, SessionError>
+    {
+        let plan = self.plan_save_as(path, Some(without), true)?;
+        Ok(move || plan.write())
+    }
+
+    fn plan_save_as(
+        &mut self,
+        path: &Path,
+        without: Option<&BTreeSet<FileHash>>,
+        background: bool,
+    ) -> Result<SavingProject, SessionError> {
         self.check_recordings()?;
-        // The model copies the whole tree, including files outside the store index.
         if let Some(folder) = self.core.editor.folder() {
-            check_media_tree(&folder.files())?;
+            if background {
+                check_media_folder(&folder.files())?;
+            } else {
+                check_media_tree(&folder.files())?;
+            }
         }
-        self.stop_file();
         // The others get it with the original. In the copy, everything counts as done.
-        self.settle_crossings();
+        let mut notices = CrossingNotices::default();
+        self.settle_crossings(&mut notices);
         let mut not_settled = Vec::new();
         for (id, told) in self.sharing.settle_all_elsewhere(&mut self.core) {
             match told {
-                Ok(crossings) => self.tell(Some(id), crossings),
+                Ok(crossings) => self.tell(Some(id), crossings, &mut notices),
                 Err(why) => not_settled.push((id, why)),
             }
         }
+        notices.show(&mut self.core);
         // This song stays behind, and nobody asks the disk for it any more.
         self.finish_copies();
+        // Settling can restore a region whose recording has not arrived.
+        if let Some(without) = without {
+            self.check_incoming(without)?;
+        }
         // If this fails, a take that the disk has refused must still wait here.
-        let rest = self.core.editor.last_outgoing();
-        let before = self.core.place().map(Path::to_owned);
-        self.core.editor.save_as(path)?;
+        self.core.editor.write_waiting();
+        let source = self.path();
+        let place = self.core.place().map(Path::to_owned);
+        let temporary = self
+            .core
+            .temporary
+            .clone()
+            .or_else(|| self.saved_from.clone());
+        let alternatives: Vec<_> = self.alternatives().into_iter().map(|it| it.id).collect();
+        let media = if background {
+            let files = self.core.editor.folder().map(ProjectFolder::files);
+            let freeze = place.iter().flat_map(|from| {
+                alternatives
+                    .iter()
+                    .map(move |&id| freeze::folder_in(from, id))
+            });
+            files
+                .into_iter()
+                .chain(temporary.iter().map(|from| from.path.clone()))
+                .chain(freeze)
+                .map(MediaStamp::read)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let editor = &mut self.core.editor;
+        Ok(SavingProject {
+            project: editor.prepare_copy(path)?,
+            source,
+            place,
+            path: path.to_owned(),
+            alternatives,
+            recovery: self.recording.recovery_copy(),
+            unconfirmed_audio: self.recording.unconfirmed_audio(),
+            shared_as: self.shared_as(),
+            not_settled,
+            temporary,
+            media,
+            background,
+        })
+    }
+
+    /// Returns whether the session goes on in the copy. It does not if the project has changed
+    /// since [`prepare_save_as`](Self::prepare_save_as), which others can do at any time in a
+    /// shared one: then the copy lacks something. Drop the result on a worker to remove an
+    /// unaccepted copy or the last temporary media of a first save.
+    pub fn finish_save_as(&mut self, copy: &mut SavedProject) -> Result<bool, SessionError> {
+        self.check_recordings()?;
+        self.check_shared_as(copy.shared_as.as_ref())?;
+        if self.recording.is_waiting_for_disk(&mut self.core)
+            || !self.core.editor.copy_is_current(&copy.project)
+            || self.recording.recovery_copy() != copy.recovery
+            || !copy.media.iter().all(MediaStamp::is_current)
+        {
+            return Ok(false);
+        }
+        let editor = &mut self.core.editor;
+        let rest = if editor.is_written() {
+            editor.outgoing().to_vec()
+        } else {
+            Vec::new()
+        };
+        let (store, recovery) = editor.keep_copy(&mut copy.project)?;
+        let path = &copy.path;
+        self.stop_file();
+        self.recording.project_moved(path, recovery);
         self.sharing.send_last(&mut self.core, rest);
-        for (id, why) in not_settled {
+        for (id, why) in std::mem::take(&mut copy.not_settled) {
             let why = why.trim_end_matches('.');
             self.core.notice(self.in_place(
                 Some(id),
@@ -583,10 +871,7 @@ impl Session {
                 ),
             ));
         }
-        let store = open_store(&self.core.editor, None)?;
-        if let Some(from) = before
-            && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
-        {
+        if let Some(error) = copy.freeze_error.take() {
             self.core.notice(format!(
                 "Some tracks are not frozen in the copy, because their files could not be \
                  copied: {error}."
@@ -595,13 +880,20 @@ impl Session {
         self.core.store = store;
         // The first save can have failed, too.
         self.saved_from = self.core.temporary.take().or(self.saved_from.take());
-        if self.saved_from.is_some() && self.flush_song().is_err() {
+        let confirmed = match copy.first_save.take() {
+            Some(mut written) => {
+                self.recording.written.append(&mut written);
+                self.saved_from = None;
+                true
+            }
+            None => self.saved_from.is_none() || self.flush_song().is_ok(),
+        };
+        if !confirmed {
             self.core.notice(
                 "The disk did not confirm the new project. Check the disk, and then save the \
                  project again.",
             );
         }
-        self.recording.project_moved(&self.core);
         // Of a project that was on no disk, they are only here.
         if let Err(error) = self.core.remember_inputs() {
             self.core.notice(error.to_string());
@@ -613,14 +905,14 @@ impl Session {
         self.sharing.open(&mut self.core);
         self.core.changed.sharing = true;
         self.unseen.other = true;
-        Ok(())
+        Ok(true)
     }
 
     /// Cmd-S. Everything is on disk already; this marks the state in the history
     /// and waits for the disk.
     pub fn save(&mut self) -> Result<(), SessionError> {
         self.core.editor.save()?;
-        self.recording.disk_is_well();
+        self.recording.disk_is_well(&mut self.core);
         match self.saved_from {
             Some(_) => self.flush_song(),
             None => Ok(()),
@@ -664,10 +956,11 @@ impl Session {
         }
         self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
-        if let Some(temporary) = self.core.temporary.take() {
-            remove_temporary(&temporary);
-        }
+        self.core.temporary = None;
         let refused = refused.into_iter().chain(self.flush_song().err());
+        if let Some(temporary) = &self.saved_from {
+            temporary.keep();
+        }
         told.extend(refused.map(|error| error.to_string()));
         if !lost.is_empty() {
             told.push(format!(
@@ -1812,6 +2105,9 @@ impl Session {
                 if closed.is_some() {
                     self.recording.reopen_closed(&mut self.core);
                 }
+                if has_new_size {
+                    self.recording.reopen_call_input(&self.core);
+                }
                 return Err(error.into());
             }
         }
@@ -1826,6 +2122,9 @@ impl Session {
             if closed.is_some() {
                 self.recording.reopen_closed(&mut self.core);
             }
+        }
+        if has_new_size {
+            self.recording.reopen_call_input(&self.core);
         }
         self.set_keyboard_transpose(self.core.preferences.keyboard_transpose);
         self.core.update_metronome();
@@ -1882,9 +2181,12 @@ impl Session {
 
         // Somebody else may stop the room.
         self.recording.hear(core);
-        self.sharing.receive(core);
-        self.settle_crossings();
-        self.settle_elsewhere();
+        let room_starts = self.sharing.receive(core);
+        let mut notices = CrossingNotices::default();
+        self.settle_crossings(&mut notices);
+        self.settle_elsewhere(&mut notices);
+        notices.show(&mut self.core);
+        self.sharing.move_on(&mut self.core);
         self.sharing.look_at_take_backs(&mut self.core);
         if self.core.transport.playing && self.core.is_heard_alone() {
             // The room plays. Its first automation must not land where one listened alone.
@@ -1942,14 +2244,18 @@ impl Session {
 
         let is_shared = self.sharing.is_shared();
         self.recording.look_at_copies(core, is_shared);
-        if self.sharing.begins_in_new_tempo(dirty.time) {
-            self.recording.hold_back_no_longer();
-        }
-        let changes = match self.recording.held_back(core) {
+        let mut changes = match self.recording.held_back(core) {
             Some(edit) => core.editor.take_outgoing_before(edit),
             None => core.editor.take_outgoing(),
         };
-        self.sharing.look_at_time(core, dirty.time);
+        let mut tempo = core.editor.outgoing_tempo();
+        if let Some(through) = tempo
+            && self.sharing.begins_with_listeners(core, room_starts)
+        {
+            changes.extend(self.recording.release_through(core, through));
+            tempo = None;
+        }
+        self.sharing.look_at_time(core, tempo, dirty.time);
         let missing = self.sounds.missing();
         self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);
@@ -2141,12 +2447,42 @@ fn check_media_tree(folder: &Path) -> Result<(), SessionError> {
     Ok(())
 }
 
-fn open_store(editor: &Editor, temporary: Option<&Path>) -> Result<Store, SessionError> {
-    let folder = editor.folder().map(|folder| folder.files());
-    let folder = folder.or(temporary.map(Path::to_owned));
-    let folder = folder.unwrap_or_else(temporary_folder);
-    check_media_folder(&folder)?;
+#[cfg(test)]
+thread_local! {
+    /// Simulates another program replacing the destination after the project log is written.
+    pub(crate) static REPLACE_DIR_BEFORE_OPEN_STORE: std::cell::Cell<Option<PathBuf>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn open_store(folder: &Path) -> Result<Store, SessionError> {
+    #[cfg(test)]
+    if let Some(expected) = REPLACE_DIR_BEFORE_OPEN_STORE.take() {
+        assert_eq!(folder, expected.as_path());
+        std::fs::rename(folder, folder.with_file_name("moved-files")).unwrap();
+        std::fs::write(folder, b"not a folder").unwrap();
+    }
+    check_media_folder(folder)?;
     Ok(Store::open(folder)?)
+}
+
+/// The editor knows only the files of a folder of its own. One that cannot be copied is no
+/// reason to leave out the others.
+fn copy_missing(from: &Path, store: &Store, written: &mut Vec<FileHash>) -> Result<(), MediaError> {
+    let from = Store::open(from)?;
+    let mut result = Ok(());
+    for file in from.list()? {
+        let restored = from
+            .path(&file)
+            .ok_or_else(|| MediaError::Io(io::ErrorKind::NotFound.into()))
+            .and_then(|path| store.restore_file(&file, &path));
+        match restored {
+            // What needs it can have looked for it already.
+            Ok(true) => written.push(file_hash(file)),
+            Ok(false) => {}
+            Err(error) => result = Err(error),
+        }
+    }
+    result
 }
 
 pub(crate) fn check_media_folder(folder: &Path) -> Result<(), SessionError> {
@@ -2178,11 +2514,6 @@ fn free_folder(parent: &Path, next: &AtomicU64) -> PathBuf {
             return path;
         }
     }
-}
-
-fn remove_temporary(folder: &Path) {
-    // What is left there does no harm; macOS clears it some day.
-    let _ = std::fs::remove_dir_all(folder);
 }
 
 fn add(to: &mut Dirty, more: &Dirty) {

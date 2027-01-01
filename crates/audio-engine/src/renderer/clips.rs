@@ -105,6 +105,7 @@ fn crossing(into: i64, frames: i64, fade: Fade, incoming: bool) -> f32 {
 /// A clip on the frames of a stretch.
 struct Placed<'a> {
     clip: &'a PlanClip,
+    length: u64,
     fades: Fades,
     mix_in: i64,
     mix_out: i64,
@@ -117,10 +118,9 @@ struct Placed<'a> {
 }
 
 impl<'a> Placed<'a> {
-    fn new(clip: &'a PlanClip, stretch: &Stretch, fades: Fades) -> Self {
+    fn new(clip: &'a PlanClip, length: u64, stretch: &Stretch, fades: Fades) -> Self {
         let start = stretch.frame_of(clip.start as f64);
         let end = stretch.frame_of(clip.end as f64);
-        let length = (clip.samples.len() / 2) as u64;
         let first = clip.first_frame.min(length);
         let (head, tail) = if clip.reversed {
             (length - first, first)
@@ -147,6 +147,7 @@ impl<'a> Placed<'a> {
         };
         Self {
             clip,
+            length,
             fades,
             mix_in: if fades.open_start && start == 0 && !clip.fade_in.is_seam {
                 0
@@ -205,7 +206,7 @@ impl<'a> Placed<'a> {
 
     fn is_cut_at_start(&self) -> bool {
         let cut = if self.clip.reversed {
-            self.clip.first_frame < (self.clip.samples.len() / 2) as u64
+            self.clip.first_frame < self.length
         } else {
             self.clip.first_frame > 0
         };
@@ -264,23 +265,24 @@ impl<'a> Placed<'a> {
         gain
     }
 
-    /// Adds the frames `from..until`, all of them within the clip, to two
-    /// channels that begin with `from`.
-    fn add(&self, from: i64, until: i64, left: &mut [f32], right: &mut [f32]) {
+    fn gain_ranges(&self, from: i64, until: i64) -> [(std::ops::Range<i64>, bool); 3] {
         let steady = self.faded_in().clamp(from, until);
         let fading = self.fades_out_from().min(self.end).clamp(steady, until);
-        for (range, is_steady) in [
+        [
             (from..steady, false),
             (steady..fading, true),
             (fading..until, false),
-        ] {
+        ]
+    }
+
+    /// Adds the frames `from..until`, all of them within the clip, to two
+    /// channels that begin with `from`.
+    fn add(&self, from: i64, until: i64, left: &mut [f32], right: &mut [f32]) {
+        for (range, is_steady) in self.gain_ranges(from, until) {
             let place = |frame: i64| (frame - from) as usize;
             let source = |frame: i64| {
                 let delta = frame - self.start;
-                let first = self
-                    .clip
-                    .first_frame
-                    .min((self.clip.samples.len() / 2) as u64) as i64;
+                let first = self.clip.first_frame.min(self.length) as i64;
                 (if self.clip.reversed {
                     first - delta
                 } else {
@@ -319,6 +321,21 @@ impl<'a> Placed<'a> {
                     let gain = self.clip.gain * self.fade_at(frame);
                     *l += sample_l * gain;
                     *r += sample_r * gain;
+                }
+            }
+        }
+    }
+
+    fn add_levels(&self, from: i64, until: i64, levels: &mut [f32]) {
+        for (range, is_steady) in self.gain_ranges(from, until) {
+            let output = &mut levels[(range.start - from) as usize..(range.end - from) as usize];
+            if is_steady {
+                for level in output {
+                    *level += self.clip.gain;
+                }
+            } else {
+                for (level, frame) in output.iter_mut().zip(range) {
+                    *level += self.clip.gain * self.fade_at(frame);
                 }
             }
         }
@@ -399,11 +416,28 @@ pub(crate) fn add_started_clips(
     left: &mut [f32],
     right: &mut [f32],
 ) {
+    add_started_clips_with::<false>(clips, stretch, before, from, fades, (left, right), 0);
+}
+
+fn add_started_clips_with<const LEVELS: bool>(
+    clips: &[PlanClip],
+    stretch: &Stretch,
+    before: i64,
+    from: u64,
+    fades: Fades,
+    (left, right): (&mut [f32], &mut [f32]),
+    level_frames: u64,
+) {
     let from = from as i64;
     let until = from + left.len() as i64;
     let mut seam = None;
     for (i, current) in clips.iter().enumerate() {
-        let mut clip = Placed::new(current, stretch, fades);
+        let length = if LEVELS {
+            level_frames
+        } else {
+            (current.samples.len() / 2) as u64
+        };
+        let mut clip = Placed::new(current, length, stretch, fades);
         let limit = until.min(before);
         if clip.audible_from >= limit {
             if clip.start >= limit.saturating_add(fades.margin) {
@@ -429,12 +463,16 @@ pub(crate) fn add_started_clips(
         let (first, last) = (clip.audible_from.max(from), clip.silent_from.min(until));
         if first < last {
             let channels = (first - from) as usize..(last - from) as usize;
-            clip.add(
-                first,
-                last,
-                &mut left[channels.clone()],
-                &mut right[channels],
-            );
+            if LEVELS {
+                clip.add_levels(first, last, &mut left[channels]);
+            } else {
+                clip.add(
+                    first,
+                    last,
+                    &mut left[channels.clone()],
+                    &mut right[channels],
+                );
+            }
         }
     }
 }
@@ -443,12 +481,36 @@ impl PlanClip {
     /// Visit one region on a worker, before its gain and fades. Comp seams and the
     /// cuts between the passes of a loop are part of the sound. The two ends of the
     /// region keep their full level, because another piece may continue it there.
+    /// Returns whether every block was accepted.
     pub fn visit_region(
         clips: &[Self],
         tempo: &TempoMap,
         range: std::ops::Range<Ticks>,
+        visit: impl FnMut(&[f32], &[f32]) -> bool,
+    ) -> bool {
+        Self::visit::<false>(clips, tempo, range, 0, visit)
+    }
+
+    /// Visit the levels that would play a recording of ones, including fades.
+    /// Its frame count stands in for each clip's samples. Returns whether every
+    /// block was accepted.
+    pub fn visit_region_levels(
+        clips: &[Self],
+        tempo: &TempoMap,
+        range: std::ops::Range<Ticks>,
+        frames: u64,
+        mut visit: impl FnMut(&[f32]) -> bool,
+    ) -> bool {
+        Self::visit::<true>(clips, tempo, range, frames, |levels, _| visit(levels))
+    }
+
+    fn visit<const LEVELS: bool>(
+        clips: &[Self],
+        tempo: &TempoMap,
+        range: std::ops::Range<Ticks>,
+        level_frames: u64,
         mut visit: impl FnMut(&[f32], &[f32]) -> bool,
-    ) {
+    ) -> bool {
         let stretch = Stretch {
             origin: range.start as f64,
             tempo: tempo.clone(),
@@ -468,18 +530,20 @@ impl PlanClip {
             }
             let n = (length - from).min(1024) as usize;
             let (mut l, mut r) = ([0.; 1024], [0.; 1024]);
-            add_clips(
+            add_started_clips_with::<LEVELS>(
                 &clips[first..],
                 &stretch,
+                i64::MAX,
                 from,
                 fades,
-                &mut l[..n],
-                &mut r[..n],
+                (&mut l[..n], &mut r[..n]),
+                level_frames,
             );
             if !visit(&l[..n], &r[..n]) {
-                break;
+                return false;
             }
         }
+        true
     }
 }
 
@@ -569,6 +633,47 @@ mod tests {
         });
         assert_eq!(at, left.len());
         assert!(left[6000] > 0. && right[6000] > 0.);
+    }
+
+    #[test]
+    fn visiting_levels_matches_playing_a_file_of_ones() {
+        let tempo = moss_project_model::Bpm::new(187.5).unwrap().into();
+        let length = 4096;
+        let mut clips = [clip(100, 1700, 500), clip(1700, 3900, 1200)];
+        let seam = Fade {
+            is_seam: true,
+            ..Fade::default()
+        };
+        clips[0].fade_out = seam;
+        clips[1].fade_in = seam;
+        clips[1].reversed = true;
+        clips[1].first_frame = 3000;
+        for clip in &mut clips {
+            clip.samples = vec![1.; length * 2].into();
+        }
+        let mut expected = Vec::new();
+        PlanClip::visit_region(&clips, &tempo, 0..length as Ticks, |left, _| {
+            expected.extend_from_slice(left);
+            true
+        });
+        for clip in &mut clips {
+            clip.samples = [].into();
+        }
+        let mut at = 0;
+        assert!(PlanClip::visit_region_levels(
+            &clips,
+            &tempo,
+            0..length as Ticks,
+            length as u64,
+            |levels| {
+                for (level, sample) in levels.iter().zip(&expected[at..at + levels.len()]) {
+                    assert_eq!(level.to_bits(), sample.to_bits());
+                }
+                at += levels.len();
+                true
+            },
+        ));
+        assert_eq!(at, length);
     }
 
     /// Half of a split region has only the rest of a crossing that began in the other half.

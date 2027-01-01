@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use super::KeyQueue;
 use crate::sent_notes::{decode, encode};
 use crate::vst3::processor::BLOCK_EVENTS;
-use moss_audio_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
+use moss_audio_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport, is_usable};
 
 /// An arbitrary nonzero word could be damage from a crash.
 pub const QUIT: u32 = u32::from_le_bytes(*b"QUIT");
@@ -404,6 +404,12 @@ fn wake(_: &AtomicU32) {}
 
 type Pair = [[f32; MAX_BLOCK]; 2];
 
+pub(super) fn has_signal(left: &[f32], right: &[f32]) -> bool {
+    left.iter()
+        .chain(right)
+        .any(|&sample| sample != 0. && is_usable(sample))
+}
+
 fn bytes(mask: u16) -> usize {
     size_of::<Shared>() + mask.count_ones() as usize * size_of::<Pair>()
 }
@@ -436,10 +442,17 @@ impl SharedMemory {
             .wrapping_add(index)
     }
 
-    /// Child only, between accepting a block and publishing its result.
-    pub fn write_outputs(&self, processor: &dyn moss_audio_engine::AudioProcessor, frames: usize) {
+    /// Child only, between accepting a block and publishing its result. Reports
+    /// usable nonzero samples on connected pairs when `look_for_sound` is set.
+    pub fn write_outputs(
+        &self,
+        processor: &dyn moss_audio_engine::AudioProcessor,
+        frames: usize,
+        look_for_sound: bool,
+    ) -> bool {
         let mut mask = self.mask;
         let mut index = 0;
+        let mut sound = false;
         while mask != 0 {
             let pair = mask.trailing_zeros() as u8;
             mask &= mask - 1;
@@ -449,8 +462,10 @@ impl SharedMemory {
             l[..frames].fill(0.);
             r[..frames].fill(0.);
             processor.output_pair(pair, &mut l[..frames], &mut r[..frames]);
+            sound = sound || (look_for_sound && has_signal(&l[..frames], &r[..frames]));
             index += 1;
         }
+        sound
     }
 
     /// App audio thread only, after receive_result and before the next send.
@@ -693,7 +708,9 @@ mod tests {
             &[0.; 7],
             None
         ));
-        assert!(child.serve(Duration::ZERO, |b| child.write_outputs(&Tone, b.left.len())));
+        assert!(child.serve(Duration::ZERO, |b| {
+            assert!(child.write_outputs(&Tone, b.left.len(), true));
+        }));
         assert!(app.receive_result(soon(), || false, &mut [0.; 7], &mut [0.; 7]));
         for pair in [1, 15] {
             let (mut l, mut r) = ([0.; 7], [0.; 7]);

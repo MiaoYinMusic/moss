@@ -349,27 +349,81 @@ fn copies_are_bent_and_a_cut_region_keeps_its_course() {
     }
 }
 
-/// Ben rides in the line while Anna does. Hers leaves out his ride, but not the point where
-/// the line begins, which his has bent.
 #[test]
 fn a_ride_during_a_ride_of_somebody_else_is_still_on_the_line() {
-    let mut band = Band::new(2);
-    let [of, _] = lanes(&mut band.editors[0]);
-    bend(&mut band.editors[0], of, 0, 0.5);
-    band.sync_all();
-    let pass = band.editors[0].begin_automation();
-    band.editors[1]
-        .write_automation(of, BAR..2 * BAR, &[(BAR, 6.0)], 0.0)
+    let first = 2 * BAR;
+    let end = 3 * BAR + BEAT;
+    for lane in [0, 1] {
+        for start in [first - BAR, first, first + BEAT] {
+            let mut band = Band::new(2);
+            let of = lanes(&mut band.editors[0])[lane];
+            bend(&mut band.editors[0], of, 0, 0.5);
+            band.sync_all();
+            let original = band.editors[0].project().points(of);
+            let old = band.editors[0].project().curve(of).unwrap().clone();
+            let pass = band.editors[0].begin_automation();
+            let value = of.value_at(0.6);
+            band.editors[1]
+                .write_automation(of, start..3 * BAR, &[(start, value)], 0.0)
+                .unwrap();
+            band.sync_all();
+            let bens = band.editors[1].project().points(of);
+
+            let anna = &mut band.editors[0];
+            anna.write_ride_since(pass, of, &[(first, value), (end - 1, value)], 0.0, 1)
+                .unwrap();
+            let new = anna.project().curve(of).unwrap();
+            let before = start.min(first) - 1;
+            assert_eq!(new.points()[0].2, old.bend_at(0, before));
+            for tick in [before / 2, before, first - 1, end, end + BEAT / 2] {
+                let height = |curve: &Curve| of.height(curve.at(tick as f64));
+                assert!(
+                    (height(new) - height(&old)).abs() < 1e-6,
+                    "{of:?} at {tick}"
+                );
+            }
+            band.sync_all();
+            band.editors[0].undo(UndoScope::Edits).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[0].project().points(of), bens);
+            band.editors[1].undo(UndoScope::Edits).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[0].project().points(of), original);
+        }
+    }
+}
+
+#[test]
+fn undo_keeps_a_bend_with_the_ride_that_wrote_it() {
+    for undone in [false, true] {
+        let mut band = Band::new(2);
+        let [of, _] = lanes(&mut band.editors[0]);
+        bend(&mut band.editors[0], of, 0, 0.5);
+        band.sync_all();
+        let pass = band.editors[0].begin_automation();
+        let ben = &mut band.editors[1];
+        ben.write_automation(of, 2 * BAR..3 * BAR, &[(2 * BAR, -12.0)], 0.0)
+            .unwrap();
+        bend(ben, of, 0, -0.5);
+        if undone {
+            ben.undo(UndoScope::Edits).unwrap();
+        }
+        band.sync_all();
+
+        let anna = &mut band.editors[0];
+        let end = 3 * BAR + BEAT;
+        anna.write_ride_since(pass, of, &[(BAR, -6.0), (end - 1, -6.0)], 0.0, 1)
+            .unwrap();
+        let new = anna.project().curve(of).unwrap();
+        let bend = Bend::new(if undone { 0.5 } else { -0.5 }).unwrap();
+        let old = Curve::bent(
+            of.motion(),
+            [(0, -60.0, bend), (4 * BAR, 0.0, Bend::STRAIGHT)],
+        )
         .unwrap();
-    band.sync_all();
-    let anna = &mut band.editors[0];
-    let range = BAR + BEAT..2 * BAR + BEAT;
-    anna.write_automation_since(pass, of, range.clone(), &[(range.start, 6.0)], 0.0)
-        .unwrap();
-    let curve = anna.project().curve(of).unwrap();
-    let height = |tick: Ticks| of.height(curve.at(tick as f64));
-    assert_eq!(curve.at(0.0), -60.0);
-    assert!(height(range.end) < height(4 * BAR) - 0.1);
+        assert_eq!(new.points()[0].2, old.bend_at(0, BAR - 1));
+        assert!((new.at(end as f64) - old.at(end as f64)).abs() < 1e-9);
+    }
 }
 
 /// Automation that Moss has written goes with what it was written for. A line that

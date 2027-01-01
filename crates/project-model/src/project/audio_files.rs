@@ -7,6 +7,7 @@ use std::path::Path;
 
 use super::takes::folder_of;
 use super::value::Birth;
+use crate::change::MixEdit;
 use crate::{
     AudioSpan, ChangeId, ClipId, Editor, Field, FileHash, PersonId, Project, SourceId, SourceKind,
     Take, TakeFolderId, TrackId, TrackKind, Value, ZoneId,
@@ -123,8 +124,7 @@ struct PastRegion<'a> {
     track: TrackId,
     source: SourceId,
     folder: Option<TakeFolderId>,
-    /// A join deleted it and took its folder in the same change. So it has the name of the
-    /// folder, not of one take.
+    /// A printed folder still names the files of its takes.
     is_merged: bool,
 }
 
@@ -286,14 +286,23 @@ impl Editor {
                 && let Some(source) = record.object(Field::SOURCE)
             {
                 let folder = record.object(Field::TAKE);
-                let changed = |field| record.entry(field).map(|entry| entry.stamp);
+                let is_merged = record.is_deleted()
+                    && record.entry(Field::DELETED).is_some_and(|deleted| {
+                        record
+                            .entry(Field::TAKE)
+                            .is_some_and(|take| take.origin == deleted.origin)
+                            && self.history.step(deleted.origin).is_some_and(|step| {
+                                step.change.mix_edits().any(
+                                    |edit| matches!(edit, MixEdit::Print(source) if source == id),
+                                )
+                            })
+                    });
                 let region = PastRegion {
                     name: record.text(Field::NAME),
                     track: place.track,
                     source: SourceId(source),
                     folder: folder.and_then(|id| folder_of(id, &self.document)),
-                    is_merged: record.is_deleted()
-                        && changed(Field::TAKE) == changed(Field::DELETED),
+                    is_merged,
                 };
                 let is_there = self.project.clip(ClipId(id)).is_some();
                 regions.push(((is_there, record.created(), id), region));

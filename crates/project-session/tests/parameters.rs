@@ -167,7 +167,10 @@ fn a_new_output_keeps_the_automation_that_is_being_written() {
     let source = region(&mut rig, track, 0, 1000 * BEAT);
     rig.set_automation_mode(&[track], AutomationMode::Latch);
     let state = |s: &Session| s.project().slot(slot).unwrap().state;
-    rig.until("how it has started", |s| state(s).is_some());
+    // The clock of the gestures must not go on before Play.
+    support::wait_for_message([&mut rig], "how it has started", |[rig]| {
+        state(rig).is_some()
+    });
     let started = state(&rig);
     rig.play();
     rig.play_for(Duration::from_millis(160));

@@ -207,12 +207,12 @@ During MIDI recording, Moss remembers plug-in knob movements until the notes ent
 
 ### Bend a line
 
-Drag the dot in the middle of a line to bend it, for a swell or a filter that opens late. With ⌃⇧ you can drag the line itself, anywhere but right at a point. A label shows how far it is bent, up to 100%. Double-click the dot to make the line straight again.
+Drag the dot in the middle of a line to bend it, for a swell or a filter that opens late. With ⌃⇧ you can drag the line itself if the pointer is far enough from both points. A label shows how far it is bent, up to 100%. Double-click the dot to make the line straight again.
 
 - The bend belongs to the line between two points. Move either point and it stays.
 - A new point on a bent line, or a new part of the curve, leaves the rest as it was.
 - Copied points take a bend along if both ends of the line are selected.
-- Short lines have no dot. Zoom in, or bend them with ⌃⇧. Mutes, vertical steps and lines that are level, or nearly so, cannot be bent. Over the regions, a nearly level line can be bent once the track is taller. In region automation, both ends must be in the same region.
+- Short lines have no dot. On a shallow line, ⌃⇧ needs about 14 pixels between the points. Zoom in to make room. The shortest lines cannot be bent at any zoom. Mutes, vertical steps and lines that are level, or nearly so, cannot be bent. Over the regions, a nearly level line can be bent once the track is taller. In region automation, both ends must be in the same region.
 - Moss 0.2.10 and 0.2.11 keep the bend and pass it on, but play and show a straight line.
 
 ### Move automation with regions
@@ -261,6 +261,8 @@ Renders differ slightly from live playback. Each region renders separately, so c
 
 Moss renders automatically only in shared projects. In other projects, choose Track → Render Track for Others. For automatic renders, **Moss waits 1 second** after your last change before rendering a third-party instrument and the same owner’s effects that render with it. It waits 3 seconds for other groups, including every group on an audio track and those after a built-in instrument. This avoids making many files during one knob turn. Recording and playback continue. When the owner is offline, someone with the same plug-in version can render instead.
 
+If a side chain keeps a region from rendering, Moss names the track to render first.
+
 Each render covers the whole affected region. A four-minute stereo render at 48 kHz and 24 bits takes about 69 MB before tails. Moss keeps older files so History can restore earlier sounds. The project grows over time. Pause between sound adjustments so your collaborator can hear each change.
 
 ## Freeze tracks
@@ -277,6 +279,7 @@ A frozen track plays an audio file of its sound in front of the fader. Its plug-
 ## Export and bounce in place
 
 A bounce captures the full mix, including buses, Stereo Out and current solos.
+The control bar shows progress through rendering and writing. For M4A, it also shows progress while Moss reads the file back to check it.
 
 ### Export tracks or regions
 
@@ -295,4 +298,4 @@ A bounce captures the full mix, including buses, Stereo Out and current solos.
 - Moss skips muted regions in a selection. If all are muted, it asks you to unmute them first. Region export includes covered passages. Bounce in place takes only what you originally heard.
 - If moving a source region away would uncover others, Moss tells you which regions would sound. Tails and region removal never extend other loops. Moss flags silent files and keeps their sources when bouncing in place.
 
-If a new render is still on its way, Moss first asks you to retry later. On retry or when the owner is offline, Moss uses what you hear now and tells you. A bounce set to delete source regions mutes them instead so you keep the originals.
+If a new render is still on its way, Moss first asks you to retry later. On retry or when the owner is offline, Moss uses what you hear now and tells you. Other bounce errors and measurements leave the retry available. A bounce set to delete source regions mutes them instead so you keep the originals.

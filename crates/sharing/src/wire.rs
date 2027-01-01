@@ -144,12 +144,24 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
 // Do not send Hello until the server accepts our version. Closing a
 // socket with unread bytes can reset TCP and discard the v1 refusal.
 pub fn greet<T: Input>(
-    mut socket: impl TimedWrite + Copy + std::ops::Deref<Target = T>,
+    socket: impl TimedWrite + Copy + std::ops::Deref<Target = T>,
     hello: &Hello,
     until: Instant,
 ) -> io::Result<Reply> {
+    greet_timed(socket, hello, until).map(|(reply, _)| reply)
+}
+
+pub(crate) fn greet_timed<T: Input>(
+    mut socket: impl TimedWrite + Copy + std::ops::Deref<Target = T>,
+    hello: &Hello,
+    until: Instant,
+) -> io::Result<(Reply, Duration)> {
+    let start = Instant::now();
     socket.write_all_until(PREFACE, until)?;
-    match read(&*socket, 1024, until)? {
+    let reply = read(&*socket, 1024, until)?;
+    // Welcome can include opening a project on disk.
+    let round_trip = start.elapsed();
+    match reply {
         Reply::Ready => {
             write_until(socket, &encode(hello)?, until)?;
             let limit = if hello.seen == LIST_SESSIONS {
@@ -157,9 +169,9 @@ pub fn greet<T: Input>(
             } else {
                 1024
             };
-            read(&*socket, limit, until)
+            read(&*socket, limit, until).map(|reply| (reply, round_trip))
         }
-        Reply::Refused(reason) => Ok(Reply::Refused(reason)),
+        Reply::Refused(reason) => Ok((Reply::Refused(reason), round_trip)),
         _ => Err(invalid(
             "Expected a Moss sharing server. Check the address and port.",
         )),

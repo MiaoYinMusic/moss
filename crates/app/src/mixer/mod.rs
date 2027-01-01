@@ -8,9 +8,7 @@ use std::{collections::HashMap, rc::Rc};
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Window, div, prelude::*};
 
 use crate::commands::written;
-use crate::mixer::channel_strip::{
-    ChannelStrip, Positions, RackRows, StripData, StripEvent, min_height,
-};
+use crate::mixer::channel_strip::{ChannelStrip, Positions, RackRows, StripData, StripEvent};
 use crate::mixer::plugin_menu::PluginCatalog;
 use crate::project_window::workspace::Workspace;
 use crate::widgets::theme;
@@ -30,7 +28,7 @@ pub struct Mixer {
     rack_scroll: ScrollHandle,
     /// GPUI forgets how far something is scrolled as soon as it is not drawn.
     scroll: ScrollHandle,
-    pub(crate) preferred_height: f32,
+    rows: RackRows,
 }
 
 impl EventEmitter<StripEvent> for Mixer {}
@@ -43,7 +41,7 @@ impl Mixer {
             .iter()
             .map(StripData::rows)
             .fold(RackRows::default(), RackRows::include);
-        self.preferred_height = rows.preferred_height();
+        self.rows = rows;
         let mut old = std::mem::take(&mut self.strips);
         self.order.clear();
         self.stacks = strips.iter().map(|s| s.stack).collect();
@@ -123,12 +121,17 @@ impl Mixer {
     }
 
     pub fn minimum_height(&self) -> f32 {
-        min_height()
+        self.rows.minimum_height()
+    }
+
+    pub(crate) fn preferred_height(&self) -> f32 {
+        self.rows.preferred_height()
     }
 }
 
 impl Render for Mixer {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let strip_height = px(self.minimum_height());
         div()
             .id("mixer")
             .debug_selector(|| "mixer".into())
@@ -149,6 +152,7 @@ impl Render for Mixer {
                 div()
                     .flex_none()
                     .h_full()
+                    .min_h(strip_height)
                     .relative()
                     .child(self.strips[track].clone())
                     .when(stack.is_some(), |d| {
@@ -962,6 +966,144 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("strip-name").unwrap().center().x > px(WIDTH));
+    }
+
+    #[cfg(feature = "drive")]
+    #[gpui::test]
+    fn empty_slots_stay_above_routing_in_a_short_mixer(cx: &mut TestAppContext) {
+        use crate::mixer::channel_strip::WIDTH;
+
+        let (mixer, cx) = cx.add_window_view(|_, _| Mixer::default());
+        cx.simulate_resize(size(px(3. * WIDTH), px(263.)));
+        let empty = |i| {
+            let mut data = strip(i);
+            data.slots.clear();
+            data.sends.clear();
+            data
+        };
+        let mut events = cx.events(&mixer);
+        for tracks in [&[1, 7][..], &[1, 5, 7], &[1, 7]] {
+            let strips = tracks.iter().copied().map(empty).collect();
+            mixer.update(cx, |mixer, cx| mixer.set_data(strips, cx));
+            cx.run_until_parked();
+            let controls = cx.update(|window, cx| {
+                cx.set_global(widgets::Registry::default());
+                window.refresh();
+                window.draw(cx).clear(cx);
+                cx.remove_global::<widgets::Registry>().0
+            });
+            for (column, &track) in tracks.iter().enumerate() {
+                let left = px(column as f32 * WIDTH);
+                let ids: &[_] = match track {
+                    1 => &[
+                        "input-slot",
+                        "effect-slot",
+                        "new-send",
+                        "output-slot",
+                        "group-slot",
+                        "automation-slot",
+                    ],
+                    5 => &[
+                        "midi-fx-add",
+                        "instrument-slot",
+                        "effect-slot",
+                        "new-send",
+                        "output-slot",
+                        "group-slot",
+                        "automation-slot",
+                    ],
+                    _ => &["effect-slot", "group-slot", "automation-slot"],
+                };
+                let mut bottom = px(0.);
+                for &id in ids {
+                    let slot = controls
+                        .iter()
+                        .find(|c| c.id == id && (left..left + px(WIDTH)).contains(&c.bounds.left()))
+                        .unwrap_or_else(|| panic!("missing {id} on track {track} with {tracks:?}"));
+                    let bounds = slot.bounds;
+                    assert!(bounds.top() >= bottom, "{id} overlaps on track {track}");
+                    let height = if id == "new-send" { 14. } else { 19. };
+                    assert_eq!(bounds.size.height, px(height), "{id} on track {track}");
+                    bottom = bounds.bottom();
+
+                    let track = track as u128;
+                    let at = bounds.bottom_left();
+                    let expected = match id {
+                        "new-send" => StripEvent::OpenSends {
+                            track,
+                            send: None,
+                            at,
+                        },
+                        "output-slot" => StripEvent::OpenOutputs { track, at },
+                        _ => continue,
+                    };
+                    cx.simulate_click(bounds.center(), Modifiers::default());
+                    assert_eq!(events.try_recv().ok(), Some(expected), "{id}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_short_mixer_scrolls_to_the_bottom_of_the_strip(cx: &mut TestAppContext) {
+        let (mixer, cx) = cx.add_window_view(|_, cx| {
+            let mut mixer = Mixer::default();
+            mixer.set_data(vec![strip(5)], cx);
+            mixer
+        });
+        let height = px(180.);
+        cx.simulate_resize(size(px(224.), height));
+        assert!(
+            cx.debug_bounds("strip-name")
+                .is_none_or(|name| name.top() >= height)
+        );
+        let position = cx.debug_bounds("group-slot").unwrap().center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-500.))),
+            ..Default::default()
+        });
+        let name = cx.debug_bounds("strip-name").unwrap();
+        assert!(name.top() >= px(0.) && name.bottom() <= height);
+        let mut events = cx.events(&mixer);
+        cx.simulate_click(name.center(), Modifiers::default());
+        assert_eq!(events.try_recv().unwrap(), StripEvent::Select(5));
+    }
+
+    /// With both moving at once, the last send would leave the window above.
+    #[gpui::test]
+    fn a_wheel_over_the_rack_moves_the_short_mixer_only_at_its_end(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut mixer = Mixer::default();
+            let mut data = strip(1);
+            data.slots = (0..6)
+                .map(|i| {
+                    let mut slot = data.slots[0].clone();
+                    slot.id = 40 + i;
+                    slot
+                })
+                .collect();
+            mixer.set_data(vec![data], cx);
+            mixer
+        });
+        let height = px(263.);
+        cx.simulate_resize(size(px(112.), height));
+        let pan = cx.debug_bounds("pan").unwrap();
+        let position = cx.debug_bounds("rack").unwrap().center();
+        let wheel = |cx: &mut gpui::VisualTestContext, y| {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                ..Default::default()
+            });
+        };
+        wheel(cx, -400.);
+        let send = cx.debug_bounds("send-102").unwrap();
+        assert!(send.top() >= px(0.) && send.bottom() <= height);
+        assert_eq!(cx.debug_bounds("pan").unwrap(), pan);
+        wheel(cx, -400.);
+        let name = cx.debug_bounds("strip-name").unwrap();
+        assert!(name.top() >= px(0.) && name.bottom() <= height);
     }
 
     #[gpui::test]

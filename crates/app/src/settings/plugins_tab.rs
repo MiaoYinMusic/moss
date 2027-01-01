@@ -754,7 +754,8 @@ impl PluginsTab {
             Some(row)
                 if cx
                     .try_global::<Home>()
-                    .is_some_and(|home| home.added_by(&row.path).is_some()) =>
+                    .is_some_and(|home| home.added_by(&row.path).is_some())
+                    && row.path.parent().is_some_and(crate::macos::can_trash) =>
             {
                 let folder = row.path.parent().unwrap().to_owned();
                 widgets::button("remove-plugin", REMOVE_BUNDLE.look_up()).on_click(cx.listener(

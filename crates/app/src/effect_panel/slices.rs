@@ -1,7 +1,7 @@
 //! Slice controls and pending edits belong to this window.
 use super::*;
 use moss_project_model::{
-    MIN_SLICE, SliceEdit, SliceMapping, free_slice_keys, slice_mapping, slice_set,
+    FileHash, MIN_SLICE, SliceEdit, SliceMapping, free_slice_keys, slice_mapping, slice_set,
 };
 use moss_project_session::SliceBy;
 
@@ -13,7 +13,7 @@ pub(in crate::effect_panel::instrument) struct Slices {
     settings: Settings,
     drag: Option<DragSlice>,
     /// Cut this one when its hits are known.
-    waiting: Option<ZoneId>,
+    waiting: Option<(ZoneId, FileHash)>,
     notice: String,
 }
 
@@ -114,11 +114,15 @@ impl Settings {
         remap: bool,
     ) -> Cut {
         let mut cut = Cut::default();
-        if !remap && self.way == Way::Hits && view.analysis.is_none() {
-            cut.waits = !matches!(view.state, FileState::Unsupported(_));
-            cut.notice = match cut.waits {
-                true => t!("Waiting for hits…").into(),
-                false => t!("Can't be read yet").into(),
+        let is_damaged = view.state == FileState::Damaged;
+        if !remap && self.way == Way::Hits && (view.analysis.is_none() || is_damaged) {
+            cut.notice = match view.state {
+                FileState::Damaged => String::new(),
+                FileState::Unsupported(_) => t!("Can't be read yet").into(),
+                _ => {
+                    cut.waits = true;
+                    t!("Waiting for hits…").into()
+                }
             };
             return cut;
         }
@@ -270,8 +274,14 @@ impl Panel {
             .selection
             .zone
             .or_else(|| self.data.zones.first().map(|z| z.id));
-        if let Some(id) = self.selection.wave.slices.waiting
-            && (selected != Some(id) || !self.slicing(id, cx))
+        if let Some((id, file)) = self.selection.wave.slices.waiting
+            && (selected != Some(id)
+                || !self.slicing(id, cx)
+                || !self
+                    .data
+                    .zones
+                    .iter()
+                    .any(|s| s.id == id && s.zone.file == file))
         {
             self.selection.wave.slices.waiting = None;
             self.selection.wave.slices.notice.clear();
@@ -305,18 +315,24 @@ impl Panel {
     }
     pub(super) fn cancel_slice(&mut self, cx: &mut Context<Self>) {
         self.selection.wave.slices.drag = None;
-        self.cut_at_known_hits(cx);
+        self.finish_waiting_for_hits(cx);
     }
-    /// What Transients could not do at once. Not during a drag, which may be cancelled.
-    fn cut_at_known_hits(&mut self, cx: &mut Context<Self>) {
+    /// A failed read ends the wait. Cutting waits for the drag to end.
+    fn finish_waiting_for_hits(&mut self, cx: &mut Context<Self>) {
         let slices = &self.selection.wave.slices;
-        if slices.drag.is_none()
-            && let Some(id) = slices.waiting
+        if let Some((id, _)) = slices.waiting
             && let Some(view) = self.data.zones.iter().find(|s| s.id == id)
-            && view.analysis.is_some()
         {
-            let settings = self.settings(&self.pieces(id), view);
-            self.apply_settings(id, settings, None, cx);
+            if view.state == FileState::Damaged {
+                let slices = &mut self.selection.wave.slices;
+                slices.waiting = None;
+                slices.notice.clear();
+            } else if slices.drag.is_none()
+                && (view.analysis.is_some() || matches!(view.state, FileState::Unsupported(_)))
+            {
+                let settings = self.settings(&self.pieces(id), view);
+                self.apply_settings(id, settings, None, cx);
+            }
         }
     }
     fn settings(&self, set: &[Piece], view: &ZoneView) -> Settings {
@@ -344,7 +360,7 @@ impl Panel {
             cx.emit(PanelEvent::Slice(id, SliceEdit::Key(settings.key)));
         } else if field.is_some() || settings.way != Way::Manual {
             let cut = settings.cut(&set, view, &self.data.zones, field == Some(First));
-            state.waiting = cut.waits.then_some(id);
+            state.waiting = cut.waits.then_some((id, view.zone.file));
             state.notice = cut.notice;
             if let Some(edit) = cut.edit {
                 cx.emit(PanelEvent::Slice(id, edit));
@@ -404,7 +420,7 @@ impl Panel {
                 self.apply_settings(d.id, d.current, Some(d.field), cx)
             }
         }
-        self.cut_at_known_hits(cx);
+        self.finish_waiting_for_hits(cx);
     }
     pub(super) fn visible_slices(&self, id: ZoneId, cx: &App) -> Vec<Piece> {
         let mut set = self.pieces(id);
@@ -511,7 +527,7 @@ impl Panel {
             self.selection.trim = None;
         }
         self.cancel_hidden_cut(cx);
-        self.cut_at_known_hits(cx);
+        self.finish_waiting_for_hits(cx);
     }
     pub(super) fn slice_row(
         &self,
@@ -813,6 +829,16 @@ impl Panel {
             ));
         }
         let count = t!(set.len(), "{n} slice" | "{n} slices");
+        let (text, tip) = if settings.way == Way::Hits && view.state == FileState::Damaged {
+            (
+                t!("Damaged"),
+                t!("The audio file is damaged. Restore a complete copy."),
+            )
+        } else {
+            let text = state.notice.split(". ").next().unwrap_or_default();
+            let text = text.split_inclusive('。').next().unwrap_or_default();
+            (text, state.notice.as_str())
+        };
         display.child(
             row(733., 142.)
                 .line_height(px(14.))
@@ -821,9 +847,7 @@ impl Panel {
                 .items_center()
                 .justify_center()
                 .child(count)
-                .when(!state.notice.is_empty(), |d| {
-                    let text = state.notice.split(". ").next().unwrap_or_default();
-                    let text = text.split_inclusive('。').next().unwrap_or_default();
+                .when(!text.is_empty(), |d| {
                     d.child(
                         div()
                             .id("slice-notice")
@@ -831,7 +855,7 @@ impl Panel {
                             .max_w_full()
                             .truncate()
                             .child(text.to_owned())
-                            .tooltip(widgets::tip(state.notice.clone())),
+                            .tooltip(widgets::tip(tip.to_owned())),
                     )
                 }),
         )
@@ -860,5 +884,108 @@ mod tests {
             assert_eq!(slices.waiting, None);
             assert_eq!(panel.data.zones[0].label(), "Test.wav");
         });
+    }
+
+    #[gpui::test]
+    fn sampler_panel_says_when_the_sample_is_damaged(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = sliced_panel(cx);
+        change_zones(&view, cx, |zones| {
+            for zone in zones {
+                zone.samples = None;
+                zone.state = FileState::Damaged;
+            }
+        });
+        click(cx, "slice-Transients");
+        assert!(cx.debug_bounds("slice-notice").is_some());
+        cx.read(|cx| {
+            let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+            let slices = &panel.selection.wave.slices;
+            assert_eq!(panel.data.zones[1].label(), "Damaged");
+            assert_eq!(slices.waiting, None);
+        });
+    }
+
+    #[gpui::test]
+    fn sampler_panel_stops_waiting_for_hits_when_the_read_fails(cx: &mut gpui::TestAppContext) {
+        use moss_project_session::{Analysis, Transient};
+
+        let (view, cx) = sliced_panel(cx);
+        change_zones(&view, cx, |zones| {
+            for zone in zones {
+                zone.samples = None;
+                zone.state = FileState::Loading(0.);
+            }
+        });
+        click(cx, "slice-Transients");
+        cx.read(|cx| {
+            let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+            let zone = &panel.data.zones[1];
+            let slices = &panel.selection.wave.slices;
+            assert_eq!(zone.label(), "Waiting");
+            assert_eq!(slices.waiting, Some((zone.id, zone.zone.file)));
+        });
+        let mut events = cx.events(&view);
+        change_zones(&view, cx, |zones| {
+            for zone in zones {
+                zone.state = FileState::Damaged;
+            }
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("slice-notice").is_some());
+        cx.read(|cx| {
+            let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+            let slices = &panel.selection.wave.slices;
+            assert_eq!(panel.data.zones[1].label(), "Damaged");
+            assert_eq!(slices.waiting, None);
+        });
+        assert!(events.try_recv().is_err());
+
+        change_zones(&view, cx, |zones| {
+            let samples: Arc<[f32]> = vec![0.; 96_000].into();
+            let analysis = Arc::new(Analysis {
+                mode: moss_project_model::FlexMode::Slicing,
+                transients: vec![Transient {
+                    frame: 30_000,
+                    loudest: 30_000,
+                    strength: 1.,
+                }],
+            });
+            for zone in zones {
+                zone.samples = Some(samples.clone());
+                zone.analysis = Some(analysis.clone());
+                zone.state = FileState::Ready;
+            }
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("slice-notice").is_none());
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn sampler_panel_does_not_cut_a_replacement_sample(cx: &mut gpui::TestAppContext) {
+        use moss_project_session::{Analysis, Transient};
+
+        let (view, cx) = sliced_panel(cx);
+        let mut events = cx.events(&view);
+        click(cx, "slice-Transients");
+        assert!(cx.debug_bounds("slice-notice").is_some());
+        let analysis = std::sync::Arc::new(Analysis {
+            mode: moss_project_model::FlexMode::Slicing,
+            transients: vec![Transient {
+                frame: 30_000,
+                loudest: 30_000,
+                strength: 1.,
+            }],
+        });
+        change_zones(&view, cx, |zones| {
+            // Every slice, so that they are still one sample.
+            for zone in zones {
+                zone.zone.file = moss_project_model::FileHash([2; 32]);
+                zone.analysis = Some(analysis.clone());
+            }
+        });
+        cx.run_until_parked();
+        assert!(events.try_recv().is_err());
+        assert!(cx.debug_bounds("slice-notice").is_none());
     }
 }

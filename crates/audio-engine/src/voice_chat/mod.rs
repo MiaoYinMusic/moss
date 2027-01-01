@@ -1,8 +1,7 @@
 //! The sound of a call: what the others say, and what is said here.
 //!
 //! Neither is a part of the song. What the others say is added behind the mix, its
-//! meters and its limiter, so no meter shows it and no file has it. What is said
-//! here comes from the same open input as the recordings, which do not change.
+//! meters and its limiter, so no meter shows it and no file has it.
 //!
 //! Packets, and people who are late, are the business of whoever has the two ends.
 

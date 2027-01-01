@@ -8,7 +8,7 @@ pub(crate) fn trash(_path: &std::path::Path) -> Result<(), String> {
     Err(t!("Moving to the Recycle Bin is not available on Windows yet.").into())
 }
 
-pub fn hear_keys_that_come_up_under_command() {}
+pub fn install_key_monitor() {}
 
 /// Whether [`trash`] can move it there.
 pub(crate) fn can_trash(_path: &std::path::Path) -> bool {

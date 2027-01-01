@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::file_sync;
+
 // O_NOFOLLOW from <fcntl.h>. The model has no libc dependency.
 #[cfg(target_os = "macos")]
 const NO_FOLLOW: i32 = 0x100;
@@ -199,59 +201,28 @@ fn ask() -> io::Result<()> {
     }
 }
 
-/// Gives the disk all of this file. On a Mac, the disk can still have it only in a memory of its
-/// own, and [`sync_log`] of any file there empties that. So this is for many files with one of
-/// those at the end. Elsewhere, it waits until the disk has the file, see [`copy_all`].
+/// Gives the disk all of this file. On a Mac, the disk can still have it in its own cache.
+/// A later [`sync_log`] on the same disk flushes that cache where supported.
 pub(crate) fn hand_over(file: &File) -> io::Result<()> {
     #[cfg(test)]
     ask()?;
-    flush(file)
+    file_sync::flush(file)
 }
 
-/// Waits until what was written to this file, and what was [handed over](hand_over) before, is on
-/// the disk itself.
-///
-/// On a Mac, not every disk can be asked for that, such as a folder of another computer. Then
-/// this does what such a disk can do. It is no error of the disk.
+/// Sync the log and, on a Mac that supports it, empty the disk's cache after [`hand_over`].
 pub(crate) fn sync_log(file: &File) -> io::Result<()> {
     #[cfg(test)]
     ask()?;
-    match file.sync_data() {
-        Err(error) if cfg!(target_os = "macos") && error.kind() == io::ErrorKind::Unsupported => {
-            flush(file)
-        }
-        synced => synced,
+    if cfg!(target_os = "macos") {
+        file_sync::sync(file)
+    } else {
+        file.sync_data()
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn flush(file: &File) -> io::Result<()> {
-    file.sync_all()
-}
-
-/// `File::sync_all` is F_FULLFSYNC here, and this is only fsync.
-#[cfg(target_os = "macos")]
-fn flush(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn fsync(file: i32) -> i32;
-    }
-    loop {
-        // SAFETY: The file stays open during the call.
-        if unsafe { fsync(file.as_raw_fd()) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-/// Wait until this file is on the disk. Windows does that only for a file that is open for
-/// writing.
+/// Sync this file using the strongest flush its disk supports. Windows needs a writing handle.
 pub fn sync(path: &Path) -> io::Result<()> {
-    existing(path, options().write(true))?.sync_all()
+    file_sync::sync(&existing(path, options().write(true))?)
 }
 
 /// The same for the names in a folder. Not on Windows yet, where `File::open` opens no folders:
@@ -267,7 +238,7 @@ pub fn sync_folder(path: &Path) -> io::Result<()> {
 pub(crate) fn sync_names(folder: &File) -> io::Result<()> {
     #[cfg(test)]
     ask()?;
-    folder.sync_all()
+    file_sync::sync(folder)
 }
 
 /// Not every kind of disk can do this for a folder. That is no error of the disk.
@@ -385,6 +356,18 @@ pub(crate) fn copy_named(
     to: &Path,
     wanted: &BTreeSet<crate::FileHash>,
 ) -> io::Result<()> {
+    let files: Vec<_> = named_files(from, wanted)?
+        .into_iter()
+        .map(|file| (from.join(&file), to.join(&file)))
+        .collect();
+    copy_all(&files)?;
+    if_possible(sync_folder(to))
+}
+
+pub(crate) fn named_files(
+    from: &Path,
+    wanted: &BTreeSet<crate::FileHash>,
+) -> io::Result<Vec<OsString>> {
     check_directory(from)?;
     let mut files = Vec::new();
     for file in fs::read_dir(from)? {
@@ -394,11 +377,10 @@ pub(crate) fn copy_named(
             .to_str()
             .and_then(|name| name.split('.').next()?.parse().ok());
         if hash.is_some_and(|hash| wanted.contains(&hash)) {
-            files.push((file.path(), to.join(name)));
+            files.push(name);
         }
     }
-    copy_all(&files)?;
-    if_possible(sync_folder(to))
+    Ok(files)
 }
 
 /// Gives a folder another name. Windows refuses that while somebody has a file in it open.
@@ -616,14 +598,35 @@ fn copying_never_writes_through_a_link_at_the_temporary_name() {
 #[cfg(unix)]
 #[test]
 fn a_disk_that_cannot_sync_folders_has_not_refused() {
-    // The system makes these up, and at least one of them has nothing to sync.
-    let synced = ["/dev", "/proc"].map(|folder| sync_folder(Path::new(folder)));
-    let strange = synced
-        .into_iter()
-        .filter(|it| (it.as_ref()).is_err_and(|error| error.kind() != io::ErrorKind::NotFound));
-    let strange: Vec<_> = strange.collect();
-    assert!(!strange.is_empty());
-    strange.into_iter().for_each(|it| if_possible(it).unwrap());
+    #[cfg(target_os = "linux")]
+    {
+        // The system makes these up, and at least one of them has nothing to sync.
+        let synced = ["/dev", "/proc"].map(|folder| sync_folder(Path::new(folder)));
+        let strange: Vec<_> = synced
+            .into_iter()
+            .filter(|it| {
+                it.as_ref()
+                    .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+            })
+            .collect();
+        assert!(!strange.is_empty());
+        strange.into_iter().for_each(|it| if_possible(it).unwrap());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use io::ErrorKind::{InvalidInput, StorageFull};
+
+        // Ordinary sync can now succeed on /dev. Simulate a directory that still refuses sync.
+        let sync =
+            |error| file_sync::with_full_sync_error(error, || sync_folder(Path::new("/dev")));
+        let refused = sync(InvalidInput);
+        assert_eq!(refused.as_ref().unwrap_err().kind(), InvalidInput);
+        if_possible(refused).unwrap();
+        assert_eq!(
+            if_possible(sync(StorageFull)).unwrap_err().kind(),
+            StorageFull
+        );
+    }
 }
 
 #[test]
@@ -657,11 +660,16 @@ fn many_files_are_copied_or_the_first_error_is_told() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_disk_without_a_full_flush_is_asked_in_another_way() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
     let folder = File::open("/dev").unwrap();
     let error = folder.sync_all().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     sync_log(&folder).unwrap();
-    // An error of the disk stays one.
-    let nothing = File::open("/dev/null").unwrap();
-    assert!(sync_log(&nothing).is_err());
+    sync_names(&folder).unwrap();
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    let socket = File::from(OwnedFd::from(socket));
+    let synced = file_sync::with_full_sync_error(io::ErrorKind::Unsupported, || sync_log(&socket));
+    assert!(synced.unwrap_err().raw_os_error().is_some());
 }

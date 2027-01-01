@@ -297,6 +297,7 @@ fn last_changes<'a>(
 struct Begin {
     parent: ChangeId,
     known: Known,
+    author: PersonId,
 }
 
 /// The alternatives of a project, and everything that is not in the open one.
@@ -393,6 +394,14 @@ impl Alternatives {
         line.map(|id| (id, true)).collect()
     }
 
+    pub fn undo_line(&self, me: PersonId) -> Vec<ChangeId> {
+        std::iter::successors(Some(self.open), |id| {
+            let begin = self.begins.get(id)?;
+            (begin.author == me).then_some(begin.parent)
+        })
+        .collect()
+    }
+
     /// Notes in [`Self::line`] who has another song than the open one after this change. What is
     /// too large for the others does not count: all that I did and was told before an alternative
     /// of theirs began is about that one, too, also if this is missing there.
@@ -415,14 +424,21 @@ impl Alternatives {
             return;
         }
         let by = change.id;
-        let Some(MixEdit::List(_, edit)) = change.mix_edits().next() else {
+        let Some(MixEdit::List(author, edit)) = change.mix_edits().next() else {
             // A newer version has made it.
             return;
         };
         match edit {
             ListEdit::Begin(name, parent, known) if parent < by => {
                 let known = known.sorted();
-                self.begins.insert(by, Begin { parent, known });
+                self.begins.insert(
+                    by,
+                    Begin {
+                        parent,
+                        known,
+                        author,
+                    },
+                );
                 set_later(&mut self.names, by, by, name);
             }
             ListEdit::Name(of, name) => set_later(&mut self.names, of, by, name),

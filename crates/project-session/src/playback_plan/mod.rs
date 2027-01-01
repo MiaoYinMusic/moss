@@ -227,7 +227,7 @@ pub(crate) struct Overlay {
     pub silences: Option<(Ticks, Ticks)>,
 }
 
-/// How a region of notes is heard on this computer.
+/// How a region is heard on this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionSound {
     /// As its notes and plugins say now.
@@ -239,6 +239,8 @@ pub enum RegionSound {
     /// The right file is on its way, and there is no older one on this computer.
     /// Nothing is heard until then.
     Loading,
+    /// A file needed to play the region could not be read.
+    Damaged,
     /// Nobody has made a file of it yet, and its instrument does not run here.
     NoSound,
     /// It is heard without an effect that does not run here, until its owner's
@@ -252,11 +254,14 @@ pub(crate) struct Planner {
     /// The current local plan, with held gains and a tried preset.
     tracks: HashMap<TrackId, Planned>,
     /// The same tracks with the take that somebody listens to.
-    instead: HashMap<TrackId, Planned>,
+    instead: TakePlan,
     /// Until its files are ready, `instead` is not played.
     pub hearing_take: bool,
     song: Song,
 }
+
+#[derive(Default)]
+pub(crate) struct TakePlan(HashMap<TrackId, Planned>);
 
 /// What stays the same during a recording, whatever others do.
 #[derive(Clone, Default)]
@@ -286,28 +291,38 @@ struct Planned {
 
 impl Planner {
     /// `project` is how it would be with the take, and `dirty` what is different in it.
-    pub fn try_take(&mut self, project: &Project, dirty: &Dirty, material: &impl Material) {
-        self.instead.clear();
+    pub fn prepare_take(project: &Project, dirty: &Dirty, material: &impl Material) -> TakePlan {
         let tracks = dirty.tracks.iter().filter_map(|id| project.track(*id));
-        for track in tracks.filter(|track| track.kind.has_clips()) {
+        let plans = tracks.filter(|track| track.kind.has_clips()).map(|track| {
             let mut planned = Planned::new(project, material, track.id, track.kind, false);
             // Listening must not download anything.
             planned.needs.retain(|need| material.is_here(need.file));
-            self.instead.insert(track.id, planned);
-        }
+            (track.id, planned)
+        });
+        TakePlan(plans.collect())
+    }
+
+    pub fn set_take_plan(&mut self, plan: TakePlan) {
+        self.instead = plan;
     }
 
     pub fn end_audition(&mut self) {
         self.hearing_take = false;
-        self.instead.clear();
+        self.instead.0.clear();
     }
 
-    pub fn audition_needs(&self, track: TrackId, (start, end): (Ticks, Ticks)) -> Vec<Need> {
+    pub fn audition_needs(
+        &self,
+        track: TrackId,
+        (start, end): (Ticks, Ticks),
+        candidate: Option<&TakePlan>,
+    ) -> Vec<Need> {
+        let instead = &candidate.unwrap_or(&self.instead).0;
         let real = self
             .tracks
             .get(&track)
-            .filter(|_| !self.instead.contains_key(&track));
-        let needs = self.instead.values().chain(real).flat_map(|t| &t.needs);
+            .filter(|_| !instead.contains_key(&track));
+        let needs = instead.values().chain(real).flat_map(|t| &t.needs);
         let needs = needs.filter(|need| need.start < end && need.end > start);
         needs.cloned().collect()
     }
@@ -372,7 +387,7 @@ impl Planner {
             });
             (overlay, punch)
         };
-        let instead = self.hearing_take.then_some(&self.instead);
+        let instead = self.hearing_take.then_some(&self.instead.0);
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let real: &Planned = (self.tracks.entry(id))
@@ -448,7 +463,7 @@ impl Planner {
     /// The files of the last plan, also those that are there already. What is
     /// heard next comes first.
     pub fn needs(&self, playhead: Ticks) -> Vec<Need> {
-        let tracks = self.tracks.values().chain(self.instead.values());
+        let tracks = self.tracks.values().chain(self.instead.0.values());
         let mut needs: Vec<_> = tracks.flat_map(|t| &t.needs).collect();
         // What lies behind the playhead is heard after the rest.
         needs.sort_by_key(|need| match need.end > playhead {
@@ -1372,37 +1387,44 @@ pub(crate) fn region_sound(
 
 fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip) -> RegionSound {
     if clip.kind == TrackKind::Audio {
-        if clip.chosen.is_some() {
-            for section in project.sections(clip) {
-                let Some(recording) = project.recording(section.source) else {
-                    return RegionSound::NoSound;
-                };
-                if material.file_state(recording.file) != FileState::Ready {
-                    return RegionSound::Loading;
-                }
-            }
-            return RegionSound::UpToDate;
+        if clip.chosen.is_none() {
+            return recording_sound(project, material, clip.source);
         }
-        return match project.recording(clip.source) {
-            Some(recording) => match material.file_state(recording.file) {
-                FileState::Ready => RegionSound::UpToDate,
-                _ => RegionSound::Loading,
-            },
-            None => RegionSound::NoSound,
-        };
+        let mut state = RegionSound::UpToDate;
+        for section in project.sections(clip) {
+            match recording_sound(project, material, section.source) {
+                RegionSound::Damaged => return RegionSound::Damaged,
+                other if state == RegionSound::UpToDate => state = other,
+                _ => (),
+            }
+        }
+        return state;
     }
     if needs_no_file(project, material, clip) {
         return RegionSound::UpToDate;
     }
     let mut state = RegionSound::UpToDate;
     for pass in passes_in(project, clip, &material.range()) {
-        match pass_sound(project, material, clip, pass) {
+        let sound = pass_sound(project, material, clip, pass);
+        match sound {
+            RegionSound::Damaged | RegionSound::Pinned => return sound,
             RegionSound::UpToDate => (),
-            RegionSound::Older => state = RegionSound::Older,
-            other => return other,
+            _ if matches!(state, RegionSound::UpToDate | RegionSound::Older) => state = sound,
+            _ => (),
         }
     }
     state
+}
+
+fn recording_sound(project: &Project, material: &impl Material, source: SourceId) -> RegionSound {
+    let Some(recording) = project.recording(source) else {
+        return RegionSound::NoSound;
+    };
+    match material.file_state(recording.file) {
+        FileState::Ready => RegionSound::UpToDate,
+        FileState::Damaged => RegionSound::Damaged,
+        _ => RegionSound::Loading,
+    }
 }
 
 /// Whether its instrument plays its notes here, now or as soon as it has started.
@@ -1430,7 +1452,7 @@ pub(crate) fn passes_in(
         .collect()
 }
 
-/// What a region of notes waits for in `range`, where no older file stands in.
+/// Unavailable versions in `range` where no older file stands in.
 pub(crate) fn awaited<'a>(
     project: &'a Project,
     material: &impl Material,
@@ -1441,7 +1463,12 @@ pub(crate) fn awaited<'a>(
         return Vec::new();
     }
     { passes_in(project, clip, range).into_iter() }
-        .filter(|&pass| pass_sound(project, material, clip, pass) == RegionSound::Loading)
+        .filter(|&pass| {
+            matches!(
+                pass_sound(project, material, clip, pass),
+                RegionSound::Loading | RegionSound::Damaged
+            )
+        })
         .filter_map(|pass| Some(project.version_at(clip, pass)?.0))
         .collect()
 }
@@ -1465,6 +1492,12 @@ fn pass_sound(
                     .all(|f| material.file_state(f) == FileState::Ready)
             }) {
                 Some(true) => RegionSound::Older,
+                _ if right
+                    .files()
+                    .any(|file| material.file_state(file) == FileState::Damaged) =>
+                {
+                    RegionSound::Damaged
+                }
                 _ => RegionSound::Loading,
             }
         }

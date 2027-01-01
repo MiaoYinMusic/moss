@@ -652,6 +652,13 @@ impl Timeline {
             self.select_box(marker.id, false, cx);
         }
         self.rename_boxes(window, cx);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if matches!(self.dialog, Some(Dialog::Rename(..))) {
+            #[cfg(target_os = "macos")]
+            crate::macos::consume_field_opener(window);
+            #[cfg(target_os = "linux")]
+            crate::app_menu::consume_field_opener("\"", window, cx);
+        }
     }
 
     /// The section that is selected and that the playhead is in.

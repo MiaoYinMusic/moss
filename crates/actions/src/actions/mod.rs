@@ -3,7 +3,7 @@
 //! units and limits.
 
 mod automation;
-mod drums;
+pub(crate) mod drums;
 pub(crate) mod effects;
 mod eq;
 mod events;

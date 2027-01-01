@@ -1,17 +1,19 @@
 //! How far a print follows the song. Behind that, the effects only die away.
 
 use super::freeze_key::LONGEST_TAIL_SECONDS;
-use crate::{FlexMap, Passage, PassageSound, Print, Project, SAMPLE_RATE, Segment, Ticks, Version};
+use crate::{
+    FlexMap, Passage, PassageSound, Print, Project, SAMPLE_RATE, Segment, TempoMap, Ticks, Version,
+};
 
 /// For so many frames a print follows the song behind the end of its passage, or of the file that
 /// goes in if that ends later, because what is cut there rings on for a moment.
 pub const PRINT_RINGS_ON: f64 = 0.05 * SAMPLE_RATE;
 
 /// How far a print follows the song, in ticks of the song.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PrintUntil {
-    /// What begins before this is in the file: regions and notes, also on a strip that steers, and
-    /// tempo and time signatures. The end of the passage, or [`Self::until`] during a hold.
+    /// Regions and notes that begin before this are in the file, also on a strip that steers.
+    /// The end of the passage, or [`Self::until`] during a hold.
     pub begins: Ticks,
     /// It is rendered up to here in any case.
     pub range: Ticks,
@@ -19,6 +21,9 @@ pub struct PrintUntil {
     /// away. But if one of them holds a sound there, the song plays on for as long as the file can
     /// get, or the hold would never end.
     pub until: Ticks,
+    /// Tempo and time signatures before this count. Plug-ins on a print with a side chain keep
+    /// getting the song clock while the effects die away, even when the notes have stopped.
+    pub clock: Ticks,
 }
 
 impl PrintUntil {
@@ -42,8 +47,24 @@ impl Project {
         let song = self.tempo();
         let start = passage.start;
         let end = passage.end;
+        let detectors = self.detector_tracks(segment);
+        let is_steered = !detectors.is_empty();
+        let steady: TempoMap = song.first().into();
+        let first_change = song.changes().next();
+        let clock_for = |at: Ticks, ticks: f64| {
+            // Keep the same rounding when the first tempo change is beyond this interval.
+            if is_steered && first_change.is_none_or(|(next, _)| ticks <= (next - at) as f64) {
+                &steady
+            } else {
+                song
+            }
+        };
+        let after = |at, frames| {
+            let clock = clock_for(at, steady.after_frames(at, frames));
+            at + clock.after_frames(at, frames).ceil() as Ticks
+        };
         let input_end = if let Some(print) = input {
-            start + song.after_frames(start, print.frames as f64).ceil() as Ticks
+            after(start, print.frames as f64)
         } else if let PassageSound::Notes {
             version,
             zero,
@@ -53,15 +74,16 @@ impl Project {
             && let Some(version) = self.version(version)
             && (rings || end - zero >= version.length)
         {
-            self.version_end(version, zero, start)
+            self.version_end(version, zero, start, is_steered)
         } else {
             end
         };
         let input_end = end.max(input_end);
 
-        let range = input_end + song.after_frames(input_end, PRINT_RINGS_ON).ceil() as Ticks;
-        let until = range + song.ticks_for_seconds(range, LONGEST_TAIL_SECONDS).ceil() as Ticks;
-        let detectors = self.detector_tracks(segment);
+        let range = after(input_end, PRINT_RINGS_ON);
+        let tail = steady.ticks_for_seconds(range, LONGEST_TAIL_SECONDS);
+        let tail = clock_for(range, tail).ticks_for_seconds(range, LONGEST_TAIL_SECONDS);
+        let until = range + tail.ceil() as Ticks;
         let own = segment.through[segment.before..].iter().copied();
         let steering = detectors.iter().filter(|id| self.can_hold(**id));
         let steering = steering.flat_map(|id| self.detector_effects(*id));
@@ -71,15 +93,17 @@ impl Project {
                 begins: until,
                 range,
                 until,
+                clock: until,
             };
         }
-        let dies_away = |range| PrintUntil {
+        let dies_away = |range, clock| PrintUntil {
             begins: end,
             range,
             until: range,
+            clock,
         };
-        if !detectors.is_empty() {
-            return dies_away(range);
+        if is_steered {
+            return dies_away(range, until);
         }
 
         // Such a print has a clock of its own that knows no other tempo behind the passage. What
@@ -99,6 +123,7 @@ impl Project {
         }
         dies_away(
             anchor + print_end + clock.after_frames(print_end, PRINT_RINGS_ON).ceil() as Ticks,
+            end,
         )
     }
 
@@ -115,12 +140,17 @@ impl Project {
         (1., flex)
     }
 
-    fn version_end(&self, version: &Version, zero: Ticks, start: Ticks) -> Ticks {
+    fn version_end(&self, version: &Version, zero: Ticks, start: Ticks, is_steered: bool) -> Ticks {
         let song = self.tempo();
         let (speed, flex) = self.version_stretch(version, zero);
-        if song.constant().is_some() && flex.is_none() {
+        if flex.is_none() {
             let frames = version.frames as f64 - version.beat_zero as f64;
-            return zero + (frames / version.bpm.samples_per_tick(SAMPLE_RATE)).ceil() as Ticks;
+            let end = zero + (frames / version.bpm.samples_per_tick(SAMPLE_RATE)).ceil() as Ticks;
+            if song.constant().is_some()
+                || is_steered && song.changes().next().is_none_or(|(next, _)| next >= end)
+            {
+                return end;
+            }
         }
 
         // The file is stretched as a whole, and only then cut at a frame.
