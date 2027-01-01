@@ -1000,7 +1000,11 @@ impl ProjectWindow {
         if matches!(event, PanelEvent::FindLoop(..) | PanelEvent::MapByPitch(..)) {
             return self.begin_order(&event, Vec::new(), cx);
         }
-        let files = file_dialogs::open(file_dialogs::Wanted::Audio, cx);
+        let wanted = match event {
+            PanelEvent::ReplaceSample(..) => file_dialogs::Wanted::Sample,
+            _ => file_dialogs::Wanted::Audio,
+        };
+        let files = file_dialogs::open(wanted, cx);
         cx.spawn(async move |this, cx| {
             let result = files.await;
             let _ = this.update(cx, |this, cx| match result {
