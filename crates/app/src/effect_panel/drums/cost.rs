@@ -14,8 +14,9 @@ pub(in crate::effect_panel) fn drums() -> Case {
             chosen: Some(crash as u128),
             ..Open::default()
         },
+        sound: Sound::default(),
         pulled: (knobs_of_pad(crash)[Of::Decay as usize], 100., 50.),
-        heard: || Box::new(Played::default()),
+        heard: |_| Box::new(Played::default()),
     }
 }
 

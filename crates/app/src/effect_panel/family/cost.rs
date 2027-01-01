@@ -14,15 +14,16 @@ use std::time::{Duration, Instant};
 /// Pictures in a second.
 pub(in crate::effect_panel) const PACE: usize = 60;
 const LONG: usize = 5 * PACE;
-/// The first ones build the outlines and the shaders.
-const WARM: usize = PACE;
+/// The first ones build the outlines and the shaders, and the echoes of a Delay have to come.
+const WARM: usize = 2 * PACE;
 
 pub(in crate::effect_panel) struct Case {
     pub face: Face,
     pub open: Open,
+    pub sound: Sound,
     /// The number that the hand pulls, where it begins, and how far it goes to both sides.
     pub pulled: (u16, f64, f64),
-    pub heard: fn() -> Box<dyn Heard>,
+    pub heard: fn(&Sound) -> Box<dyn Heard>,
 }
 
 /// What the windows hear while they are measured.
@@ -47,6 +48,8 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "arpeggiator" => midi::cost::arpeggiator(),
         "chord" => midi::cost::chord(),
         "compressor" => dynamics::cost::compressor(),
+        "delay" => delay::cost::delay("Lead Dotted"),
+        "delay-dense" => delay::cost::delay("Guitar Ambient"),
         "drums" => drums::cost::drums(),
         _ => return None,
     };
@@ -80,7 +83,7 @@ fn row(
     renderer: &SharedRenderer,
     cx: &mut gpui::HeadlessAppContext,
 ) -> anyhow::Result<()> {
-    let data = |slot| preview::data(case.face, slot, Sound::default());
+    let data = |slot| preview::data(case.face, slot, case.sound.clone());
     let window = cx.open_window(WINDOW, |_, cx| {
         cx.new(|cx| {
             let mut panels = Panels::default();
@@ -105,7 +108,7 @@ fn row(
             cx.observe(&live, move |_, _| seen.set(true)).detach();
         }
     });
-    let (mut heard, start) = ((case.heard)(), Instant::now());
+    let (mut heard, start) = ((case.heard)(&case.sound), Instant::now());
     let (id, middle, far) = case.pulled;
     let mut times = Vec::new();
     for n in 0..WARM + LONG {
