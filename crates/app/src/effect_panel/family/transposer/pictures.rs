@@ -214,7 +214,7 @@ pub(super) fn ruler(by: i32, on: bool) -> Picture {
             let base = sheet.line(&[(ruler_x(-24), Y), (ruler_x(24), Y)], 1., rgba(STRONG));
             let ticks = (-24..=24).filter_map(|n| {
                 let (h, color) = if n % 12 == 0 {
-                    (5., rgb(SILVER).into())
+                    (5., rgb(SILVER))
                 } else {
                     (2., rgba(0xffffff46))
                 };

@@ -397,14 +397,14 @@ fn one_menu_turns_two_numbers(cx: &mut TestAppContext) {
             .len(),
         22
     );
-    for index in 0..items.len() {
+    for (index, &item) in items.iter().enumerate() {
         let [plain, more] = selection(index);
         let (id, value) = if more.1 == 0. { plain } else { more };
         desk.set(&[(SCALE, if more.1 == 0. { plain.1 } else { 4. }), more]);
         desk.cx
             .read(|cx| assert_eq!(numbers.read(cx).value(SCALE_MENU), index as f64));
         let name = parameter(id).items().unwrap()[value as usize];
-        assert_eq!(items[index], name);
+        assert_eq!(item, name);
         desk.cx.update(|w, cx| {
             numbers.update(cx, |p, cx| {
                 p.apply(
@@ -757,7 +757,7 @@ fn one_sets_a_scale_with_the_keys_alone(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_right_click_opens_the_menu_of_that_tone_at_the_pointer(cx: &mut TestAppContext) {
-    let mut desk = open(cx, &[]);
+    let desk = open(cx, &[]);
     let mut events = desk.cx.events(&desk.panels);
     let bounds = desk.cx.debug_bounds(EDIT_SCALE).unwrap();
     let keys = desk.own(|own| own.map().lower());
