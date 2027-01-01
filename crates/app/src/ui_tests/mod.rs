@@ -3186,7 +3186,7 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             first_frame: 0,
             frames: 48_000,
             pass: 0,
-            makes_takes: false,
+            midi_take: None,
             new_region: false,
             previous: None,
             passes: vec![(0, end + BAR)],

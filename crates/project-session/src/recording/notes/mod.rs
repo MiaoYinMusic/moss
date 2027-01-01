@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moss_audio_engine::{Heard, NoteKind};
 use moss_project_model::{
-    Bars, ClipId, ControlKind, EditError, Editor, Loop, MAX_TIME, NewControl, NewMidiTake, NewNote,
-    OverlappingMidi, Project, SourceId, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId,
-    TrackKind,
+    Bars, Clip, ClipId, ControlKind, EditError, Editor, Loop, MAX_TIME, NewControl, NewMidiTake,
+    NewNote, ObjectId, OverlappingMidi, Placed, Project, SourceId, TICKS_PER_QUARTER,
+    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
 };
 
 use super::Punch;
@@ -646,23 +646,48 @@ impl NoteTake {
         self.overlapping == OverlappingMidi::TakeFolder
     }
 
-    /// What is drawn while it grows. Of takes only the one that is played now, or that will
-    /// be heard when `is_over`.
-    pub fn shown(&self, editor: &mut Editor, is_over: bool) -> Vec<NewNote> {
-        match self.overlapping {
-            OverlappingMidi::Merge => self.notes(),
-            OverlappingMidi::TakeFolder if is_over => self
-                .regions(editor, self.track)
-                .into_iter()
-                .filter_map(|region| region.shown(editor.project()))
-                .flatten()
-                .collect(),
-            OverlappingMidi::TakeFolder => {
-                let notes = self.notes_at(self.now);
-                let notes = notes.filter(|(place, _)| place.pass == self.visible_pass());
-                notes.map(|(_, note)| note.snapped).collect()
-            }
+    /// Notes to draw and the highest number among the takes the recording would add.
+    pub fn shown(&self, editor: &mut Editor, is_over: bool) -> (Vec<NewNote>, Option<usize>) {
+        if !self.makes_takes() {
+            return (self.notes(), None);
         }
+        let regions = self.regions(editor, self.track, true);
+        let project = editor.project();
+        let mut folders = BTreeMap::new();
+        let number = regions.iter().fold(1, |highest, region| {
+            let (before, folder) = match region.into.and_then(|id| project.clip(id)) {
+                // record_midi_takes_in keeps an empty first take if no recorded pass plays.
+                None => (usize::from(region.plays.is_none()), None),
+                Some(clip) if self.shared.contains(&clip.source) => {
+                    // Another armed track uses these notes, so landing copies the visible takes.
+                    let copies = project.takes_of(clip).map_or(1, |folder| folder.takes.len());
+                    (copies, None)
+                }
+                Some(clip) => (project.takes_ever(clip), clip.chosen.map(|it| it.folder)),
+            };
+            let number = match folder {
+                Some(id) => {
+                    let count = folders.entry(id).or_insert(before);
+                    *count += region.takes.len();
+                    *count
+                }
+                None => before + region.takes.len(),
+            };
+            highest.max(number)
+        });
+        let notes = if is_over {
+            regions
+                .into_iter()
+                .filter_map(|region| region.shown(project))
+                .flatten()
+                .collect()
+        } else {
+            self.notes_at(self.now)
+                .filter(|(place, _)| place.pass == self.visible_pass())
+                .map(|(_, note)| note.snapped)
+                .collect()
+        };
+        (notes, Some(number))
     }
 
     /// The passes in which something was played.
@@ -1022,7 +1047,7 @@ impl NoteTake {
         if self.makes_takes() {
             return editor.group("Record", |editor| {
                 let track = self.usable_track(editor)?;
-                let regions = self.regions(editor, track).into_iter();
+                let regions = self.regions(editor, track, false).into_iter();
                 regions
                     .map(|region| {
                         let (is_new, filled) =
@@ -1266,8 +1291,11 @@ impl NoteTake {
     ///
     /// The pass that is heard is the same one in all regions, or the last one before it that
     /// has something in that region.
-    fn regions(&self, editor: &mut Editor, track: TrackId) -> Vec<RegionTakes> {
+    fn regions(&self, editor: &mut Editor, track: TrackId, preview: bool) -> Vec<RegionTakes> {
         let mut passes = self.passes();
+        if passes.is_empty() {
+            return Vec::new();
+        }
         let plays = self.plays(&passes);
         for pass in &mut passes {
             // The grid can put an attack on either side of the recorded time.
@@ -1284,6 +1312,7 @@ impl NoteTake {
             pass.end = ends.chain(moves).fold(pass.end, Ticks::max);
         }
         let mut regions: Vec<RegionTakes> = Vec::new();
+        let mut hosts = BTreeMap::new();
         let mut parts = Vec::new();
         let (mut start, end) = match self.punch {
             Some(_) => self.range(),
@@ -1293,25 +1322,32 @@ impl NoteTake {
             ),
         };
         let project = editor.project();
+        let lane = if preview && !self.can_use_track(editor) {
+            &[]
+        } else {
+            project.placed_on(track)
+        };
+        let at = |tick| region_in(editor, lane, tick);
         while start < end {
-            let clip = region_at(editor, track, start).and_then(|id| project.clip(id));
-            let next = project
-                .clips_on(track)
-                .filter(|c| start < c.start && region_at(editor, track, c.start) == Some(c.id))
-                .map(|c| c.start)
-                .min();
+            let clip = at(start).and_then(|id| project.clip(id));
+            let after = lane.partition_point(|c| c.start <= start);
+            let next = lane[after..]
+                .iter()
+                .filter_map(|c| project.clip(c.id))
+                .find(|c| c.start < c.end() && can_take_notes(editor, c))
+                .map(|c| c.start);
             // A region pulled left has no room before the zero of its source.
             let zero = clip.map(|c| c.to_timeline(0)).filter(|&t| start < t);
             let clip = clip.filter(|_| zero.is_none());
             let into = clip.map(|c| c.id);
             let cut = clip.and_then(|c| {
-                region_at(editor, track, c.end())
+                at(c.end())
                     .map(|_| c.end())
                     .or_else(|| seam(editor, c.id, end))
             });
             let border = next.into_iter().chain(cut).chain(zero).min();
             let until = border.unwrap_or(end).min(end);
-            let id = into.and_then(|_| regions.iter().position(|r| r.into == into));
+            let id = into.and_then(|clip| hosts.get(&clip).copied());
             let region = id.unwrap_or_else(|| {
                 let right = match clip {
                     Some(clip) => clip.end(),
@@ -1330,7 +1366,11 @@ impl NoteTake {
                     takes: Vec::new(),
                     plays: None,
                 });
-                regions.len() - 1
+                let index = regions.len() - 1;
+                if let Some(clip) = into {
+                    hosts.insert(clip, index);
+                }
+                index
             });
             regions[region].until = until;
             regions[region].end = regions[region].end.max(until);
@@ -1338,7 +1378,9 @@ impl NoteTake {
             start = until;
         }
         for pass in passes {
-            pass.divide(editor, &parts, &mut regions, plays);
+            pass.divide(&parts, &mut regions, plays, || {
+                (!preview).then(|| editor.new_id())
+            });
         }
         regions.retain(|r| !r.takes.is_empty());
         regions
@@ -1349,10 +1391,10 @@ impl Pass {
     /// Each region gets one take spanning all its parts.
     fn divide(
         self,
-        editor: &mut Editor,
         parts: &[Part],
         regions: &mut [RegionTakes],
         plays: usize,
+        mut new_hold: impl FnMut() -> Option<ObjectId>,
     ) {
         let at = |tick| &parts[parts.partition_point(|p| p.end <= tick)];
         let mut takes: Vec<_> = regions
@@ -1412,23 +1454,23 @@ impl Pass {
             // there can then carry on into the parts after it.
             played[next] |= !played[i] && downbeats.contains(&tick);
             for (&kind, &amount) in &held {
-                let id = editor.new_id();
+                let id = new_hold();
                 let ahead = controls.as_mut_slice().iter_mut();
                 let mut soon = ahead.take_while(|c| c.tick <= tick + EARLY);
                 let release = soon.find(|c| c.kind == kind && c.amount == 0.);
                 played[next] |= played[i] && self.end - tick > EARLY && release.is_none();
                 // If the foot goes up right there, the next region only has that.
                 if let Some(up) = release.filter(|c| c.tick == tick) {
-                    up.hold.from = Some(id);
+                    up.hold.from = id;
                 } else {
                     let mut again = NewControl::new(tick, kind, amount);
-                    again.hold.from = Some(id);
+                    again.hold.from = id;
                     takes[next].controls.push(again);
                 }
                 if regions[i].end > tick {
                     // The lower region lets go here unless the upper one carries on.
                     let mut release = NewControl::new(tick, kind, 0.);
-                    release.hold.to = Some(id);
+                    release.hold.to = id;
                     takes[i].controls.push(release);
                 } else {
                     // Deleting the last adjustment must leave the pedal down.
@@ -1438,7 +1480,7 @@ impl Pass {
                         .rev()
                         .filter(|c| c.kind == kind);
                     for c in lane.take_while(|c| c.amount != 0.) {
-                        c.hold.to = Some(id);
+                        c.hold.to = id;
                     }
                 }
             }
@@ -1454,11 +1496,15 @@ impl Pass {
             let mut i = at(note.start).region;
             loop {
                 let edge = regions[i].end;
-                note.hold.to = (note.start + note.length > edge).then(|| editor.new_id());
+                let crosses = note.start + note.length > edge;
+                let id = if crosses { new_hold() } else { None };
+                note.hold.to = id;
                 takes[i].notes.push(note);
-                let Some(id) = note.hold.to else { break };
+                if !crosses {
+                    break;
+                }
                 note = from_there(whole, edge);
-                note.hold.from = Some(id);
+                note.hold.from = id;
                 if !goes_into(&whole, edge) {
                     note.velocity = 0;
                 }
@@ -1590,15 +1636,22 @@ fn own_region_at(
 /// The region that takes what is recorded at `tick`: the one on top, if its notes
 /// are mine and are what is heard of it.
 fn region_at(editor: &Editor, track: TrackId, tick: Ticks) -> Option<ClipId> {
-    let clips = editor.project().clips_on(track).filter(|clip| {
-        (clip.start..clip.end()).contains(&tick)
-            && !clip.muted
-            && clip.pinned.is_none()
-            && clip.sound_from == clip.track
-            && editor.notes_locked_by(clip.source).is_none()
-    });
+    region_in(editor, editor.project().placed_on(track), tick)
+}
+
+fn region_in(editor: &Editor, lane: &[Placed], tick: Ticks) -> Option<ClipId> {
+    let clips = Placed::between(lane, tick, tick.saturating_add(1))
+        .filter_map(|c| editor.project().clip(c.id))
+        .filter(|clip| tick < clip.end() && can_take_notes(editor, clip));
     let top = clips.max_by_key(|clip| (clip.start, clip.id))?;
     Some(top.id)
+}
+
+fn can_take_notes(editor: &Editor, clip: &Clip) -> bool {
+    !clip.muted
+        && clip.pinned.is_none()
+        && clip.sound_from == clip.track
+        && editor.notes_locked_by(clip.source).is_none()
 }
 
 /// Where a region must not grow: a loop would repeat later, and notes that were cut

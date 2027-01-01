@@ -1167,8 +1167,10 @@ impl Recording {
             return;
         }
         if changed && !self.waiting.is_empty() {
-            for (preview, take) in self.previews.iter_mut().zip(notes) {
-                preview.notes = take.shown(editor, true);
+            for preview in &mut self.previews {
+                if let Some(take) = notes.iter().find(|take| take.track == preview.track) {
+                    (preview.notes, preview.midi_take) = take.shown(editor, true);
+                }
             }
         }
         self.waiting = notes.iter().map(|take| take.track).collect();
@@ -1268,7 +1270,7 @@ impl Recording {
         if !self.is_undone && self.punch_in.is_none() {
             if self.is_finishing() && !self.waiting.is_empty() && !self.previews.is_empty() {
                 new = std::mem::take(&mut self.previews);
-                new.truncate(takes.notes.len());
+                new.retain(|preview| takes.notes.iter().any(|take| take.track == preview.track));
             } else {
                 for notes in &takes.notes {
                     let preview = preview_of_notes(core, notes, self.is_finishing());
@@ -2068,17 +2070,18 @@ fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> Recordin
     } else {
         start
     };
+    let (notes, midi_take) = take.shown(&mut core.editor, is_over);
     RecordingPreview {
         track: take.track,
         start,
         // Equal until it begins.
         end: if end > take.from { end } else { start },
-        notes: take.shown(&mut core.editor, is_over),
+        notes,
         peaks: None,
         first_frame: 0,
         frames: 0,
         pass: take.pass(),
-        makes_takes: take.makes_takes(),
+        midi_take,
         new_region: false,
         previous: None,
         passes: Vec::new(),
@@ -2121,7 +2124,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         first_frame: 0,
         frames: 0,
         pass,
-        makes_takes: true,
+        midi_take: None,
         new_region: facts.overlapping == OverlappingAudio::NewRegion,
         previous: None,
         passes: Vec::new(),
