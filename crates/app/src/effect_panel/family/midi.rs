@@ -2,7 +2,7 @@
 //! the word with the keys that are played.
 
 use super::*;
-use drawing::{Shape, rounded, straight};
+use drawing::{Shape, on_edges, rounded, straight, whole};
 use gpui::{Background, FontWeight, rgb};
 use look::INK;
 use parts::strikes::State;
@@ -55,9 +55,17 @@ impl Sheet {
     }
 
     pub fn block(self, frame: Frame, radius: f32, color: impl Into<Background>) -> Option<Shape> {
-        let (x, y, w, h) = self.in_sight(frame)?;
-        let radius = radius.min(w * 0.5).min(h * 0.5);
-        rounded(self.rect((x, y, w, h)), px(radius), color)
+        let b = on_edges(self.rect(self.in_sight(frame)?));
+        let radius = px(radius).min(b.size.width * 0.5).min(b.size.height * 0.5);
+        rounded(b, radius, color)
+    }
+
+    /// A block that has to be as thick as others at another height, such as a note.
+    pub fn bar(self, frame: Frame, radius: f32, color: impl Into<Background>) -> Option<Shape> {
+        let frame = self.in_sight(frame)?;
+        let mut b = on_edges(self.rect(frame));
+        b.size.height = whole(px(frame.3));
+        rounded(b, px(radius).min(b.size.height * 0.5), color)
     }
 
     /// From one height to another, in the middle of a pixel also where a point has only one.
@@ -126,4 +134,60 @@ pub(super) fn says_keys(state: State, keys: &[u8], width: f32, most: usize) -> D
         .text_size(px(11.))
         .child(look::word(word).flex_none())
         .child(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drawing::{made_for, places};
+
+    /// From where to where it goes across, and from where to where down, in pixels.
+    fn edges(shape: &Shape, scale: f32) -> [[f32; 2]; 2] {
+        let corners = places(shape);
+        let ends = |axis: fn(&Pos) -> Pixels| {
+            let all = corners.iter().map(|at| f32::from(axis(at)) * scale);
+            [
+                all.clone().fold(f32::MAX, f32::min),
+                all.fold(f32::MIN, f32::max),
+            ]
+        };
+        [ends(|at| at.x), ends(|at| at.y)]
+    }
+
+    #[test]
+    fn blocks_still_meet_on_whole_pixels_and_bars_are_equally_thick() {
+        for scale in [1., 1.25, 1.5, 1.75] {
+            for n in 0..200_u16 {
+                // Places that a number holds without rounding.
+                let n = f32::from(n) / 64.;
+                let b = Rect::new(point(px(n * 7.), px(n * 13.)), size(px(90.), px(60.)));
+                let sheet = Sheet::new(b, (0., 0., 90., 60.), 90.);
+                let (x, y, w) = (5.25 + n * 11., 6.25 + n * 6., 1. + n * 8.);
+                for h in [0.25, 1., 1.25, 3.5] {
+                    let white = rgb(0xffffff);
+                    let seen = |make: &dyn Fn() -> Option<Shape>| {
+                        edges(&made_for(scale, make).unwrap(), scale)
+                    };
+                    let this = seen(&|| sheet.block((x, y, w, h), 0., white));
+                    let beside = seen(&|| sheet.block((x + w, y, 1., h), 0., white));
+                    let below = seen(&|| sheet.block((x, y + h.max(1.), w, 9.), 0., white));
+                    let bar = seen(&|| sheet.bar((x, y, w, h), 0., white));
+                    for [from, to] in [this, beside, below, bar].as_flattened() {
+                        let off = (from - from.round()).abs().max((to - to.round()).abs());
+                        assert!(off < 0.01 && to - from > 0.99, "{from} to {to} at {scale}");
+                    }
+                    assert!(
+                        (this[0][1] - beside[0][0]).abs() < 0.01,
+                        "{this:?}, {beside:?}"
+                    );
+                    assert!(
+                        (this[1][1] - below[1][0]).abs() < 0.01,
+                        "{this:?}, {below:?}"
+                    );
+                    let thick = (h.max(1.) * scale).round();
+                    assert!((bar[1][1] - bar[1][0] - thick).abs() < 0.01, "{bar:?}");
+                }
+            }
+        }
+    }
 }
