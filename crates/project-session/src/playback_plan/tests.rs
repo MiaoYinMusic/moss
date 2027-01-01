@@ -598,6 +598,58 @@ fn recording(editor: &mut Editor, at: Ticks, file: FileHash) -> TrackId {
 }
 
 #[test]
+fn both_audio_tracks_play_the_new_print_as_soon_as_it_is_there() {
+    let mut e = editor();
+    let track = recording(&mut e, 0, file(1));
+    let effect = Device::Plugin(support::effect());
+    e.add_slot(track, effect, None, None).unwrap();
+    let copy = e.duplicate_track(track, |_| true).unwrap();
+    let clip = e.project().clips_on(track).next().unwrap().id;
+    let target = ClipTarget {
+        clip,
+        track: copy,
+        start: BAR,
+    };
+    e.copy_clips(&[target], false).unwrap();
+    let jobs = e
+        .project()
+        .print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+    let [job] = &jobs[..] else {
+        panic!("both tracks share one job: {jobs:?}");
+    };
+    let publish = |e: &mut Editor, file| {
+        e.publish_print(&NewPrint {
+            job: job.clone(),
+            file,
+            gain: 1.0,
+            bpm: Bpm::default(),
+            frames: FRAMES_PER_BAR,
+        })
+        .unwrap();
+    };
+    let samples = |level| vec![level; 2 * FRAMES_PER_BAR as usize].into();
+    let mut material = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    material.files.insert(file(2), samples(0.25));
+    material.files.insert(file(4), samples(0.75));
+    publish(&mut e, file(2));
+    let mut planner = Planner::default();
+    let heard = |plan: &Plan| [track, copy].map(|id| strip(plan, id).clips[0].samples[0]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.25; 2]);
+    e.take_dirty();
+
+    publish(&mut e, file(3));
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.25; 2]);
+    material.files.insert(file(3), samples(0.5));
+    planner.forget(&Dirty::default(), &[file(3)], &[]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.5; 2]);
+
+    publish(&mut e, file(4));
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert_eq!(heard(&plan(&mut planner, &e, &material)), [0.75; 2]);
+}
+
+#[test]
 fn only_what_has_changed_is_computed_again() {
     let mut editor = editor();
     let a = recording(&mut editor, 0, file(1));

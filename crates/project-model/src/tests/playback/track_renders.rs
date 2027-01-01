@@ -159,6 +159,41 @@ fn what_sounds_the_same_is_printed_once() {
 }
 
 #[test]
+fn a_print_reaches_the_copy_and_what_it_feeds_when_the_original_effect_is_gone() {
+    let (mut band, track, clip, slot) = duet();
+    let ben = &mut band.editors[1];
+    let job = jobs(ben).remove(0);
+    let copy = ben.duplicate_track(track, ANYTHING).unwrap();
+    let empty = ben.duplicate_track(track, ANYTHING).unwrap();
+    let target = ClipTarget {
+        clip,
+        track: copy,
+        start: BAR,
+    };
+    ben.copy_clips(&[target], false).unwrap();
+    let bus = ben.add_track(TrackKind::Bus, "", None).unwrap();
+    ben.set_output(&[copy], bus).unwrap();
+    let listener = ben.audio_track();
+    let compressor = ben
+        .add_slot(listener, built_in(2, "Compressor"), None, None)
+        .unwrap();
+    ben.set_side_chain(&[compressor], Some(bus)).unwrap();
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    anna.remove_slot(slot).unwrap();
+    anna.take_dirty();
+    publish(&mut band.editors[1], &job, 100);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    assert_eq!(exact(anna, copy), [100]);
+    let dirty = anna.take_dirty();
+    assert!([copy, bus, listener].iter().all(|id| dirty.tracks.contains(id)));
+    assert!(!dirty.tracks.contains(&track));
+    assert!(!dirty.tracks.contains(&empty));
+}
+
+#[test]
 fn a_bypassed_effect_needs_no_print_and_muted_regions_neither() {
     let (mut band, track, clip, slot) = duet();
     let ben = &mut band.editors[1];

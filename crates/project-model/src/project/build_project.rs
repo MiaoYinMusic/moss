@@ -59,6 +59,7 @@ impl Project {
         let mut new_member = false;
         // Whether a clip that is hidden may have got what it was missing.
         let mut arrived = false;
+        let mut new_print = false;
         let old_start = (self.bpm, self.start_bend);
         let mut arrangement = BTreeSet::new();
         let mut chords = BTreeSet::new();
@@ -253,15 +254,13 @@ impl Project {
                     dirty.other = true;
                 }
                 Some(Birth::Print(birth)) => {
-                    let last = birth.effects.last();
-                    let slot = last.and_then(|(slot, _)| self.slots.get(slot));
-                    dirty.tracks.extend(slot.map(|slot| slot.track));
                     self.prints.insert(
                         PrintId(id),
                         record.created(),
                         birth,
                         record.tempo(birth.bpm),
                     );
+                    new_print = true;
                     dirty.other = true;
                 }
                 Some(Birth::Chord { .. }) => {
@@ -495,6 +494,13 @@ impl Project {
             {
                 dirty.tracks.extend(self.controlled_strips(folder));
             }
+        }
+        if new_print {
+            // A recipe can match on other strips even after its original slots are gone.
+            let readers = self.strips.keys().copied().filter(|&track| {
+                !self.placed_on(track).is_empty() && !self.segments(track).is_empty()
+            });
+            dirty.tracks.extend(readers);
         }
         // A changed source can invalidate a print on another strip.
         self.add_listeners(&mut dirty.tracks);
