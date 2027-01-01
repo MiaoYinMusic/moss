@@ -1442,3 +1442,16 @@ fn cost_of_an_eq() {
         eprintln!("{line}");
     }
 }
+
+#[test]
+fn a_curve_says_the_gain_that_a_tilt_can_reach() {
+    let band = EqBand::of(5);
+    for (kind, gain) in [(EqType::Tilt, 12.), (EqType::HighShelf, 24.)] {
+        let own = [(band.kind, kind as u8 as f64), (band.gain, 24.)];
+        let value = |id| own.iter().find(|own| own.0 == id).map(|own| own.1);
+        let usual = |id| Effect::Eq.parameter(id).unwrap().default;
+        let curve = EqCurve::new(|id| value(id).unwrap_or_else(|| usual(id)), 96_000.);
+        assert_eq!(curve.gain(4), gain);
+        assert!((curve.band(4, 40_000.) - gain).abs() < 0.2, "{kind:?}");
+    }
+}

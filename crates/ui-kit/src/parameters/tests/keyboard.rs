@@ -70,8 +70,8 @@ fn panel(
     ring: bool,
 ) -> (Entity<Panel>, Entity<Parameters>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|w, cx| {
-        let main = cx.new(|cx| Parameters::new(KEYS, None, cx));
-        let other = cx.new(|cx| Parameters::new(OTHER, None, cx));
+        let main = cx.new(|cx| Parameters::new(KEYS, cx));
+        let other = cx.new(|cx| Parameters::new(OTHER, cx));
         cx.observe(&main, |_, _, cx| cx.notify()).detach();
         cx.observe(&other, |_, _, cx| cx.notify()).detach();
         let tracks = cx.focus_handle().tab_stop(true);
@@ -333,7 +333,7 @@ fn a_key_moves_a_whole_number_by_one(cx: &mut TestAppContext) {
         }
     }
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let p = cx.new(|cx| Parameters::new(WHOLE, None, cx));
+        let p = cx.new(|cx| Parameters::new(WHOLE, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         Two(p)
     });
@@ -804,7 +804,7 @@ impl Render for Button {
 fn return_presses_a_button_as_the_hand_does(cx: &mut TestAppContext) {
     let presses = Rc::new(RefCell::new(Vec::new()));
     let (view, cx) = cx.add_window_view(|_, cx| Button {
-        p: cx.new(|cx| Parameters::new(KEYS, None, cx)),
+        p: cx.new(|cx| Parameters::new(KEYS, cx)),
         presses: presses.clone(),
     });
     let p = cx.read(|cx| view.read(cx).p.clone());

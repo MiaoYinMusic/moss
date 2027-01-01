@@ -134,7 +134,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`arpeggiator`、`chord` 和 `delay` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`--show sampler` 测量 Sampler 的新窗口：4 秒和 10 分钟的文件、16 个切片、128 个采样，分别在静止时、八个音发声时、拖动循环结束点或切片分界线时，以及波形在手下移动时。`behind` 是在窗口后面计算轮廓的时间。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`--show sampler` 测量 Sampler 的新窗口：4 秒和 10 分钟的文件、16 个切片、128 个采样，分别在静止时、八个音发声时、拖动循环结束点或切片分界线时，以及波形在手下移动时。`behind` 是在窗口后面计算轮廓的时间。
 
 ## 两个人
 
@@ -180,7 +180,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置，效果器的面板上也有。带大图的新窗口（例如 Drums）里是 `#preset-name`。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
+- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置。带大图的新窗口（Drums 和所有效果器）里是 `#preset-name`。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
 - `#zone-0` 选第一个区域，`#sample-0` 到 `#sample-4` 依次为开头、结尾、循环开头、循环结尾和交叉渐变长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整区域下方从左到右的各项。
 
@@ -283,11 +283,13 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `bounce-m4a` | 在 Mac 上并轨成 M4A，在通知里看响度 | m4a.png、done.png |
 | `bounce-range` | 选择并轨的范围：按名称、拖移两端和中间、用按键、输入位置。位置写错时不并轨。两端滑动过去，打开“减弱动态效果”时立刻到达 | whole.png、selected.png、cycle.png、dragging.png、dragged.png、wrong.png、typed.png、keys.png、motion-0.png 到 motion-4.png、reduced.png、lowest.png |
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
-| `chain` | 导入合成底鼓和贝斯，在 Compressor 的窗口和 Gate 的面板里接上底鼓，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
+| `chain` | 导入合成底鼓和贝斯，在 Compressor 和 Gate 的窗口里接上底鼓，确认 Gate 有“阈值”手柄，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
 | `delay` | 按音符拖动“时间”，拖动“反馈”，放弃一次拖动，再看“来回”的两行出现和消失。播放时墙会亮起来，“冻结”保持循环。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | time.png、pull.png、ping-1.png 到 ping-4.png、playing-1.png、held.png、low.png |
+| `dynamics` | 给正在播放的轨道加上 Limiter、Gate 和 Gain，拖动它们的手柄，放弃一次拖动，用提示结束“差值”，再把 Gain 的扇形一次拖到合上又拉开。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | limiter-playing.png、limiter-pull.png、limiter-delta.png、gate-playing.png、gain-playing.png、gain-pull.png、low.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `drums` | 用鼠标敲鼓垫，拖衰减和一个层次，中途按 Esc，从鼓垫的菜单选声音再撤销，拷贝鼓垫，然后是“混音”、现场演奏和矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 跑 | loud.png、soft.png、pull.png、shape.png、menu.png、sounds.png、mix.png、playing.png、low.png |
+| `eq` | 拖动频段 5 的点，再拖一次然后放弃，接着拖 Q 和“范围”。播放时频段跟着声音动，“独奏”只放这一段，“根据声音设定”找到它的阈值。最后按 Delete 关掉频段。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | before.png、after.png、pulling.png、q.png、playing.png、solo.png、listening.png、threshold.png、off.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
 | `export` | 比较分轨文件，并轨中继续编辑，并轨前后声音相同 | dialog.png、bounced.png |
 | `export-names` | 用轨道编号、名称和自己的文字组合文件名，也在较矮的窗口里试。向同一个文件夹导出两次：第二次先显示新的名称，然后才写入 | names.png, template.png, low.png, taken.png |

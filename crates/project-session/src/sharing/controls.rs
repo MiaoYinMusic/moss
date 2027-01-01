@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Instant;
 
 use moss_project_model::{ChangeId, Editor, FileHash, PersonId, ProjectFolder, TrackId};
 use moss_sharing::Address;
@@ -557,6 +558,13 @@ impl Session {
     /// is in the song.
     pub fn show_hand(&mut self, hand: Hand) {
         self.sharing.show_hand(&self.core, hand);
+    }
+
+    /// For tests, also of other crates: from now on it is this time for the hand of this person,
+    /// until the test says another one. So a slow computer lets no hand end too early.
+    #[doc(hidden)]
+    pub fn set_time_of_hands(&mut self, time: Instant) {
+        self.sharing.set_time_of_hands(time);
     }
 
     /// The hands of the others in the open alternative, each with the name to show. If two hold

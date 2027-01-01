@@ -860,6 +860,10 @@ impl Sharing {
         self.people.show_hand(hand, core.editor.alternative());
     }
 
+    pub fn set_time_of_hands(&mut self, time: Instant) {
+        self.people.time = Some(time);
+    }
+
     /// Last in each tick: the changes of this computer since the last call, files
     /// that are needed here, and what others can see of me. Without a connection,
     /// the changes wait in the editor.

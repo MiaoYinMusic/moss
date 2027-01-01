@@ -19,6 +19,7 @@ pub use dynamics::{
     side_filter_response,
 };
 pub use eq::{EqChannels, EqCurve, EqType};
+pub use gain::gain_matrix;
 pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
 pub use parameter::{Effect, EqBand};
 pub use presets::{CATEGORIES, Preset};
