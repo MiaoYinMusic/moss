@@ -126,6 +126,7 @@ impl Panel {
             Turned::Slices { .. } if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::DropZones),
             Turned::Slices { id, then, .. } if finished => Some(PanelEvent::Slice(id, then)),
             Turned::Slices { id, held, .. } => Some(PanelEvent::HoldSlices(id, held)),
+            Turned::Once(PanelEvent::DropZones) => Some(PanelEvent::DropZones),
             Turned::Once(event) => finished.then_some(event),
         }
     }

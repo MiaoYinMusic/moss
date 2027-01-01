@@ -63,7 +63,7 @@ pub(in crate::effect_panel) fn signal(on: bool, color: u32) -> Hsla {
 }
 
 /// Behind what is lit or open.
-pub(super) fn lit_field(on: bool) -> u32 {
+pub(in crate::effect_panel) fn lit_field(on: bool) -> u32 {
     if on { LIT_FIELD } else { LIT_OFF }
 }
 
@@ -858,7 +858,10 @@ pub(in crate::effect_panel) fn own_choice(
         )
         .children(also.map(|also| div().flex_none().text_color(rgb(DIM)).child(also)))
         .child(icon(Icon::TriangleDown, 11., rgb(INK).into()).flex_none());
-    let face = named(face, key.into(), name.look_up()).aria_value(now);
+    // A long name ends in three dots in the field.
+    let face = named(face, key.into(), name.look_up())
+        .tooltip(tip(now.to_string()))
+        .aria_value(now);
     let view = cx.weak_entity();
     let list = List {
         items,
@@ -1134,7 +1137,11 @@ pub(in crate::effect_panel) fn running(
     end: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
     cx: &Context<Panel>,
 ) -> Stateful<Div> {
-    let face = named(button(true, false).child(says), key.into(), name.look_up()).h(px(24.));
+    let name = name.look_up();
+    // Who hears the window must know, too, how far it is.
+    let all = format!("{name}, {says}");
+    let face = named(button(true, false).child(says), key.into(), name).h(px(24.));
+    let face = face.aria_label(all);
     panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
 }
 
