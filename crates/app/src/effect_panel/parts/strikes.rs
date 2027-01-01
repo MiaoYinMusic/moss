@@ -63,6 +63,8 @@ pub(in crate::effect_panel) struct Strikes {
     pub began: Option<Ticks>,
     /// The newest at the end.
     pub last: Vec<Strike>,
+    /// The notes that were down together at the last strike, also when they are up again.
+    pub chord: Vec<Down>,
     reach: Ticks,
     cursor: Option<u64>,
     /// These are not heard yet.
@@ -89,6 +91,7 @@ impl Strikes {
             step: None,
             began: None,
             last: Vec::new(),
+            chord: Vec::new(),
             reach,
             cursor: None,
             waiting: VecDeque::new(),
@@ -183,18 +186,33 @@ impl Strikes {
         let mut stopped = stop.map_or(0, |_| until_clear(&self.waiting));
         let mut is_new = false;
         let mut struck = Vec::new();
+        let mut came = Vec::new();
         while let Some(&light) = self.waiting.front()
             && (past > 0 || stopping.is_none() && self.is_heard(light))
         {
             self.waiting.pop_front();
             past = past.saturating_sub(1);
-            if light.kind != MidiLightKind::Begins {
-                self.at = light.tick;
+            match light.kind {
+                MidiLightKind::Begins => {}
+                MidiLightKind::Clear => self.at = light.tick,
+                // Behind a Clear it can have begun earlier.
+                _ => self.at = self.at.max(light.tick),
+            }
+            if let MidiLightKind::Note { key, velocity } = light.kind
+                && velocity != 0
+                && light.passed == place + 1
+            {
+                came.push((light.tick, key, velocity));
             }
             let count = struck.len();
             is_new |= self.take(light, place, &mut struck);
             if stopped > 0 && stop.is_some_and(|stop| light.tick > stop) {
                 struck.truncate(count);
+            }
+            if let Some(&note) = struck.get(count) {
+                let is_there = |old: &Down| old.tick == note.tick || self.held.contains(old);
+                (self.chord).retain(|old| old.key != note.key && is_there(old));
+                self.chord.push(note);
             }
             stopped = stopped.saturating_sub(1);
         }
@@ -223,7 +241,17 @@ impl Strikes {
                 chain.with_key_at(note.tick, key)
             });
             let out = chain.clone().map(|chain| chain.plays(&[alone], end));
-            let out = out.unwrap_or_default();
+            let mut out = out.unwrap_or_default();
+            for note in &mut out {
+                // A number can have been turned since. The lights say what the player played, and
+                // an echo of an earlier strike can have the same key.
+                let played = || came.iter().filter(|l| (l.0, l.1) == (note.start, note.key));
+                if !played().any(|light| light.2 == note.velocity)
+                    && let Some(light) = played().next()
+                {
+                    note.velocity = light.2;
+                }
+            }
             let strike = Strike { note, out };
             each(&strike, chain.as_ref());
             self.last.push(strike);
@@ -265,10 +293,14 @@ impl Strikes {
         if is_in && velocity != 0 {
             // Behind a Clear comes what is still held, and that is no new strike.
             let (cleared, before) = &mut self.cleared;
-            let place = before.iter().position(|old| old.key == key);
-            match place.filter(|_| *cleared == tick) {
-                Some(n) if before[n].tick <= tick => note = before.remove(n),
-                _ => struck.push(note),
+            let is_same = |old: &Down| {
+                old.key == key
+                    && (tick <= *cleared && old.tick == tick
+                        || tick == *cleared && old.tick <= tick)
+            };
+            match before.iter().position(is_same) {
+                Some(n) => note = before.remove(n),
+                None => struck.push(note),
             }
         }
         let notes = if is_in {

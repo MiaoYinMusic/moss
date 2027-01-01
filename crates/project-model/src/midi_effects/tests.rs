@@ -2228,7 +2228,7 @@ fn the_lights_say_when_a_chord_begins_and_restore_it_after_a_seek() {
         kind: MidiLightKind::Clear,
     };
     assert_eq!(jumped[..2], [clear, begins(S)]);
-    assert!(jumped.contains(&input(seek, 64)));
+    assert!(jumped.contains(&input(2 * S, 64)));
 }
 
 #[test]

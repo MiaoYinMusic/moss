@@ -26,7 +26,8 @@ pub enum MidiLightKind {
     /// The next effect is an arpeggiator, and at this tick its chord began, from which it counts.
     /// After a Clear it comes again, with the same tick.
     Begins,
-    /// Forget earlier lights. After a stop, jump or region end, what still sounds follows.
+    /// Forget earlier lights. After a stop, jump or region end, what still sounds follows, each
+    /// with the tick at which it began.
     /// After missed lights, this comes at the tick of the first light still available.
     Clear,
 }
