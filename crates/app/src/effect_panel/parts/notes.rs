@@ -122,7 +122,7 @@ impl Keys {
                         face(&mut faces, rect, [0x121514; 2]);
                     }
                     let outlines = outlines.get_or_insert_with(PathBuilder::fill);
-                    edge(outlines, rect, px(1.));
+                    edge(outlines, rect, whole(px(1.)));
                 }
                 if marks.edges.contains(&key) {
                     let edges = edges.get_or_insert_with(PathBuilder::fill);
@@ -155,7 +155,7 @@ impl Keys {
         let Some(rect) = self.place(b, key) else {
             return;
         };
-        for inset in [px(0.), width] {
+        for inset in [px(0.), whole(width)] {
             path.add_polygon(&self.corners(b, key, rect, inset), true);
         }
     }
@@ -826,21 +826,52 @@ mod tests {
         assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
     }
 
-    /// Also on a display that has one pixel for a point.
     #[test]
     fn an_outline_is_a_whole_pixel_wide() {
         let keys = Keys { from: 60, count: 1 };
-        let b = bounds(40.);
-        let marks = Marks {
+        let b = Rect::new(point(px(16.), px(8.)), size(px(40.), px(24.)));
+        let outside = Marks {
             range: Some((72, 84)),
             ..Marks::default()
         };
-        let outline = keys.draw(b, &marks, true);
-        let rect = keys.place(b, 60).unwrap();
-        let inner = drawing::places(&outline[0]).into_iter().map(|at| at.x);
-        let inner = inner.filter(|x| *x > rect.left() && *x < rect.center().x);
-        let inner = inner.reduce(Pixels::min).unwrap();
-        assert!(inner - rect.left() >= px(1.), "{inner:?}");
+        let edged = Marks {
+            edges: vec![60],
+            ..Marks::default()
+        };
+        for scale in [1., 1.25, 1.5, 2.] {
+            for (marks, width) in [(&outside, 1.), (&edged, 1.25)] {
+                let shapes = made_for(scale, || keys.draw(b, marks, true));
+                let corners = drawing::places(shapes.last().unwrap());
+                let expected = width * scale;
+                let expected = if scale < 2. {
+                    expected.round().max(1.)
+                } else {
+                    expected
+                };
+                let axes: [fn(&Pos) -> Pixels; 2] = [|at| at.x, |at| at.y];
+                for axis in axes {
+                    let mut ends: Vec<_> = corners.iter().map(axis).collect();
+                    ends.sort_unstable();
+                    ends.dedup();
+                    let [outer, inner, far_inner, far_outer]: [Pixels; 4] =
+                        ends.try_into().unwrap();
+                    let to_pixel = |at| f32::from(at) * scale;
+                    let [outer, inner, far_inner, far_outer] =
+                        [outer, inner, far_inner, far_outer].map(to_pixel);
+                    if scale < 2. {
+                        for edge in [outer, inner, far_inner, far_outer] {
+                            assert!((edge - edge.round()).abs() < 0.01, "{edge} at {scale}");
+                        }
+                    }
+                    for thick in [inner - outer, far_outer - far_inner] {
+                        assert!(
+                            (thick - expected).abs() < 0.01,
+                            "{width} at {scale}: {thick}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
