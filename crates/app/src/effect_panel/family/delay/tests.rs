@@ -617,7 +617,7 @@ fn each_grip_of_the_delay_stays_under_the_hand(cx: &mut TestAppContext) {
                 let scene = scene(&panel, cx);
                 let now = value(&panel, *id, cx);
                 let_go(to, cx);
-                if off < 0.5 && aside < 3. {
+                if off <= 0.5 && aside < 3. {
                     there[n] += 1;
                     continue;
                 }
@@ -721,6 +721,14 @@ fn lanes_split_only_if_the_pull_changes_a_time(cx: &mut TestAppContext) {
         speed,
         "the ruler moved in the hand"
     );
+    // Back at the press the times are the same again, and the lanes wait.
+    let back = to - point(px(20.), px(0.));
+    cx.simulate_mouse_move(back, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    assert_eq!(scene(&panel, cx).set.lanes, 1);
+    assert_eq!(split(cx), 1., "the lanes became one in the hand");
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    paint(cx);
     let_go(to, cx);
     assert_eq!(split(cx), 1.);
     // Somebody else makes the sides one while a hand has Wet: the lanes wait for it.

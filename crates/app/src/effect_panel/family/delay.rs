@@ -359,6 +359,17 @@ impl Delay {
         walls
     }
 
+    /// Two sides that get a time each under the hand need a lane each at once. They do not become
+    /// one again before it lets go.
+    fn splits(&self, shown: &Shown) -> bool {
+        let Some(before) = shown.before.map(|values| self.walls(values, shown.song)) else {
+            return false;
+        };
+        let set = self.walls(shown.values, shown.song);
+        let is_apart = set.lanes == 2 && set.times != before.times;
+        before.lanes == 1 && (is_apart || shown.scale(LANES) > 1.)
+    }
+
     fn scene(&self, shown: &Shown) -> Scene {
         let [heard, set] = [shown.heard, shown.values].map(|it| self.walls(it, shown.song));
         let before = shown.before.map(|values| self.walls(values, shown.song));
@@ -393,15 +404,12 @@ impl Alive for Delay {
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
         let [heard, set] = [shown.heard, shown.values].map(|it| self.walls(it, shown.song));
         let span = heard.span_ms.max(set.span_ms);
-        vec![(SPAN, span as f32), (LANES, heard.lanes.into())]
+        let lanes = if self.splits(shown) { 2 } else { heard.lanes };
+        vec![(SPAN, span as f32), (LANES, lanes.into())]
     }
 
     fn waits(&self, scale: &'static str, shown: &Shown) -> bool {
-        // Two sides that get another time under the hand need a lane each at once.
-        let before = shown.before.map(|values| self.walls(values, shown.song));
-        let now = self.walls(shown.values, shown.song);
-        let is_apart = before.is_some_and(|before| before.times != now.times && now.lanes == 2);
-        scale != LANES || !is_apart
+        scale != LANES || !self.splits(shown)
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {

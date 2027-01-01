@@ -114,7 +114,10 @@ fn time(walls: Rc<Walls>, view: View, side: usize, id: u16) -> impl Fn(Pos) -> V
             // L/R Offset takes a part of it away.
             None => {
                 let longest = p.from_unit(1.);
-                wanted * longest / walls.times_with(id, longest)[side]
+                let time = wanted * longest / walls.times_with(id, longest)[side];
+                // Less than a tenth of a point away, so that two sides can get the same time again.
+                let parts = 10_f64.powf((10. * view.speed).log10().ceil());
+                (time * parts).round() / parts
             }
         };
         vec![(id, value)]
