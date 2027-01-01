@@ -398,7 +398,7 @@ fn dynamics(panel: &Panel, layout: Layout, band: EqBand, cx: &Context<Panel>) ->
             panel,
             key,
             name,
-            quiet,
+            live::cannot_listen(panel, cx),
             |panel, cx| {
                 cx.emit(PanelEvent::SetThreshold {
                     slot: panel.data.slot,

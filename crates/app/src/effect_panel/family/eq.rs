@@ -5,6 +5,8 @@ use crate::widgets::icons::Icon;
 use crate::widgets::parameters::{Lines, name_of, value_of};
 use gpui::rgb;
 pub(in crate::effect_panel) use live::alone;
+#[cfg(test)]
+pub(in crate::effect_panel) use live::cannot_listen;
 use live::{Analyzer, Eq};
 use moss_effects::{EqBand, EqType};
 use std::rc::Rc;

@@ -4,7 +4,7 @@ use super::*;
 use crate::effect_panel::{Face, PanelEvent};
 use crate::presenters::effects;
 use moss_effects::{EqBand, EqChannels, EqType};
-use moss_project_model::{Editor, NewNote, SlotId, UndoScope};
+use moss_project_model::{Automated, Editor, NewNote, SlotId, UndoScope};
 use moss_project_session::{Effect, Instrument, SessionError, SlotStatus};
 
 const FIFTH: EqBand = EqBand::of(5);
@@ -354,6 +354,62 @@ fn without_a_range_it_says_so_and_starts_nothing(cx: &mut TestAppContext) {
     assert!(song.said().contains(t!("Give the band a Range first.")));
     song.rig.click_and_draw("listening");
     song.is_idle();
+}
+
+/// The button is dim exactly when the song would refuse.
+#[gpui::test]
+fn set_from_sound_is_dim_while_it_can_only_explain(cx: &mut TestAppContext) {
+    let mut song = Song::new(-6., cx);
+    let works = |song: &mut Song| {
+        song.frame();
+        let (panels, slot) = (song.rig.shell(|s| s.effects.panels.clone()), song.eq.raw());
+        let is_bright = (song.rig.cx).read(|cx| panels.read(cx).is_threshold_ready(slot, cx));
+        song.rig.click_and_draw("set-from-sound");
+        let starts = !song.rig.is_shown("listening");
+        // Ends the job or takes the reason away.
+        let end = if starts {
+            "set-from-sound"
+        } else {
+            "listening"
+        };
+        song.rig.click_and_draw(end);
+        assert_eq!(is_bright, starts);
+        starts
+    };
+    assert!(works(&mut song));
+    for (id, value, back) in [
+        (FIFTH.range, 0., -6.),
+        (FIFTH.on, 0., 1.),
+        (
+            FIFTH.kind,
+            f64::from(EqType::Notch as u8),
+            f64::from(EqType::Bell as u8),
+        ),
+        // Amount.
+        (2, 0., 100.),
+    ] {
+        song.turn(id, value);
+        assert!(!works(&mut song), "{id}");
+        song.turn(id, back);
+        assert!(works(&mut song), "{id}");
+    }
+    for bypassed in [true, false] {
+        song.rig.click_and_draw("effect-power");
+        song.rig.tick();
+        assert_eq!(works(&mut song), !bypassed);
+    }
+    for playing in [false, true] {
+        song.rig.document.update(song.rig.cx, |w, _| match playing {
+            true => w.session_mut().play_from(0),
+            false => w.session_mut().stop(),
+        });
+        song.hear(2);
+        assert_eq!(works(&mut song), playing);
+    }
+    let threshold = Automated::Knob(song.eq, FIFTH.threshold);
+    song.rig.add_points(threshold, &[(0, 0.5)]);
+    song.rig.tick();
+    assert!(!works(&mut song));
 }
 
 #[gpui::test]

@@ -44,6 +44,18 @@ pub(super) fn solo_refusal(panel: &Panel, cx: &App) -> Option<&'static str> {
     }
 }
 
+/// Whether Set from Sound could only say why it does nothing. The song knows the reason, and a
+/// press asks it.
+pub(in crate::effect_panel) fn cannot_listen(panel: &Panel, cx: &App) -> bool {
+    let (_, live) = panel.family.as_ref().expect("an EQ family window");
+    let shown = live.read(cx).shown();
+    let band = chosen(panel.open);
+    let set = panel.own::<Eq>(cx).set(&shown);
+    let has_range = set.bands[index(band)].travel.is_some();
+    let has_curve = (panel.parameters.read(cx).dot(band.threshold)).is_some();
+    !(shown.is_on && shown.song.is_playing && has_range) || has_curve
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Analyzer {
     Off,
@@ -195,6 +207,7 @@ pub(super) struct Eq {
     pub(super) analyzer: Analyzer,
     pub(super) scale: u8,
     pub(super) heard: Heard,
+    is_playing: bool,
     /// The curves that are heard, and those of the knobs.
     curves: RefCell<[Option<Rc<Curves>>; 2]>,
     /// The response that the shoulders of a band ride on. It stands still while a hand has one.
@@ -207,6 +220,7 @@ impl Default for Eq {
             analyzer: Analyzer::Both,
             scale: 12,
             heard: Heard::default(),
+            is_playing: false,
             curves: RefCell::default(),
             ride: RefCell::default(),
         }
@@ -278,9 +292,11 @@ impl Alive for Eq {
         // The caption writes one place behind the point, and a tenth of a dB is less than a point
         // for the shoulders.
         let written = |movement: [f64; 8]| (movement[index(chosen(open))] * 10.).round();
+        // Set from Sound works only while the song plays.
+        let was_playing = std::mem::replace(&mut self.is_playing, news.song.is_playing);
         Wants {
             pictures: is_other || before != after,
-            controls: written(before) != written(after),
+            controls: written(before) != written(after) || was_playing != self.is_playing,
         }
     }
 

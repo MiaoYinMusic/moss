@@ -650,6 +650,17 @@ fn the_two_spectra_show_their_own_sound() {
     assert!((peak(after) / 1500. - 1.).abs() < 0.02);
 }
 
+/// Set from Sound is dim while the song stands.
+#[test]
+fn play_and_stop_draw_the_controls_again() {
+    let (mut eq, ask, values) = (Eq::default(), SoundAt::default(), BTreeMap::new());
+    for (is_playing, is_other) in [(false, false), (true, true), (true, false), (false, true)] {
+        let mut news = news(&values, &ask);
+        news.song.is_playing = is_playing;
+        assert_eq!(eq.hear(&news, Open::default()).controls, is_other);
+    }
+}
+
 #[test]
 fn the_analyzer_asks_only_for_the_spectra_it_shows() {
     let ask = SoundAt::default();

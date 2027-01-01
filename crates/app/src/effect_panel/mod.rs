@@ -770,6 +770,12 @@ impl Panels {
         bands
     }
 
+    /// Whether Set from Sound is bright, and not dim because it could only say why it does nothing.
+    #[cfg(test)]
+    pub fn is_threshold_ready(&self, slot: u128, cx: &App) -> bool {
+        !family::eq::cannot_listen(self.get(slot).unwrap().panel.read(cx), cx)
+    }
+
     /// What a Sampler does just now for its window. `None` when that has ended.
     pub fn set_running(&self, slot: u128, running: Option<Running>, cx: &mut App) {
         if let Some(f) = self.get(slot) {
