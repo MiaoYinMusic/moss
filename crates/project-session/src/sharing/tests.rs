@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use moss_project_model::{
     Agent, Change, ChangeId, Editor, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope,
 };
+use moss_sharing::test_relay::{self, Relay};
 use moss_sharing::{ClockCorrection, Event};
 
 use super::{Others, PreparedJoin, Sent, SharingStatus, still_crossed_in};
@@ -1878,6 +1879,9 @@ fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
 
 #[test]
 fn a_move_takes_along_edits_that_arrive_at_the_deadline() {
+    if !test_relay::available() {
+        return;
+    }
     for already_collecting in [false, true] {
         let mut anna = shared();
         let mut ben = Rig::without_project("Ben");
@@ -1892,7 +1896,7 @@ fn a_move_takes_along_edits_that_arrive_at_the_deadline() {
                     && anna.editor().document() == ben.editor().document()
             },
         );
-        let _server = move_destination(&anna);
+        let (_server, _relay) = move_destination(&anna, None);
 
         let seen = anna.editor().seen();
         ben.edit(|e| e.add_track(TrackKind::Audio, "Meanwhile", None))
@@ -1946,13 +1950,16 @@ fn a_move_takes_along_edits_that_arrive_at_the_deadline() {
 
 #[test]
 fn a_move_after_opening_does_not_wait_when_the_local_server_kept_running() {
+    if !test_relay::available() {
+        return;
+    }
     let mut anna = shared();
     let mut other = Session::create(&anna.folder().join("Other.moss"), anna.setup()).unwrap();
     other.share().unwrap();
     anna.open();
     assert!(anna.sharing.back_at.is_none());
 
-    let _server = move_destination(&anna);
+    let (_server, _relay) = move_destination(&anna, None);
     anna.move_to_server(false, 0).unwrap();
     anna.until("it moves", |s| !s.sharing().moving);
     assert_eq!(anna.sharing().not_moved, None);
@@ -1961,12 +1968,22 @@ fn a_move_after_opening_does_not_wait_when_the_local_server_kept_running() {
     assert_eq!(other.sharing().status, SharingStatus::Connected);
 }
 
-fn move_destination(rig: &Rig) -> moss_sharing::Server {
-    let server = moss_sharing::Server::start(rig.folder().join("destination"), 0).unwrap();
+fn move_destination(rig: &Rig, key: Option<[u8; 32]>) -> (moss_sharing::Server, Relay) {
+    let server = moss_sharing::Server::start_with_limits(
+        rig.folder().join("destination"),
+        0,
+        key,
+        u64::MAX,
+        0,
+    )
+    .unwrap();
+    let relay = Relay::start(server.address(), false);
+    rig.profile.set_tls_options(relay.options());
+    // A keyed destination refuses creation before Welcome.
     rig.profile
-        .set_server(&server.address().to_string(), "")
+        .set_server(&relay.address().to_string(), "")
         .unwrap();
-    server
+    (server, relay)
 }
 
 /// A server can close the connection and then refuse it, within one tick.
@@ -2046,26 +2063,13 @@ fn stopped_with_an_edit_on_the_server() -> (Rig, Session, moss_sharing::Invite) 
     (anna, other, old.parse().unwrap())
 }
 
-fn refusing_move_destination(rig: &Rig) -> moss_sharing::Server {
-    let server = moss_sharing::Server::start_with_limits(
-        rig.folder().join("destination"),
-        0,
-        Some([7; 32]),
-        u64::MAX,
-        0,
-    )
-    .unwrap();
-    // Without the server key, creation is refused before Welcome.
-    rig.profile
-        .set_server(&server.address().to_string(), "")
-        .unwrap();
-    server
-}
-
 #[test]
 fn a_failed_move_keeps_a_stopped_project_closed_after_it_catches_up() {
+    if !test_relay::available() {
+        return;
+    }
     let (mut anna, mut other, old) = stopped_with_an_edit_on_the_server();
-    let _server = refusing_move_destination(&anna);
+    let (_server, _relay) = move_destination(&anna, Some([7; 32]));
     anna.begin_share().unwrap();
     assert!(anna.sharing().is_host && anna.sharing().moving);
     anna.sharing.back_at = None;
@@ -2095,8 +2099,11 @@ fn a_failed_move_keeps_a_stopped_project_closed_after_it_catches_up() {
 
 #[test]
 fn changing_the_destination_during_catch_up_keeps_the_project_stopped() {
+    if !test_relay::available() {
+        return;
+    }
     let (mut anna, _other, old) = stopped_with_an_edit_on_the_server();
-    let _server = refusing_move_destination(&anna);
+    let (_server, _relay) = move_destination(&anna, Some([7; 32]));
     anna.begin_share().unwrap();
     assert!(anna.sharing().is_host && anna.sharing().moving);
     anna.profile.choose_server("").unwrap();
@@ -2107,8 +2114,11 @@ fn changing_the_destination_during_catch_up_keeps_the_project_stopped() {
 
 #[test]
 fn closing_during_catch_up_for_a_move_keeps_the_project_stopped() {
+    if !test_relay::available() {
+        return;
+    }
     let (mut anna, _other, old) = stopped_with_an_edit_on_the_server();
-    let _server = refusing_move_destination(&anna);
+    let (_server, _relay) = move_destination(&anna, Some([7; 32]));
     anna.begin_share().unwrap();
     assert!(anna.sharing().is_host && anna.sharing().moving);
     anna.close();
