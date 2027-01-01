@@ -29,6 +29,12 @@ pub(super) const KEYS_LOW: u16 = 60119;
 pub(super) const KEYS_HIGH: u16 = 60120;
 pub(super) const VELOCITY_LOW: u16 = 60121;
 pub(super) const VELOCITY_HIGH: u16 = 60122;
+pub(super) const CHOKE: u16 = 60123;
+pub(super) const GAIN: u16 = 60124;
+pub(super) const PAN: u16 = 60125;
+pub(super) const FINE: u16 = 60126;
+
+// These numbers have grips on the map as well as fields.
 pub(super) const MAPPED: [u16; 5] = [ROOT, KEYS_LOW, KEYS_HIGH, VELOCITY_LOW, VELOCITY_HIGH];
 
 /// As `Trim` counts them.
@@ -89,13 +95,31 @@ const VELOCITY_EDGE: Kind = Kind::Range {
     unit: Unit::Count,
 };
 
-const OF_THE_MAP: [Parameter; 5] = [
+const OF_THE_MAP: [Parameter; 9] = [
     Parameter::new(ROOT, n!("Root").0, KEY, 60.),
     Parameter::new(KEYS_LOW, n!("Low").0, KEY, 0.),
     Parameter::new(KEYS_HIGH, n!("High").0, KEY, 127.),
     Parameter::new(VELOCITY_LOW, n!("Low").0, VELOCITY_EDGE, 1.),
     Parameter::new(VELOCITY_HIGH, n!("High").0, VELOCITY_EDGE, 127.),
+    Parameter::new(CHOKE, n!("Choke").0, range(0., 64., 127., Unit::Count), 0.),
+    Parameter::new(GAIN, n!("Gain").0, range(-96., 0., 24., Unit::Decibels), 0.),
+    Parameter::new(PAN, n!("Pan").0, range(-100., 0., 100., Unit::Percent), 0.),
+    Parameter::new(
+        FINE,
+        n!("Fine").0,
+        range(-1200., 0., 1200., Unit::Cents),
+        0.,
+    ),
 ];
+
+const fn range(min: f64, mid: f64, max: f64, unit: Unit) -> Kind {
+    Kind::Range {
+        min,
+        mid,
+        max,
+        unit,
+    }
+}
 
 static NUMBERS: LazyLock<Vec<Parameter>> = LazyLock::new(|| {
     let all = OF_THE_ZONE.into_iter().chain(cuts::NUMBERS);
@@ -107,7 +131,12 @@ pub(super) const OF_THE_SAMPLE: Own = Own {
     values: |shown| {
         if shown.open.page == MAPPING {
             return mapping::selected(shown.data, shown.open)
-                .map_or_else(BTreeMap::new, |view| mapping_values(view.zone).into());
+                .zip(sample(shown.data, shown.open))
+                .map_or_else(BTreeMap::new, |(first, open)| {
+                    mapping_values(first.zone)
+                        .chain(recording_values(open.zone))
+                        .collect()
+                });
         }
         let view = sample(shown.data, shown.open);
         view.map_or_else(BTreeMap::new, |view| values(shown, view))
@@ -173,11 +202,22 @@ fn longest_fade(view: &ZoneView) -> u64 {
     }
 }
 
-fn mapping_values(zone: Zone) -> [(u16, f64); 5] {
+fn mapping_values(zone: Zone) -> impl Iterator<Item = (u16, f64)> {
     let (low, high) = zone.keys;
     let (soft, hard) = zone.velocities;
-    let values = [zone.root, low, high, soft, hard];
-    std::array::from_fn(|i| (MAPPED[i], f64::from(values[i])))
+    MAPPED
+        .into_iter()
+        .zip([zone.root, low, high, soft, hard].map(f64::from))
+        .chain([(CHOKE, f64::from(zone.choke))])
+}
+
+fn recording_values(zone: Zone) -> [(u16, f64); 4] {
+    [
+        (GAIN, zone.gain_db),
+        (PAN, 100. * zone.pan),
+        (FINE, zone.cents),
+        (REVERSE, f64::from(zone.reverse as u8)),
+    ]
 }
 
 fn mapped(view: &ZoneView, numbers: &BTreeMap<u16, f64>) -> Zone {
@@ -197,13 +237,49 @@ fn mapped(view: &ZoneView, numbers: &BTreeMap<u16, f64>) -> Zone {
     zone.root = value(ROOT, zone.root);
     zone.keys = ends(zone.keys, KEYS_LOW, KEYS_HIGH);
     zone.velocities = ends(zone.velocities, VELOCITY_LOW, VELOCITY_HIGH);
+    zone.choke = value(CHOKE, zone.choke);
     zone
+}
+
+fn recorded(mut zone: Zone, numbers: &BTreeMap<u16, f64>) -> Zone {
+    for (id, before) in recording_values(zone) {
+        let Some(&now) = numbers.get(&id).filter(|&&now| now != before) else {
+            continue;
+        };
+        match id {
+            GAIN => zone.gain_db = now,
+            PAN => zone.pan = now / 100.,
+            FINE => zone.cents = now,
+            _ => zone.reverse = now != 0.,
+        }
+    }
+    zone
+}
+
+fn turn_mapping(numbers: &BTreeMap<u16, f64>, shown: &Shown) -> Turned {
+    let Some((first, open)) =
+        mapping::selected(shown.data, shown.open).zip(sample(shown.data, shown.open))
+    else {
+        return NEUTRAL;
+    };
+    let zone = recorded(open.zone, numbers);
+    if zone.reverse != open.zone.reverse {
+        return Turned::Once(PanelEvent::Zone(open.id, zone));
+    }
+    if zone != open.zone {
+        return Turned::Zone(open.id, zone);
+    }
+    let zone = mapped(first, numbers);
+    if zone != first.zone {
+        return Turned::Zone(first.id, zone);
+    }
+    // A hand can return to where it began before it lets go.
+    Turned::Once(PanelEvent::DropZones)
 }
 
 fn turn(numbers: &BTreeMap<u16, f64>, shown: &Shown) -> Turned {
     if shown.open.page == MAPPING {
-        return mapping::selected(shown.data, shown.open)
-            .map_or(NEUTRAL, |view| Turned::Zone(view.id, mapped(view, numbers)));
+        return turn_mapping(numbers, shown);
     }
     let Some(view) = sample(shown.data, shown.open) else {
         return Turned::Knobs(Vec::new());
@@ -303,17 +379,31 @@ fn moved(view: &ZoneView, set: &[Piece], numbers: &BTreeMap<u16, f64>) -> Zone {
 /// like this already, if they are still the same ones.
 pub(super) struct InHand {
     pub view: ZoneView,
+    recording: Option<ZoneView>,
     pub slices: Option<Slices>,
 }
 
 impl InHand {
     pub fn of(shown: &Shown) -> Option<Self> {
+        let open = sample(shown.data, shown.open)?;
         if shown.open.page == MAPPING {
             let mut view = mapping::selected(shown.data, shown.open)?.clone();
             view.zone = mapped(&view, shown.values);
-            return Some(Self { view, slices: None });
+            let recording = if view.id == open.id {
+                view.zone = recorded(view.zone, shown.values);
+                None
+            } else {
+                let mut open = open.clone();
+                open.zone = recorded(open.zone, shown.values);
+                Some(open)
+            };
+            return Some(Self {
+                view,
+                recording,
+                slices: None,
+            });
         }
-        let mut view = sample(shown.data, shown.open)?.clone();
+        let mut view = open.clone();
         let turned = turn(shown.values, shown);
         let slices = Slices::in_hand(shown, &view, &turned);
         match (&slices, turned) {
@@ -321,7 +411,15 @@ impl InHand {
             (None, Turned::Zone(_, zone)) => view.zone = zone,
             _ => {}
         }
-        Some(Self { view, slices })
+        Some(Self {
+            view,
+            recording: None,
+            slices,
+        })
+    }
+
+    pub fn recording(&self) -> &ZoneView {
+        self.recording.as_ref().unwrap_or(&self.view)
     }
 
     /// What one hears of the file, with all of its slices.
@@ -347,6 +445,8 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
             };
             let says = if id <= KEYS_HIGH {
                 parts::notes::key_name(value as u8)
+            } else if id == CHOKE && value == 0. {
+                t!("Off").into()
             } else {
                 value.to_string()
             };
@@ -355,12 +455,18 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
                 Note {
                     says: Some(says),
                     whole_name,
+                    typed: if id == CHOKE {
+                        Some(Rc::new(|text| {
+                            text.trim().eq_ignore_ascii_case(t!("Off")).then_some(0.)
+                        }))
+                    } else {
+                        None
+                    },
                     ..Note::default()
                 },
             )
         };
         return mapping_values(now.view.zone)
-            .into_iter()
             .map(|(id, value)| key(id, value))
             .collect();
     }

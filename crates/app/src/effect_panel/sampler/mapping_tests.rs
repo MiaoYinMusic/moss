@@ -1,7 +1,7 @@
 //! What can be reached on the map and what it says of the Sampler's sound.
 
 use super::*;
-use crate::effect_panel::family::homes::{self, Look};
+use crate::effect_panel::family::homes;
 use crate::effect_panel::sampler::ends_tests::escape;
 use crate::effect_panel::sampler::heard::{Plays, notes};
 use crate::effect_panel::sampler::tests::{SIZES, Stand, let_go, paint, place, pull};
@@ -551,16 +551,7 @@ fn a_recording_that_takes_turns_lights_its_zone(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn mapping_controls_survive_a_display_without_retina(cx: &mut TestAppContext) {
-    let looks = [
-        (8, example::piano as fn(&mut PanelData)),
-        (7, example::kit),
-        (8, example::stacked),
-    ]
-    .map(|(chosen, data)| Look {
-        open: example::mapped(chosen),
-        data: Some(data),
-        ..Look::default()
-    });
+    let looks = zone_tests::looks();
     let device = Face::Instrument(Instrument::Sampler);
     homes::nothing_vanishes_without_retina(device, &SAMPLER, &looks, cx);
 }

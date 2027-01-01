@@ -32,7 +32,7 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let now = now.as_ref();
     let view = now.map(|now| &now.view);
     let foot = if low { 263. } else { 399. };
-    let line = now.map(|InHand { view, slices }| match slices {
+    let line = now.map(|InHand { view, slices, .. }| match slices {
         Some(slices) => cut_line(panel, view, slices, foot, cx),
         None if params.value(MODE) == CLASSIC => loop_line(panel, view, foot, cx),
         None => plain_line(panel, view, foot, cx),
@@ -59,19 +59,32 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 
 /// Play, the sample that is open, and the button that adds one.
 fn tools(panel: &Panel, view: Option<&ZoneView>, top: f32, cx: &Context<Panel>) -> Div {
-    let slot = panel.data.slot;
-    let plus = square(Icon::Plus, 14.).bg(rgb(0x363a3c));
-    let plus = named(plus, "add-sample".into(), t!("Add Sample"));
-    let plus = plus.tooltip(widgets::tip(t!("Add Sample")));
-    let plus = panel.pressed(plus, "add-sample", cx, move |_, _, _, cx| {
-        cx.emit(PanelEvent::AddSamples(slot));
-    });
-    let plus = div().size(px(26.)).flex_none().child(plus);
     let row = parts::placed((600., top - 1., 276., 26.)).flex();
     let row = row.justify_end().items_center().gap(px(5.));
-    row.children(view.map(|view| play(panel, view, cx)))
+    row.children(view.map(|view| div().size(px(26.)).flex_none().child(play(panel, view, cx))))
         .children(view.map(|view| picker(panel, view, cx)))
-        .child(plus)
+        .child(
+            div()
+                .size(px(26.))
+                .flex_none()
+                .child(add_sample(panel, true, cx)),
+        )
+}
+
+/// Both pages offer the same file dialog, also before the first sample.
+pub(super) fn add_sample(panel: &Panel, compact: bool, cx: &Context<Panel>) -> Stateful<Div> {
+    let slot = panel.data.slot;
+    let press = move |_: &mut Panel, cx: &mut Context<Panel>| {
+        cx.emit(PanelEvent::AddSamples(slot));
+    };
+    let name = n!("Add Sample");
+    if !compact {
+        return look::first_action(panel, "add-first-sample", name, Icon::Plus, press, cx);
+    }
+    let (key, says) = ("add-sample", name.look_up());
+    let face = square(Icon::Plus, 14.).bg(rgb(0x363a3c));
+    let face = named(face, key.into(), says).tooltip(widgets::tip(says));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
 }
 
 /// The face of a button with no word.
@@ -82,14 +95,15 @@ pub(super) fn square(sign: Icon, size: f32) -> Div {
 }
 
 /// A mouse holds the note as long as it is down. A key has no such end, so the next one ends it.
-fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
+pub(super) fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Stateful<Div> {
     let zone = view.id;
     let face = named(square(Icon::Play, 15.), "play-sample".into(), t!("Play"));
     let face = face.tooltip(widgets::tip(t!("Play")));
-    let face = panel.pressed(face, "play-sample", cx, move |panel, _, _, cx| {
-        listen(panel, zone, cx);
-    });
-    div().size(px(26.)).flex_none().child(face)
+    panel.pressed(face, "play-sample", cx, move |panel, _, _, cx| {
+        if panel.data.samples().any(|view| view.id == zone) {
+            listen(panel, zone, cx);
+        }
+    })
 }
 
 pub(super) fn listen(panel: &mut Panel, zone: ZoneId, cx: &mut Context<Panel>) {
@@ -121,13 +135,26 @@ fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
         false => known.id == view.turn_of.unwrap_or(view.id),
     };
     let chosen = all.iter().position(is_here).unwrap_or(0);
-    let names = all.iter().map(|view| view.name.clone().into()).collect();
+    let mut names: Vec<SharedString> = all.iter().map(|view| view.name.clone().into()).collect();
+    if let Some(name) = names.get_mut(chosen) {
+        // One of its recordings that take turns can be open.
+        *name = view.name.clone().into();
+    }
     let ids: Vec<_> = all.iter().map(|view| view.id).collect();
     let (n, count) = (chosen + 1, all.len());
     let also: SharedString = t!("{n} of {count}", n, count).into();
     let choose = move |panel: &mut Panel, item: usize, cx: &mut Context<Panel>| {
-        let (open, chosen) = (panel.open, Some(ids[item].raw()));
-        panel.show(Open { chosen, ..open }, cx);
+        let id = ids[item];
+        if panel.data.zones.iter().any(|view| view.id == id) {
+            let open = panel.open;
+            panel.show(
+                Open {
+                    chosen: Some(id.raw()),
+                    ..open
+                },
+                cx,
+            );
+        }
     };
     let list = own_choice(
         panel,

@@ -107,7 +107,9 @@ impl Panel {
                 return false;
             }
         }
-        self.is_browsing() && self.preset_key(event, w, cx)
+        self.is_browsing()
+            && !sampler::zone::rows_have_focus(self, w, cx)
+            && self.preset_key(event, w, cx)
     }
 
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {

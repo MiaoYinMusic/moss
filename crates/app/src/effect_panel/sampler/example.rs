@@ -262,6 +262,17 @@ pub(super) fn piano(data: &mut PanelData) {
     data.values.insert(mapping::LAYER_FADE, 16.);
 }
 
+/// A full round robin for the scrollbar and the choice of a later recording.
+pub(super) fn many_turns(data: &mut PanelData) {
+    piano(data);
+    for n in 4..=moss_project_model::MOST_TURNS {
+        let mut turn = data.turns[n % 2].clone();
+        turn.id = ZoneId::from_raw(n as u128 + 15);
+        turn.name = format!("Felt Piano F3 mf {n}");
+        data.turns.push(turn);
+    }
+}
+
 /// Two recordings share one key and velocity rectangle.
 pub(super) fn stacked(data: &mut PanelData) {
     piano(data);

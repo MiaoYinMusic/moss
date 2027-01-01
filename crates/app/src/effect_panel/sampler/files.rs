@@ -51,17 +51,6 @@ pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -
         return div().children(cover).child(line).child(words);
     }
     if panel.open.page != SAMPLE {
-        if panel.open.page == MAPPING && panel.data.zones.is_empty() && !panel.is_browsing() {
-            let says = t!("Drop an audio file or region here to load a sample");
-            let face = centered().flex_col().gap(px(9.)).size_full();
-            let words = parts::placed(mapping::empty_frame(layout))
-                .debug_selector(|| "empty".into())
-                .id("mapping-empty")
-                .role(Role::Note)
-                .aria_label(says)
-                .child(face.children(empty(panel, says, cx)));
-            return div().child(words);
-        }
         return div();
     }
     let Some(view) = sample(&panel.data, panel.open) else {
@@ -76,28 +65,60 @@ pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -
     }
     let name = &view.name;
     let (says, words) = match view.state {
-        FileState::Downloading(part) => on_its_way(t!("Receiving {job}", job = name), part),
-        FileState::Loading(part) => on_its_way(t!("Loading {job}", job = name), part),
-        FileState::OnDisk | FileState::Ready => on_its_way(t!("Loading {job}", job = name), 0.),
         FileState::Missing => {
-            let says = t!("Waiting for sample · This zone is silent");
+            let says = missing();
             (says.into(), vec![strong(says), small(name.clone())])
         }
         // The file can be fine, and another one would not be read either.
-        FileState::Unsupported(why) => unreadable(words::text("", why), name),
+        FileState::Unsupported(why) => unreadable(unsupported(why), name),
         FileState::Damaged => {
-            let id = view.id;
-            let press = move |_: &mut Panel, cx: &mut Context<Panel>| {
-                cx.emit(PanelEvent::ReplaceSample(id));
-            };
-            let (key, other) = ("replace-sample", n!("Choose Another File…"));
-            let other = look::action(panel, key, other, false, press, cx);
-            let (says, mut words) = unreadable(t!("This file cannot be read"), name);
-            words.push(div().flex_none().child(other.px(px(10.))));
+            let (says, mut words) = unreadable(damaged(), name);
+            words.push(div().flex_none().child(replace(panel, view.id, cx)));
             (says, words)
+        }
+        _ => {
+            let (says, part) = waiting(view);
+            on_its_way(says, part)
         }
     };
     middle("file-state", says, words)
+}
+
+pub(super) fn waiting(view: &ZoneView) -> (String, f32) {
+    let name = &view.name;
+    match view.state {
+        FileState::Downloading(part) => (t!("Receiving {job}", job = name), part),
+        FileState::Loading(part) => (t!("Loading {job}", job = name), part),
+        _ => (t!("Loading {job}", job = name), 0.),
+    }
+}
+
+pub(super) fn missing() -> &'static str {
+    t!("Waiting for sample · This zone is silent")
+}
+
+pub(super) fn damaged() -> &'static str {
+    t!("This file cannot be read")
+}
+
+pub(super) fn unsupported(why: &'static str) -> &'static str {
+    words::text("", why)
+}
+
+pub(super) fn replace(panel: &Panel, id: ZoneId, cx: &Context<Panel>) -> gpui::Stateful<Div> {
+    let press = move |panel: &mut Panel, cx: &mut Context<Panel>| {
+        if panel.data.samples().any(|view| view.id == id) {
+            cx.emit(PanelEvent::ReplaceSample(id));
+        }
+    };
+    look::action(
+        panel,
+        "replace-sample",
+        n!("Choose Another File…"),
+        false,
+        press,
+        cx,
+    )
 }
 
 fn strong(says: impl Into<SharedString>) -> Div {
@@ -131,12 +152,7 @@ fn on_its_way(says: String, part: f32) -> (String, Vec<Div>) {
 
 /// With a sample there is a wave here.
 fn empty(panel: &Panel, says: &'static str, cx: &Context<Panel>) -> Vec<Div> {
-    let slot = panel.data.slot;
-    let press = move |_: &mut Panel, cx: &mut Context<Panel>| {
-        cx.emit(PanelEvent::AddSamples(slot));
-    };
-    let (key, name) = ("add-first-sample", n!("Add Sample"));
-    let add = look::first_action(panel, key, name, Icon::Plus, press, cx);
+    let add = stage::add_sample(panel, false, cx);
     vec![
         div().child(icon(Icon::Wave, 46., rgb(GREEN).into())),
         strong(says).text_size(px(12.)).mt(px(4.)),

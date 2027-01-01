@@ -1,4 +1,4 @@
-//! The four pictures of Mapping, with wave columns kept independently of the lights.
+//! The pictures of Mapping, with wave columns kept independently of the lights.
 
 use super::*;
 use drawing::{Shape, filled, rounded, rounded_line, straight};
@@ -10,14 +10,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const FADE: u32 = 0xabc698;
-const WAVE: u32 = 0xb9c9c7;
-const PALE: u32 = 0xc1f49a;
+pub(in crate::effect_panel::sampler) const WAVE: u32 = 0xb9c9c7;
+pub(in crate::effect_panel::sampler) const PALE: u32 = 0xc1f49a;
 const DARK: u32 = 0x253923;
 
 #[derive(Default)]
 pub(super) struct Visible {
     zones: BTreeMap<ZoneId, ZoneId>,
     keys: BTreeSet<u8>,
+    rows: BTreeSet<ZoneId>,
 }
 
 #[derive(Default, PartialEq)]
@@ -27,16 +28,19 @@ struct Lights {
 }
 
 impl Visible {
-    fn of(shown: &Shown, map: Map, zones: &[PlacedZone]) -> Self {
+    fn of(shown: &Shown, map: Map, zones: &[PlacedZone], rows: Option<&zone::Rows>) -> Self {
+        let mut visible = Self::default();
+        if let Some(rows) = rows {
+            visible.rows.extend(rows.shown().map(|(_, view)| view.id));
+        }
         if !shown.is_on {
-            return Self::default();
+            return visible;
         }
         let right = if shown.is_browsing {
             px(PRESETS)
         } else {
             px(900.)
         };
-        let mut visible = Self::default();
         for (i, zone) in zones.iter().enumerate() {
             let b = zone.area;
             let corner = point(b.right().min(right), b.bottom());
@@ -81,23 +85,27 @@ impl Visible {
 
     pub(super) fn is_new(&self, old: &View, now: &View) -> bool {
         self.lights(old) != self.lights(now)
+            || self
+                .rows
+                .iter()
+                .any(|&id| zone::plays(old, id) != zone::plays(now, id))
     }
 }
 
 #[derive(Default)]
-pub(super) struct Waves(RefCell<BTreeMap<ZoneId, Columns>>);
+pub(in crate::effect_panel::sampler) struct Waves(RefCell<BTreeMap<ZoneId, Columns>>);
 
 #[derive(Clone)]
-pub(super) struct Columns {
+pub(in crate::effect_panel::sampler) struct Columns {
     file: FileHash,
     peaks: Arc<Peaks>,
     ends: (u64, u64),
     reverse: bool,
-    pub(super) values: Rc<Vec<f32>>,
+    pub(in crate::effect_panel::sampler) values: Rc<Vec<f32>>,
 }
 
 impl Columns {
-    fn of(&self, into: &mut Vec<f64>) {
+    pub(in crate::effect_panel::sampler) fn of(&self, into: &mut Vec<f64>) {
         into.extend(
             (self.file.0.as_chunks::<4>().0.iter())
                 .map(|bytes| f64::from(u32::from_le_bytes(*bytes))),
@@ -111,7 +119,15 @@ impl Columns {
 }
 
 impl Waves {
-    pub(super) fn of(&self, view: &ZoneView, wide: f32) -> Option<Columns> {
+    pub(in crate::effect_panel::sampler) fn retain(&self, keep: impl Fn(ZoneId) -> bool) {
+        self.0.borrow_mut().retain(|id, _| keep(*id));
+    }
+
+    pub(in crate::effect_panel::sampler) fn of(
+        &self,
+        view: &ZoneView,
+        wide: f32,
+    ) -> Option<Columns> {
         let peaks = view.peaks.as_ref()?;
         if !matches!(view.state, FileState::Ready | FileState::OnDisk) {
             return None;
@@ -331,7 +347,11 @@ fn blend(low: u32, high: u32, level: u8) -> u32 {
         .sum()
 }
 
-fn outline(b: Rect, values: &[f32], ink: Hsla) -> Option<Shape> {
+pub(in crate::effect_panel::sampler) fn outline(
+    b: Rect,
+    values: &[f32],
+    ink: Hsla,
+) -> Option<Shape> {
     let step = b.size.width / (values.len() - 1) as f32;
     let at = |i: usize, sign: f32| {
         let height = (b.size.height * (0.5 * values[i])).max(px(0.5));
@@ -453,14 +473,13 @@ pub(super) fn pictures(shown: &Shown, view: &View, layout: Layout) -> Vec<Pictur
     let now = now.as_ref();
     let map = Map::of(shown, layout, now);
     let all = places(map, shown.data, now);
-    let visible = Visible::of(shown, map, &all);
+    let rows = now.map(|hand| zone::Rows::of(shown, layout, hand));
+    let visible = Visible::of(shown, map, &all, rows.as_ref());
     let lights = visible.lights(view);
     own.visible.replace(visible);
     // A file that is no longer mapped need not stay in the window's wave cache.
     own.waves
-        .0
-        .borrow_mut()
-        .retain(|id, _| shown.data.zones.iter().any(|view| view.id == *id));
+        .retain(|id| shown.data.zones.iter().any(|view| view.id == id));
     let fades = Fades::of(shown, now);
     let group = group(shown, now);
     let faces: Rc<Vec<_>> = Rc::new(
@@ -494,7 +513,15 @@ pub(super) fn pictures(shown: &Shown, view: &View, layout: Layout) -> Vec<Pictur
                 .unwrap_or_default()
         })
     });
-    vec![quiet, chosen, light, keyboard(map, now, lights.keys, on)]
+    let [wave, rows] = zone::pictures(shown, view, layout, rows.as_ref(), now);
+    vec![
+        quiet,
+        chosen,
+        light,
+        keyboard(map, now, lights.keys, on),
+        wave,
+        rows,
+    ]
 }
 
 fn map_picture(
@@ -623,6 +650,7 @@ pub(super) fn words(shown: &Shown, view: &View, layout: Layout) -> Vec<(Frame, D
         let lit = lamps.zones.contains_key(&zone.view.id);
         all.extend(zone_words(map, zone, &zones[i + 1..], lit_group, lit, on));
     }
+    all.extend(zone::words(shown, view, layout, now));
     let over = shown.own::<Sounding>().mapping.over.get();
     let (zone, is_open) = zones
         .iter()

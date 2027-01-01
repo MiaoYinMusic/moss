@@ -309,23 +309,34 @@ impl Panel {
             }
             return;
         }
-        let mapped = self.open.page == sampler::MAPPING;
-        let now = sampler::sample(&self.data, self.open).map(|view| view.id);
+        let open = sampler::sample(&self.data, self.open);
+        let now = open.map(|view| view.id);
         let numbers = self.numbers.as_ref();
-        let is_held =
-            self.gesture.is_some() || numbers.is_some_and(|set| set.read(cx).in_hand().is_some());
+        let is_held = self.gesture.is_some()
+            || numbers.is_some_and(|set| set.read(cx).in_use().iter().any(Option::is_some));
         let old = self.data.samples().collect::<Vec<_>>();
         let new = data.samples().collect::<Vec<_>>();
         let mut next = next_zone(now, [&old, &new], is_held);
-        let mut changed_in_hand = false;
-        if mapped && let Some(before) = sampler::mapping::selected(&self.data, self.open) {
-            match data.zones.iter().find(|view| view.id == before.id) {
+        let find = |id| new.iter().copied().find(|view| view.id == id);
+        let changed = |before: &ZoneView| {
+            let saved = |view: &ZoneView| (view.zone, view.bounce, view.release, view.turn_of);
+            find(before.id)
+                .is_none_or(|after| saved(before) != saved(after) || before.name != after.name)
+        };
+        let mut changed_in_hand = is_held && open.is_some_and(changed);
+        if now.and_then(find).is_none()
+            && let Some(first) = open.and_then(|view| view.turn_of).and_then(find)
+        {
+            next = Some(first.id);
+        }
+        if self.open.page == sampler::MAPPING
+            && let Some(before) = sampler::mapping::selected(&self.data, self.open)
+        {
+            match find(before.id) {
                 None => next = sampler::mapping::after_removal(&self.data, data, before.id),
                 Some(after) => {
-                    changed_in_hand = is_held && before.zone != after.zone;
-                    if next.is_none() {
-                        next = Some(after.id);
-                    }
+                    changed_in_hand |= is_held && changed(before);
+                    next = next.or(Some(after.id));
                 }
             }
         }

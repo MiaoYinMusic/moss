@@ -49,7 +49,9 @@ impl Stand {
                 is_held: false,
                 prefer_character_input: false,
             };
-            if front.update(cx, |panels, cx| panels.page_key(&event, typing, w, cx)) {
+            if front.update(cx, |panels, cx| {
+                panels.menu_key(&event, w, cx) || panels.page_key(&event, typing, w, cx)
+            }) {
                 cx.stop_propagation();
             }
         };
@@ -161,9 +163,6 @@ pub(super) fn let_go(cx: &mut VisualTestContext, at: Pos) {
     paint(cx);
 }
 
-/// The card of the zone on the page Mapping will have these five as fields.
-const OF_THE_CARD: [u16; 5] = controls::MAPPED;
-
 #[gpui::test]
 fn every_number_has_one_home(cx: &mut TestAppContext) {
     const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
@@ -214,9 +213,8 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
     }));
     looks.push(look(example::open(1), &[], example::slices));
     looks.extend(modulation_tests::looks());
-    looks.push(look(example::mapped(8), &[], example::piano));
-    looks.push(look(example::mapped(7), &[], example::kit));
-    homes::every_number_but(&OF_THE_CARD, TEST, FACE, &SAMPLER, &looks, cx);
+    looks.extend(zone_tests::looks());
+    homes::every_number_has_one_home(TEST, FACE, &SAMPLER, &looks, cx);
 }
 
 #[gpui::test]
@@ -448,7 +446,7 @@ fn a_new_sample_is_open_at_once(cx: &mut TestAppContext) {
         data.turns.push(added);
     });
     assert_eq!(stand.open(cx).chosen, Some(50));
-    // Without the one that is open the first is there.
+    // Removing a turn opens the first recording of its zone.
     stand.change(cx, |data| {
         data.turns.pop();
     });
@@ -457,7 +455,7 @@ fn a_new_sample_is_open_at_once(cx: &mut TestAppContext) {
             sample(&panel.data, panel.open).map(|view| view.id)
         })
     };
-    assert_eq!(shown(&stand, cx), Some(ZoneId::from_raw(1)));
+    assert_eq!(shown(&stand, cx), Some(ZoneId::from_raw(3)));
     stand.change(cx, |data| {
         data.zones.clear();
         data.turns.clear();
@@ -621,6 +619,19 @@ fn nothing_looks_out_from_under_the_presets(cx: &mut TestAppContext) {
                     "the loop can still be set"
                 );
             }
+        }
+        for look in zone_tests::looks() {
+            let (mut stand, cx) = Stand::new(cx, layout);
+            stand.change(cx, look.data.unwrap());
+            stand.show(cx, look.open);
+            let stage = ["mapping-layer-fade", "mapping-map", "add-sample"];
+            let card = ["mapping-remove-zone", "add-turns", "knob-60124"];
+            assert!(places(cx, &stage).iter().all(Option::is_some));
+            click(cx, "preset-name");
+            paint(cx);
+            assert!(stand.read(cx, |panel, _| panel.is_browsing()));
+            assert!(places(cx, &stage).iter().all(Option::is_none));
+            assert!(places(cx, &card).iter().all(Option::is_some));
         }
     }
 }
@@ -1025,6 +1036,36 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
             + measured("40", gpui::FontWeight::SEMIBOLD)
             + px(10.);
         fits(format!("{size}: Layer Fade"), needed.into(), field);
+        for look in zone_tests::looks() {
+            let (mut stand, cx) = Stand::new(cx, layout);
+            stand.change(cx, look.data.unwrap());
+            stand.show(cx, look.open);
+            for (key, name, sample, padding) in [
+                ("knob-60118", t!("Root"), "C♯3", 16.),
+                ("knob-60123", t!("Choke"), "127", 16.),
+                ("knob-60119", t!("Low"), "C♯3", 16.),
+                ("knob-60120", t!("High"), "C♯3", 16.),
+                ("knob-60121", t!("Low"), "127", 16.),
+                ("knob-60122", t!("High"), "127", 16.),
+                ("knob-60124", t!("Gain"), "-96.0 dB", 10.),
+                ("knob-60125", t!("Pan"), "-100 %", 10.),
+                ("knob-60126", t!("Fine"), "-1200 ct", 10.),
+                ("mapping-map", t!("Map"), "", 15.),
+                ("add-turns", t!("Add"), "", 21.),
+                ("knob-60104", t!("Reverse"), "", 0.),
+                ("mapping-remove-zone", t!("Remove"), "", 0.),
+            ] {
+                let room = place(cx, key).unwrap().size.width * 0.95;
+                let need = width(name, 0.6);
+                let value = width(sample, 0.6);
+                let wide = if matches!(key, "knob-60124" | "knob-60125" | "knob-60126") {
+                    need.max(value)
+                } else {
+                    need + value
+                };
+                fits(format!("{size}: {name}"), wide + padding, room);
+            }
+        }
     }
     assert!(tight.is_empty(), "\n{}", tight.join("\n"));
 }

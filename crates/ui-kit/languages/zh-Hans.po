@@ -4429,6 +4429,9 @@ msgstr "生产企业"
 msgid "Many voices in a concert hall"
 msgstr "音乐厅里的合唱团"
 
+msgid "Map"
+msgstr "映射"
+
 msgid "Map Samples"
 msgstr "映射采样"
 
@@ -5928,6 +5931,9 @@ msgstr "在音频编辑器中打开"
 msgid "Open in Piano Roll"
 msgstr "在钢琴卷帘中打开"
 
+msgid "Open on the Sample Page"
+msgstr "在采样页面打开"
+
 msgid "Open “{name}” again and check the sound."
 msgstr "请重新打开“{name}”，检查一下声音。"
 
@@ -6845,6 +6851,9 @@ msgstr "移除发送"
 msgid "Remove a server first. Moss can remember up to 16 servers."
 msgstr "请先移除一台服务器。Moss 最多能记住 16 台服务器。"
 
+msgid "Remove all {count} recordings in this zone"
+msgstr "移除此区域的全部 {count} 个录音"
+
 msgid "Remove from Favorites"
 msgstr "从个人收藏中移除"
 
@@ -7203,6 +7212,9 @@ msgstr "根音"
 
 msgid "Round Pulse"
 msgstr "圆角脉冲"
+
+msgid "Round Robin"
+msgstr "轮换采样"
 
 msgctxt "preset"
 msgid "Round Sub Bass"

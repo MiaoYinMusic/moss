@@ -42,6 +42,9 @@ mod tiles;
 mod wave;
 #[cfg(test)]
 mod wave_tests;
+pub(super) mod zone;
+#[cfg(test)]
+mod zone_tests;
 mod zoom;
 
 const LARGE: Layout = Layout::LARGE;

@@ -1,6 +1,6 @@
 //! The Sampler's zones and their keyboard. The same places are used to draw and to take a zone.
 
-mod art;
+pub(super) mod art;
 #[cfg(test)]
 #[path = "mapping_tests.rs"]
 mod mapping_tests;
@@ -75,6 +75,7 @@ pub(super) struct State {
     wheel: Cell<f32>,
     visible: RefCell<art::Visible>,
     waves: art::Waves,
+    pub cards: zone::State,
 }
 
 impl State {
@@ -270,21 +271,12 @@ fn places<'a>(map: Map, data: &'a PanelData, now: Option<&'a InHand>) -> Vec<Pla
     placed.into_iter().map(|(_, zone)| zone).collect()
 }
 
-/// Step four puts the cards in these places.
 pub(super) fn frames(layout: Layout) -> [Frame; 2] {
     Layout::split(layout.knobs(), Some([530., 338.]))
 }
 
-pub(super) fn empty_frame(layout: Layout) -> Frame {
-    Map {
-        lowest: 36,
-        small: is_low(layout),
-    }
-    .field()
-}
-
-pub(super) fn cards(_: &Panel, _: Layout, _: &Context<Panel>) -> Div {
-    div()
+pub(super) fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    zone::cards(panel, layout, cx)
 }
 
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
@@ -335,10 +327,11 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     });
     let all = places(map, &panel.data, now.as_ref());
     let stage = parts::placed((0., 0., layout.width, layout.height)).on_scroll(wheel);
-    let Some(now) = &now else {
-        return stage.child(keyboard);
-    };
     let top = if map.small { 53. } else { 57. };
+    let tools = zone::tools(panel, top, cx);
+    let Some(now) = &now else {
+        return stage.child(tools).child(keyboard);
+    };
     let params = panel.parameters.read(cx);
     let fade = parts::placed((FADE_LEFT, top, 100., 24.))
         .debug_selector(|| "mapping-layer-fade".into())
@@ -358,6 +351,7 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         );
     let stage = stage
         .when(!panel.is_browsing(), |stage| stage.child(fade))
+        .child(tools)
         .child(field);
     let chosen = all.iter().find(|zone| zone.chosen).copied();
     stage
@@ -477,9 +471,7 @@ fn zone_stop(
             _ if !e.keystroke.modifiers.modified()
                 && matches!(e.keystroke.key.as_str(), "delete" | "backspace") =>
             {
-                let id = zone.id;
-                panel.give_up_numbers(cx);
-                cx.emit(PanelEvent::Remove(id));
+                super::zone::remove(panel, zone.id, cx);
             }
             _ => return,
         }

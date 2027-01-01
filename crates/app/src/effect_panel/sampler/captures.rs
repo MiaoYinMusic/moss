@@ -1,6 +1,8 @@
 //! The pictures of `--capture`.
 
-use super::controls::{AFTER, CROSSFADE, END, KEYS_HIGH, LOOP, LOOP_END, LOOP_START, REVERSE};
+use super::controls::{
+    AFTER, CROSSFADE, END, GAIN, KEYS_HIGH, LOOP, LOOP_END, LOOP_START, REVERSE,
+};
 use super::cuts::{BORDER, FIRST_KEY};
 use super::ends::across;
 use super::example::{one_break, one_hit, open, samples, second, slices};
@@ -110,6 +112,12 @@ const MAP_KIT: FamilyCapture = on_the_map(|panels, mut data, cx| {
     show(panels, data, "Whole Hits", example::mapped(7), cx);
 });
 
+const MAP_TURNS: FamilyCapture = on_the_map(|panels, mut data, cx| {
+    example::many_turns(&mut data);
+    show(panels, data, "Velocity Piano", example::mapped(21), cx);
+    hear(panels, &[(20, 8000, 0.75)], cx);
+});
+
 const fn on_the_map(prepare: Prepare) -> FamilyCapture {
     FamilyCapture {
         prepare: Some(prepare),
@@ -125,6 +133,51 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
             layout: LOW_PAGE,
             ..MAP
         },
+    ),
+    (
+        "effect-sampler-mapping-map",
+        FamilyCapture {
+            input: Some(|panels, w, cx| {
+                if let Some(origin) = panels.read(cx).get(1).and_then(|window| window.origin) {
+                    w.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            position: origin + point(px(817.), px(69.)),
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            ..MouseDownEvent::default()
+                        }),
+                        cx,
+                    );
+                }
+            }),
+            ..MAP
+        },
+    ),
+    ("effect-sampler-mapping-turns", MAP_TURNS),
+    (
+        "effect-sampler-small-mapping-turns",
+        FamilyCapture {
+            layout: LOW_PAGE,
+            ..MAP_TURNS
+        },
+    ),
+    (
+        "effect-sampler-mapping-turned",
+        on_the_map(|panels, mut data, cx| {
+            example::piano(&mut data);
+            let zone = &mut data.turns[0].zone;
+            (zone.gain_db, zone.pan, zone.cents, zone.reverse) = (-6., 0.2, 12., true);
+            show(panels, data, "Velocity Piano", example::mapped(17), cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-waiting",
+        on_the_map(|panels, mut data, cx| {
+            example::piano(&mut data);
+            let turn = &mut data.turns[0];
+            (turn.samples, turn.peaks, turn.state) = (None, None, FileState::Downloading(0.43));
+            show(panels, data, "Velocity Piano", example::mapped(17), cx);
+        }),
     ),
     ("effect-sampler-mapping-kit", MAP_KIT),
     (
@@ -161,7 +214,8 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         "effect-sampler-mapping-hand",
         on_the_map(|panels, data, cx| {
             map_piano(panels, data, cx);
-            panels.set_hands([((1, KEYS_HIGH), "Anna".into())].into(), cx);
+            let hands = [KEYS_HIGH, GAIN].map(|id| ((1, id), "Anna".into()));
+            panels.set_hands(hands.into(), cx);
         }),
     ),
     (
