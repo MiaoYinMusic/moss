@@ -52,7 +52,7 @@ pub(in crate::effect_panel) fn cannot_listen(panel: &Panel, cx: &App) -> bool {
     let band = chosen(panel.open);
     let has_curve = (panel.parameters.read(cx).dot(band.threshold)).is_some();
     let can_listen = shown.is_on && shown.song.is_playing && follows(shown.values, band);
-    !can_listen || has_curve
+    !can_listen || shown.data.is_tried || has_curve
 }
 
 /// Whether a sound could move this band, or a side chain.

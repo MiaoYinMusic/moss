@@ -235,6 +235,9 @@ impl ThresholdFromSound {
         let threshold = Automated::Knob(slot, ids.threshold);
         let why = if there.bypassed {
             Some("The EQ is off. Turn it on first.")
+        } else if session.slot_tried() == Some(slot) {
+            // It would listen to the one that is tried and write into the one of the song.
+            Some("Finish choosing the preset first.")
         } else if number(there, ids.on) == 0.0 {
             Some("The band is off. Turn the band on first.")
         } else if !EqType::of(number(there, ids.kind)).can_move() {

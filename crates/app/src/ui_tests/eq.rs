@@ -406,7 +406,16 @@ fn set_from_sound_is_dim_while_it_can_only_explain(cx: &mut TestAppContext) {
         song.hear(2);
         assert_eq!(works(&mut song), playing);
     }
-    let threshold = Automated::Knob(song.eq, FIFTH.threshold);
+    let slot = song.eq;
+    let preset = Face::Fx(Effect::Eq).presets()[1].clone();
+    for tried in [Some(&preset), None] {
+        song.rig.document.update(song.rig.cx, |w, cx| {
+            w.change(cx, |s| s.try_preset(slot, tried)).unwrap();
+        });
+        song.rig.tick();
+        assert_eq!(works(&mut song), tried.is_none());
+    }
+    let threshold = Automated::Knob(slot, FIFTH.threshold);
     song.rig.add_points(threshold, &[(0, 0.5)]);
     song.rig.tick();
     assert!(!works(&mut song));
