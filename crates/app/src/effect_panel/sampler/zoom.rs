@@ -74,10 +74,10 @@ impl Zoom {
         self.goes_on.get()
     }
 
-    /// No hand pulls anything there.
+    /// No hand pulls anything there. If one did and has turned nothing, nobody has called
+    /// [`Self::let_go`].
     pub fn rests(&self) {
-        self.at_press.set(None);
-        self.goes_on.set(false);
+        self.let_go(false);
     }
 
     /// What a hand has given up has not been, and neither has the way of the wave.

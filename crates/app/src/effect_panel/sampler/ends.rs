@@ -48,12 +48,12 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
     live::drawn(shown.data, shown.open)?;
     let now = InHand::of(&shown)?;
     let own = shown.own::<Sounding>();
-    let scene = own.scene(&now, &shown, layout);
     let numbers = panel.numbers(cx);
     let params = panel.parameters.read(cx);
     if numbers.in_hand().is_none() {
         own.zoom.rests();
     }
+    let scene = own.scene(&now, &shown, layout);
     let all = placed(&scene, own, numbers, params);
     // The presets lie over the rest.
     let right = if panel.is_browsing() { 446. } else { 888. };
