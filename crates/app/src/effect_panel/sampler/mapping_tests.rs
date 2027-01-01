@@ -121,6 +121,24 @@ fn a_zone_stays_in_the_hand_when_mode_moves(cx: &mut TestAppContext) {
     );
 }
 
+/// It lies on the same keys, whatever its neighbours in the file are.
+#[gpui::test]
+fn a_zone_stays_in_the_hand_when_a_friend_trims_another_slice(cx: &mut TestAppContext) {
+    let (mut stand, cx) = open_map(cx, LARGE, example::slices, 3);
+    stand.set(cx, &[(MODE, SLICE)]);
+    let from = zone_at(cx, 3).center();
+    let to = pull(cx, from, (14., 0.));
+    stand.told();
+    stand.change(cx, |data| data.zones[15].zone.end -= 4_800);
+    assert_eq!(stand.told(), []);
+    let_go(cx, to);
+    let events = stand.told();
+    assert!(
+        matches!(events[..], [PanelEvent::Zone(id, _)] if id == ZoneId::from_raw(3)),
+        "{events:?}"
+    );
+}
+
 #[gpui::test]
 fn undo_gives_back_the_zone_in_the_hand_before_it_writes(cx: &mut TestAppContext) {
     let (stand, cx) = open_map(cx, LARGE, example::kit, 3);

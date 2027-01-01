@@ -69,7 +69,7 @@ pub(super) const SAMPLER: Family = Family {
 };
 
 /// The pages, as `Open::page`.
-const SAMPLE: u8 = 0;
+pub(super) const SAMPLE: u8 = 0;
 pub(super) const MAPPING: u8 = 1;
 const MODULATION: u8 = 2;
 

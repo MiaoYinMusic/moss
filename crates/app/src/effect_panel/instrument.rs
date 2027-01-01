@@ -313,7 +313,9 @@ impl Panel {
             (zone.file, ends, zone.sustain, zone.crossfade, way)
         };
         let is_moved = open.is_some_and(|open| find(open.id).map(places) != Some(places(open)));
-        let is_slicing = sampler::mode_now(self, cx) == sampler::SLICE;
+        // On the map each slice is a zone for itself.
+        let is_slicing =
+            self.open.page == sampler::SAMPLE && sampler::mode_now(self, cx) == sampler::SLICE;
         let is_cut = is_slicing && slices(&self.data) != slices(data);
         let mut changed_in_hand = is_held && (is_moved || is_cut);
         if now.and_then(find).is_none()

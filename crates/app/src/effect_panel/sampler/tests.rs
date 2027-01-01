@@ -1416,6 +1416,30 @@ fn the_field_names_the_slices_as_the_list_does(cx: &mut TestAppContext) {
     );
 }
 
+/// What a friend sets is not heard as long as a curve moves Mode, and then no number means
+/// something else.
+#[gpui::test]
+fn a_trim_stays_in_the_hand_when_a_friend_sets_a_mode_that_is_not_heard(cx: &mut TestAppContext) {
+    for (heard, is_kept) in [(CLASSIC, true), (ONE_SHOT, false)] {
+        let (mut stand, cx) = Stand::new(cx, LARGE);
+        stand.set(cx, &[(MODE, ONE_SHOT)]);
+        hear_mode(&stand, heard, cx);
+        let from = ends_tests::grip(cx, controls::END);
+        let to = pull(cx, from, (-14., 0.));
+        stand.told();
+        stand.set(cx, &[(MODE, SLICE)]);
+        let given_up = (!is_kept).then_some(PanelEvent::DropZones);
+        assert_eq!(stand.told(), Vec::from_iter(given_up));
+        let_go(cx, to);
+        let told = stand.told();
+        assert_eq!(
+            matches!(told[..], [PanelEvent::Zone(..)]),
+            is_kept,
+            "{told:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn without_a_sample_one_can_add_one(cx: &mut TestAppContext) {
     for layout in SIZES {
