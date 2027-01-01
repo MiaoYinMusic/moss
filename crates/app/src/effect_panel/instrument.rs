@@ -234,7 +234,16 @@ impl Panel {
     }
     pub(super) fn learn_key(&mut self, key: u8, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.selection.learn.take() else {
-            return false;
+            let learns = |live: &family::live::Live| live.learns(key);
+            let open = self
+                .family
+                .as_ref()
+                .and_then(|(_, live)| learns(live.read(cx)));
+            let open = open.filter(|open| *open != self.open);
+            if let Some(open) = open {
+                self.show(open, cx);
+            }
+            return open.is_some();
         };
         cx.notify();
         if !self.slicing(id, cx) || !self.data.zones.iter().any(|s| s.id == id) {

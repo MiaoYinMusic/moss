@@ -37,6 +37,69 @@ pub(in crate::effect_panel::family) fn held(key: u8, from: f64, to: f64) -> Play
     }
 }
 
+#[cfg(feature = "capture")]
+impl Bench {
+    /// The window on a preset of ours with these numbers over it, before anybody plays.
+    pub fn show(
+        effect: MidiEffect,
+        panels: &mut Panels,
+        mut data: PanelData,
+        (name, own): (&str, &[(u16, f64)]),
+        cx: &mut Context<Panels>,
+    ) -> Self {
+        let mut presets = Face::Midi(effect).presets().iter();
+        if let Some(preset) = presets.find(|preset| preset.name == name) {
+            data.sound = preset.to_sound().expect("one of ours");
+            data.values = data.sound.knobs.clone();
+        }
+        data.track = t!("Lead").into();
+        data.values.extend(own.iter().copied());
+        let all: Vec<_> = (data.values.iter())
+            .map(|(id, value)| (*id, *value))
+            .collect();
+        let bench = Self::new(effect, &all);
+        data.values.clone_from(&bench.values);
+        let slot = data.slot;
+        panels.set_data(vec![data], cx);
+        panels.hear(slot, &bench.news(), cx);
+        bench
+    }
+}
+
+/// Takes hold at the first of these places of the layout and goes on to the last one.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel::family) fn drag(
+    panels: &Entity<Panels>,
+    places: &[(f32, f32)],
+    w: &mut Window,
+    cx: &mut App,
+) {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
+    w.draw(cx).clear(cx);
+    let origin = panels.read(cx).get(1).expect("the window").origin;
+    let origin = origin.expect("it has been placed");
+    for (n, (x, y)) in places.iter().enumerate() {
+        let position = origin + point(px(*x), px(*y));
+        let event = if n == 0 {
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..MouseDownEvent::default()
+            })
+        } else {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                ..MouseMoveEvent::default()
+            })
+        };
+        w.dispatch_event(event, cx);
+        w.refresh();
+        w.draw(cx).clear(cx);
+    }
+}
+
 impl Ask for Bench {
     fn chain(&self) -> Option<MidiChain> {
         Some(MidiChain::alone(self.effect, &self.values))
@@ -92,6 +155,12 @@ impl Bench {
             ..Performance::default()
         };
         MidiChain::alone(self.effect, &self.values).score(&music, [END])
+    }
+
+    /// All that comes out of these notes.
+    #[cfg(test)]
+    pub fn sounds(&self) -> Vec<PlayNote> {
+        self.score().notes()
     }
 
     /// It is a little ahead of what is heard.

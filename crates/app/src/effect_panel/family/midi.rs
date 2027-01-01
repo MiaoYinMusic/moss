@@ -9,6 +9,8 @@ use parts::strikes::State;
 
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
+#[cfg(test)]
+pub(super) mod desk;
 
 pub(super) const TEAL: u32 = 0x49ab79;
 pub(super) const PALE: u32 = 0xc1f49a;

@@ -291,6 +291,11 @@ pub(in crate::effect_panel) trait Alive: Any {
         None
     }
 
+    /// What is open after somebody has pressed this key on a real keyboard. `None` leaves it.
+    fn learns(&self, _: &Shown, _key: u8) -> Option<Open> {
+        None
+    }
+
     /// Numbers that move above the pictures, each with its frame.
     fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
         Vec::new()
@@ -450,6 +455,10 @@ impl Live {
         if self.tiles().is_some() {
             self.change.go(self.open.part, w, cx);
         }
+    }
+
+    pub(in crate::effect_panel) fn learns(&self, key: u8) -> Option<Open> {
+        self.alive.learns(&self.shown(), key)
     }
 
     pub(in crate::effect_panel) fn tiles(&self) -> Option<[Tile; 4]> {

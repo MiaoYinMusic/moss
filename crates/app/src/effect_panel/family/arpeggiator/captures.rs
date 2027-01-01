@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare, open_list, parameters};
-use gpui::{Keystroke, MouseMoveEvent, PlatformInput};
-use midi::bench::{Bench, held};
+use gpui::Keystroke;
+use midi::bench::{Bench, drag, held};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Arpeggiator);
 const PLAIN: FamilyCapture = FamilyCapture {
@@ -170,28 +170,12 @@ fn rubber_line(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
 /// A preset of ours with these numbers over it. Gives what plays it.
 fn show(
     panels: &mut Panels,
-    mut data: PanelData,
+    data: PanelData,
     name: &str,
     own: &[(u16, f64)],
     cx: &mut Context<Panels>,
 ) -> Bench {
-    if let Some(preset) = DEVICE.presets().iter().find(|preset| preset.name == name) {
-        data.sound = preset.to_sound().expect("one of ours");
-        data.values = data.sound.knobs.clone();
-    }
-    data.track = t!("Lead").into();
-    data.values.extend(own.iter().copied());
-    let all: Vec<_> = data
-        .values
-        .iter()
-        .map(|(id, value)| (*id, *value))
-        .collect();
-    let bench = Bench::new(MidiEffect::Arpeggiator, &all);
-    data.values.clone_from(&bench.values);
-    let slot = data.slot;
-    panels.set_data(vec![data], cx);
-    panels.hear(slot, &bench.news(), cx);
-    bench
+    Bench::show(MidiEffect::Arpeggiator, panels, data, (name, own), cx)
 }
 
 /// 32 steps with something in each lane, as in the design.
@@ -300,29 +284,7 @@ fn pull(panels: &Entity<Panels>, places: &[(f32, f32)], w: &mut Window, cx: &mut
         }
     })
     .detach();
-    w.draw(cx).clear(cx);
-    let origin = panels.read(cx).get(1).expect("the window").origin;
-    let origin = origin.expect("it has been placed");
-    for (n, (x, y)) in places.iter().enumerate() {
-        let position = origin + point(px(*x), px(*y));
-        let event = if n == 0 {
-            PlatformInput::MouseDown(MouseDownEvent {
-                position,
-                button: MouseButton::Left,
-                click_count: 1,
-                ..MouseDownEvent::default()
-            })
-        } else {
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position,
-                pressed_button: Some(MouseButton::Left),
-                ..MouseMoveEvent::default()
-            })
-        };
-        w.dispatch_event(event, cx);
-        w.refresh();
-        w.draw(cx).clear(cx);
-    }
+    drag(panels, places, w, cx);
 }
 
 /// The widest text in each field, to see that it has room.

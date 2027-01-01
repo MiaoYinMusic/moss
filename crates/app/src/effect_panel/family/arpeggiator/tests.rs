@@ -2,89 +2,25 @@
 
 use super::*;
 use crate::effect_panel::tests::center;
-use family::{example::tests::open_example, homes, homes::Look};
-use gpui::{TestAppContext, VisualTestContext};
-use midi::{
-    Sheet,
-    bench::{self, Bench},
-};
+use family::{homes, homes::Look};
+use gpui::TestAppContext;
+use midi::{Sheet, bench};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Arpeggiator);
 
-pub(super) struct Desk<'a> {
-    pub panels: Entity<Panels>,
-    pub panel: Entity<Panel>,
-    pub bench: Bench,
-    pub cx: &'a mut VisualTestContext,
-}
+pub(super) type Desk<'a> = midi::desk::Desk<'a, Arpeggio>;
 
 pub(super) fn open<'a>(cx: &'a mut TestAppContext, own: &[(u16, f64)]) -> Desk<'a> {
-    open_as(cx, &ARPEGGIATOR, own)
-}
-
-fn open_as<'a>(
-    cx: &'a mut TestAppContext,
-    family: &'static Family,
-    own: &[(u16, f64)],
-) -> Desk<'a> {
-    let (panels, cx) = open_example(cx, DEVICE, family);
-    let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
-    let bench = Bench::new(MidiEffect::Arpeggiator, own);
-    let mut desk = Desk {
-        panels,
-        panel,
-        bench,
-        cx,
-    };
-    desk.hear();
-    desk
+    Desk::open(cx, (MidiEffect::Arpeggiator, &ARPEGGIATOR), own)
 }
 
 impl Desk<'_> {
-    /// One tick of the project window.
-    pub fn hear(&mut self) {
-        let Self {
-            panels, bench, cx, ..
-        } = self;
-        panels.update(*cx, |panels, cx| {
-            panels.set_values(7, &bench.values, cx);
-            panels.hear(7, &bench.news(), cx);
-        });
-        self.paint();
-    }
-
-    pub fn paint(&mut self) {
-        self.cx.run_until_parked();
-        self.cx.update(|w, cx| {
-            w.refresh();
-            w.draw(cx).clear(cx);
-        });
-    }
-
-    pub fn set(&mut self, own: &[(u16, f64)]) {
-        self.bench.values.extend(own.iter().copied());
-        self.hear();
-    }
-
     pub fn choose(&mut self, lane: StepLane) {
         let place = Place { lane, column: 0 };
         self.panel.update(self.cx, |panel, cx| {
             panel.show(place.open(panel.open), cx);
         });
         self.hear();
-    }
-
-    pub fn own<T>(&self, read: impl Fn(&Arpeggio) -> T) -> T {
-        self.cx.read(|cx| read(self.panel.read(cx).own(cx)))
-    }
-
-    /// How often each picture was made.
-    pub fn made(&self) -> Vec<usize> {
-        self.cx.read(|cx| {
-            let (_, live) = self.panel.read(cx).family.as_ref().unwrap();
-            let live = live.read(cx);
-            (0..8).map(|n| live.kept.times_made(n)).collect()
-        })
     }
 }
 
@@ -271,7 +207,11 @@ fn with_one_pixel_for_a_point_nothing_is_lost(cx: &mut TestAppContext) {
         },
         ..ARPEGGIATOR
     };
-    let mut desk = open_as(cx, &ANNA, &[(SWING, 61.), (VELOCITY_STEPS, 7.)]);
+    let mut desk = Desk::open(
+        cx,
+        (MidiEffect::Arpeggiator, &ANNA),
+        &[(SWING, 61.), (VELOCITY_STEPS, 7.)],
+    );
     let window = desk.cx.update(|w, _| w.window_handle());
     desk.cx.simulate_window_scale_factor_change(window, 1.);
     desk.bench.notes = vec![bench::held(60, 0., 16.)];

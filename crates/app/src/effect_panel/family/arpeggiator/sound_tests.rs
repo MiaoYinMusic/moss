@@ -13,17 +13,8 @@ fn chord(keys: &[u8], from: f64, to: f64) -> Vec<moss_project_model::PlayNote> {
 }
 
 impl Desk<'_> {
-    fn play_to(&mut self, beat: f64) {
-        self.bench.play_to(beat);
-        self.hear();
-    }
-
     fn light(&self) -> Option<Light> {
-        self.cx.read(|cx| {
-            let panel = self.panel.read(cx);
-            let (_, live) = panel.family.as_ref().unwrap();
-            pictures::light(panel.own(cx), &live.read(cx).shown())
-        })
+        self.with_shown(pictures::light)
     }
 
     fn keys(&self) -> Vec<u8> {

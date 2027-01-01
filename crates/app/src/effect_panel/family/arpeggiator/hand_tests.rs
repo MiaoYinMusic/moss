@@ -2,116 +2,34 @@
 
 use super::*;
 use crate::effect_panel::tests::name_in_focus;
-use crate::presenters::effects::Effects;
-use family::ask_tests::Desk;
-use family::tests::{Whole, key};
-use gpui::{KeyDownEvent, Modifiers, TestAppContext, VisualTestContext};
+use family::tests::Whole;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use midi::bench::held;
-use moss_project_model::{DrawnSteps, SlotId, TICKS_PER_WHOLE, UndoScope};
+use moss_project_model::{DrawnSteps, TICKS_PER_WHOLE};
 use pattern::{between, column_at, value_at};
 
-struct Root(Entity<Panels>);
-
-impl Render for Root {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.0.clone()
-    }
-}
-
-struct Hands<'a> {
-    desk: Desk,
-    slot: SlotId,
-    panel: Entity<Panel>,
-    events: futures_channel::mpsc::UnboundedReceiver<PanelEvent>,
-    cx: &'a mut VisualTestContext,
-}
+type Hands<'a> = midi::desk::Hands<'a, Arpeggio>;
 
 /// An Arpeggiator in a song, with these steps and numbers.
 fn hands<'a>(cx: &'a mut TestAppContext, own: &[(u16, f64)]) -> Hands<'a> {
-    let (mut desk, _) = Desk::with(Instrument::Synth, cx);
-    let slot = (desk.rig).insert_midi_effect(desk.track, MidiEffect::Arpeggiator, None);
-    let slot = slot.unwrap();
-    for &(id, value) in own {
-        let Some((lane, step)) = StepLane::of(id) else {
-            desk.rig.turn_knobs(slot, &[(id, Some(value))]).unwrap();
-            continue;
-        };
-        let values = [(step, value as i32)].into();
-        let steps = DrawnSteps { slot, lane, values };
-        desk.rig.edit(|e| e.set_midi_steps(&steps)).unwrap();
-    }
-    desk.open(slot, &ARPEGGIATOR, cx);
-    let panels = desk.effects.panels.clone();
-    let (_, cx) = cx.add_window_view(|w, _| {
-        w.activate_window();
-        Root(panels.clone())
-    });
-    cx.simulate_resize(size(px(1000.), px(700.)));
-    let panel = cx.read(|cx| panels.read(cx).get(slot.raw()).unwrap().panel.clone());
-    let events = cx.events(&panels);
-    let mut hands = Hands {
-        desk,
-        slot,
-        panel,
-        events,
-        cx,
-    };
-    hands.settle();
-    hands
+    Hands::open(cx, (MidiEffect::Arpeggiator, &ARPEGGIATOR), |desk, slot| {
+        for &(id, value) in own {
+            let Some((lane, step)) = StepLane::of(id) else {
+                desk.rig.turn_knobs(slot, &[(id, Some(value))]).unwrap();
+                continue;
+            };
+            let values = [(step, value as i32)].into();
+            let steps = DrawnSteps { slot, lane, values };
+            desk.rig.edit(|e| e.set_midi_steps(&steps)).unwrap();
+        }
+    })
 }
 
 impl Hands<'_> {
-    /// What the window says reaches the song, and the window hears of it.
-    fn settle(&mut self) {
-        self.cx.run_until_parked();
-        while let Ok(event) = self.events.try_recv() {
-            Effects::event(&mut self.desk.rig, &event).unwrap();
-        }
-        self.desk.frame(20, self.cx);
-        self.cx.run_until_parked();
-        self.cx.update(|w, cx| {
-            w.refresh();
-            w.draw(cx).clear(cx);
-        });
-    }
-
-    /// This place of the frames of the layout, in the window.
-    fn at(&self, x: f32, y: f32) -> Pos {
-        let panels = self.desk.effects.panels.clone();
-        let origin = (self.cx).read(|cx| panels.read(cx).get(self.slot.raw()).unwrap().origin);
-        origin.unwrap() + point(px(x), px(y))
-    }
-
     /// The middle of a column, at the height of a value.
     fn place(&self, lane: StepLane, column: usize, value: i32) -> Pos {
         let x = LEFT + (column as f32 + 0.5) * (RIGHT - LEFT) / 16.;
         self.at(x, height_of(lane, value))
-    }
-
-    fn down(&mut self, at: Pos, keys: Modifiers) {
-        self.cx.simulate_mouse_down(at, MouseButton::Left, keys);
-        self.settle();
-    }
-
-    fn move_to(&mut self, at: Pos) {
-        (self.cx).simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
-        self.settle();
-    }
-
-    fn up(&mut self, at: Pos) {
-        (self.cx).simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-        self.settle();
-    }
-
-    fn press(&mut self, name: &'static str) {
-        // An open menu has the keys first, as in the window of the project.
-        let (panels, event) = (self.desk.effects.panels.clone(), key(name));
-        let is_taken = (self.cx)
-            .update(|w, cx| panels.update(cx, |panels, cx| panels.menu_key(&event, w, cx)));
-        if !is_taken {
-            self.cx.simulate_event::<KeyDownEvent>(event);
-        }
-        self.settle();
     }
 
     fn choose(&mut self, lane: StepLane) {
@@ -132,19 +50,6 @@ impl Hands<'_> {
         let letters: Vec<_> = StepLane::LETTERS.chars().collect();
         let kinds = self.lane(StepLane::Kind, count).into_iter();
         kinds.map(|kind| letters[kind as usize]).collect()
-    }
-
-    fn history(&self) -> usize {
-        self.desk.rig.editor().history_len()
-    }
-
-    fn undo(&mut self) {
-        self.desk.rig.undo(UndoScope::Everything).unwrap();
-        self.settle();
-    }
-
-    fn own<T>(&self, read: impl Fn(&Arpeggio) -> T) -> T {
-        self.cx.read(|cx| read(self.panel.read(cx).own(cx)))
     }
 }
 
