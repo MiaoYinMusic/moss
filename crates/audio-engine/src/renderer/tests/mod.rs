@@ -2776,6 +2776,74 @@ fn offline_output_pairs_dont_pass_through_the_main_inserts() {
     }
 }
 
+#[test]
+fn offline_output_pairs_keep_hits_on_both_sides_of_a_tempo_change() {
+    struct Hits([f32; MAX_BLOCK]);
+
+    impl AudioProcessor for Hits {
+        fn process(
+            &mut self,
+            transport: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            right: &mut [f32],
+        ) {
+            left.fill(0.);
+            right.fill(0.);
+            let block = &mut self.0[..left.len()];
+            block.fill(0.);
+            for at in [100, 220] {
+                let offset = at - transport.continuous_samples;
+                if let Ok(offset) = usize::try_from(offset)
+                    && let Some(sample) = block.get_mut(offset)
+                {
+                    *sample = 0.5;
+                }
+            }
+        }
+
+        fn output_pair(&self, _: u8, left: &mut [f32], right: &mut [f32]) {
+            left.copy_from_slice(&self.0[..left.len()]);
+            right.iter_mut().zip(&self.0).for_each(|(r, l)| *r = -*l);
+        }
+    }
+
+    let mut source = instrument(&[]);
+    source.capture_outputs = 0b10;
+    let mut song = plan(125., vec![source]);
+    song.tempo = moss_project_model::TempoMap::new(
+        Bpm::new(125.).unwrap(),
+        [(128, Bpm::new(93.75).unwrap(), None)],
+    );
+    // The change at frame 192 falls inside the first block or inside the tail.
+    for (end, latency) in [(BEAT, 0), (80, 251)] {
+        let result = crate::render_offline(
+            &song,
+            vec![
+                (TRACK, 0, Box::new(Hits([0.; MAX_BLOCK]))),
+                (TRACK, 1, Box::new(Late::new(latency))),
+            ],
+            0..end,
+            RATE,
+            |_| true,
+        );
+        assert!(sounding(&result.samples).is_empty());
+        let [(pair, output)] = result.outputs.as_slice() else {
+            panic!("expected one extra pair");
+        };
+        assert_eq!(*pair, 1);
+        assert_eq!(output.len(), result.samples.len());
+        assert_eq!(sounding(output), [200, 201, 440, 441]);
+        assert_eq!(&output[200..202], &[0.5, -0.5]);
+        assert_eq!(&output[440..442], &[0.5, -0.5]);
+        if end == 80 {
+            assert_eq!(result.tail_start, 120);
+            assert_eq!(output.len(), 2 * 221);
+        }
+    }
+}
+
 fn midi_fx_plan() -> Plan {
     midi_plan(&[(moss_project_model::MidiEffect::Arpeggiator, &[])], &[])
 }

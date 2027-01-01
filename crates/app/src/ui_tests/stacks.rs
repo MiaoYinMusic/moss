@@ -489,6 +489,70 @@ fn a_block_has_a_region_menu_and_keeps_the_other_selected_regions(cx: &mut TestA
 }
 
 #[gpui::test]
+fn return_deletes_the_selected_track_and_undo_restores_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (row, key, region) in [(0, "down", DRUMS), (1, "up", MIDI)] {
+        let (track, start) = r.clip(region);
+        r.pick(row, Modifiers::default());
+        r.press(key, false);
+        assert_eq!(r.selected_track(), track);
+        let focus = r.cx.update(|window, cx| window.focused(cx)).unwrap();
+        r.press(".", false);
+        let playhead = r.playhead();
+        assert!(playhead > 0.);
+
+        r.press("cmd-backspace", false);
+        r.frames();
+        assert!(r.is_shown("confirm-delete"));
+        r.press("enter", false);
+        r.frames();
+        assert!(!r.is_shown("confirm-delete"));
+        r.press("enter", true);
+        assert_eq!(r.playhead(), playhead);
+        assert!(r.cx.update(|window, _| focus.is_focused(window)));
+        r.project(|p| {
+            assert!(p.track(track).is_none());
+            assert!(p.clip(region).is_none());
+        });
+
+        r.press("cmd-z", false);
+        assert!(r.project(|p| p.track(track).is_some()));
+        assert_eq!(r.clip(region), (track, start));
+    }
+}
+
+#[gpui::test]
+fn only_a_fresh_unmodified_return_confirms_delete_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.pick(0, Modifiers::default());
+    let (track, start) = r.clip(MIDI);
+    let focus = r.cx.update(|window, cx| window.focused(cx)).unwrap();
+    r.press("cmd-backspace", false);
+    r.frames();
+    for (key, held) in [("enter", true), ("shift-enter", false), ("escape", true)] {
+        r.press(key, held);
+        r.frames();
+        assert!(r.is_shown("confirm-delete"), "{key}, held: {held}");
+        assert_eq!(r.clip(MIDI), (track, start));
+    }
+
+    r.press("escape", false);
+    r.frames();
+    assert!(!r.is_shown("confirm-delete"));
+    assert_eq!(r.selected_track(), track);
+    assert_eq!(r.clip(MIDI), (track, start));
+    assert!(r.cx.update(|window, _| focus.is_focused(window)));
+
+    r.press("cmd-backspace", false);
+    r.frames();
+    assert!(r.is_shown("confirm-delete"));
+    r.press("enter", false);
+    r.frames();
+    assert!(!r.is_shown("confirm-delete"));
+    assert!(r.project(|p| p.track(track).is_none() && p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
 fn delete_leaves_a_late_arrival_playing_outside_the_stack(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let [drums, vocals] = [2, 7].map(TrackId::from_raw);
@@ -502,7 +566,9 @@ fn delete_leaves_a_late_arrival_playing_outside_the_stack(cx: &mut TestAppContex
         _ => panic!("the question disappeared"),
     });
     assert_eq!(named, [main, drums]);
-    r.click_widget("confirm-delete");
+    r.press("enter", false);
+    r.frames();
+    assert!(!r.is_shown("confirm-delete"));
     r.project(|p| {
         assert!(p.track(main).is_none() && p.track(drums).is_none());
         let voice = p.track(vocals).unwrap();

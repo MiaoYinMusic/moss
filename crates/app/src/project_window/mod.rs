@@ -45,12 +45,13 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, Pixels, Point,
     Render, SharedString, StyleRefinement, Task, Window, div, prelude::*, px,
 };
+use moss_media_files::{MediaError, midi_file};
 use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MissingFiles, Notice, Offer, Session,
-    ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, MissingFiles, Notice, Offer,
+    Session, SessionError, ShareTarget, SharingStatus,
 };
 use moss_ui_kit::words;
 
@@ -109,6 +110,11 @@ enum ImportFrom {
     Drop(Placement),
 }
 
+enum ImportFile {
+    Audio(PathBuf),
+    Midi(PathBuf, Result<MidiImport, SessionError>),
+}
+
 pub struct ProjectWindow {
     pub focus: FocusHandle,
     pub(crate) mixer_focus: FocusHandle,
@@ -165,6 +171,8 @@ pub struct ProjectWindow {
     hidden_windows: Vec<SlotId>,
 
     saved: SavedWindow,
+    /// What the disk refused, and the person was told.
+    not_saved: Option<SavedWindow>,
     saved_at: Instant,
     title: String,
     pub title_row: title_row::TitleRow,
@@ -428,7 +436,8 @@ impl ProjectWindow {
             count_in_bars: w.session().preferences().count_in_bars.clamp(1, 2) as u8,
             hidden_windows: Vec::new(),
             saved,
-            saved_at: Instant::now(),
+            not_saved: None,
+            saved_at: cx.background_executor().now(),
             title: application::title(w, cx),
             title_row: Default::default(),
             alternatives,
@@ -521,7 +530,7 @@ impl ProjectWindow {
             self.save_live_settings(cx);
         }
         // The view moves with the playhead. Where it stops is what counts.
-        if self.saved_at.elapsed() >= SAVE_INTERVAL && !playing {
+        if !playing && now.duration_since(self.saved_at) >= SAVE_INTERVAL {
             self.save_window(window, cx);
         }
         if let Some(bench) = self.timeline.read(cx).bench.as_ref()
@@ -688,9 +697,9 @@ impl ProjectWindow {
     // ---- what comes back with the project ----------------------------------
 
     fn save_window(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.saved_at = Instant::now();
         let w = self.document.read(cx);
         let transport = w.session().transport();
+        let (cycle, cycle_is_on) = w.session().personal_cycle();
         let factor = interface_size::of(cx);
         let bounds = window.window_bounds().get_bounds();
         let Bounds { origin, size } = bounds.map(|v| factor.to_system(v));
@@ -702,8 +711,8 @@ impl ProjectWindow {
             playhead: w.session().resting_playhead() as Ticks,
             layout,
             view: self.timeline.read(cx).view(),
-            cycle: transport.cycle,
-            cycle_is_on: transport.cycle_is_on,
+            cycle,
+            cycle_is_on,
             punch: transport.punch,
             punch_is_on: transport.punch_is_on,
             metronome: transport.metronome,
@@ -711,17 +720,26 @@ impl ProjectWindow {
             track: w.selection().track.map(TrackId::raw),
             bounds: Some([origin.x, origin.y, size.width, size.height].map(f32::from)),
         };
-        if state == self.saved {
-            return;
+        if state != self.saved {
+            let bytes = state.write();
+            let extra = state.write_extra();
+            self.document.update(cx, |w, cx| {
+                match w.session_mut().set_window_state_with_extra(bytes, extra) {
+                    Ok(()) => {
+                        self.saved = state;
+                        self.not_saved = None;
+                    }
+                    // It tries again every second.
+                    Err(error) => {
+                        if self.not_saved.replace(state.clone()) != Some(state) {
+                            w.complain(error, cx);
+                        }
+                    }
+                }
+            });
         }
-        let bytes = state.write();
-        let extra = state.write_extra();
-        self.saved = state;
-        self.document.update(cx, |w, cx| {
-            if let Err(error) = w.session_mut().set_window_state_with_extra(bytes, extra) {
-                w.complain(error, cx);
-            }
-        });
+        // A refused replacement on Windows can take the whole interval.
+        self.saved_at = cx.background_executor().now();
     }
 
     fn keep_live_settings(&mut self, cx: &mut Context<Self>) {
@@ -1258,40 +1276,96 @@ impl ProjectWindow {
     }
 
     fn import(&mut self, paths: &[PathBuf], from: ImportFrom, cx: &mut Context<Self>) {
-        if paths.is_empty() {
+        let w = self.document.read(cx);
+        if paths.is_empty() || w.is_closed() {
             return;
         }
-        self.document.update(cx, |w, cx| {
-            if w.is_closed() {
-                return;
-            }
-            let (mut audio_track, audio_at, midi_at, midi_only) = match from {
-                ImportFrom::Panel(wanted) => {
-                    let track = w.selection().track.filter(|id| {
-                        w.project()
-                            .track(*id)
-                            .is_some_and(|t| t.kind == TrackKind::Audio)
-                    });
-                    let tick = w.playhead().max(0.0);
-                    (
+        let (placement, midi_only) = match from {
+            ImportFrom::Panel(wanted) => {
+                let track = w.selection().track.filter(|id| {
+                    w.project()
+                        .track(*id)
+                        .is_some_and(|t| t.kind == TrackKind::Audio)
+                });
+                let tick = w.playhead().max(0.0);
+                (
+                    Placement {
                         track,
-                        tick as Ticks,
-                        files::midi_start(tick, w.project().bars()),
-                        wanted == file_dialogs::Wanted::Midi,
-                    )
+                        audio: tick as Ticks,
+                        midi: files::midi_start(tick, w.project().bars()),
+                    },
+                    wanted == file_dialogs::Wanted::Midi,
+                )
+            }
+            ImportFrom::Drop(placement) => (placement, false),
+        };
+        if !midi_only && !paths.iter().any(|path| is_midi(path)) {
+            self.place_import(paths.iter().cloned().map(ImportFile::Audio), placement, cx);
+            return;
+        }
+
+        let project = w.session().path();
+        let alternative = w.session().editor().alternative();
+        let paths = paths.to_vec();
+        let at = placement.midi;
+        #[cfg(test)]
+        let gate = cx.try_global::<MidiFileGate>().cloned();
+        cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_spawn(async move {
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        gate.wait().await;
+                    }
+                    paths
+                        .into_iter()
+                        .map(|path| {
+                            if midi_only || is_midi(&path) {
+                                let midi = MidiImport::read(&path, at);
+                                ImportFile::Midi(path, midi)
+                            } else {
+                                ImportFile::Audio(path)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let w = this.document.read(cx);
+                if !w.is_closed()
+                    && w.session().path() == project
+                    && w.session().editor().alternative() == alternative
+                {
+                    // Let MIDI set the conductor before a session tick can land queued audio.
+                    this.place_import(files, placement, cx);
                 }
-                ImportFrom::Drop(p) => (p.track, p.audio, p.midi, false),
-            };
+            });
+        })
+        .detach();
+    }
+
+    fn place_import(
+        &mut self,
+        files: impl IntoIterator<Item = ImportFile>,
+        placement: Placement,
+        cx: &mut Context<Self>,
+    ) {
+        let mut audio_track = placement.track;
+        self.document.update(cx, |w, cx| {
             let mut imported = Vec::new();
             w.change(cx, |session| {
-                for path in paths {
-                    let result = if midi_only || is_midi(path) {
-                        session
-                            .import_midi_file(path, midi_at)
-                            .map(|ids| imported.extend(ids))
-                    } else {
-                        // Only the first audio file takes the row under the pointer.
-                        session.import_audio(path, audio_track.take(), audio_at)
+                for file in files {
+                    let (path, result) = match file {
+                        ImportFile::Midi(path, midi) => {
+                            let result = midi.and_then(|midi| session.import_midi(&path, midi));
+                            (path, result.map(|ids| imported.extend(ids)))
+                        }
+                        ImportFile::Audio(path) => {
+                            // Only the first audio file takes the row under the pointer.
+                            let result =
+                                session.import_audio(&path, audio_track.take(), placement.audio);
+                            (path, result)
+                        }
                     };
                     if let Err(error) = result {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -1302,7 +1376,7 @@ impl ProjectWindow {
                         ));
                     }
                 }
-                Ok::<_, moss_project_session::SessionError>(())
+                Ok::<_, SessionError>(())
             });
             if let Some(first) = imported.first().and_then(|id| w.project().clip(*id)) {
                 w.select(Some(first.track), imported, cx);
@@ -1330,46 +1404,96 @@ impl ProjectWindow {
         let clips: Vec<_> = w.midi_selection().collect();
         let editor = w.session().editor();
         let (song, song_name) = (editor.alternative(), editor.alternative_name());
-        let folder = w
-            .session()
-            .path()
-            .and_then(|p| p.parent().map(Path::to_owned))
+        let project = w.session().path();
+        let folder = project
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned)
             .or_else(std::env::home_dir)
             .unwrap_or_default();
         let name = format!("{}.mid", w.project().name());
         let panel = file_dialogs::save(&folder, &name, cx);
+        #[cfg(test)]
+        let gate = cx.try_global::<MidiFileGate>().cloned();
         cx.spawn(async move |this, cx| {
-            let result = panel.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Some(chosen)) => {
-                    let path = midi_path(&chosen);
-                    if path != chosen && path.exists() {
-                        this.complain(
-                            n!(
-                                "That MIDI file already exists. Choose its full name to replace it."
-                            )
-                            .0,
+            let chosen = match panel.await {
+                Ok(Some(chosen)) => chosen,
+                Ok(None) => return,
+                Err(problem) => {
+                    let _ = this.update(cx, |this, cx| this.complain(problem, cx));
+                    return;
+                }
+            };
+            let prepared = this.update(cx, |this, cx| {
+                this.document.update(cx, |w, cx| {
+                    if w.is_closed() {
+                        return None;
+                    }
+                    if w.session().path() != project {
+                        w.complain(
+                            n!("The project changed. Export the MIDI file again.").0,
                             cx,
                         );
+                        return None;
+                    }
+                    // The same regions can have other notes there.
+                    if w.session().editor().alternative() != song {
+                        let text = n!(
+                            "Nothing was exported, because another alternative is open now. Open “{alternative}” and export again.",
+                            alternative = song_name
+                        );
+                        w.complain(text, cx);
+                        return None;
+                    }
+                    w.dismiss_notice(cx);
+                    match w.session().prepare_midi_export(&clips) {
+                        Ok(prepared) => Some(prepared),
+                        Err(problem) => {
+                            w.complain(problem, cx);
+                            None
+                        }
+                    }
+                })
+            });
+            let Ok(Some((midi, notice))) = prepared else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        gate.wait().await;
+                    }
+                    let path = midi_path(&chosen);
+                    if path == chosen {
+                        return midi_file::write(&path, &midi).map_err(SessionError::from);
+                    }
+                    match midi_file::write_new(&path, &midi) {
+                        Err(MediaError::Io(error))
+                            if error.kind() == std::io::ErrorKind::AlreadyExists =>
+                        {
+                            Err(n!("That MIDI file already exists. Choose its full name to replace it.")
+                                .0
+                                .into())
+                        }
+                        result => result.map_err(SessionError::from),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.document.update(cx, |w, cx| {
+                    if w.is_closed() {
                         return;
                     }
-                    this.document.update(cx, |w, cx| {
-                        if w.is_closed() {
-                            return;
+                    match (result, notice) {
+                        (Err(problem), _) => w.complain(problem, cx),
+                        (Ok(()), Some(notice)) => {
+                            w.notices.tell(notice);
+                            cx.notify();
                         }
-                        // The same regions can have other notes there.
-                        if w.session().editor().alternative() != song {
-                            let text = n!(
-                                "Nothing was exported, because another alternative is open now. Open “{alternative}” and export again.",
-                                alternative = song_name
-                            );
-                            return w.complain(text, cx);
-                        }
-                        w.change(cx, |s| s.export_midi_file_with_notice(&clips, &path));
-                    });
-                }
-                Ok(None) => {}
-                Err(problem) => this.complain(problem, cx),
+                        (Ok(()), None) => {}
+                    }
+                });
             });
         })
         .detach();
@@ -1790,6 +1914,14 @@ impl ProjectWindow {
         if event.keystroke.key == "escape" && widgets::is_held(event, cx) {
             return cx.stop_propagation();
         }
+        if event.keystroke.key == "enter"
+            && matches!(self.timeline.read(cx).dialog, Some(Dialog::Delete(_)))
+        {
+            if !widgets::is_held(event, cx) && !event.keystroke.modifiers.modified() {
+                self.timeline.update(cx, Timeline::answer_delete);
+            }
+            return cx.stop_propagation();
+        }
         if matches!(
             self.timeline.read(cx).dialog,
             Some(track_dialogs::Dialog::Automation(..))
@@ -2131,6 +2263,56 @@ pub(crate) fn is_midi(path: &Path) -> bool {
     })
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct MidiFileGate(std::sync::Arc<std::sync::Mutex<FileStage>>);
+
+#[cfg(test)]
+enum FileStage {
+    Waiting,
+    Blocked(std::task::Waker),
+    Released,
+}
+
+#[cfg(test)]
+impl gpui::Global for MidiFileGate {}
+
+#[cfg(test)]
+impl MidiFileGate {
+    pub(crate) fn install(cx: &mut gpui::VisualTestContext) -> Self {
+        let gate = Self(std::sync::Arc::new(std::sync::Mutex::new(
+            FileStage::Waiting,
+        )));
+        cx.update(|_, cx| cx.set_global(gate.clone()));
+        gate
+    }
+
+    async fn wait(self) {
+        // GPUI's test executor must be able to park while the file stage waits.
+        std::future::poll_fn(|cx| {
+            let mut stage = self.0.lock().unwrap();
+            if matches!(*stage, FileStage::Released) {
+                return std::task::Poll::Ready(());
+            }
+            *stage = FileStage::Blocked(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+
+    pub(crate) fn assert_blocked(&self) {
+        assert!(matches!(*self.0.lock().unwrap(), FileStage::Blocked(_)));
+    }
+
+    pub(crate) fn release(self) {
+        let stage = std::mem::replace(&mut *self.0.lock().unwrap(), FileStage::Released);
+        let FileStage::Blocked(waker) = stage else {
+            panic!("the MIDI file stage must be waiting");
+        };
+        waker.wake();
+    }
+}
+
 impl Render for ProjectWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.document.read(cx).is_closed() {
@@ -2305,9 +2487,269 @@ impl Render for ProjectWindow {
 mod midi_tests {
     use super::*;
     use crate::presenters::{devices::SessionDevices, support};
-    use gpui::{Modifiers, TestAppContext, point, size};
-    use moss_project_model::TICKS_PER_WHOLE;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
+    use moss_project_model::{ChangeId, ControlKind, NewControl, PluginKey, TICKS_PER_WHOLE};
     use std::rc::Rc;
+
+    const MIDI: &[u8] =
+        b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0c\0\x90\x3c\x60\x60\x80\x3c\0\0\xff\x2f\0";
+
+    fn midi_window<'a>(
+        rig: &support::Rig,
+        session: Session,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<ProjectWindow>,
+        &'a mut VisualTestContext,
+    ) {
+        let document = cx.new(|_| Workspace::new(session));
+        let library = cx.update(|cx| {
+            commands::bind_keys(cx);
+            commands::listen(cx);
+            let devices = SessionDevices::new(rig.profile.clone(), rig.keyboards.clone());
+            devices.attach(&document);
+            crate::settings_window::install(rig.folder().into(), Rc::new(devices), cx);
+            Library::new(Rc::default(), cx)
+        });
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            ProjectWindow::new(document.clone(), &library, None, None, window, cx)
+        });
+        cx.simulate_resize(size(px(1440.0), px(860.0)));
+        cx.run_until_parked();
+        (document, shell, cx)
+    }
+
+    fn picker_import(path: PathBuf, cx: &mut VisualTestContext) -> MidiFileGate {
+        let gate = MidiFileGate::install(cx);
+        cx.dispatch_action(commands::ImportMidi);
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        cx.run_until_parked();
+        gate.assert_blocked();
+        gate
+    }
+
+    fn play_and_stop(document: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        for playing in [true, false] {
+            cx.simulate_keystrokes("space");
+            assert_eq!(
+                cx.read(|cx| document.read(cx).session().transport().playing),
+                playing
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_transport_works_while_the_midi_picker_reads_a_file(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-picker");
+        let path = rig.folder().join("Keys");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        session
+            .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
+            .unwrap();
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, _| w.session_mut().seek(TICKS_PER_WHOLE + 1234));
+
+        let gate = picker_import(path.clone(), cx);
+        play_and_stop(&document, cx);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        document.update(cx, |w, _| w.session_mut().seek(0));
+        let mut song = midi_file::parse(MIDI).unwrap();
+        song.tracks[0].notes[0].key = 61;
+        midi_file::write(&path, &song).unwrap();
+        gate.release();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let clip = w.selected_regions().next().unwrap();
+            assert_eq!(w.project().clips().len(), 1);
+            assert_eq!(clip.start, TICKS_PER_WHOLE);
+            assert_eq!(w.project().notes(clip.source)[0].key, 61);
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn changing_alternatives_leaves_a_pending_midi_import_in_neither(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-alternative");
+        let path = rig.folder().join("Keys.mid");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        session
+            .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
+            .unwrap();
+        let other = session.new_alternative("Other").unwrap();
+        let (document, _, cx) = midi_window(&rig, session, cx);
+
+        let gate = picker_import(path, cx);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        cx.dispatch_action(commands::OpenAlternative { id: ChangeId::MAIN });
+        cx.run_until_parked();
+        let alternative = |cx: &App| document.read(cx).session().editor().alternative();
+        assert_eq!(cx.read(alternative), ChangeId::MAIN);
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        cx.dispatch_action(commands::OpenAlternative { id: other });
+        cx.run_until_parked();
+        assert_eq!(cx.read(alternative), other);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn saving_a_copy_does_not_bring_along_a_pending_midi_import(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-copy");
+        let path = rig.folder().join("Keys.mid");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        session
+            .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
+            .unwrap();
+        let (document, _, cx) = midi_window(&rig, session, cx);
+
+        let gate = picker_import(path, cx);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        let copy = rig.folder().join("Copy.moss");
+        document.update(cx, |w, cx| {
+            w.change(cx, |s| s.save_as_confirmed(&copy, false)).unwrap();
+        });
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn the_transport_works_until_a_complete_midi_export_replaces_the_file(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-export");
+        let path = rig.folder().join("Keys.mid");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&path, 0).unwrap()[0];
+        let region = session.project().clip(clip).unwrap();
+        let (track, source) = (region.track, region.source);
+        let note = session.project().notes(source)[0].id;
+        session
+            .edit(|e| {
+                e.add_controls(
+                    source,
+                    &[NewControl::new(
+                        0,
+                        ControlKind::Parameter {
+                            plugin: PluginKey::Vst3([1; 16]),
+                            nth: 0,
+                            parameter: 1,
+                        },
+                        1.0,
+                    )],
+                )
+            })
+            .unwrap();
+        let expected = rig.folder().join("Expected.mid");
+        session.export_midi_file(&[clip], &expected).unwrap();
+        let (document, shell, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        let gate = MidiFileGate::install(cx);
+        cx.dispatch_action(commands::ExportMidi);
+        document.update(cx, |w, cx| w.select(Some(track), Vec::new(), cx));
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        gate.assert_blocked();
+        play_and_stop(&document, cx);
+        assert_eq!(std::fs::read(&path).unwrap(), MIDI);
+        document.update(cx, |w, cx| {
+            assert!(
+                w.notices
+                    .newest_first()
+                    .all(|n| !n.text.contains("parameter automation"))
+            );
+            w.edit(cx, |e| e.move_notes(source, &[note], 0, 1)).unwrap();
+        });
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            std::fs::read(expected).unwrap()
+        );
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.tick(window, cx)));
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let notice = w.notices.banner().unwrap();
+            assert!(!notice.is_problem);
+            assert!(notice.text.contains("parameter automation"));
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn adding_the_midi_suffix_does_not_replace_a_file_that_appears_while_waiting(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = support::Rig::without_project("midi-suffix");
+        let input = rig.folder().join("Input.mid");
+        std::fs::write(&input, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&input, 0).unwrap()[0];
+        let track = session.project().clip(clip).unwrap().track;
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        let gate = MidiFileGate::install(cx);
+        cx.dispatch_action(commands::ExportMidi);
+        let chosen = rig.folder().join("Keys");
+        let path = midi_path(&chosen);
+        cx.simulate_new_path_selection(|_| Some(chosen));
+        cx.run_until_parked();
+        gate.assert_blocked();
+        assert!(!path.exists());
+        std::fs::write(&path, MIDI).unwrap();
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(path).unwrap(), MIDI);
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let notice = w.notices.banner().unwrap();
+            assert!(notice.is_problem);
+            assert!(notice.text.contains("Choose its full name to replace it"));
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn a_midi_save_panel_does_not_export_from_a_copy_of_the_song(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-export-copy");
+        let input = rig.folder().join("Input.mid");
+        std::fs::write(&input, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&input, 0).unwrap()[0];
+        let track = session.project().clip(clip).unwrap().track;
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        cx.dispatch_action(commands::ExportMidi);
+        let copy = rig.folder().join("Copy.moss");
+        document.update(cx, |w, cx| {
+            w.change(cx, |s| s.save_as_confirmed(&copy, false)).unwrap();
+            assert_eq!(w.session().editor().alternative(), ChangeId::MAIN);
+        });
+        let path = rig.folder().join("Keys.mid");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert!(!path.exists());
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let notice = w.notices.banner().unwrap();
+            assert!(notice.is_problem);
+            assert!(notice.text.contains("Export the MIDI file again"));
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
 
     #[test]
     fn midi_export_keeps_the_full_name_and_accepts_both_suffixes() {
@@ -2430,19 +2872,7 @@ mod midi_tests {
         let audio = session
             .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
             .unwrap();
-        let document = cx.new(|_| Workspace::new(session));
-        let library = cx.update(|cx| {
-            commands::bind_keys(cx);
-            commands::listen(cx);
-            let devices = SessionDevices::new(rig.profile.clone(), rig.keyboards.clone());
-            devices.attach(&document);
-            crate::settings_window::install(rig.folder().into(), Rc::new(devices), cx);
-            Library::new(Rc::default(), cx)
-        });
-        let (shell, cx) = cx.add_window_view(|window, cx| {
-            ProjectWindow::new(document.clone(), &library, None, None, window, cx)
-        });
-        cx.simulate_resize(size(px(1440.0), px(860.0)));
+        let (document, shell, cx) = midi_window(&rig, session, cx);
         let available = |window: &mut Window, cx: &mut App| {
             window.is_action_available(&commands::ExportMidi, cx)
         };
@@ -2457,10 +2887,8 @@ mod midi_tests {
             ]
         };
         assert_eq!(cx.update(audio_commands), [false; 5]);
-        let midi =
-            b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0c\0\x90\x3c\x60\x60\x80\x3c\0\0\xff\x2f\0";
         let paths = ["one.MID", "audio.wav", "two.kar"].map(|name| rig.folder().join(name));
-        std::fs::write(&paths[0], midi).unwrap();
+        std::fs::write(&paths[0], MIDI).unwrap();
         moss_media_files::write_wav(
             &paths[1],
             &[0.0; 4800],
@@ -2469,7 +2897,7 @@ mod midi_tests {
             moss_media_files::Format::Float32,
         )
         .unwrap();
-        std::fs::write(&paths[2], midi).unwrap();
+        std::fs::write(&paths[2], MIDI).unwrap();
         let files = ExternalPaths(paths.into_iter().collect());
         let drop_tick = TICKS_PER_WHOLE * 3 / 4;
         let at = cx.read(|cx| {
@@ -2520,15 +2948,18 @@ mod midi_tests {
         // imports post their omissions on the next tick, before the failure list.
         let paths = ["bad.mid", "melody", "missing.mid"].map(|name| rig.folder().join(name));
         std::fs::write(&paths[0], b"bad").unwrap();
-        let mut song = moss_media_files::midi_file::parse(midi).unwrap();
+        let mut song = midi_file::parse(MIDI).unwrap();
         song.tempos.push((0, 500_000));
-        moss_media_files::midi_file::write(&paths[1], &song).unwrap();
-        cx.update(|window, cx| {
+        midi_file::write(&paths[1], &song).unwrap();
+        cx.update(|_, cx| {
             document.update(cx, |w, _| w.session_mut().seek(TICKS_PER_WHOLE + 1234));
             shell.update(cx, |s, cx| {
-                s.import(&paths, ImportFrom::Panel(file_dialogs::Wanted::Midi), cx);
-                s.tick(window, cx);
+                s.import(&paths, ImportFrom::Panel(file_dialogs::Wanted::Midi), cx)
             });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.tick(window, cx));
             let w = document.read(cx);
             assert_eq!(w.selected_regions().count(), 1);
             let clip = w.selected_regions().next().unwrap();

@@ -91,6 +91,8 @@ You can choose Together at the same moment as your collaborator, or one after th
 
 While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. Ending a recording with R never starts the others. If they play, you join them. If they stand still, you play on alone, and nobody else hears it. Together stays lit meanwhile, and you are back in it as soon as you stop or somebody else in Together plays. If you stop while the others are already playing, you join them at the next start.
 
+If you start recording while following the room, the take starts with the room’s Cycle. Choose Alone to get your own Cycle range and on/off setting back. If you choose Alone during the take, they return when you finish or cancel it. If you change Cycle yourself during the take, Moss keeps your new setting.
+
 While you wait for the next start, a jump moves only your playhead. Once everyone in Together has stopped, a jump moves all their playheads.
 
 If you were alone in Together, your playback goes with you when you return after recording. The next person to join hears it. If another listener drops out, Moss gives them six seconds to return. If you lose your connection while others are in Together or still coming back, you keep listening alone after you reconnect. You return to Together when you stop or someone else plays there.

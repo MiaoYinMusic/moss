@@ -73,9 +73,11 @@ pub(super) struct SafetyCopies {
     has_told_refusal: bool,
     /// The person knows that only Save As helps.
     has_told_loss: bool,
-    /// The files of the recording that runs are new, so their names may not be on the disk.
+    /// The files of the recording that runs are new, so their names may not be on the disk, nor
+    /// the song as it was before.
     are_new: bool,
-    /// Asks the disk for these files. Returns whether it has the names that it was asked for.
+    /// Asks the disk for these files. Returns whether it has the song and the names
+    /// that it was asked for.
     syncing: Option<Task<bool>>,
     /// When to do that again, in host time.
     sync_at: u64,
@@ -123,10 +125,15 @@ impl SafetyCopies {
         self.sync_at = core.engine.host_time() + host_time_from_nanos(PAUSE_NANOS);
         // A name is in the folder around it, and the first recording has made that folder.
         let unfinished = core.unfinished_folder().filter(|_| self.are_new);
+        // The copies name their tracks, but not the alternative. So the disk gets the song first,
+        // as it was when the recording began.
+        let folder = core.editor.folder().filter(|_| self.are_new);
+        let song = folder.map(ProjectFolder::flush_later);
         self.are_new = false;
         #[cfg(test)]
         let disk = self.disk.clone();
         let task = Task::start(move |_| {
+            let mut is_there = song.is_none_or(|song| song.run().is_ok());
             for copy in &copies {
                 #[cfg(test)]
                 let length = std::fs::metadata(copy).map_or(0, |it| it.len());
@@ -137,16 +144,15 @@ impl SafetyCopies {
                 }
                 drop(synced);
             }
-            let mut has_names = true;
             for folder in unfinished.iter().flat_map(|it| it.ancestors().take(2)) {
                 #[cfg(test)]
                 let answer = disk.as_ref().map_or(Ok(()), |it| it.has_names_in(folder));
                 let synced = project_file::if_possible(project_file::sync_folder(folder));
                 #[cfg(test)]
                 let synced = synced.and(answer);
-                has_names &= synced.is_ok();
+                is_there &= synced.is_ok();
             }
-            Ok(has_names)
+            Ok(is_there)
         });
         if self.answers_at_once(core) {
             self.synced(task.wait());
@@ -156,11 +162,11 @@ impl SafetyCopies {
     }
 
     /// Nobody finds a file without its name, so the next round asks again for one that the disk
-    /// has refused. A round can end when the next recording has begun, so it never says that the
-    /// names of that one are there.
-    fn synced(&mut self, has_names: Result<bool, SessionError>) {
+    /// has refused, and for the song. A round can end when the next recording has begun, so it
+    /// never says that the names of that one are there.
+    fn synced(&mut self, is_there: Result<bool, SessionError>) {
         self.syncing = None;
-        self.are_new |= !has_names.unwrap_or(false);
+        self.are_new |= !is_there.unwrap_or(false);
     }
 
     /// The last edit has put the take of this copy into the song, or there was nothing in it.
@@ -221,16 +227,28 @@ impl SafetyCopies {
         found
     }
 
-    /// Remembers how long the new edits wait.
-    fn look_for_edits(&mut self, core: &Core) {
+    /// Remembers how long the new edits wait. Says it if nobody will find them.
+    fn look_for_edits(&mut self, core: &mut Core) {
         let edits = core.editor.outgoing();
         let seen = |edit: &moss_project_model::Change| Some(edit.id) == self.newest;
         let new = edits.iter().rposition(seen).map_or(0, |place| place + 1);
-        if let Some(new) = edits.get(new) {
+        let new = edits.get(new);
+        if let Some(new) = new {
             let until = core.engine.host_time() + host_time_from_nanos(LONGEST_NANOS);
             self.waiting.push_back((new.id, until));
         }
+        let has_new = new.is_some();
         self.newest = edits.last().map(|edit| edit.id);
+        if has_new && core.editor.folder().is_some_and(ProjectFolder::is_replaced) {
+            self.tell_loss(core);
+        }
+    }
+
+    fn tell_loss(&mut self, core: &mut Core) {
+        if !std::mem::replace(&mut self.has_told_loss, true) {
+            let lost = EditError::Unreadable(io::ErrorKind::InvalidData.into());
+            core.notice(SessionError::from(lost).to_string());
+        }
     }
 
     /// The disk has just confirmed the log for somebody else, so nobody waits for the next try.
@@ -344,6 +362,7 @@ impl SafetyCopies {
                 self.waiting.drain(..ended.edits);
                 // What cannot be removed is looked at again after the next start.
                 let copies = takes.iter().filter_map(|it| it.copy.as_deref());
+                let copies = copies.filter(|copy| super::is_here(core, copy));
                 copies.for_each(audio_take::remove);
                 self.refusals = 0;
                 self.has_told_refusal = false;
@@ -361,10 +380,7 @@ impl SafetyCopies {
                 self.again_at = Some(now + pause.min(most));
                 let has_lost = core.editor.folder().is_some_and(ProjectFolder::has_lost);
                 if has_lost {
-                    if !std::mem::replace(&mut self.has_told_loss, true) {
-                        let lost = EditError::Unreadable(io::ErrorKind::InvalidData.into());
-                        core.notice(SessionError::from(lost).to_string());
-                    }
+                    self.tell_loss(core);
                 } else if is_about_a_take && !std::mem::replace(&mut self.has_told_refusal, true) {
                     core.notice(
                         "The disk did not confirm the last recording. Moss tries again. Check \
@@ -387,8 +403,10 @@ fn flush_all(
 ) -> Result<Vec<FileHash>, MediaError> {
     let mut found = Vec::new();
     for (copy, file) in audio {
-        // A power cut can take back the name of a file whose contents are on the disk.
-        if !store.contains(&media_hash(*file)) {
+        // A power cut can take back the name of a file whose contents are on the disk. And a disk
+        // or a backup can leave half a file under the right name. The copy goes after this, so a
+        // look at the name is not enough.
+        if !store.verify(&media_hash(*file))? {
             if file_hash(store.put_file(copy)?) != *file {
                 return Err(io::Error::from(io::ErrorKind::InvalidData).into());
             }

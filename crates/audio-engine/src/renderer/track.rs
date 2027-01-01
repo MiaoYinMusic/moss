@@ -308,6 +308,7 @@ pub(crate) struct Track {
     pub place: Option<usize>,
     pub performance: Performance,
     pub monitor: crate::devices::monitor::Switch,
+    monitoring_block: bool,
     pub carries_input: bool,
     /// The wait for slower tracks is in front of this one, because an input comes
     /// or came through here.
@@ -349,7 +350,8 @@ pub(crate) struct Track {
     prints: Vec<PrintInput>,
     next_print: usize,
 
-    delay: DelayLine,
+    mix_delay: DelayLine,
+    pub detector_delay: Option<DelayLine>,
     pub routes: Routes,
     residual: Fader,
     meter_on_output: bool,
@@ -384,6 +386,7 @@ impl Track {
             place: None,
             performance: Performance::new(),
             monitor: Default::default(),
+            monitoring_block: false,
             carries_input: false,
             waits_first: false,
             moved: 0,
@@ -409,7 +412,8 @@ impl Track {
             input: ClipInput::new(sample_rate),
             prints: Vec::new(),
             next_print: 0,
-            delay: DelayLine::new(),
+            mix_delay: DelayLine::new(),
+            detector_delay: None,
             routes: Routes::new(sample_rate),
             residual: Fader::new(sample_rate),
             meter_on_output: false,
@@ -562,8 +566,8 @@ impl Track {
             .min(MAX_LATENCY)
     }
 
-    /// Read the same pre-fader history as sends. Each consumer has its
-    /// own playback time, including every insert before the detector.
+    /// Each detector has its own playback time, including every insert
+    /// before its slot.
     pub fn feed(&mut self, slot: usize, source: &Track, plan: &Compiled, frames: usize) {
         let at = (self.arrival + self.before_slot(slot)).min(MAX_LATENCY);
         let delay = at.saturating_sub(source.latency);
@@ -583,7 +587,9 @@ impl Track {
         // The history need not have this block if nothing has to wait.
         l.copy_from_slice(&source.signal[0][..frames]);
         r.copy_from_slice(&source.signal[1][..frames]);
-        source.delay.tap(delay, delay, l, r);
+        source
+            .mix_delay
+            .tap(delay, delay, l, r, source.detector_delay.as_ref());
         for i in 0..frames {
             let muted = track.muted_at(plan.timeline.at(at, i).tick);
             let target = if muted { 0. } else { 1. };
@@ -714,7 +720,9 @@ impl Track {
                 channel[..block.frames].fill(0.);
             }
         }
-        if self.monitor.active() {
+        // The monitor can finish fading within this block.
+        self.monitoring_block = self.monitor.active();
+        if self.monitoring_block {
             let punch = track.punch.filter(|_| {
                 block.from.is_some() && self.monitor.selection.is_some_and(|s| s.stopped_only)
             });
@@ -1058,6 +1066,13 @@ impl Track {
 
     pub fn finish(&mut self, automation: &Automation) {
         let n = automation.frames;
+        if let Some(delay) = &mut self.detector_delay {
+            delay.store(
+                self.needs_history,
+                &self.signal[0][..n],
+                &self.signal[1][..n],
+            );
+        }
         if self.carries_input {
             if self.before_inserts.is_none() {
                 for (out, signal) in self.monitored.iter_mut().zip(&*self.signal) {
@@ -1077,7 +1092,7 @@ impl Track {
                 }
             }
         }
-        if self.needs_history && self.monitor.active() {
+        let kept = if self.needs_history && self.monitoring_block {
             // The input has been heard by the time that this comes back, so only
             // the regions are kept. After inserts the two are one sound.
             let is_clean = !self.slots.iter().any(Slot::is_active);
@@ -1088,12 +1103,11 @@ impl Track {
                     *kept = if is_clean { all - input } else { all * gain };
                 }
             }
-        }
-        let kept = match self.monitor.active() {
-            true => &self.dry,
-            false => &self.signal,
+            &self.dry
+        } else {
+            &self.signal
         };
-        self.delay
+        self.mix_delay
             .store(self.needs_history, &kept[0][..n], &kept[1][..n]);
         // Reuse the output samples when they are exactly what the strip
         // meter needs. Rerouting and compensation must not move the meter.
@@ -1178,7 +1192,7 @@ impl Track {
         let [left, right] = &mut **buffer;
         let (left, right) = (&mut left[..frames], &mut right[..frames]);
         if delayed {
-            self.delay.tap(route.delay, old, left, right);
+            self.mix_delay.tap(route.delay, old, left, right, None);
         }
         route.last = [left[frames - 1], right[frames - 1]];
         route.level.apply(
