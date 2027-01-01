@@ -21,6 +21,7 @@ use crate::project_folder::{FolderError, Local, LogState, Logged, ProjectFolder,
 mod frozen;
 mod landing;
 mod others;
+mod outgoing_tempo;
 mod settling;
 
 pub use landing::Landed;
@@ -140,6 +141,7 @@ pub struct Editor {
     pub(crate) gesture: Option<crate::project::mixing::GroupGesture>,
     dirty: Dirty,
     outgoing: Vec<Change>,
+    outgoing_tempo: Option<outgoing_tempo::CheckedTempo>,
     seen: u64,
     /// The same on the server before. The new one gives the changes the same numbers again,
     /// see [`Self::unsent`], but that takes a while.
@@ -593,6 +595,7 @@ impl Editor {
             gesture: None,
             dirty: Dirty::default(),
             outgoing: Vec::new(),
+            outgoing_tempo: None,
             seen: 0,
             former_seen: 0,
             has_left_server: false,
@@ -1176,6 +1179,7 @@ impl Editor {
 
     fn forget_numbers(&mut self) {
         self.outgoing.clear();
+        self.outgoing_tempo = None;
         self.history.forget_numbers();
         self.alternatives.forget_numbers();
         self.former_seen = self.knows_until();
@@ -1229,6 +1233,13 @@ impl Editor {
         // A take of nothing holds back what was there before it, also what the disk has refused.
         let place = place.filter(|_| self.is_written());
         self.outgoing.drain(..place.unwrap_or(0)).collect()
+    }
+
+    /// The same including this edit, for a start that needs the held tempo.
+    pub fn take_outgoing_through(&mut self, change: ChangeId) -> Vec<Change> {
+        let place = self.outgoing.iter().position(|it| it.id == change);
+        let count = place.filter(|_| self.is_written()).map_or(0, |it| it + 1);
+        self.outgoing.drain(..count).collect()
     }
 
     /// Whether all changes are in the log. If the disk has refused some, they are only here.

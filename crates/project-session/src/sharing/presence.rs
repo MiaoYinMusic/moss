@@ -263,6 +263,13 @@ impl People {
         self.followers(here).next().is_some()
     }
 
+    /// Somebody else is on Together, even if the room is stopped.
+    pub fn has_listener(&self, here: ChangeId) -> bool {
+        self.others
+            .values()
+            .any(|other| other.status.is_following && other.status.place().alternative == here)
+    }
+
     /// Whoever has just lost the line may play on, and hears what the room says once they return.
     pub fn may_be_playing(&self, here: ChangeId, now: Instant) -> bool {
         !self.is_known

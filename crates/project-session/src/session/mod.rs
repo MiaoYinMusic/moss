@@ -2139,7 +2139,7 @@ impl Session {
 
         // Somebody else may stop the room.
         self.recording.hear(core);
-        self.sharing.receive(core);
+        let room_starts = self.sharing.receive(core);
         let mut notices = CrossingNotices::default();
         self.settle_crossings(&mut notices);
         self.settle_elsewhere(&mut notices);
@@ -2199,14 +2199,18 @@ impl Session {
 
         let is_shared = self.sharing.is_shared();
         self.recording.look_at_copies(core, is_shared);
-        if self.sharing.begins_in_new_tempo(dirty.time) {
-            self.recording.hold_back_no_longer();
-        }
-        let changes = match self.recording.held_back(core) {
+        let mut changes = match self.recording.held_back(core) {
             Some(edit) => core.editor.take_outgoing_before(edit),
             None => core.editor.take_outgoing(),
         };
-        self.sharing.look_at_time(core, dirty.time);
+        let mut tempo = core.editor.outgoing_tempo();
+        if let Some(through) = tempo
+            && self.sharing.begins_with_listeners(core, room_starts)
+        {
+            changes.extend(self.recording.release_through(core, through));
+            tempo = None;
+        }
+        self.sharing.look_at_time(core, tempo, dirty.time);
         let missing = self.sounds.missing();
         self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);

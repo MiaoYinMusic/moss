@@ -433,8 +433,8 @@ impl Sharing {
 
     /// First in each tick: changes of others go into `core.editor`, files that have
     /// arrived into `core.store`. Both can be in there when this returns. In the
-    /// room, the transport follows.
-    pub fn receive(&mut self, core: &mut Core) {
+    /// room, the transport follows. Returns whether it had a start scheduled this tick.
+    pub fn receive(&mut self, core: &mut Core) -> bool {
         self.new_listing(core);
         self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
@@ -448,7 +448,8 @@ impl Sharing {
                         Address::Local(_) => LOCAL_START_FAILED.into(),
                         Address::Tls { .. } => invite.address.unreachable(),
                     };
-                    return self.creation_failed(core, reason);
+                    self.creation_failed(core, reason);
+                    return false;
                 }
             },
             (Some(client), _, _) => client.poll(),
@@ -465,7 +466,7 @@ impl Sharing {
             self.room.decide(core, client, others);
         }
         let can_tell_tempo = self.is_connected() && core.editor.has_joined();
-        self.room.tick(core, self.client.as_ref(), can_tell_tempo);
+        self.room.tick(core, self.client.as_ref(), can_tell_tempo)
     }
 
     /// Dates edits by the client's last measurement, which follows changes to the clock.
@@ -1649,26 +1650,22 @@ impl Sharing {
         self.room.seek(core, client, others_may_play, tick)
     }
 
-    /// Whether somebody begins to play in a tempo that the others do not have yet. They cannot
-    /// begin without it. `is_new` is as in [`Self::look_at_time`].
-    pub fn begins_in_new_tempo(&self, is_new: bool) -> bool {
-        (is_new || self.room.waits_for.is_some()) && self.room.begins()
+    /// A start can need the held tempo as soon as it is requested or when the room receives it.
+    pub fn begins_with_listeners(&self, core: &Core, starts: bool) -> bool {
+        self.is_connected()
+            && self.room.is_following()
+            && (starts || self.room.begins())
+            && core.editor.is_written()
+            && self.people.has_listener(core.editor.alternative())
     }
 
     /// Call it in each tick, when the edits that go to the others now are out of the editor.
-    /// `is_new` says that the tempo may be another one. The room hears of it only together with
-    /// the edit: if the others counted on with the old one, one of them would take the lead.
-    pub fn look_at_time(&mut self, core: &mut Core, is_new: bool) {
-        let held = core.editor.outgoing();
-        let waits_for = &mut self.room.waits_for;
-        if is_new {
-            *waits_for = held.last().map(|edit| edit.id);
-        } else if waits_for.is_none_or(|edit| held.iter().any(|it| it.id == edit)) {
-            return;
-        } else {
-            *waits_for = None;
+    /// The room hears of the new tempo only together with the edit.
+    pub fn look_at_time(&mut self, core: &mut Core, held: Option<ChangeId>, time_changed: bool) {
+        let before = std::mem::replace(&mut self.room.waits_for, held);
+        if before != held || time_changed {
+            self.song_changed(core);
         }
-        self.song_changed(core);
     }
 
     /// The tempo or the cycle are different, so that the position in the room is

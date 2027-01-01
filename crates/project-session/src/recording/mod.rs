@@ -47,8 +47,8 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project, Ticks,
-    TrackId, TrackKind, UndoScope, project_file,
+    Change, ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project,
+    Ticks, TrackId, TrackKind, UndoScope, project_file,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview, TestedInput};
@@ -259,9 +259,9 @@ impl Recording {
         self.copies.held_back(core)
     }
 
-    /// See [`SafetyCopies::hold_back_no_longer`].
-    pub fn hold_back_no_longer(&mut self) {
-        self.copies.hold_back_no_longer();
+    /// See [`SafetyCopies::release_through`].
+    pub fn release_through(&mut self, core: &mut Core, tempo: ChangeId) -> Vec<Change> {
+        self.copies.release_through(core, tempo)
     }
 
     /// Takes what was played since the last tick, updates the preview, and puts

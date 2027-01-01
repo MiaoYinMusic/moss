@@ -1,7 +1,7 @@
 //! The safety copy of a take goes when the disk has confirmed that the take is in the song. On a
 //! disk that only supports ordinary sync, a power cut can still take what is in the disk's cache.
 //! In a shared song, all other edits also wait for the disk before the others get them. They wait
-//! up to two seconds, or until somebody begins to play in a new tempo.
+//! up to two seconds. A shared start can send edits through the tempo edit a listener needs.
 //!
 //! A thread waits for that, and about once a second also for the copies of a recording that runs.
 //! What is written to that disk meanwhile waits, too, for the rest of it, also an edit or Stop:
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use moss_audio_engine::host_time_from_nanos;
 use moss_media_files::{MediaError, Store};
-use moss_project_model::{ChangeId, EditError, FileHash, Flush, ProjectFolder, project_file};
+use moss_project_model::{Change, ChangeId, EditError, FileHash, Flush, ProjectFolder, project_file};
 
 use super::audio_take;
 use crate::SessionError;
@@ -228,7 +228,7 @@ impl SafetyCopies {
     /// Remembers how long the new edits wait. Says it if nobody will find them.
     fn look_for_edits(&mut self, core: &mut Core) {
         let edits = core.editor.outgoing();
-        let seen = |edit: &moss_project_model::Change| Some(edit.id) == self.newest;
+        let seen = |edit: &Change| Some(edit.id) == self.newest;
         let new = edits.iter().rposition(seen).map_or(0, |place| place + 1);
         let new = edits.get(new);
         if let Some(new) = new {
@@ -278,9 +278,30 @@ impl SafetyCopies {
         waiting.find(|(_, until)| now < *until).map(|it| it.0)
     }
 
-    /// The others need what is there now at once, as if the disk had taken too long.
-    pub fn hold_back_no_longer(&mut self) {
-        self.waiting.iter_mut().for_each(|(_, until)| *until = 0);
+    /// After the normal send, make the tempo available without releasing the rest of its batch.
+    pub fn release_through(&mut self, core: &mut Core, tempo: ChangeId) -> Vec<Change> {
+        let sent = core.editor.take_outgoing_through(tempo);
+        let next = core.editor.outgoing().first().map(|edit| edit.id);
+        let now = core.engine.host_time();
+        // A flush counts batches, so keep their entries until it answers.
+        let mut waiting = self.waiting.iter_mut().filter(|it| now < it.1).peekable();
+        let mut batch: Option<&mut (ChangeId, u64)> = None;
+        for edit in &sent {
+            if waiting.peek().is_some_and(|it| it.0 == edit.id) {
+                if let Some((_, until)) = batch.take() {
+                    *until = 0;
+                }
+                batch = waiting.next();
+            }
+        }
+        if let Some((first, until)) = batch {
+            if let Some(next) = next.filter(|next| waiting.peek().is_none_or(|it| it.0 != *next)) {
+                *first = next;
+            } else {
+                *until = 0;
+            }
+        }
+        sent
     }
 
     pub fn is_flushing(&self) -> bool {

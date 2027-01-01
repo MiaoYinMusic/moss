@@ -493,8 +493,8 @@ impl SharedPlayback {
     }
 
     /// In every tick, also without a connection: the clock goes on, and nobody has
-    /// pressed stop.
-    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, can_tell_tempo: bool) {
+    /// pressed stop. Report a shared start even if this tick plays it already.
+    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, can_tell_tempo: bool) -> bool {
         if self
             .pending
             .as_ref()
@@ -506,21 +506,23 @@ impl SharedPlayback {
             if let Some(start) = self.start.take().filter(|start| !start.plays_on) {
                 core.play_from(start.tick);
             }
-            return;
+            return false;
         };
         if let Some(command) = self.waiting_for_clock {
             if !client.knows_time() {
-                return;
+                return false;
             }
             self.handle(core, client, command);
         }
         // Also covers leaving to record, waiting and a replacement client.
         client.set_in_room(self.needs_priority());
+        let starts = self.start.is_some_and(|start| !start.is_correction);
         self.tick_at(
             core,
             client.server_time_us(),
             can_tell_tempo.then_some(client),
         );
+        starts
     }
 
     fn tick_at(&mut self, core: &mut Core, now: i64, tempo_client: Option<&Client>) {
