@@ -179,6 +179,49 @@ fn a_wav_export_uses_an_ordinary_flush_when_needed() {
     assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
 }
 
+#[test]
+fn wav_progress_keeps_dither_and_cancellation_keeps_the_old_file() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.wav");
+    let samples = [1.0 / 65_536.0; 2].repeat(50_003);
+    let format = Format::Pcm16;
+    let clipped = write_wav(&path, &samples, RATE, 2, format).unwrap();
+    let before = fs::read(&path).unwrap();
+    let data = &before[44..];
+    let chunk_bytes = 32_768 * 2;
+    assert_ne!(data[..chunk_bytes], data[chunk_bytes..2 * chunk_bytes]);
+    let mut progress = Vec::new();
+    assert_eq!(
+        write_wav_with_progress(&path, &samples, RATE, 2, format, None, |fraction| {
+            progress.push(fraction);
+            true
+        })
+        .unwrap(),
+        clipped
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(progress.is_sorted());
+    assert!(progress.iter().any(|&f| 0.0 < f && f < 1.0));
+
+    let mut stopped = 0.0;
+    let result = write_wav_with_progress(&path, &samples, RATE, 2, format, None, |f| {
+        stopped = f;
+        f < 0.5
+    });
+    assert!(matches!(result, Err(MediaError::Cancelled)));
+    assert!((0.5..1.0).contains(&stopped));
+    assert!(matches!(
+        write_wav_with_progress(&path, &[], RATE, 2, format, None, |_| false),
+        Err(MediaError::Cancelled)
+    ));
+    assert!(matches!(
+        write_wav_with_progress(&path, &[0.25, -0.25], RATE, 2, format, None, |f| f == 0.0),
+        Err(MediaError::Cancelled)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_midi_export_uses_an_ordinary_flush_when_needed() {

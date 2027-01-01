@@ -69,7 +69,7 @@ pub(crate) use preview::Preview;
 
 use crate::playback_plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
-use crate::{Job, SAMPLE_RATE, SessionError};
+use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 use audio_cache::Files;
 use controls::Import;
 use export::bounce::Bouncing;
@@ -325,7 +325,11 @@ impl Sounds {
     /// Says when a progress display has to be drawn again.
     fn tell_jobs(&mut self, core: &mut Core) {
         let mut jobs = self.jobs(core.editor.project());
-        for fraction in jobs.iter_mut().filter_map(|job| job.fraction.as_mut()) {
+        for fraction in jobs
+            .iter_mut()
+            .filter(|job| job.kind != JobKind::Bouncing)
+            .filter_map(|job| job.fraction.as_mut())
+        {
             *fraction = (*fraction * 100.0).round();
         }
         if jobs != self.shown {

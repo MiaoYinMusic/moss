@@ -167,11 +167,13 @@ pub fn render_offline_with(
     // The first block tells the latency. The sound is that much later.
     let mut is_cancelled = false;
     let mut rendered = 0;
+    let tail_frames = (LONGEST_TAIL_SECONDS * sample_rate) as usize;
+    let work = played.saturating_add(tail_frames).max(1) as f64;
     while rendered < played && !is_cancelled {
         let frames = (played - rendered).min(MAX_BLOCK);
         job.render(frames)?;
         rendered += frames;
-        is_cancelled = !progress(rendered as f32 / length as f32);
+        is_cancelled = !progress((rendered as f64 / work) as f32);
     }
     let latency = job.renderer.latency();
     let mut patience = SILENCE_SECONDS;
@@ -181,7 +183,9 @@ pub fn render_offline_with(
         Tail::Playing { may_return: true } => patience = f64::INFINITY,
     }
     if !is_cancelled {
-        is_cancelled = !job.render_tail(latency + length, patience, &mut progress)?;
+        let before_tail = played as f64 / work;
+        let report_tail = |part| progress((before_tail + (1.0 - before_tail) * part) as f32);
+        is_cancelled = !job.render_tail(latency + length, patience, report_tail)?;
     }
     job.samples.drain(..(2 * latency).min(job.samples.len()));
 
@@ -194,6 +198,9 @@ pub fn render_offline_with(
     let mut retired = job.renderer.into_processors();
     while let Ok(garbage) = garbage.pop() {
         retired.extend(garbage.into_processors());
+    }
+    if !is_cancelled {
+        is_cancelled = !progress(1.0);
     }
     Ok(Rendered {
         tail_start: length.min(job.samples.len() / 2),
@@ -309,12 +316,14 @@ impl Job {
         &mut self,
         end: usize,
         patience: f64,
-        progress: &mut impl FnMut(f32) -> bool,
+        mut progress: impl FnMut(f64) -> bool,
     ) -> Result<bool, TryReserveError> {
         let frames_of = |seconds: f64| (seconds * self.sample_rate) as usize;
         let patience = frames_of(patience);
         let longest = end.saturating_add(frames_of(LONGEST_TAIL_SECONDS));
         let fade = frames_of(FADE_SECONDS);
+        let start = self.samples.len() / 2;
+        let work = longest.saturating_sub(start).max(1) as f64;
         // The frame after the last loud one.
         let mut audible = end;
         let mut quiet_from = end;
@@ -336,7 +345,8 @@ impl Job {
                 self.samples.truncate(2 * audible);
                 return Ok(true);
             }
-            if !progress(1.0) {
+            let done = (self.samples.len() / 2 - start) as f64;
+            if !progress(done / work) {
                 return Ok(false);
             }
         }
@@ -965,6 +975,21 @@ mod tests {
     fn a_render_whose_buffer_cannot_be_reserved_returns_an_error() {
         let result = render_offline_with(&song(), vec![], 0..BEAT, Tail::Stopped, 0, f64::MAX, go_on);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn render_progress_keeps_moving_in_the_tail() {
+        let mut progress = Vec::new();
+        let rendered = render_offline(&song(), vec![], 0..BEAT, RATE, |done| {
+            progress.push(done);
+            true
+        });
+        let body = rendered.tail_start.div_ceil(MAX_BLOCK);
+        assert!(progress.is_sorted());
+        assert!(progress[body] > progress[body - 1]);
+        assert!(progress[body + 1] > progress[body]);
+        assert!(progress[body + 1] < 1.0);
+        assert_eq!(progress.last(), Some(&1.0));
     }
 
     #[test]

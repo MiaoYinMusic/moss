@@ -263,6 +263,7 @@ A frozen track plays an audio file of its sound in front of the fader. Its plug-
 ## Export and bounce in place
 
 A bounce captures the full mix, including buses, Stereo Out and current solos.
+The control bar shows progress through rendering and writing. For M4A, it also shows progress while Moss reads the file back to check it.
 
 ### Export tracks or regions
 

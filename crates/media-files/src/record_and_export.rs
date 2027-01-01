@@ -205,8 +205,25 @@ pub fn write_wav_with(
     format: Format,
     info: Option<LoopInfo>,
 ) -> Result<usize, MediaError> {
+    write_wav_with_progress(path, samples, sample_rate, channels, format, info, |_| true)
+}
+
+/// Like [`write_wav_with`], with progress while writing samples. Return false to cancel
+/// before replacing the destination.
+pub fn write_wav_with_progress(
+    path: impl AsRef<Path>,
+    samples: &[f32],
+    sample_rate: f64,
+    channels: usize,
+    format: Format,
+    info: Option<LoopInfo>,
+    mut go_on: impl FnMut(f32) -> bool,
+) -> Result<usize, MediaError> {
     check_rate(sample_rate)?;
     validate(samples, channels)?;
+    if !go_on(0.0) {
+        return Err(MediaError::Cancelled);
+    }
     let tag = if format == Format::Float32 { 3_u16 } else { 1 };
     let width = format.wav_width();
     let bad_format = MediaError::Invalid("Choose a whole sample rate and fewer channels for WAV.");
@@ -269,24 +286,32 @@ pub fn write_wav_with(
     out.write_all(&acid)?;
     out.write_all(b"data")?;
     out.write_all(&(data_size as u32).to_le_bytes())?;
+    const CHUNK: usize = 32_768;
+    const BEFORE_PUBLISH: f32 = 1.0 - f32::EPSILON;
     let mut clipped = 0;
-    match format {
-        Format::Float32 => out.write_all(float_bytes(samples))?,
-        Format::Pcm24 => {
-            for &sample in samples {
-                clipped += usize::from(sample.abs() > 1.0);
-                let pcm = (sample * 8_388_608.0).round() as i32;
-                out.write_all(&pcm.clamp(-8_388_608, 8_388_607).to_le_bytes()[..3])?;
-            }
+    let mut noise = Noise(0);
+    for (index, chunk) in samples.chunks(CHUNK).enumerate() {
+        let done = (index * CHUNK) as f32 / samples.len() as f32;
+        if index != 0 && !go_on(done.min(BEFORE_PUBLISH)) {
+            return Err(MediaError::Cancelled);
         }
-        Format::Pcm16 => {
-            let mut noise = Noise(0);
-            for &sample in samples {
-                clipped += usize::from(sample.abs() > 1.0);
-                // Silence stays silent.
-                let noise = if sample == 0.0 { 0.0 } else { noise.next() };
-                let pcm = (f64::from(sample) * 32_768.0 + noise).round() as i32;
-                out.write_all(&pcm.clamp(-32_768, 32_767).to_le_bytes()[..2])?;
+        match format {
+            Format::Float32 => out.write_all(float_bytes(chunk))?,
+            Format::Pcm24 => {
+                for &sample in chunk {
+                    clipped += usize::from(sample.abs() > 1.0);
+                    let pcm = (sample * 8_388_608.0).round() as i32;
+                    out.write_all(&pcm.clamp(-8_388_608, 8_388_607).to_le_bytes()[..3])?;
+                }
+            }
+            Format::Pcm16 => {
+                for &sample in chunk {
+                    clipped += usize::from(sample.abs() > 1.0);
+                    // Silence stays silent.
+                    let noise = if sample == 0.0 { 0.0 } else { noise.next() };
+                    let pcm = (f64::from(sample) * 32_768.0 + noise).round() as i32;
+                    out.write_all(&pcm.clamp(-32_768, 32_767).to_le_bytes()[..2])?;
+                }
             }
         }
     }
@@ -296,6 +321,9 @@ pub fn write_wav_with(
     out.flush()?;
     drop(out);
     file_sync::sync(&temp.file)?;
+    if !go_on(BEFORE_PUBLISH) {
+        return Err(MediaError::Cancelled);
+    }
     temp.publish(path)?;
     Ok(clipped)
 }

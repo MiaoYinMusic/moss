@@ -288,6 +288,8 @@ A worker measures the in-memory render in blocks without writing a temporary fil
 
   Every render runs at 48 kHz. For a bounce or an export, the worker then measures loudness, converts to 44.1 kHz if chosen, normalizes and writes the file. The filter of [resample.rs](../../../crates/media-files/src/resample.rs) keeps everything up to 20 kHz and leaves less than -100 dB of what does not fit. True peak belongs to what is written, so Moss reads an M4A file back for it. `BounceResult::levels` has both numbers for each file.
 
+  For a mix bounce, the worker estimates the time of its current pass from the samples processed so far. The control bar advances within each pass. The bounce completes when the checked file is in place.
+
   With a project window open, `Workspace::tick` collects the results. Other callers in the same session cannot collect them again.
 
 **A file uses several cores.** For a bounce, an export, a bounce in place, a measurement of the mix or a freeze, threads help the one that renders: one less than the computer has cores, at most seven, and fewer than there are strips. In each block they share all strips whose inputs are complete and where one of Moss’s own devices is next. The [helpers](../../../crates/audio-engine/src/renderer/helpers.rs) and the rendering thread take one strip after the other, beginning with the one that took longest in the block before, and play its own devices up to the next plug-in or the end of the strip. Everything that touches more than one strip, such as sums, sends and side chains, stays on the rendering thread, in the order of the tracks. So the number of threads changes no sample.
