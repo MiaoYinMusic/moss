@@ -307,6 +307,32 @@ fn the_highest_are_not_those_of_a_playback_that_the_window_missed() {
     let [input, output] = own.readings.high.unwrap();
     assert!((db(input) + 20.).abs() < 0.1, "{}", db(input));
     assert!((db(output) + 32.).abs() < 0.1, "{}", db(output));
+
+    // Made anew, it counts from 0 again, as the window does then.
+    let mut bench = self::bench(&[]);
+    bench.play(4096, &tone(-30.), None);
+    bench.tell(|news| {
+        let made_anew = MadeAnew(news.ask);
+        own.hear(
+            &News {
+                ask: &made_anew,
+                ..*news
+            },
+            Open::default(),
+        )
+    });
+    let [input, _] = own.readings.high.unwrap();
+    assert!((db(input) + 30.).abs() < 0.1, "{}", db(input));
+}
+
+/// Answers as the song does when the device counts from 0 again.
+struct MadeAnew<'a>(&'a dyn Ask);
+
+impl Ask for MadeAnew<'_> {
+    fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        *seen = 0;
+        self.0.slices(seen)
+    }
 }
 
 /// From each place, all the way out and all the way in, and further than the fan goes.
