@@ -3,7 +3,7 @@
 
 use super::{Frame, heading, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour};
-use crate::effect_panel::family::live::{Picture, Shown};
+use crate::effect_panel::family::live::{self, Picture, Shown};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Panel, Pos, Rect};
 use crate::piano_roll::key_name;
@@ -21,6 +21,8 @@ use std::rc::Rc;
 
 const EDGE: u32 = 0xe8eaea;
 const OUTLINE: u32 = 0x3a3f41;
+/// On a bright key.
+const DARK: u32 = 0x101213;
 const PALE: u32 = 0xc1f49a;
 const STRIP_HEIGHT: f32 = 24.;
 /// So much lower lies a key that is pressed.
@@ -97,7 +99,7 @@ impl Keys {
         let mut shapes = Vec::new();
         for (sharps, default) in [(false, [0x5d6365, 0x484d4f]), (true, [0x1b1d1e, 0x101213])] {
             let mut faces = Vec::new();
-            let [mut outlines, mut edges, mut dots] = [const { None }; 3];
+            let [mut outlines, mut edges, mut dots, mut dark] = [const { None }; 4];
             for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
                 let look = marks.lit.iter().find(|(lit, _)| *lit == key);
                 let look = look.map(|&(_, look)| look);
@@ -120,23 +122,40 @@ impl Keys {
                 }
                 if marks.edges.contains(&key) {
                     let edges = edges.get_or_insert_with(PathBuilder::fill);
-                    for inset in [0., 1.25] {
-                        let corners = self.corners(b, key, rect, px(inset));
-                        edges.add_polygon(&corners, true);
-                    }
+                    self.outline(edges, b, key, px(1.25));
                 }
                 if marks.dots.contains(&key) {
-                    dot(dots.get_or_insert_with(PathBuilder::fill), rect);
+                    let dots = match look {
+                        Some(Look::Pressed | Look::Sounds) => &mut dark,
+                        _ => &mut dots,
+                    };
+                    let dots = dots.get_or_insert_with(PathBuilder::fill);
+                    circle_contour(dots, dot_place(key, rect), px(2.));
                 }
             }
             shapes.extend(fills(faces, on));
             shapes.extend(
-                [(outlines, OUTLINE), (edges, PALE), (dots, EDGE)]
-                    .into_iter()
-                    .filter_map(|(path, color)| filled(path?, [color; 2], on)),
+                [
+                    (outlines, OUTLINE),
+                    (edges, PALE),
+                    (dots, EDGE),
+                    (dark, DARK),
+                ]
+                .into_iter()
+                .filter_map(|(path, color)| filled(path?, [color; 2], on)),
             );
         }
         shapes
+    }
+
+    /// A line along the edge of what one sees of this key.
+    fn outline(self, path: &mut PathBuilder, b: Rect, key: u8, width: Pixels) {
+        let Some(rect) = self.place(b, key) else {
+            return;
+        };
+        for inset in [px(0.), width] {
+            path.add_polygon(&self.corners(b, key, rect, inset), true);
+        }
     }
 
     /// The outline of what one sees of a key, `inset` inside of it. The sharps lie on the naturals.
@@ -177,13 +196,7 @@ impl Keys {
                 let colors = color.map_or(default, |&(_, color)| [color; 2]);
                 face(&mut faces, rect, colors);
                 if dots.contains(&key) {
-                    let up = match (sharps, key % 12) {
-                        (true, _) => 8.,
-                        // Above its name.
-                        (_, 0) => 21.,
-                        _ => 10.,
-                    };
-                    let middle = point(rect.center().x, rect.bottom() - px(up));
+                    let middle = dot_place(key, rect);
                     for (path, radius) in [(&mut edges, 3.75), (&mut middles, 2.25)] {
                         let path = path.get_or_insert_with(PathBuilder::fill);
                         circle_contour(path, middle, px(radius));
@@ -203,21 +216,24 @@ impl Keys {
 
     /// The name of each C, at the foot of its key on a wide keyboard at this place.
     pub fn names(self, at: Frame) -> Vec<(Frame, Div)> {
-        let b = Rect::new(point(px(at.0), px(at.1)), size(px(at.2), px(at.3)));
-        let name = |(key, _, rect): (u8, bool, Rect)| {
-            let [x, foot, wide] = [rect.left(), rect.bottom(), rect.size.width].map(f32::from);
-            let text = div()
-                .size_full()
-                .text_center()
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0x29302e))
-                .debug_selector(move || format!("key-name-{key}"))
-                .child(key_name(key));
-            ((x, foot - 17., wide, 16.), text)
-        };
-        let all = self.places(b).filter(|(key, ..)| key % 12 == 0);
-        all.map(name).collect()
+        let all = self.places(live::bounds(at));
+        let all = all.filter(|(key, ..)| key % 12 == 0);
+        all.map(|(key, _, rect)| name_on(key, rect, 0., 0x29302e))
+            .collect()
+    }
+
+    /// The same on a dark keyboard, where those that are `bright` have a name as well. Below C0 a
+    /// name is wider than its key, and there is none beside another.
+    pub fn names_on_dark(self, at: Frame, bright: &[u8]) -> Vec<(Frame, Div)> {
+        let all = self.places(live::bounds(at));
+        let names = all.filter_map(|(key, sharp, rect)| {
+            let is_bright = bright.contains(&key);
+            let has_room = !sharp && (key % 12 == 0 || is_bright && key >= 24);
+            let ink = if is_bright { DARK } else { look::INK };
+            // One with an octave below 0 is a little wider than a narrow key.
+            has_room.then(|| name_on(key, rect, 4., ink))
+        });
+        names.collect()
     }
 
     pub fn at(self, b: Rect, at: Pos) -> Option<(u8, f32)> {
@@ -366,8 +382,8 @@ impl RenderOnce for Touch {
             place.set(b);
             let mut path = PathBuilder::fill();
             for (key, width) in edges {
-                if let Some(rect) = key.and_then(|key| keys.place(b, key)) {
-                    edge(&mut path, rect, px(width));
+                if let Some(key) = key {
+                    keys.outline(&mut path, b, key, px(width));
                 }
             }
             if let Some((path, color)) = filled(path, [EDGE; 2], true) {
@@ -415,10 +431,32 @@ fn edge(path: &mut PathBuilder, b: Rect, width: Pixels) {
     }
 }
 
-fn dot(path: &mut PathBuilder, b: Rect) {
-    let radius = px(1.5).min(b.size.width * 0.4).min(b.size.height * 0.2);
-    let middle = point(b.center().x, b.top() + b.size.height * 0.75);
-    circle_contour(path, middle, radius);
+/// The middle of the dot on a key.
+fn dot_place(key: u8, b: Rect) -> Pos {
+    let up = match (sharp(key), key % 12) {
+        (true, _) => 8.,
+        // Above its name.
+        (_, 0) => 21.,
+        _ => 10.,
+    };
+    point(b.center().x, b.bottom() - px(up))
+}
+
+/// The name of a key at its foot, in this color. It can be so much wider on each side.
+fn name_on(key: u8, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
+    let [x, foot, wide] = [rect.left(), rect.bottom(), rect.size.width].map(f32::from);
+    let text = div()
+        .size_full()
+        .flex()
+        .justify_center()
+        .whitespace_nowrap()
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(ink))
+        .debug_selector(move || format!("key-name-{key}"))
+        .child(key_name(key));
+    ((x - beside, foot - 17., wide + 2. * beside, 16.), text)
 }
 
 fn face(faces: &mut Vec<([u32; 2], PathBuilder)>, rect: Rect, colors: [u32; 2]) {
@@ -459,8 +497,10 @@ fn filled(path: PathBuilder, colors: [u32; 2], on: bool) -> Option<Shape> {
     Some((path, fill))
 }
 
+/// The two ends of a range on a keyboard at this place. `key` names them in the window.
 pub(in crate::effect_panel) fn range_grips(
     params: &Parameters,
+    key: &'static str,
     at: Frame,
     keys: Keys,
     ids: [u16; 2],
@@ -477,7 +517,7 @@ pub(in crate::effect_panel) fn range_grips(
         let x = rect?.center().x;
         // The two pictures meet at the middle, with room to press the center of each.
         let at = point(x, px(height * 0.5 + if close { offset } else { 0. }));
-        let grip = Pull::to(format!("range-grip-{id}"), vec![id], at, move |at| {
+        let grip = Pull::to(format!("{key}-{id}"), vec![id], at, move |at| {
             keys.places(b)
                 .min_by_key(|&(_, _, rect)| (rect.center().x - at.x).abs())
                 .map(|(key, _, _)| (id, f64::from(key)))
@@ -527,7 +567,7 @@ pub(in crate::effect_panel) fn range_card(
     div()
         .child(card)
         .children(has_none.then(|| pass_through(strip, low, high)))
-        .child(range_grips(params, strip, ALL, ids))
+        .child(range_grips(params, "range-grip", strip, ALL, ids))
 }
 
 /// No key is inside, so the device does nothing. It stands where the two grips leave most room.
@@ -795,6 +835,23 @@ mod tests {
         // The dot of a root and its edge are two shapes more.
         let shapes = |dots: &[u8]| keys.wide(b, &[], dots, true).len();
         assert_eq!([&[][..], &[53], &[48, 54]].map(shapes), [2, 4, 6]);
+    }
+
+    #[test]
+    fn a_dark_keyboard_names_each_c_and_the_bright_naturals() {
+        let keys = Keys { from: 0, count: 49 };
+        let at = (24., 225., 551., 66.);
+        let named = |bright: &[u8]| {
+            let key = |((x, y, w, h), _): (Frame, Div)| {
+                let middle = point(px(x + w / 2.), px(y + h / 2.));
+                keys.at(live::bounds(at), middle).expect("on a key").0
+            };
+            let names = keys.names_on_dark(at, bright).into_iter();
+            names.map(key).collect::<Vec<_>>()
+        };
+        assert_eq!(named(&[]), [0, 12, 24, 36, 48]);
+        // A sharp is too narrow, and D−1 has no room beside C−1.
+        assert_eq!(named(&[14, 37, 38, 48]), [0, 12, 24, 36, 38, 48]);
     }
 
     #[test]
