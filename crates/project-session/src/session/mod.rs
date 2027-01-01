@@ -87,6 +87,8 @@ pub struct Session {
 struct SavingProject {
     project: ProjectCopy,
     source: Option<PathBuf>,
+    /// Also of a song that was never saved: its frozen tracks are there, too.
+    place: Option<PathBuf>,
     path: PathBuf,
     alternatives: Vec<ChangeId>,
     recovery: RecoveryCopy,
@@ -158,7 +160,7 @@ impl SavingProject {
             Ok((store, recovery))
         })?;
         let freeze_error = self
-            .source
+            .place
             .as_ref()
             .and_then(|from| freeze::copy_all(from, &self.path, self.alternatives).err());
         let first_save = if let Some(from) = self.temporary.as_ref().filter(|_| self.background) {
@@ -762,6 +764,7 @@ impl Session {
         // If this fails, a take that the disk has refused must still wait here.
         self.core.editor.write_waiting();
         let source = self.path();
+        let place = self.core.place().map(Path::to_owned);
         let temporary = self
             .core
             .temporary
@@ -770,7 +773,7 @@ impl Session {
         let alternatives: Vec<_> = self.alternatives().into_iter().map(|it| it.id).collect();
         let media = if background {
             let files = self.core.editor.folder().map(ProjectFolder::files);
-            let freeze = source.iter().flat_map(|from| {
+            let freeze = place.iter().flat_map(|from| {
                 alternatives
                     .iter()
                     .map(move |&id| freeze::folder_in(from, id))
@@ -788,6 +791,7 @@ impl Session {
         Ok(SavingProject {
             project: editor.prepare_copy(path)?,
             source,
+            place,
             path: path.to_owned(),
             alternatives,
             recovery: self.recording.recovery_copy(),
