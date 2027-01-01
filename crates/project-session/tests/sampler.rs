@@ -139,8 +139,23 @@ fn mapping_by_pitch_skips_a_damaged_sample() {
     load(&mut rig, SampleTarget::New, &paths);
     let (track, slot) = sampler(&rig).unwrap();
     play_notes(&mut rig, track, 0, BAR);
+    let [low, damaged, high] = [0, 1, 2].map(|i| zones(&rig, slot)[i].1.file);
+    // One more sample is fine, but not the other recording of it, which would get out of tune.
+    let odd = zones(&rig, slot)[1].1;
+    let pair = rig
+        .edit(|e| {
+            let good = Zone {
+                file: low,
+                root: 90,
+                keys: (90, 90),
+                ..odd
+            };
+            let id = e.add_named_zone(slot, good, "Pair")?;
+            e.add_round_robin(id, odd, "Damaged, too")?;
+            Ok(id)
+        })
+        .unwrap();
     let before = zones(&rig, slot);
-    let [low, damaged, high] = [0, 1, 2].map(|i| before[i].1.file);
     rig.close();
     let stored = rig.song().join("files").join(format!("{damaged}.wav"));
     std::fs::write(stored, b"RIFF").unwrap();
@@ -155,6 +170,8 @@ fn mapping_by_pitch_skips_a_damaged_sample() {
     let after = zones(&rig, slot);
     assert_eq!((after[0].1.root, after[0].1.keys), (48, (0, 51)));
     assert_eq!(after[1], before[1]);
+    assert_eq!(after[3], before[3]);
+    assert_eq!(after[3].0, pair);
     assert_eq!((after[2].1.root, after[2].1.keys), (55, (52, 127)));
 }
 

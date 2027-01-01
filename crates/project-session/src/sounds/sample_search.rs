@@ -58,7 +58,8 @@ impl Session {
     }
 
     /// Puts each sample that has a pitch on the key of that pitch. It plays as far as the
-    /// middle between two of them. Unreadable samples and those without a pitch keep their keys.
+    /// middle between two of them. Samples without a pitch keep their keys, and so do those that
+    /// cannot be read or take turns with such a file, which would get out of tune.
     /// Recordings that take turns with one of them get into tune with it.
     pub fn map_by_pitch(
         &self,
@@ -67,7 +68,8 @@ impl Session {
     ) -> Result<SampleSearch, SessionError> {
         let name = |id| self.editor().zone_name(id).unwrap_or("Sample");
         let mut samples = Vec::new();
-        let mut first_unheard = None;
+        let mut unheard = Vec::new();
+        let first = |sound: &Sound| sound.turn_of.unwrap_or(sound.id);
         for sound in self.project().sounds_in_order(slot) {
             if let Some(frames) = self.zone_frames(&sound.zone) {
                 samples.push((sound, frames));
@@ -80,13 +82,14 @@ impl Session {
                     "Wait until “{name}” has loaded."
                 )));
             } else {
-                first_unheard.get_or_insert(sound.id);
+                unheard.push(sound);
             }
         }
+        samples.retain(|(heard, _)| unheard.iter().all(|sound| first(sound) != first(heard)));
         if samples.is_empty()
-            && let Some(id) = first_unheard
+            && let Some(sound) = unheard.first()
         {
-            let name = name(id);
+            let name = name(sound.id);
             return Err(SessionError::say(format!(
                 "No sample could be read. Check “{name}” and try again."
             )));
