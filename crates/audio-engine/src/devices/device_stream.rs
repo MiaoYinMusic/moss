@@ -299,6 +299,15 @@ impl DeviceStream {
         false
     }
 
+    fn is_alive(&self) -> bool {
+        let is_alive = read(
+            self.device,
+            kAudioDevicePropertyDeviceIsAlive,
+            kAudioObjectPropertyScopeGlobal,
+        );
+        is_alive == Some(1_u32)
+    }
+
     fn client(&self) -> *mut c_void {
         Arc::as_ptr(&self.client).cast_mut().cast()
     }
@@ -312,33 +321,29 @@ impl Drop for DeviceStream {
             return;
         }
         let has_ended = self.pause();
-        let is_alive = read(
-            self.device,
-            kAudioDevicePropertyDeviceIsAlive,
-            kAudioObjectPropertyScopeGlobal,
-        );
-        let is_alive = is_alive == Some(1_u32);
+        let mut is_listening = false;
         for (object, address) in self.listened() {
-            if is_alive || object == SYSTEM {
-                // SAFETY: the same as when it was added.
-                unsafe {
+            // SAFETY: the same as when it was added.
+            let is_removed = (object == SYSTEM || self.is_alive())
+                && unsafe {
                     AudioObjectRemovePropertyListener(
                         object,
                         NonNull::from(&address),
                         Some(on_change),
                         self.client(),
                     )
-                };
-            }
+                } == 0;
+            is_listening |= !is_removed;
         }
-        if !has_ended || !is_alive {
+        // It can be pulled out at any time, so the answer must be new.
+        if !has_ended || !self.is_alive() {
             // The callback is gone with the device. To remove it nevertheless makes macOS ask for
             // access to the system audio, and this thread waits for the answer.
             return;
         }
-        // SAFETY: Core Audio has no pointer to `client` afterwards.
+        // SAFETY: if both are true, Core Audio has no pointer to `client` any more.
         unsafe {
-            if AudioDeviceDestroyIOProcID(self.device, self.callback) == 0 {
+            if AudioDeviceDestroyIOProcID(self.device, self.callback) == 0 && !is_listening {
                 ManuallyDrop::drop(&mut self.client);
             }
         }
