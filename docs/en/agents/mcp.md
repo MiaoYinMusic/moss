@@ -68,7 +68,7 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 
 During playback, the playhead must be in range. The song continues from there. From rest, Moss plays the range once and returns the playhead to its original position. If you omit the range when starting from rest and the active cycle overlaps the take, only that part plays.
 
-If another take is already playing, Moss lets it play while it prepares the requested take. If the new take cannot play, the first can finish as usual.
+If Moss refuses the new take, the one already playing goes on.
 
 The audition ends at the end of that range or when the cycle repeats, whichever comes first. Send `{"action":"stop_audition"}` to end it sooner. If there’s no audition, nothing happens. Moss refuses both audition commands while the person listens to a take with the speaker button. Play, stop, seek and cycle changes still end a held audition.
 

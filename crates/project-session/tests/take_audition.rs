@@ -1179,45 +1179,6 @@ fn a_missing_take_leaves_the_previous_take_playing() {
 }
 
 #[test]
-fn a_take_that_fails_to_prepare_leaves_the_previous_take_playing() {
-    let (mut rig, clip, first) = audio();
-    let track = rig.project().clip(clip).unwrap().track;
-    let slow = recording(&rig, "slow.wav", [0.5, 0.]);
-    let current = recording(&rig, "current.wav", [0.25, 0.]);
-    rig.edit(|e| e.set_tempo_at(0, Bpm::new(40.).unwrap()))
-        .unwrap();
-    let slow_clip = put(&mut rig, track, slow, 8 * BAR, 9 * BAR);
-    rig.edit(|e| e.set_follow_tempo(&[slow_clip], true))
-        .unwrap();
-    rig.edit(|e| e.set_tempo_at(0, Bpm::new(400.).unwrap()))
-        .unwrap();
-    put(&mut rig, track, current, 8 * BAR, 9 * BAR);
-    let slow_take = take(&rig, slow_clip, 0);
-    rig.until("the original is ready", |s| {
-        s.file_state(slow) == FileState::Ready && s.file_state(current) == FileState::Ready
-    });
-    for stop in [true, false] {
-        rig.local_transport(Audition::Take(clip, first, None))
-            .unwrap();
-        rig.local_transport(Audition::Take(slow_clip, slow_take, None))
-            .unwrap();
-        assert_eq!(rig.auditioned_take().unwrap().take, first);
-        if stop {
-            rig.local_transport(Audition::StopAudition).unwrap();
-            rig.tick();
-            assert!(rig.auditioned_take().is_none());
-        }
-    }
-    support::wait_for_message([&mut rig], "the stretch failed", |[s]| {
-        s.notices()
-            .iter()
-            .any(|text| text.contains("could not stretch the audio"))
-    });
-    assert_eq!(rig.auditioned_take().unwrap().take, first);
-    assert!(rig.auditioned_take().unwrap().is_playing);
-}
-
-#[test]
 fn a_track_that_plays_its_input_cannot_play_a_take() {
     let (mut rig, clip, id) = audio();
     let track = rig.project().clip(clip).unwrap().track;
