@@ -48,6 +48,9 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "chord" => midi::cost::chord(),
         "compressor" => dynamics::cost::compressor(),
         "drums" => drums::cost::drums(),
+        "gain" => dynamics::cost::gain(),
+        "gate" => dynamics::cost::gate(),
+        "limiter" => dynamics::cost::limiter(),
         _ => return None,
     };
     let renderer = gpui_platform::current_headless_renderer();
