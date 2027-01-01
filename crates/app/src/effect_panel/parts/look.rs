@@ -1295,8 +1295,9 @@ pub(in crate::effect_panel) fn first_action(
     cx: &Context<Panel>,
 ) -> Stateful<Div> {
     let name = name.look_up();
-    let face = button(true, false).gap(px(6.)).text_size(px(12.));
-    let face = face.child(icon(sign, 14., rgb(LIT).into())).child(name);
+    let (face, ink) = button_on(panel.data.bypassed, true, false);
+    let face = face.gap(px(6.)).text_size(px(12.));
+    let face = face.child(icon(sign, 14., rgb(ink).into())).child(name);
     let face = named(face, key.into(), name).h(px(28.));
     panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
 }
@@ -1313,7 +1314,8 @@ pub(in crate::effect_panel) fn running(
     let name = name.look_up();
     // Who hears the window must know, too, how far it is.
     let all = format!("{name}, {says}");
-    let face = named(button(true, false).child(says), key.into(), name).h(px(24.));
+    let (face, _) = button_on(panel.data.bypassed, true, false);
+    let face = named(face.child(says), key.into(), name).h(px(24.));
     let face = face.aria_label(all);
     panel.pressed(face, key, cx, move |panel, _, _, cx| end(panel, cx))
 }
@@ -1332,7 +1334,8 @@ pub(in crate::effect_panel) fn message(
         Listening::Heard(n, all) => {
             let says: SharedString = t!("Listening {n} / {all} s", n, all).into();
             let words = div().whitespace_nowrap().child(says.clone());
-            let face = button(true, false).child(words).child(cross(LIT));
+            let (face, ink) = button_on(panel.data.bypassed, true, false);
+            let face = face.child(words).child(cross(ink));
             named(face, key.into(), says).w_auto().h(px(24.))
         }
         Listening::Failed(why) => {
@@ -1393,7 +1396,11 @@ fn button(is_lit: bool, quiet: bool) -> Div {
 /// The same for a number of the device, which has no green while the device is off. Returns the
 /// color of its words, too.
 fn button_of(params: &Parameters, is_lit: bool, quiet: bool) -> (Div, u32) {
-    let is_grey = is_lit && params.is_off();
+    button_on(params.is_off(), is_lit, quiet)
+}
+
+fn button_on(is_off: bool, is_lit: bool, quiet: bool) -> (Div, u32) {
+    let is_grey = is_lit && is_off;
     let ink = match is_grey && !quiet {
         true => GREY,
         false => button_ink(is_lit, quiet),

@@ -948,6 +948,32 @@ fn no_button_is_green_while_the_sampler_is_off(cx: &mut TestAppContext) {
     let mut looks = looks();
     looks.extend(modulation_tests::looks().into_iter().take(1));
     looks.extend(zone_tests::looks());
+    // Without a sample, and while Moss waits for a key or looks for a loop.
+    looks.extend([0, 1].map(|page| Look {
+        open: Open {
+            page,
+            ..Open::default()
+        },
+        ..Look::default()
+    }));
+    let of_samples = Look {
+        open: second(None),
+        data: Some(samples),
+        ..Look::default()
+    };
+    let runs: [fn(&mut Panel, &mut Context<Panel>); 2] = [
+        |panel, _| panel.selection.learn = Some(ZoneId::from_raw(2)),
+        |panel, _| {
+            panel.running = Some(Running {
+                event: PanelEvent::FindLoop(ZoneId::from_raw(2)),
+                percent: 40,
+            })
+        },
+    ];
+    looks.extend(runs.map(|then| Look {
+        then: Some(then),
+        ..of_samples
+    }));
     homes::no_button_is_green_while_off(FACE, &SAMPLER, &looks, cx);
 }
 

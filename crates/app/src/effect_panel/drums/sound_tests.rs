@@ -452,3 +452,21 @@ fn the_keys_go_back_to_the_button(cx: &mut TestAppContext) {
         assert_eq!(name_in_focus(cx), "Sound");
     }
 }
+
+#[gpui::test]
+fn the_chosen_sound_is_not_green_while_the_drums_are_off(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.open_sounds(cx);
+    let green = |cx: &mut VisualTestContext| {
+        paint(cx);
+        let lit = gpui::Background::from(gpui::Hsla::from(gpui::rgb(0x3c5130)));
+        let quads = cx.update(|w, _| w.painted_quads());
+        quads.iter().filter(|quad| quad.background == lit).count()
+    };
+    assert!(green(cx) > 1);
+    stand.panel(cx).update(cx, |panel, cx| {
+        panel.data.bypassed = true;
+        cx.notify();
+    });
+    assert_eq!(green(cx), 0);
+}

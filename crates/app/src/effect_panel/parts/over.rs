@@ -407,7 +407,7 @@ impl Panel {
                 true => line
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(look::HELD_TEXT))
-                    .bg(look::power(true).1),
+                    .bg(look::power(!self.data.bypassed).1),
                 false => line.hover(|s| s.bg(rgba(0xffffff0b))),
             })
             .child((card.draw)(self, item, cx).flex_1().min_w_0())

@@ -411,4 +411,14 @@ fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
         let family = Family::of(device).unwrap();
         homes::no_button_is_green_while_off(device, family, &[homes::Look::default()], cx);
     }
+    // While a device listens to the song.
+    let listens = homes::Look {
+        then: Some(|panel, _| panel.listening = Some(Listening::Heard(1, 3))),
+        ..homes::Look::default()
+    };
+    for effect in [Effect::Compressor, Effect::Eq] {
+        let device = Face::Fx(effect);
+        let family = Family::of(device).unwrap();
+        homes::no_button_is_green_while_off(device, family, &[listens], cx);
+    }
 }
