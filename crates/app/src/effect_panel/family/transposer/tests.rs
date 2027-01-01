@@ -730,6 +730,28 @@ fn one_sets_a_scale_with_the_keys_alone(cx: &mut TestAppContext) {
         }
     }
     assert_eq!(name_in_focus(cx), "Edit scale, C3, in the scale");
+    whole.document.update(cx, |document, _| {
+        document.session_mut().seek(2 * TICKS_PER_QUARTER);
+    });
+    frame(cx);
+    let playhead =
+        |cx: &gpui::VisualTestContext| cx.read(|cx| whole.document.read(cx).session().playhead());
+    let before = playhead(cx);
+    assert!(before > 0.);
+    for (key, note) in [
+        ("end", "B4"),
+        ("home", "C3"),
+        ("pageup", "C4"),
+        ("pagedown", "C3"),
+    ] {
+        cx.simulate_keystrokes(key);
+        frame(cx);
+        assert_eq!(
+            name_in_focus(cx),
+            format!("Edit scale, {note}, in the scale")
+        );
+        assert_eq!(playhead(cx), before);
+    }
     cx.simulate_keystrokes("left down right right up left");
     frame(cx);
     assert_eq!(name_in_focus(cx), "Edit scale, C♯4, in the scale");

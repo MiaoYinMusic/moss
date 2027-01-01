@@ -467,12 +467,12 @@ fn type_scale(panel: &mut Panel, event: &KeyDownEvent, cx: &mut Context<Panel>) 
         Some(Press::Click) => switch_tone(panel, key, cx),
         // It would take away what is selected in the song.
         None if matches!(event.keystroke.key.as_str(), "backspace" | "delete") => {}
-        Some(press @ Press::Step { .. }) => {
-            if let Some(next) = midi::next_key(press, key)
-                && (keys.from..keys.from + keys.count).contains(&next)
-            {
-                panel.tell(cx, |own: &mut Transposer| own.cursor = next - keys.from);
-            }
+        Some(press) => {
+            let Some(next) = midi::next_key(press, key) else {
+                return;
+            };
+            let next = next.clamp(keys.from, keys.from + keys.count - 1);
+            panel.tell(cx, |own: &mut Transposer| own.cursor = next - keys.from);
         }
         _ => return,
     }
