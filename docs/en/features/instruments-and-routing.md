@@ -206,7 +206,7 @@ Pull the grip on the ruler to set Transpose. Choose a scale from the Scale menu.
 
 The left side shows the last sixteen strikes. The thin line shows the velocity that came in, and the bar shows what went out. The curve is on the right. Before you play, the window shows an example.
 
-Pull the curve to set Curve. Pull the Maximum and Minimum lines up or down and the Center grip below the curve left or right. Minimum wins if it is higher than Maximum. A dot on a bar marks a velocity at a limit. The bars for notes outside Low Key and High Key are outlines.
+Pull the handle on the curve to set Curve. Pull the handles of Maximum and Minimum up or down, and that of Center below the curve left or right. Minimum wins if it is higher than Maximum. A dot on a bar marks a velocity at a limit. The bars for notes outside Low Key and High Key are outlines.
 
 ### Patterns and presets
 

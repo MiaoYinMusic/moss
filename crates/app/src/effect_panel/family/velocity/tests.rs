@@ -856,3 +856,81 @@ fn the_names_that_fit_leave_the_bars_clear(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn the_grip_of_the_curve_follows_what_is_automated(cx: &mut TestAppContext) {
+    use moss_project_model::Automated;
+
+    let mut hands: midi::desk::Hands<'_, Velocity> =
+        midi::desk::Hands::open(cx, (MidiEffect::Velocity, &VELOCITY), |song, slot| {
+            let scale = Automated::Knob(slot, SCALE);
+            song.rig
+                .edit(|e| e.add_points(scale, &[(0, 0.25)]))
+                .unwrap();
+        });
+    let middle = |hands: &midi::desk::Hands<'_, Velocity>| {
+        hands.with_shown(|own, shown| {
+            assert_eq!(shown.heard[&SCALE], 50.);
+            touch(shown.heard, own.curve_key(shown), 64)
+        })
+    };
+    let mut is_on_curve = |hands: &mut midi::desk::Hands<'_, Velocity>| {
+        let out = middle(hands);
+        let [grip, maximum] =
+            ["curve", "maximum"].map(|name| hands.cx.debug_bounds(name).unwrap().center());
+        let below = pictures::velocity_y(out) - pictures::velocity_y(127);
+        assert!((grip.y - maximum.y - px(below)).abs() <= px(1.), "{out}");
+        grip
+    };
+    let from = is_on_curve(&mut hands);
+    let to = from - point(px(0.), px(15.));
+    hands.down(from, Modifiers::none());
+    hands.move_to(to);
+    let now = is_on_curve(&mut hands);
+    assert!((now.y - to.y).abs() < px(1.2));
+    hands.up(to);
+}
+
+#[gpui::test]
+fn a_window_that_closes_forgets_the_hand(cx: &mut TestAppContext) {
+    let mut hands: midi::desk::Hands<'_, Velocity> =
+        midi::desk::Hands::open(cx, (MidiEffect::Velocity, &VELOCITY), |_, _| {});
+    let grip = hands.cx.debug_bounds("curve").unwrap().center();
+    hands.down(grip, Modifiers::none());
+    assert_eq!(hands.own(|own| own.curve_in_hand), Some(60));
+    let panel = hands.panel.clone();
+    let left: Box<dyn std::any::Any> = hands.cx.update(|_, cx| {
+        let (_, live) = panel.read(cx).family.clone().unwrap();
+        live.update(cx, |live, _| live.leave())
+    });
+    assert_eq!(left.downcast_ref::<Velocity>().unwrap().curve_in_hand, None);
+}
+
+#[gpui::test]
+fn a_range_beyond_the_keys_is_drawn_as_it_plays(cx: &mut TestAppContext) {
+    let settings = [(LOW, 200.), (FIXED, 32.)];
+    let mut bench = Bench::new(MidiEffect::Velocity, &settings);
+    assert_eq!(sound(&mut bench, [(126, 64), (127, 64)]), [64, 32]);
+    let mut desk = open(cx);
+    desk.set(&settings);
+    desk.with_shown(|own, shown| {
+        assert_eq!(shown.heard[&LOW], 200.);
+        assert_eq!(own.pictures(shown, LAYOUT)[2].of[..2], [127., 127.]);
+    });
+}
+
+#[test]
+fn what_the_player_was_ahead_with_at_a_stop_is_no_strike() {
+    let mut bench = Bench::new(MidiEffect::Velocity, &[]);
+    bench.notes = vec![held(60, 0., 0.5), held(64, 1.02, 1.5)];
+    let mut own = Velocity::default();
+    own.hear(&bench.news(), Open::default());
+    for beat in [0.2, 1.] {
+        bench.play_to(beat);
+        own.hear(&bench.news(), Open::default());
+    }
+    bench.stop();
+    own.hear(&bench.news(), Open::default());
+    let keys: Vec<_> = own.played.iter().map(|pair| pair.key).collect();
+    assert_eq!(keys, [60]);
+}

@@ -400,6 +400,7 @@ impl Live {
 
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
+        self.alive.holding(None, !self.data.bypassed);
         std::mem::replace(&mut self.alive, (self.family.live)())
     }
 

@@ -702,7 +702,7 @@ pub(in crate::effect_panel) fn range_picture(
     ids: [u16; 2],
     lit: Vec<u8>,
 ) -> Picture {
-    let [low, high] = ids.map(|id| shown.heard[&id].round() as u8);
+    let [low, high] = ids.map(|id| shown.heard[&id].round().clamp(0., 127.) as u8);
     let on = shown.is_on;
     let of = [&low, &high].into_iter().chain(&lit);
     Picture {

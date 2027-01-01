@@ -123,11 +123,11 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
         assert expect('knob "" "Scale" Minor\n') == minor
     elif effect == "Velocity":
         anna.do(*choose_preset("Softer Touch"))
-        gentle = '    knob "" "Curve" -35 %'
+        gentle = '    knob "" "Curve" −35 %'
         expect(gentle + "\n")
         anna.do("drag #curve #curve+0,-18", "wait-idle")
         changed = agree()
-        curve = re.search(r'^    knob "" "Curve" (-?\d+) %$', changed, re.MULTILINE)
+        curve = re.search(r'^    knob "" "Curve" (-?\d+) %$', changed.replace("−", "-"), re.MULTILINE)
         assert curve and int(curve[1]) > -35, changed
     anna.do("move 410,158", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
     expect(f'slot "{effect}" of "everybody"')

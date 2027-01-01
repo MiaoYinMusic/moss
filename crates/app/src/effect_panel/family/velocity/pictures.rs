@@ -386,16 +386,23 @@ pub(super) fn grips(params: &Parameters, own: &Velocity, shown: &Shown) -> Div {
 
     let center = at(curve_x(number(now, CENTER) as u8), AXIS);
     let key = own.curve_key(shown);
-    let curve = at(curve_x(64), velocity_y(touch(now, key, 64)));
+    // The curve that one sees, with the Curve of the hand.
+    let with_curve = |values: &BTreeMap<_, _>| {
+        let mut heard = shown.heard.clone();
+        heard.insert(CURVE, values[&CURVE]);
+        heard
+    };
+    let heard = with_curve(now);
+    let curve = at(curve_x(64), velocity_y(touch(&heard, key, 64)));
     let center_pull = Pull::to("center".into(), vec![CENTER], center, |at| {
         let value = 1. + (f32::from(at.x) - 392.) * 126. / 140.;
         vec![(CENTER, f64::from(value.round()))]
     });
-    let curve_pull = curve_pull(params, key, curve);
+    let curve_pull = curve_pull(heard, key, curve);
 
     let mut taken = taken(own.pairs(own.state(shown.is_on)), &own.curve(shown));
     // On the side of the diagonal where the curve is, and away from it.
-    let curve_side = match touch(at_press, key, 64) {
+    let curve_side = match touch(&with_curve(at_press), key, 64) {
         ..64 => Side::At(curve - origin + at(2., 22.)),
         _ => Side::EndsAt(curve - origin + at(-2., -22.)),
     };
@@ -448,8 +455,7 @@ fn limit_pull(id: u16, name: &str, from: Pos) -> Pull {
     })
 }
 
-fn curve_pull(params: &Parameters, key: u8, from: Pos) -> Pull {
-    let values = params.values().clone();
+fn curve_pull(values: BTreeMap<u16, f64>, key: u8, from: Pos) -> Pull {
     let before = number(&values, CURVE);
     let outputs = OnceCell::new();
     Pull::to("curve".into(), vec![CURVE], from, move |at| {
