@@ -146,11 +146,11 @@ impl DelayLine {
         }
     }
 
-    fn read(&self, at: usize, filled: usize, delay: usize) -> [f32; 2] {
-        if delay > filled {
+    fn read(&self, back: usize) -> [f32; 2] {
+        if back > self.filled {
             return [0.0; 2];
         }
-        self.frames[at.wrapping_sub(delay) % Self::LENGTH]
+        self.frames[self.write.wrapping_sub(back) % Self::LENGTH]
     }
 
     /// Store a block once even when several sends read at different delays.
@@ -168,15 +168,30 @@ impl DelayLine {
 
     /// Without a delay, what is in `left` and `right` is the sound: it can be more
     /// than what was stored.
-    pub fn tap(&self, delay: usize, old_delay: usize, left: &mut [f32], right: &mut [f32]) {
-        let per_frame = 1.0 / left.len() as f32;
-        let start = self.write + Self::LENGTH - left.len();
-        let filled = self.filled.saturating_sub(left.len());
+    ///
+    /// A newer history may hold the full signal for detectors. Older samples
+    /// still come from this line.
+    pub fn tap(
+        &self,
+        delay: usize,
+        old_delay: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        recent: Option<&Self>,
+    ) {
+        let frames = left.len();
+        let per_frame = 1.0 / frames as f32;
         for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
             let now = [*l, *r];
             let read = |delay| match delay {
                 0 => now,
-                _ => self.read(start + i, filled + i, delay),
+                _ => {
+                    let back = frames - i + delay;
+                    recent
+                        .filter(|line| back <= line.filled)
+                        .unwrap_or(self)
+                        .read(back)
+                }
             };
             let new = read(delay);
             (*l, *r) = (new[0], new[1]);
@@ -197,7 +212,7 @@ impl DelayLine {
         let needed = delay != 0 || old != 0;
         self.store(needed, left, right);
         if needed {
-            self.tap(delay, old, left, right);
+            self.tap(delay, old, left, right, None);
         }
     }
 }

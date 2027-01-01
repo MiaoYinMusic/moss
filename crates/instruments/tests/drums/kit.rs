@@ -503,3 +503,19 @@ fn a_window_sees_the_drums_only_while_it_looks() {
     assert_eq!(song.controls.drums_shown(), None);
     assert_eq!(allocation_violations(), 0);
 }
+
+/// As Bypass does it. No block follows that could say so.
+#[test]
+fn a_window_sees_that_the_drums_were_silenced() {
+    let mut song = Song::new(&[]);
+    song.controls.drums_shown();
+    song.play(512, &[on(0, 36, 127)]);
+    song.drums.silence();
+    for _ in 0..2 {
+        let view = song.controls.drums_shown().unwrap();
+        assert_eq!((view.hits[0], view.velocities[0]), (1, 127));
+        assert_eq!((view.levels[0], view.output), (0., [0.; 2]));
+        assert!(view.ages[0] > 60., "its sound is over: {}", view.ages[0]);
+        song.play(512, &[]);
+    }
+}

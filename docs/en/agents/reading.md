@@ -33,7 +33,7 @@ You can write numeric values and positions back as you read them. `text` gives a
 | `audio` | One row per [project audio file](#project-audio), newest first. Use `{"kind":"audio","unused":true}` for unused files only |
 | `zones` | Give the Sampler `slot`. Each zone includes the source recording ID `recording`, file name (region name or recording ID if the original name is unavailable), root key, key and velocity ranges, start, end, loop times, crossfade, gain, pan, cents, choke group and reverse setting. A loop adds `loop_in_release` and `back_and_forth`. A recording that takes turns comes directly after its zone, with that zone in `round_robin_of` |
 | `pitches` | Give an audio `region` with Flex Pitch on. Moss asks you to wait if analysis is incomplete. Results give note names, offsets in cents, positions, lengths, levels and individual adjustments. Moss reports pitches before it applies region transposition. Supply `take` to inspect one take without switching playback. For a comp, omit `take` for playback order. Moss trims each note to the comp boundaries when reporting its position and length. Use each row’s `take` and `number` within that take together to edit the note |
-| `waveform` | Give an audio `region` and, for a closer look, `from` and `to`. Up to 100 `rows` of equal length give the position and the lowest and highest sample from -1 to 1, before gain and fades. If `stereo` is true, each row has them for the left channel and then for the right one, as `columns` says. Otherwise both channels sound the same. A loop repeats what its first pass tells |
+| `waveform` | Give an audio `region` and, for a closer look, `from` and `to`. In a comp, only the recordings that overlap this range need to be ready. Up to 100 `rows` of equal length give the position and the lowest and highest sample from -1 to 1, before gain and fades. If any ready recording used by the region has different left and right channels, `stereo` is true and each row gives the left channel first, as shown in `columns`. Otherwise each row gives one pair of values. A loop repeats what its first pass tells |
 | `region`, `details`, `takes`, `flex` | Give `region`, such as `"r1"`. Like `region`, `details` also accepts `regions`. Read up to 100 regions per page. Continue with `more` and `skip`. The `defaults` field lists omitted fields and values. Use the number from `read takes` with [`audition_take`](mcp.md#local-transport) to play a take for the person |
 
 In `read zones`, `loop_in_release: null` keeps the rule from Moss 0.2.14 and earlier. The forward loop is shorter by its crossfade. Pass `null` to `set_zone` to keep that rule. Both `true` and `false` give the loop its full length.
@@ -77,7 +77,7 @@ Each category returns up to 100 entries. All share one `skip`. Add `region`, as 
 
 ## Transients and tempo
 
-In `read flex`, `items` lists flex markers and source frame numbers. After analysis, `hits` lists transients in the first pass, numbered from 1. As in quantization, a marker and transients within 20 ms on either side count as one. Both lists share `skip` and return up to 100 entries each per page. Check `more` and `more_hits` separately.
+In `read flex`, `items` lists flex markers and source frame numbers. After analysis, `hits` lists transients in the first pass, numbered from 1. As in quantization, a marker and transients within 20 ms on either side count as one. Each list returns up to 100 entries per page. `more` counts remaining markers and `more_hits` counts remaining hits. When either count is positive, pass the returned `skip` to continue both lists.
 
 In `look` and `read project`, `bpm` gives the opening tempo. With multiple tempo points, `bpm_at_playhead` gives the current tempo at the playhead. Time signatures use `[bar, time signature]`. If a change shortens the preceding bar, Moss includes its actual length, as in `["3","3/4",{"previous_bar_length":"2 beats"}]`.
 
@@ -93,7 +93,7 @@ One region can span pages. For multiple regions, `defaults` lists omitted fields
 
 For large projects, `look` sets `compact:true`. Regions keep only their IDs, positions, lengths and links to shared notes. Plug-ins and sends may appear only as counts. Use `read strip` and `read region` for details.
 
-Long lists normally have 100 entries per page. History has its own limit. For a single region, notes, controllers and transients each allow 500 entries per page. `skip` starts at 0. Parallel lists share one `skip`. The largest remaining count determines `more`.
+Long lists normally have 100 entries per page. History has its own limit. `skip` starts at 0. Parallel lists share one `skip`. In `read region` for a single region, notes, controllers and transients each allow 500 entries per page. The largest of their remaining counts determines `more`.
 
 Continue an overview with `read project`. Continue a track’s region list with `read strip` for that track. A region’s `notes` counts only notes starting within the trimmed range. Number those notes from 1 in read order. Count controllers separately.
 

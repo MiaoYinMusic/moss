@@ -1216,24 +1216,13 @@ impl Project {
     /// A crossing is centred on the cut. Neither handle may outlast
     /// the recording on the other side. The inspector keeps the request.
     pub fn crossfade_ms(&self, a: &Clip, b: &Clip) -> Option<f64> {
-        let edge = b.start;
-        if a.muted
-            || b.muted
-            || a.track != b.track
-            || a.repeats_until != edge
-            || a.fade_type == crate::FadeType::Out
-            || a.fade_out_after_ms != 0.
-            || a.fade_out_ms <= 0.
-            || (edge - a.start) % a.length != 0
-        {
-            return None;
-        }
-        if a.comp_seam {
+        if !a.can_crossfade_into(b) {
             return None;
         }
         if a.cross_length > 0. {
             return Some(a.cross_length);
         }
+        let edge = b.start;
         let room = self.limit_fade(a.fade_out_ms, edge - a.length, edge, b.end());
         if room == a.fade_out_ms {
             return Some(room);

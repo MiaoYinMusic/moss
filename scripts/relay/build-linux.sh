@@ -25,13 +25,20 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/crates"
 /bin/cp -R crates/sharing crates/sharing-network "$work/crates/"
 /bin/cp Cargo.lock rust-toolchain.toml "$work/"
-awk '
+# Both manifests name what they take from the workspace, so a new crate needs no change here.
+needed=$(sed -nE 's/^([a-z0-9_-]+)(\.workspace| = \{ workspace) = true.*/\1/p' \
+    crates/sharing/Cargo.toml crates/sharing-network/Cargo.toml | sort -u | paste -sd '|' -)
+awk -v needed="^($needed)[[:space:]]*=" '
     BEGIN { print "[workspace]\nresolver = \"3\"\nmembers = [\"crates/sharing\", \"crates/sharing-network\"]" }
     /^\[/ { section = $0 }
     section == "[workspace.package]" && !/^#/ { print }
     $0 == "[workspace.dependencies]" { print }
-    section == "[workspace.dependencies]" &&
-        /^(moss-sharing-network|iroh|iroh-relay|tokio|serde_json|libc|serde|postcard|subtle|sha2|rustls|webpki-roots|rustls-pki-types)[[:space:]]*=/ { print }
+    # An entry can go over several lines, up to the bracket that closes it.
+    section == "[workspace.dependencies]" && (open > 0 || $0 ~ needed) {
+        print
+        sub(/#.*/, "")
+        open += gsub(/[[{]/, "") - gsub(/[]}]/, "")
+    }
 ' Cargo.toml > "$work/Cargo.toml"
 
 cd "$work"

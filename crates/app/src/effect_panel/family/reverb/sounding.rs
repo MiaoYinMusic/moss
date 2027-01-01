@@ -128,10 +128,6 @@ impl Sounding {
         let is_new = count == FRAMES && self.sides != self.last;
         if count == 0 {
             std::mem::swap(&mut self.sides, &mut self.last);
-        } else if count < FRAMES {
-            // The device keeps its sound only while somebody asks, so this is a new beginning.
-            // What rings already does not come in now.
-            self.bands.iter_mut().for_each(|band| band.before = None);
         }
 
         let wet = (room.numbers.value()(WET) / 100.) as f32;
@@ -163,6 +159,11 @@ impl Sounding {
         let levels = self.spectrum.now().iter().zip(&room.ridges);
         for (band, (&db, ridge)) in self.bands.iter_mut().zip(levels) {
             is_seen |= band.hear(db, ridge.end.seconds, passed, now);
+        }
+        // The device keeps its sound only while somebody asks, so this is a new beginning. What
+        // rings already does not come in now, and is heard only when there is enough of it.
+        if then.is_none() || (1..FRAMES).contains(&count) {
+            self.bands.iter_mut().for_each(|band| band.before = None);
         }
 
         self.reduction = news.meters.reduction;

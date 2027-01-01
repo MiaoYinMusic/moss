@@ -136,7 +136,7 @@ impl Session {
     /// what [`leave_song`](Self::leave_song) writes would be lost.
     fn fetch_settings(&mut self) -> Result<(), SessionError> {
         self.core.editor.check_disk()?;
-        self.finish_settings(false);
+        self.finish_open_plugin_settings(false);
         let Some((plugin, track)) = self.sounds.unsaved_plugins().next() else {
             return Ok(());
         };

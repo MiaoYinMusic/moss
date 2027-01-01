@@ -10,9 +10,9 @@ use crate::project::build_project::slot_settings;
 use crate::project::takes::{entry_of_take, folder_of, source_of_take};
 use crate::project::value::Birth;
 use crate::{
-    Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, ControlKind, Document, Field,
-    ObjectId, PersonId, Project, SendId, Slot, SlotId, SourceId, Take, TakeFolderId, TrackId,
-    TrackKind, Value,
+    Author, Automated, Change, ChangeId, ChangeKind, ChordSpan, ClipId, CompId, ControlKind,
+    Document, Field, ObjectId, PersonId, Project, SendId, Slot, SlotId, SourceId, Take,
+    TakeFolderId, TrackId, TrackKind, Value,
 };
 
 mod change_queries;
@@ -442,6 +442,31 @@ impl History {
         steps
     }
 
+    /// What Go Back has taken out of the song, where it has not been undone itself.
+    fn left_by_go_back(&self, undone: &Undone) -> HashSet<ChangeId> {
+        let steps = self.in_order();
+        let mut left = HashSet::new();
+        // From the end, because one can have taken another one out.
+        for (place, step) in steps.iter().enumerate().rev() {
+            let back = &step.change;
+            if let ChangeKind::GoBack(to) = back.kind
+                && !left.contains(&back.id)
+                && !undone.is_whole(back.id)
+                && !self.taken_back.contains_key(&back.id)
+                && let Some(to) = steps.iter().position(|step| step.change.id == to)
+            {
+                let between = steps.get(to + 1..place).unwrap_or_default();
+                let was_there = between.iter().filter(|step| {
+                    let number = step.number_here_or_before();
+                    step.change.author.person == back.author.person
+                        || number.is_some_and(|number| number <= back.seen)
+                });
+                left.extend(was_there.map(|step| step.change.id));
+            }
+        }
+        left
+    }
+
     /// Who else has deleted these, the newest of them for each. If all who had made it have
     /// taken that back, it counts, too. Not if it has been there again since, as after Go Back.
     fn other_deletes(
@@ -678,6 +703,7 @@ struct Restored {
     field: Field,
     value: Value,
     origin: ChangeId,
+    stamp: ChangeId,
 }
 
 impl Restored {
@@ -687,6 +713,7 @@ impl Restored {
             field,
             value: before.map_or(Value::Unset, |entry| entry.value.clone()),
             origin: before.map_or(ChangeId::NOBODY, |entry| entry.origin),
+            stamp: before.map_or(ChangeId::NOBODY, |entry| entry.stamp),
         }
     }
 }
@@ -1111,8 +1138,11 @@ impl Editor {
             for id in &undone {
                 editor.check_untouched(*id, by, true, &HashSet::new())?;
             }
+            let chords = editor.project.chords().to_vec();
             let first = undone.first().copied().unwrap_or(undo);
-            editor.restore(first, &[undo], values, &HashSet::new(), by, true)
+            editor.restore(first, &[undo], values, &HashSet::new(), by, true)?;
+            let oldest = undone.iter().copied().min().unwrap_or(undo);
+            editor.check_later_chords(&chords, oldest, by, Some(undo))
         })?;
         Ok(label)
     }
@@ -1226,6 +1256,7 @@ impl Editor {
         }
         let undone = self.history.undone();
         let result = self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
+            let chords = editor.project.chords().to_vec();
             let (mut notices, mut gone_steps) = (LeftOut::new(), Vec::new());
             let mut came_back = HashSet::new();
             for id in ids {
@@ -1321,6 +1352,7 @@ impl Editor {
                                 field: Field::DELETED,
                                 value: Value::Flag(true),
                                 origin: *id,
+                                stamp: *id,
                             });
                         }
                         // If the value is older than this step, somebody has
@@ -1343,6 +1375,7 @@ impl Editor {
                                     field: Field::DELETED,
                                     value: Value::Flag(true),
                                     origin,
+                                    stamp: now.stamp,
                                 });
                             }
                             if now.origin == *id || now.origin == ChangeId::NOBODY {
@@ -1376,6 +1409,9 @@ impl Editor {
                         Some(Restored::new(object, write.field, before))
                     })
                     .collect::<Vec<_>>();
+                if matches!(by, UndoBy::History) {
+                    editor.check_intervening_writes(*id, &values, &undone)?;
+                }
                 // What came back with a newer step and goes back further with this one.
                 let is_place = |v: &&Restored| matches!(v.field, Field::PLACEMENT | Field::START);
                 let again = values.iter().filter(is_place).map(|v| (v.object, v.field));
@@ -1441,6 +1477,9 @@ impl Editor {
                         }
                     }
                 }
+            }
+            if let Some(oldest) = gone_steps.iter().copied().min() {
+                editor.check_later_chords(&chords, oldest, by, None)?;
             }
             check(&editor.project)?;
             Ok(notices)
@@ -1800,6 +1839,35 @@ impl Editor {
         Ok(())
     }
 
+    /// A chord that comes back must not cut or hide one that somebody else has added since the
+    /// step `first`, or since it was undone by `redo`.
+    fn check_later_chords(
+        &self,
+        before: &[ChordSpan],
+        first: ChangeId,
+        by: UndoBy,
+        redo: Option<ChangeId>,
+    ) -> Result<(), EditError> {
+        let after: HashMap<_, _> = self.project.chords().iter().map(|c| (c.id, c)).collect();
+        for chord in before {
+            let shown = after.get(&chord.id);
+            if shown.is_some_and(|now| now.length >= chord.length) {
+                continue;
+            }
+            let Some(birth) = self.document.entry(chord.id.0, Field::BIRTH) else {
+                continue;
+            };
+            let is_later = self.later_work(birth.origin, first, by)
+                || self.has_come_since(birth.origin, redo.unwrap_or(first), by, redo.is_some());
+            // The step may give the chord its own edges back.
+            if is_later && !self.has_just_written(chord.id.0) {
+                let what = format!("has changed {} since", self.describe(chord.id.0));
+                return Err(self.blocked(Some(birth.origin), what));
+            }
+        }
+        Ok(())
+    }
+
     /// Regions of `before` that later steps wrote, and later notes in any region.
     fn check_regions(
         &self,
@@ -2022,15 +2090,74 @@ impl Editor {
             let is_later = self.later_work(entry.origin, id, by)
                 || (is_music || went_back) && has_come(entry.origin);
             match is_later {
-                true => Err(self.changed_since(object, field, entry)),
+                true => Err(self.changed_since(object, field, entry.origin)),
                 false => Ok(()),
             }
         })
     }
 
-    fn changed_since(&self, object: ObjectId, field: Field, entry: &Entry) -> EditError {
+    fn changed_since(&self, object: ObjectId, field: Field, origin: ChangeId) -> EditError {
         let what = format!("has changed {} since", self.describe_field(object, field));
-        self.blocked(Some(entry.origin), what)
+        self.blocked(Some(origin), what)
+    }
+
+    fn check_intervening_writes(
+        &self,
+        id: ChangeId,
+        values: &[Restored],
+        undone: &Undone,
+    ) -> Result<(), EditError> {
+        let by = UndoBy::History;
+        let fields: HashMap<_, _> = values
+            .iter()
+            .filter_map(|value| {
+                let key = (value.object, value.field);
+                let now = self.document.entry(key.0, key.1)?;
+                // The value at either end may have been put back by Undo or Redo.
+                let from = id.max(value.stamp);
+                (from < now.stamp && id <= now.origin && self.can_undo(now.origin, by))
+                    .then_some((key, (from, now.stamp)))
+            })
+            .collect();
+        let Some(last) = fields.values().map(|&(_, now)| now).max() else {
+            return Ok(());
+        };
+        let left = self.history.left_by_go_back(undone);
+        let changes = self.history.steps.iter().map(|step| &step.change);
+        let crossed = changes
+            .filter(|change| {
+                id < change.id
+                    && change.id < last
+                    && !undone.is_whole(change.id)
+                    && !left.contains(&change.id)
+                    && !self.history.taken_back.contains_key(&change.id)
+                    && match change.kind {
+                        ChangeKind::Undo(_) | ChangeKind::Automatic => false,
+                        ChangeKind::Redo(_) => change.takes_back().is_none(),
+                        _ => change.author.person != self.me,
+                    }
+            })
+            .filter_map(|change| {
+                change.writes.iter().find_map(|write| {
+                    let key = (write.object, write.field);
+                    let origin = match change.kind {
+                        ChangeKind::Redo(_) => write.origin.unwrap_or(ChangeId::NOBODY),
+                        _ => change.id,
+                    };
+                    let &(from, to) = fields.get(&key)?;
+                    (from < change.id
+                        && change.id < to
+                        && self.history.contains(origin)
+                        && self.is_work_of_others(origin, by)
+                        && !undone.includes(origin, key))
+                    .then_some((change.id, write, origin))
+                })
+            })
+            .max_by_key(|(stamp, _, _)| *stamp);
+        if let Some((_, write, other)) = crossed {
+            return Err(self.changed_since(write.object, write.field, other));
+        }
+        Ok(())
     }
 
     /// Fails if somebody else has changed later what step `id` wrote, or
@@ -2048,7 +2175,7 @@ impl Editor {
         let is_mine = |origin| self.can_undo(origin, by);
         let theirs = |origin| self.later_work(origin, id, by);
         let check = |object, field, entry: &Entry| match theirs(entry.origin) {
-            true => Err(self.changed_since(object, field, entry)),
+            true => Err(self.changed_since(object, field, entry.origin)),
             false => Ok(()),
         };
         let check_all = |object| self.check_all(object, id, by, redo);

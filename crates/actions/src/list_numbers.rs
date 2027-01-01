@@ -122,7 +122,7 @@ impl Told {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Known {
     rows: BTreeMap<usize, Row>,
     /// It was told more than this, which no longer counts.
@@ -131,7 +131,7 @@ struct Known {
 }
 
 /// All numbers of one connection. Another one starts from nothing.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ListNumbers {
     lists: BTreeMap<Key, Known>,
     previous: BTreeSet<Key>,
@@ -140,6 +140,10 @@ pub(crate) struct ListNumbers {
 }
 
 impl ListNumbers {
+    fn row(&self, key: &Key, n: usize) -> Option<Row> {
+        self.lists.get(key)?.rows.get(&n).copied()
+    }
+
     /// A take heard here may have been started by somebody else.
     pub fn take_number(&mut self, clip: ClipId, take: TakeId, place: usize) -> usize {
         let row = Row::Id(take.into());
@@ -329,6 +333,12 @@ impl ActionContext<'_> {
         let mut used = BTreeMap::new();
         let mut found = Vec::new();
         for n in numbers {
+            if (self.sent_with).is_some_and(|sent| sent.row(&key, n) != self.known.row(&key, n)) {
+                return Err(Problem::new(format!(
+                    "The numbers of {id} have changed while this request waited, so {} {n} is not certain. {again}",
+                    kind.to_lowercase()
+                )));
+            }
             let row = match known.and_then(|known| known.rows.get(&n)) {
                 Some(row) => *row,
                 None if self.known.previous.contains(&key) => {

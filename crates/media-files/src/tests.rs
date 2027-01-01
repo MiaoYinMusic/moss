@@ -63,6 +63,38 @@ fn shared_types() {
 }
 
 #[test]
+fn a_new_midi_file_publishes_the_same_bytes_as_a_replacement() {
+    let tmp = Temp::new();
+    let song = midi_file::Song {
+        division: 480,
+        ..Default::default()
+    };
+    let new = tmp.path("Keys.mid");
+    let old = tmp.path("Other.mid");
+    fs::write(&old, b"old file").unwrap();
+    midi_file::write_new(&new, &song).unwrap();
+    midi_file::write(&old, &song).unwrap();
+    assert_eq!(fs::read(&new).unwrap(), fs::read(&old).unwrap());
+}
+
+#[test]
+fn a_new_file_keeps_the_file_that_took_its_name_before_publication() {
+    use std::io::Write;
+
+    let tmp = Temp::new();
+    let path = tmp.path("Keys.mid");
+    let mut pending = Pending::new(&tmp.0).unwrap();
+    pending.file.write_all(b"new file").unwrap();
+    pending.file.sync_all().unwrap();
+    fs::write(&path, b"other file").unwrap();
+
+    let error = pending.publish_new(&path).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&path).unwrap(), b"other file");
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+}
+
+#[test]
 fn file_facts_describe_the_original_wav() {
     let tmp = Temp::new();
     let path = tmp.path("take.bin");

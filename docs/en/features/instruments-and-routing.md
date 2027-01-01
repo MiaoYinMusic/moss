@@ -241,7 +241,7 @@ Use the Side Chain menu in the Compressor, Gate or EQ panel header. For VST3 and
 
 Moving or copying an effect carries its side chain along. Replacing it with Compressor, Gate, EQ or a third-party effect keeps the connection. Other built-in replacements disconnect it. Moss can check a third-party effect for a side chain input only after loading it. Deleting the source track disconnects it. Undo restores it.
 
-A VST3 plug-in has to start again for a new side chain or a new output, which takes a moment. Moss first saves what you have turned in it. If you are still turning a knob, it waits up to 10 seconds for you to let go. If the plug-in does not let Moss save its settings, it goes on as before, the side chain or output has no effect yet, and a message says so.
+A VST3 effect starts again when you connect or disconnect its side chain. VST3 and CLAP instruments start again when you connect or disconnect an extra output. Moss first saves your settings. If you are still turning a knob, it waits up to 10 seconds for you to let go. If Moss cannot save your changes, the plug-in keeps running. Moss tells you that the routing change is still waiting.
 
 A side chain after a third-party instrument separates the following effects from the instrument render. A trigger change requires a new render, except for an EQ whose bands cannot move. Exporting only the receiving track or bouncing it in place leaves the trigger out of the file. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
 

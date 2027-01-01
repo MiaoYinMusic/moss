@@ -20,8 +20,9 @@ def select(name):
 
 together("size 1440,928", "size 1440,928")
 (anna.folder / "riff.mid").write_bytes(riff())
-anna.do("key enter", "choose riff.mid", "key cmd-i", "wait-idle", "shot start.png")
+anna.do("key enter", "choose riff.mid", "key cmd-i")
 expect('"Line" Instrument')
+anna.do("wait-idle", "shot start.png")
 anna.do("click 300,872", "key enter")
 select("Synth")
 ben.do("click 300,872", "click #instrument-slot", "drag #knob-2001 #knob-2001+0,-16", "click #effect-close")

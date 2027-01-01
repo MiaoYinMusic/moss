@@ -340,12 +340,14 @@ impl<'a> Report<'a> {
             }
             let mut reasons = BTreeMap::<String, Vec<&Clip>>::new();
             for c in &clips {
-                let path = self.p.silent_path(c.track, (c.start, c.repeats_until)).map(
-                    |(id, why)| match id == track.id {
-                        true => why.to_owned(),
-                        false => format!("{}: {why}", self.track(id)),
-                    },
-                );
+                let time = (c.start.max(all.0), c.repeats_until.min(all.1));
+                let path =
+                    self.p
+                        .silent_path(c.track, time)
+                        .map(|(id, why)| match id == track.id {
+                            true => why.to_owned(),
+                            false => format!("{}: {why}", self.track(id)),
+                        });
                 let why = unavailable
                     .get(&c.id)
                     .cloned()

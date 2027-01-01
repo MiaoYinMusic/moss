@@ -1,5 +1,6 @@
 //! What lights up and moves while the Drums play, and that nothing does at rest.
 
+use super::heard::Heard;
 use super::live::Beat;
 use super::tests::*;
 use super::*;
@@ -213,6 +214,28 @@ fn after_the_last_hit_nothing_is_drawn(cx: &mut TestAppContext) {
     }
 }
 
+/// Only Mix has lines for the levels.
+#[test]
+fn a_level_that_nobody_sees_asks_for_no_picture() {
+    let (mut view, values) = (View::default(), new_kit());
+    let mut heard = Heard::default();
+    for (page, asks) in [(0, false), (MIX, true)] {
+        let open = Open {
+            page,
+            ..Open::default()
+        };
+        for level in [0.5, 0.25, 0.] {
+            view.levels[8] = level;
+            let news = News {
+                ask: &Played(&view),
+                ..News::quiet(&values)
+            };
+            let is_new = heard.hear(&news, open, 1.);
+            assert_eq!(is_new, asks, "page {page} at {level}");
+        }
+    }
+}
+
 #[gpui::test]
 fn the_mixer_shows_how_loud_each_pad_is(cx: &mut TestAppContext) {
     let (mut player, cx) = Player::new(cx, LARGE);
@@ -399,4 +422,27 @@ fn a_window_lights_what_the_song_plays(cx: &mut TestAppContext) {
         )
     });
     assert_eq!(is_dark, (0., true));
+}
+
+/// Bypass ends each sound at once, and then the device says nothing more.
+#[gpui::test]
+fn bypass_ends_what_the_window_shows(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let seen = |stand: &Stand, cx: &VisualTestContext| {
+        stand.desk.own::<Beat, _>(stand.slot, cx, |beat| {
+            let heard = &beat.heard;
+            (heard.at.is_some(), heard.levels.unwrap()[0] > -60.)
+        })
+    };
+    stand.desk.frame(20, cx);
+    stand.desk.play();
+    stand.desk.frame(120, cx);
+    assert_eq!(seen(&stand, cx), (true, true), "the Kick sounds");
+    for bypassed in [true, false] {
+        stand.desk.rig.bypass_plugin(stand.slot, bypassed).unwrap();
+        for _ in 0..3 {
+            stand.desk.frame(30, cx);
+        }
+        assert_eq!(seen(&stand, cx), (false, false), "{bypassed}");
+    }
 }
