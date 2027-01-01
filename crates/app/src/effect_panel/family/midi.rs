@@ -186,6 +186,15 @@ pub(super) fn board(
         // The edge of a key says it better than one around all of them.
         .focus_visible(|s| s)
         .on_key_down(cx.listener(move |panel, e, _, cx| typed(panel, e, cx)))
+        .capture_any_mouse_down(cx.listener({
+            let focus = focus.clone();
+            // Also from a number of `Family::own`, which has stops of its own.
+            move |panel, _, w, cx| {
+                if panel.sets().any(|set| set.read(cx).has_focus(w)) {
+                    focus.focus(w, cx);
+                }
+            }
+        }))
         .child(Board { focus, touch });
     placed(at).child(face)
 }
