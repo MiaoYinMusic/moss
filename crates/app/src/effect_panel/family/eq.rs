@@ -5,6 +5,8 @@ use crate::widgets::icons::Icon;
 use crate::widgets::parameters::{Lines, name_of, value_of};
 use gpui::rgb;
 pub(in crate::effect_panel) use live::alone;
+#[cfg(test)]
+pub(in crate::effect_panel) use live::cannot_listen;
 use live::{Analyzer, Eq};
 use moss_effects::{EqBand, EqType};
 use std::rc::Rc;
@@ -174,7 +176,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
             notes.entry(id).or_default().quiet = Some(t!("Dynamics work with bells and shelves"));
         }
     }
-    if set(AUTO_GAIN) != 0. {
+    if heard(AUTO_GAIN) != 0. {
         let gain = plot::curve(shown.heard, shown.song.rate).auto_gain();
         notes.entry(AUTO_GAIN).or_default().also = Some(decibels(gain));
     }

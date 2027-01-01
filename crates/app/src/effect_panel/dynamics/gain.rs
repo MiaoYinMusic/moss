@@ -55,6 +55,9 @@ const TIP: f32 = 78.;
 const BALANCE_KEY: &str = "gain-balance";
 const WIDTH_KEYS: [&str; 2] = ["gain-width-left", "gain-width-right"];
 const BINS: usize = 49;
+/// A line that is on the ground at one width is on its own side of the fan at one so far beside it,
+/// in %.
+const INSIDE: f64 = 1e-3;
 
 pub(in crate::effect_panel) const GAIN: Family = Family {
     sizes: |_| &[LAYOUT],
@@ -112,18 +115,31 @@ fn columns(values: &Values, width: f64) -> [[f64; 2]; 2] {
 }
 
 /// Of the left input and of the right one. Both ends of the ground are the same direction, and a
-/// line on it goes to the end at which its side arrives when the fan closes.
+/// line on it goes to the end where it lies with a little less width, or at no width with a little
+/// more. If no width takes it away from there, each side has its own end.
 fn angles(values: &Values) -> [Option<f64>; 2] {
-    let found = columns(values, values[&WIDTH]).map(direction);
+    let width = values[&WIDTH];
+    let found = columns(values, width).map(direction);
+    let beside = if width > INSIDE {
+        width - INSIDE
+    } else {
+        width + INSIDE
+    };
+    let beside = columns(values, beside).map(direction);
     let ends = if values[&SWAP] == 0. {
         [-FRAC_PI_2, FRAC_PI_2]
     } else {
         [FRAC_PI_2, -FRAC_PI_2]
     };
+    let is_off_ground = |angle: &f64| angle.abs() < FRAC_PI_2 - 1e-9;
     std::array::from_fn(|i| {
         let angle = found[i]?;
-        let is_on_ground = angle.abs() > FRAC_PI_2 - 1e-9;
-        Some(if is_on_ground { ends[i] } else { angle })
+        let end = beside[i].filter(is_off_ground).unwrap_or(ends[i]);
+        Some(if is_off_ground(&angle) {
+            angle
+        } else {
+            FRAC_PI_2.copysign(end)
+        })
     })
 }
 
@@ -177,10 +193,10 @@ struct WidthAt {
     /// The sum and the difference of both sides at no width and at the usual one. Between them
     /// and beyond both are straight lines.
     ends: [[f64; 2]; 2],
-    start: f64,
-    /// A closed fan opens to either side, because one input goes where the other one would go
-    /// with a width below 0.
-    is_closed: bool,
+    /// The widths that a pull reaches from where it begins, without a jump of the line to the
+    /// other end of the ground. A closed fan opens to either side, because one input goes where
+    /// the other one would go with a width below 0.
+    reach: [f64; 2],
 }
 
 impl WidthAt {
@@ -189,11 +205,20 @@ impl WidthAt {
             let [l, r] = columns(values, width)[side];
             [r + l, r - l]
         });
-        Self {
-            ends,
-            start: values[&WIDTH],
-            is_closed: are_one(tips(values)),
-        }
+        let least = if are_one(tips(values)) { -200. } else { 0. };
+        let [[a, _], [c, _]] = ends;
+        let ground = 100. * a / (a - c);
+        // On the ground itself, the line is where less width has it, and at no width where more has.
+        let reach = if ground.abs() < 1e-6 {
+            [least, 200.]
+        } else if values[&WIDTH] > ground + 1e-6 {
+            [f64::max(least, ground + INSIDE), 200.]
+        } else if ground > least {
+            [least, ground.min(200.)]
+        } else {
+            [least, 200.]
+        };
+        Self { ends, reach }
     }
 
     /// From -1 at the left end of the fan to 1 at the right.
@@ -208,17 +233,16 @@ impl WidthAt {
         let at = at.clamp(-1., 1.);
         let [[a, b], [c, d]] = self.ends;
         let up = (1. - at * at).sqrt();
-        let width = 100. * (at * a - up * b) / (up * (d - b) - at * (c - a));
-        if self.is_closed {
-            return width.abs().min(200.);
-        }
-        if (-1e-6..200. + 1e-6).contains(&width) {
-            return width.clamp(0., 200.);
-        }
-        // No width brings the line there, so it goes to the end that lies on that way.
-        let start = self.place(self.start);
-        let opens = self.place(self.start + 0.1) - start;
-        if (at - start) * opens > 0. { 200. } else { 0. }
+        let [least, most] = self.reach;
+        let (from, to) = (self.place(least + INSIDE), self.place(most - INSIDE));
+        let width = if (at - from) * (at - to) < 0. {
+            100. * (at * a - up * b) / (up * (d - b) - at * (c - a))
+        } else if (at - from).abs() < (at - to).abs() {
+            least
+        } else {
+            most
+        };
+        width.clamp(least, most).abs()
     }
 }
 
@@ -480,7 +504,12 @@ impl Gain {
             self.new_highs = true;
             self.bins.fill(0.);
         }
-        for (at, slice) in news.ask.slices(&mut self.seen) {
+        let seen = self.seen;
+        let slices = news.ask.slices(&mut self.seen);
+        // The window was closed for so long that it does not know what it has missed, or the
+        // device was made anew meanwhile.
+        self.new_highs |= self.seen < seen || self.seen - seen > slices.len() as u64;
+        for (at, slice) in slices {
             if at.is_none() {
                 // A window can miss a short stop between two pictures.
                 self.new_highs = true;

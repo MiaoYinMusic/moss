@@ -292,6 +292,40 @@ fn the_lit_slope_is_grey_while_the_eq_is_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_curve_marks_the_slope_and_the_power_of_each_band(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let gold = gpui::Background::from(look::signal(true, look::GOLD));
+    let mut data = cx.read(|cx| panel.read(cx).data.clone());
+    data.values = CUTS.into();
+    let mut marked = |automated: &[u16]| {
+        data.automated = automated.iter().copied().collect();
+        panels.update(cx, |p, cx| p.set_data(vec![data.clone()], cx));
+        paint(cx);
+        let place = |key: String, cx: &mut VisualTestContext| cx.debug_bounds(key.leak()).unwrap();
+        let places = [
+            place(format!("tab-{}-1", BAND.slope), cx),
+            place("card-band-power".into(), cx),
+            place(format!("knob-{}", BAND.on), cx),
+            place(format!("knob-{}", BANDS[1].on), cx),
+        ];
+        let quads = cx.update(|w, _| w.painted_quads());
+        let scale = cx.update(|w, _| w.scale_factor());
+        places.map(|place| {
+            let is_in = |quad: &&gpui::Quad| {
+                let middle = quad.bounds.center().map(|at| at.0 / scale);
+                place.contains(&middle.map(px))
+            };
+            let mut quads = quads.iter().filter(is_in);
+            quads.any(|quad| quad.background == gold)
+        })
+    };
+    assert_eq!(marked(&[]), [false; 4]);
+    assert_eq!(marked(&[BAND.slope]), [true, false, false, false]);
+    assert_eq!(marked(&[BAND.on]), [false, true, true, false]);
+    assert_eq!(marked(&[BANDS[1].on]), [false, false, false, true]);
+}
+
+#[gpui::test]
 fn the_power_in_the_card_and_the_one_in_the_strip_are_one_number(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);
     let mut events = cx.events(&panels);
@@ -368,6 +402,33 @@ fn auto_gain_says_how_much_softer_the_engine_makes_it(cx: &mut TestAppContext) {
     assert_eq!(says, Some(decibels(softer)));
     set(&panels, &[(AUTO_GAIN, 0.)], cx);
     assert!(cx.debug_bounds("also-1").is_none());
+}
+
+#[gpui::test]
+fn a_curve_says_whether_auto_gain_works_and_a_band_moves(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let mut data = cx.read(|cx| panel.read(cx).data.clone());
+    data.side_chain = Some("Kick".into());
+    data.automated = [AUTO_GAIN, BAND.range].into();
+    panels.update(cx, |p, cx| p.set_data(vec![data], cx));
+    let mut shown = |set_to: f64, heard: [f64; 2]| {
+        set(&panels, &[(AUTO_GAIN, set_to), (BAND.gain, 12.)], cx);
+        let heard = BTreeMap::from([(AUTO_GAIN, heard[0]), (BAND.range, heard[1])]);
+        panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
+        paint(cx);
+        ["also-1", "side-chain-hint"].map(|key| cx.debug_bounds(key).is_some())
+    };
+    assert_eq!(shown(1., [0., 0.]), [false, true]);
+    assert_eq!(shown(0., [1., -6.]), [true, false]);
+
+    // Without another reason to draw the window again.
+    for range in [0., -6.] {
+        let heard = BTreeMap::from([(BAND.range, range)]);
+        panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
+        cx.run_until_parked();
+        let has_hint = cx.debug_bounds("side-chain-hint").is_some();
+        assert_eq!(has_hint, range == 0.);
+    }
 }
 
 #[gpui::test]
@@ -596,6 +657,32 @@ fn the_two_spectra_show_their_own_sound() {
     let [before, after] = heard.levels().unwrap();
     assert!((peak(before) / 375. - 1.).abs() < 0.02);
     assert!((peak(after) / 1500. - 1.).abs() < 0.02);
+}
+
+#[gpui::test]
+fn set_from_sound_lights_up_with_play_and_is_dim_after_stop(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx);
+    set(&panels, &[(BAND.range, -6.)], cx);
+    let values = BTreeMap::new();
+    let mut face = |is_playing| {
+        let mut news = News::quiet(&values);
+        news.song.is_playing = is_playing;
+        panels.update(cx, |p, cx| p.hear(SLOT, &news, cx));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("set-from-sound").unwrap();
+        cx.update(|w, _| {
+            let scale = w.scale_factor();
+            let is_it = |quad: &&gpui::Quad| {
+                quad.bounds.map(|edge| px(edge.0 / scale)).size == button.size
+                    && button.contains(&quad.bounds.center().map(|at| px(at.0 / scale)))
+            };
+            let quads = w.painted_quads();
+            quads.iter().find(is_it).unwrap().background
+        })
+    };
+    let (stands, plays) = (face(false), face(true));
+    assert_ne!(stands, plays);
+    assert_eq!(face(false), stands);
 }
 
 #[test]

@@ -286,6 +286,117 @@ fn the_highest_begin_anew_with_play_and_not_with_a_loop() {
     assert!((db(next_high[1]) - peak(&next)).abs() < 1e-6);
 }
 
+#[test]
+fn the_highest_are_not_those_of_a_playback_that_the_window_missed() {
+    let mut bench = bench(&[]);
+    let mut own = Gain::default();
+    bench.play(4096, &tone(-3.), None);
+    hear(&mut own, &bench);
+    let high = own.readings.high;
+
+    // Closed for a moment, and nothing is missed.
+    bench.play(48_000, &tone(-20.), None);
+    hear(&mut own, &bench);
+    assert_eq!(own.readings.high, high);
+
+    // Closed for longer than the slices are kept, and with them goes the one that tells of Stop.
+    bench.stand(4096, &|_| [0.; 2]);
+    bench.controls.set(LEVEL, -12.);
+    bench.play(7 * 48_000, &tone(-20.), None);
+    hear(&mut own, &bench);
+    let [input, output] = own.readings.high.unwrap();
+    assert!((db(input) + 20.).abs() < 0.1, "{}", db(input));
+    assert!((db(output) + 32.).abs() < 0.1, "{}", db(output));
+
+    // Made anew, it counts from 0 again, as the window does then.
+    let mut bench = self::bench(&[]);
+    bench.play(4096, &tone(-30.), None);
+    bench.tell(|news| {
+        let made_anew = MadeAnew(news.ask);
+        own.hear(
+            &News {
+                ask: &made_anew,
+                ..*news
+            },
+            Open::default(),
+        )
+    });
+    let [input, _] = own.readings.high.unwrap();
+    assert!((db(input) + 30.).abs() < 0.1, "{}", db(input));
+}
+
+/// Answers as the song does when the device counts from 0 again.
+struct MadeAnew<'a>(&'a dyn Ask);
+
+impl Ask for MadeAnew<'_> {
+    fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        *seen = 0;
+        self.0.slices(seen)
+    }
+}
+
+/// From each place, all the way out and all the way in, and further than the fan goes.
+#[test]
+fn a_pull_at_a_tip_goes_only_one_way() {
+    // With the last one, a line comes to the ground at 200 %.
+    let sides = [(0., 0.), (-6., 0.), (0., -6.), (0., -20. * 4_f64.log10())];
+    for bits in 0..8 {
+        for balance in [-80., -200. / 3., -50., 0., 50., 200. / 3., 80.] {
+            for (mid, side) in sides {
+                for width in [0., 40., 100., 150., 180., 200.] {
+                    let values = values(
+                        DEVICE,
+                        &[
+                            (INVERT_LEFT, f64::from(bits & 1)),
+                            (INVERT_RIGHT, f64::from((bits >> 1) & 1)),
+                            (SWAP, f64::from((bits >> 2) & 1)),
+                            (BALANCE, balance),
+                            (MID, mid),
+                            (SIDE, side),
+                            (WIDTH, width),
+                        ],
+                    );
+                    let ends = tips(&values);
+                    for i in 0..2 {
+                        if i == 0 && are_one(ends) {
+                            continue;
+                        }
+                        let turn = WidthAt::new(&values, i);
+                        let from = f64::from((ends[i].unwrap().x - px(CENTER)) / px(TIP));
+                        for way in [-0.01, 0.01] {
+                            let pull = (1..250).map(|n| turn.width(from + way * f64::from(n)));
+                            let pull: Vec<_> = [width].into_iter().chain(pull).collect();
+                            let goes = |to: fn(f64) -> f64| {
+                                pull.windows(2).all(|two| to(two[1] - two[0]) > -0.01)
+                            };
+                            assert!(
+                                goes(|by| by) || goes(|by| -by),
+                                "{bits}, {balance}, {mid}, {side}, {width}, {i}, {way}: {pull:?}"
+                            );
+                            // The line goes with the hand as far as it can, and never back. From
+                            // a closed fan it is the one that opens to this side.
+                            let end_at = |width: f64, line: usize| {
+                                let now = tips(&with(&values, &[(WIDTH, width)]));
+                                f64::from((now[line].unwrap().x - px(CENTER)) / px(TIP))
+                            };
+                            let is_other = are_one(ends) && (end_at(1., i) - from) * way < 0.;
+                            let line = if is_other { 1 - i } else { i };
+                            let drawn: Vec<_> = pull.iter().map(|&w| end_at(w, line)).collect();
+                            for (n, two) in drawn.windows(2).enumerate() {
+                                let by = (two[1] - two[0]) * way.signum();
+                                assert!(
+                                    (-1e-3..0.02).contains(&by),
+                                    "{bits}, {balance}, {mid}, {side}, {width}, {i}, {way}, {n}: {two:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn drag(cx: &mut VisualTestContext, key: &'static str, by: f32) -> (Pos, Pos) {
     let from = center(cx, key);
     let to = from + place(by, 0.);
@@ -454,6 +565,27 @@ fn a_tip_can_be_pulled_shut_and_open_again(cx: &mut TestAppContext) {
         assert!((output_x(&now, i) - (first - 20. * outward)).abs() < 1.);
         assert!((center(cx, key).x - to.x).abs() <= px(1.));
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    }
+}
+
+#[gpui::test]
+fn a_tip_pulled_past_the_closed_fan_stays_there(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let params = parameters(&panels, cx);
+    for (balance, i, inward) in [(80., 0, 1.), (-80., 1, -1.)] {
+        test_parts::set(&panels, DEVICE, &[(BALANCE, balance)], cx);
+        let (from, _) = drag(cx, WIDTH_KEYS[i], 8. * inward);
+        let mut last = 100.;
+        for n in 2..=24_u8 {
+            let to = from + place(8. * inward * f32::from(n), 0.);
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            paint(cx);
+            let now = cx.read(|cx| params.read(cx).value(WIDTH));
+            assert!(now <= last, "{balance}, {n}: {last} to {now}");
+            last = now;
+        }
+        assert_eq!(last, 0.);
+        cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
     }
 }
 

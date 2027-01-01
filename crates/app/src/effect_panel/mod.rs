@@ -749,12 +749,31 @@ impl Panels {
         }
     }
 
-    /// The window that asks to hear a band alone, even behind other windows.
-    pub fn solo_bands(&self, cx: &App) -> BTreeMap<u128, u16> {
-        self.stack
-            .iter()
-            .filter_map(|f| Some((f.slot, family::eq::alone(f.panel.read(cx), cx)?)))
-            .collect()
+    /// The window that asks to hear a band alone, even behind other windows. Where that cannot be
+    /// any more, the wish ends, too, so that it does not come back by itself.
+    pub fn solo_bands(&self, cx: &mut App) -> BTreeMap<u128, u16> {
+        let mut bands = BTreeMap::new();
+        for f in &self.stack {
+            if !f.panel.read(cx).solo {
+                continue;
+            }
+            match family::eq::alone(f.panel.read(cx), cx) {
+                Some(band) => {
+                    bands.insert(f.slot, band);
+                }
+                None => f.panel.update(cx, |p, cx| {
+                    p.solo = false;
+                    cx.notify();
+                }),
+            }
+        }
+        bands
+    }
+
+    /// Whether Set from Sound is bright, and not dim because it could only say why it does nothing.
+    #[cfg(test)]
+    pub fn is_threshold_ready(&self, slot: u128, cx: &App) -> bool {
+        !family::eq::cannot_listen(self.get(slot).unwrap().panel.read(cx), cx)
     }
 
     /// What a Sampler does just now for its window. `None` when that has ended.
@@ -1413,9 +1432,6 @@ impl Panel {
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
         self.sync_amounts(&mut data, cx);
-        if data.bypassed {
-            self.solo = false;
-        }
         // Whatever has ended the trial also ends the wait for the one chosen after it.
         let is_over = self.data.is_tried && !data.is_tried;
         self.loading

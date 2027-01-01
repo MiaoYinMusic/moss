@@ -44,6 +44,28 @@ pub(super) fn solo_refusal(panel: &Panel, cx: &App) -> Option<&'static str> {
     }
 }
 
+/// Whether Set from Sound could only say why it does nothing. The song knows the reason, and a
+/// press asks it.
+pub(in crate::effect_panel) fn cannot_listen(panel: &Panel, cx: &App) -> bool {
+    let (_, live) = panel.family.as_ref().expect("an EQ family window");
+    let shown = live.read(cx).shown();
+    let band = chosen(panel.open);
+    let has_curve = (panel.parameters.read(cx).dot(band.threshold)).is_some();
+    let can_listen = shown.is_on && shown.song.is_playing && follows(shown.values, band);
+    !can_listen || shown.data.is_tried || has_curve
+}
+
+/// Whether a sound could move this band, or a side chain.
+fn follows(values: &BTreeMap<u16, f64>, band: EqBand) -> bool {
+    let value = |id| plot::value(values, id);
+    let has_range = value(band.range) != 0. && value(AMOUNT) != 0.;
+    value(band.on) != 0. && !is_still(value(band.kind)) && has_range
+}
+
+pub(super) fn any_follows(values: &BTreeMap<u16, f64>) -> bool {
+    BANDS.into_iter().any(|band| follows(values, band))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Analyzer {
     Off,
@@ -195,6 +217,9 @@ pub(super) struct Eq {
     pub(super) analyzer: Analyzer,
     pub(super) scale: u8,
     pub(super) heard: Heard,
+    is_playing: bool,
+    /// Whether any band follows a sound, with the curves that are heard.
+    follows: bool,
     /// The curves that are heard, and those of the knobs.
     curves: RefCell<[Option<Rc<Curves>>; 2]>,
     /// The response that the shoulders of a band ride on. It stands still while a hand has one.
@@ -207,6 +232,8 @@ impl Default for Eq {
             analyzer: Analyzer::Both,
             scale: 12,
             heard: Heard::default(),
+            is_playing: false,
+            follows: false,
             curves: RefCell::default(),
             ride: RefCell::default(),
         }
@@ -278,9 +305,13 @@ impl Alive for Eq {
         // The caption writes one place behind the point, and a tenth of a dB is less than a point
         // for the shoulders.
         let written = |movement: [f64; 8]| (movement[index(chosen(open))] * 10.).round();
+        // Set from Sound works only while the song plays, and a side chain wants a Range.
+        let controls = (self.is_playing, self.follows);
+        (self.is_playing, self.follows) = (news.song.is_playing, any_follows(news.heard));
         Wants {
             pictures: is_other || before != after,
-            controls: written(before) != written(after),
+            controls: written(before) != written(after)
+                || controls != (self.is_playing, self.follows),
         }
     }
 

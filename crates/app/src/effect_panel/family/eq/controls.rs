@@ -17,9 +17,9 @@ pub(super) fn title(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Place
         return vec![(frame, chain)];
     }
     let (_, live) = panel.family.as_ref().expect("a family window");
-    let set = panel.own::<Eq>(cx).set(&live.read(cx).shown());
-    let has_range = set.bands.iter().any(|band| band.travel.is_some());
-    if has_range {
+    let shown = live.read(cx).shown();
+    // A curve can give a band its Range, too.
+    if live::any_follows(shown.values) || live::any_follows(shown.heard) {
         return vec![(frame, chain)];
     }
     let (x, y, w, h) = frame;
@@ -150,7 +150,9 @@ fn strip_band(panel: &Panel, band: EqBand, cx: &Context<Panel>) -> Div {
         .aria_selected(selected);
     let select = chooses(select, index(band), cx);
     let power = params.knob(
-        power_face(on, !panel.data.bypassed, false).children(params.hand_over_corner(band.on, 8.)),
+        power_face(on, !panel.data.bypassed, false)
+            .children(curve_mark(params, band.on))
+            .children(params.hand_over_corner(band.on, 8.)),
         band.on,
     );
     div()
@@ -173,6 +175,12 @@ fn strip_band(panel: &Panel, band: EqBand, cx: &Context<Panel>) -> Div {
         })
 }
 
+/// A button that is only as large as its sign has the mark of a curve in its corner.
+fn curve_mark(params: &Parameters, id: u16) -> Option<Div> {
+    let dot = look::automation(params, id, !params.is_off())?;
+    Some(dot.absolute().top(px(2.)).left(px(2.)))
+}
+
 fn power_face(on: bool, enabled: bool, in_card: bool) -> Div {
     let ink = if on {
         look::signal(enabled, 0xb6ed90)
@@ -180,6 +188,7 @@ fn power_face(on: bool, enabled: bool, in_card: bool) -> Div {
         rgb(look::SILVER).into()
     };
     centered()
+        .relative()
         .size_full()
         .rounded_full()
         .cursor_pointer()
@@ -251,7 +260,7 @@ fn identity(panel: &Panel, band: EqBand, cx: &Context<Panel>) -> Div {
     let key = "card-band-power";
     let name = t!("Band {n}", n);
     let power = instrument::named(
-        power_face(on, enabled, true),
+        power_face(on, enabled, true).children(curve_mark(params, band.on)),
         key.into(),
         t!("Power for {band}", band = &name),
     )
@@ -330,7 +339,10 @@ fn slopes(params: &Parameters, id: u16) -> Div {
             .flex_none()
             .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
-            .when(lit, |face| face.children(params.hand_over_corner(id, 8.)))
+            .when(lit, |face| {
+                face.children(curve_mark(params, id))
+                    .children(params.hand_over_corner(id, 8.))
+            })
     });
     let label = |y, name| {
         area(0., y, 92., 17.)
@@ -385,7 +397,7 @@ fn dynamics(panel: &Panel, layout: Layout, band: EqBand, cx: &Context<Panel>) ->
             panel,
             key,
             name,
-            quiet,
+            live::cannot_listen(panel, cx),
             |panel, cx| {
                 cx.emit(PanelEvent::SetThreshold {
                     slot: panel.data.slot,

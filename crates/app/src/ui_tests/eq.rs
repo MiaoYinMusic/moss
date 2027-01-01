@@ -4,7 +4,7 @@ use super::*;
 use crate::effect_panel::{Face, PanelEvent};
 use crate::presenters::effects;
 use moss_effects::{EqBand, EqChannels, EqType};
-use moss_project_model::{Editor, NewNote, SlotId, UndoScope};
+use moss_project_model::{Automated, Editor, NewNote, SlotId, UndoScope};
 use moss_project_session::{Effect, Instrument, SessionError, SlotStatus};
 
 const FIFTH: EqBand = EqBand::of(5);
@@ -249,8 +249,7 @@ fn a_tilt_is_not_called_alone(cx: &mut TestAppContext) {
         "This band does not follow the sound. Choose a bell or a shelf."
     )));
     song.rig.click_and_draw("listening");
-    // A press on the quiet switch gives up the wish, even though there is no notice.
-    song.rig.click_and_draw("solo");
+    // Nobody has pressed it again.
     song.turn(FIFTH.kind, f64::from(EqType::Bell as u8));
     assert!(!song.rig.is_shown("solo-notice"));
     both(song.peaks(120));
@@ -264,7 +263,6 @@ fn an_off_band_is_not_called_alone(cx: &mut TestAppContext) {
     song.turn(FIFTH.on, 0.);
     assert!(!song.rig.is_shown("solo-notice"));
     both(song.peaks(120));
-    song.rig.click_and_draw("solo");
     song.turn(FIFTH.on, 1.);
     assert!(!song.rig.is_shown("solo-notice"));
     both(song.peaks(120));
@@ -358,6 +356,71 @@ fn without_a_range_it_says_so_and_starts_nothing(cx: &mut TestAppContext) {
     song.is_idle();
 }
 
+/// The button is dim exactly when the song would refuse.
+#[gpui::test]
+fn set_from_sound_is_dim_while_it_can_only_explain(cx: &mut TestAppContext) {
+    let mut song = Song::new(-6., cx);
+    let works = |song: &mut Song| {
+        song.frame();
+        let (panels, slot) = (song.rig.shell(|s| s.effects.panels.clone()), song.eq.raw());
+        let is_bright = (song.rig.cx).read(|cx| panels.read(cx).is_threshold_ready(slot, cx));
+        song.rig.click_and_draw("set-from-sound");
+        let starts = !song.rig.is_shown("listening");
+        // Ends the job or takes the reason away.
+        let end = if starts {
+            "set-from-sound"
+        } else {
+            "listening"
+        };
+        song.rig.click_and_draw(end);
+        assert_eq!(is_bright, starts);
+        starts
+    };
+    assert!(works(&mut song));
+    for (id, value, back) in [
+        (FIFTH.range, 0., -6.),
+        (FIFTH.on, 0., 1.),
+        (
+            FIFTH.kind,
+            f64::from(EqType::Notch as u8),
+            f64::from(EqType::Bell as u8),
+        ),
+        // Amount.
+        (2, 0., 100.),
+    ] {
+        song.turn(id, value);
+        assert!(!works(&mut song), "{id}");
+        song.turn(id, back);
+        assert!(works(&mut song), "{id}");
+    }
+    for bypassed in [true, false] {
+        song.rig.click_and_draw("effect-power");
+        song.rig.tick();
+        assert_eq!(works(&mut song), !bypassed);
+    }
+    for playing in [false, true] {
+        song.rig.document.update(song.rig.cx, |w, _| match playing {
+            true => w.session_mut().play_from(0),
+            false => w.session_mut().stop(),
+        });
+        song.hear(2);
+        assert_eq!(works(&mut song), playing);
+    }
+    let slot = song.eq;
+    let preset = Face::Fx(Effect::Eq).presets()[1].clone();
+    for tried in [Some(&preset), None] {
+        song.rig.document.update(song.rig.cx, |w, cx| {
+            w.change(cx, |s| s.try_preset(slot, tried)).unwrap();
+        });
+        song.rig.tick();
+        assert_eq!(works(&mut song), tried.is_none());
+    }
+    let threshold = Automated::Knob(slot, FIFTH.threshold);
+    song.rig.add_points(threshold, &[(0, 0.5)]);
+    song.rig.tick();
+    assert!(!works(&mut song));
+}
+
 #[gpui::test]
 fn a_preset_ends_the_listening(cx: &mut TestAppContext) {
     for tries in [false, true] {
@@ -388,19 +451,19 @@ fn a_preset_ends_the_listening(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_band_that_hears_something_else_is_to_listen_again(cx: &mut TestAppContext) {
     let mut song = Song::new(-6., cx);
-    let before = song.thresholds();
     for (id, value) in [
         (FIFTH.kind, f64::from(EqType::LowShelf as u8)),
         (FIFTH.frequency, 3000.),
+        (FIFTH.threshold, -11.),
     ] {
         song.starts_listening();
         song.hear(5);
         song.turn(id, value);
-        let history = song.history();
+        let now = (song.thresholds(), song.history());
         let why = t!("Somebody changed the band while it listened. Set the Threshold again.");
-        assert!(song.said().contains(why));
+        assert!(song.said().contains(why), "{id}");
         song.hear(32);
-        assert_eq!((song.thresholds(), song.history()), (before, history));
+        assert_eq!((song.thresholds(), song.history()), now, "{id}");
         song.rig.click_and_draw("listening");
     }
 }
@@ -439,7 +502,7 @@ fn a_solo_ends_that_of_another_eq(cx: &mut TestAppContext) {
     song.rig.click_and_draw("solo");
     song.frame();
     let alone = song.rig.shell(|shell| shell.effects.panels.clone());
-    let alone = song.rig.cx.read(|cx| alone.read(cx).solo_bands(cx));
+    let alone = alone.update(song.rig.cx, |panels, cx| panels.solo_bands(cx));
     assert_eq!(alone, [(song.eq.raw(), 7)].into());
 }
 
