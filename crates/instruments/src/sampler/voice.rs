@@ -7,7 +7,7 @@ use super::{
     },
     parameters::{Knobs, Smooth},
     read::{Follow, Reader, Take},
-    shown::Seen,
+    shown::{Seen, Swing},
     tone::Tone,
     wear::{Held, Wear},
 };
@@ -96,6 +96,11 @@ impl Patch {
 
     /// What an LFO says now, from -1 to 1.
     fn lfo(&self, i: usize, way: u128, seed: u32) -> f64 {
+        let (_, phase, random) = self.lfo_place(i, way, seed);
+        2. * self.lfos[i].value(phase, random) - 1.
+    }
+
+    fn lfo_place(&self, i: usize, way: u128, seed: u32) -> (u32, f64, f64) {
         let lfo = &self.lfos[i];
         // All voices hear the same free one.
         let (way, seed) = if lfo.is_free() {
@@ -106,7 +111,16 @@ impl Patch {
         let (cycle, phase) = lfo.phase(way);
         // The first numbers are for the note itself.
         let random = draw(seed, cycle.wrapping_mul(4).wrapping_add(1000 + i as u32));
-        2. * lfo.value(phase, random) - 1.
+        (cycle, phase, random)
+    }
+
+    fn fade(&self, i: usize, age: u64) -> f64 {
+        let frames = frames(self, 2065 + 10 * i as u16);
+        if frames > 0. {
+            (age as f64 / frames).min(1.)
+        } else {
+            1.
+        }
     }
 
     fn speed(&self, take: &Take, sources: &Sources, pitch: Option<f64>, age: u64) -> f64 {
@@ -440,17 +454,9 @@ fn sources(
     values[KEY] = height;
     values[WHEEL] = patch.wheel;
     values[PRESSURE] = patch.pressure;
-    let fade = |i: u16| {
-        let frames = frames(patch, 2065 + 10 * i);
-        if frames > 0. {
-            (age as f64 / frames).min(1.)
-        } else {
-            1.
-        }
-    };
     Sources {
         values,
-        fades: [fade(0), fade(1)],
+        fades: [0, 1].map(|i| patch.fade(i, age)),
         seed,
     }
 }
@@ -762,13 +768,14 @@ impl Voice {
     pub fn seen(&self, take: &Take) -> Seen {
         Seen {
             zone: take.sample.0.id,
+            key: self.key,
             frame: self.reader.frame(take),
             level: self.before,
         }
     }
 
     /// Its three envelopes and two LFOs, for a window.
-    pub fn passing(&self) -> ([Passing; 3], [f32; 2]) {
+    pub fn passing(&self, patch: &Patch) -> ([Passing; 3], [Swing; 2]) {
         let mut amp = self.amp.envelope.passing();
         if let Some(release) = &self.amp.release {
             let fall = release.fall.passing();
@@ -778,7 +785,26 @@ impl Voice {
             };
         }
         let others = [&self.filter_envelope, &self.mod_envelope].map(Envelope::passing);
-        let lfos = self.lfos.map(|lfo| lfo.now() as f32);
+        let lfos = [0, 1].map(|i| {
+            if !patch.amounts.uses[i] {
+                return Swing::SILENT;
+            }
+            let (cycle, phase, random) = patch.lfo_place(i, self.ways[i], self.seed);
+            let fade = patch.fade(i, self.age);
+            // Keep the cycle number even when the fractional part rounds up.
+            let end = (cycle & 1) as f32 + 1.;
+            let way = if phase == 1. && patch.lfos[i].is_once() {
+                1.
+            } else {
+                ((cycle & 1) as f32 + phase as f32).min(end - f32::EPSILON)
+            };
+            Swing {
+                level: (self.lfos[i].now() * fade) as f32,
+                way,
+                fade: fade as f32,
+                random: (2. * random - 1.) as f32,
+            }
+        });
         ([amp, others[0], others[1]], lfos)
     }
 

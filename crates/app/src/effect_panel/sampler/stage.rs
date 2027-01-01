@@ -12,16 +12,21 @@ use crate::widgets::parameters::ms;
 use gpui::{FontWeight, SharedString, Stateful};
 use instrument::named;
 use instrument::waveform::slices::Way;
+use moss_project_model::slice_set;
 use moss_project_session::LoopWay;
 use parts::look::{DIM, INK, choice, datum, own_choice, sign_tabs, switch, tabs};
+use parts::notes::key_name;
+use std::collections::{HashMap, HashSet};
 
 /// A field or a button that has nothing to do here, and the same for a knob.
 const STILL: f32 = 0.45;
 
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let of_files = files::of_the_stage(panel, layout, cx);
-    if panel.open.page != SAMPLE {
-        return of_files;
+    match panel.open.page {
+        SAMPLE => {}
+        MAPPING => return mapping::stage(panel, layout, cx).child(of_files),
+        _ => return modulation::stage(panel, layout, cx).child(of_files),
     }
     let params = panel.parameters.read(cx);
     let low = is_low(layout);
@@ -30,9 +35,9 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let now = now.as_ref();
     let view = now.map(|now| &now.view);
     let foot = if low { 263. } else { 399. };
-    let line = now.map(|InHand { view, slices }| match slices {
+    let line = now.map(|InHand { view, slices, .. }| match slices {
         Some(slices) => cut_line(panel, view, slices, foot, cx),
-        None if params.value(MODE) == CLASSIC => loop_line(panel, view, foot, cx),
+        None if mode_now(panel, cx) == CLASSIC => loop_line(panel, view, foot, cx),
         None => plain_line(panel, view, foot, cx),
     });
     let wave = live::drawn(&panel.data, panel.open).map(|_| zoom::surface(layout, cx));
@@ -57,19 +62,32 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 
 /// Play, the sample that is open, and the button that adds one.
 fn tools(panel: &Panel, view: Option<&ZoneView>, top: f32, cx: &Context<Panel>) -> Div {
-    let slot = panel.data.slot;
-    let plus = square(Icon::Plus, 14.).bg(rgb(0x363a3c));
-    let plus = named(plus, "add-sample".into(), t!("Add Sample"));
-    let plus = plus.tooltip(widgets::tip(t!("Add Sample")));
-    let plus = panel.pressed(plus, "add-sample", cx, move |_, _, _, cx| {
-        cx.emit(PanelEvent::AddSamples(slot));
-    });
-    let plus = div().size(px(26.)).flex_none().child(plus);
     let row = parts::placed((600., top - 1., 276., 26.)).flex();
     let row = row.justify_end().items_center().gap(px(5.));
-    row.children(view.map(|view| play(panel, view, cx)))
+    row.children(view.map(|view| div().size(px(26.)).flex_none().child(play(panel, view, cx))))
         .children(view.map(|view| picker(panel, view, cx)))
-        .child(plus)
+        .child(
+            div()
+                .size(px(26.))
+                .flex_none()
+                .child(add_sample(panel, true, cx)),
+        )
+}
+
+/// Both pages offer the same file dialog, also before the first sample.
+pub(super) fn add_sample(panel: &Panel, compact: bool, cx: &Context<Panel>) -> Stateful<Div> {
+    let slot = panel.data.slot;
+    let press = move |_: &mut Panel, cx: &mut Context<Panel>| {
+        cx.emit(PanelEvent::AddSamples(slot));
+    };
+    let name = n!("Add Sample");
+    if !compact {
+        return look::first_action(panel, "add-first-sample", name, Icon::Plus, press, cx);
+    }
+    let (key, says) = ("add-sample", name.look_up());
+    let face = square(Icon::Plus, 14.).bg(rgb(0x363a3c));
+    let face = named(face, key.into(), says).tooltip(widgets::tip(says));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
 }
 
 /// The face of a button with no word.
@@ -80,59 +98,112 @@ pub(super) fn square(sign: Icon, size: f32) -> Div {
 }
 
 /// A mouse holds the note as long as it is down. A key has no such end, so the next one ends it.
-fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
+pub(super) fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Stateful<Div> {
     let zone = view.id;
     let face = named(square(Icon::Play, 15.), "play-sample".into(), t!("Play"));
     let face = face.tooltip(widgets::tip(t!("Play")));
-    let face = panel.pressed(face, "play-sample", cx, move |panel, _, _, cx| {
-        listen(panel, zone, cx);
-    });
-    div().size(px(26.)).flex_none().child(face)
+    panel.pressed(face, "play-sample", cx, move |panel, _, _, cx| {
+        if panel.data.samples().any(|view| view.id == zone) {
+            listen(panel, zone, cx);
+        }
+    })
 }
 
 pub(super) fn listen(panel: &mut Panel, zone: ZoneId, cx: &mut Context<Panel>) {
     let was_held = panel.selection.held.take() == Some(zone);
     // The others play to their end, and a second press stops them.
-    if !was_held && panel.value(MODE, cx) == CLASSIC {
+    if !was_held && mode_now(panel, cx) == CLASSIC {
         panel.selection.held = Some(zone);
     }
     cx.emit(PanelEvent::Preview(zone, !was_held));
 }
 
-/// The samples of the list: the first recording of each that takes turns, and each file once if it
-/// is cut into slices.
-pub(super) fn listed(data: &PanelData, is_slicing: bool) -> Vec<&ZoneView> {
-    let mut all: Vec<&ZoneView> = Vec::new();
+/// Opens the sample and plays it to its end. A Classic loop needs the Play button.
+pub(super) fn audition(panel: &mut Panel, id: ZoneId, cx: &mut Context<Panel>) {
+    let Some(view) = panel.data.zones.iter().find(|view| view.id == id) else {
+        return;
+    };
+    let loops = mode_now(panel, cx) == CLASSIC && view.zone.sustain.is_some();
+    cuts::open(panel, id, cx);
+    panel.selection.held = None;
+    cx.emit(PanelEvent::StopSample(panel.data.slot));
+    if !loops {
+        cx.emit(PanelEvent::Preview(id, true));
+    }
+}
+
+/// One line per zone or slice set, and which line contains the open zone.
+pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<&ZoneView>, usize) {
+    // One pass over the zones finds those of each file.
+    let mut files: HashMap<_, Vec<_>> = HashMap::new();
     for view in &data.zones {
-        if !is_slicing || all.iter().all(|known| known.zone.file != view.zone.file) {
-            all.push(view);
+        if is_slicing && view.turn_of.is_none() {
+            let of_file = files.entry(view.zone.file).or_default();
+            of_file.push((view.id, view.zone));
         }
     }
-    all
+    let mut all = Vec::new();
+    let mut seen = HashSet::new();
+    let mut chosen = 0;
+    for view in &data.zones {
+        if seen.contains(&view.id) {
+            continue;
+        }
+        if view.id == first {
+            chosen = all.len();
+        }
+        if is_slicing && view.turn_of.is_none() {
+            for (id, _) in slice_set(view.id, files[&view.zone.file].iter().copied()) {
+                seen.insert(id);
+                if id == first {
+                    chosen = all.len();
+                }
+            }
+        }
+        all.push(view);
+    }
+    (all, chosen)
+}
+
+fn names(all: &[&ZoneView]) -> Vec<SharedString> {
+    let mut counts = HashMap::new();
+    for view in all {
+        *counts.entry(view.name.as_str()).or_insert(0) += 1;
+    }
+    all.iter()
+        .map(|view| {
+            if counts[view.name.as_str()] > 1 {
+                format!("{}  {}", view.name, key_name(view.zone.root)).into()
+            } else {
+                view.name.clone().into()
+            }
+        })
+        .collect()
 }
 
 fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
-    let is_slicing = panel.value(MODE, cx) == SLICE;
-    let all = listed(&panel.data, is_slicing);
-    let is_here = |known: &&ZoneView| match is_slicing {
-        true => known.zone.file == view.zone.file,
-        false => known.id == view.turn_of.unwrap_or(view.id),
+    let is_slicing = mode_now(panel, cx) == SLICE;
+    let (all, chosen) = listed(&panel.data, is_slicing, view.turn_of.unwrap_or(view.id));
+    let names = names(&all);
+    // Another recording of a round robin can be open, and the list has only the first one.
+    let now = match view.name == all[chosen].name {
+        true => names[chosen].clone(),
+        false => view.name.clone().into(),
     };
-    let chosen = all.iter().position(is_here).unwrap_or(0);
-    let names = all.iter().map(|view| view.name.clone().into()).collect();
     let ids: Vec<_> = all.iter().map(|view| view.id).collect();
     let (n, count) = (chosen + 1, all.len());
     let also: SharedString = t!("{n} of {count}", n, count).into();
     let choose = move |panel: &mut Panel, item: usize, cx: &mut Context<Panel>| {
-        let (open, chosen) = (panel.open, Some(ids[item].raw()));
-        panel.show(Open { chosen, ..open }, cx);
+        if let Some(id) = ids.get(item).copied() {
+            audition(panel, id, cx);
+        }
     };
     let list = own_choice(
         panel,
         "sample",
         n!("Sample"),
         names,
-        (chosen, Some(also)),
+        (chosen, now, Some(also)),
         choose,
         cx,
     );
@@ -199,7 +270,11 @@ fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Cont
                 .child(wide(54., choice(numbers, DIVISION)))
                 .child(wide(108., datum(numbers, TEMPO))),
             Way::Equal => row.child(wide(72., datum(numbers, PARTS))),
-            Way::Manual => row.child(small(t!("Click the wave to split"))),
+            Way::Manual if cuts::has_turns(&panel.data, view.id) => row,
+            Way::Manual => {
+                let hint = small(t!("Click the wave to split"));
+                row.child(hint.debug_selector(|| "split-hint".into()))
+            }
         });
     let says: SharedString = cuts::says(panel.own::<Sounding>(cx), slices).into();
     let count = div().min_w_0().truncate().text_size(px(11.));

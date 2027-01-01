@@ -234,26 +234,13 @@ impl Timeline {
             if !drag.samples && !matches!(file.data, Data::Invalid) {
                 return None;
             }
-            let mut view = SamplePreview::new(slot, file.name.clone());
-            match &file.data {
-                Data::Audio(frames, peaks) => {
-                    view.seconds = Some(*frames as f64 / SAMPLE_RATE);
-                    if let Some(peaks) = peaks {
-                        let n = *frames;
-                        let level = peaks.level_for(n / 878);
-                        view.columns = (0..878)
-                            .map(|i| {
-                                let start = i * n / 878;
-                                peaks.range(level, start..((i + 1) * n / 878).max(start + 1))
-                            })
-                            .collect();
-                    }
-                }
-                Data::Invalid => view.invalid = true,
-                Data::Midi(_) => return None,
-                Data::Waiting => {}
+            if matches!(file.data, Data::Midi(_)) {
+                return None;
             }
-            Some(view)
+            Some(SamplePreview {
+                invalid: matches!(file.data, Data::Invalid),
+                ..SamplePreview::new(slot, file.name.clone())
+            })
         });
         self.show_sample(preview, cx);
         cx.notify();

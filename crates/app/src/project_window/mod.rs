@@ -978,13 +978,16 @@ impl ProjectWindow {
                 w.change(cx, |session| Effects::event(session, event));
             }),
         }
-        if let PanelEvent::LoadPreset { slot, .. }
-        | PanelEvent::TryPreset { slot, .. }
-        | PanelEvent::SavePreset { slot, .. }
-        | PanelEvent::NamePreset { slot, .. } = *event
-        {
-            let session = self.document.read(cx).session();
-            let data = effects::panel(session, SlotId::from_raw(slot));
+        let session = self.document.read(cx).session();
+        let changed = match *event {
+            PanelEvent::LoadPreset { slot, .. }
+            | PanelEvent::TryPreset { slot, .. }
+            | PanelEvent::SavePreset { slot, .. }
+            | PanelEvent::NamePreset { slot, .. } => Some(SlotId::from_raw(slot)),
+            _ => (event.zone()).and_then(|id| Some(session.project().zone(id)?.0)),
+        };
+        if let Some(slot) = changed {
+            let data = effects::panel(session, slot);
             self.effects.answered(data, cx);
         }
     }
@@ -997,7 +1000,11 @@ impl ProjectWindow {
         if matches!(event, PanelEvent::FindLoop(..) | PanelEvent::MapByPitch(..)) {
             return self.begin_order(&event, Vec::new(), cx);
         }
-        let files = file_dialogs::open(file_dialogs::Wanted::Audio, cx);
+        let wanted = match event {
+            PanelEvent::ReplaceSample(..) => file_dialogs::Wanted::Sample,
+            _ => file_dialogs::Wanted::Audio,
+        };
+        let files = file_dialogs::open(wanted, cx);
         cx.spawn(async move |this, cx| {
             let result = files.await;
             let _ = this.update(cx, |this, cx| match result {

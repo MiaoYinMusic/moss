@@ -34,6 +34,8 @@ pub struct Note {
     /// How far one arrow turns it, where its range says nothing about that, such as a place in a
     /// file. The wheel turns it as far for each point.
     pub step: Option<OwnStep>,
+    /// The thing this number edits only takes whole values.
+    pub whole: bool,
     /// Where a number of the window itself goes back to, if that is not the same for each thing
     /// that it can stand for, such as the end of a file.
     pub usual: Option<f64>,

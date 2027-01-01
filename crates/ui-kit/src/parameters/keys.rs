@@ -65,8 +65,12 @@ pub(super) struct Stops {
     drawing: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
     drawn: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
     pub(super) before: Option<FocusHandle>,
+    /// Gets the keys if the stop that has them goes, in place of where they were before.
+    pub(super) home: Option<FocusHandle>,
     /// The choices that are drawn as a row, with each item in sight.
     pub(super) rows: RefCell<BTreeSet<u16>>,
+    /// The numbers whose place reads its own keys.
+    pub(super) own_keys: RefCell<BTreeSet<u16>>,
     /// The numbers with a place for their field in this picture, and in the last one.
     pub(super) fields: RefCell<BTreeSet<u16>>,
     had_fields: RefCell<BTreeSet<u16>>,
@@ -83,7 +87,9 @@ impl Stops {
             drawing: RefCell::default(),
             drawn: RefCell::default(),
             before: None,
+            home: None,
             rows: RefCell::default(),
+            own_keys: RefCell::default(),
             fields: RefCell::default(),
             had_fields: RefCell::default(),
         }
@@ -165,7 +171,7 @@ impl Parameters {
         self.stops
             .track(element, Stop::Named(key.into()), &focus)
             .capture_any_mouse_down(
-                self.listener(move |p, _, w, cx| p.pointer_focus(&focus, w, cx)),
+                self.listener(move |p, _, w, cx| p.pointer_focus(&focus, false, w, cx)),
             )
     }
 
@@ -233,16 +239,16 @@ impl Parameters {
     }
 
     /// Also after a press on a grip, if its knob is seen. The arrows then go on where the hand was.
-    pub(super) fn focus_knob(&self, id: u16, w: &mut Window, cx: &mut App) {
+    pub(super) fn focus_knob(&self, id: u16, brings: bool, w: &mut Window, cx: &mut App) {
         let knob = &self.stops.knobs[&id];
         if knob.is_rendered(w) {
-            self.pointer_focus(knob, w, cx);
+            self.pointer_focus(knob, brings, w, cx);
         }
     }
 
-    pub(super) fn focus_named(&self, key: &str, w: &mut Window, cx: &mut App) {
+    pub(super) fn focus_named(&self, key: &str, brings: bool, w: &mut Window, cx: &mut App) {
         let focus = self.stop_focus(key, cx);
-        self.pointer_focus(&focus, w, cx);
+        self.pointer_focus(&focus, brings, w, cx);
     }
 
     /// Gives the keys to the knob of this number, also if it is only drawn in the next picture.
@@ -251,10 +257,11 @@ impl Parameters {
         self.stops.knobs[&id].focus(w, cx);
     }
 
-    fn pointer_focus(&self, focus: &FocusHandle, w: &mut Window, cx: &mut App) {
+    /// The tracks keep the keys unless the grip `brings` them here.
+    fn pointer_focus(&self, focus: &FocusHandle, brings: bool, w: &mut Window, cx: &mut App) {
         // GPUI would give this stop focus even when the tracks still have the keys.
         w.prevent_default();
-        if self.has_focus(w) {
+        if brings || self.has_focus(w) {
             focus.focus(w, cx);
         }
     }
@@ -262,6 +269,11 @@ impl Parameters {
     /// The knob or field that has the keys.
     pub fn focused(&self, w: &Window) -> Option<u16> {
         self.stops.knob(w)
+    }
+
+    /// Whether the knob that has the keys reads them itself, so that nobody may take them first.
+    pub fn reads_own_keys(&self, w: &Window) -> bool {
+        (self.focused(w)).is_some_and(|id| self.stops.own_keys.borrow().contains(&id))
     }
 
     /// How many knobs and fields of each parameter one sees in the last picture, for the tests of
@@ -284,6 +296,12 @@ impl Parameters {
                 .borrow()
                 .values()
                 .any(|focus| focus.is_focused(w))
+    }
+
+    /// A stop that is always there gets the keys if the one that has them goes. Otherwise a Delete
+    /// that was meant for it would reach the tracks.
+    pub fn set_home(&mut self, focus: FocusHandle) {
+        self.stops.home = Some(focus);
     }
 
     /// Give the keys back to where Tab came from. A number that somebody still types is given up.
@@ -389,7 +407,8 @@ impl Parameters {
                     && places.as_ref().is_none_or(|places| places.get() == 0)
                     && let Some(focus) = w.focused(cx)
                 {
-                    let before = state.stops.before.clone();
+                    let before = state.stops.home.as_ref().or(state.stops.before.as_ref());
+                    let before = before.cloned();
                     w.defer(cx, move |w, cx| {
                         // The window's fallback may already have focused an ancestor.
                         if places.map_or_else(|| !focus.is_rendered(w), |it| it.get() == 0) {
@@ -483,7 +502,7 @@ impl Parameters {
             }
             Kind::Switch => f64::from(u8::from(steps > 0.)),
             Kind::Choice(_) | Kind::List { .. } => item_beside(p, value, steps),
-            Kind::Range { .. } if self.whole => p.clamp(value + steps),
+            Kind::Range { .. } if self.is_whole(id) => p.clamp(value + steps),
             Kind::Range {
                 unit: Unit::Count | Unit::WholeSemitones,
                 ..

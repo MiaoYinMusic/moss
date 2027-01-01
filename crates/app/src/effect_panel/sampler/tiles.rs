@@ -342,7 +342,7 @@ fn corner(params: &Parameters, row: Row) -> Div {
 pub(super) struct Amp {
     size: (f32, f32),
     pad: f32,
-    gap: f32,
+    gaps: [f32; 5],
     /// How wide a knob at its right end is.
     step: f32,
     /// How far the knobs are turned. Sustain takes no time.
@@ -372,11 +372,35 @@ impl Amp {
         Self {
             size,
             pad,
-            gap,
+            gaps: [gap; 5],
             step,
             units,
             sustain: values[&AMP_ENV[2]] * 0.01,
             count,
+        }
+    }
+
+    pub(super) fn modulation(values: &BTreeMap<u16, f64>, size: (f32, f32)) -> Self {
+        Self::mod_shape(values, size, 10., [25., 0., 12., 0., 12.])
+    }
+
+    pub(super) fn thumbnail(values: &BTreeMap<u16, f64>, size: (f32, f32)) -> Self {
+        Self::mod_shape(values, size, 2., [2., 0., 4., 0., 3.])
+    }
+
+    fn mod_shape(values: &BTreeMap<u16, f64>, size: (f32, f32), pad: f32, gaps: [f32; 5]) -> Self {
+        let [attack, decay, sustain, release] = modulation::ENV;
+        let unit = |id| parameter(id).to_unit(values[&id]);
+        let units = [unit(attack), 0., unit(decay), 0., unit(release)];
+        let wide = size.0 - 2. * pad - gaps.iter().sum::<f32>();
+        Self {
+            size,
+            pad,
+            gaps,
+            step: wide / units.iter().sum::<f64>().max(1.) as f32,
+            units,
+            sustain: values[&sustain] * 0.01,
+            count: 5,
         }
     }
 
@@ -389,7 +413,7 @@ impl Amp {
         let mut x = self.pad;
         (0..self.count).map(move |n| {
             let from = x;
-            x += self.gap + self.step * self.units[n] as f32;
+            x += self.gaps[n] + self.step * self.units[n] as f32;
             (from, x)
         })
     }
@@ -434,13 +458,17 @@ impl Amp {
     }
 
     fn draw(self, b: Rect, on: bool) -> Vec<Shape> {
+        self.shapes(b, signal(on, GREEN), signal(on, PALE))
+    }
+
+    pub(super) fn shapes(self, b: Rect, color: Hsla, edge: Hsla) -> Vec<Shape> {
         let line = placed_in(b, &self.line());
         let ground = Rect {
             size: size(b.size.width, b.size.height - px(self.pad)),
             ..b
         };
-        let under = shaded_below(&line, ground, grounds(signal(on, GREEN)));
-        let line = straight(&line, 1.5, signal(on, PALE));
+        let under = shaded_below(&line, ground, grounds(color));
+        let line = straight(&line, 1.5, edge);
         [under, line].into_iter().flatten().collect()
     }
 }
@@ -448,24 +476,44 @@ impl Amp {
 /// Attack, Hold, Decay with Sustain, and Release, each at the end of its stage.
 fn stages(params: &Parameters, row: Row) -> Vec<Div> {
     let amp = Amp::of(params.values(), (row.picture.2, row.picture.3), true);
+    envelope_handles(params, amp, STAGES.map(Some), AMP_ENV[1], AMP_ENV[2])
+}
+
+pub(super) fn mod_handles(params: &Parameters, amp: Amp) -> Vec<Div> {
+    let [attack, decay, sustain, release] = modulation::ENV;
+    envelope_handles(
+        params,
+        amp,
+        [Some(attack), None, Some(decay), None, Some(release)],
+        decay,
+        sustain,
+    )
+}
+
+fn envelope_handles(
+    params: &Parameters,
+    amp: Amp,
+    ids: [Option<u16>; 5],
+    decay: u16,
+    sustain: u16,
+) -> Vec<Div> {
     let value = |id| params.value(id);
     let edges = amp.edges().enumerate();
-    let edges = edges.filter(|(stage, _)| STAGES[*stage] != AMP_ENV[2]);
     edges
-        .map(|(stage, (from, to))| {
-            let id = STAGES[stage];
+        .filter_map(|(stage, (from, to))| {
+            let id = ids[stage].filter(|id| *id != sustain)?;
             let at = point(px(to), px(amp.down(amp.level(stage, 1.))));
-            let (before, sustain) = (value(id), value(AMP_ENV[2]));
+            let (before, before_sustain) = (value(id), value(sustain));
             let time = move |x: Pixels| match x == at.x {
                 true => before,
                 false => {
-                    let unit = (f32::from(x) - from - amp.gap) / amp.step;
+                    let unit = (f32::from(x) - from - amp.gaps[stage]) / amp.step;
                     parameter(id).from_unit(f64::from(unit.clamp(0., 1.)))
                 }
             };
-            let is_decay = id == AMP_ENV[1];
+            let is_decay = id == decay;
             let level = move |y: Pixels| match y == at.y {
-                true => sustain,
+                true => before_sustain,
                 false => {
                     let high = amp.size.1 - 2. * amp.pad;
                     100. * f64::from((amp.size.1 - amp.pad - f32::from(y)) / high)
@@ -473,15 +521,15 @@ fn stages(params: &Parameters, row: Row) -> Vec<Div> {
             };
             let turn = move |to: Pos| {
                 let mut turns = vec![(id, time(to.x))];
-                turns.extend(is_decay.then(|| (AMP_ENV[2], level(to.y))));
+                turns.extend(is_decay.then(|| (sustain, level(to.y))));
                 turns
             };
             let ids = match is_decay {
-                true => vec![id, AMP_ENV[2]],
+                true => vec![id, sustain],
                 false => vec![id],
             };
             let pull = Pull::to(format!("amp-{id}"), ids, at, turn);
-            grip_at(params, at, Way::Round, pull)
+            Some(grip_at(params, at, Way::Round, pull))
         })
         .collect()
 }

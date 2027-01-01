@@ -73,17 +73,20 @@ pub(in crate::effect_panel) fn pages(
             });
         let page = if is_open {
             let go = choose.clone();
-            params.stop(page, key, cx).on_key_down(move |e, _, cx| {
-                let next = match e.keystroke.key.as_str() {
-                    "left" => n + count - 1,
-                    "right" => n + 1,
-                    _ => return,
-                };
-                if !e.keystroke.modifiers.modified() {
-                    cx.stop_propagation();
-                    go(next % count, cx);
-                }
-            })
+            params
+                .stop(page, key, cx)
+                .key_context("PanelKeys PanelArrows")
+                .on_key_down(move |e, _, cx| {
+                    let next = match e.keystroke.key.as_str() {
+                        "left" => n + count - 1,
+                        "right" => n + 1,
+                        _ => return,
+                    };
+                    if !e.keystroke.modifiers.modified() {
+                        cx.stop_propagation();
+                        go(next % count, cx);
+                    }
+                })
         } else {
             page.hover(|s| s.bg(rgba(0xffffff06)))
         };

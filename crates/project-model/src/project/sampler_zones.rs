@@ -355,9 +355,7 @@ impl Editor {
         let (slot, _) = self.project().zone(first).ok_or(GONE)?;
         check(turn)?;
         if self.project().turns_of(first).count() + 1 >= MOST_TURNS {
-            return Err(EditError::Impossible(
-                "16 recordings already take turns here. Remove one first.",
-            ));
+            return Err(EditError::Impossible(TURNS_FULL));
         }
         self.edit(ChangeKind::Edit, "Add Round Robin", |e| {
             let id = ZoneId(e.new_id());
@@ -394,8 +392,15 @@ impl Editor {
     }
     /// The zone plays another file now, as `zone` says, and has the name of that.
     pub fn replace_sample(&mut self, id: ZoneId, zone: Zone, name: &str) -> Result<(), EditError> {
+        let old = self.project().sound(id).ok_or(GONE)?;
         self.group("Replace Sample", |e| {
             e.change_zone(id, zone)?;
+            if old.bounce {
+                e.set_loop_bounce(id, false)?;
+            }
+            if old.release != Some(true) {
+                e.set_loop_release(id, true)?;
+            }
             e.write_zone(id, "Replace Sample", Field::NAME, name.into())
         })
     }
@@ -416,6 +421,8 @@ impl Editor {
 
 /// So many recordings can take turns, with the first.
 pub const MOST_TURNS: usize = 16;
+/// The same explanation before choosing files and when the editor refuses another recording.
+pub const TURNS_FULL: &str = "16 recordings already take turns here. Remove one first.";
 
 const GONE: EditError = EditError::Impossible("this zone was removed. Select another sample");
 

@@ -73,6 +73,24 @@ fn a_resting_wave_is_made_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_border_in_another_set_redraws_the_lines_without_grips(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::slices(data);
+        data.zones.remove(8);
+    });
+    stand.show(cx, example::open(1));
+    // The sixth picture holds the lines of the slices.
+    let before = made(&stand, 5, cx);
+    assert!(before > 0);
+    assert!(place(cx, "border-7").is_some());
+    assert!(place(cx, "border-8").is_none());
+    stand.change(cx, |data| data.zones[8].zone.start += 400);
+    assert_eq!(made(&stand, 5, cx), before + 1);
+    assert!(place(cx, "border-8").is_none());
+}
+
+#[gpui::test]
 fn one_sample_can_be_seen_when_zoomed_in(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
     let (samples, peaks) = sound(4.2, |t, _| {

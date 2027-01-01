@@ -43,6 +43,10 @@ pub(super) fn title(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Place
     vec![((x - room, y, w + room, h), row)]
 }
 
+fn scale_name(db: u8) -> SharedString {
+    t!("±{db} dB", db).into()
+}
+
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let own = panel.own::<Eq>(cx);
     let (start, y, ..) = layout.stage_end();
@@ -65,7 +69,7 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         "analyzer",
         n!("Analyzer"),
         Analyzer::ALL.map(Analyzer::name).into(),
-        (own.analyzer as usize, None),
+        (own.analyzer as usize, own.analyzer.name(), None),
         |panel, item, cx| panel.tell(cx, |eq: &mut Eq| eq.analyzer = Analyzer::ALL[item]),
         cx,
     );
@@ -75,10 +79,8 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         panel,
         "scale",
         t!("Scale" as eq),
-        SCALES
-            .map(|db| SharedString::from(t!("±{db} dB", db)))
-            .into(),
-        (chosen, None),
+        SCALES.map(scale_name).into(),
+        (chosen, scale_name(own.scale), None),
         |panel, item, cx| panel.tell(cx, |eq: &mut Eq| eq.scale = SCALES[item]),
         cx,
     );

@@ -8,7 +8,7 @@ use bench::{Bench, RATE, Sound as BenchSound, bass, kick, snare};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use pictures::{END, Pulse, Times};
 use std::time::Duration;
-use test_parts::{paint, parameters, peak, room, tone, width};
+use test_parts::{paint, parameters, peak, room, silence, tone, width};
 
 const DEVICE: Face = Face::Fx(Effect::Gate);
 
@@ -148,18 +148,28 @@ fn the_dot_shows_one_moment_and_the_number_the_most() {
     let mut bench = Bench::new(Effect::Gate, &values(&[(THRESHOLD, -20.), (RANGE, 18.)]));
     let mut pass = Pass::default();
     let hear = |bench: &Bench, pass: &mut Pass| {
-        bench.tell(|news| pass.hear(news, |reading| reading.output));
+        bench.tell(|news| {
+            pass.hear(
+                news,
+                |now| [now.level, now.reduction],
+                |reading| reading.output,
+            )
+        });
     };
     hear(&bench, &mut pass);
     bench.play(9_600, &tone(-40.), None);
     bench.play(9_600, &tone(-12.), None);
     hear(&bench, &mut pass);
-    let (level, reduction) = pass.moment.unwrap();
+    let Now {
+        level,
+        reduction,
+        most,
+    } = pass.now.unwrap();
     assert!(
         (level + 12.).abs() < 0.1 && reduction < 0.1,
         "{level} {reduction}"
     );
-    assert!((pass.now.unwrap() - 18.).abs() < 0.1);
+    assert!((most - 18.).abs() < 0.1);
 }
 
 fn green(changes: &[(u16, f64)], sound: &BenchSound, key: Option<&BenchSound>) -> Vec<f32> {
@@ -221,6 +231,52 @@ fn open<'a>(
 
 fn set(panels: &Entity<Panels>, changes: &[(u16, f64)], cx: &mut VisualTestContext) {
     test_parts::set(panels, DEVICE, changes, cx);
+}
+
+#[gpui::test]
+fn the_gate_shows_live_open_closed_and_then_a_dash(cx: &mut TestAppContext) {
+    const POINT: usize = 22;
+    let changes = [
+        (THRESHOLD, -20.),
+        (RANGE, 18.),
+        (ATTACK, 0.1),
+        (HOLD, 0.),
+        (RELEASE, 10.),
+    ];
+    let (panels, cx) = open(cx, &changes);
+    let mut bench = Bench::new(Effect::Gate, &values(&changes));
+    let show = |bench: &Bench, cx: &mut VisualTestContext| {
+        panels.update(cx, |panels, cx| bench.tell(|news| panels.hear(7, news, cx)));
+        paint(cx);
+        assert!(cx.debug_bounds("gate-state").is_some());
+        assert!(cx.debug_bounds("reduction").is_some());
+        cx.read(|cx| {
+            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+            let live = panel.family.as_ref().unwrap().1.read(cx);
+            assert!(!live.shown().song.is_playing);
+            let now = panel.own::<Gate>(cx).pass.now;
+            let word = state(false, now.map(|now| now.most)).0;
+            let number = parts::reduction::text(now.map(|now| now.most), true);
+            let dot = (!live.kept.shapes(POINT).is_empty()).then(|| live.kept.made_of(POINT)[0]);
+            (word, number, dot)
+        })
+    };
+    for (db, word, reduction) in [
+        (-12., t!("Open" as gate), "0.0"),
+        (-40., t!("Closed" as gate), "−18.0"),
+    ] {
+        // The number also covers the opening or closing transient in its first picture.
+        bench.stand(4_800, &tone(db));
+        show(&bench, cx);
+        bench.stand(4_800, &tone(db));
+        let (says, number, dot) = show(&bench, cx);
+        assert_eq!(says, word);
+        assert_eq!(number, t!("{db} dB", db = reduction));
+        assert!((dot.unwrap() - db).abs() < 0.1);
+    }
+    bench.stand(9_600, &silence);
+    let (word, number, dot) = show(&bench, cx);
+    assert_eq!((word, number.as_str(), dot), ("—", "—", None));
 }
 
 #[gpui::test]
@@ -394,11 +450,11 @@ fn only_the_beat_of_now_is_drawn_again_and_at_rest_nothing(cx: &mut TestAppConte
     bench.play(1_600, &tone(-25.), None);
     tell(&bench, cx);
     assert_eq!(made(cx), [2, 9, 11, 22]);
-    bench.stand(1_600, &tone(-12.));
+    bench.stand(9_600, &silence);
     tell(&bench, cx);
     assert!(!made(cx).is_empty());
     for _ in 0..10 {
-        bench.stand(1_600, &tone(-12.));
+        bench.stand(1_600, &silence);
         tell(&bench, cx);
         assert!(made(cx).is_empty());
     }

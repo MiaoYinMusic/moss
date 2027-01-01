@@ -577,7 +577,7 @@ impl Alive for Delay {
         ]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         let [character, _, ducking] = card_frames(layout);
         vec![character, ducking]
     }

@@ -101,6 +101,8 @@ struct Kept {
 const STANDING: i64 = i64::MIN;
 
 struct Shared {
+    /// See [`Controls::number`].
+    number: u64,
     effect: Effect,
     knobs: Box<[Knob]>,
     rate: f64,
@@ -186,6 +188,11 @@ impl Controls {
     /// How many frames late the sound is, with the knobs of now.
     pub fn latency(&self) -> u32 {
         self.0.latency()
+    }
+    /// Counts the devices that this program has made, from 1 on. So a reader finds out that there
+    /// is another device now, whose slices count from 0 again.
+    pub fn number(&self) -> u64 {
+        self.0.number
     }
     /// What has happened since the `seen` slices that a reader knows. Gives how many there are
     /// now, for the next call, and fills in the newest of the others, the oldest first: as many
@@ -331,7 +338,9 @@ pub fn create(
     let has_slices = !matches!(effect, Effect::Eq | Effect::Reverb);
     let loudness = Arc::new(Board::default());
     let pieces = Arc::new(Pieces::default());
+    static MADE: AtomicU64 = AtomicU64::new(0);
     let shared = Arc::new(Shared {
+        number: MADE.fetch_add(1, Relaxed) + 1,
         effect,
         knobs,
         rate,

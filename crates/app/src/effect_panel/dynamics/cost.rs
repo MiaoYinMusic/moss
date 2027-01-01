@@ -4,7 +4,7 @@
 use super::bench::{Bench, RATE};
 use super::*;
 use family::Open;
-use family::cost::{Case, Heard, PACE};
+use family::cost::{Case, Heard, PACE, Setup};
 
 macro_rules! case {
     ($effect:expr, $pulled:expr) => {
@@ -12,8 +12,7 @@ macro_rules! case {
             face: Face::Fx($effect),
             open: Open::default(),
             sound: Sound::default(),
-            pulled: $pulled,
-            heard: |sound| Box::new(Bench::new($effect, &sound.knobs)),
+            setup: Setup::Number($pulled, |sound| Box::new(Bench::new($effect, &sound.knobs))),
         }
     };
 }
