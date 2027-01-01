@@ -3,6 +3,7 @@
 use super::Pos;
 use crate::widgets::parameters::{Handle, Movement};
 use gpui::px;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 type Changes = Vec<(u16, f64)>;
@@ -31,13 +32,16 @@ type Place = (Pos, Rc<dyn Fn(Pos) -> Changes>);
 
 /// A number that the hand has not moved yet is not in the answer. Its curve would end there.
 fn to_place((from, value): Place) -> Box<Movement> {
+    // Somebody else can turn such a number during the pull.
+    let mut old = BTreeMap::new();
     Box::new(move |params, _, travel, held| {
         let mut turns = held.to_vec();
         let at_press = value(from);
         for turn @ (id, value) in value(from + travel) {
             let knob = params.parameter(id);
             let value = knob.clamp(value);
-            let [old, new] = [params.value(id), value].map(|value| knob.to_unit(value));
+            let new = knob.to_unit(value);
+            let old = *(old.entry(id)).or_insert_with(|| knob.to_unit(params.value(id)));
             let was_moved = turns.iter().any(|turn| turn.0 == id);
             if was_moved || !at_press.contains(&turn) || (new - old).abs() > 1e-6 {
                 turns.retain(|turn| turn.0 != id);
@@ -216,6 +220,51 @@ mod tests {
             let handle = params.handle(div().size(px(40.)), grip);
             params.panel(div().size_full().child(handle), size(px(320.), px(200.)))
         }
+    }
+
+    struct Cross(Entity<Parameters>);
+
+    impl Render for Cross {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let from = point(px(20.), px(20.));
+            let grip = Pull::to("cross".into(), vec![0, 1], from, move |at| {
+                let [x, y] = [at.x - from.x, at.y - from.y].map(|way| f64::from(way / px(1.)));
+                vec![(0, x / 10.), (1, 30. + y)]
+            });
+            let params = self.0.read(cx);
+            let handle = params.handle(div().size(px(40.)), grip);
+            params.panel(div().size_full().child(handle), size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_pull_across_leaves_the_other_number_to_a_friend(cx: &mut TestAppContext) {
+        let (picture, cx) = cx.add_window_view(|_, cx| {
+            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), None, cx));
+            params.update(cx, |p, _| p.update_values(&[(1, 30.)].into()));
+            cx.observe(&params, |_, _, cx| cx.notify()).detach();
+            Cross(params)
+        });
+        let params = cx.read(|cx| picture.read(cx).0.clone());
+        let mut events = cx.events(&params);
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        let start = center(cx, "cross");
+        let mut ids = |cx: &mut gpui::VisualTestContext, to: (f32, f32)| {
+            cx.simulate_mouse_move(start + point(px(to.0), px(to.1)), left, none);
+            match events.try_recv().unwrap() {
+                Edit::Turn { values, .. } => values.iter().map(|turn| turn.0).collect::<Vec<_>>(),
+                _ => panic!("expected a turn"),
+            }
+        };
+        cx.simulate_mouse_down(start, left, none);
+        assert_eq!(ids(cx, (20., 0.)), [0]);
+        params.update(cx, |p, cx| {
+            p.update_values(&[(1, 60.)].into());
+            cx.notify();
+        });
+        assert_eq!(ids(cx, (40., 0.)), [0]);
+        assert_eq!(cx.read(|cx| params.read(cx).value(1)), 60.);
+        assert_eq!(ids(cx, (40., 5.)), [0, 1]);
     }
 
     #[gpui::test]
