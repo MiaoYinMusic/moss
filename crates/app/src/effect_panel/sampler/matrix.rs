@@ -368,11 +368,14 @@ impl Cell {
             .handle(face, pull)
             .aria_label(name)
             .aria_value(value_text)
-            .capture_any_mouse_down(cx.listener(move |panel, _: &MouseDownEvent, w, cx| {
-                let had_keys = panel.parameters.read(cx).has_focus(w);
+            .capture_any_mouse_down(cx.listener(move |panel, e: &MouseDownEvent, w, cx| {
                 choose(panel, id, cx);
-                if had_keys {
-                    focus(panel, id, w, cx);
+                focus(panel, id, w, cx);
+                if e.button == MouseButton::Left && e.modifiers.alt && !widgets::wants_menu(e) {
+                    cx.stop_propagation();
+                    panel
+                        .parameters
+                        .update(cx, |params, cx| params.write(id, 0., cx));
                 }
             }));
         let keys = cx.listener(move |panel, event: &KeyDownEvent, w, cx| {
@@ -465,7 +468,7 @@ impl Cell {
                 params.type_from(self.id, key.key.to_string(), w, cx)
             });
         } else if zero {
-            set.update(cx, |params, cx| params.set(vec![(self.id, 0.)], cx));
+            set.update(cx, |params, cx| params.write(self.id, 0., cx));
         } else if let Some(press) = press {
             let at = bounds(self.at).center();
             set.update(cx, |params, cx| params.apply(self.id, press, at, w, cx));

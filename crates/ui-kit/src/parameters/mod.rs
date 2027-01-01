@@ -322,6 +322,14 @@ impl Parameters {
         }
     }
 
+    /// Writes the value even if the control already shows it, so a curve can receive it.
+    pub fn write(&mut self, id: u16, value: f64, cx: &mut Context<Self>) {
+        if self.drag.is_none() && !self.held(id) {
+            let value = self.rounded(id, self.parameter(id).clamp(value));
+            self.turn(vec![(id, value)], true, cx);
+        }
+    }
+
     fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
         for &id in &ids {
             let own = self.note(id).and_then(|note| note.usual);

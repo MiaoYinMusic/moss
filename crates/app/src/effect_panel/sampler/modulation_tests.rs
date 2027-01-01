@@ -272,6 +272,37 @@ fn key_track_is_one_number_in_two_places(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn option_click_ends_routes_and_restores_the_sample_knob(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        data.automated.insert(KEY_TRACK);
+    });
+    stand.set(cx, &[(FILTER, 0.), (KEY_TRACK, 70.), (7000, 5.)]);
+    stand.show(cx, MOD);
+    stand.told();
+    for id in [KEY_TRACK, KEY_TRACK, 7000] {
+        let at = center(cx, format!("route-{id}").leak());
+        cx.simulate_click(at, Modifiers::alt());
+        paint(cx);
+        assert_eq!(stand.panel_value(id, cx), 0.);
+        assert!(matches!(
+            stand.told().as_slice(),
+            [PanelEvent::Turn { knobs, finished: true, .. }] if knobs.as_slice() == [(id, 0.)]
+        ));
+    }
+
+    stand.show(cx, example::second(Some(0)));
+    let at = center(cx, "knob-2004");
+    cx.simulate_click(at, Modifiers::alt());
+    paint(cx);
+    assert_eq!(stand.panel_value(KEY_TRACK, cx), 35.);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Reset { knobs, .. }] if knobs.as_slice() == [KEY_TRACK]
+    ));
+}
+
+#[gpui::test]
 fn an_arc_leads_to_its_place(cx: &mut TestAppContext) {
     for layout in [LARGE, LOW] {
         let (mut stand, cx) = Stand::new(cx, layout);
