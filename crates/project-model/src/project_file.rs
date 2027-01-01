@@ -356,6 +356,18 @@ pub(crate) fn copy_named(
     to: &Path,
     wanted: &BTreeSet<crate::FileHash>,
 ) -> io::Result<()> {
+    let files: Vec<_> = named_files(from, wanted)?
+        .into_iter()
+        .map(|file| (from.join(&file), to.join(&file)))
+        .collect();
+    copy_all(&files)?;
+    if_possible(sync_folder(to))
+}
+
+pub(crate) fn named_files(
+    from: &Path,
+    wanted: &BTreeSet<crate::FileHash>,
+) -> io::Result<Vec<OsString>> {
     check_directory(from)?;
     let mut files = Vec::new();
     for file in fs::read_dir(from)? {
@@ -365,11 +377,10 @@ pub(crate) fn copy_named(
             .to_str()
             .and_then(|name| name.split('.').next()?.parse().ok());
         if hash.is_some_and(|hash| wanted.contains(&hash)) {
-            files.push((file.path(), to.join(name)));
+            files.push(name);
         }
     }
-    copy_all(&files)?;
-    if_possible(sync_folder(to))
+    Ok(files)
 }
 
 /// Gives a folder another name. Windows refuses that while somebody has a file in it open.

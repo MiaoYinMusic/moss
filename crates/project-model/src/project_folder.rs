@@ -842,6 +842,20 @@ impl ProjectFolder {
         project_file::id_at(&log)
     }
 
+    /// A worker can take over this lock if it needs the folder after the session closes.
+    pub fn open_lock(&self) -> Weak<FolderLock> {
+        Arc::downgrade(&self.lock)
+    }
+
+    /// Uses the current session's lock only if it belongs to this folder.
+    pub fn reuse_lock(path: &Path, open: Weak<FolderLock>) -> Option<Arc<FolderLock>> {
+        let at = path.join(LOCK);
+        project_file::check_file(&at).ok()?;
+        let id = project_file::id_at(&at).ok()?;
+        let lock = open.upgrade()?;
+        (project_file::id_of(&lock.0).ok()? == id).then_some(lock)
+    }
+
     /// The opened log keeps its inode and birth time across a rename or
     /// remount. The device number can change when the disk comes back.
     pub fn local_id(&self) -> io::Result<String> {

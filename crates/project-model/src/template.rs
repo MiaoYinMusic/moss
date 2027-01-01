@@ -128,6 +128,15 @@ impl Snapshot {
         &self.files
     }
 
+    /// Checks the files that would be copied. A missing file is left out, as in `write`.
+    pub fn check_files(&self, files: &Path) -> Result<(), FolderError> {
+        let error = |error| FolderError::Io(files.to_owned(), error);
+        for name in project_file::named_files(files, &self.files).map_err(error)? {
+            project_file::open(&files.join(name)).map_err(error)?;
+        }
+        Ok(())
+    }
+
     /// Writes a new project. Nothing is at `path` before all of it is there. `files` is the
     /// folder that has its files, and `label` what the history says about it. If `replace` is
     /// set, what is there already goes away, unless somebody has it open. What comes there

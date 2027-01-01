@@ -85,7 +85,7 @@ pub use state::{
     Output, Preferences, Setup, Silence, TrackState, transposed,
 };
 pub use take_audition::AuditionedTake;
-pub use templates::{SavingTemplate, Template, TemplateCopy};
+pub use templates::{PreparedTemplate, SavingTemplate, Template, TemplateCopy};
 pub use transport::{Audition, Transport};
 pub use voice_chat::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 

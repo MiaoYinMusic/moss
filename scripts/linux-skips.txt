@@ -139,6 +139,7 @@ process::shared_memory::tests::waiting_ends_on_time
 
 # Reading an audio file, also one that Moss has recorded or rendered.
 application::tests::a_template_waits_longer_when_one_of_its_files_arrives
+application::tests::a_template_with_an_unusable_recording_keeps_the_song_open
 a_comp_waveform_keeps_stereo_columns_outside_the_stereo_take
 a_comp_waveform_reads_from_the_end_of_a_missing_take
 a_comp_waveform_reads_up_to_a_missing_take
