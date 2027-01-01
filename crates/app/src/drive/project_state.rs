@@ -250,6 +250,9 @@ fn write_track(
                 "    zone {} key {} frames {}..{} reverse {}",
                 z.file, z.root, z.start, z.end, z.reverse
             )?;
+            if let Some((start, end)) = z.sustain {
+                writeln!(out, "    loop {start}..{end} fade {}", z.crossfade)?;
+            }
             writeln!(out, "    here sample {:?}", session.file_state(z.file))?;
         }
         let window = if state.window_is_open {

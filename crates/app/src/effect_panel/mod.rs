@@ -85,6 +85,8 @@ mod reveal;
 // It stays hidden until its other two pages are there.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod sampler;
+#[cfg(feature = "drive")]
+pub use sampler::ask_for as open_the_new_sampler;
 mod sketch;
 mod spectrum;
 mod wave;

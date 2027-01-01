@@ -44,6 +44,20 @@ pub(crate) use bench::measure;
 const LARGE: Layout = Layout::LARGE;
 const LOW: Layout = Layout::LOW;
 
+/// Until all of its pages are there, only a script of a test opens it.
+#[cfg(feature = "drive")]
+static ASKED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "drive")]
+pub fn ask_for() {
+    ASKED_FOR.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "drive")]
+pub(super) fn is_asked_for() -> bool {
+    ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) const SAMPLER: Family = Family {
     sizes: |_| &[LARGE, LOW],
     title,
@@ -89,6 +103,7 @@ const AMP_HOLD: u16 = 2054;
 const FILTER_OFF: f64 = 3.;
 /// Those of the menu Mode.
 const CLASSIC: f64 = 0.;
+#[cfg(test)]
 const ONE_SHOT: f64 = 1.;
 const SLICE: f64 = 2.;
 
@@ -103,7 +118,6 @@ fn is_low(layout: Layout) -> bool {
 
 /// Whether the envelopes do something when a key goes up.
 fn has_release(values: &BTreeMap<u16, f64>) -> bool {
-#[cfg(test)]
     values[&MODE] == CLASSIC || values[&GATE] != 0.
 }
 

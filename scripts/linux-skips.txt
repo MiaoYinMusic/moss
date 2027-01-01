@@ -151,6 +151,7 @@ new-track
 prints
 project-audio
 regions
+sampler
 server
 stacks
 the_fader_of_a_frozen_track_can_be_written

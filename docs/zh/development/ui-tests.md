@@ -119,6 +119,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
 - `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - 脚本里没有动画，免得截到一半的画面：本来会滑动的亮块直接到位。`motion on` 打开动画，`motion reduced` 相当于系统设置里打开了“减弱动态效果”，`motion off` 再关掉。在隐藏的窗口里，截图不占动画的时间，所以轮流写 `shot` 和 `wait 0.016`，就能一帧一帧地看。
+- `new-sampler` 让这个 Moss 从此用新窗口打开 Sampler。用户看到的仍是旧窗口，因为“映射”和“调制”两页还没有做好。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。脚本里写的总是 Mac 的键和修饰键，鼠标操作也一样。在 Windows 和 Linux 上，Moss 会换成那里对应的键。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
@@ -315,6 +316,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `project-menu` | 在启动窗口右键点项目和它的画面，移到废纸篓前先问，移走一个，再把一个共享过的从列表中移除 | menu.png、picture.png、forgotten.png |
 | `regions` | 交叉渐变、曲线、倒转、伸展和正常化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `release-notes` | 新版本的更新说明。窗口小的时候，右边的滑块表示下面还有内容，拖它能看到最后几条 | offer.png、small.png、end.png |
+| `sampler` | Sampler 的新窗口，只有 `new-sampler` 能打开它。甲把采样拖进去，键入循环的两端，按住一个音时拖动循环结束点。故事在输出端读电平：听到的就是手里的循环，松手前乙什么也收不到。然后甲按瞬态切片，拖动一条分界线，再弹一个键把它给一个切片。乙的文件夹里有 1-received.png、4-ben.png 和 6-ben.png | 1-drop.png、3-in-the-hand.png、4-let-go.png、5-slices.png、6-learns.png、7-again.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
 | `stack-dialog` | “创建 Track Stack”的两张卡片，名字里的字母，名字和颜色一步撤销，音乐键入打开时选十一条轨道，以及选择里有 Stereo Out | summing.png、folder.png、named.png、created.png、many.png、refused.png |

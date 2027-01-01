@@ -77,6 +77,10 @@ impl Family {
             Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
             Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
+            #[cfg(feature = "drive")]
+            Face::Instrument(Instrument::Sampler) if sampler::is_asked_for() => {
+                Some(&sampler::SAMPLER)
+            }
             _ => None,
         }
     }
