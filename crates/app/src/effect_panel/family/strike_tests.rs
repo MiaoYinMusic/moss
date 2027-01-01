@@ -189,6 +189,42 @@ fn a_window_begins_with_what_comes_and_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_held_key_is_struck_once_while_a_knob_turns(cx: &mut TestAppContext) {
+    for plays in [false, true] {
+        let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+        let slot = (desk.rig).insert_midi_effect(desk.track, MidiEffect::Velocity, None);
+        let slot = slot.unwrap();
+        desk.rig.arm_track(desk.track, true);
+        desk.run();
+        desk.open(slot, &FOLLOWER, cx);
+        if plays {
+            // Behind the notes of the song.
+            desk.rig.play_from(64 * TICKS_PER_WHOLE);
+        }
+        desk.frame(100, cx);
+        desk.rig.play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 90,
+        });
+        desk.frame(100, cx);
+        let heard = |desk: &Desk, cx: &TestAppContext| {
+            desk.own(slot, cx, |own: &Follower| {
+                (own.strikes.held.clone(), own.strikes.last.len())
+            })
+        };
+        let before = heard(&desk, cx);
+        assert_eq!((before.0.len(), before.1), (1, 1));
+        for value in [20., 40.] {
+            desk.rig.turn_knobs(slot, &[(3030, Some(value))]).unwrap();
+            desk.frame(200, cx);
+            assert_eq!(heard(&desk, cx), before, "playing {plays}");
+        }
+        cx.update(|cx| desk.effects.close(slot, cx));
+        forget(&desk, cx);
+    }
+}
+
+#[gpui::test]
 fn midi_windows_show_their_examples_again_in_another_song(cx: &mut TestAppContext) {
     for (effect, family) in [
         (MidiEffect::Arpeggiator, &arpeggiator::ARPEGGIATOR),

@@ -21,19 +21,24 @@ pub struct MidiLight {
 pub enum MidiLightKind {
     /// Velocity 0 is a release.
     Note { key: u8, velocity: u8 },
+    /// After a Clear, a note that sounds already and is not struck now. Its tick is the one at
+    /// which it began, or that of the Clear if it is a key that the keyboard holds over the end
+    /// of a loop or over a turn of a knob.
+    Again { key: u8, velocity: u8 },
     /// The next effect is an arpeggiator and is at this step of its pattern, from zero on.
     Step(usize),
     /// The next effect is an arpeggiator, and at this tick its chord began, from which it counts.
     /// After a Clear it comes again, with the same tick.
     Begins,
     /// Forget earlier lights. After a stop, jump or region end, what still sounds follows, each
-    /// with the tick at which it began.
+    /// as an `Again`.
     /// After missed lights, this comes at the tick of the first light still available.
     Clear,
 }
 
 const RING: u64 = 256;
 /// In the place of a step, which has at most [`super::MIDI_STEPS`].
+const AGAIN: u64 = 61;
 const BEGINS: u64 = 62;
 const CLEAR: u64 = 63;
 /// The rest of a word is for the tick. That is enough for weeks.
@@ -43,6 +48,7 @@ impl MidiLight {
     fn to_bits(self) -> u64 {
         let (key, velocity, step) = match self.kind {
             MidiLightKind::Note { key, velocity } => (key.into(), velocity.into(), 0),
+            MidiLightKind::Again { key, velocity } => (key.into(), velocity.into(), AGAIN),
             MidiLightKind::Step(step) => (0, 0, step as u64 + 1),
             MidiLightKind::Begins => (0, 0, BEGINS),
             MidiLightKind::Clear => (0, 0, CLEAR),
@@ -61,6 +67,10 @@ impl MidiLight {
             passed: (what >> 14 & 15) as usize,
             kind: match what >> 18 {
                 0 => MidiLightKind::Note {
+                    key: small(0),
+                    velocity: small(7),
+                },
+                AGAIN => MidiLightKind::Again {
                     key: small(0),
                     velocity: small(7),
                 },

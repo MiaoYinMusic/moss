@@ -202,7 +202,8 @@ impl Strikes {
                 // Behind a Clear it can have begun earlier.
                 _ => self.at = self.at.max(light.tick),
             }
-            if let MidiLightKind::Note { key, velocity } = light.kind
+            if let MidiLightKind::Note { key, velocity } | MidiLightKind::Again { key, velocity } =
+                light.kind
                 && velocity != 0
                 && light.passed == place + 1
             {
@@ -286,7 +287,9 @@ impl Strikes {
                 let step = if is_own { Some(step) } else { self.step };
                 return std::mem::replace(&mut self.step, step) != step;
             }
-            MidiLightKind::Note { key, velocity } => (key, velocity),
+            MidiLightKind::Note { key, velocity } | MidiLightKind::Again { key, velocity } => {
+                (key, velocity)
+            }
         };
         let mut note = Down {
             key,
@@ -295,13 +298,12 @@ impl Strikes {
         };
         let is_in = light.passed == place;
         if is_in && velocity != 0 {
-            // Behind a Clear comes what is still held, and that is no new strike.
+            // Behind a Clear comes what is still held, and that is no new strike. But a jump can
+            // lead into another note of the same key.
             let (cleared, before) = &mut self.cleared;
-            let is_same = |old: &Down| {
-                old.key == key
-                    && (tick <= *cleared && old.tick == tick
-                        || tick == *cleared && old.tick <= tick)
-            };
+            let is_again = matches!(light.kind, MidiLightKind::Again { .. });
+            let is_same =
+                |old: &Down| is_again && old.key == key && (old.tick == tick || tick == *cleared);
             match before.iter().position(is_same) {
                 Some(n) => note = before.remove(n),
                 None => struck.push(note),
@@ -588,6 +590,38 @@ mod tests {
         stand.picture(&mut strikes, Some(start));
         assert_eq!(strikes.last.len(), 2);
         assert_eq!(strikes.last[1].note, strikes.last[0].note);
+    }
+
+    #[test]
+    fn a_jump_onto_the_next_note_of_a_held_key_strikes_it() {
+        let mut stand = Stand::new(&[(0, 2 * Q, 60), (3 * Q, 4 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(Q);
+        stand.picture(&mut strikes, Some(Q));
+        stand.player.seek(&stand.score, 3 * Q);
+        stand.play(3 * Q + 1);
+        stand.picture(&mut strikes, Some(3 * Q));
+        let ticks: Vec<_> = strikes.last.iter().map(|strike| strike.note.tick).collect();
+        assert_eq!(ticks, [0, 3 * Q]);
+        assert_eq!(strikes.held, [strikes.last[1].note]);
+    }
+
+    #[test]
+    fn a_loop_strikes_a_note_of_its_length_each_time_and_a_held_key_once() {
+        let mut stand = Stand::new(&[(Q, 3 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(2 * Q);
+        stand.press(2 * Q, 67, 90, true);
+        stand.picture(&mut strikes, Some(2 * Q));
+        for _ in 0..2 {
+            stand.play(3 * Q);
+            let down = stand.player.live_output(&stand.score);
+            (stand.player).position(&stand.score, Q, true, Some(3 * Q), down);
+            stand.play(Q + 1);
+            stand.picture(&mut strikes, Some(Q));
+        }
+        let struck: Vec<_> = strikes.last.iter().map(|strike| strike.note.key).collect();
+        assert_eq!(struck, [60, 67, 60, 60]);
     }
 
     #[test]

@@ -819,7 +819,7 @@ impl MidiPlayer {
                     // A loop can have gone back to before its beginning.
                     tick: voice.start.min(tick),
                     passed: i / 128,
-                    kind: MidiLightKind::Note { key, velocity },
+                    kind: MidiLightKind::Again { key, velocity },
                 });
             }
         }
@@ -880,7 +880,13 @@ impl MidiPlayer {
                         let (key, velocity) = (edge.key, edge.velocity);
                         let pair = &self.voices[index * 128 + usize::from(key)];
                         if velocity != 0 || pair[1 - edge.owner].velocity == 0 {
-                            show(at, index, MidiLightKind::Note { key, velocity });
+                            let is_again = velocity != 0 && edge.age.0 != 0;
+                            let kind = if is_again {
+                                MidiLightKind::Again { key, velocity }
+                            } else {
+                                MidiLightKind::Note { key, velocity }
+                            };
+                            show(at, index, kind);
                         }
                     }
                     work += 1;

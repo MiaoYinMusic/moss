@@ -2228,7 +2228,14 @@ fn the_lights_say_when_a_chord_begins_and_restore_it_after_a_seek() {
         kind: MidiLightKind::Clear,
     };
     assert_eq!(jumped[..2], [clear, begins(S)]);
-    assert!(jumped.contains(&input(2 * S, 64)));
+    let held = MidiLight {
+        kind: MidiLightKind::Again {
+            key: 64,
+            velocity: 100,
+        },
+        ..input(2 * S, 64)
+    };
+    assert!(jumped.contains(&held));
 }
 
 #[test]
@@ -2263,7 +2270,7 @@ fn the_lights_keep_the_chord_of_carried_keys() {
             (
                 at,
                 0,
-                MidiLightKind::Note {
+                MidiLightKind::Again {
                     key: 60,
                     velocity: 100,
                 },
@@ -2292,6 +2299,13 @@ fn a_light_comes_out_as_it_went_in() {
                 MidiLightKind::Note {
                     key: 0,
                     velocity: 0,
+                },
+            ),
+            (
+                8,
+                MidiLightKind::Again {
+                    key: 127,
+                    velocity: 127,
                 },
             ),
         ] {
@@ -2352,7 +2366,7 @@ fn two_windows_read_every_strike() {
         let notes = seen[0].iter().filter(move |light| light.passed == passed);
         notes.filter_map(|light| match light.kind {
             MidiLightKind::Note { key, velocity } => Some((light.tick, key, velocity)),
-            MidiLightKind::Step(_) | MidiLightKind::Begins | MidiLightKind::Clear => None,
+            _ => None,
         })
     };
     // What goes in, what the first one makes of it, and what one hears.
@@ -2367,7 +2381,7 @@ fn two_windows_read_every_strike() {
     assert_eq!(notes(2).collect::<Vec<_>>(), heard);
     let steps = seen[0].iter().filter_map(|light| match light.kind {
         MidiLightKind::Step(step) => Some((light.tick, light.passed, step)),
-        MidiLightKind::Note { .. } | MidiLightKind::Begins | MidiLightKind::Clear => None,
+        _ => None,
     });
     let expected = (0..32).map(|i| (i * S, 1, i as usize % 16));
     assert_eq!(steps.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
@@ -2449,13 +2463,15 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
             count += 1;
             match light.kind {
                 MidiLightKind::Clear => held.clear(),
-                MidiLightKind::Note { key, velocity } if velocity != 0 => {
+                MidiLightKind::Note { key, velocity } | MidiLightKind::Again { key, velocity }
+                    if velocity != 0 =>
+                {
                     held.push((light.passed, key));
                 }
                 MidiLightKind::Note { key, .. } => {
                     held.retain(|note| *note != (light.passed, key));
                 }
-                MidiLightKind::Step(_) | MidiLightKind::Begins => {}
+                _ => {}
             }
         });
         held.sort_unstable();
@@ -2491,7 +2507,7 @@ fn seeking_into_a_note_and_its_echo_shows_when_each_began() {
     let lit = |tick, passed, key, velocity| MidiLight {
         tick,
         passed,
-        kind: MidiLightKind::Note { key, velocity },
+        kind: MidiLightKind::Again { key, velocity },
     };
     assert_eq!(
         seen,
