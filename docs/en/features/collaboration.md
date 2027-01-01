@@ -66,6 +66,8 @@ You don’t have to do anything. The line goes when their Moss has taken the ste
 
 ⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler, Match Loudness of the Compressor, Load Preset, a sound chosen, pasted or reset for a pad of Drums, steps drawn in the Arpeggiator, and a chord built on the keys of the Chord. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
 
+While you still pull a knob or a grip, or draw in the window of one of Moss’s own devices, ⌘Z gives back what was there before, as Esc does, and takes back no other step.
+
 An agent counts as a separate author. ⌘Z skips its edits. In History you can undo a specific step by you or an agent you authorized. Moss also undoes your later changes that depend on it. If another member has edited that work, Moss refuses.
 
 Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save a separate copy. Go Back to Here returns the whole song to that step, including other people’s work. History records the rollback and you can undo it.

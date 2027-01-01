@@ -548,6 +548,20 @@ impl Panels {
         self.stack.iter().any(|f| f.panel.read(cx).is_coming())
     }
 
+    /// Whether a hand pulls or draws something in one of the windows.
+    pub fn has_hand(&self, cx: &App) -> bool {
+        self.stack.iter().any(|f| f.panel.read(cx).has_hand(cx))
+    }
+
+    /// Gives that up, as Escape does. Returns false if there is none.
+    pub fn give_up_hand(&self, cx: &mut App) -> bool {
+        let had_hand = self.has_hand(cx);
+        for f in self.stack.iter().filter(|_| had_hand) {
+            f.panel.update(cx, Panel::give_up_hand);
+        }
+        had_hand
+    }
+
     /// Opens the menu of the preset that is loaded. Returns false if no browser has the keys.
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn selection_menu(&self, window: &Window, cx: &mut App) -> bool {
@@ -1246,6 +1260,33 @@ impl Panel {
             cx.emit(PanelEvent::Preview(zone, false));
         }
         self.end_gesture(keep, cx)
+    }
+
+    fn has_hand(&self, cx: &App) -> bool {
+        self.gesture.is_some()
+            || self.all_sets().any(|p| p.read(cx).in_hand().is_some())
+            || self.has_sample_drag()
+            || self.moved.is_some()
+            || self
+                .rings
+                .as_ref()
+                .is_some_and(|rings| rings.read(cx).has_source_in_hand())
+    }
+
+    fn give_up_hand(&mut self, cx: &mut Context<Self>) {
+        for set in self.all_sets() {
+            set.update(cx, Parameters::give_up_pull);
+        }
+        if self.gesture.is_some() {
+            self.let_go(false, cx);
+        }
+        self.give_up_sample_drag(cx);
+        if let Some(rings) = &self.rings {
+            rings.update(cx, |rings, cx| rings.put_back(cx));
+        }
+        if self.moved.is_some() {
+            self.put_effect_back(cx);
+        }
     }
 
     /// A gesture does not go on while the person is in another app.

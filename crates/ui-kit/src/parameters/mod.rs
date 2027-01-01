@@ -460,11 +460,18 @@ impl Parameters {
             edit.editor.field.update(cx, |_, cx| {
                 cx.emit(widgets::text_field::TextFieldEvent::Cancelled)
             });
-        } else if let Some(drag) = self.drag.take() {
-            self.cancel_pull(drag, cx);
         } else {
-            return false;
+            return self.give_up_pull(cx);
         }
+        true
+    }
+
+    /// Gives up the knob or grip in the hand and restores its values.
+    pub fn give_up_pull(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        self.cancel_pull(drag, cx);
         true
     }
 
