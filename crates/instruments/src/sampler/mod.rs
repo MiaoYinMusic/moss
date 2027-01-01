@@ -18,6 +18,8 @@ mod wear;
 pub use find_loop::{Loop, find_loop, steady_part};
 pub(crate) use map::Changes;
 pub use map::layer_gain;
+/// For [`stage_level`].
+pub use moss_sound_kit::Stage;
 pub(crate) use parameters::KNOBS;
 pub use picture::worn;
 pub(crate) use presets::{good_for, knobs as preset_knobs, names as preset_names};

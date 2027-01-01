@@ -10,6 +10,7 @@ pub mod mixing;
 pub mod notes;
 pub mod people;
 pub mod projects;
+pub mod samples;
 pub mod together;
 pub mod wave_synth;
 

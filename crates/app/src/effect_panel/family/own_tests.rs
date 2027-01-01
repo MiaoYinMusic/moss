@@ -83,7 +83,15 @@ static VOICES: Family = Family {
         let choose = |panel: &mut Panel, lane: usize, cx: &mut Context<Panel>| {
             panel.tell(cx, |own: &mut Voices| own.lane = lane as u8);
         };
-        let lanes = look::own_choice(panel, "lane", n!("Page"), lanes, lane.into(), choose, cx);
+        let lanes = look::own_choice(
+            panel,
+            "lane",
+            n!("Page"),
+            lanes,
+            (lane.into(), None),
+            choose,
+            cx,
+        );
         let lanes = area(600., 60., 100., 24.).child(lanes);
         let stage = div().children(said).child(lanes);
         match panel.open.page == 0 || panel.own::<Voices>(cx).has_no_keyboard {
@@ -109,17 +117,20 @@ fn data() -> PanelData {
     };
     PanelData {
         zones: vec![zone()],
+        turns: vec![],
         ..preview::data(device, 7, sound)
     }
 }
 
-fn zone() -> ZoneView {
+pub(super) fn zone() -> ZoneView {
     ZoneView {
         analysis: None,
         tempo: (120., false),
         id: ZoneId::from_raw(1),
         zone: Zone::new(FileHash([1; 32]), 48_000),
-        has_old_loop: false,
+        bounce: false,
+        release: Some(true),
+        turn_of: None,
         name: "Kick".into(),
         samples: None,
         peaks: None,

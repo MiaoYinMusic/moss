@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, Transport};
-use moss_project_model::{FileHash, SlotId, ZoneId};
+use moss_project_model::{FileHash, SlotId, Sound, ZoneId};
 
 use super::{FileState, Sounds};
 use crate::state::Core;
@@ -36,6 +36,11 @@ pub(crate) enum Preview {
         slot: SlotId,
         held: bool,
         active: Arc<AtomicBool>,
+        /// What its player plays, and since when.
+        sound: Sound,
+        since: Instant,
+        /// A hand has pulled it meanwhile, so it stays what the window shows.
+        follows: bool,
     },
     File {
         file: FileHash,
