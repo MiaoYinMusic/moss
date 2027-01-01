@@ -1,5 +1,6 @@
 //! Check a session: opening, Save As, undo, transport, track settings, plug-ins and faders.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use moss_project_model::{
 
 use super::free_folder;
 use crate::support::{Rig, TempFolder, difference, effect, instrument, peak};
+use crate::test_server::TestServer;
 use crate::{Session, SessionError};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
@@ -63,6 +65,21 @@ fn a_project_is_open_only_once() {
 }
 
 #[test]
+fn a_new_project_that_cannot_open_its_media_folder_leaves_the_name_free() {
+    let rig = Rig::without_project("Anna");
+    let path = rig.song();
+    super::REPLACE_DIR_BEFORE_OPEN_STORE.set(Some(path.join("files")));
+
+    let result = Session::create(&path, rig.setup());
+    assert!(matches!(result, Err(SessionError::Media(_))));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    drop(Session::create(&path, rig.setup()).unwrap());
+}
+
+#[test]
 fn save_as_goes_on_with_the_copy() {
     let mut rig = Rig::new("Anna");
     let other = TempFolder::new("copy");
@@ -72,6 +89,235 @@ fn save_as_goes_on_with_the_copy() {
     rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
     rig.open();
     assert_eq!(rig.project().bpm().get(), 120.0, "the old one is unchanged");
+}
+
+#[test]
+fn a_written_copy_only_becomes_the_open_project_when_accepted() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let file = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    assert!(!path.exists());
+    let mut copy = std::thread::spawn(write).join().unwrap().unwrap();
+    assert_eq!(rig.path(), Some(old.clone()));
+    assert!(
+        moss_media_files::Store::open(path.join("files"))
+            .unwrap()
+            .contains(&file)
+    );
+
+    assert!(rig.finish_save_as(&mut copy).unwrap());
+    assert_eq!(rig.path(), Some(path));
+    assert!(old.is_dir());
+}
+
+#[test]
+fn a_copy_cannot_replace_edits_made_while_it_was_written() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+
+    rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+    let mut copy = write().unwrap();
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
+    drop(copy);
+
+    assert!(!path.exists());
+    assert_eq!(rig.path(), Some(old));
+    rig.open();
+    assert_eq!(rig.project().bpm().get(), 90.0);
+}
+
+#[test]
+fn a_copy_does_not_leave_a_share_that_began_while_it_was_written() {
+    let server = TestServer::start();
+    for is_accepted in [true, false] {
+        let mut rig = Rig::new("Anna");
+        rig.use_server(&server);
+        let old = rig.song();
+        let other = TempFolder::new("copy");
+        let path = other.path().join("Copy.moss");
+        let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+
+        rig.begin_share().unwrap();
+        if is_accepted {
+            rig.share().unwrap();
+        }
+        let mut copy = write().unwrap();
+        assert!(rig.finish_save_as(&mut copy).is_err(), "{is_accepted}");
+        drop(copy);
+        assert!(!path.exists());
+        assert_eq!(rig.path(), Some(old));
+        rig.share().unwrap();
+        assert!(rig.sharing().invite.is_some());
+    }
+}
+
+/// Somebody can have joined as soon as the server has accepted it.
+#[test]
+fn a_copy_does_not_leave_a_share_that_was_accepted_while_it_was_written() {
+    let server = TestServer::start();
+    let mut rig = Rig::new("Anna");
+    rig.use_server(&server);
+    rig.begin_share().unwrap();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    assert!(rig.sharing().invite.is_none());
+
+    rig.share().unwrap();
+    let mut copy = write().unwrap();
+    assert!(rig.finish_save_as(&mut copy).is_err());
+}
+
+#[test]
+fn a_second_copy_does_not_leave_a_share_that_began_after_the_first() {
+    let server = TestServer::start();
+    let mut rig = Rig::new("Anna");
+    rig.use_server(&server);
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let shared_as = rig.shared_as();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+    let mut copy = write().unwrap();
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
+    drop(copy);
+
+    rig.share().unwrap();
+    let again = rig.save_as_without(&path, &BTreeSet::new(), shared_as.as_ref());
+    assert!(again.is_err());
+    assert!(!path.exists());
+    assert_eq!(rig.path(), Some(old));
+    assert!(rig.sharing().invite.is_some());
+}
+
+#[test]
+fn a_copy_cannot_switch_back_to_an_alternative_left_while_it_was_written() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let slow = rig.new_alternative("Slow").unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    let mut copy = write().unwrap();
+
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
+    drop(copy);
+    assert!(!path.exists());
+    assert_eq!(rig.path(), Some(old));
+    assert_eq!(rig.editor().alternative(), ChangeId::MAIN);
+    rig.open_alternative(slow).unwrap();
+}
+
+#[test]
+fn a_first_save_copies_temporary_media_before_the_song_moves() {
+    let mut rig = Rig::untitled("Anna");
+    let song = rig.song();
+    let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+    let temporary = rig.core.store.path(&media).unwrap();
+    let write = rig.prepare_save_as(&song, &BTreeSet::new()).unwrap();
+    let mut copy = write().unwrap();
+
+    assert!(rig.path().is_none() && temporary.is_file());
+    assert!(
+        moss_media_files::Store::open(song.join("files"))
+            .unwrap()
+            .contains(&media)
+    );
+    assert!(rig.finish_save_as(&mut copy).unwrap());
+    drop(copy);
+    assert_eq!(rig.path(), Some(song));
+    assert!(!temporary.exists());
+}
+
+#[test]
+fn a_first_save_keeps_the_song_open_if_temporary_media_cannot_be_copied_by_its_hash() {
+    let mut rig = Rig::untitled("Anna");
+    let path = rig.song();
+    let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+    let temporary = rig.core.store.path(&media).unwrap();
+    std::fs::write(&temporary, b"damaged").unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+
+    let Err(error) = write() else {
+        panic!("accepted damaged media");
+    };
+    assert!(matches!(error, SessionError::Media(_)));
+    assert!(!path.exists());
+    assert!(rig.path().is_none());
+    // The second copy after an edit is as careful.
+    assert!(rig.save_as_without(&path, &BTreeSet::new(), None).is_err());
+    assert!(!path.exists());
+    assert!(rig.path().is_none());
+    assert_eq!(std::fs::read(temporary).unwrap().as_slice(), b"damaged");
+}
+
+#[test]
+fn a_first_save_keeps_temporary_media_if_the_destination_media_folder_is_replaced() {
+    let mut rig = Rig::untitled("Anna");
+    let song = rig.song();
+    let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
+    let temporary = rig.core.store.path(&media).unwrap();
+    let write = rig.prepare_save_as(&song, &BTreeSet::new()).unwrap();
+    let mut copy = write().unwrap();
+
+    let files = song.join("files");
+    std::fs::rename(&files, song.join("Earlier files")).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    let replacement = files.join("Keep");
+    std::fs::write(&replacement, b"another file").unwrap();
+
+    assert!(rig.finish_save_as(&mut copy).is_err());
+    drop(copy);
+    assert!(rig.path().is_none());
+    assert!(temporary.is_file());
+    assert!(replacement.is_file());
+}
+
+#[test]
+fn a_copy_of_one_untitled_song_cannot_replace_another() {
+    let mut rig = Rig::untitled("Anna");
+    let editor = Editor::in_memory(rig.profile.me().clone());
+    let mut other = Session::with_editor(editor, rig.setup()).unwrap();
+    rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+    other.edit(|e| e.set_bpm(Bpm::new(100.0).unwrap())).unwrap();
+    let path = rig.song();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    let mut copy = write().unwrap();
+
+    assert!(!other.finish_save_as(&mut copy).unwrap());
+    drop(copy);
+    assert!(!path.exists());
+    assert!(other.path().is_none());
+    assert_eq!(other.project().bpm().get(), 100.0);
+}
+
+#[test]
+fn a_copy_is_refused_if_the_media_folder_was_replaced_while_it_was_written() {
+    let mut rig = Rig::new("Anna");
+    let old = rig.song();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    let mut copy = write().unwrap();
+
+    let files = old.join("files");
+    std::fs::rename(&files, old.join("Earlier files")).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    let media = rig.core.store.put_bytes(b"new sound", "wav").unwrap();
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
+    drop(copy);
+    assert_eq!(rig.path(), Some(old));
+    assert!(rig.core.store.contains(&media));
+    assert!(!path.exists());
 }
 
 #[test]
@@ -400,6 +646,57 @@ fn recording_lets_go_of_region_gains_and_defers_new_ones() {
     assert!((after - gain_of(-6.)).abs() < 0.001, "{after}");
 }
 
+fn sync_edits(a: &mut Rig, b: &mut Rig) {
+    let next = a.editor().seen() + 1;
+    let changes: Vec<_> = a
+        .editor()
+        .unsent()
+        .chain(b.editor().unsent())
+        .cloned()
+        .collect();
+    for rig in [a, b] {
+        rig.core
+            .editor
+            .receive((next..).zip(changes.iter().cloned()))
+            .unwrap();
+    }
+}
+
+#[test]
+fn ten_crossed_edits_give_three_details_and_a_total() {
+    let (mut anna, mut ben) = (Rig::new("Anna"), Rig::new("Ben"));
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let regions: Vec<_> = (0..10)
+        .map(|i| {
+            anna.edit(|e| e.add_midi_clip(track, i * BAR, BAR, &format!("Region {i}")))
+                .unwrap()
+        })
+        .collect();
+    sync_edits(&mut anna, &mut ben);
+    for region in regions {
+        ben.edit(|e| e.set_clip_gain(&[region], -3.0)).unwrap();
+        anna.edit(|e| e.delete_clips(&[region])).unwrap();
+    }
+    sync_edits(&mut anna, &mut ben);
+    ben.tick();
+
+    let notices = ben.notices();
+    assert_eq!(notices.len(), 4, "{notices:?}");
+    assert!(
+        notices[..3]
+            .iter()
+            .all(|text| text.contains("Anna did “Delete Region”"))
+    );
+    assert_eq!(
+        notices[3],
+        "This has happened to 10 of your edits in all. Look at Undo History."
+    );
+    ben.tick();
+    assert_eq!(ben.notices(), notices);
+}
+
 #[test]
 fn both_people_can_draw_effect_curves_even_when_only_one_hears_the_effect() {
     use moss_media_files::{Format, write_wav};
@@ -421,33 +718,18 @@ fn both_people_can_draw_effect_curves_even_when_only_one_hears_the_effect() {
     let voice = a.edit(|e| e.add_track(TrackKind::Audio, "", None)).unwrap();
     a.edit(|e| e.add_recording(voice, recording, 0, 0, ""))
         .unwrap();
-    let sync = |a: &mut Rig, b: &mut Rig| {
-        let next = a.editor().seen() + 1;
-        let changes: Vec<_> = a
-            .editor()
-            .unsent()
-            .chain(b.editor().unsent())
-            .cloned()
-            .collect();
-        for rig in [a, b] {
-            rig.core
-                .editor
-                .receive((next..).zip(changes.iter().cloned()))
-                .unwrap();
-        }
-    };
     let group = a.edit(|e| e.group_into_bus(&[voice], "Group")).unwrap();
     let mut lanes = Vec::new();
     for track in [voice, group, TrackId::OUTPUT] {
         let slot = a.insert_plugin(track, effect(), None).unwrap();
         lanes.push((track, slot, Automated::Parameter(slot, 7)));
     }
-    sync(&mut a, &mut b);
+    sync_edits(&mut a, &mut b);
     for &(_, _, of) in &lanes {
         a.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
         b.edit(|e| e.add_points(of, &[(BAR, 0.5)])).unwrap();
     }
-    sync(&mut a, &mut b);
+    sync_edits(&mut a, &mut b);
     assert_eq!(a.editor().document(), b.editor().document());
     for rig in [&mut a, &mut b] {
         rig.until("the recording", |s| {

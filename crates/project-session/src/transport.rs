@@ -66,9 +66,14 @@ impl Core {
     pub fn stop_playing(&mut self) {
         self.stop_file();
         self.jumps += 1;
-        self.engine.stop();
+        self.stop_engine();
         self.transport.playing = false;
         self.changed.transport = true;
+    }
+
+    pub(crate) fn stop_engine(&mut self) {
+        self.stops += 1;
+        self.engine.stop();
     }
 
     /// Moves the playhead, whether it plays or not.
@@ -146,7 +151,7 @@ impl Session {
                 "Wait for the person to release the speaker button.",
             ));
         }
-        if !matches!(command, Audition::Punch(..)) {
+        if !matches!(command, Audition::Punch(..) | Audition::Take(..)) {
             self.end_audition();
         }
         match command {
@@ -192,21 +197,24 @@ impl Session {
     /// yet. If nothing plays, goes back to the start of the cycle or of the project.
     pub fn stop(&mut self) {
         let private = self.core.rest_position().is_some();
+        let awaiting_play = self.sharing.has_asked_to_play();
         self.end_audition();
-        if self.core.stop_file() || private {
+        let preview = self.core.stop_file() || private;
+        if preview && !awaiting_play && !self.core.transport.playing {
             return;
         }
         self.stop_sample(None);
+        let rewind =
+            !self.core.transport.recording && !self.core.transport.playing && !awaiting_play;
         if self.core.transport.recording {
             self.punch_out();
-        } else if !self.core.transport.playing && !self.sharing.has_asked_to_play() {
-            self.recording.hear(&self.core);
-            self.recording.release_keys();
-            self.core.engine.stop();
+        }
+        self.recording.hear(&self.core);
+        if rewind {
+            self.core.stop_engine();
             let cycle = self.core.transport.active_cycle();
             return self.seek(cycle.map_or(0, |(start, _)| start));
         }
-        self.recording.hear(&self.core);
         if !self.sharing.stop(&mut self.core) {
             self.core.stop_playing();
         }

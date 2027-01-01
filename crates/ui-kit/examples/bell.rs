@@ -18,7 +18,7 @@ struct Bell {
 
 impl Bell {
     fn new(cx: &mut Context<Self>) -> Self {
-        let params = cx.new(|cx| Parameters::new(patch::TABLE, None, cx));
+        let params = cx.new(|cx| Parameters::new(patch::TABLE, cx));
         cx.observe(&params, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&params, |b, _, edit: &Edit, cx| b.edit(edit, cx))
             .detach();

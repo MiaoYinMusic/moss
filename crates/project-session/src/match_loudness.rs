@@ -1,7 +1,7 @@
 //! Match Loudness: a Compressor listens to the song and finds the Makeup Gain with which its track
 //! is as loud as without it.
 
-use moss_effects::{Effect, Piece, matching_makeup};
+use moss_effects::{Effect, Parameter, Piece, matching_makeup};
 use moss_project_model::{Automated, ChangeId, Curve, EditError, SlotId, TrackId};
 
 use crate::effects::effect_of;
@@ -31,35 +31,42 @@ pub struct MatchLoudness {
     by: Option<AgentEdit>,
 }
 
-/// What decides how far it turns down and which sound it hears.
+/// What decides how far an effect moves the sound and which sound it hears.
 #[derive(PartialEq)]
-struct Grip {
+pub(crate) struct Grip {
     knobs: Vec<(f64, Option<Curve>)>,
     side_chain: Option<TrackId>,
     track: TrackId,
     bypassed: bool,
 }
 
-fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
-    let project = session.project();
-    let there = project.slot(slot)?;
-    let knobs = Effect::Compressor
-        .parameters()
-        .iter()
-        .filter(|knob| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&knob.id))
-        .map(|knob| {
+impl Grip {
+    pub(crate) fn of<'a>(
+        session: &Session,
+        slot: SlotId,
+        knobs: impl Iterator<Item = &'a Parameter>,
+    ) -> Option<Self> {
+        let project = session.project();
+        let there = project.slot(slot)?;
+        let knobs = knobs.map(|knob| {
             // Also a knob in a hand and a preset that somebody tries.
             let value = session.setting(slot, knob.id).unwrap_or(knob.default);
             let curve = project.heard_curve(Automated::Knob(slot, knob.id));
             (value, curve.cloned())
+        });
+        Some(Self {
+            knobs: knobs.collect(),
+            side_chain: there.side_chain,
+            track: there.track,
+            bypassed: there.bypassed,
         })
-        .collect();
-    Some(Grip {
-        knobs,
-        side_chain: there.side_chain,
-        track: there.track,
-        bypassed: there.bypassed,
-    })
+    }
+}
+
+fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
+    let knobs = Effect::Compressor.parameters().iter();
+    let knobs = knobs.filter(|k| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&k.id));
+    Grip::of(session, slot, knobs)
 }
 
 impl MatchLoudness {

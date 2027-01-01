@@ -125,6 +125,16 @@ impl People {
             session.jobs(),
         );
         data.is_stuck = panel.is_some() && session.check_leaving().is_err();
+        if panel.is_some()
+            && let Some((people, devices)) = session.playback_differences()
+        {
+            let devices = devices.join(t!(", " as list));
+            let warning = t!(
+                "Their version can play {devices} differently. Ask them to update Moss.",
+                devices
+            );
+            data.playback_differences = Some((people, warning));
+        }
         let call = call(session);
         if let Some(call) = call {
             for person in &mut data.people {
@@ -653,6 +663,7 @@ fn presence(
             connection: share.connection(),
             call: None,
             is_stuck: false,
+            playback_differences: None,
             transfers,
         },
         share,

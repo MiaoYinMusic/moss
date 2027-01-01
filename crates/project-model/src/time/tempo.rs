@@ -181,6 +181,24 @@ impl TempoMap {
         self.steps().iter().map(|s| (s.tick, s.bpm))
     }
 
+    pub(crate) fn changes_from(&self, start: Ticks) -> impl Iterator<Item = (Ticks, Bpm)> + '_ {
+        let first = self.steps().partition_point(|s| s.tick < start);
+        self.steps()[first..].iter().map(|s| (s.tick, s.bpm))
+    }
+
+    /// Keep the absolute clock and ignore changes at `end` and later.
+    pub fn before(&self, end: Ticks) -> Self {
+        let steps = self.steps();
+        let end = steps.partition_point(|s| s.tick < end);
+        if end == steps.len() {
+            return self.clone();
+        }
+        Self {
+            first: self.first,
+            changes: (end > 0).then(|| Arc::from(&steps[..end])),
+        }
+    }
+
     fn index(&self, tick: f64) -> usize {
         self.steps().partition_point(|s| s.tick as f64 <= tick)
     }
@@ -261,11 +279,14 @@ impl TempoMap {
             .then(|| self.bpm_at(start))
     }
 
-    fn changes_between(&self, start: Ticks, end: Ticks) -> impl Iterator<Item = (Ticks, Bpm)> + '_ {
-        self.steps()[self.index(start as f64)..]
-            .iter()
-            .take_while(move |s| s.tick < end)
-            .map(|s| (s.tick, s.bpm))
+    pub(crate) fn changes_between(
+        &self,
+        start: Ticks,
+        end: Ticks,
+    ) -> impl ExactSizeIterator<Item = (Ticks, Bpm)> + '_ {
+        let steps = &self.steps()[self.index(start as f64)..];
+        let end = steps.partition_point(|s| s.tick < end);
+        steps[..end].iter().map(|s| (s.tick, s.bpm))
     }
 
     /// Compare only the steps that can be heard, without building two maps.

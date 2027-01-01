@@ -8,7 +8,7 @@ use gpui::point;
 use std::rc::Rc;
 
 const BEATS: usize = 8;
-const COLUMNS: usize = 100;
+pub(super) const COLUMNS: usize = 100;
 const WIDTH: usize = BEATS * COLUMNS;
 /// In beats. A quick song and a late picture stay below it.
 const JUMP: f64 = 0.5;
@@ -144,6 +144,13 @@ impl<const N: usize> History<N> {
     pub fn head(&self) -> Option<f32> {
         self.beat
             .map(|beat| slot(column(beat)) as f32 / WIDTH as f32)
+    }
+
+    /// The highest level of a channel in all that one still sees, also of the pass before.
+    pub fn highest(&self, channel: usize) -> Option<f32> {
+        let columns = self.beats.iter().flat_map(|beat| beat.columns.iter());
+        let levels = columns.flatten().map(|column| column.levels[channel]);
+        levels.reduce(f32::max)
     }
 
     /// Always eight, from left to right.
@@ -286,6 +293,21 @@ mod tests {
         let b = Rect::new(point(px(x), px(y)), size(px(w), px(h)));
         (pictures[number].draw)(b);
         seen.take().unwrap()
+    }
+
+    #[test]
+    fn the_highest_level_goes_when_the_next_pass_writes_over_it() {
+        let mut history = History::default();
+        assert_eq!(history.highest(1), None);
+        for (beat, level) in [(0., -20.), (0.01, 3.), (0.02, -20.)] {
+            history.add(beat, [9., level]);
+        }
+        assert_eq!(history.highest(1), Some(3.));
+        // It is still seen, as the pass before.
+        history.add(8., [9., -12.]);
+        assert_eq!(history.highest(1), Some(3.));
+        history.add(8.01, [9., -12.]);
+        assert_eq!(history.highest(1), Some(-12.));
     }
 
     #[test]

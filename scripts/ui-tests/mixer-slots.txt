@@ -1,0 +1,59 @@
+# scripts/ui-tests/run-one-window.sh target/mixer-slots scripts/ui-tests/mixer-slots.txt --demo --clips 0
+window main
+wait-idle
+key cmd-w
+window start
+wait-idle
+type Slot Layout
+key enter
+window main
+wait-state "Slot Layout"
+key alt-cmd-a
+wait-state " Audio " 30
+wait-state 0 " Instrument "
+click #inspector
+wait-gone #input-slot 30
+# Minimum project window, excluding the Linux menu bar as `size` does.
+size 1120,508
+wait-state "window 1120x508 at "
+key x
+wait-for #output-slot 30
+text audio-slots.txt
+shot audio.png
+click #new-send
+wait-for #menu-item 30
+key escape
+wait-gone #menu-item 30
+click #output-slot
+wait-for #menu-item 30
+key escape
+wait-gone #menu-item 30
+
+key x
+key alt-cmd-s
+wait-state " Instrument " 30
+key x
+wait-for #midi-fx-add 30
+text instrument-slots.txt
+shot instrument.png
+click #new-send
+wait-for #menu-item 30
+key escape
+wait-gone #menu-item 30
+click #output-slot
+wait-for #menu-item 30
+key escape
+wait-gone #menu-item 30
+# The instrument is one strip to the left of Stereo Out.
+click #effect-slot+-112,0
+wait-for #plugin-choice 30
+key escape
+wait-gone #plugin-choice 30
+click #effect-slot
+wait-for #plugin-choice 30
+key escape
+wait-gone #plugin-choice 30
+click #group-slot
+wait-for #new-group 30
+key escape
+quit

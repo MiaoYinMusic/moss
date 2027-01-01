@@ -336,7 +336,9 @@ fn each_pass_that_was_played_is_a_take() {
     player.play(PEDAL_DOWN, 0, heard(1, BEAT));
     player.tap(62, 1, 2 * BEAT);
     player.play(PEDAL_UP, 0, heard(2, BEAT));
+    assert_eq!(player.take.shown(&mut player.editor, false).1, Some(2));
     player.tap(64, 3, BAR + 2 * BEAT);
+    assert_eq!(player.take.shown(&mut player.editor, false).1, Some(3));
     let expected = [(BAR + 2 * BEAT, BAR + 2 * BEAT + BEAT / 2, 64)];
     assert_eq!(player.played(), expected);
     let takes = vec![vec![60], vec![62], vec![64]];
@@ -345,12 +347,67 @@ fn each_pass_that_was_played_is_a_take() {
 }
 
 #[test]
+fn the_preview_counts_a_controller_take_in_the_other_half_of_a_folder() {
+    let mut p = Player::of_takes(2);
+    let clip = p.editor.add_midi_clip(p.track, 0, 2 * BAR, "").unwrap();
+    let first = NewMidiTake {
+        start: 0,
+        end: 2 * BAR,
+        notes: vec![NewNote {
+            hold: Default::default(),
+            start: BEAT,
+            length: BEAT,
+            key: 40,
+            velocity: 100,
+        }],
+        ..NewMidiTake::default()
+    };
+    p.editor
+        .record_midi_takes(p.track, Some(clip), &[first], Some(0))
+        .unwrap();
+    let right = p.editor.split_clips(&[clip], BAR).unwrap()[0];
+    p.tap(60, 0, BEAT);
+    assert_eq!(p.take.shown(&mut p.editor, false).1, Some(3));
+    let wheel = NoteKind::Control {
+        controller: 1,
+        value: 0.5,
+    };
+    p.play(wheel, 0, heard(0, BAR + BEAT));
+    assert_eq!(p.take.shown(&mut p.editor, false).1, Some(4));
+    assert_eq!(p.take.shown(&mut p.editor, true).1, Some(4));
+    p.played();
+    let project = p.editor.project();
+    let folder = project.takes_of(project.clip(right).unwrap()).unwrap();
+    assert_eq!(folder.takes.last().unwrap().name, "Take 4");
+}
+
+#[test]
+fn the_preview_recounts_takes_when_a_region_is_deleted() {
+    use moss_project_model::UndoScope;
+
+    let mut p = Player::of_takes(1);
+    let clip = p.region_with_note(0, 40);
+    p.tap(60, 0, BEAT);
+    assert_eq!(p.take.shown(&mut p.editor, false).1, Some(2));
+    p.editor.delete_clips(&[clip]).unwrap();
+    assert_eq!(p.take.shown(&mut p.editor, true).1, Some(1));
+    p.editor.undo(UndoScope::Edits).unwrap();
+    assert_eq!(p.take.shown(&mut p.editor, true).1, Some(2));
+    p.editor.redo(UndoScope::Edits).unwrap();
+    assert_eq!(p.take.shown(&mut p.editor, true).1, Some(1));
+    p.played();
+    assert_eq!(p.takes()[0], (vec![vec![60]], String::new()));
+}
+
+#[test]
 fn a_last_pass_that_was_cut_off_in_its_first_bar_does_not_play() {
     let mut player = Player::of_takes(2);
     for (key, pass) in [(60, 0), (62, 1), (64, 2)] {
         player.tap(key, pass, BEAT);
     }
-    assert_eq!(player.take.shown(&mut player.editor, true)[0].key, 62);
+    let (shown, number) = player.take.shown(&mut player.editor, true);
+    assert_eq!(shown[0].key, 62);
+    assert_eq!(number, Some(3));
     let played = player.played();
     assert_eq!(played, [(BEAT, BEAT + BEAT / 2, 62)]);
     let takes = vec![vec![60], vec![62], vec![64]];
@@ -379,8 +436,8 @@ fn while_a_take_is_played_nothing_else_of_its_track_is_heard() {
     player.tap(62, 1, BEAT);
     assert_eq!(now(&player), silent(0, BAR), "not even the pass before");
     let shown = |player: &mut Player| -> Vec<u8> {
-        let notes = player.take.shown(&mut player.editor, false).into_iter();
-        notes.map(|note| note.key).collect()
+        let (notes, _) = player.take.shown(&mut player.editor, false);
+        notes.into_iter().map(|note| note.key).collect()
     };
     assert_eq!(shown(&mut player), [62]);
     // Without a cycle, nobody knows yet where it will end.
@@ -390,7 +447,7 @@ fn while_a_take_is_played_nothing_else_of_its_track_is_heard() {
     player.take.overlapping = OverlappingMidi::TakeFolder;
     player.tap(60, 0, BAR + BEAT);
     assert_eq!(now(&player), silent(BAR, MAX_TIME));
-    let shown = player.take.shown(&mut player.editor, true);
+    let (shown, _) = player.take.shown(&mut player.editor, true);
     assert_eq!((shown[0].start, shown[0].length), (BAR + BEAT, BEAT / 2));
 }
 
@@ -497,10 +554,17 @@ fn aliases_on_two_armed_tracks_get_their_own_takes_even_when_they_play_different
     let mut p = Player::of_takes(1);
     p.tap(60, 0, 0);
     p.tap(62, 1, 0);
-    p.take.look(heard(1, BAR - 1), 0.0, p.cycle);
+    p.tap(64, 2, 0);
+    p.take.look(heard(2, BAR - 1), 0.0, p.cycle);
     p.played();
     let keys = p.track;
-    let clip = p.editor.project().clips_on(keys).next().unwrap().id;
+    let project = p.editor.project();
+    let clip = project.clips_on(keys).next().unwrap();
+    let deleted = project.takes_of(clip).unwrap().takes[0].id;
+    let clip = clip.id;
+    p.editor
+        .delete_take(moss_project_model::Choice::Take(deleted))
+        .unwrap();
     let pad = p
         .editor
         .add_track(TrackKind::Instrument, "Pad", None)
@@ -516,7 +580,7 @@ fn aliases_on_two_armed_tracks_get_their_own_takes_even_when_they_play_different
         .project()
         .takes_of(p.editor.project().clip(alias).unwrap())
         .unwrap()
-        .takes[1]
+        .takes[0]
         .id;
     p.editor
         .choose_take(alias, moss_project_model::Choice::Take(first))
@@ -533,7 +597,11 @@ fn aliases_on_two_armed_tracks_get_their_own_takes_even_when_they_play_different
         q.take.shared = shared.get(&track).cloned().unwrap_or_default();
         q.tap(key, 0, 0);
         q.take.look(heard(0, BAR - 1), 0.0, q.cycle);
-        q.take.land(&mut p.editor).unwrap();
+        assert_eq!(q.take.shown(&mut p.editor, false).1, Some(3));
+        let clip = q.take.land(&mut p.editor).unwrap()[0];
+        let project = p.editor.project();
+        let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+        assert_eq!(folder.takes.last().unwrap().name, "Take 3");
     }
     for track in [keys, pad] {
         p.track = track;
@@ -604,6 +672,7 @@ fn the_last_take_keeps_the_intro_and_the_end_of_the_previous_pass_even_before_la
         let mut finished: Vec<_> = p
             .take
             .shown(&mut p.editor, true)
+            .0
             .iter()
             .map(|n| n.key)
             .collect();
@@ -690,6 +759,29 @@ fn a_short_pass_is_only_an_alternative_where_no_earlier_pass_played() {
         assert_eq!(keys, [first.clone(), vec![60]].concat());
         assert_eq!(p.takes()[0], (vec![first, vec![62]], "Take 1".into()));
     }
+}
+
+#[test]
+fn the_preview_counts_the_empty_first_take_of_a_new_folder() {
+    let mut p = Player::of_takes(2);
+    let clip = p.editor.add_midi_clip(p.track, BEAT, BEAT, "").unwrap();
+    p.editor.loop_clips(&[clip], Loop::Until(2 * BAR)).unwrap();
+    p.tap(60, 0, 3 * BEAT);
+    assert_eq!(p.take.shown(&mut p.editor, false).1, Some(1));
+    p.tap(62, 1, 0);
+    assert_eq!(p.take.shown(&mut p.editor, false).1, Some(2));
+    assert_eq!(p.take.shown(&mut p.editor, true).1, Some(2));
+
+    let clips = p.take.land(&mut p.editor).unwrap();
+    let [left, _] = clips[..] else {
+        panic!("expected a new region on each side of the loop")
+    };
+    let project = p.editor.project();
+    let folder = project.takes_of(project.clip(left).unwrap()).unwrap();
+    assert_eq!(folder.takes.len(), 2);
+    assert!(project.notes(folder.takes[0].source).is_empty());
+    assert_eq!(folder.takes[1].name, "Take 2");
+    assert_eq!(project.notes(folder.takes[1].source)[0].key, 62);
 }
 
 #[test]
@@ -1472,7 +1564,7 @@ fn random_keys_and_pedals_play_once_at_their_own_times_across_regions() {
         // A region under another only records from its first part to its last.
         let spans: BTreeMap<_, _> = p
             .take
-            .regions(&mut p.editor, p.track)
+            .regions(&mut p.editor, p.track, true)
             .into_iter()
             .filter_map(|r| Some((r.into?, r.start..r.until)))
             .collect();
@@ -1674,7 +1766,7 @@ fn a_key_held_across_an_edge_is_drawn_only_inside_each_region_while_finishing() 
     p.region_with_note(BAR, 41);
     p.play(ON, 62, heard(0, 3 * BEAT));
     p.play(NoteKind::Off, 62, heard(0, 5 * BEAT));
-    let shown = p.take.shown(&mut p.editor, true);
+    let (shown, _) = p.take.shown(&mut p.editor, true);
     let spans: Vec<_> = shown
         .iter()
         .map(|n| (n.start, n.start + n.length))
@@ -1689,7 +1781,7 @@ fn an_early_key_is_drawn_at_the_beginning_of_its_source_while_finishing() {
     p.take.overlapping = OverlappingMidi::TakeFolder;
     p.play(ON, 62, heard(0, BAR - BEAT / 8));
     p.play(NoteKind::Off, 62, heard(0, BAR + BEAT));
-    let shown = p.take.shown(&mut p.editor, true);
+    let (shown, _) = p.take.shown(&mut p.editor, true);
     assert_eq!(p.played(), [(BAR, BAR + BEAT, 62)]);
     assert_eq!((shown[0].start, shown[0].length), (BAR, BEAT));
 }
@@ -1731,7 +1823,7 @@ fn the_first_attack_snapped_before_a_loop_is_drawn_and_heard_where_it_lands() {
     let clip = p.editor.add_midi_clip(p.track, BEAT, BAR, "").unwrap();
     p.editor.loop_clips(&[clip], Loop::Until(3 * BAR)).unwrap();
     p.tap(60, 0, BEAT);
-    let shown = p.take.shown(&mut p.editor, true);
+    let (shown, _) = p.take.shown(&mut p.editor, true);
     assert_eq!(p.played(), [(0, BEAT / 2, 60)]);
     assert_eq!((shown[0].start, shown[0].length), (0, BEAT / 2));
 }
@@ -2659,7 +2751,7 @@ fn a_new_pass_replaces_the_pickup_and_pedal_under_the_next_region() {
                     p.play(PEDAL_UP, 0, heard(pass, 7 * BEAT));
                 }
                 p.take.look(heard(pass + 1, 10), 0., p.cycle);
-                let shown = p.take.shown(&mut p.editor, true);
+                let (shown, _) = p.take.shown(&mut p.editor, true);
                 let keys: Vec<_> = p.played().iter().map(|n| n.2).collect();
                 assert_eq!(keys, [60, 65, 67], "{end} {cycle} {wet}");
                 assert_eq!(shown.iter().map(|n| n.key).collect::<Vec<_>>(), keys);

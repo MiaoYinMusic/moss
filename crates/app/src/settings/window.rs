@@ -2756,6 +2756,7 @@ mod tests {
         rig.click("use-0");
         assert!(rig.cx.read(|cx| library.read(cx).find(chorus).is_some()));
         rig.click("plugin-0");
+        assert!(!rig.shows("remove-plugin"));
         rig.click("scan-again");
         assert_eq!(rig.cx.read(|cx| library.read(cx).progress().scanning), 1);
         let settle = |rig: &mut Rig<'_>| {

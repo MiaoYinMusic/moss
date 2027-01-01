@@ -1345,7 +1345,7 @@ mod tests {
             first_frame: 0,
             frames: 0,
             pass: 0,
-            makes_takes: false,
+            midi_take: None,
             new_region: false,
             previous: None,
             passes: vec![],

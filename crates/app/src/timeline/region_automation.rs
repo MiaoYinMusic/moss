@@ -119,6 +119,7 @@ impl Timeline {
             if by != 0 {
                 *at += by;
                 targets.iter_mut().for_each(|t| t.start += by);
+                // A new destination needs its own automation decision.
                 self.place(placement, cx);
                 return None;
             }
@@ -156,14 +157,17 @@ impl Timeline {
                 Some(())
             }),
             Placement::Paste { targets, track, at } => {
-                let ids = self.document.update(cx, |w, cx| {
+                let (ids, step) = self.document.update(cx, |w, cx| {
+                    let before = w.session().editor().history_len();
                     let (ids, skipped) =
                         w.edit(cx, |e| paste(e, &self.clipboard, &targets, with, &standing))?;
                     w.select(Some(track), ids.clone(), cx);
                     left_behind(w, &targets, &skipped);
-                    Some(ids)
+                    let editor = w.session().editor();
+                    let change = editor.changes_since(before).next_back()?.id;
+                    Some((ids, (editor.alternative(), change)))
                 })?;
-                self.pasted(ids, at, cx);
+                self.pasted(ids, at, step, cx);
                 Some(())
             }
             Placement::Cut(selection) => self.cut(selection, with, cx),

@@ -58,8 +58,8 @@ pub struct RecordingPreview {
     pub frames: u64,
     /// Counts the passes of the cycle, from 0.
     pub pass: u32,
-    /// Whether each pass becomes a take. Notes can go together instead.
-    pub makes_takes: bool,
+    /// The number to show while recording notes in Take Folder mode.
+    pub midi_take: Option<usize>,
     /// Whether it becomes a region of its own, whatever lies underneath. Only for audio.
     pub new_region: bool,
     /// The pass before this one, which will be a take of its own. Only for audio.

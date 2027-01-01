@@ -1,9 +1,12 @@
 //! Two people on one server have the window of the same device open, and one of them has a hand on
 //! it. Nobody says that the hand is gone, so each test takes it away in another way.
+//!
+//! A hand is told for half a second after its last news. This time goes on only when a test says
+//! so: on a busy computer a single look at both windows can take longer.
 
 use super::*;
 use crate::presenters::effects::Effects;
-use crate::presenters::support::Rig;
+use crate::presenters::support::{LIMIT, Rig};
 use crate::ui_tests::automation::in_each_language;
 use gpui::{
     AnyWindowHandle, Modifiers, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext,
@@ -15,6 +18,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const DECAY: u16 = 2;
+/// How long a hand is told after its last news.
+const TOLD: Duration = Duration::from_millis(500);
+/// Longer than what is new has to wait after what was told before.
+const STEP: Duration = Duration::from_millis(100);
 const NONE: Modifiers = Modifiers {
     control: false,
     alt: false,
@@ -114,6 +121,8 @@ struct Both {
     anna: Person,
     ben: Person,
     slot: SlotId,
+    /// What time it is for the hands.
+    time: Instant,
 }
 
 impl Both {
@@ -144,7 +153,14 @@ impl Both {
         anna.open(slot, family);
         ben.open(slot, family);
         ben.cx.update(|w, _| w.activate_window());
-        let mut both = Self { anna, ben, slot };
+        let time = Instant::now();
+        let mut both = Self {
+            anna,
+            ben,
+            slot,
+            time,
+        };
+        both.pass(Duration::ZERO);
         both.beats(3);
         both
     }
@@ -156,24 +172,58 @@ impl Both {
         }
     }
 
-    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+    fn pass(&mut self, time: Duration) {
+        self.time += time;
+        for person in [&mut self.anna, &mut self.ben] {
+            person.rig.set_time_of_hands(self.time);
+        }
+    }
+
+    /// `pace` is how far the time of the hands goes on between two looks.
+    fn wait(&mut self, what: &str, pace: Duration, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            assert!(start.elapsed() < LIMIT, "{what}");
+            self.pass(pace);
             self.beats(1);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
 
+    /// For something that stays when it has come about.
+    fn until(&mut self, what: &str, done: impl FnMut(&mut Self) -> bool) {
+        self.wait(what, STEP, done);
+    }
+
+    /// For something that can be over again. No time goes by until Anna knows of it.
+    fn hears(&mut self, what: &str, done: impl FnMut(&mut Self) -> bool) {
+        self.pass(STEP);
+        self.wait(what, Duration::ZERO, done);
+    }
+
+    /// Looks again and again while a second goes by.
+    fn a_second(&mut self, mut look: impl FnMut(&mut Self)) {
+        for _ in 0..10 {
+            self.pass(STEP);
+            self.beats(3);
+            look(self);
+        }
+    }
+
     fn anna_sees(&mut self, what: &str) {
-        self.until(&format!("Anna sees {what}"), |both| both.anna.sees(what));
+        self.hears(&format!("Anna sees {what}"), |both| both.anna.sees(what));
         assert!(!self.ben.sees(what), "nobody sees one's own");
     }
 
     fn anna_sees_nothing_any_more(&mut self, of: &str, after: &str) {
-        self.until(&format!("{of} is free after {after}"), |both| {
-            !both.anna.sees(of)
-        });
+        // With this beat Ben tells what is left.
+        self.beats(1);
+        self.pass(TOLD);
+        self.wait(
+            &format!("{of} is free after {after}"),
+            Duration::ZERO,
+            |both| !both.anna.sees(of),
+        );
     }
 }
 
@@ -205,18 +255,11 @@ fn a_name_stands_at_a_knob_until_the_hand_is_gone(cx: &mut TestAppContext) {
         let at = both.ben.press("knob-2");
         both.anna_sees("hand-2");
         // A pause is no end.
-        let start = Instant::now();
-        both.until("a second", |both| {
-            assert!(both.anna.sees("hand-2"), "it does not go and come");
-            start.elapsed() > Duration::from_secs(1)
-        });
+        both.a_second(|both| assert!(both.anna.sees("hand-2"), "it does not go and come"));
         assert_eq!(both.anna.rig.history().len(), steps);
         end(&mut both, at);
-        let start = Instant::now();
         both.anna_sees_nothing_any_more("hand-2", name);
-        assert!(start.elapsed() < Duration::from_secs(2), "{name}");
-        both.beats(60);
-        assert!(!both.anna.sees("hand-2"), "{name}");
+        both.a_second(|both| assert!(!both.anna.sees("hand-2"), "{name}"));
     }
 }
 
@@ -227,7 +270,7 @@ fn a_window_that_opens_later_has_the_name_too(cx: &mut TestAppContext) {
     let (slot, effects) = (both.slot, &both.anna.effects);
     both.anna.cx.update(|_, cx| effects.close(slot, cx));
     both.ben.press("knob-2");
-    both.until("she knows of it", |both| {
+    both.hears("she knows of it", |both| {
         both.anna.rig.hands().next().is_some()
     });
     both.beats(2);
@@ -287,9 +330,11 @@ fn no_quick_touch_gets_lost(cx: &mut TestAppContext) {
     for (name, seen, touch) in touches {
         touch(&mut both);
         both.anna_sees(seen);
-        let start = Instant::now();
+        // Long enough to read the name.
+        both.pass(TOLD - STEP);
+        both.beats(10);
+        assert!(both.anna.sees(seen), "{name}");
         both.anna_sees_nothing_any_more(seen, name);
-        assert!(start.elapsed() > Duration::from_millis(250), "{name}");
     }
 }
 
@@ -314,16 +359,14 @@ fn who_types_or_chooses_is_at_the_number_too(cx: &mut TestAppContext) {
     });
     assert!(both.ben.sees("text-field"));
     both.anna_sees("hand-2");
-    both.beats(100);
-    assert!(both.anna.sees("hand-2"));
+    both.a_second(|both| assert!(both.anna.sees("hand-2")));
     params.update(&mut both.ben.cx, |params, cx| assert!(params.escape(cx)));
     both.anna_sees_nothing_any_more("hand-2", "Escape");
 
     let at = both.ben.press("knob-0");
     both.ben.release(at);
     both.anna_sees("hand-0");
-    both.beats(100);
-    assert!(both.anna.sees("hand-0"));
+    both.a_second(|both| assert!(both.anna.sees("hand-0")));
     params.update(&mut both.ben.cx, |params, cx| params.close_menu(cx));
     both.anna_sees_nothing_any_more("hand-0", "the list");
 }
@@ -337,11 +380,7 @@ fn ones_own_hand_wins(cx: &mut TestAppContext) {
     let at = both.anna.press("knob-2");
     both.anna.cx.run_until_parked();
     assert!(!both.anna.sees("hand-2"), "at once");
-    let start = Instant::now();
-    both.until("a second of both", |both| {
-        assert!(!both.anna.sees("hand-2") && !both.ben.sees("hand-2"));
-        start.elapsed() > Duration::from_secs(1)
-    });
+    both.a_second(|both| assert!(!both.anna.sees("hand-2") && !both.ben.sees("hand-2")));
     both.anna.release(at);
     both.anna_sees("hand-2");
 }
@@ -364,8 +403,7 @@ fn nothing_is_drawn_for_a_hand_that_is_not_seen(cx: &mut TestAppContext) {
     both.beats(20);
     let pictures = |both: &mut Both| {
         PICTURES.set(0);
-        let start = Instant::now();
-        both.until("a second", |_| start.elapsed() > Duration::from_secs(1));
+        both.a_second(|_| ());
         PICTURES.get()
     };
     assert_eq!(pictures(&mut both), 0, "at rest");
@@ -380,11 +418,11 @@ fn nothing_is_drawn_for_a_hand_that_is_not_seen(cx: &mut TestAppContext) {
         numbers: [Some(2), None],
     };
     PICTURES.set(0);
-    let start = Instant::now();
-    both.until("a second of somewhere else", |both| {
+    both.hears("she knows of somewhere else", |both| {
         both.ben.rig.show_hand(elsewhere);
-        start.elapsed() > Duration::from_secs(1)
+        both.anna.rig.hands().count() == 1
     });
+    both.a_second(|both| both.ben.rig.show_hand(elsewhere));
     assert_eq!(both.anna.rig.hands().count(), 1);
     assert_eq!(PICTURES.get(), 0);
 
@@ -393,12 +431,14 @@ fn nothing_is_drawn_for_a_hand_that_is_not_seen(cx: &mut TestAppContext) {
         device: slot,
         ..elsewhere
     };
-    let start = Instant::now();
-    both.until("a second here", |both| {
+    both.hears("she sees it here", |both| {
         both.ben.rig.show_hand(here);
-        start.elapsed() > Duration::from_secs(1)
+        both.anna.sees("hand-2")
     });
-    assert!(both.anna.sees("hand-2"));
+    both.a_second(|both| {
+        both.ben.rig.show_hand(here);
+        assert!(both.anna.sees("hand-2"));
+    });
     both.anna_sees_nothing_any_more("hand-2", "it is over");
     // A window with hands also asks what is on its closed pages, which is no picture.
     let drawn = PICTURES.get();
@@ -427,6 +467,7 @@ fn a_number_of_the_window_itself_stands_for_the_knobs_that_it_turns(cx: &mut Tes
         own: Some(own::Own {
             parameters: || &PAIRS,
             values: |_| [(PAIR, 0.)].into(),
+            about: |_| Vec::new(),
             turn: |numbers, shown| {
                 let to = numbers[&PAIR];
                 let gain = shown.values[&0];
@@ -505,11 +546,7 @@ fn an_amount_in_the_matrix_says_whose_hand_it_is_in(cx: &mut TestAppContext) {
     both.anna_sees(tag);
     let is_said = homes::said(&mut both.anna.cx).contains("Ben is turning this control");
     assert!(is_said, "to a screen reader, too");
-    let start = Instant::now();
-    both.until("a second", |both| {
-        assert!(both.anna.sees(tag), "it does not go and come");
-        start.elapsed() > Duration::from_secs(1)
-    });
+    both.a_second(|both| assert!(both.anna.sees(tag), "it does not go and come"));
     both.anna.press(amount);
     both.anna.cx.run_until_parked();
     assert!(!both.anna.sees(tag), "one's own hand wins");
@@ -527,7 +564,7 @@ fn an_amount_in_the_matrix_says_whose_hand_it_is_in(cx: &mut TestAppContext) {
     let to = at + point(px(9.), px(0.));
     (both.ben.cx).simulate_mouse_move(to, MouseButton::Left, NONE);
     both.ben.release(to);
-    both.until("she hears of the grip", |both| {
+    both.hears("she hears of the grip", |both| {
         both.anna.rig.hands().next().is_some()
     });
     let hand = both.anna.rig.hands().next().unwrap().0;

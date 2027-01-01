@@ -155,10 +155,83 @@ fn the_step_that_is_blocked_can_be_skipped() {
     band.sync_all();
     band.editors[1].rename_clips(&[clip], "Chorus").unwrap();
     assert_blocked(&mut band);
-    band.editors[0].skip_undo(UndoScope::Edits);
+    band.editors[0].skip_undo(UndoScope::Edits).unwrap();
     assert_eq!(undo(&mut band.editors[0]).unwrap(), "Move Region");
     let shown = band.editors[0].project().clip(clip).unwrap();
     assert_eq!((shown.start, shown.name.as_str()), (0, "Chorus"));
+}
+
+#[test]
+fn undo_offers_the_same_step_after_reopening() {
+    let scratch = Scratch::new("skip-undo");
+    let mut band = super::alternatives::band(&scratch, 2);
+    let scope = UndoScope::Edits;
+    let anna = &mut band.editors[0];
+    let track = anna.add_track(TrackKind::Instrument, "Lead", None).unwrap();
+    let clip = anna.chords(track, 0, BAR);
+    anna.move_clips(&[to(clip, track, BAR)]).unwrap();
+    let moved = anna.next_undo(scope).unwrap();
+    anna.rename_clips(&[clip], "Verse").unwrap();
+    anna.set_volume(track, -6.0).unwrap();
+    let mixer = anna.next_undo(UndoScope::Everything).unwrap();
+    band.sync_all();
+    band.editors[1].rename_clips(&[clip], "Chorus").unwrap();
+    assert_blocked(&mut band);
+
+    let anna = &mut band.editors[0];
+    let path = anna.folder().unwrap().path().to_owned();
+    let history = anna.history();
+    anna.skip_undo(scope).unwrap();
+    assert_eq!(anna.next_undo(scope), Some(moved));
+    assert_eq!(anna.history(), history);
+    assert!(anna.outgoing().is_empty() && anna.unsent().next().is_none());
+
+    // Ben's undo makes Anna's rename undoable again, but she already left it alone.
+    undo(&mut band.editors[1]).unwrap();
+    band.sync_all();
+    drop(band);
+    let (mut anna, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert_eq!(repaired, None);
+    assert_eq!(anna.next_undo(scope), Some(moved));
+    assert_eq!(anna.next_undo(UndoScope::Everything), Some(mixer));
+    assert_eq!(undo(&mut anna).unwrap(), "Move Region");
+    let shown = anna.project().clip(clip).unwrap();
+    assert_eq!((shown.start, shown.name.as_str()), (0, "Verse"));
+}
+
+#[test]
+fn a_skip_the_disk_refuses_leaves_undo_where_it_was() {
+    let scratch = Scratch::new("skip-undo-full");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let scope = UndoScope::Edits;
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let renamed = e.next_undo(scope).unwrap();
+
+    e.folder_mut().unwrap().break_log();
+    assert!(matches!(e.skip_undo(scope), Err(EditError::Disk(_))));
+    assert_eq!(e.next_undo(scope), Some(renamed));
+    e.folder_mut().unwrap().mend_log();
+    e.skip_undo(scope).unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+}
+
+#[test]
+fn a_preview_cannot_skip_an_undo_step() {
+    let scratch = Scratch::new("skip-undo-preview");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let scope = UndoScope::Edits;
+    e.audio_track();
+    let next = e.next_undo(scope).unwrap();
+    let preview = e.preview(|e| e.skip_undo(scope));
+    assert!(matches!(preview, Err(EditError::Impossible(_))));
+    assert_eq!(e.next_undo(scope), Some(next));
+    drop(e);
+    let (e, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert_eq!(repaired, None);
+    assert_eq!(e.next_undo(scope), Some(next));
 }
 
 #[test]
@@ -180,7 +253,7 @@ fn what_others_have_built_on_stays() {
     // Notes that Ben shows elsewhere with an alias, and then notes of his own.
     let (mut band, track, clip) = pair();
     let anna = &mut band.editors[0];
-    anna.skip_undo(UndoScope::Edits); // The notes, so that the region is next.
+    anna.skip_undo(UndoScope::Edits).unwrap(); // The notes, so that the region is next.
     let alias = band.editors[1]
         .copy_clips(&[to(clip, track, 8 * BAR)], true)
         .unwrap()[0];
@@ -924,7 +997,8 @@ fn what_moss_writes_by_itself_does_not_stop_an_agent() {
 /// Ben had deleted it as well. But he was the first, and Anna has brought it back since.
 #[test]
 fn undoing_a_deletion_never_deletes() {
-    let mut band = Band::new(2);
+    let scratch = Scratch::new("undo-empty-deletion");
+    let mut band = super::alternatives::band(&scratch, 2);
     let e = &mut band.editors[0];
     let track = e.synth_track("Serum");
     let clip = e.chords(track, 0, BAR);
@@ -936,6 +1010,7 @@ fn undoing_a_deletion_never_deletes() {
     ben.delete_clips(&[clip]).unwrap();
     anna.set_clock_correction(60_000);
     anna.delete_clips(&[clip]).unwrap();
+    let deleted = anna.next_undo(UndoScope::Edits).unwrap();
     anna.go_back_to(before).unwrap();
     band.sync_all();
     assert!(band.editors[0].project().clip(clip).is_some());
@@ -946,12 +1021,21 @@ fn undoing_a_deletion_never_deletes() {
     let anna = &mut band.editors[0];
     let undone = anna.undo(UndoScope::Edits);
     assert!(matches!(undone, Err(EditError::UndoBlocked { .. })));
-    anna.skip_undo(UndoScope::Edits);
+    anna.skip_undo(UndoScope::Edits).unwrap();
+    assert_eq!(anna.next_undo(UndoScope::Edits), Some(deleted));
     // There is nothing left to undo of the deletion, so this is what was before it.
     assert_eq!(anna.undo(UndoScope::Edits).unwrap(), "Add 4 Notes");
     band.sync_all();
     assert!(band.editors[0].project().clip(clip).is_some());
     assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+    let anna = &band.editors[0];
+    let next = anna.next_undo(UndoScope::Edits);
+    let path = anna.folder().unwrap().path().to_owned();
+    drop(band);
+    let (anna, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert_eq!(repaired, None);
+    assert!(!anna.history.undo_and_redo()[0].contains(&deleted));
+    assert_eq!(anna.next_undo(UndoScope::Edits), next);
 }
 
 /// Does something as the agent, and returns the changes and what it answers.

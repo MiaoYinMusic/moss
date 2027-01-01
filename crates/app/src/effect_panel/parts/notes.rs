@@ -3,10 +3,9 @@
 
 use super::{Frame, heading, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour, made_for, on_edge, whole};
-use crate::effect_panel::family::live::{Picture, Shown};
+use crate::effect_panel::family::live::{self, Picture, Shown};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Panel, Pos, Rect};
-use crate::piano_roll::key_name;
 use crate::widgets::{
     self,
     parameters::{Note, Parameters, ms, read_ms},
@@ -21,6 +20,8 @@ use std::rc::Rc;
 
 const EDGE: u32 = 0xe8eaea;
 const OUTLINE: u32 = 0x3a3f41;
+/// On a bright key.
+const DARK: u32 = 0x101213;
 const PALE: u32 = 0xc1f49a;
 const STRIP_HEIGHT: f32 = 24.;
 /// So much lower lies a key that is pressed.
@@ -102,7 +103,7 @@ impl Keys {
         let mut shapes = Vec::new();
         for (sharps, default) in [(false, [0x5d6365, 0x484d4f]), (true, [0x1b1d1e, 0x101213])] {
             let mut faces = Vec::new();
-            let [mut outlines, mut edges, mut dots] = [const { None }; 3];
+            let [mut outlines, mut edges, mut dots, mut dark] = [const { None }; 4];
             for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
                 let look = marks.lit.iter().find(|(lit, _)| *lit == key);
                 let look = look.map(|&(_, look)| look);
@@ -121,27 +122,42 @@ impl Keys {
                         face(&mut faces, rect, [0x121514; 2]);
                     }
                     let outlines = outlines.get_or_insert_with(PathBuilder::fill);
-                    edge(outlines, rect, px(0.75));
+                    edge(outlines, rect, whole(px(1.)));
                 }
                 if marks.edges.contains(&key) {
                     let edges = edges.get_or_insert_with(PathBuilder::fill);
-                    for inset in [0., 1.25] {
-                        let corners = self.corners(b, key, rect, px(inset));
-                        edges.add_polygon(&corners, true);
-                    }
+                    self.outline(edges, b, key, px(1.25));
                 }
                 if marks.dots.contains(&key) {
-                    dot(dots.get_or_insert_with(PathBuilder::fill), rect);
+                    let is_bright = matches!(look, Some(Look::Pressed | Look::Sounds));
+                    let dots = if is_bright { &mut dark } else { &mut dots };
+                    let dots = dots.get_or_insert_with(PathBuilder::fill);
+                    circle_contour(dots, dot_place(key, is_bright, rect), px(2.));
                 }
             }
             shapes.extend(fills(faces, on));
             shapes.extend(
-                [(outlines, OUTLINE), (edges, PALE), (dots, EDGE)]
-                    .into_iter()
-                    .filter_map(|(path, color)| filled(path?, [color; 2], on)),
+                [
+                    (outlines, OUTLINE),
+                    (edges, PALE),
+                    (dots, EDGE),
+                    (dark, DARK),
+                ]
+                .into_iter()
+                .filter_map(|(path, color)| filled(path?, [color; 2], on)),
             );
         }
         shapes
+    }
+
+    /// A line along the edge of what one sees of this key.
+    fn outline(self, path: &mut PathBuilder, b: Rect, key: u8, width: Pixels) {
+        let Some(rect) = self.place(b, key) else {
+            return;
+        };
+        for inset in [px(0.), whole(width)] {
+            path.add_polygon(&self.corners(b, key, rect, inset), true);
+        }
     }
 
     /// The outline of what one sees of a key, `inset` inside of it. The sharps lie on the naturals.
@@ -182,13 +198,7 @@ impl Keys {
                 let colors = color.map_or(default, |&(_, color)| [color; 2]);
                 face(&mut faces, rect, colors);
                 if dots.contains(&key) {
-                    let up = match (sharps, key % 12) {
-                        (true, _) => 8.,
-                        // Above its name.
-                        (_, 0) => 21.,
-                        _ => 10.,
-                    };
-                    let middle = point(rect.center().x, rect.bottom() - px(up));
+                    let middle = dot_place(key, false, rect);
                     for (path, radius) in [(&mut edges, 3.75), (&mut middles, 2.25)] {
                         let path = path.get_or_insert_with(PathBuilder::fill);
                         circle_contour(path, middle, px(radius));
@@ -208,21 +218,22 @@ impl Keys {
 
     /// The name of each C, at the foot of its key on a wide keyboard at this place.
     pub fn names(self, at: Frame) -> Vec<(Frame, Div)> {
-        let b = Rect::new(point(px(at.0), px(at.1)), size(px(at.2), px(at.3)));
-        let name = |(key, _, rect): (u8, bool, Rect)| {
-            let [x, foot, wide] = [rect.left(), rect.bottom(), rect.size.width].map(f32::from);
-            let text = div()
-                .size_full()
-                .text_center()
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0x29302e))
-                .debug_selector(move || format!("key-name-{key}"))
-                .child(key_name(key));
-            ((x, foot - 17., wide, 16.), text)
-        };
-        let all = self.places(b).filter(|(key, ..)| key % 12 == 0);
-        all.map(name).collect()
+        let all = self.places(live::bounds(at));
+        let all = all.filter(|(key, ..)| key % 12 == 0);
+        all.map(|(key, _, rect)| name_on(key, rect, 0., 0x29302e))
+            .collect()
+    }
+
+    /// The same on a dark keyboard, where those that are `bright` have a name as well.
+    pub fn names_on_dark(self, at: Frame, bright: &[u8]) -> Vec<(Frame, Div)> {
+        let all = self.places(live::bounds(at));
+        let names = all.filter_map(|(key, _, rect)| {
+            let is_bright = bright.contains(&key);
+            let ink = if is_bright { DARK } else { look::INK };
+            // One with an octave below 0 is a little wider than a narrow key.
+            is_named(key, is_bright).then(|| name_on(key, rect, 4., ink))
+        });
+        names.collect()
     }
 
     pub fn at(self, b: Rect, at: Pos) -> Option<(u8, f32)> {
@@ -277,7 +288,7 @@ pub(in crate::effect_panel) struct Touch {
     pub play: Rc<Play>,
 }
 
-type Play = dyn Fn(u8, Option<u8>, &mut App);
+pub(in crate::effect_panel) type Play = dyn Fn(u8, Option<u8>, &mut App);
 
 /// The device of this window plays what is touched.
 pub(in crate::effect_panel) fn sounding(cx: &Context<Panel>) -> Rc<Play> {
@@ -347,7 +358,11 @@ impl RenderOnce for Touch {
         });
         let edges = [(finger.read(cx).over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
-        let (moved, pressed) = (place.clone(), place.clone());
+        let seen = place.clone();
+        // As the keyboard below is drawn for this display.
+        let key_at =
+            move |at: Pos, w: &Window| made_for(w.scale_factor(), || keys.at(seen.get(), at));
+        let struck_at = key_at.clone();
         let lit = finger.clone();
         let light = move |to: Option<u8>, cx: &mut App| {
             lit.update(cx, |finger, cx| {
@@ -371,9 +386,9 @@ impl RenderOnce for Touch {
             place.set(b);
             let mut path = PathBuilder::fill();
             for (key, width) in edges {
-                let rect = made_for(w.scale_factor(), || keys.place(b, key?));
-                if let Some(rect) = rect {
-                    edge(&mut path, rect, px(width));
+                if let Some(key) = key {
+                    let outline = || keys.outline(&mut path, b, key, px(width));
+                    made_for(w.scale_factor(), outline);
                 }
             }
             if let Some((path, color)) = filled(path, [EDGE; 2], true) {
@@ -385,16 +400,14 @@ impl RenderOnce for Touch {
             .debug_selector(|| id.into())
             .size_full()
             .cursor_pointer()
-            .on_mouse_move(move |e, _, cx| {
-                light(keys.at(moved.get(), e.position).map(|(key, _)| key), cx)
-            })
+            .on_mouse_move(move |e, w, cx| light(key_at(e.position, w).map(|(key, _)| key), cx))
             .on_hover(move |is_over, _, cx| {
                 if !is_over {
                     left(None, cx);
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |e, _, cx| {
-                if let Some((key, depth)) = keys.at(pressed.get(), e.position) {
+            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                if let Some((key, depth)) = struck_at(e.position, w) {
                     cx.stop_propagation();
                     finger.update(cx, |finger, _| finger.down = Some(key));
                     play(key, Some(velocity(depth)), cx);
@@ -421,10 +434,42 @@ fn edge(path: &mut PathBuilder, b: Rect, width: Pixels) {
     }
 }
 
-fn dot(path: &mut PathBuilder, b: Rect) {
-    let radius = px(1.5).min(b.size.width * 0.4).min(b.size.height * 0.2);
-    let middle = point(b.center().x, b.top() + b.size.height * 0.75);
-    circle_contour(path, middle, radius);
+/// How a window of one of our own devices writes it, with the minus of its numbers.
+pub(in crate::effect_panel) fn key_name(key: u8) -> String {
+    crate::piano_roll::key_name(key).replace('-', "−")
+}
+
+/// Whether a dark keyboard says what it is. Below C0 a name is wider than its key, and there is
+/// none beside another.
+fn is_named(key: u8, is_bright: bool) -> bool {
+    !sharp(key) && (key.is_multiple_of(12) || is_bright && key >= 24)
+}
+
+/// The middle of the dot on a key, above its name.
+fn dot_place(key: u8, is_bright: bool, b: Rect) -> Pos {
+    let up = match is_named(key, is_bright) {
+        true => 21.,
+        false if sharp(key) => 8.,
+        false => 10.,
+    };
+    point(b.center().x, b.bottom() - px(up))
+}
+
+/// The name of a key at its foot, in this color. It can be so much wider on each side.
+fn name_on(key: u8, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
+    let [x, foot, wide] = [rect.left(), rect.bottom(), rect.size.width].map(f32::from);
+    let text = div()
+        .size_full()
+        .flex()
+        .justify_center()
+        .whitespace_nowrap()
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(ink))
+        .debug_selector(move || format!("key-name-{key}"))
+        .child(key_name(key));
+    ((x - beside, foot - 17., wide + 2. * beside, 16.), text)
 }
 
 fn face(faces: &mut Vec<([u32; 2], PathBuilder)>, rect: Rect, colors: [u32; 2]) {
@@ -465,8 +510,10 @@ fn filled(path: PathBuilder, colors: [u32; 2], on: bool) -> Option<Shape> {
     Some((path, fill))
 }
 
+/// The two ends of a range on a keyboard at this place. `key` names them in the window.
 pub(in crate::effect_panel) fn range_grips(
     params: &Parameters,
+    key: &'static str,
     at: Frame,
     keys: Keys,
     ids: [u16; 2],
@@ -483,7 +530,7 @@ pub(in crate::effect_panel) fn range_grips(
         let x = rect?.center().x;
         // The two pictures meet at the middle, with room to press the center of each.
         let at = point(x, px(height * 0.5 + if close { offset } else { 0. }));
-        let grip = Pull::to(format!("range-grip-{id}"), vec![id], at, move |at| {
+        let grip = Pull::to(format!("{key}-{id}"), vec![id], at, move |at| {
             keys.places(b)
                 .min_by_key(|&(_, _, rect)| (rect.center().x - at.x).abs())
                 .map(|(key, _, _)| (id, f64::from(key)))
@@ -533,7 +580,7 @@ pub(in crate::effect_panel) fn range_card(
     div()
         .child(card)
         .children(has_none.then(|| pass_through(strip, low, high)))
-        .child(range_grips(params, strip, ALL, ids))
+        .child(range_grips(params, "range-grip", strip, ALL, ids))
 }
 
 /// No key is inside, so the device does nothing. It stands where the two grips leave most room.
@@ -580,7 +627,6 @@ pub(in crate::effect_panel) fn range_picture(
 
 /// The key that a window shows before somebody plays: C3, or the C in the range that is nearest to
 /// it, or else its lowest key.
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 pub(in crate::effect_panel) fn example_key(low: u8, high: u8) -> u8 {
     const MIDDLE: u8 = 60;
     if low > high || (low..=high).contains(&MIDDLE) {
@@ -619,9 +665,83 @@ pub(in crate::effect_panel) fn ticks_note(ticks: f64, bpm: f64) -> Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect_panel::drawing;
 
     fn bounds(width: f32) -> Rect {
         Rect::new(point(px(13.), px(9.)), size(px(width), px(24.)))
+    }
+
+    #[gpui::test]
+    fn the_key_under_the_pointer_is_the_key_that_plays(cx: &mut gpui::TestAppContext) {
+        use crate::effect_panel::tests::tap;
+
+        const KEYS: Keys = Keys {
+            from: 36,
+            count: 61,
+        };
+        const SCALE: f32 = 1.25;
+        struct Board(Rc<Cell<Option<u8>>>);
+
+        impl gpui::Render for Board {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let struck = self.0.clone();
+                let play = move |key, velocity: Option<u8>, _: &mut App| {
+                    if velocity.is_some() {
+                        struck.set(Some(key));
+                    }
+                };
+                div().w(px(400.)).h(px(60.)).child(Touch {
+                    id: "keys",
+                    keys: KEYS,
+                    cursor: None,
+                    play: Rc::new(play),
+                })
+            }
+        }
+
+        let struck = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| Board(struck.clone()));
+        cx.simulate_resize(size(px(480.), px(120.)));
+        cx.simulate_window_scale_factor_change(cx.window_handle(), SCALE);
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+        let b = cx.debug_bounds("keys").unwrap();
+        let mut sample = PathBuilder::fill();
+        rectangle(&mut sample, b);
+        let (_, sound) = filled(sample, Look::Sounds.colors(false), true).unwrap();
+        let lit = |key| {
+            let marks = Marks {
+                lit: vec![(key, Look::Sounds)],
+                ..Marks::default()
+            };
+            let shapes = made_for(SCALE, || KEYS.draw(b, &marks, true));
+            let shape = shapes.iter().find(|shape| shape.1 == sound).unwrap();
+            let corners = drawing::places(shape);
+            let span = |axis: fn(&Pos) -> Pixels| {
+                let ends = corners.iter().map(axis);
+                (ends.clone().min().unwrap(), ends.max().unwrap())
+            };
+            let (left, right) = span(|at| at.x);
+            let (top, bottom) = span(|at| at.y);
+            Rect::from_corners(point(left, top), point(right, bottom))
+        };
+        let painted: Vec<_> = (KEYS.from..KEYS.from + KEYS.count)
+            .map(|key| (key, lit(key)))
+            .collect();
+        let middle = |pixel: i32| px((pixel as f32 + 0.5) / SCALE);
+        let pixel = |at: Pixels| (f32::from(at) * SCALE).round() as i32;
+        for row in [pixel(b.top()) + 10, pixel(b.bottom()) - 2] {
+            for column in pixel(b.left())..pixel(b.right()) {
+                let at = point(middle(column), middle(row));
+                let seen = painted.iter().filter(|(_, bounds)| bounds.contains(&at));
+                let seen = seen.max_by_key(|(key, _)| sharp(*key)).map(|&(key, _)| key);
+                tap(cx, at);
+                assert_eq!(struck.take(), seen, "pixel {column}, {row}");
+            }
+        }
     }
 
     #[test]
@@ -704,6 +824,54 @@ mod tests {
         assert!(!has(&outside, 64, Look::Asleep, 0.));
 
         assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
+    }
+
+    #[test]
+    fn an_outline_is_a_whole_pixel_wide() {
+        let keys = Keys { from: 60, count: 1 };
+        let b = Rect::new(point(px(16.), px(8.)), size(px(40.), px(24.)));
+        let outside = Marks {
+            range: Some((72, 84)),
+            ..Marks::default()
+        };
+        let edged = Marks {
+            edges: vec![60],
+            ..Marks::default()
+        };
+        for scale in [1., 1.25, 1.5, 2.] {
+            for (marks, width) in [(&outside, 1.), (&edged, 1.25)] {
+                let shapes = made_for(scale, || keys.draw(b, marks, true));
+                let corners = drawing::places(shapes.last().unwrap());
+                let expected = width * scale;
+                let expected = if scale < 2. {
+                    expected.round().max(1.)
+                } else {
+                    expected
+                };
+                let axes: [fn(&Pos) -> Pixels; 2] = [|at| at.x, |at| at.y];
+                for axis in axes {
+                    let mut ends: Vec<_> = corners.iter().map(axis).collect();
+                    ends.sort_unstable();
+                    ends.dedup();
+                    let [outer, inner, far_inner, far_outer]: [Pixels; 4] =
+                        ends.try_into().unwrap();
+                    let to_pixel = |at| f32::from(at) * scale;
+                    let [outer, inner, far_inner, far_outer] =
+                        [outer, inner, far_inner, far_outer].map(to_pixel);
+                    if scale < 2. {
+                        for edge in [outer, inner, far_inner, far_outer] {
+                            assert!((edge - edge.round()).abs() < 0.01, "{edge} at {scale}");
+                        }
+                    }
+                    for thick in [inner - outer, far_outer - far_inner] {
+                        assert!(
+                            (thick - expected).abs() < 0.01,
+                            "{width} at {scale}: {thick}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -812,6 +980,45 @@ mod tests {
         // The dot of a root and its edge are two shapes more.
         let shapes = |dots: &[u8]| keys.wide(b, &[], dots, true).len();
         assert_eq!([&[][..], &[53], &[48, 54]].map(shapes), [2, 4, 6]);
+    }
+
+    #[test]
+    fn a_dark_keyboard_names_each_c_and_the_bright_naturals() {
+        let keys = Keys { from: 0, count: 49 };
+        let at = (24., 225., 551., 66.);
+        let named = |bright: &[u8]| {
+            let key = |((x, y, w, h), _): (Frame, Div)| {
+                let middle = point(px(x + w / 2.), px(y + h / 2.));
+                keys.at(live::bounds(at), middle).expect("on a key").0
+            };
+            let names = keys.names_on_dark(at, bright).into_iter();
+            names.map(key).collect::<Vec<_>>()
+        };
+        assert_eq!(named(&[]), [0, 12, 24, 36, 48]);
+        // A sharp is too narrow, and D−1 has no room beside C−1.
+        assert_eq!(named(&[14, 37, 38, 48]), [0, 12, 24, 36, 38, 48]);
+    }
+
+    #[test]
+    fn no_dot_lies_on_a_name() {
+        let keys = Keys {
+            from: 48,
+            count: 25,
+        };
+        let at = (24., 225., 551., 66.);
+        for bright in [&[][..], &[48, 50, 61, 72]] {
+            let names = keys.names_on_dark(at, bright);
+            for (key, _, rect) in keys.places(live::bounds(at)) {
+                let dot = dot_place(key, bright.contains(&key), rect);
+                let dot = Rect::centered_at(dot, size(px(4.), px(4.)));
+                let on = |((x, y, w, h), _): &(Frame, Div)| {
+                    // The digits begin two points below the edge of their line.
+                    let name = live::bounds((*x, y + 2., *w, h - 2.));
+                    x + w / 2. == f32::from(rect.center().x) && name.intersects(&dot)
+                };
+                assert!(!names.iter().any(on), "{key}");
+            }
+        }
     }
 
     #[test]

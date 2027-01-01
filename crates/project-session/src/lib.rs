@@ -33,6 +33,8 @@ pub use effects::{
 };
 pub use moss_project_model::MidiEffect;
 mod error;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 mod match_loudness;
 pub use match_loudness::MatchLoudness;
 mod midi_files;
@@ -63,27 +65,27 @@ pub use profile::{Profile, SavedServer};
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview, TestedInput,
 };
-pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
+pub use session::{AgentEdit, SavedProject, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
     FollowState, Hand, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget,
-    SharedCopy, SharingState, SharingStatus,
+    SharedAs, SharedCopy, SharingState, SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
     FileFormat, FileImport, FileKind, FileLevels, FileOverview, FileRate, FileState,
     FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
-    Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, NO_BOUNCE_IN_PLACE,
-    NameTemplate, NamedRange, NamedRanges, Normalize, Pitches, PluginHost, RegionLevels,
-    RenderOptions, Reply, SampleSearch, SampleTarget, SettingsWait, SliceAt, SliceBy, SlotState,
-    SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions, range_of_regions,
-    recorded_tempos, slice_tempo,
+    Joined, Late, LevelResult, Listening, LoadedPlugin, LoopWay, Meter as LevelMeter,
+    NO_BOUNCE_IN_PLACE, NameTemplate, NamedRange, NamedRanges, Normalize, Pitches, PluginHost,
+    RegionLevels, RenderOptions, Reply, SampleSearch, SampleTarget, SampleUse, SettingsWait,
+    SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio,
+    has_regions, range_of_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,
     Output, Preferences, Setup, Silence, TrackState, transposed,
 };
 pub use take_audition::AuditionedTake;
-pub use templates::{SavingTemplate, Template, TemplateCopy};
+pub use templates::{PreparedTemplate, SavingTemplate, Template, TemplateCopy};
 pub use transport::{Audition, Transport};
 pub use voice_chat::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 

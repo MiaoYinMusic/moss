@@ -19,7 +19,7 @@
 | kind | 还要给什么 |
 | --- | --- |
 | `pointing` | 无需参数。返回当前选择、播放头位置、循环范围 `cycle` 和自动插入范围 `punch_range`。范围用两个位置表示，如 `["3","5"]`，没设时是 `null`。关掉后范围还在，开关分别看 `cycle_is_on` 和 `punch_is_on`。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[键盘移调](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
-| `people` | 无需参数。每人一行：`name`、`online`，智能体的用户有 `me`。`alternative` 是对方打开的[备选](mcp.md#用户打开另一个备选时)的名称，对方离线或这个备选尚未传到这里时省略。`selected` 和 `recording` 是对方轨道的短编号，只有对方和用户在同一个备选中才有。对方正按着 Moss 自带设备的某个参数时有 `turning`：设备的 `slot` 和 `name`，以及参数名 `knobs`。`playing` 表示对方正在播放，`together` 表示对方选择了“一起”。`only_main` 表示对方的 Moss 版本较旧，打不开其他备选。没有内容的字段会省略。智能体不能自己打开另一个备选，只有用户可以 |
+| `people` | 无需参数。每人一行：`name`、`online`，智能体的用户有 `me`。`alternative` 是对方打开的[备选](mcp.md#用户打开另一个备选时)的名称，对方离线或这个备选尚未传到这里时省略。`selected` 和 `recording` 是对方轨道的短编号，只有对方和用户在同一个备选中才有。对方正按着 Moss 自带设备的某个参数时有 `turning`：设备的 `slot` 和 `name`，以及参数名 `knobs`。`playing` 表示对方正在播放，`together` 表示对方选择了“一起”。`only_main` 表示对方的 Moss 版本较旧，打不开其他备选。`different_sounds` 列出主版本中可能在对方的旧版 Moss 里听起来不同的乐器和效果器。没有内容的字段会省略。智能体不能自己打开另一个备选，只有用户可以 |
 | `midi_activity` | 无需参数。`messages` 是 Moss 启动后，这台电脑的 MIDI 键盘一共发来多少条消息，读两次就知道有没有东西进来。`inputs` 是已连接并启用的输入有几个。不给音符，也不给设备名。只数通道上的消息，例如音符、控制器和弯音，时钟、active sensing、SysEx 和音乐键入都不算 |
 | `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects`。`starred` 和 `group` 见[个人收藏和插件分组](#个人收藏和插件分组) |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
@@ -27,7 +27,7 @@
 | `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |
 | `check` | 可选 `from` 和 `to`。交出整首歌之前的检查，见下文 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
-| `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出，[通往下一点的线弯曲](editing.md#自动化)时带 `bend`，下一点删掉后仍保留。速度另读 `tempo` |
+| `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出，[通往下一点的线弯曲](editing.md#自动化)时带 `bend`。单独删除下一点时，这个点保留弯度。删除一段时间范围时，切口外留下的线段会重新计算弯度。速度另读 `tempo` |
 | `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。在本机运行的插件有音符输入时给 `takes_notes`，有音符输出时给 `sends_notes`，见[给第三方效果器的音符](../features/instruments-and-routing.md#给第三方效果器的音符)。Drums 的 `pads` 把鼓名映射到音名，`pad_sounds` 列出每个鼓垫现在用的声音 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。按名字读 EQ 时，各频段的同一个旋钮合成一行，如 `Band 1–8 Gain`。旋钮多于一页的设备另有 `groups` 列出各组，Drums 按鼓垫分组。给 `group` 只读一组，例如 `{"kind":"knobs","slot":"s1","group":"Kick"}`，空名 `""` 是不属于任何组的旋钮。Compressor、Gate、Limiter 和 Delay 另有从范围里看不出来的说明，例如 `lookahead`、`mode`、`ceiling` 和 `freeze`。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦，Arpeggiator 另列画好的 `pattern`，写法与 [`set_midi_pattern`](editing.md#效果器和路由) 相同。AU、VST3 和 CLAP 的参数值来自运行中的实例。只有共享的自动化参数名可用时，列出编号和名字。`knobs` 和 `parameters` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文。自带设备的每条预置有 `name`，有值时还会列出 `category`、`good_for`、`own`、`starred` 或无法使用的原因 `unusable`。`search` 的每个词都要出现在名称、类别或 `good_for` 里。只有设备有预置类别时才给 `category` |
 | `audio` | [项目里的音频文件](#项目里的音频文件)，每个文件一行，新的在前。只看没用到的文件，给 `{"kind":"audio","unused":true}` |
@@ -77,7 +77,7 @@
 
 ## 起音和速度
 
-`read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。和量化一样，标记连同它前后 20 毫秒内的起音算一个。起音的位置是刚开始变响的地方。如果拆分处落在起音中间，这个起音算在最响处所在的片段里。每列每页最多 100 项。`more` 是剩余标记数，`more_hits` 是剩余起音数。只要其中一个大于零，就把答复里的 `skip` 传回，继续读两列。
+`read flex` 的 `items` 列出标记和源文件帧号。分析完成后，`hits` 列出第一遍的起音，从 1 编号。和量化一样，标记连同它前后 20 毫秒内的起音算一个。起音的位置是刚开始变响的地方，上面有标记时就是标记的位置。如果拆分处落在起音中间，这个起音算在最响处所在的片段里，位置就是最响处。每列每页最多 100 项。`more` 是剩余标记数，`more_hits` 是剩余起音数。只要其中一个大于零，就把答复里的 `skip` 传回，继续读两列。
 
 `look` 和 `read project` 的 `bpm` 是开头的速度。有多处速度时，另给播放头处的 `bpm_at_playhead`。拍号写成 `[小节, 拍号]`。变拍截短了前一小节时另写实际长度，如 `["3","3/4",{"previous_bar_length":"2 beats"}]`。
 
@@ -114,6 +114,8 @@
 `look`、`read project` 和 `read strip` 里，跟着曲线走的控件记在通道条的 `automated` 里，如 `["volume","pan",{"send":"b1"}]`。
 
 没有这样的控件时省略 `automated`。自动化默认开着，关掉时只写 `"automation":false`。
+
+Drums 的 `group` 与 [`add_notes` 和 `set_pad`](editing.md#drums) 用同一套鼓垫名，例如 `hat` 指 Closed Hat。
 
 `read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。
 

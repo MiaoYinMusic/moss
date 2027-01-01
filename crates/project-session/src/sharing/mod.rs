@@ -66,6 +66,9 @@ const QUIET: Duration = Duration::from_secs(2);
 /// 64 at once.
 const MANY_CHANGES: usize = 32;
 
+/// The number of a shared project, and its invitation as soon as others can have it.
+pub type SharedAs = (moss_sharing::Id, Option<String>);
+
 /// How long the editor waits for more of them.
 const COLLECTING: Duration = Duration::from_millis(500);
 
@@ -170,6 +173,7 @@ struct Move {
     without: usize,
     look_at: Instant,
     until: Instant,
+    looked_late: bool,
 }
 
 struct Creation {
@@ -237,7 +241,8 @@ impl Sharing {
         if let Some(folder) = core.editor.folder()
             && let Some(old) = invite::left_behind(folder)
             && (!is_from_here(core, &old)
-                || local_server::retire(&core.profile, &old.project).is_ok())
+                || (invite::flush(folder).is_ok()
+                    && local_server::retire(&core.profile, &old.project).is_ok()))
         {
             invite::forget_former(folder);
         }
@@ -432,8 +437,8 @@ impl Sharing {
 
     /// First in each tick: changes of others go into `core.editor`, files that have
     /// arrived into `core.store`. Both can be in there when this returns. In the
-    /// room, the transport follows.
-    pub fn receive(&mut self, core: &mut Core) {
+    /// room, the transport follows. Returns whether it had a start scheduled this tick.
+    pub fn receive(&mut self, core: &mut Core) -> bool {
         self.new_listing(core);
         self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
@@ -447,24 +452,24 @@ impl Sharing {
                         Address::Local(_) => LOCAL_START_FAILED.into(),
                         Address::Tls { .. } => invite.address.unreachable(),
                     };
-                    return self.creation_failed(core, reason);
+                    self.creation_failed(core, reason);
+                    return false;
                 }
             },
             (Some(client), _, _) => client.poll(),
             _ => Vec::new(),
         };
         self.hear(core, events);
-        self.move_on(core);
         self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
             self.come_back(core, Instant::now());
         }
         if let (Some(client), Some(others)) = (&self.client, self.others_play(core)) {
-            self.room.decide(core, client, others);
+            self.room.decide(core, client, &self.people, others);
         }
         let can_tell_tempo = self.is_connected() && core.editor.has_joined();
-        self.room.tick(core, self.client.as_ref(), can_tell_tempo);
+        self.room.tick(core, self.client.as_ref(), can_tell_tempo)
     }
 
     /// Dates edits by the client's last measurement, which follows changes to the clock.
@@ -510,7 +515,10 @@ impl Sharing {
                 break;
             }
         }
-        if self.waiting_until.is_some_and(|at| Instant::now() >= at) {
+        if self.waiting_until.is_some_and(|at| {
+            let now = Instant::now();
+            now >= at || self.moving.as_ref().is_some_and(|it| now >= it.until)
+        }) {
             self.take_waiting(core);
         }
     }
@@ -855,6 +863,10 @@ impl Sharing {
         self.people.show_hand(hand, core.editor.alternative());
     }
 
+    pub fn set_time_of_hands(&mut self, time: Instant) {
+        self.people.time = Some(time);
+    }
+
     /// Last in each tick: the changes of this computer since the last call, files
     /// that are needed here, and what others can see of me. Without a connection,
     /// the changes wait in the editor.
@@ -1079,6 +1091,7 @@ impl Sharing {
             without,
             look_at: now,
             until: now + CATCHING_UP,
+            looked_late: false,
         });
         self.settling.move_soon();
         self.invitation_only = !listed;
@@ -1088,9 +1101,8 @@ impl Sharing {
         Ok(())
     }
 
-    /// Knows who is there now, also after this window has stood still. With edits that have come
-    /// in this tick, it looks again when they are settled, unless it is late.
-    fn move_on(&mut self, core: &mut Core) {
+    /// Runs after the tick has received and settled the others' edits.
+    pub fn move_on(&mut self, core: &mut Core) {
         let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;
         };
@@ -1119,7 +1131,16 @@ impl Sharing {
                 Err(error) => return self.stay(core, error.to_string()),
             },
         };
-        if is_late || matches!(self.state.status, SharingStatus::Refused(_)) {
+        let refused = matches!(self.state.status, SharingStatus::Refused(_));
+        // A change may still be on its way from the source or waiting to be sent.
+        if is_late
+            && !refused
+            && reason == NOT_UP_TO_DATE
+            && let Some(it) = &mut self.moving
+            && !it.looked_late
+        {
+            it.looked_late = true;
+        } else if is_late || refused {
             self.stay(core, reason);
         }
     }
@@ -1419,7 +1440,7 @@ impl Sharing {
 
     /// The same for all alternatives: a copy has all of them.
     pub fn missing_in_all(&self, core: &Core) -> BTreeSet<FileHash> {
-        match self.is_shared() {
+        match self.is_shared() || self.previously_shared {
             true => self.missing_to_move(core, None),
             false => BTreeSet::new(),
         }
@@ -1429,11 +1450,11 @@ impl Sharing {
     /// file, but whoever is there can be sending it: all upload what they have, the small files
     /// first.
     pub fn missing_files(&self, core: &Core) -> MissingFiles {
-        // Without a connection, nobody knows.
+        // An offline share can still receive files after reconnecting.
         let is_alone = self.people.nobody_else_is_online();
         let missing = self.missing_in_all(core).into_iter();
         let (nobody, coming): (_, BTreeSet<_>) =
-            missing.partition(|file| is_alone && self.files.is_absent(*file));
+            missing.partition(|file| !self.is_shared() || is_alone && self.files.is_absent(*file));
         let received = self
             .files
             .received()
@@ -1491,6 +1512,11 @@ impl Sharing {
 
     pub fn is_shared(&self) -> bool {
         self.invite.is_some()
+    }
+
+    pub fn shared_as(&self) -> Option<SharedAs> {
+        let invite = self.invite.as_ref()?;
+        Some((invite.project, self.state.invite.clone()))
     }
 
     /// Whether what others did is probably all here. What Moss writes by itself
@@ -1592,7 +1618,8 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        self.room.follow(core, client, self.others_play(core), on);
+        let others = self.others_play(core);
+        self.room.follow(core, client, &self.people, others, on);
     }
 
     /// Whether somebody else plays in the room. `None` until the server has said who is there and
@@ -1640,34 +1667,25 @@ impl Sharing {
 
     pub fn seek(&mut self, core: &mut Core, tick: Ticks) -> bool {
         let client = connected(&self.client, &self.state);
-        // A jump at rest sends a Stop. It would also stop a listener whose playhead is far away.
-        let others_may_play = client.filter(|client| client.knows_time()).map(|_| {
-            self.people
-                .may_be_playing(core.editor.alternative(), Instant::now())
-        });
-        self.room.seek(core, client, others_may_play, tick)
+        self.room.seek(core, client, &self.people, tick)
     }
 
-    /// Whether somebody begins to play in a tempo that the others do not have yet. They cannot
-    /// begin without it. `is_new` is as in [`Self::look_at_time`].
-    pub fn begins_in_new_tempo(&self, is_new: bool) -> bool {
-        (is_new || self.room.waits_for.is_some()) && self.room.begins()
+    /// A start can need the held tempo as soon as it is requested or when the room receives it.
+    pub fn begins_with_listeners(&self, core: &Core, starts: bool) -> bool {
+        self.is_connected()
+            && self.room.is_following()
+            && (starts || self.room.begins())
+            && core.editor.is_written()
+            && self.people.has_listener(core.editor.alternative())
     }
 
     /// Call it in each tick, when the edits that go to the others now are out of the editor.
-    /// `is_new` says that the tempo may be another one. The room hears of it only together with
-    /// the edit: if the others counted on with the old one, one of them would take the lead.
-    pub fn look_at_time(&mut self, core: &mut Core, is_new: bool) {
-        let held = core.editor.outgoing();
-        let waits_for = &mut self.room.waits_for;
-        if is_new {
-            *waits_for = held.last().map(|edit| edit.id);
-        } else if waits_for.is_none_or(|edit| held.iter().any(|it| it.id == edit)) {
-            return;
-        } else {
-            *waits_for = None;
+    /// The room hears of the new tempo only together with the edit.
+    pub fn look_at_time(&mut self, core: &mut Core, held: Option<ChangeId>, time_changed: bool) {
+        let before = std::mem::replace(&mut self.room.waits_for, held);
+        if before != held || time_changed {
+            self.song_changed(core);
         }
-        self.song_changed(core);
     }
 
     /// The tempo or the cycle are different, so that the position in the room is
@@ -1705,8 +1723,9 @@ impl Sharing {
         }
         let client = connected(&self.client, &self.state);
         let others_play = self.others_play(core);
-        let room_plays = (client.zip(others_play))
-            .is_some_and(|(client, others_play)| self.room.plays(client, others_play));
+        let room_plays = (client.zip(others_play)).is_some_and(|(client, others_play)| {
+            self.room.plays(client, &self.people, others_play)
+        });
         let can_bring_playback = !self.room.keep_playback_private
             && self.room.waits_for.is_none()
             && self.people.nobody_else_is_there(now);
@@ -1719,7 +1738,9 @@ impl Sharing {
         self.room.keep_playback_private = false;
         match core.transport.playing {
             // With the answer from above: asked again, the clock could say something else.
-            true => self.room.follow(core, client, Some(room_plays), true),
+            true => self
+                .room
+                .follow(core, client, &self.people, Some(room_plays), true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
         }

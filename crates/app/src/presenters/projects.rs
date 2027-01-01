@@ -42,6 +42,8 @@ pub struct ProjectStore {
     recent_reads: PendingReads<RecentDetails>,
     folder_ids: PendingReads<project_file::FileId>,
     #[cfg(test)]
+    pub(crate) recent_path_wait: Duration,
+    #[cfg(test)]
     before_probe: Option<Arc<BeforeProbe>>,
 }
 
@@ -150,9 +152,10 @@ fn read_path<T: Send + 'static>(
 fn read_paths<T: Clone + Send + 'static>(
     pending: &PendingReads<T>,
     paths: impl IntoIterator<Item = PathBuf>,
+    wait: Duration,
     read: impl Fn(&Path) -> Option<T> + Send + Sync + 'static,
 ) -> HashMap<PathBuf, T> {
-    let deadline = Instant::now() + RECENT_PATH_WAIT;
+    let deadline = Instant::now() + wait;
     let read = Arc::new(read);
     let reads: Vec<_> = paths
         .into_iter()
@@ -187,6 +190,8 @@ impl ProjectStore {
             trash,
             recent_reads: PendingReads::default(),
             folder_ids: PendingReads::default(),
+            #[cfg(test)]
+            recent_path_wait: RECENT_PATH_WAIT,
             #[cfg(test)]
             before_probe: None,
         }
@@ -280,6 +285,7 @@ impl ProjectStore {
         let ids = read_paths(
             &self.folder_ids,
             variants.into_iter().chain([path.to_owned()]),
+            RECENT_PATH_WAIT,
             |path| project_file::id_at(&real_path(path).ok()?).ok(),
         );
         let Some(id) = ids.get(path).copied() else {
@@ -379,7 +385,11 @@ impl ProjectStore {
         paths: impl IntoIterator<Item = PathBuf>,
     ) -> HashMap<PathBuf, RecentDetails> {
         let store = self.clone();
-        read_paths(&self.recent_reads, paths, move |path| {
+        #[cfg(test)]
+        let wait = self.recent_path_wait;
+        #[cfg(not(test))]
+        let wait = RECENT_PATH_WAIT;
+        read_paths(&self.recent_reads, paths, wait, move |path| {
             #[cfg(test)]
             if let Some(before) = &store.before_probe {
                 before(path);
@@ -479,11 +489,13 @@ impl ProjectStore {
 
     pub fn create(folder: &Path, name: &str, me: Person) -> Result<Editor, String> {
         let path = Self::destination(folder, name)?;
-        let mut editor = Editor::create(&path, me).map_err(sentence)?;
-        if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
-            editor.rename_project(name).map_err(sentence)?;
-        }
-        Ok(editor)
+        let editor = Editor::create(&path, me).map_err(sentence)?;
+        editor.finish_creation(|mut editor| {
+            if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
+                editor.rename_project(name).map_err(sentence)?;
+            }
+            Ok(editor)
+        })
     }
 }
 
@@ -501,7 +513,7 @@ pub fn short(name: &str) -> String {
 }
 
 /// In the language of the window, like all errors here.
-fn sentence(e: impl Into<SessionError>) -> String {
+pub(crate) fn sentence(e: impl Into<SessionError>) -> String {
     words::say(&e.into().to_string())
 }
 
@@ -646,7 +658,7 @@ pub fn start_event(
                 let editor = cx
                     .background_spawn(async move { ProjectStore::create(&folder, &name, me) })
                     .await?;
-                Session::with_editor(editor, setup)
+                editor.finish_creation(|editor| Session::with_editor(editor, setup))
             }
             StartEvent::FromTemplate {
                 template,

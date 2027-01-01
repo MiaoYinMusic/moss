@@ -17,6 +17,8 @@ pub struct Note {
     /// else of it than the song keeps, such as the seconds of High Decay for the per cent of
     /// Damping.
     pub whole_name: Option<&'static str>,
+    /// Say the parameter's group as part of its name.
+    pub grouped: bool,
     /// Instead of the value of the table, such as "1/8 D" or "Off".
     pub says: Option<String>,
     /// Smaller behind the value, such as the "375 ms" of "1/8 D".
@@ -29,6 +31,19 @@ pub struct Note {
     pub turned: bool,
     /// For the list of a choice.
     pub lines: Lines,
+    /// How far one arrow turns it, where its range says nothing about that, such as a place in a
+    /// file. The wheel turns it as far for each point.
+    pub step: Option<OwnStep>,
+    /// Where a number of the window itself goes back to, if that is not the same for each thing
+    /// that it can stand for, such as the end of a file.
+    pub usual: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnStep {
+    pub plain: f64,
+    /// With Shift.
+    pub fine: f64,
 }
 
 impl Note {
@@ -37,6 +52,7 @@ impl Note {
             && self.hand == other.hand
             && self.name == other.name
             && self.whole_name == other.whole_name
+            && self.grouped == other.grouped
             && self.says == other.says
             && self.also == other.also
             && self.tip == other.tip
@@ -66,14 +82,24 @@ impl Parameters {
 
     /// The name as shown in the panel.
     pub fn name(&self, id: u16) -> &'static str {
-        let own = self.note(id).and_then(|note| note.name);
-        own.unwrap_or_else(|| self.whole_name(id))
+        self.note(id)
+            .and_then(|note| note.name.or(note.whole_name))
+            .unwrap_or_else(|| name_of(self.parameter(id)))
     }
 
     /// The name for a reader and for the tip.
-    pub fn whole_name(&self, id: u16) -> &'static str {
-        let own = self.note(id).and_then(|note| note.whole_name);
-        own.unwrap_or_else(|| name_of(self.parameter(id)))
+    pub fn whole_name(&self, id: u16) -> SharedString {
+        let p = self.parameter(id);
+        let note = self.note(id);
+        let name = note
+            .and_then(|note| note.whole_name)
+            .unwrap_or_else(|| name_of(p));
+        if !p.group.is_empty() && note.is_some_and(|note| note.grouped) {
+            let group = crate::words::text("", p.group);
+            crate::t!("{group} {name}", group, name).into()
+        } else {
+            name.into()
+        }
     }
 
     /// The sign of the item that is chosen now, for a field that shows it.

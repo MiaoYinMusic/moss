@@ -6,6 +6,8 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 ⌃ means Control, ⌥ Option, ⇧ Shift, ⌘ Command and ⌫ Backspace. In text fields you can type normally, including spaces, and with AltGr where the keyboard has it. Moss treats the Chinese punctuation ，。；·／ as comma, period, semicolon, backtick and slash respectively.
 
+Holding the shortcut for Rename Marker, Go to Position or Rename Regions keeps the text that was in the field when it opened. A letter pressed in the field still repeats.
+
 On Windows and Linux, use the keys in the column **Windows and Linux**. ⌘ is Ctrl, ⌥ is Alt, ⇧ is Shift and ⌃ is Ctrl+Shift. No key needs Ctrl and Alt together, because on many keyboards the two are AltGr, which types a sign such as @ or €. Alt+Shift takes their place. Same means that the key or gesture is the one a Mac uses.
 
 Some keys differ from this rule, so that they do not clash with another command or a key that other programs keep:
@@ -128,7 +130,7 @@ On Windows and Linux, Project Audio lists recordings and where they are used. Mo
 - **At the top** is the project that you opened last, with its regions and its playhead. Click another one in the list to see that one there. A double-click opens it. A project opens where its playhead stopped, or at the first bar if it has no regions.
 - **A green dot** on a badge says that this person is in the project now. While the start window is in front, Moss asks the servers of these projects every ten seconds. It does not ask for projects that you left or for which you chose **Stay Offline**. Dots need a project in the session list of a server in **Settings → Sharing**. A project that you only joined by invitation has none.
 - **Join** takes an invitation, which opens one project, or a server link, which shows all listed projects of a server. At the top you see who is in the chosen session, or the regions of your copy if you have one. A copy gets the name of its session if that is in the list. If you left a project, the first click on **Rejoin** says what will be sent, and the second one rejoins.
-- **Right-click a project** in the list, or its picture at the top, to show it in the Finder, remove it from the list or move it to the Trash. **Remove from List** leaves the project where it is, and opening it brings it back to the list. Before **Move to Trash…**, Moss asks. For a shared project, it also says if only you have it, or if the others may not have everything in your copy. Their copies stay, and so does the one on a server. If the project is shared from this Mac, their changes no longer come together without yours.
+- **Right-click a project** in the list, or its picture at the top, to show it in the Finder, remove it from the list or move it to the Trash. **Remove from List** leaves the project where it is, and opening it brings it back to the list. Before **Move to Trash…**, Moss asks. For a shared project, it also says if only you have it, or if the others may not have everything in your copy. Other people’s copies and any server copy stay, including the copy on the server inside Moss. For a project shared from this Mac, others can sync again once you restore it and resume sharing.
 - **Reopen Last Project** skips the start window if the last project is available. A recent project whose disk does not answer in time is marked **Not found**, and comes back by itself as soon as the disk answers.
 
 ### Project alternatives
@@ -149,12 +151,12 @@ Try another arrangement or mix without a second project. Every project has **Mai
 ### Templates
 
 - **Save.** **File → Save as Template…** asks for a name. If a template has this name, Moss asks before it replaces it. The open project stays as it is, also if you share it.
-- **Begin.** Choose a template in **File → New from Template**. Or select it in the start window, type a name for the project and click **Create**. A double-click begins at once. The open project closes, as for any other new project. The new project goes where other new projects go. It has a copy of everything, so nothing that you do there changes the template.
+- **Begin.** Choose a template in **File → New from Template**. Or select it in the start window, type a name for the project and click **Create**. A double-click begins at once. Moss checks the template before closing the open project. If the template is open in another copy of Moss, you see why and can keep working in the open project. The new project goes where other new projects go. It has a copy of everything, so nothing that you do there changes the template.
 - **A template has what the project has when you save it.** That includes tracks, routing, plug-ins with their settings, automation, regions with their recordings and takes, tempo, keys, chords, sections and markers. If a plug-in does not give Moss its latest settings, the template keeps any settings already saved and Moss names the plug-in. To save only your tracks and sounds, delete the regions first and undo that afterward.
 - **It leaves out the past.** There are no steps to undo, deleted material, unused recordings, invitations or names of the people who worked on the song. Names that you see in the project stay, for example of tracks and regions.
 - **Organize.** Right-click a template in the start window to rename it, move it to the Trash, or find it with **Show in Finder** on a Mac, **Show in File Explorer** on Windows or **Show in Files** on Linux. To open the folder of all templates on a Mac, choose **File → New from Template → Show Templates in Finder**. On Windows and Linux, open **File** and choose **New from Template > Show Templates in File Explorer** or **Show Templates in Files**.
 - Templates are ordinary project folders. If you open one with **File → Open…** or in your file manager, you change the template itself.
-- If files of the others are still on their way, Moss can wait for them and save the template then. If they can no longer arrive, for example after **Stop Sharing**, Moss says so and saves nothing. Saving a template with the same name ends an earlier wait.
+- If files of the others are still on their way, Moss can wait for them. The template keeps the project as it was before the wait. After half a minute without progress, Moss asks whether to keep waiting, save without the missing files or cancel. If you choose **Stop Sharing** while Moss waits, it ends the save and tells you. Saving a template with the same name ends an earlier wait.
 - If you quit before a template is saved, Moss asks first. During a recording, stop first.
 
 ## Arrange regions
@@ -166,7 +168,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 | Regions | Drag the middle / ⌥-drag / ⌥⇧-drag | Drag the middle / Alt-drag / Alt+Shift-drag | Move / copy / create a MIDI alias. ⌃A turns an alias into an independent copy |
 | Regions | Drag the lower half of either edge / upper half of the right edge | Same | Trim / loop. Hover for the loop symbol. Drag right to repeat and see the count. The drag snaps to whole passes and stops at the next region on the track. Selected regions loop together. Regions already looping to another position stay unchanged. Drag the right edge of the last pass to change the count or drag back to the first pass to turn looping off |
 | Regions | ⌃M / ⌃L / ⌘R | Ctrl+Shift+M / Ctrl+L / Ctrl+R | Mute / loop to the next region or project end / repeat |
-| Regions | ⌘A / ⌘C / ⌘X / ⌘V | Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy on a track that you paste to, the paste follows that region to avoid overlap |
+| Regions | ⌘A / ⌘C / ⌘X / ⌘V | Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy on a track that you paste to, the paste follows that region to avoid overlap. Undo and Redo of that paste move the playhead back and forward if it is still where the last step left it |
 | Regions | ⌘T / ⌘J | Ctrl+T / Ctrl+J | Split at the playhead / join selected regions on each track, or one region with its repetitions. With no selection, ⌘T splits all regions crossing the playhead |
 | Tracks area | Click Scissors in the toolbar, then click a region | Same | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Same | Move the start of the selection to the playhead |
@@ -179,7 +181,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 
 ### Join regions
 
-Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out. Flatten MIDI take folders first. If a plug-in plays them, give the regions the same Gain first. Unless they are halves of one split, only the owner of that plug-in can join them. If audio needs a new recording, join MIDI separately.
+Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them or would sound different after the join, select it too or move it away. This can include the other half of a split. Unmute muted regions or leave them out. Flatten MIDI take folders first. If a plug-in plays them, give the regions the same Gain first. Unless they are halves of one split, only the owner of that plug-in can join them. If audio needs a new recording, join MIDI separately.
 
 A single region also works if Loop repeats it. All its passes become one region with Loop off, even if the last pass is cut off. If you select only this region, its menu says **Join Loops into One Region**. Other regions with the same notes or recording stay as they are.
 
@@ -243,7 +245,7 @@ The Piano Roll shows all notes of the region, and they become larger when you ma
 | Take folder | Arrow right of title or right-click a take | Same | Choose a take or comp, create a comp, rename, delete, flatten, **Flatten and Merge** or unpack |
 | Take folder | ⌃⌘F / ⌃⌘U / ⌃⇧⌘U | Alt+Shift+F / Alt+Shift+U / Shift+U | Pack selected audio regions into a take folder / unpack with unused takes muted / unpack to new tracks |
 
-**Flatten Take Folder** gives you a region for each part of the comp. **Flatten and Merge** makes one new recording of the comp and gives the region the folder’s name. A folder playing one whole take needs no new file. Press ⌘Z to edit the takes again.
+**Flatten Take Folder** gives you a region for each part of the comp. **Flatten and Merge** gives you one region with the folder’s name. You can select MIDI and audio folders together. An audio comp needs a new recording. A folder playing one whole take needs no new file. Press ⌘Z to edit the takes again.
 
 ### Autopunch
 
@@ -312,7 +314,7 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Flex Pitch | Scissors, ⌘J, Delete | Scissors, Ctrl+J, Delete | Split, join or reset selected notes. Right-click to correct pitch, restore original pitch, remove vibrato or convert to MIDI |
 | Flex Pitch | Scale Quantize, Pitch Correction | Same | Choose a root and scale. Pull notes toward the nearest scale tone at 0–100% strength |
 | Audio | Region inspector → Transpose, Fine Tune | Same | Transpose the whole region by ±24 semitones and fine-tune by ±100 cents, even with Flex off |
-| Audio | Double-click a region’s middle or select it and press E | Same | Open the Audio Editor with every region on that track. Dotted lines mark the start of each detected transient. A stereo recording shows the left channel above the right one. One waveform stands for both if they sound the same, if the editor is low or in Flex Pitch |
+| Audio | Double-click a region’s middle or select it and press E | Same | Open the Audio Editor with every region on that track. Dotted lines mark the start of each detected transient, or its loudest moment if an edge of the region cuts through it. A stereo recording shows the left channel above the right one. One waveform stands for both if they sound the same, if the editor is low or in Flex Pitch |
 | Audio Editor | Click or drag in the upper half of the waveform | Same | First turn on Flex Time and select only this region. Then a click in its first pass adds a flex marker at the pointer, or on the transient under the pointer if there is one. Drag to stretch or compress audio on both sides up to the next marker or region edge |
 | Audio Editor | Click or drag in the lower half of the waveform | Same | With the same settings, add up to three markers. One goes at the pointer. On each side, Moss anchors the nearest transient before the next marker or region edge, if one exists |
 | Audio Editor | Double-click a marker or click it and press ⌫ | Double-click a marker or click it and press Del | Delete the marker |
@@ -356,6 +358,10 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
 | Drums | Click a pad / ⌥-click / ⌥-drag / right-click | Click a pad / Alt-click / Alt-drag / right-click | Choose and hear it, louder near its top / only choose it / copy it to another pad / copy, paste or reset it |
 | Drums, when Tab has reached the pads | Arrow keys / Return / ⌘C and ⌘V | Arrow keys / Enter / Ctrl+C and Ctrl+V | Choose a pad / strike it / copy and paste it |
+| Arpeggiator, in the pattern | Drag / ⇧-drag / ⌥-drag / right-click the sign of a step | Drag / Shift-drag / Alt-drag / right-click the sign of a step | Draw the steps of this lane / give all of them the first value / set them back / choose what the step plays |
+| Arpeggiator, when Tab has reached the pattern | ← / → and ↑ / ↓, Page Up / Page Down / Return / ⌫ | Left / Right and Up / Down, Page Up / Page Down / Enter / Del | Choose a step and change its value, by 10 with the page keys / type the value, or open the menu in the lane Step / set it back |
+| Chord | Click a key above / a key below | Same | Choose the key that one plays / add a voice there or take it away |
+| Chord, when Tab has reached a keyboard | ← / → and ↑ / ↓ / Return / ⌫ | Left / Right and Up / Down / Enter / Del | Go by one key or by an octave / add a voice or take it away / only take it away |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Windows and Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |
@@ -363,7 +369,8 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Mixer | Audio FX slot | Same | Built-in EQ, Compressor, Gate, Reverb, Delay, Limiter and Gain come first, followed by Audio Units, VST3 and CLAP. Buses and Stereo Out accept these too |
 | Plug-in slot menu | Click the star / ⌘D | Click the star / Ctrl+D | Add the plug-in, or the highlighted one, to your [favorites](../features/instruments-and-routing.md#favorites-and-plug-in-groups) at the top of the menu, or remove it |
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
-| Built-in effects | Drag a knob, an EQ point or a grip in a picture / ⇧-drag / ⌥-click / double-click | Drag a knob, an EQ point or a grip in a picture / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band. Esc during a drag gives back the value from before |
+| Built-in effects | Drag a knob, an EQ point or a grip in a picture / ⇧-drag / ⌥-click / double-click | Drag a knob, an EQ point or a grip in a picture / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-click an EQ point to type its Frequency. The wheel over a point also turns Frequency. Esc during a drag gives back the value from before |
+| EQ, when Tab has reached the points | ← and → / ↑ and ↓ / ⌥↑ and ⌥↓ / Return / ⌫ | Left and Right / Up and Down / Alt+Up and Alt+Down / Enter / Del | Choose the band / turn Gain, or Q on a cut / turn Q / type Frequency / turn the band off |
 | Panel header of a built-in instrument or effect | Click Presets or the current preset name, then point at a line | Same | Load settings for a purpose, or see what a preset is good for |
 | Built-in effects | Right-click a knob | Same | Show or delete its automation |
 

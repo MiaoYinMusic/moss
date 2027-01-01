@@ -20,7 +20,8 @@ pub(super) struct FamilyCapture {
     pub browse: bool,
     pub prepare: Option<Prepare>,
     pub input: Option<Input>,
-    /// How the knobs of a MIDI effect are turned. Its pictures come from a player.
+    /// How the knobs of a MIDI effect are turned. Without `prepare` it stands in a silent song, and
+    /// its pictures come from the player there.
     pub knobs: &'static [(u16, Option<f64>)],
 }
 
@@ -42,16 +43,24 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 9] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 17] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
+    dynamics::gain::captures::ROWS,
+    dynamics::gate::captures::ROWS,
+    dynamics::limiter::captures::ROWS,
     examples::captures::ROWS,
     examples::dynamics::captures::ROWS,
     examples::notes::captures::ROWS,
     examples::random::captures::ROWS,
     examples::tiles::captures::ROWS,
     families::captures::ROWS,
+    family::arpeggiator::captures::ROWS,
+    family::chord::captures::ROWS,
+    family::delay::captures::ROWS,
+    family::eq::captures::ROWS,
     family::reverb::captures::ROWS,
+    sampler::captures::ROWS,
 ];
 
 fn families() -> impl Iterator<Item = &'static (&'static str, FamilyCapture)> {
@@ -99,29 +108,16 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         return Err("Use --mute --capture PATH 0 with --show.".into());
     };
     let family = families().find_map(|&(name, family)| (name == show).then_some(family));
-    let named = |effect: &Effect| show == format!("effect-{}", effect.name().to_lowercase());
-    // A new window has the name of the old one that it will replace.
-    let effect = (Effect::ALL.iter().copied()).find(|effect| family.is_none() && named(effect));
-    let extent = family
-        .map(|family| family.layout.extent())
-        .or_else(|| effect.map(|effect| dimensions(Face::Fx(effect))))
-        .ok_or_else(|| {
-            let names = families().map(|&(name, _)| name);
-            let names = names.collect::<Vec<_>>().join(", ");
-            format!("Choose {names} or an effect name such as effect-reverb.")
-        })?;
-    let temp = family.map(|_| TempProfile::new()).transpose()?;
-    let profile = temp
-        .as_ref()
-        .map(|temp| Profile::open(temp.folder()))
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let sound = match (family, &profile) {
-        (Some(family), Some((profile, _))) => picture_sound(family.device, family.browse, profile)?,
-        _ => Sound::default(),
-    };
-    let midi = match family.map(|family| (family.device, family.knobs)) {
-        Some((Face::Midi(effect), knobs)) => Some(midi_song(effect, knobs)?),
+    let family = family.ok_or_else(|| {
+        let names = families().map(|&(name, _)| name);
+        format!("Choose {}.", names.collect::<Vec<_>>().join(", "))
+    })?;
+    let extent = family.layout.extent();
+    let temp = TempProfile::new()?;
+    let (profile, _) = Profile::open(temp.folder()).map_err(|error| error.to_string())?;
+    let sound = picture_sound(family.device, family.browse, &profile)?;
+    let midi = match (family.device, family.prepare) {
+        (Face::Midi(effect), None) => Some(midi_song(effect, family.knobs)?),
         _ => None,
     };
     let mut cx = HeadlessAppContext::with_platform(
@@ -129,72 +125,66 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         std::sync::Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    if let Some((profile, _)) = &profile {
-        cx.update(|cx| library::install(profile, cx));
-    }
-    let overhead = if family.is_some() {
-        BELOW_TITLE_ROW + 24.
-    } else {
-        32.
-    };
+    cx.update(|cx| library::install(&profile, cx));
     let window = cx
         .open_window(
-            size(extent.width + px(32.), extent.height + px(overhead)),
+            size(
+                extent.width + px(32.),
+                extent.height + px(BELOW_TITLE_ROW + 24.),
+            ),
             |w, cx| {
                 let focus = cx.focus_handle();
                 focus.focus(w, cx);
-                let panels = cx.new(|cx| match effect {
-                    Some(effect) => example(effect, cx),
-                    None => {
-                        let family = family.expect("a family capture");
-                        let mut panels = Panels::default();
-                        if let Some((session, slot, _)) = &midi {
-                            let data = effects::panel(session, *slot).expect("its window");
-                            panels.open_as(data, Some(family.family), cx);
-                            effects::tell(session, *slot, effects::song(session), |news| {
-                                panels.hear(slot.raw(), news, cx);
-                            });
-                            return panels;
-                        }
-                        let mut data = families::data(family.device, 1, sound);
-                        if !family.browse {
-                            data.automated.clear();
-                        }
-                        panels.open_as(data.clone(), Some(family.family), cx);
-                        if let Some(prepare) = family.prepare {
-                            prepare(&mut panels, data, cx);
-                        } else {
-                            readings(&mut panels, cx);
-                        }
-                        panels
+                let panels = cx.new(|cx| {
+                    let mut panels = Panels::default();
+                    if let Some((session, slot, _)) = &midi {
+                        let data = effects::panel(session, *slot).expect("its window");
+                        panels.open_as(data, Some(family.family), cx);
+                        effects::tell(session, *slot, effects::song(session), |news| {
+                            panels.hear(slot.raw(), news, cx);
+                        });
+                        return panels;
                     }
+                    let mut data = families::data(family.device, 1, sound);
+                    if !family.browse {
+                        data.automated.clear();
+                    }
+                    panels.open_as(data.clone(), Some(family.family), cx);
+                    if let Some(prepare) = family.prepare {
+                        prepare(&mut panels, data, cx);
+                    } else {
+                        readings(&mut panels, cx);
+                    }
+                    panels
                 });
                 cx.new(|_| Preview { panels, focus })
             },
         )
         .map_err(|e| e.to_string())?;
-    if let Some(family) = family {
-        cx.update_window(window.into(), |view, w, cx| {
-            let preview = view.downcast::<Preview>().expect("the capture window");
-            let panels = preview.read(cx).panels.clone();
-            if family.browse {
-                panels.update(cx, |panels, cx| panels.search(w, cx));
-            }
-            if let Some(input) = family.input {
-                w.draw(cx).clear(cx);
-                input(&panels, w, cx);
-            }
-        })
-        .map_err(|e| e.to_string())?;
-        cx.run_until_parked();
-        // What is made behind the window begins with a picture, and the next with that of the last.
-        for _ in 0..3 {
-            cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
-                .map_err(|e| e.to_string())?;
-            cx.run_until_parked();
+    cx.update_window(window.into(), |view, w, cx| {
+        let preview = view.downcast::<Preview>().expect("the capture window");
+        let panels = preview.read(cx).panels.clone();
+        if family.browse {
+            panels.update(cx, |panels, cx| panels.search(w, cx));
         }
+        if let Some(input) = family.input {
+            w.draw(cx).clear(cx);
+            input(&panels, w, cx);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    cx.run_until_parked();
+    // What is made behind the window begins with a picture, and the next with that of the last.
+    for _ in 0..3 {
+        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .map_err(|e| e.to_string())?;
+        cx.run_until_parked();
     }
     cx.advance_clock(*delay);
+    // A display that is no Retina display has one pixel for a point.
+    if std::env::var_os("MOSS_CAPTURE_SCALE").is_some_and(|scale| scale == "1") {
+        cx.simulate_window_scale_factor_change(window.into(), 1.);
+    }
     cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
         .map_err(|e| e.to_string())?;
     cx.capture_screenshot(window.into())
@@ -255,16 +245,10 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
         return Ok(sound);
     }
     let files = InstrumentPresets::of(profile.folder());
-    if device == Face::Instrument(Instrument::Drums) {
-        let first = files
-            .all(device)
-            .into_iter()
-            .next()
-            .expect("Drums has factory presets");
-        return first.to_sound().map_err(|error| error.to_string());
-    }
     let Face::Fx(effect) = device else {
-        unreachable!("only the effect previews need preset files");
+        let first = files.all(device).into_iter().next();
+        let first = first.expect("one of our presets");
+        return first.to_sound().map_err(|error| error.to_string());
     };
     let mut person = profile.me().clone();
     person.name = "Anna".into();
@@ -363,48 +347,6 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
     Ok(sound)
 }
 
-pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
-    let mut panels = Panels::default();
-    let values = match effect {
-        Effect::Eq => BTreeMap::from([
-            (100, 1.),
-            (101, 57.),
-            (202, 5.),
-            (302, -5.),
-            (403, 2.),
-            (502, 7.),
-            (602, -4.),
-            (702, 4.),
-            (800, 1.),
-        ]),
-        Effect::Delay => BTreeMap::from([(3, 66.), (4, 1.), (5, 20.), (11, 65.)]),
-        _ => BTreeMap::new(),
-    };
-    let automated = BTreeSet::from([if effect == Effect::Eq { 502 } else { 2 }]);
-    panels.open(
-        PanelData {
-            slot: 1,
-            effect: Face::Fx(effect),
-            zones: vec![],
-            track: "Glass Piano".into(),
-            side_chain: None,
-            bypassed: false,
-            values,
-            automated,
-            sound: Sound::default(),
-            is_tried: false,
-            fitted: Vec::new(),
-            wave: WaveView::default(),
-        },
-        cx,
-    );
-    readings(&mut panels, cx);
-    if effect == Effect::Eq {
-        panels.set_sound(1, &example_sound(), 48000., cx);
-    }
-    panels
-}
-
 pub(super) const EXAMPLE_METERS: Meters = Meters {
     input: [0.93, 0.75],
     output: [0.63, 0.58],
@@ -414,7 +356,6 @@ pub(super) const EXAMPLE_METERS: Meters = Meters {
 };
 
 pub(super) fn readings(panels: &mut Panels, cx: &mut App) {
-    panels.set_meters(|_| EXAMPLE_METERS, cx);
     let heard = BTreeMap::new();
     let news = News {
         meters: EXAMPLE_METERS,
@@ -423,19 +364,6 @@ pub(super) fn readings(panels: &mut Panels, cx: &mut App) {
     for slot in panels.listening(cx) {
         panels.hear(slot, &news, cx);
     }
-}
-
-fn example_sound() -> Vec<f32> {
-    (0..4096)
-        .map(|i| {
-            (1..=48)
-                .map(|k| {
-                    (std::f32::consts::TAU * 110. * k as f32 * i as f32 / 48000.).sin() * 0.32
-                        / k as f32
-                })
-                .sum()
-        })
-        .collect()
 }
 
 #[cfg(test)]

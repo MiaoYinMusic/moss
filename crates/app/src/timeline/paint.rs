@@ -1010,7 +1010,7 @@ fn paint_overview(
 /// Of this pass and of the one before.
 pub fn recording_names(w: &Workspace, preview: &RecordingPreview) -> [String; 2] {
     let numbers = match preview.passes.is_empty() {
-        true => [take_of_notes(w, preview), None],
+        true => [preview.midi_take, None],
         false => takes_of_audio(w, preview),
     };
     numbers.map(|number| match number {
@@ -1035,15 +1035,6 @@ fn takes_of_audio(w: &Workspace, preview: &RecordingPreview) -> [Option<usize>; 
         numbers[index?]
     });
     [numbers.last().copied().flatten(), before]
-}
-
-fn take_of_notes(w: &Workspace, preview: &RecordingPreview) -> Option<usize> {
-    let under = w.between(preview.track, preview.start, preview.end);
-    // Over the repetitions of a loop, notes begin a new region.
-    let under = under.filter(|clip| !clip.muted && preview.start < clip.end());
-    let before = under.map(|clip| w.project().takes_ever(clip)).max();
-    let number = before.unwrap_or(0) + preview.pass as usize + 1;
-    (preview.makes_takes && number > 1).then_some(number)
 }
 
 fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &mut Painter) {

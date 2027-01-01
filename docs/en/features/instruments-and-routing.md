@@ -112,6 +112,8 @@ What the knobs do:
 - Choose By hand to place cuts yourself. Click the waveform to split, drag a line to move it or double-click it to join. Leave at least 1 ms on each side. Cutting clears loops on changed ranges. Reverse plays each slice backwards in place.
 - First Key and Chromatic, White or Black assign keys from left to right. Automatic cuts look for a free run and may share keys if none fits. Set First Key yourself to layer samples. Press ▶ under a slice to select and hear it. Drag Key or double-click and type a note such as D1. Or click Learn Key to the right of Reverse and play a MIDI key or use Musical Typing. An occupied key swaps the two slices. The first cut by hand keeps the left piece on its key and gives the right one the next free key. A sample that covers the whole keyboard starts at C1 instead. With custom keys, a new slice takes the next free key above the highest one. If none is free above, Moss looks lower.
 
+Map from C1 assigns consecutive keys from C1, from the lowest current root to the highest.
+
 Use the tabs above the waveform to pick a mode. Classic plays while you hold a key and can loop. One Shot plays to the end. Slice ignores key releases. Changing Mode alone leaves the zones in place. When you switch back to Classic, notes you already released stay out of the loop.
 
 ### Presets and what they turn
@@ -179,19 +181,40 @@ Low Key and High Key limit Chord, Velocity, Note Repeater and Randomizer to a pa
 
 A good order is Chord, Arpeggiator, Note Repeater, Transposer, Velocity, Randomizer. Chord before a Transposer with Song Key plays the chords of the key. If nobody has [chosen a key](global-tracks.md#key-signatures), Song Key means C major.
 
+### Draw a pattern in the Arpeggiator
+
+The upper half shows the notes that come out, the lower half the steps that make them. Before you play you see an example of four keys. After that the window shows your keys, and the step that sounds lights up.
+
+- Choose a lane below the steps: Step, Velocity, Step Length, Pitch, Hits or Step Chance. Draw across it in one go. Hold ⇧ to give all steps the first value, or ⌥ to set them back.
+- Click the sign under a step to make it a rest or a note again, and drag to do the same with its neighbors. Right-click it for a tie, the whole chord, the lowest or the highest note.
+- Pull the end of the ruler to set Steps, and the end of a lane to give Velocity or Pitch a length of its own. Pull the second line above to set Swing.
+- One stroke is one step to undo. Esc while you draw gives back what was there.
+
+### Build a chord in the Chord
+
+Choose a key on the upper keyboard, then click keys on the lower one to build what it plays. A green key sounds. Click it again to take its voice away. There are up to six voices, each at most two octaves from the key. With Close and Bass or Open and Bass the lowest note is added by Voicing, so it has no voice to take away. Each click is one step to undo.
+
+On the right you see the same notes in time. Pull the last note to set Strum, and the grip beside the highest one to set Velocity Tilt.
+
+With Mode on Per Key, each key has a chord of its own. A dot marks the keys that have one. All others are silent. Choose a key with a click or play it on your MIDI keyboard, then click its notes below, here without the limit of two octaves. Store for Key takes what the six voices of Transpose make of this key. One chord is one step to undo. While a song plays, the key you edit stays open and has a green edge.
+
 ### Patterns and presets
 
-Every effect has presets, from 12 to 20. Hold the pointer over one in the menu to see what it’s good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.
+Every effect has presets, from 12 to 20. The list shows what each of them is good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.
 
 A pattern of the Arpeggiator has six lanes. Each step plays the next note, a rest, a tie, the whole chord, the lowest or the highest note. The other lanes set its velocity, Step Length, pitch, number of hits and Step Chance. Steps sets the length of the pattern. Velocity Steps and Pitch Steps give these lanes a length of their own, so accents move against the rhythm.
 
 Restart decides when a pattern begins again: at each bar, every 2, 4 or 8 bars, only where a new time signature begins (Song), or with each new chord. If you have drawn a pattern that is longer than that, it first plays to its end, in whole bars.
 
-Catch helps hands that aren’t exactly on the beat. A chord that comes a little after a step still plays this step. A chord that begins a little before one waits up to 8 ms for its other keys, whatever the tempo. It also plays if you let go sooner. Catch 0 turns both off. Latch keeps the notes after you release the keys.
+Catch helps hands that aren’t exactly on the beat. A new chord can play a step it just missed if the Arpeggiator had no chord for that step. A chord that begins a little before one waits up to 8 ms for its other keys, whatever the tempo. It also plays if you let go sooner. Catch 0 turns both off. Latch keeps the notes after you release the keys.
+
+To use Catch when changing chords, lift all the old keys before pressing the new ones. Lift the sustain pedal too if it is holding the old chord. If you overlap the chords, the step can still play a note from the old chord.
 
 Human Timing can only delay notes, so the whole track plays later by about twice its value in ticks on average. Two Randomizers on different tracks drift together when their input, settings and position among Randomizers match. Choose another Seed for a second player. Put a Randomizer after an Arpeggiator, or its delays only change which step a chord reaches.
 
 The echoes of a Note Repeater end with their region, and so does a strum. Make the region longer to hear all of them.
+
+Turning a knob of the Arpeggiator, or of an effect behind it, lets the current arpeggio note finish at its original length. Echoes already set off by the Note Repeater play on in the same way, also after you let go of the key. A knob of an effect before them changes the held notes at once.
 
 ### Older songs and versions
 
@@ -204,6 +227,7 @@ Songs from version 0.2.14 and earlier sound the same, except here:
 | Two Randomizers, or two Arpeggiators in random order, on one track no longer draw the same numbers | None |
 | Octaves above the highest key no longer leave holes, and very many echoes no longer silence a track: some are left out | None |
 | Arpeggiator with automation of Rate or Swing: now and then a note more or less where the steps move | None |
+| Without an Arpeggiator, a pitch shared by held keys or echoes keeps sounding through earlier releases and ends at the last release. The first Arpeggiator in a chain keeps shared pitches in its input chord the same way. Its steps keep their own lengths, and sustain and Latch still hold the input chord as before. In very dense passages, some new overlaps may be left out | None |
 
 **Update together.** Before using **Apply MIDI Effects to Region** with a drawn pattern, Strum or More Scales, update everyone to Moss 0.2.15 or later. Released versions through 0.2.14 that can open the song keep these settings but ignore them in playback and when writing notes with this command. An older copy can write notes where the pattern has rests and bypass the rack. Those edits reach everyone in a shared project. Updating leaves the written notes in the region. If someone changes Scale in an old version, a newer copy uses that choice when More Scales is Off.
 
@@ -231,13 +255,13 @@ An effect hears notes only on the Mac that plays the instrument live. After some
 
 ## Side chains
 
-Use the Side Chain menu in the Compressor, Gate or EQ panel header. For VST3 and CLAP effects, choose Side Chain in the channel strip’s effect slot menu. Choose a track, a bus or None.
+Use the Side Chain menu in the title bar of the Compressor, Gate or EQ window. For VST3 and CLAP effects, choose Side Chain in the channel strip’s effect slot menu. Choose a track, a bus or None.
 
 - The signal comes **after effects and before the fader**. Fader level and volume automation leave it unchanged. As with sends, muting the source cuts the signal, including through mute automation.
 - **Solo leaves the side chain active.** When you solo the bass, the kick still triggers compression on it. You hear only the bass, with the same compression as before.
 - Choose No Output to silence the trigger track while keeping its sends and side chains active.
 - As with sends, routing cannot form a loop. Delay compensation aligns the side chain with the audio entering that slot.
-- The built-in Compressor and Gate both support side chains. Each has Filter 2 for low or high cut and Listen to hear only the filtered trigger. The Compressor draws the trigger as a white line over the sound. In an EQ, a side chain moves [the bands that have a Range](mixing.md#the-bands-of-an-eq). VST3 and CLAP effects with a side chain input also work.
+- The built-in Compressor and Gate both support side chains. Each has Filter 2 for low or high cut and Listen to hear only the filtered trigger. Both draw the trigger as a white line over the sound. In an EQ, a side chain moves [the bands that have a Range](mixing.md#the-bands-of-an-eq). VST3 and CLAP effects with a side chain input also work.
 
 Moving or copying an effect carries its side chain along. Replacing it with Compressor, Gate, EQ or a third-party effect keeps the connection. Other built-in replacements disconnect it. Moss can check a third-party effect for a side chain input only after loading it. Deleting the source track disconnects it. Undo restores it.
 

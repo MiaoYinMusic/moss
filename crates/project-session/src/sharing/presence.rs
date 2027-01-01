@@ -33,6 +33,8 @@ pub(super) struct People {
     /// What I hold, in which alternative, and until when. Nobody has to say that a hand is gone:
     /// whatever has happened to it, it runs out.
     hand: Option<(Hand, ChangeId, Instant)>,
+    /// In a test: what time it is for the hand and for what is told, instead of the clock.
+    pub time: Option<Instant>,
     /// When I switched on Play Together. 0 if somebody else has brought me in.
     called_at: i64,
     /// The same of the others, as far as I have reacted to it.
@@ -126,7 +128,8 @@ impl Status {
         })
     }
 
-    /// How long to wait with this after `told`. `None` if it says nothing new.
+    /// How long to wait with this after `told`. Repeat while playing on Together so the
+    /// server knows this player is still there, even if the playhead is at the same place.
     fn rest_after(&self, told: &Self) -> Option<Duration> {
         let (playhead, before) = (self.place().playhead, told.place().playhead);
         let mut same = *told;
@@ -135,7 +138,7 @@ impl Status {
             None => same.playhead = playhead,
         }
         match same == *self {
-            true if playhead == before => None,
+            true if playhead == before && !(self.is_following && self.is_playing) => None,
             // A jump is as important as a click. Going on is not.
             true if (playhead - before).abs() <= TICKS_PER_QUARTER as f64 => Some(SOMETIMES),
             _ => Some(OFTEN),
@@ -156,11 +159,23 @@ impl People {
             }
             let read = Status::read(&person.status);
             let has_status = read.is_some();
-            let older =
-                read.is_some_and(|(it, _)| it.formats < moss_project_model::newest_format());
             self.returning.remove(&id);
             let previous = before.remove(&id);
-            let (status, knows_only_main) = read.unwrap_or_default();
+            // Keep a listener's last place through a gap in their reports.
+            let last_report = read.or_else(|| {
+                let previous = previous
+                    .as_ref()
+                    .filter(|other| person.status.is_empty() && other.status.is_following)?;
+                let status = Status {
+                    is_playing: false,
+                    hand: None,
+                    ..previous.status
+                };
+                Some((status, previous.knows_only_main))
+            });
+            let older =
+                last_report.is_some_and(|(it, _)| it.formats < moss_project_model::newest_format());
+            let (status, knows_only_main) = last_report.unwrap_or_default();
             older_joined |= older && !previous.is_some_and(|other| other.older);
             others.insert(
                 id,
@@ -263,12 +278,23 @@ impl People {
         self.followers(here).next().is_some()
     }
 
+    /// Somebody else is on Together, even if the room is stopped.
+    pub fn has_listener(&self, here: ChangeId) -> bool {
+        self.others
+            .values()
+            .any(|other| other.status.is_following && other.status.place().alternative == here)
+    }
+
     /// Whoever has just lost the line may play on, and hears what the room says once they return.
     pub fn may_be_playing(&self, here: ChangeId, now: Instant) -> bool {
         !self.is_known
-            || self.others.values().any(|other| !other.has_status)
+            || self.has_unknown_status()
             || self.returning.values().any(|&until| now < until)
             || self.somebody_follows(here)
+    }
+
+    pub fn has_unknown_status(&self) -> bool {
+        self.others.values().any(|other| !other.has_status)
     }
 
     /// Where they all are who do that.
@@ -309,9 +335,13 @@ impl People {
         calls.into_iter().min().map(|(_, id)| id)
     }
 
+    fn now(&self) -> Instant {
+        self.time.unwrap_or_else(Instant::now)
+    }
+
     /// I hold this now, or have just turned it.
     pub fn show_hand(&mut self, hand: Hand, here: ChangeId) {
-        self.hand = Some((hand, here, Instant::now() + HOLDS_FOR));
+        self.hand = Some((hand, here, self.now() + HOLDS_FOR));
     }
 
     /// What the others hold in the alternative that is open here. Of several at one number
@@ -328,9 +358,9 @@ impl People {
 
     /// Tells the others what I am doing, if it is different.
     pub fn tell(&mut self, core: &Core, client: &Client, is_following: bool) {
-        let status = self.my_status(core, is_following);
+        let (now, status) = (self.now(), self.my_status(core, is_following));
         if let Some((at, told)) = &self.told
-            && (status.rest_after(told)).is_none_or(|rest| at.elapsed() < rest)
+            && (status.rest_after(told)).is_none_or(|rest| now.duration_since(*at) < rest)
         {
             return;
         }
@@ -342,7 +372,7 @@ impl People {
         #[cfg(test)]
         let bytes = bytes[..bytes.len() - 2 * usize::from(core.is_older)].to_vec();
         if client.set_status(bytes).is_ok() {
-            self.told = Some((Instant::now(), status));
+            self.told = Some((now, status));
         }
     }
 
@@ -357,7 +387,7 @@ impl People {
         };
         let formats = moss_project_model::newest_format();
         let hand = self.hand.filter(|&(_, alternative, until)| {
-            alternative == place.alternative && Instant::now() < until
+            alternative == place.alternative && self.now() < until
         });
         let hand = hand.map(|(hand, ..)| hand);
         if place.alternative != ChangeId::MAIN {
@@ -619,6 +649,39 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_report_keeps_a_listener_distinct_from_one_at_rest() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let main = ChangeId::MAIN;
+        let now = Instant::now();
+        let mut status = Status {
+            is_following: true,
+            hand: Some(Hand {
+                device: SlotId::from_raw(6),
+                numbers: [Some(1), None],
+            }),
+            ..sent()
+        };
+        let playing = postcard::to_stdvec(&status).unwrap();
+        people.set(ben(&playing), me, now);
+        people.set(ben(&[]), me, now);
+        assert!(people.has_listener(main));
+        assert!(people.may_be_playing(main, now));
+        assert!(!people.somebody_follows(main));
+        let last = &people.others[&PersonId::from_raw(2)].status;
+        assert_eq!(last.playhead, status.playhead);
+        assert_eq!(last.hand, None);
+
+        status.is_playing = false;
+        people.set(ben(&postcard::to_stdvec(&status).unwrap()), me, now);
+        assert!(people.has_listener(main));
+        assert!(!people.may_be_playing(main, now));
+
+        people.set(ben(&playing), me, now);
+        assert!(people.somebody_follows(main));
+    }
+
+    #[test]
     fn the_wait_for_missing_listeners_starts_at_the_new_connection() {
         let mut people = People::default();
         let me = PersonId::from_raw(1);
@@ -809,6 +872,20 @@ mod tests {
         }
         assert_eq!(sent().rest_after(&sent_elsewhere()), Some(OFTEN));
         assert_eq!(sent_elsewhere().rest_after(&sent()), Some(OFTEN));
+    }
+
+    #[test]
+    fn a_player_on_together_sends_status_even_at_the_same_place() {
+        let status = Status {
+            is_following: true,
+            ..sent()
+        };
+        assert_eq!(status.rest_after(&status), Some(SOMETIMES));
+        let stopped = Status {
+            is_playing: false,
+            ..status
+        };
+        assert_eq!(stopped.rest_after(&stopped), None);
     }
 
     /// The struct and how it is read are those of 0.2.7 to 0.2.14.

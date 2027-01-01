@@ -22,7 +22,7 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
 
 /// The same for an item of a menu. Each word that means something else elsewhere is here.
 pub(super) fn item_of(p: &Parameter, item: &'static str) -> &'static str {
-    let is_channel = p.name == "Channels";
+    let is_channel = p.name == "Channel" || p.name == "Channels";
     let is_voicing = p.name == "Voicing";
     match () {
         // What a warp does to a wave, and not to a pitch.
@@ -37,6 +37,11 @@ pub(super) fn item_of(p: &Parameter, item: &'static str) -> &'static str {
         // How the notes of a chord lie, and not what one does with a window.
         () if is_voicing && item == "Close" => crate::t!("Close" as voicing),
         () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
+        // Where a loop goes, and not the button that brings the song forward.
+        () if p.name == "Loop" && item == "Forward" => crate::t!("Forward" as direction),
+        // Those of a piano, and no colors.
+        () if p.name == "Keys" && item == "White" => crate::t!("White" as piano),
+        () if p.name == "Keys" && item == "Black" => crate::t!("Black" as piano),
         // The notes one after the other, or a line that does not bend.
         () if p.name == "Variation" && item == "Straight" => crate::t!("Straight" as arpeggiator),
         () => words::text("", item),

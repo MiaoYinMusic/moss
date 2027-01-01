@@ -210,6 +210,45 @@ fn an_agent_lets_recordings_take_turns() {
 }
 
 #[test]
+fn mapping_keeps_key_order_with_tied_roots() {
+    let mut band = start();
+    act(
+        &mut band,
+        json!([
+            {"do":"add_zone","slot":"s1","region":"r2"},
+            {"do":"add_zone","slot":"s1","region":"r1"},
+            {"do":"set_zone","zone":"z2","root":"B2","keys":["A2","B2"]},
+            {"do":"set_zone","zone":"z3","root":"B2","keys":["G2","B2"]}
+        ]),
+    )
+    .unwrap();
+    refused(
+        &mut band,
+        json!({"do":"map_zones","slot":"s1","first":126}),
+        &["room for all zones"],
+    );
+    let mapped = act(
+        &mut band,
+        json!([{"do":"map_zones","slot":"s1","first":125}]),
+    )
+    .unwrap();
+    assert_eq!(
+        mapped["done"][0]["zones"],
+        json!([["z1", "G8"], ["z2", "F8"], ["z3", "F#8"]])
+    );
+}
+
+#[test]
+fn mapping_without_samples_is_refused() {
+    let mut band = sampler();
+    refused(
+        &mut band,
+        json!({"do":"map_zones","slot":"s1","first":"C1"}),
+        &["Load samples"],
+    );
+}
+
+#[test]
 fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
     let mut band = listened(&[57.]);
     let before = zones(&mut band);

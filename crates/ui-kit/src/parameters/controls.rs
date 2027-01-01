@@ -19,12 +19,6 @@ pub trait Handle: 'static {
     fn held(&self) -> Vec<u16> {
         Vec::new()
     }
-    fn wheel(&self) -> u16 {
-        self.ids()[0]
-    }
-    fn double_click(&self) -> Option<(u16, f64)> {
-        None
-    }
     fn tip(&self) -> Option<String> {
         None
     }
@@ -37,7 +31,16 @@ pub trait Handle: 'static {
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
     }
+    /// The stop for Tab that has the keys after a press, if it is not that of the first number.
+    fn focus_stop(&self) -> Option<&'static str> {
+        None
+    }
     fn drag(&self) -> Box<Movement>;
+    /// What the hand does instead if it has pressed with Option. Without that such a press sets the
+    /// numbers back.
+    fn other_drag(&self) -> Option<Box<Movement>> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -69,7 +72,13 @@ impl Parameters {
         }
         let id = target.id();
         let p = self.parameter(id);
-        self.focus_knob(id, w, cx);
+        if let Target::Handle(h) = &target
+            && let Some(key) = h.focus_stop()
+        {
+            self.focus_named(key, w, cx);
+        } else {
+            self.focus_knob(id, w, cx);
+        }
         if widgets::wants_menu(e) {
             cx.emit(Edit::Menu { id, at: e.position });
             return;
@@ -83,7 +92,11 @@ impl Parameters {
         // These go from item to item. A press on any other choice opens its list.
         let is_pulled = matches!(&target, Target::Ring(_) | Target::Handle(_));
         let ring_choice = matches!(&target, Target::Ring(_)) && p.items().is_some();
-        if e.modifiers.alt {
+        let other = match &target {
+            Target::Handle(h) if e.modifiers.alt => h.other_drag(),
+            _ => None,
+        };
+        if e.modifiers.alt && other.is_none() {
             let ids = match target {
                 Target::Handle(h) => h.ids().to_vec(),
                 _ => vec![id],
@@ -91,16 +104,11 @@ impl Parameters {
             self.reset(ids, cx);
         } else if let Target::Tab(_, index) = target {
             self.turn(vec![(id, p.value_of(index))], true, cx);
-        } else if e.click_count == 2
-            && let Target::Handle(ref h) = target
-            && let Some(pair) = h.double_click()
-        {
-            self.turn(vec![pair], true, cx);
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 && !ring_choice {
             self.type_beside(id, Some(e.position - self.origin.get()), w, cx);
-        } else if p.items().is_some() && !is_pulled && self.choice_position.is_none() {
+        } else if p.items().is_some() && !is_pulled {
             self.open_choices(id, cx);
             cx.notify();
         } else {
@@ -109,18 +117,13 @@ impl Parameters {
                 _ => [Some(id), None],
             };
             let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
-                (Some(h.key()), h.held(), h.drag())
+                (Some(h.key()), h.held(), other.unwrap_or_else(|| h.drag()))
             } else {
                 // A choice goes from item to item of its menu, wherever their values are.
                 let last = p.items().map(|items| (items.len() - 1) as f64);
                 let start = last.map_or(p.to_unit(value), |last| p.item(value) as f64 / last);
                 let mut unit = start;
                 let direction = f64::from(self.direction(id));
-                let travel = if last.is_some() && !ring_choice {
-                    48.
-                } else {
-                    160.
-                };
                 (
                     None,
                     vec![id],
@@ -130,7 +133,7 @@ impl Parameters {
                         } else {
                             (unit, delta.y)
                         };
-                        unit = (from - f64::from(dy / px(travel)) * direction).clamp(0., 1.);
+                        unit = (from - f64::from(dy / px(160.)) * direction).clamp(0., 1.);
                         let value = match last {
                             Some(last) => p.value_of((unit * last).round() as usize),
                             None => p.from_unit(unit),
@@ -214,14 +217,14 @@ impl Parameters {
 
     fn target(&self, element: Div, target: Target) -> Stateful<Div> {
         let id = target.id();
-        let (key, wheel) = match &target {
-            Target::Tab(_, i) => (format!("tab-{id}-{i}"), id),
-            Target::Handle(h) => (h.key(), h.wheel()),
-            Target::Knob(_) | Target::Ring(_) => (format!("knob-{id}"), id),
+        let key = match &target {
+            Target::Tab(_, i) => format!("tab-{id}-{i}"),
+            Target::Handle(h) => h.key(),
+            Target::Knob(_) | Target::Ring(_) => format!("knob-{id}"),
         };
         let p = self.parameter(id);
         let label = match (&target, p.items()) {
-            (Target::Tab(_, i), Some(items)) => text::item_of(p, items[*i]),
+            (Target::Tab(_, i), Some(items)) => text::item_of(p, items[*i]).into(),
             _ => self.whole_name(id),
         };
         let pressed = target.clone();
@@ -232,7 +235,7 @@ impl Parameters {
         };
         let is_short = matches!(target, Target::Knob(_) | Target::Ring(_))
             && self.note(id).is_some_and(|note| note.name.is_some());
-        let tip = tip.or_else(|| is_short.then(|| label.to_owned()));
+        let tip = tip.or_else(|| is_short.then(|| label.to_string()));
         let tip = self.hint(tip, ids);
         if let Some(asked) = &mut *self.asked.borrow_mut() {
             asked.extend(ids);
@@ -248,7 +251,7 @@ impl Parameters {
         let button = element
             .debug_selector(|| key.clone())
             .accessibility_id(key.clone())
-            .aria_label(label)
+            .aria_label(label.clone())
             .when_some(self.description(ids), |button, description| {
                 button.aria_description(description)
             })
@@ -290,7 +293,7 @@ impl Parameters {
                 }
             })
             .on_any_mouse_down(self.listener(move |p, e, w, cx| p.press(pressed.clone(), e, w, cx)))
-            .on_scroll(self.listener(move |p, e, _, cx| p.wheel(wheel, e, cx)));
+            .on_scroll(self.listener(move |p, e, _, cx| p.wheel(id, e, cx)));
         let button = button.when_some(tip, |button, tip| button.tooltip(widgets::tip(tip)));
         match target {
             Target::Tab(_, i) if p.item(value) == i => widgets::findable(
@@ -435,14 +438,8 @@ impl Parameters {
         let rows = items.len().div_ceil(cols);
         let width = cols as f32 * 106. + 12.;
         let height = rows as f32 * 29. + 12.;
-        let (x, y) = if let Some(position) = self.choice_position {
-            position(id, height)
-        } else {
-            (
-                (f32::from(extent.width) - width) * 0.5,
-                (f32::from(extent.height) - height) * 0.5,
-            )
-        };
+        let x = (f32::from(extent.width) - width) * 0.5;
+        let y = (f32::from(extent.height) - height) * 0.5;
         let mut menu = area(x, y, width, height)
             .occlude()
             .bg(theme::panel())
@@ -655,13 +652,27 @@ impl Parameters {
     /// A face for each item of a choice, which a press chooses. The chosen one is the stop for Tab.
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
+        self.each_item_of(frame, id, usize::MAX, face)
+    }
+
+    /// The same for the first `count` items. A later one is there only while it is chosen, such as
+    /// one that says what other numbers have made and that nobody can choose.
+    pub fn each_item_of(
+        &self,
+        frame: Div,
+        id: u16,
+        count: usize,
+        face: impl Fn(&'static str, bool) -> Div,
+    ) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
         if !self.is_asked() {
             self.stops.rows.borrow_mut().insert(id);
         }
         let p = self.parameter(id);
         let open = p.item(self.value(id));
-        frame.children(items.iter().enumerate().map(|(i, &label)| {
+        let items = items.iter().enumerate();
+        let items = items.filter(|(i, _)| *i < count || *i == open);
+        frame.children(items.map(|(i, &label)| {
             let label = text::item_of(p, label);
             self.target(face(label, open == i), Target::Tab(id, i))
         }))

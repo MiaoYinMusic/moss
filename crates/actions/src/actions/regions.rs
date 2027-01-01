@@ -14,6 +14,7 @@ use moss_project_model::{
     Automated, Choice, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, Loop,
     MAX_CLIP_GAIN_DB, MAX_FADE_MS, Project, Standing, Stroke, Ticks, TrackKind,
 };
+use moss_project_session::Session;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -813,22 +814,42 @@ impl Act for Join {
                 s.leave_out(&chosen, group[0], why.into())?;
             }
         }
-        let group_ids = |group: &[&Clip]| group.iter().map(|c| c.id).collect::<Vec<_>>();
-        let at_once: Vec<_> = groups
-            .values()
-            .map(|group| s.editor.joins_at_once(&group_ids(group)))
-            .collect();
-        if at_once.iter().any(|it| matches!(it, Ok(false))) {
+        let mut usable = Vec::new();
+        let mut will_record = false;
+        for group in groups.values() {
+            let ids: Vec<_> = group.iter().map(|c| c.id).collect();
+            let at_once = s.editor.joins_at_once(&ids).and_then(|at_once| {
+                if !chosen.is_named {
+                    s.editor.check_not_frozen([group[0].track])?;
+                    if !at_once {
+                        Session::check_join_recording(s.editor, &ids)?;
+                    }
+                }
+                Ok(at_once)
+            });
+            match at_once {
+                Ok(at_once) => {
+                    will_record |= !at_once;
+                    usable.push((group, ids));
+                }
+                Err(error) => leave_out_track(s, &chosen, group, error)?,
+            }
+        }
+        if will_record {
             if self.r#as.is_some() {
                 return Err(Problem::new(
                     "Joining makes a new recording. Leave out “as” and read regions from the job.",
                 ));
             }
             let mut ids = Vec::new();
-            for (group, at_once) in groups.values().zip(at_once) {
-                match at_once {
-                    Ok(_) => ids.extend(group_ids(group)),
-                    Err(error) => leave_out_track(s, &chosen, group, error)?,
+            for (group, group_ids) in usable {
+                if !chosen.is_named
+                    && group[0].kind == TrackKind::Instrument
+                    && let Err(error) = s.editor.preview(|e| e.join_clips(&group_ids).map(drop))
+                {
+                    leave_out_track(s, &chosen, group, error)?;
+                } else {
+                    ids.extend(group_ids);
                 }
             }
             *s.work = Some(Work::Join {
@@ -837,14 +858,13 @@ impl Act for Join {
             });
             return Ok(json!({"queued":true}));
         }
-        if groups.len() > 1 && self.r#as.is_some() {
+        if usable.len() > 1 && self.r#as.is_some() {
             return Err(Problem::new(
                 "Choose regions on one track or leave out “as”.",
             ));
         }
         let mut joined = Vec::new();
-        for group in groups.values() {
-            let ids = group_ids(group);
+        for (group, ids) in usable {
             match s.editor.join_clips(&ids) {
                 Ok(id) => joined.push(s.made(Thing::Region(id), self.r#as.as_deref())?),
                 Err(error) => leave_out_track(s, &chosen, group, error)?,
@@ -1374,7 +1394,7 @@ impl Act for Comp {
 }
 
 /// Flatten the current choice into one region per part. With merge:true, send this
-/// action alone. Each comp becomes one new recording. Read regions from the job.
+/// action alone. If the reply has a job, read the regions from its result.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Flatten {
@@ -1388,18 +1408,33 @@ impl Act for Flatten {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         if self.merge {
             let chosen = s.regions(&self.regions)?;
-            let (folders, others): (Vec<_>, Vec<_>) =
-                chosen.clips.iter().partition(|c| c.chosen.is_some());
-            for c in others {
-                s.leave_out(&chosen, c, folder().text)?;
+            let mut ids = Vec::new();
+            for c in &chosen.clips {
+                if c.chosen.is_none() {
+                    s.leave_out(&chosen, c, folder().text)?;
+                    continue;
+                }
+                if !chosen.is_named {
+                    let merge = s.editor.check_not_frozen([c.track]).and_then(|()| {
+                        match s.editor.preview(|e| e.merge_takes(c.id).map(drop)) {
+                            Ok(_) => Ok(()),
+                            Err(EditError::NeedsRecording) => {
+                                Session::check_join_recording(s.editor, &[c.id])
+                            }
+                            Err(error) => Err(error),
+                        }
+                    });
+                    if let Err(error) = merge {
+                        s.leave_out(&chosen, c, error.to_string())?;
+                        continue;
+                    }
+                }
+                ids.push(c.id);
             }
-            if folders.is_empty() {
+            if ids.is_empty() {
                 return Ok(json!({"regions":[]}));
             }
-            *s.work = Some(Work::Join {
-                ids: folders.iter().map(|c| c.id).collect(),
-                flatten: true,
-            });
+            *s.work = Some(Work::Join { ids, flatten: true });
             return Ok(json!({"queued":true}));
         }
         each(s, &self.regions, |s, c| {

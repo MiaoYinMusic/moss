@@ -234,7 +234,7 @@ pub(super) fn undo_all(e: &mut Editor) {
             Err(EditError::NothingToUndo) => break,
             Err(err @ EditError::UndoBlocked { .. }) => {
                 song_sharing::explained(err);
-                e.skip_undo(UndoScope::Everything);
+                e.skip_undo(UndoScope::Everything).unwrap();
                 continue;
             }
             Err(err) => panic!("{err}"),

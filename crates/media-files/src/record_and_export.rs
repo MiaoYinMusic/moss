@@ -4,7 +4,7 @@ use std::fs::{File, Metadata};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::{MediaError, Peaks, Pending, check_rate};
+use crate::{MediaError, Peaks, Pending, check_rate, file_sync};
 
 pub(crate) fn validate(samples: &[f32], channels: usize) -> Result<(), MediaError> {
     if channels == 0 || !samples.len().is_multiple_of(channels) {
@@ -132,7 +132,7 @@ impl Recorder {
         self.check_take()?;
         self.file.seek(SeekFrom::Start(56))?;
         self.file.write_all(&self.data_size.to_be_bytes())?;
-        self.file.sync_all()?;
+        file_sync::sync(&self.file)?;
         Ok(self.peaks)
     }
 }
@@ -142,6 +142,32 @@ pub enum Format {
     Float32,
     Pcm24,
     Pcm16,
+}
+
+const ACID_CHUNK_BYTES: usize = 32;
+
+impl Format {
+    fn wav_width(self) -> u16 {
+        match self {
+            Self::Float32 => 4,
+            Self::Pcm24 => 3,
+            Self::Pcm16 => 2,
+        }
+    }
+
+    /// The size stored in the RIFF header, for the total number of samples across all channels.
+    pub fn wav_riff_size(self, samples: u64, include_tempo: bool) -> Result<u32, MediaError> {
+        let data_size = samples.saturating_mul(u64::from(self.wav_width()));
+        let extra = if self == Self::Float32 { 14 } else { 0 };
+        let acid = if include_tempo {
+            ACID_CHUNK_BYTES as u64
+        } else {
+            0
+        };
+        let size = data_size.saturating_add(36 + extra + acid + data_size % 2);
+        u32::try_from(size)
+            .map_err(|_| MediaError::Invalid("WAV exceeds 4 GB. Export a shorter selection."))
+    }
 }
 
 /// What a loop says about itself, in the `acid` chunk. The makers of ACID thought it out, and other
@@ -179,13 +205,27 @@ pub fn write_wav_with(
     format: Format,
     info: Option<LoopInfo>,
 ) -> Result<usize, MediaError> {
+    write_wav_with_progress(path, samples, sample_rate, channels, format, info, |_| true)
+}
+
+/// Like [`write_wav_with`], with progress while writing samples. Return false to cancel
+/// before replacing the destination.
+pub fn write_wav_with_progress(
+    path: impl AsRef<Path>,
+    samples: &[f32],
+    sample_rate: f64,
+    channels: usize,
+    format: Format,
+    info: Option<LoopInfo>,
+    mut go_on: impl FnMut(f32) -> bool,
+) -> Result<usize, MediaError> {
     check_rate(sample_rate)?;
     validate(samples, channels)?;
-    let (tag, width, extra) = match format {
-        Format::Float32 => (3_u16, 4_u16, 14),
-        Format::Pcm24 => (1, 3, 0),
-        Format::Pcm16 => (1, 2, 0),
-    };
+    if !go_on(0.0) {
+        return Err(MediaError::Cancelled);
+    }
+    let tag = if format == Format::Float32 { 3_u16 } else { 1 };
+    let width = format.wav_width();
     let bad_format = MediaError::Invalid("Choose a whole sample rate and fewer channels for WAV.");
     if sample_rate.fract() != 0.0
         || sample_rate > u32::MAX as f64
@@ -196,6 +236,7 @@ pub fn write_wav_with(
     let rate = sample_rate as u32;
     let align = channels as u16 * width;
     let byte_rate = rate.checked_mul(align.into()).ok_or(bad_format)?;
+    let riff_size = format.wav_riff_size(samples.len() as u64, info.is_some())?;
     let data_size = samples.len() as u64 * u64::from(width);
     let pad = data_size % 2;
     let acid = info.map(|info| {
@@ -204,7 +245,7 @@ pub fn write_wav_with(
         // Who takes a file for a loop finds the tempo from its beats and its length. One with a
         // tail is a “one shot”. Two times rounding can make a difference of a frame and a half.
         let is_loop = (length - expected).abs() <= 1.5;
-        let mut acid = Vec::with_capacity(32);
+        let mut acid = Vec::with_capacity(ACID_CHUNK_BYTES);
         acid.extend_from_slice(b"acid\x18\0\0\0");
         acid.extend_from_slice(&u32::from(!is_loop).to_le_bytes());
         // No root note, and what others write into the next two fields.
@@ -217,8 +258,6 @@ pub fn write_wav_with(
         acid
     });
     let acid = acid.unwrap_or_default();
-    let riff_size = u32::try_from(36 + extra + acid.len() as u64 + data_size + pad)
-        .map_err(|_| MediaError::Invalid("WAV exceeds 4 GB. Export a shorter selection."))?;
 
     let path = path.as_ref();
     let temp = Pending::new(path.parent().unwrap_or(Path::new(".")))?;
@@ -247,24 +286,32 @@ pub fn write_wav_with(
     out.write_all(&acid)?;
     out.write_all(b"data")?;
     out.write_all(&(data_size as u32).to_le_bytes())?;
+    const CHUNK: usize = 32_768;
+    const BEFORE_PUBLISH: f32 = 1.0 - f32::EPSILON;
     let mut clipped = 0;
-    match format {
-        Format::Float32 => out.write_all(float_bytes(samples))?,
-        Format::Pcm24 => {
-            for &sample in samples {
-                clipped += usize::from(sample.abs() > 1.0);
-                let pcm = (sample * 8_388_608.0).round() as i32;
-                out.write_all(&pcm.clamp(-8_388_608, 8_388_607).to_le_bytes()[..3])?;
-            }
+    let mut noise = Noise(0);
+    for (index, chunk) in samples.chunks(CHUNK).enumerate() {
+        let done = (index * CHUNK) as f32 / samples.len() as f32;
+        if index != 0 && !go_on(done.min(BEFORE_PUBLISH)) {
+            return Err(MediaError::Cancelled);
         }
-        Format::Pcm16 => {
-            let mut noise = Noise(0);
-            for &sample in samples {
-                clipped += usize::from(sample.abs() > 1.0);
-                // Silence stays silent.
-                let noise = if sample == 0.0 { 0.0 } else { noise.next() };
-                let pcm = (f64::from(sample) * 32_768.0 + noise).round() as i32;
-                out.write_all(&pcm.clamp(-32_768, 32_767).to_le_bytes()[..2])?;
+        match format {
+            Format::Float32 => out.write_all(float_bytes(chunk))?,
+            Format::Pcm24 => {
+                for &sample in chunk {
+                    clipped += usize::from(sample.abs() > 1.0);
+                    let pcm = (sample * 8_388_608.0).round() as i32;
+                    out.write_all(&pcm.clamp(-8_388_608, 8_388_607).to_le_bytes()[..3])?;
+                }
+            }
+            Format::Pcm16 => {
+                for &sample in chunk {
+                    clipped += usize::from(sample.abs() > 1.0);
+                    // Silence stays silent.
+                    let noise = if sample == 0.0 { 0.0 } else { noise.next() };
+                    let pcm = (f64::from(sample) * 32_768.0 + noise).round() as i32;
+                    out.write_all(&pcm.clamp(-32_768, 32_767).to_le_bytes()[..2])?;
+                }
             }
         }
     }
@@ -273,7 +320,10 @@ pub fn write_wav_with(
     }
     out.flush()?;
     drop(out);
-    temp.file.sync_all()?;
+    file_sync::sync(&temp.file)?;
+    if !go_on(BEFORE_PUBLISH) {
+        return Err(MediaError::Cancelled);
+    }
     temp.publish(path)?;
     Ok(clipped)
 }

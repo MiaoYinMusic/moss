@@ -2,7 +2,10 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, TimeSignature};
+use moss_effects::EqBand;
+use moss_project_model::{
+    FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, SlotId, TimeSignature, UndoScope,
+};
 use moss_project_session::instrument_presets::load;
 use moss_project_session::{Effect, FactoryDevice, Instrument, built_in_parameters};
 
@@ -43,20 +46,26 @@ impl Rig<'_> {
     }
 
     fn open_delay(&mut self) -> moss_project_model::SlotId {
-        self.open_effect(Effect::Delay)
-    }
-
-    fn open_effect(&mut self, effect: Effect) -> moss_project_model::SlotId {
         let slot = self.document.update(self.cx, |w, cx| {
             w.with_session(cx, |s| {
                 let track = TrackId::from_raw(2);
-                s.insert_effect(track, effect, None).unwrap()
+                s.insert_effect(track, Effect::Delay, None).unwrap()
             })
         });
         self.shell.update(self.cx, |s, cx| {
             let document = s.document.clone();
             document.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
         });
+        self.frames();
+        slot
+    }
+
+    fn open_midi_effect(&mut self, track: TrackId, effect: MidiEffect) -> SlotId {
+        let slot = self.document.update(self.cx, |w, cx| {
+            w.with_session(cx, |s| s.insert_midi_effect(track, effect, None).unwrap())
+        });
+        self.shell
+            .update(self.cx, |shell, cx| shell.open_plugin(slot, cx));
         self.frames();
         slot
     }
@@ -94,6 +103,208 @@ impl Rig<'_> {
         assert!(!self.is_playing());
         self.document
             .update(self.cx, |w, _| w.session_mut().seek(song.3 as Ticks));
+    }
+}
+
+#[gpui::test]
+fn undo_and_redo_give_up_a_device_pull_before_changing_the_song(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    let slot = r.open_midi_effect(track, MidiEffect::Chord);
+    let track_name = |r: &mut Rig| r.project(|p| p.track(track).unwrap().name.clone());
+    let original = track_name(&mut r);
+    let tilt = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().setting(slot, 4258))
+    };
+    let press = |r: &mut Rig, key| {
+        r.press(key, false);
+        r.tick();
+        r.frames();
+    };
+    r.edit(|e| e.rename_track(track, "Lead").unwrap());
+    r.edit(|e| e.rename_track(track, "Solo").unwrap());
+    press(&mut r, "cmd-z");
+    assert_eq!(track_name(&mut r), "Lead");
+
+    for (control, key, name) in [
+        ("knob-4258", "cmd-z", "Lead"),
+        ("tilt", "cmd-z", "Lead"),
+        ("tilt", "cmd-shift-z", "Solo"),
+    ] {
+        let before = tilt(&r);
+        let from = r.center(control);
+        let to = from - point(px(0.), px(20.));
+        r.drag_moves(from, to, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_ne!(tilt(&r), before, "{control}");
+        press(&mut r, key);
+        assert_eq!(tilt(&r), before, "{control}");
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_eq!(tilt(&r), before, "{control}");
+        assert_eq!(track_name(&mut r), name);
+    }
+
+    press(&mut r, "cmd-z");
+    assert_eq!(track_name(&mut r), "Lead");
+    press(&mut r, "cmd-z");
+    assert_eq!(track_name(&mut r), original);
+}
+
+/// Pulls each grip and presses Undo before the hand lets go. The song is then as before the pull,
+/// with the edit that came before it.
+fn undo_gives_up_each_grip(
+    effect: Effect,
+    knobs: &[(u16, f64)],
+    grips: &[(&'static str, (f32, f32))],
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    let track = TrackId::from_raw(2);
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.insert_effect(track, effect, None).unwrap())
+    });
+    r.edit(|e| {
+        let knobs: Vec<_> = knobs.iter().map(|&(id, v)| (id, Some(v))).collect();
+        e.turn_knobs(slot, &knobs).unwrap();
+        e.rename_track(track, "Lead").unwrap();
+    });
+    r.shell
+        .update(r.cx, |shell, cx| shell.open_plugin(slot, cx));
+    r.frames();
+    let settings = |r: &Rig| {
+        let knobs = Face::Fx(effect).parameters().iter();
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            let values = knobs.map(|knob| (knob.id, session.setting(slot, knob.id)));
+            values.collect::<Vec<_>>()
+        })
+    };
+    let before = settings(&r);
+    let before_pulls =
+        r.cx.read(|cx| r.document.read(cx).session().history().len());
+    for &(grip, (across, down)) in grips {
+        let from = r.center(grip);
+        let to = from + point(px(across), px(down));
+        r.drag_moves(from, to, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_ne!(settings(&r), before, "{grip} turns nothing");
+        r.press("cmd-z", false);
+        r.tick();
+        r.frames();
+        assert_eq!(settings(&r), before, "{grip} after Undo");
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_eq!(settings(&r), before, "{grip} after the hand let go");
+        let name = r.project(|p| p.track(track).unwrap().name.clone());
+        assert_eq!(name, "Lead", "{grip}");
+        // Redo has nothing, either.
+        let steps =
+            r.cx.read(|cx| r.document.read(cx).session().history().len());
+        assert_eq!(steps, before_pulls, "{grip}");
+    }
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_eq(cx: &mut TestAppContext) {
+    // The window shows band 5 first. Band 7 is off, and its pull turns it on.
+    let (fifth, seventh) = (EqBand::of(5), EqBand::of(7));
+    let knobs = [
+        (fifth.on, 1.),
+        (fifth.gain, 3.),
+        (fifth.range, -6.),
+        (seventh.on, 0.),
+    ];
+    let grips = [
+        ("point-5", (30., -20.)),
+        ("q-right", (-10., 0.)),
+        ("range", (0., 12.)),
+        ("threshold-mark", (20., 0.)),
+        ("point-7", (-20., -20.)),
+    ];
+    undo_gives_up_each_grip(Effect::Eq, &knobs, &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_limiter(cx: &mut TestAppContext) {
+    let grips = [("limiter-0", (0., -20.)), ("limiter-1", (0., 20.))];
+    undo_gives_up_each_grip(Effect::Limiter, &[(0, 4.), (1, -6.)], &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_gate(cx: &mut TestAppContext) {
+    // The line that closes lies below the one that opens.
+    let knobs = [(1, 12.), (5, 30.), (2, 5.), (3, 100.), (4, 100.)];
+    let grips = [
+        ("gate-0", (0., -10.)),
+        ("gate-1", (0., 10.)),
+        ("gate-5", (0., 10.)),
+        ("gate-2", (10., 0.)),
+        ("gate-3", (10., 0.)),
+        ("gate-4", (10., 0.)),
+    ];
+    undo_gives_up_each_grip(Effect::Gate, &knobs, &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_gain(cx: &mut TestAppContext) {
+    let grips = [
+        ("gain-balance", (15., 0.)),
+        ("gain-width-left", (10., 0.)),
+        ("gain-width-right", (-10., 0.)),
+    ];
+    undo_gives_up_each_grip(Effect::Gain, &[], &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_an_arpeggiator_stroke_and_keeps_the_older_edit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    let slot = r.open_midi_effect(track, MidiEffect::Arpeggiator);
+    let before = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    let fields = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().midi_fields(slot))
+    };
+    let old_fields = fields(&r);
+    r.edit(|e| e.rename_track(track, "Lead").unwrap());
+    r.frames();
+
+    let lane = r.cx.debug_bounds("lane").unwrap();
+    let from = lane.origin + point(px(24.), px(15.));
+    let to = from + point(px(140.), px(10.));
+    for has_older_edit in [true, false] {
+        r.drag_moves(from, to, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert!(r.is_shown("step-in-hand"));
+        assert_ne!(fields(&r), old_fields);
+        r.press("cmd-z", false);
+        r.tick();
+        r.frames();
+        assert!(!r.is_shown("step-in-hand"));
+        assert_eq!(fields(&r), old_fields);
+
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        r.tick();
+        assert_eq!(r.project(|p| p.slot(slot).unwrap().knobs.clone()), before);
+        assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Lead");
+        r.cx.read(|cx| {
+            let editor = r.document.read(cx).session().editor();
+            let expected = has_older_edit.then_some("Rename Track");
+            assert_eq!(editor.undo_label(UndoScope::Edits), expected);
+        });
+        if has_older_edit {
+            r.edit(|e| {
+                while e.undo_label(UndoScope::Edits).is_some() {
+                    e.skip_undo(UndoScope::Edits).unwrap();
+                }
+            });
+            r.frames();
+        }
     }
 }
 
@@ -287,15 +498,15 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    r.open_delay();
+    let mut r = file_drag::project(cx);
+    file_drag::open_panel(&mut r, Instrument::Sampler);
     r.click_and_draw("instrument-presets");
     let row = r.center("preset-0");
     r.cx.simulate_mouse_move(row, None, Modifiers::default());
     r.cx.executor().advance_clock(Duration::from_secs(1));
     r.frames();
     assert!(r.is_shown("preset-list"));
-    assert!(!r.is_shown("One close echo that thickens a voice"));
+    assert!(!r.is_shown("Any sample on the keys"));
 }
 
 #[gpui::test]
@@ -757,15 +968,14 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
     let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
     let instruments = instruments.map(Face::Instrument);
     let midi = MidiEffect::ALL.map(Face::Midi);
-    let effects = Effect::ALL.iter().copied().map(Face::Fx);
-    let all = instruments.into_iter().chain(midi).chain(effects);
+    let all = instruments.into_iter().chain(midi);
     // In a new window they are in its browser, and that has tests of its own.
     for face in all.filter(|&face| !shows_settings(face)) {
         let slot = r.document.update(r.cx, |w, cx| {
             w.with_session(cx, |s| match face {
                 Face::Instrument(kind) => s.insert_instrument(track, kind).unwrap(),
                 Face::Midi(effect) => s.insert_midi_effect(track, effect, None).unwrap(),
-                Face::Fx(effect) => s.insert_effect(track, effect, None).unwrap(),
+                Face::Fx(_) => unreachable!("every effect has a browser"),
             })
         });
         let device = r.project(|p| p.slot(slot).unwrap().device.clone());
@@ -820,7 +1030,7 @@ fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     r.tick();
     let slot = r.open_delay();
     r.keeps_keys("option-1", |r| r.click_widget("knob-1"));
-    // The note that is in effect is marked at first. They stand in three columns.
+    // The note that is in effect is marked at first. They stand in three rows.
     let note = |r: &mut Rig| {
         let values = |p: &Project| p.slot(slot).unwrap().knobs.get(&1).copied();
         r.project(values)
@@ -830,7 +1040,7 @@ fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     r.press_all(&["down", "left", "enter"]);
     r.frames();
     assert!(!r.is_shown("option-1"));
-    assert_eq!(note(&mut r), Some(12.));
+    assert_eq!(note(&mut r), Some(8.));
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
 }

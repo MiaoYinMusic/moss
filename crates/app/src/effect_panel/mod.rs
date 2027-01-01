@@ -9,7 +9,9 @@ pub use library::{install as install_presets, refresh as refresh_presets};
 pub use preview::SamplePreview;
 pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use {drums::measure as measure_drums, wave::measure as measure_wave_synth};
+pub(crate) use {
+    family::cost::measure, sampler::measure as measure_sampler, wave::measure as measure_wave_synth,
+};
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -24,12 +26,23 @@ pub struct ZoneView {
     pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
-    /// As up to 0.2.14: the fade of its loop lies inside the loop, and always has room.
-    pub has_old_loop: bool,
+    /// The loop runs back and forth.
+    pub bounce: bool,
+    /// The loop goes on after the key is up. `None` as up to 0.2.14: it does not, and its fade lies
+    /// inside the loop, where there is always room.
+    pub release: Option<bool>,
+    /// It takes turns with this one, which decides on its keys.
+    pub turn_of: Option<moss_project_model::ZoneId>,
     pub name: String,
     pub samples: Option<Arc<[f32]>>,
     pub peaks: Option<Arc<moss_project_session::Peaks>>,
     pub state: moss_project_session::FileState,
+}
+
+impl ZoneView {
+    pub fn has_old_loop(&self) -> bool {
+        self.release.is_none()
+    }
 }
 
 /// Every slice brings the sound of its whole file. Comparing that would take
@@ -42,7 +55,7 @@ impl PartialEq for ZoneView {
                 _ => a.is_none() && b.is_none(),
             }
         }
-        let small = |z: &Self| (z.id, z.zone, z.tempo);
+        let small = |z: &Self| (z.id, z.zone, z.tempo, z.bounce, z.release, z.turn_of);
         small(self) == small(other)
             && self.name == other.name
             && self.state == other.state
@@ -54,7 +67,6 @@ impl PartialEq for ZoneView {
 mod drawing;
 mod drums;
 mod dynamics;
-mod eq;
 // Card placement and the picture inputs first have a caller in the example.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
@@ -68,6 +80,11 @@ mod parts;
 mod presets;
 mod pull;
 mod reveal;
+// It stays hidden until its other two pages are there.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod sampler;
+#[cfg(feature = "drive")]
+pub use sampler::ask_for as open_the_new_sampler;
 mod sketch;
 mod spectrum;
 mod wave;
@@ -87,7 +104,9 @@ use gpui::{
     MouseDownEvent, Pixels, Point, Size, StyleRefinement, Window, canvas, div, point, prelude::*,
     px, size,
 };
-use moss_effects::{Effect, Meters, Parameter};
+#[cfg(any(test, feature = "capture"))]
+use moss_effects::Meters;
+use moss_effects::{Effect, Parameter};
 
 use crate::project_window::layout::{BARS_HEIGHT, BELOW_TITLE_ROW};
 use crate::{widgets, widgets::theme};
@@ -95,9 +114,7 @@ use family::live::{Alive, Dots, Live};
 pub use family::live::{Ask, News, Song};
 use family::{Family, Layout};
 pub use hands::Hands;
-use paint::Monitor;
 use parts::look;
-use spectrum::SpectrumView;
 use widgets::parameters::{Edit, Note, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
 
@@ -105,7 +122,10 @@ use widgets::{Menus, inside};
 pub struct PanelData {
     pub slot: u128,
     pub effect: Face,
+    /// Without those of `turns`.
     pub zones: Vec<ZoneView>,
+    /// The recordings that take turns with one of the zones.
+    pub turns: Vec<ZoneView>,
     /// The name of the strip containing this slot.
     pub track: String,
     pub side_chain: Option<String>,
@@ -136,6 +156,27 @@ pub enum PanelEvent {
     Zone(moss_project_model::ZoneId, moss_project_model::Zone),
     Remove(moss_project_model::ZoneId),
     Map(u128),
+    /// What a hand has pulled so far. Only this computer plays it, until [`Self::Zone`] or
+    /// [`Self::Slice`] writes the same or [`Self::DropZones`] gives it up.
+    HoldZone(moss_project_model::ZoneId, moss_project_model::Zone),
+    HoldSlices(moss_project_model::ZoneId, moss_project_model::SliceEdit),
+    DropZones,
+    /// See [`moss_project_session::Session::set_loop`].
+    Loop {
+        zone: moss_project_model::ZoneId,
+        way: moss_project_session::LoopWay,
+        release: Option<bool>,
+    },
+    /// The next three ask for files first. They become new samples of this Sampler.
+    AddSamples(u128),
+    /// They take turns with this sample.
+    AddTurns(moss_project_model::ZoneId),
+    /// One of them comes in the place of this sample.
+    ReplaceSample(moss_project_model::ZoneId),
+    /// Moss listens to this sample, or to all of a Sampler, and then changes them. This takes its
+    /// time, see [`Running`]. The same event again gives it up.
+    FindLoop(moss_project_model::ZoneId),
+    MapByPitch(u128),
     /// Drag previews are followed by one final turn. Single edits are final.
     Turn {
         slot: u128,
@@ -189,6 +230,11 @@ pub enum PanelEvent {
         slot: u128,
         knobs: Vec<(u16, f64)>,
     },
+    /// A click on a key gives a voice of a Chord another interval, and Cmd-Z takes it back.
+    ChangeVoice {
+        slot: u128,
+        voice: (u16, f64),
+    },
     LoadPreset {
         slot: u128,
         preset: Box<InstrumentPreset>,
@@ -236,6 +282,15 @@ pub enum PanelEvent {
     MatchLoudness {
         slot: u128,
     },
+    /// An EQ plays its chosen band alone now.
+    Solo {
+        slot: u128,
+    },
+    /// An EQ listens to a band's detector to set its Threshold.
+    SetThreshold {
+        slot: u128,
+        band: u16,
+    },
     /// It gives that up, or its message has been read.
     StopListening {
         slot: u128,
@@ -262,6 +317,13 @@ pub enum Listening {
     Heard(u8, u8),
     /// Why it has set nothing.
     Failed(String),
+}
+
+/// An event of a Sampler that takes its time, and how much of it is done, in percent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub event: PanelEvent,
+    pub percent: u8,
 }
 
 type Pos = Point<Pixels>;
@@ -351,8 +413,10 @@ impl Panels {
         let left = left.map(|(_, left)| left).unwrap_or_default();
         let panel = cx.new(|cx| Panel::new(data, left, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
-            if let PanelEvent::Close { slot } = *event {
-                this.close(slot, cx);
+            match *event {
+                PanelEvent::Close { slot } => this.close(slot, cx),
+                PanelEvent::Solo { slot } => this.end_solo_besides(slot, cx),
+                _ => {}
             }
             cx.emit(event.clone());
         })
@@ -421,6 +485,7 @@ impl Panels {
             let left = view.panel.update(cx, |p, cx| {
                 p.let_go(is_there, cx);
                 p.close_card(is_there, cx);
+                p.stop_waiting(cx);
                 p.leave(cx)
             });
             self.left.insert(slot, (view.effect, left));
@@ -493,6 +558,20 @@ impl Panels {
         self.stack.iter().any(|f| f.panel.read(cx).is_coming())
     }
 
+    /// Whether a hand pulls or draws something in one of the windows.
+    pub fn has_hand(&self, cx: &App) -> bool {
+        self.stack.iter().any(|f| f.panel.read(cx).has_hand(cx))
+    }
+
+    /// Gives that up, as Escape does. Returns false if there is none.
+    pub fn give_up_hand(&self, cx: &mut App) -> bool {
+        let had_hand = self.has_hand(cx);
+        for f in self.stack.iter().filter(|_| had_hand) {
+            f.panel.update(cx, Panel::give_up_hand);
+        }
+        had_hand
+    }
+
     /// Opens the menu of the preset that is loaded. Returns false if no browser has the keys.
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn selection_menu(&self, window: &Window, cx: &mut App) -> bool {
@@ -519,9 +598,13 @@ impl Panels {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.loading = None;
+                p.give_up_numbers(cx);
                 p.let_go(false, cx);
                 p.close_card(false, cx);
                 p.stop_waiting(cx);
+                if std::mem::take(&mut p.solo) {
+                    cx.notify();
+                }
             });
         }
     }
@@ -598,10 +681,6 @@ impl Panels {
     pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                if p.tempo != bpm && f.effect == Face::Fx(Effect::Delay) {
-                    p.tempo = bpm;
-                    cx.notify();
-                }
                 for view in &mut p.data.zones {
                     if !view.tempo.1 && view.tempo.0 != bpm {
                         view.tempo.0 = bpm;
@@ -636,7 +715,11 @@ impl Panels {
         let live = live.clone();
         let (is_noted, wants) = live.update(cx, |live, cx| live.hear(news, cx));
         if is_noted {
-            panel.update(cx, |panel, cx| panel.follow_notes(cx));
+            panel.update(cx, |panel, cx| {
+                // They can be made of what only the engine says, such as the chord of a key.
+                panel.sync_numbers(cx);
+                panel.follow_notes(cx);
+            });
         }
         if wants.controls {
             panel.update(cx, |_, cx| cx.notify());
@@ -655,12 +738,53 @@ impl Panels {
         }
     }
 
-    /// What the older monitors take in and give out now.
-    pub fn set_meters(&mut self, read: impl Fn(u128) -> Meters, cx: &mut App) {
+    /// Of two bands of two devices, one behind the other, often nothing would be left.
+    fn end_solo_besides(&self, slot: u128, cx: &mut App) {
+        for f in self.stack.iter().filter(|f| f.slot != slot) {
+            f.panel.update(cx, |p, cx| {
+                if std::mem::take(&mut p.solo) {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// The window that asks to hear a band alone, even behind other windows. Where that cannot be
+    /// any more, the wish ends, too, so that it does not come back by itself.
+    pub fn solo_bands(&self, cx: &mut App) -> BTreeMap<u128, u16> {
+        let mut bands = BTreeMap::new();
         for f in &self.stack {
-            if let Some(monitor) = f.panel.read(cx).monitor.clone() {
-                monitor.update(cx, |m, cx| m.update(read(f.slot), cx));
+            if !f.panel.read(cx).solo {
+                continue;
             }
+            match family::eq::alone(f.panel.read(cx), cx) {
+                Some(band) => {
+                    bands.insert(f.slot, band);
+                }
+                None => f.panel.update(cx, |p, cx| {
+                    p.solo = false;
+                    cx.notify();
+                }),
+            }
+        }
+        bands
+    }
+
+    /// Whether Set from Sound is bright, and not dim because it could only say why it does nothing.
+    #[cfg(test)]
+    pub fn is_threshold_ready(&self, slot: u128, cx: &App) -> bool {
+        !family::eq::cannot_listen(self.get(slot).unwrap().panel.read(cx), cx)
+    }
+
+    /// What a Sampler does just now for its window. `None` when that has ended.
+    pub fn set_running(&self, slot: u128, running: Option<Running>, cx: &mut App) {
+        if let Some(f) = self.get(slot) {
+            f.panel.update(cx, |p, cx| {
+                if p.running != running {
+                    p.running = running;
+                    cx.notify();
+                }
+            });
         }
     }
 
@@ -676,25 +800,6 @@ impl Panels {
         let moving: Vec<_> = moving.map(|f| (f.slot, f.panel.clone())).collect();
         for (slot, panel) in moving {
             panel.update(cx, |p, cx| p.hear(view(slot), cx));
-        }
-    }
-
-    /// A snapshot of the most recent output, oldest sample first.
-    pub fn set_sound(&mut self, slot: u128, sound: &[f32], sample_rate: f64, cx: &mut App) {
-        if let Some(f) = self.get(slot)
-            && f.effect == Face::Fx(Effect::Eq)
-        {
-            f.panel.update(cx, |p, cx| {
-                if (8000.0..=384000.).contains(&sample_rate) && sample_rate != p.rate {
-                    p.rate = sample_rate;
-                    p.changed(cx);
-                }
-                if let Some(spectrum) = &p.spectrum {
-                    spectrum.update(cx, |s, cx| {
-                        s.update(sound, p.rate, std::time::Instant::now(), cx)
-                    });
-                }
-            });
         }
     }
 }
@@ -715,18 +820,14 @@ pub fn shows_settings(face: Face) -> bool {
 
 fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
-        Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
-        Face::Midi(MidiEffect::Chord) => (612., 296.),
+        Face::Midi(MidiEffect::Arpeggiator | MidiEffect::Chord) => {
+            unreachable!("its family has the size")
+        }
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Fx(Effect::Eq) => (900., 474.),
-        Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Delay) => (900., 473.),
-        Face::Fx(Effect::Limiter) => (416., 336.),
-        Face::Fx(Effect::Gain) => (366., 399.),
-        Face::Instrument(Instrument::Drums) | Face::Fx(Effect::Compressor | Effect::Reverb) => {
+        Face::Instrument(Instrument::Drums) | Face::Fx(_) => {
             unreachable!("its family has the size")
         }
     };
@@ -737,12 +838,10 @@ const TITLE: f32 = 34.;
 
 /// Whether a press here in the title moves the panel. Its buttons are beside.
 fn holds_panel(effect: Face, x: Pixels) -> bool {
-    let end = match effect {
-        Face::Instrument(Instrument::WaveSynth) => return wave::holds_panel(x),
-        Face::Instrument(_) | Face::Midi(_) => 250.,
-        Face::Fx(_) => 38.,
-    };
-    x > px(42.) && x < dimensions(effect).width - px(end)
+    if effect == Face::Instrument(Instrument::WaveSynth) {
+        return wave::holds_panel(x);
+    }
+    x > px(42.) && x < dimensions(effect).width - px(250.)
 }
 
 /// Below the title of the window. A panel that is higher scrolls.
@@ -871,11 +970,9 @@ impl Render for Panels {
 struct Panel {
     data: PanelData,
     preview: Option<SamplePreview>,
-    rate: f64,
     parameters: Entity<Parameters>,
     /// Those of `Family::own`.
     numbers: Option<Entity<Parameters>>,
-    monitor: Option<Entity<Monitor>>,
     /// With the pictures below its controls.
     family: Option<(&'static Family, Entity<Live>)>,
     open: family::Open,
@@ -889,12 +986,6 @@ struct Panel {
     /// Title controls and width as drawn by this cached view.
     title_frames: Vec<Rect>,
     title_width: Pixels,
-    spectrum: Option<Entity<SpectrumView>>,
-    curves: eq::Curves,
-    /// Beats in a minute where the song is, for times that are notes.
-    tempo: f64,
-    /// The band of an EQ whose other knobs are shown, from 0 on.
-    band: usize,
 
     selection: Selection,
     wave: wave::Open,
@@ -917,17 +1008,28 @@ struct Panel {
     /// Why the last press did nothing.
     refused: Option<&'static str>,
     listening: Option<Listening>,
+    /// Whether this window wants to hear its chosen EQ band alone.
+    solo: bool,
+    running: Option<Running>,
     layers: parts::over::Layers,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
 
 impl PanelData {
-    fn sync_parameters(&mut self, p: &mut Parameters) -> bool {
+    /// The zones, and then the recordings that take turns with them.
+    fn samples(&self) -> impl Iterator<Item = &ZoneView> {
+        self.zones.iter().chain(&self.turns)
+    }
+
+    fn sync_parameters(&mut self, p: &mut Parameters, has_own: bool) -> bool {
         let changed = p.sync(&self.values, &self.automated);
-        // Keep only extra data such as stored chords.
-        self.values
-            .retain(|&id, _| self.effect.parameter(id).is_none());
+        // Keep only extra data such as stored chords. The numbers of a window itself are compared
+        // with what the song has, which can differ from what one sees.
+        if !has_own {
+            self.values
+                .retain(|&id, _| self.effect.parameter(id).is_none());
+        }
         self.automated.clear();
         changed
     }
@@ -962,12 +1064,7 @@ impl Panel {
             alive,
         } = left;
         let parameters = cx.new(|cx| {
-            let mut p = Parameters::new(
-                data.effect.parameters(),
-                (family.is_none() && data.effect == Face::Fx(Effect::Eq))
-                    .then_some(eq::choice_position),
-                cx,
-            );
+            let mut p = Parameters::new(data.effect.parameters(), cx);
             if matches!(data.effect, Face::Midi(_)) {
                 // The song keeps no fractions of them.
                 p.set_whole();
@@ -975,7 +1072,7 @@ impl Panel {
             if family.is_none() {
                 p.set_framed();
             }
-            data.sync_parameters(&mut p);
+            data.sync_parameters(&mut p, family.is_some_and(|family| family.own.is_some()));
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
@@ -998,14 +1095,6 @@ impl Panel {
             cx.notify();
         })
         .detach();
-        let monitor = match data.effect {
-            Face::Fx(Effect::Gate | Effect::Gain | Effect::Limiter) if family.is_none() => {
-                Some(cx.new(|_| Monitor::new(data.effect)))
-            }
-            _ => None,
-        };
-        let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
-            .then(|| cx.new(|_| SpectrumView::default()));
         let is_whole = matches!(data.effect, Face::Midi(_));
         let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
         let (draw, picture): (library::Draw, _) = match family {
@@ -1056,7 +1145,7 @@ impl Panel {
         });
         let amounts = rings.is_some().then(|| {
             let amounts = cx.new(|cx| {
-                let mut p = Parameters::new(wave::amounts(), None, cx);
+                let mut p = Parameters::new(wave::amounts(), cx);
                 p.sync(&wave::amounts_of(&data.wave), &data.automated);
                 p
             });
@@ -1073,16 +1162,9 @@ impl Panel {
             .detach();
             amounts
         });
-        let rate = 48000.;
-        let mut curves = eq::Curves::default();
-        if spectrum.is_some() {
-            curves.update(parameters.read(cx).values(), rate);
-        }
         let panel = Self {
             data,
             preview: None,
-            rate,
-            monitor,
             family,
             open,
             dots,
@@ -1091,10 +1173,6 @@ impl Panel {
             is_watching: false,
             title_frames: Vec::new(),
             title_width: px(0.),
-            spectrum,
-            curves,
-            tempo: 120.,
-            band: 2,
             parameters,
             numbers,
             selection: Selection::default(),
@@ -1114,12 +1192,22 @@ impl Panel {
             menu: None,
             refused: None,
             listening: None,
+            solo: false,
+            running: None,
             layers: parts::over::Layers::new(cx),
         };
+        panel.follow_power(cx);
         panel.follow_family(cx);
         panel.sync_numbers(cx);
         panel.follow_rings(cx);
         panel
+    }
+
+    /// The buttons of a device that is off are grey.
+    fn follow_power(&self, cx: &mut App) {
+        for set in self.sets() {
+            set.update(cx, |set, _| set.set_off(self.data.bypassed));
+        }
     }
 
     fn leave(&self, cx: &mut App) -> Left {
@@ -1162,6 +1250,33 @@ impl Panel {
             cx.emit(PanelEvent::Preview(zone, false));
         }
         self.end_gesture(keep, cx)
+    }
+
+    fn has_hand(&self, cx: &App) -> bool {
+        self.gesture.is_some()
+            || self.all_sets().any(|p| p.read(cx).in_hand().is_some())
+            || self.has_sample_drag()
+            || self.moved.is_some()
+            || self
+                .rings
+                .as_ref()
+                .is_some_and(|rings| rings.read(cx).has_source_in_hand())
+    }
+
+    fn give_up_hand(&mut self, cx: &mut Context<Self>) {
+        for set in self.all_sets() {
+            set.update(cx, Parameters::give_up_pull);
+        }
+        if self.gesture.is_some() {
+            self.let_go(false, cx);
+        }
+        self.give_up_sample_drag(cx);
+        if let Some(rings) = &self.rings {
+            rings.update(cx, |rings, cx| rings.put_back(cx));
+        }
+        if self.moved.is_some() {
+            self.put_effect_back(cx);
+        }
     }
 
     /// A gesture does not go on while the person is in another app.
@@ -1220,8 +1335,17 @@ impl Panel {
         if (open.page, open.chosen) != (self.open.page, self.open.chosen) {
             self.close_card(true, cx);
         }
+        if self.data.effect == Face::Fx(Effect::Eq)
+            && self.listening.is_some()
+            && family::eq::chosen(open) != family::eq::chosen(self.open)
+        {
+            cx.emit(PanelEvent::StopListening {
+                slot: self.data.slot,
+            });
+        }
         self.open = open;
         self.follow_family(cx);
+        self.check_waiting(cx);
         self.sync_numbers(cx);
         cx.notify();
     }
@@ -1285,20 +1409,8 @@ impl Panel {
             .children(
                 self.family
                     .as_ref()
-                    .map(|(_, live)| live.clone().cached(full.clone())),
+                    .map(|(_, live)| live.clone().cached(full)),
             )
-            .when_some(self.monitor.clone(), |d, m| {
-                d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
-            })
-            .when_some(self.spectrum.clone(), |d, s| {
-                d.child(area(10., 69., 720., 162.).bg(theme::lcd()).rounded(px(6.)))
-                    .child(
-                        eq::plot_area()
-                            .debug_selector(|| "spectrum".into())
-                            .bg(theme::lcd())
-                            .child(s.cached(full)),
-                    )
-            })
     }
 
     /// What lies above the controls.
@@ -1321,13 +1433,17 @@ impl Panel {
         let is_over = self.data.is_tried && !data.is_tried;
         self.loading
             .take_if(|coming| is_over || coming.tables.is_none());
-        let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
+        self.check_numbers(&data, cx);
+        let changed = self
+            .parameters
+            .update(cx, |p, _| data.sync_parameters(p, self.numbers.is_some()));
         if self.data != data || changed {
-            self.sync_zones(&data.zones);
+            self.sync_zones(&data, cx);
             self.data = data;
             self.zones_changed(cx);
             self.changed(cx);
         }
+        self.check_waiting(cx);
         self.sync_numbers(cx);
     }
 
@@ -1342,11 +1458,8 @@ impl Panel {
                 cx.emit(PanelEvent::edit(self.data.slot, edit));
             }
         }
-        if self.data.effect == Face::Fx(Effect::Eq) {
-            self.curves
-                .update(self.parameters.read(cx).values(), self.rate);
-        }
         self.check_gesture(cx);
+        self.follow_power(cx);
         self.follow_family(cx);
         self.follow(cx);
         cx.notify();

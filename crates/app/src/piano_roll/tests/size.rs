@@ -796,3 +796,165 @@ fn a_resize_refits_only_the_direction_that_changed(cx: &mut TestAppContext) {
     r.set(Some(c));
     assert_eq!(resized, r.view());
 }
+
+/// Takes the upper edge of the strip and brings it to this height.
+fn pull_strip(r: &mut Rig, height: f32) -> Pt {
+    let strip = r.read(|roll| roll.areas.strip);
+    let edge = point(strip.center().x, strip.top());
+    let to = point(edge.x, strip.bottom() - px(height));
+    r.cx.simulate_mouse_down(edge, MouseButton::Left, NONE);
+    // The first step goes too far.
+    for at in [point(to.x, to.y + px(30.0)), to] {
+        r.cx.simulate_mouse_move(at, MouseButton::Left, NONE);
+        frames(r);
+    }
+    edge
+}
+
+/// A view that somebody has chosen: with low rows, which must grow in higher lanes, or scrolled to
+/// the lowest keys, which must move there.
+fn choose_rows(r: &mut Rig, height: f32) {
+    r.roll.update(r.cx, |roll, cx| {
+        let (extent, heights) = (roll.extent(), roll.key_heights());
+        let factor = height / roll.viewport.track_height();
+        (roll.viewport).zoom_rows_at(0.0, factor, extent, heights);
+        roll.viewport.pan(0.0, -1e4, extent);
+        cx.notify();
+    });
+    frames(r);
+    assert_eq!(r.view().track_height(), height);
+}
+
+#[gpui::test]
+fn whatever_ends_a_pull_at_the_strip_gives_back_the_chosen_view(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    // Only then can it hear that another one is in front.
+    r.cx.update(|window, _| window.activate_window());
+    resize(&mut r, WIDE, 700.0);
+    let mut c = spanning();
+    let middle = |r: &Rig| r.read(|roll| roll.areas.lanes.center());
+    for end in [
+        "Escape",
+        "the way back",
+        "another window",
+        "a lock",
+        "a recording",
+    ] {
+        for (rows, is_zoomed) in [(2.0, false), (2.0, true), (9.0, false), (9.0, true)] {
+            c.id += 1;
+            r.set(Some(c.clone()));
+            pull_strip(&mut r, 440.0);
+            r.cx.simulate_mouse_up(middle(&r), MouseButton::Left, NONE);
+            frames(&mut r);
+            choose_rows(&mut r, rows);
+            let (chosen, height) = (r.view(), r.read(|roll| roll.strip.height));
+            let at = middle(&r);
+            if is_zoomed {
+                zoom_tool(r.cx, at, at + point(px(250.0), px(40.0)), 0);
+                assert_ne!(r.view(), chosen);
+            }
+            let before = r.view();
+
+            let edge = pull_strip(&mut r, 60.0);
+            assert!(r.read(|roll| roll.key_heights().start) > 2.0);
+            if !is_zoomed {
+                assert_ne!(r.view(), before, "the lanes are higher");
+            }
+            match end {
+                "Escape" => r.key("escape"),
+                "the way back" => r.cx.simulate_mouse_move(edge, MouseButton::Left, NONE),
+                "another window" => {
+                    r.cx.deactivate_window();
+                    r.cx.update(|window, _| window.activate_window());
+                }
+                "a lock" => {
+                    r.set(Some(RollContent {
+                        locked_by: Some("Anna".into()),
+                        ..c.clone()
+                    }));
+                    r.set(Some(c.clone()));
+                }
+                "a recording" => r.roll.update(r.cx, |roll, cx| {
+                    roll.set_recording_active(true, cx);
+                    roll.set_recording_active(false, cx);
+                }),
+                _ => unreachable!(),
+            }
+            frames(&mut r);
+            r.cx.simulate_mouse_up(edge, MouseButton::Left, NONE);
+            frames(&mut r);
+            assert_eq!(r.read(|roll| roll.strip.height), height, "{end}");
+            assert_eq!(r.view(), before, "{end} with rows of {rows}");
+            if is_zoomed {
+                zoom_tool(r.cx, at, at, 0);
+                assert_eq!(
+                    r.view(),
+                    chosen,
+                    "the way back of the Zoom tool after {end}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_pull_at_the_strip_ends_as_it_looks_also_outside_the_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 700.0);
+    let mut c = spanning();
+    for (chosen, is_released) in [(None, true), (Some(2.0), true), (Some(9.0), false)] {
+        c.id += 1;
+        r.set(Some(c.clone()));
+        pull_strip(&mut r, 440.0);
+        let inside = r.read(|roll| roll.areas.lanes.center());
+        r.cx.simulate_mouse_up(inside, MouseButton::Left, NONE);
+        frames(&mut r);
+        if let Some(height) = chosen {
+            choose_rows(&mut r, height);
+        }
+        let at = inside;
+        zoom_tool(r.cx, at, at + point(px(250.0), px(40.0)), 0);
+        pull_strip(&mut r, 60.0);
+        let (view, height) = (r.view(), r.read(|roll| roll.strip.height));
+        let outside = point(px(-50.0), px(2000.0));
+        if is_released {
+            r.cx.simulate_mouse_up(outside, MouseButton::Left, NONE);
+        } else {
+            // Nobody has told the window, which sees it when the pointer comes back.
+            r.cx.simulate_mouse_move(inside, None, NONE);
+        }
+        frames(&mut r);
+        assert!(r.read(|roll| roll.gesture.is_none()));
+        assert_eq!(r.view(), view);
+        assert_eq!(r.read(|roll| roll.strip.height), height);
+        zoom_tool(r.cx, at, at, 0);
+        let returned = r.view();
+        match chosen {
+            Some(rows) if rows > 2.5 => assert_eq!(returned.track_height(), rows),
+            Some(_) => floor(&r),
+            None => {
+                c.id += 1;
+                r.set(Some(c.clone()));
+                assert_eq!(r.view(), returned);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_strip_that_has_no_room_is_as_high_as_before_after_escape(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 700.0);
+    let strip = |r: &Rig| r.read(|roll| f32::from(roll.areas.strip.size.height));
+    let edge = pull_strip(&mut r, 300.0);
+    r.cx.simulate_mouse_up(edge, MouseButton::Left, NONE);
+    frames(&mut r);
+    assert_eq!(strip(&r), 300.0);
+    resize(&mut r, WIDE, 300.0);
+    assert!(strip(&r) < 200.0);
+    pull_strip(&mut r, 90.0);
+    assert_eq!(strip(&r), 90.0);
+    r.key("escape");
+    resize(&mut r, WIDE, 700.0);
+    assert_eq!(strip(&r), 300.0);
+}

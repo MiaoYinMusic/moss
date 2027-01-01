@@ -5,6 +5,7 @@ use super::{Frame, look, placed};
 use crate::effect_panel::family::live::bounds;
 use crate::effect_panel::hands::Row;
 use crate::effect_panel::{Panel, Rect, instrument::named};
+use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{glide, light_at, parameters::centered, words::Text};
 use gpui::{
     App, Context, Div, Hsla, MouseButton, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -17,9 +18,14 @@ pub(in crate::effect_panel) struct Pages<'a> {
     /// What one chooses here, such as a lane. It is also the key of the stop for Tab.
     pub name: Text,
     pub names: Vec<SharedString>,
+    /// Before the names, one for each, or none at all.
+    pub signs: &'a [Icon],
     pub chosen: usize,
     /// Those with a dot behind their name, because something is on them.
     pub dots: &'a [usize],
+    /// Those where somebody else has a number in the hand, if `Open::page` is not what is chosen
+    /// here. Of its own pages the panel knows it.
+    pub hands: &'a [usize],
 }
 
 /// All pages are one stop for Tab, where Left and Right go to the next one. `choose` gets its
@@ -46,13 +52,14 @@ pub(in crate::effect_panel) fn pages(
     let pages = row.names.into_iter().enumerate().map(|(n, name)| {
         let is_open = n == chosen;
         let dot = div().flex_none().size(px(4.)).rounded_full();
-        let has_hand = panel.has_hand_on_page(buttons, n, cx);
+        let has_hand = panel.has_hand_on_page(buttons, n, cx) || row.hands.contains(&n);
         let dot = dot.bg(look::signal(on, look::GREEN));
         let face = centered()
             .rounded(px(5.))
             .gap(px(5.))
             .cursor_pointer()
             .text_color(name_color(is_open, on))
+            .children((row.signs.get(n)).map(|&sign| icon(sign, 14., name_color(is_open, on))))
             .child(div().min_w_0().truncate().child(name.clone()))
             .children(row.dots.contains(&n).then_some(dot))
             .children(has_hand.then(look::hand_dot));
@@ -130,7 +137,7 @@ impl RenderOnce for OpenLight {
         } else {
             light_at(&places, &parts).into_iter().collect()
         };
-        let color = if self.on { look::LIT_FIELD } else { 0x494e50 };
+        let color = look::lit_field(self.on);
         let light = |(at, part): (Rect, f32)| {
             let at = placed((
                 at.left().into(),

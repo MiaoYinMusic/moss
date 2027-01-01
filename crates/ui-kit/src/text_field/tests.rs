@@ -500,6 +500,38 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_field_waits_for_a_fresh_typing_key_before_repeating(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "Voice");
+    let down = |cx: &mut VisualTestContext, is_held| {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke {
+                key_char: Some("a".into()),
+                ..Keystroke::parse("a").unwrap()
+            },
+            is_held,
+            prefer_character_input: false,
+        });
+    };
+    down(cx, true);
+    check(cx, &field, "Voice", 0..5);
+    down(cx, false);
+    down(cx, true);
+    check(cx, &field, "aa", 2..2);
+
+    cx.update(|window, cx| window.blur(cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    field.update_in(cx, |f, window, cx| f.focus.focus(window, cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    down(cx, true);
+    check(cx, &field, "aa", 2..2);
+    down(cx, false);
+    down(cx, true);
+    check(cx, &field, "aaaa", 4..4);
+}
+
+#[gpui::test]
 fn a_held_enter_or_escape_answers_once(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "Voice");
     let mut events = cx.events(&field);

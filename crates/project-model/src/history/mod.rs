@@ -39,8 +39,7 @@ pub(crate) struct History {
     places: HashMap<ChangeId, usize>,
     /// Highest server number through each step, up to the first gap.
     numbered: Vec<u64>,
-    /// What I have done and not undone. This and `redo` follow from the steps, so
-    /// they are still there when the project is opened again.
+    /// What I have done and not undone, with local skips applied as the log is read.
     undo: Vec<ChangeId>,
     /// What I have undone: the changes that undid it.
     redo: Vec<ChangeId>,
@@ -425,6 +424,10 @@ impl History {
     fn next_undo(&self, scope: UndoScope) -> Option<&Step> {
         let id = self.undo.iter().rfind(|id| self.is_in(scope, **id))?;
         self.step(*id)
+    }
+
+    pub fn skip_undo(&mut self, id: ChangeId) {
+        self.undo.retain(|other| *other != id);
     }
 
     /// The undo that redo would take back now, and what it undid, the newest
@@ -1002,16 +1005,16 @@ impl Editor {
                 return Ok((label, reasons(notices)));
             }
             // Nothing of it was left: somebody went back to before it.
-            self.history.undo.retain(|other| *other != id);
+            self.store_undo_skip(id)?;
         }
     }
 
-    /// Makes undo leave out the step that it would take next.
-    pub fn skip_undo(&mut self, scope: UndoScope) {
-        let step = self.history.next_undo(scope);
-        if let Some(id) = step.map(|step| step.change.id) {
-            self.history.undo.retain(|other| *other != id);
+    /// Leaves out the next Undo step after the disk accepts the skip, if this project has a folder.
+    pub fn skip_undo(&mut self, scope: UndoScope) -> Result<(), EditError> {
+        if let Some(id) = self.next_undo(scope) {
+            self.store_undo_skip(id)?;
         }
+        Ok(())
     }
 
     /// Undoes single changes from the history window: one of mine, or all of one

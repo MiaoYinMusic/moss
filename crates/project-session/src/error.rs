@@ -19,6 +19,8 @@ pub enum SessionError {
     /// What could not be done, such as "The recording could not be saved", and
     /// what the system says.
     Io(&'static str, io::Error),
+    /// A render was refused because a collaborator's current sound was missing.
+    Late(String),
     /// A whole sentence.
     Say(String),
 }
@@ -51,7 +53,7 @@ impl fmt::Display for SessionError {
             Self::Engine(error) => error.to_string(),
             Self::Media(error) => error.to_string(),
             Self::Io(what, error) => format!("{what}: {error}"),
-            Self::Say(text) => text.clone(),
+            Self::Late(text) | Self::Say(text) => text.clone(),
         };
         f.write_str(&sentence(&text))
     }
@@ -79,7 +81,7 @@ impl std::error::Error for SessionError {
             Self::Engine(error) => Some(error),
             Self::Media(error) => Some(error),
             Self::Io(_, error) => Some(error),
-            Self::Say(_) => None,
+            Self::Late(_) | Self::Say(_) => None,
         }
     }
 }

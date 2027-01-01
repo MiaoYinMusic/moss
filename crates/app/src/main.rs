@@ -143,8 +143,12 @@ fn main() -> ExitCode {
             return effect_panel::measure_wave_synth();
         }
         #[cfg(feature = "offscreen")]
-        if show == "drums" {
-            return effect_panel::measure_drums();
+        if let Some(result) = effect_panel::measure(&show) {
+            return result;
+        }
+        #[cfg(feature = "offscreen")]
+        if show == "sampler" {
+            return effect_panel::measure_sampler();
         }
         if show == "controls" {
             return widgets::capture_controls(&args);
@@ -226,7 +230,7 @@ fn main() -> ExitCode {
         let profile = parts.store.profile.clone();
         file_dialogs::install(cx);
         application::follow_reduce_motion(macos::reduces_motion, cx);
-        macos::hear_keys_that_come_up_under_command();
+        macos::install_key_monitor();
         application::install(args, parts, cx);
         updates::install(&profile, cx);
         application::start(requests, notice, cx);

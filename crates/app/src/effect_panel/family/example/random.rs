@@ -167,7 +167,9 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             .map(|p| crate::widgets::parameters::name_of(p).into())
             .to_vec(),
         chosen: panel.own::<Row>(cx).page,
+        signs: &[],
         dots: &[1],
+        hands: &[],
     };
     let choose = |panel: &mut Panel, page, cx: &mut Context<Panel>| {
         panel.tell(cx, |own: &mut Row| own.page = page);

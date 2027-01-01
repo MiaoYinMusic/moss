@@ -989,7 +989,11 @@ fn another_output_of_the_same_buffer_size_leaves_the_input_open() {
 
 #[test]
 fn the_buffer_size_waits_for_the_end_of_a_recording() {
-    let (mut rig, _, mut microphone) = singer();
+    let (mut rig, track, mut microphone) = singer();
+    let mut preferences = rig.preferences().clone();
+    preferences.count_in_bars = 0;
+    rig.set_preferences(preferences).unwrap();
+    let before = rig.preferences().buffer_frames;
     rig.record().unwrap();
     sing(&mut rig, &mut microphone, BAR_TIME);
     let change = |rig: &mut Rig| {
@@ -1001,11 +1005,16 @@ fn the_buffer_size_waits_for_the_end_of_a_recording() {
     assert!(rig.transport().recording);
     assert_ne!(rig.preferences().buffer_frames, 32);
     rig.stop();
+    assert!(rig.recording.is_finishing());
+    assert_eq!(change(&mut rig), Err(refused.to_owned()));
+    assert_eq!(rig.preferences().buffer_frames, before);
     sing(&mut rig, &mut microphone, Duration::from_millis(50));
     rig.until("it is complete", |session| {
         !session.recording.is_finishing()
     });
+    assert_eq!(rig.project().clips_on(track).count(), 1);
     assert_eq!(change(&mut rig), Ok(()));
+    assert_eq!(rig.preferences().buffer_frames, 32);
 }
 
 /// "Ok" would mean that it uses what the system uses now.
@@ -1016,6 +1025,121 @@ fn a_recording_keeps_its_input_and_says_so_if_the_same_is_chosen_again() {
     let said = rig.choose_input_again().map_err(|error| error.to_string());
     assert_eq!(said, Err(STOP_FIRST.to_owned()));
     assert!(rig.transport().recording);
+}
+
+#[cfg(target_os = "linux")]
+mod output {
+    use moss_audio_engine::test_host::{self, DeviceDirection, Installed};
+
+    use super::*;
+    use crate::support::{attempts, instrument};
+    use crate::{Output, Session};
+
+    const SPEAKERS: (&str, DeviceDirection) = ("alsa_output.speakers", DeviceDirection::Duplex);
+    const INTERFACE: (&str, DeviceDirection) = ("alsa_output.interface", DeviceDirection::Duplex);
+    const DEFAULT: &str = "output_default";
+    const BUFFER_FRAMES: u32 = 256;
+
+    fn on_the_default(rig: &Rig) -> Session {
+        let mut setup = rig.setup();
+        setup.output = Output::Device { muted: true };
+        setup.preferences.output = Some(INTERFACE.0.to_owned());
+        setup.preferences.count_in_bars = 0;
+        setup.preferences.buffer_frames = BUFFER_FRAMES;
+        let session = Session::create(&rig.song(), setup).unwrap();
+        assert_eq!(session.output().id, DEFAULT);
+        assert_eq!(session.output_problem(), None);
+        session
+    }
+
+    fn reconnect(host: &mut Installed, session: &mut Session) {
+        host.set_nodes(&[SPEAKERS, INTERFACE]);
+        session.core.engine.make_output_retry_due();
+    }
+
+    #[test]
+    fn a_returning_output_waits_until_the_midi_recording_ends() {
+        let mut host = test_host::install(&[SPEAKERS]);
+        let rig = Rig::without_project("Anna");
+        let mut session = on_the_default(&rig);
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        session.insert_plugin(track, instrument(), None).unwrap();
+        session.select_track(Some(track));
+        session.record().unwrap();
+        let start = session.host_time().saturating_sub(10_000_000);
+        test_host::play_a_buffer(start, 0);
+        let on = Message::NoteOn {
+            key: 60,
+            velocity: 90,
+        };
+        let off = Message::NoteOff {
+            key: 60,
+            velocity: 0,
+        };
+        send(&rig, 1, start, on);
+        send(&rig, 1, start + 4_000_000, off);
+
+        reconnect(&mut host, &mut session);
+        session.tick();
+        assert!(session.transport().recording);
+        assert_eq!(session.output().id, DEFAULT);
+
+        session.stop();
+        assert!(session.tick().devices);
+        assert_eq!(session.output().id, INTERFACE.0);
+        let notes = session.project().performance(track).notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].key, 60);
+    }
+
+    #[test]
+    fn a_returning_output_waits_for_the_last_samples_after_stop() {
+        let mut host = test_host::install(&[SPEAKERS]);
+        let rig = Rig::without_project("Ben");
+        let mut session = on_the_default(&rig);
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let mut microphone = session.use_offline_input(1);
+        session.arm_track(track, true);
+        session.record().unwrap();
+        let samples = [0.25; BUFFER_FRAMES as usize];
+        let buffer_nanos = (samples.len() as f64 / SAMPLE_RATE * 1e9) as u64;
+        let first = session.host_time().saturating_sub(2 * buffer_nanos);
+        let last = first + buffer_nanos;
+        test_host::play_a_buffer(first, 0);
+        test_host::play_a_buffer(last, 0);
+        microphone.feed(&samples, first);
+
+        reconnect(&mut host, &mut session);
+        session.tick();
+        assert!(session.transport().recording);
+        assert_eq!(session.output().id, DEFAULT);
+
+        session.stop();
+        assert!(!session.transport().recording);
+        session.tick();
+        assert!(session.has_pending_recording());
+        assert_eq!(session.output().id, DEFAULT);
+
+        microphone.feed(&samples, last);
+        for () in attempts() {
+            let changed = session.tick();
+            if !session.has_pending_recording() {
+                assert!(changed.devices);
+                assert_eq!(session.output().id, INTERFACE.0);
+                let project = session.project();
+                let clip = project.clips_on(track).next().unwrap();
+                let recording = project.recording(clip.source).unwrap();
+                assert_eq!(recording.frames, 2 * samples.len() as u64);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("waited for the recording to finish");
+    }
 }
 
 /// As Settings does it with each key that somebody types into Recording Delay.
@@ -1330,6 +1454,14 @@ fn redo_brings_back_a_rename_and_then_a_refused_take() {
     assert_eq!(rig.project().performance(keys).notes.len(), 1);
 }
 
+/// The next Undo after that of a recording. A slow disk makes Moss ask for another try.
+fn undo_again(rig: &mut Rig) -> Result<String, EditError> {
+    (0..40)
+        .map(|_| rig.undo(UndoScope::Edits))
+        .find(|undone| !matches!(undone, Err(EditError::Impossible(why)) if *why == STILL_WRITING))
+        .expect("the recording is written")
+}
+
 /// A voice alone is not tried again, so the second Undo is the last that can say it.
 #[test]
 fn a_second_undo_leaves_the_step_before_a_refused_voice_alone() {
@@ -1348,7 +1480,7 @@ fn a_second_undo_leaves_the_step_before_a_refused_voice_alone() {
     mic.feed(&vec![0.2; heard.len() / 2], at);
     assert_eq!(rig.undo(scope).unwrap(), "Record");
 
-    let refused = rig.undo(scope).unwrap_err().to_string();
+    let refused = undo_again(&mut rig).unwrap_err().to_string();
     assert!(refused.contains("nothing more was undone"), "{refused}");
     assert_eq!(name(&rig), "Lead");
     assert_eq!(rig.interrupted_recordings().len(), 1);
@@ -1379,7 +1511,7 @@ fn a_preset_on_trial_leaves_undo_and_redo_of_a_recording_alone() {
 
     assert_eq!(rig.undo(scope).unwrap(), "Record");
     rig.try_preset(gain, Some(&quiet)).unwrap();
-    assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
+    assert_eq!(undo_again(&mut rig).unwrap(), "Rename Track");
     rig.tick();
     assert_eq!(
         (name(&rig), rig.project().clips().len()),
@@ -1548,7 +1680,7 @@ fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
     rig.until("recorded", |s| !s.recording.is_finishing());
     assert_eq!(rig.project().clips_on(track).count(), 1);
     rig.disarm_tracks();
-    assert!(rig.recording.has_monitors());
+    assert!(rig.track_state(track).monitoring);
     rig.set_monitoring(track, false).unwrap();
     assert!(rig.recording.is_testing);
     rig.test_input(false).unwrap();
