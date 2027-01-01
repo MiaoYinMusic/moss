@@ -359,6 +359,15 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         }),
     ),
     (
+        // Somebody has removed the ninth slice.
+        "effect-sampler-slice-gap",
+        large(|panels, mut data, cx| {
+            slices(&mut data);
+            data.zones.remove(8);
+            cut_break(panels, data, 3, 3, cx);
+        }),
+    ),
+    (
         "effect-sampler-slice-presets",
         FamilyCapture {
             browse: true,
