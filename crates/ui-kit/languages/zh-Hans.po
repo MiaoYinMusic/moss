@@ -63,9 +63,6 @@ msgstr "2 小节"
 msgid "24-bit"
 msgstr "24 位"
 
-msgid "25 st turns a voice off. Store for Key saves these pitches for this input only."
-msgstr "设为 25 st 会关闭该声部。“存到此键”只为这个输入音保存这些音高。"
-
 msgid "32-bit float"
 msgstr "32 位浮点"
 
@@ -522,6 +519,9 @@ msgstr "4月"
 msgid "Arm “{name}” with its R button first, and then record."
 msgstr "请先用“{name}”的 R 按钮启用录音，然后再录。"
 
+msgid "Arpeggiator"
+msgstr "自动琶音器"
+
 msgctxt "search"
 msgid "Arpeggiator"
 msgstr "自动琶音器"
@@ -534,6 +534,9 @@ msgstr "按演奏"
 
 msgid "As Set"
 msgstr "按设定"
+
+msgid "As Steps"
+msgstr "同步"
 
 msgctxt "preset"
 msgid "Ascending"
@@ -1547,6 +1550,12 @@ msgstr "在饱满的混音里更清楚"
 
 msgid "Click"
 msgstr "节拍器"
+
+msgid "Click a key below to add a note"
+msgstr "点击下方琴键添加音符"
+
+msgid "Click keys to build the chord"
+msgstr "点击琴键构建和弦"
 
 msgid "Click the star of a plug-in to add it here."
 msgstr "点按插件旁的星标，把它添加到这里。"
@@ -3377,6 +3386,9 @@ msgstr "House 和灵魂乐的和弦"
 msgid "House bass between the kicks"
 msgstr "底鼓之间的 House 贝斯"
 
+msgid "How late a chord can come and still play the step"
+msgstr "和弦最多可以迟到多久而仍然奏响这一步"
+
 msgid "How to allow real-time audio"
 msgstr "如何允许实时音频"
 
@@ -3861,6 +3873,9 @@ msgstr "LFO 4"
 msgid "LFO To"
 msgstr "LFO 目标"
 
+msgid "Lane"
+msgstr "通道"
+
 # With the English word, for whoever has chosen Chinese by mistake.
 msgid "Language"
 msgstr "语言 (Language)"
@@ -3877,6 +3892,9 @@ msgstr "上次演奏"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
+
+msgid "Latch"
+msgstr "闩锁"
 
 msgctxt "arpeggiator"
 msgid "Latch"
@@ -5301,6 +5319,9 @@ msgstr "没有输入设备"
 msgid "No Input Yet"
 msgstr "尚无输入"
 
+msgid "No Notes"
+msgstr "没有音符"
+
 msgid "No Output"
 msgstr "没有输出"
 
@@ -5332,6 +5353,9 @@ msgstr "没有模板"
 msgid "No Tracks"
 msgstr "没有轨道"
 
+msgid "No Voices"
+msgstr "没有声部"
+
 msgctxt "preset"
 msgid "No Whispers"
 msgstr "不要太轻"
@@ -5350,6 +5374,9 @@ msgstr "没有找到音频插件。"
 
 msgid "No changes yet."
 msgstr "还没有更改。"
+
+msgid "No chord on {key}, it is silent"
+msgstr "{key} 没有和弦，不发声"
 
 msgid "No connection could be made because the target machine actively refused it. (os error {n})"
 msgstr "连接被拒绝（错误 {n}）"
@@ -7671,6 +7698,9 @@ msgctxt "preset"
 msgid "Six Strings"
 msgstr "六根弦"
 
+msgid "Six Voices at Most"
+msgstr "最多六个声部"
+
 msgctxt "preset"
 msgid "Sixth Below in Key"
 msgstr "调内下六度"
@@ -8048,6 +8078,9 @@ msgstr "步进几率"
 
 msgid "Step Length"
 msgstr "步进长度"
+
+msgid "Step {n}"
+msgstr "第 {n} 步"
 
 msgid "Steps"
 msgstr "步数"
@@ -9389,6 +9422,9 @@ msgstr "嗵嗵鼓"
 msgid "Tone"
 msgstr "音色"
 
+msgid "Too Far for a Voice"
+msgstr "超出声部范围"
+
 msgid "Too many files are open. Close other apps and try again."
 msgstr "打开的文件过多。请关闭其他 App，然后再试一次。"
 
@@ -10112,6 +10148,12 @@ msgstr "开启闪避时生效"
 
 msgid "Works with Modulation"
 msgstr "开启调制时生效"
+
+msgid "Works with Random, Shuffled or Chance"
+msgstr "仅对“随机”“打乱”或“几率”起作用"
+
+msgid "Works with every Voicing but As Set"
+msgstr "排列选“按设定”以外的选项时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"
@@ -11091,6 +11133,16 @@ msgstr "其他人"
 
 msgid "sound can go into a bus or the main output, not into another track"
 msgstr "声音可以送到总线或主输出，不能送到其他轨道"
+
+# A key of the keyboard, for a screen reader.
+msgctxt "key"
+msgid "sounds"
+msgstr "发声"
+
+# In the narrow fields of the Chord, where 半音 has no room.
+msgctxt "short"
+msgid "st"
+msgstr "st"
 
 msgctxt "what"
 msgid "such class"
@@ -12104,6 +12156,9 @@ msgstr "{tonic}小调"
 
 msgid "{track} selected"
 msgstr "已选择 {track}"
+
+msgid "{value} st"
+msgstr "{value} 半音"
 
 msgid "{who} and {n} other"
 msgid_plural "{who} and {n} others"

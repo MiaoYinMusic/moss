@@ -243,6 +243,11 @@ fn write_track(
                 writeln!(out, "    knob {group:?} {name:?} {}", knob.text(*value))?;
             }
         }
+        // The steps of a pattern, or the chords of single keys.
+        let fields = Project::midi_fields(slot, None).unwrap_or_default();
+        if !fields.is_empty() {
+            writeln!(out, "    fields {fields:?}")?;
+        }
         for sound in project.sounds(slot.id) {
             let z = sound.zone;
             writeln!(

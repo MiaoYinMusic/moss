@@ -9,7 +9,7 @@ use gpui::{
     px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
-use moss_project_model::{Bars, MidiChain, MidiLights};
+use moss_project_model::{Bars, MidiChain, MidiLights, chord_start};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
@@ -296,6 +296,11 @@ pub(in crate::effect_panel) trait Alive: Any {
         None
     }
 
+    /// What is open after somebody has pressed this key on a real keyboard. `None` leaves it.
+    fn learns(&self, _: &Shown, _key: u8) -> Option<Open> {
+        None
+    }
+
     /// Numbers that move above the pictures, each with its frame.
     fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
         Vec::new()
@@ -419,6 +424,24 @@ impl Live {
         }
     }
 
+    /// A hand has given this key a chord. The window shows it at once, and the next news say
+    /// whether the song has it.
+    pub(in crate::effect_panel) fn take_chord(
+        &mut self,
+        key: u8,
+        notes: &[u8],
+        cx: &mut Context<Self>,
+    ) {
+        for n in 0..6 {
+            let id = chord_start(key) + n;
+            match notes.get(usize::from(n)) {
+                Some(note) => self.heard.insert(id, (*note).into()),
+                None => self.heard.remove(&id),
+            };
+        }
+        cx.notify();
+    }
+
     /// Returns true when the notes of the controls can be different now, and what the window wants.
     pub(in crate::effect_panel) fn hear(
         &mut self,
@@ -457,6 +480,10 @@ impl Live {
         if self.tiles().is_some() {
             self.change.go(self.open.part, w, cx);
         }
+    }
+
+    pub(in crate::effect_panel) fn learns(&self, key: u8) -> Option<Open> {
+        self.alive.learns(&self.shown(), key)
     }
 
     pub(in crate::effect_panel) fn tiles(&self) -> Option<[Tile; 4]> {

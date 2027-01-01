@@ -43,6 +43,10 @@ impl Panel {
         cx.subscribe(&numbers, |panel, set, edit: &Edit, cx| {
             panel.touch(&set, Some(edit), cx);
             if let Some(event) = panel.number_event(edit, cx) {
+                if let (PanelEvent::Chord(_, key, notes), Some((_, live))) = (&event, &panel.family)
+                {
+                    live.update(cx, |live, cx| live.take_chord(*key, notes, cx));
+                }
                 cx.emit(event);
             }
         })

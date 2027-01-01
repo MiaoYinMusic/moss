@@ -705,12 +705,18 @@ pub(in crate::effect_panel) fn ground(b: super::Rect) -> Option<Shape> {
 }
 
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
-    edited(params, id, datum_face(params, id, 0.))
+    edited(params, id, datum_face(params, id, [6., 4.], 0.))
+}
+
+/// The same where a row of them has little room.
+pub(in crate::effect_panel) fn narrow_datum(params: &Parameters, id: u16) -> Div {
+    edited(params, id, datum_face(params, id, [4., 2.], 0.))
 }
 
 /// A field whose picture supplies its face. Leave room for the picture below its words.
 pub(in crate::effect_panel) fn datum_over_picture(params: &Parameters, id: u16, foot: f32) -> Div {
-    let face = datum_face(params, id, foot).bg(rgba(0)).pb(px(foot));
+    let face = datum_face(params, id, [6., 4.], foot);
+    let face = face.bg(rgba(0)).pb(px(foot));
     edited_with_hover(params, id, face, rgba(0xffffff0d).into())
 }
 
@@ -718,10 +724,11 @@ pub(in crate::effect_panel) fn datum_ground(b: super::Rect, quiet: bool) -> Opti
     rounded(b, px(5.), field_color(DATUM, quiet))
 }
 
-fn datum_face(params: &Parameters, id: u16, foot: f32) -> Div {
+fn datum_face(params: &Parameters, id: u16, [inset, gap]: [f32; 2], foot: f32) -> Div {
     let p = params.parameter(id);
     let quiet = is_quiet(params, id);
-    field(DATUM, 6., quiet)
+    field(DATUM, inset, quiet)
+        .gap(px(gap))
         .children(params.place(id))
         .justify_between()
         .when(matches!(p.kind, Kind::Range { .. }), |d| {

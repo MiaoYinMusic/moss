@@ -166,10 +166,23 @@ fn one_undo_takes_back_a_filled_pattern() {
     let full = steps(slots[0], StepLane::Kind, 0, &[1; MIDI_STEPS]);
     e.set_midi_steps(&full).unwrap();
     assert_eq!(e.project().performance(track).notes, []);
-    e.undo(UndoScope::Everything).unwrap();
+    // Cmd-Z leaves single knobs alone, but not what somebody has drawn.
+    e.undo(UndoScope::Edits).unwrap();
     assert_eq!(e.project().performance(track).notes, before);
-    e.redo(UndoScope::Everything).unwrap();
+    e.redo(UndoScope::Edits).unwrap();
     assert_eq!(e.project().performance(track).notes, []);
+    check(&e);
+}
+
+#[test]
+fn one_undo_takes_back_the_chord_of_a_key() {
+    let mut e = editor(0);
+    let (track, slots) = keys_with(&mut e, &[Chord]);
+    let before = e.project().performance(track).notes;
+    e.set_midi_chord(slots[0], 60, &[36, 72]).unwrap();
+    assert_ne!(e.project().performance(track).notes, before);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().performance(track).notes, before);
     check(&e);
 }
 

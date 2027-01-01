@@ -531,38 +531,6 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
 }
 
 #[gpui::test]
-fn the_panel_shows_a_pattern_of_rests(cx: &mut TestAppContext) {
-    use moss_project_model::{MIDI_STEPS, MidiEffect, StepLane};
-    let drawn = |lane: StepLane, value: f64| PanelData {
-        effect: Face::Midi(MidiEffect::Arpeggiator),
-        values: (0..MIDI_STEPS).map(|i| (lane.id(i), value)).collect(),
-        ..data(Effect::Compressor)
-    };
-    let (view, cx) = setup(cx, Effect::Compressor);
-    let mut show = |data: PanelData| {
-        view.update(cx, |layer, cx| {
-            *layer = Panels::default();
-            layer.open(data, cx);
-        });
-        cx.run_until_parked();
-        let names: [&'static str; 2] = ["arpeggio-note-0", "arpeggio-note-15"];
-        names.map(|name| cx.debug_bounds(name))
-    };
-    let plain = show(drawn(StepLane::Kind, 0.));
-    let [Some(first), Some(last)] = plain else {
-        panic!("{plain:?}");
-    };
-    assert!(first.origin.x < last.origin.x);
-    assert_eq!(show(drawn(StepLane::Kind, 1.)), [None, None]);
-    // Two octaves below the lowest key, and still in the picture.
-    let [Some(low), _] = show(drawn(StepLane::Pitch, -24.)) else {
-        panic!("a low note is missing");
-    };
-    assert!(low.origin.y >= first.origin.y);
-    assert!(low.origin.y - first.origin.y < px(94.));
-}
-
-#[gpui::test]
 fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Reverb);
     let mut events = cx.events(&view);

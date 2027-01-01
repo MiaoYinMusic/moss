@@ -247,6 +247,7 @@ fn a_grip_lies_in_the_middle_of_its_line_without_retina(cx: &mut TestAppContext)
         let bar = quads.iter().map(|quad| quad.bounds.map(|edge| px(edge.0)));
         let bar = bar.filter(|bar| bar.size == size(px(16.), px(5.)));
         let bar = bar.min_by_key(|bar| (bar.center().x - at.x).abs()).unwrap();
+        assert!((bar.center().x - at.x).abs() <= px(1.), "{n} has no bar");
         let inside = [bar.top() + px(2.), bar.bottom() - px(2.)];
         assert_eq!(line, inside.map(Some), "{n} at {at:?}");
     }

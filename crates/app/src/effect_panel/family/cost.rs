@@ -1,24 +1,38 @@
-//! `--show drums`: what the window costs while nothing plays, while a song strikes all pads and
-//! while a hand pulls the Decay of the Crash. It needs `--release --features offscreen,capture`.
+//! What the window of one of Moss's own devices costs: how many pictures it asks for while it
+//! rests, while a song plays and while a hand pulls one of its numbers, and how long they take. It
+//! needs `--release --features offscreen,capture`.
 
 use super::*;
 use crate::application::WINDOW;
 use crate::benchmark::offscreen::{SharedRenderer, WithoutReadback};
-use family::live::{Ask, News};
-use family::preview::data;
-use moss_project_session::drums::View;
+use live::News;
 use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const FACE: Face = Face::Instrument(Instrument::Drums);
 /// Pictures in a second.
-const PACE: usize = 60;
+pub(in crate::effect_panel) const PACE: usize = 60;
 const LONG: usize = 5 * PACE;
 /// The first ones build the outlines and the shaders.
 const WARM: usize = PACE;
+
+pub(in crate::effect_panel) struct Case {
+    pub face: Face,
+    pub open: Open,
+    /// The number that the hand pulls, where it begins, and how far it goes to both sides.
+    pub pulled: (u16, f64, f64),
+    pub heard: fn() -> Box<dyn Heard>,
+}
+
+/// What the windows hear while they are measured.
+pub(in crate::effect_panel) trait Heard {
+    /// The song goes on by one picture.
+    fn play(&mut self);
+    /// This number is in a hand.
+    fn pull(&mut self, _id: u16, _value: f64) {}
+    fn tell(&self, hear: &mut dyn FnMut(&News));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Now {
@@ -27,62 +41,53 @@ enum Now {
     IsPulled,
 }
 
-struct Played(View);
-
-impl Ask for Played {
-    fn drums(&self) -> Option<View> {
-        Some(self.0)
-    }
-}
-
-pub(crate) fn measure() -> ExitCode {
+/// `None` if nobody measures a window of this name.
+pub(crate) fn measure(show: &str) -> Option<ExitCode> {
+    let case = match show {
+        "arpeggiator" => midi::cost::arpeggiator(),
+        "chord" => midi::cost::chord(),
+        "compressor" => dynamics::cost::compressor(),
+        "drums" => drums::cost::drums(),
+        _ => return None,
+    };
     let renderer = gpui_platform::current_headless_renderer();
     let Ok(Some(renderer)) = renderer else {
         eprintln!("This computer cannot draw without a window.");
-        return ExitCode::FAILURE;
+        return Some(ExitCode::FAILURE);
     };
     let renderer: SharedRenderer = Rc::new(RefCell::new(renderer));
-    for (now, slots) in [
-        (Now::Rests, 1),
-        (Now::Plays, 1),
-        (Now::IsPulled, 1),
-        (Now::Rests, 10),
-        (Now::Plays, 10),
-        (Now::IsPulled, 10),
-    ] {
-        let for_window = renderer.clone();
-        let mut cx = gpui::HeadlessAppContext::with_platform(
-            gpui_platform::bench_text_system(),
-            Arc::new(()),
-            move || Ok(Some(Box::new(WithoutReadback(for_window.clone())))),
-        );
-        if let Err(error) = row(now, slots, &renderer, &mut cx) {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
+    for slots in [1, 10] {
+        for now in [Now::Rests, Now::Plays, Now::IsPulled] {
+            let for_window = renderer.clone();
+            let mut cx = gpui::HeadlessAppContext::with_platform(
+                gpui_platform::bench_text_system(),
+                Arc::new(()),
+                move || Ok(Some(Box::new(WithoutReadback(for_window.clone())))),
+            );
+            if let Err(error) = row(&case, now, slots, &renderer, &mut cx) {
+                eprintln!("{error}");
+                return Some(ExitCode::FAILURE);
+            }
         }
     }
-    ExitCode::SUCCESS
+    Some(ExitCode::SUCCESS)
 }
 
 fn row(
+    case: &Case,
     now: Now,
     slots: u128,
     renderer: &SharedRenderer,
     cx: &mut gpui::HeadlessAppContext,
 ) -> anyhow::Result<()> {
-    let crash = PADS.iter().position(|pad| pad.1 == "Crash");
-    let crash = crash.expect("a pad of the kit");
+    let data = |slot| preview::data(case.face, slot, Sound::default());
     let window = cx.open_window(WINDOW, |_, cx| {
         cx.new(|cx| {
             let mut panels = Panels::default();
             for slot in 0..slots {
-                panels.open(data(FACE, slot, Sound::default()), cx);
-                let open = Open {
-                    chosen: Some(crash as u128),
-                    ..Open::default()
-                };
+                panels.open(data(slot), cx);
                 let panel = panels.get(slot).expect("a window").panel.clone();
-                panel.update(cx, |panel, cx| panel.show(open, cx));
+                panel.update(cx, |panel, cx| panel.show(case.open, cx));
             }
             panels
         })
@@ -100,44 +105,34 @@ fn row(
             cx.observe(&live, move |_, _| seen.set(true)).detach();
         }
     });
-    let decay = knobs_of_pad(crash)[Of::Decay as usize];
-    let (mut view, heard, start) = (View::default(), BTreeMap::new(), Instant::now());
+    let (mut heard, start) = ((case.heard)(), Instant::now());
+    let (id, middle, far) = case.pulled;
     let mut times = Vec::new();
     for n in 0..WARM + LONG {
-        // Two beats in a second, and in each all pads.
-        if now == Now::Plays && n.is_multiple_of(PACE / 2) {
-            for pad in 0..PADS.len() {
-                view.hits[pad] += 1;
-                view.velocities[pad] = 100;
-                view.levels[pad] = 0.5;
-                view.ages[pad] = 0.;
-            }
+        let value = middle + far * (n as f64 * 0.05).sin();
+        match now {
+            Now::Rests => {}
+            Now::Plays => heard.play(),
+            Now::IsPulled => heard.pull(id, value),
         }
-        view.ages
-            .iter_mut()
-            .for_each(|age| *age += 1. / PACE as f32);
-        view.levels.iter_mut().for_each(|level| *level *= 0.9);
         let begun = Instant::now();
         cx.update_window(window.into(), |_, w, cx| {
             w.simulate_next_frame(cx);
             panels.update(cx, |panels, cx| {
                 if now == Now::IsPulled {
-                    let value = 100. + 50. * (n as f64 * 0.05).sin();
                     let all = (0..slots).map(|slot| {
-                        let mut data = data(FACE, slot, Sound::default());
-                        data.values.insert(decay, value);
+                        let mut data = data(slot);
+                        data.values.insert(id, value);
                         data
                     });
                     panels.set_data(all.collect(), cx);
                 }
-                for slot in 0..slots {
-                    let news = News {
-                        now: start + Duration::from_secs(n as u64) / PACE as u32,
-                        ask: &Played(view),
-                        ..News::quiet(&heard)
-                    };
-                    panels.hear(slot, &news, cx);
-                }
+                heard.tell(&mut |news| {
+                    let now = start + Duration::from_secs(n as u64) / PACE as u32;
+                    for slot in 0..slots {
+                        panels.hear(slot, &News { now, ..*news }, cx);
+                    }
+                });
             });
         })?;
         let mut drawn = None;
