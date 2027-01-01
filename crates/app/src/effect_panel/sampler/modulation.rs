@@ -37,6 +37,10 @@ impl Lfo {
         std::array::from_fn(|i| self.base + i as u16)
     }
 
+    pub(super) fn fade_in(self) -> u16 {
+        self.ids()[5]
+    }
+
     pub(super) fn rate(self, params: &Parameters) -> u16 {
         let [_, rate, sync, note, ..] = self.ids();
         if params.value(sync) == 0. { rate } else { note }

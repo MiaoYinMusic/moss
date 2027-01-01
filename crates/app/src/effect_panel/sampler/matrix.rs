@@ -7,7 +7,7 @@ use super::*;
 use drawing::{Shape, rounded, spot, straight};
 use family::live::{Picture, bounds};
 use gpui::{FontWeight, Hsla, Modifiers};
-use moss_project_session::sampler::View;
+use moss_project_session::sampler::{View, level_from, source_range};
 use parts::look::{DIM, INK, VIOLET, signal};
 use pull::Pull;
 use widgets::parameters::{Press, centered};
@@ -17,6 +17,7 @@ const TARGETS: usize = 5;
 /// Up to this source they swing.
 const RANDOM: usize = 2;
 const LEVEL: usize = 2;
+const START: usize = 4;
 const TRACK: f32 = 66.;
 const INSET: f32 = 10.;
 const BROWSER: f32 = 446.;
@@ -66,7 +67,7 @@ pub(super) fn amount_text(source: usize, target: usize, amount: f64) -> String {
     let magnitude = amount.abs();
     let digits = match target {
         0 | 1 if magnitude < 1. => 2,
-        0 | 1 | 2 if magnitude < 10. => 1,
+        0..=2 if magnitude < 10. => 1,
         _ => 0,
     };
     let number = format!("{magnitude:.digits$}");
@@ -78,10 +79,10 @@ pub(super) fn amount_text(source: usize, target: usize, amount: f64) -> String {
     let sign = if amount == 0. || (source, target) == (5, 1) {
         ""
     } else {
-        match reach(source, target, amount) {
-            [from, to] if from < 0. && to > 0. => "±",
-            [from, _] if from < 0. => "−",
-            [_, to] if to < 0. => "−",
+        match source {
+            0..=RANDOM if target != LEVEL => "±",
+            0..=RANDOM => "−",
+            _ if amount < 0. => "−",
             _ => "+",
         }
     };
@@ -94,11 +95,11 @@ pub(super) fn amount_text(source: usize, target: usize, amount: f64) -> String {
 }
 
 /// From where to where a source takes its target. An LFO and Random swing to both sides, but Level
-/// only goes down.
+/// only goes down, whatever its source is.
 pub(super) fn reach(source: usize, target: usize, amount: f64) -> [f64; 2] {
     let far = amount.abs();
     match (source, target) {
-        (0..=RANDOM, LEVEL) => [-far, 0.],
+        (_, LEVEL) => [-far, 0.],
         (0..=RANDOM, _) => [-far, far],
         _ => [0., amount],
     }
@@ -129,6 +130,32 @@ pub(super) fn notes(shown: &Shown, notes: &mut BTreeMap<u16, Note>) {
                 shown.values[&cell.id],
             ));
         }
+    }
+}
+
+/// Where a source holds its target now, if the sound says that and can move there.
+pub(super) fn moved(
+    source: usize,
+    target: usize,
+    amount: f64,
+    now: &View,
+    motion: &Motion,
+) -> Option<f64> {
+    // `level` has Fade In already, but that makes the amount smaller.
+    let (level, fade) = match source {
+        0..=1 => motion.lfos[source]
+            .swing
+            .map(|swing| (swing.level, swing.fade))?,
+        3 if now.count > 0 => (now.envelopes[2].level, 1.),
+        _ => return None,
+    };
+    let (level, fade) = (f64::from(level), f64::from(fade));
+    match target {
+        // A note reads it once, when it begins.
+        START => None,
+        LEVEL if fade == 0. => Some(0.),
+        LEVEL => Some(level_from(source, level / fade, amount * fade)),
+        _ => Some(amount * level),
     }
 }
 
@@ -446,7 +473,7 @@ pub(super) fn pictures(shown: &Shown, now: &View, motion: &Motion, layout: Layou
     });
     let values = modulation::ENV.map(|id| amounts[&id]);
     let wells: Vec<_> = cells(layout, false)
-        .map(|cell| (cell, shown.values[&cell.id]))
+        .map(|cell| (cell, amounts[&cell.id]))
         .collect();
     let of = LFOS
         .into_iter()
@@ -537,17 +564,8 @@ pub(super) fn pictures(shown: &Shown, now: &View, motion: &Motion, layout: Layou
         }
         for cell in cells(layout, false) {
             let amount = amounts[&cell.id];
-            let swing = match cell.source {
-                0..=1 => motion.lfos[cell.source].swing.map(|it| it.level),
-                3 if now.count > 0 => Some(now.envelopes[2].level),
-                _ => None,
-            };
-            if let Some(level) = swing.filter(|_| amount != 0.) {
-                let moved = amount * f64::from(level);
-                let moved = match (cell.source, cell.target) {
-                    (0..=RANDOM, LEVEL) => 0.5 * (moved - amount.abs()),
-                    _ => moved,
-                };
+            let moved = moved(cell.source, cell.target, amount, now, motion);
+            if let Some(moved) = moved.filter(|_| amount != 0.) {
                 let frame = bounds(cell.at);
                 let at = point(frame.left() + px(cell.x(moved)), frame.center().y);
                 dots.push((at, source_color(on, cell.source)));
@@ -593,6 +611,7 @@ fn sign(source: usize, b: Rect, ink: Hsla) -> Vec<Shape> {
             let wheel = Rect::from_corners(place(0.39, 0.), place(0.61, 1.));
             rounded(wheel, px(4.), ink.opacity(0.22))
                 .into_iter()
+                .chain(drawing::rounded_line(wheel, 4., 1., ink.opacity(0.7)))
                 .chain((1..5).filter_map(|i| line(&[(0.45, i as f32 / 5.), (0.55, i as f32 / 5.)])))
                 .collect()
         }
@@ -617,7 +636,6 @@ fn sign(source: usize, b: Rect, ink: Hsla) -> Vec<Shape> {
 
 /// The routes that can move each of the Sample page's three rings furthest.
 pub(super) fn arcs(shown: &Shown) -> Vec<family::live::RingArc> {
-    use moss_project_session::sampler::source_range;
     let mut all = Vec::new();
     for (target, knob) in [(0, TUNE), (1, CUTOFF), (4, START_OFFSET)] {
         let value = shown.heard[&knob];
@@ -626,7 +644,12 @@ pub(super) fn arcs(shown: &Shown) -> Vec<family::live::RingArc> {
             .filter_map(|source| {
                 let route = id(source, target).filter(|&id| id != KEY_TRACK)?;
                 let amount = shown.heard[&route];
-                if amount == 0. {
+                // A note reads Start Offset when it begins, and there Fade In leaves nothing.
+                let is_late = target == START
+                    && LFOS
+                        .get(source)
+                        .is_some_and(|lfo| shown.heard[&lfo.fade_in()] > 0.);
+                if amount == 0. || is_late {
                     return None;
                 }
                 let (low, high) = source_range(source);
@@ -642,7 +665,7 @@ pub(super) fn arcs(shown: &Shown) -> Vec<family::live::RingArc> {
                 (reach[0] != reach[1]).then_some((source, route, amount, reach))
             })
             .collect();
-        let moves = parts::arcs::furthest(moves, |it| it.2, |it| it.0);
+        let moves = parts::arcs::furthest(moves, |it| (it.3[1] - it.3[0]).into(), |it| it.0);
         all.extend(
             moves
                 .into_iter()

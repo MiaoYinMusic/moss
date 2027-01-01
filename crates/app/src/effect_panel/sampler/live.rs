@@ -24,7 +24,7 @@ pub(super) struct Sounding {
     /// The route that Tab returns to on the Modulation page.
     pub route: Cell<Option<u16>>,
     pub mapping: mapping::State,
-    heard: Heard,
+    pub heard: Heard,
     outlines: Outlines,
 }
 

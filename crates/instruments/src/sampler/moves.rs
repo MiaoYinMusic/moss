@@ -86,25 +86,29 @@ impl Sources {
         all.map(|(_, value, amount)| value * amount).sum()
     }
 
-    /// In decibels. A source only takes away, so nothing gets louder than the knob says: at
-    /// its top a positive amount leaves the sound alone, and at its bottom a negative one.
+    /// In decibels.
     pub fn level(&self, amounts: &Amounts) -> f64 {
         let all = self.all(LEVEL, amounts);
-        let way = |(source, value, amount): (usize, f64, f64)| {
-            let up = match source {
-                0..=RANDOM => 0.5 + 0.5 * value,
-                VELOCITY => 1. + value,
-                // The lowest key is 0, and the highest is 1.
-                KEY => (value * 60. + 60.) / 127.,
-                _ => value,
-            };
-            if amount > 0. {
-                -amount * (1. - up)
-            } else {
-                amount * up
-            }
-        };
-        all.map(way).sum()
+        all.map(|(source, value, amount)| level_from(source, value, amount))
+            .sum()
+    }
+}
+
+/// How many decibels a source brings to the level at this value. It only takes away, so nothing
+/// gets louder than the knob says: at its top a positive amount leaves the sound alone, and at its
+/// bottom a negative one.
+pub fn level_from(source: usize, value: f64, amount: f64) -> f64 {
+    let up = match source {
+        0..=RANDOM => 0.5 + 0.5 * value,
+        VELOCITY => 1. + value,
+        // The lowest key is 0, and the highest is 1.
+        KEY => (value * 60. + 60.) / 127.,
+        _ => value,
+    };
+    if amount > 0. {
+        -amount * (1. - up)
+    } else {
+        amount * up
     }
 }
 

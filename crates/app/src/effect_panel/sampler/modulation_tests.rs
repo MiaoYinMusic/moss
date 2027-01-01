@@ -7,12 +7,12 @@ use super::wave_tests::made;
 use super::*;
 use crate::effect_panel::tests::{center, click};
 use family::homes::{self, Look};
-use family::live::{Alive, bounds};
+use family::live::{Alive, News, bounds};
 use family::tests::{key, page_key};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_audio_engine::{NoteEvent, NoteKind, Transport};
 use moss_project_model::{FileHash, Sound as Recording, Zone};
-use moss_project_session::sampler::Swing;
+use moss_project_session::sampler::{Swing, View};
 use std::time::Instant;
 
 const MOD: Open = Open {
@@ -304,9 +304,46 @@ fn nothing_on_modulation_vanishes_without_retina(cx: &mut TestAppContext) {
     );
 }
 
+/// Both sides of a steady sample at 0.219 seconds, and what the engine says then.
+fn render(settings: &[(u16, f64)]) -> ([f32; 2], View) {
+    let rate = moss_project_session::SAMPLE_RATE;
+    let settings = numbers(settings);
+    let zone = Zone::new(FileHash([9; 32]), rate as u64);
+    let sound = Recording::new(ZoneId::from_raw(2), zone);
+    let sample = (sound, vec![0.2; 2 * rate as usize].into());
+    let settings: Vec<_> = settings.into_iter().collect();
+    let (mut device, controls) =
+        moss_project_session::sampler::create(rate, &settings, vec![sample]);
+    controls.sampler_shown();
+    let end = (0.219 * rate) as usize;
+    let mut out = [vec![0.; end], vec![0.; end]];
+    let [left, right] = &mut out;
+    let event = [NoteEvent {
+        offset: 0,
+        key: 60,
+        kind: NoteKind::On { velocity: 1. },
+    }];
+    for (block, (left, right)) in left.chunks_mut(32).zip(right.chunks_mut(32)).enumerate() {
+        let transport = Transport {
+            playing: false,
+            bpm: 120.,
+            position_beats: 0.,
+            time_signature: (4, 4),
+            bar_start_beats: 0.,
+            bar: 0,
+            position_samples: (block * 32) as i64,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let events = if block == 0 { &event[..] } else { &[] };
+        device.process(&transport, events, Instant::now(), left, right);
+    }
+    let mean = out.map(|samples| samples[end - 64..].iter().sum::<f32>() / 64.);
+    (mean, controls.sampler_shown().unwrap())
+}
+
 #[gpui::test]
 fn the_line_and_dot_follow_the_pan_that_the_sampler_renders(cx: &mut TestAppContext) {
-    let rate = moss_project_session::SAMPLE_RATE;
     let settings = [
         (FILTER, FILTER_OFF),
         (AMP_ENV[0], 0.),
@@ -319,39 +356,7 @@ fn the_line_and_dot_follow_the_pan_that_the_sampler_renders(cx: &mut TestAppCont
     let render = |amount| {
         let mut settings = settings;
         settings[6].1 = amount;
-        let settings = numbers(&settings);
-        let zone = Zone::new(FileHash([9; 32]), rate as u64);
-        let sound = Recording::new(ZoneId::from_raw(2), zone);
-        let sample = (sound, vec![0.2; 2 * rate as usize].into());
-        let settings: Vec<_> = settings.into_iter().collect();
-        let (mut device, controls) =
-            moss_project_session::sampler::create(rate, &settings, vec![sample]);
-        controls.sampler_shown();
-        let end = (0.219 * rate) as usize;
-        let mut out = [vec![0.; end], vec![0.; end]];
-        let [left, right] = &mut out;
-        let event = [NoteEvent {
-            offset: 0,
-            key: 60,
-            kind: NoteKind::On { velocity: 1. },
-        }];
-        for (block, (left, right)) in left.chunks_mut(32).zip(right.chunks_mut(32)).enumerate() {
-            let transport = Transport {
-                playing: false,
-                bpm: 120.,
-                position_beats: 0.,
-                time_signature: (4, 4),
-                bar_start_beats: 0.,
-                bar: 0,
-                position_samples: (block * 32) as i64,
-                continuous_samples: 0,
-                loop_beats: None,
-            };
-            let events = if block == 0 { &event[..] } else { &[] };
-            device.process(&transport, events, Instant::now(), left, right);
-        }
-        let mean = out.map(|samples| samples[end - 64..].iter().sum::<f32>() / 64.);
-        (mean, controls.sampler_shown().unwrap())
+        render(&settings)
     };
     let ([left, right], view) = render(80.);
     let ([left_base, right_base], _) = render(0.);
@@ -394,6 +399,94 @@ fn the_line_and_dot_follow_the_pan_that_the_sampler_renders(cx: &mut TestAppCont
     }
 }
 
+/// The wells of the matrix and the dots over them, as so many shapes.
+fn drawn(stand: &Stand, cx: &VisualTestContext) -> [usize; 2] {
+    stand.read(cx, |panel, cx| {
+        let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+        let pictures = shown.own::<live::Sounding>().pictures(&shown, LARGE_PAGE);
+        let [.., wells, dots] = pictures.as_slice() else {
+            panic!("the matrix is drawn last");
+        };
+        [wells, dots].map(|it| (it.draw)(bounds(it.at)).len())
+    })
+}
+
+#[gpui::test]
+fn an_lfo_moves_the_start_only_when_a_note_begins(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE_PAGE);
+    stand.show(cx, MOD);
+    // The dots of LFO 1 and Mod Env on their shapes, and one in the matrix.
+    for (route, count) in [(7003, 3), (7004, 2)] {
+        stand.set(cx, &[(7003, 0.), (7004, 0.)]);
+        stand.set(cx, &[(route, 50.)]);
+        hear(&stand, notes(&[(2, 1000, 0.7)]), cx);
+        assert_eq!(drawn(&stand, cx)[1], count, "{route}");
+    }
+}
+
+#[gpui::test]
+fn an_automated_route_is_seen_in_its_well(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE_PAGE);
+    stand.show(cx, MOD);
+    let [empty, _] = drawn(&stand, cx);
+    let mut heard = stand.read(cx, |panel, cx| panel.parameters.read(cx).values().clone());
+    heard.insert(7001, 10.);
+    let news = News::quiet(&heard);
+    (stand.panels).update(cx, |panels, cx| panels.hear(7, &news, cx));
+    cx.run_until_parked();
+    let [used, _] = drawn(&stand, cx);
+    assert!(used > empty + 3, "{used}, {empty}");
+}
+
+#[gpui::test]
+fn the_longest_arcs_are_drawn(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let routes = [(7001, 10.), (7011, 10.), (7021, 10.), (7061, 72.)];
+    stand.set(cx, &[(CUTOFF, 19_000.)]);
+    stand.set(cx, &routes);
+    let arcs = stand.read(cx, |panel, cx| {
+        let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+        let arcs = matrix::arcs(&shown);
+        arcs.iter().map(|arc| arc.route).collect::<Vec<_>>()
+    });
+    assert_eq!(arcs, [7001, 7011, 7021]);
+}
+
+#[gpui::test]
+fn the_dot_of_level_stands_where_the_sound_is(cx: &mut TestAppContext) {
+    let fixed = [
+        (FILTER, FILTER_OFF),
+        (AMP_ENV[0], 0.),
+        (AMP_ENV[2], 100.),
+        (2061, 2.),
+        (2064, 1.),
+        (2065, 500.),
+        (2055, 500.),
+    ];
+    let loud = |view: ([f32; 2], View)| (f64::from(view.0[0]), view.1);
+    let (whole, _) = loud(render(&fixed));
+    let (mut stand, cx) = Stand::new(cx, LARGE_PAGE);
+    stand.show(cx, MOD);
+    for (id, source) in [(7002, 0), (7032, 3)] {
+        for amount in [-12., 12.] {
+            let settings: Vec<_> = fixed.into_iter().chain([(id, amount)]).collect();
+            let (level, view) = loud(render(&settings));
+            let sound = 20. * (level / whole).log10();
+            stand.set(cx, &[(7002, 0.), (7032, 0.)]);
+            stand.set(cx, &settings);
+            hear(&stand, view, cx);
+            stand.read(cx, |panel, cx| {
+                let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+                let own = shown.own::<live::Sounding>();
+                let moved = matrix::moved(source, 2, amount, &own.heard.0, &own.heard.1);
+                let dot = moved.unwrap();
+                assert!(sound < -1. && sound > -11., "{sound}");
+                assert!((dot - sound).abs() < 0.4, "{id} {amount}: {dot}, {sound}");
+            });
+        }
+    }
+}
+
 /// What the engine says an LFO does to the level of a sound is where its dot goes.
 #[test]
 fn an_lfo_takes_the_level_only_down() {
@@ -402,7 +495,10 @@ fn an_lfo_takes_the_level_only_down() {
         assert_eq!(matrix::reach(0, 2, amount), [-12., 0.]);
         assert_eq!(matrix::amount_text(0, 1, amount), "±12 st");
     }
-    assert_eq!(matrix::amount_text(7, 2, -6.), "−6 dB");
+    for (amount, says) in [(-6., "−6 dB"), (6., "+6 dB")] {
+        assert_eq!(matrix::amount_text(7, 2, amount), says);
+        assert_eq!(matrix::reach(7, 2, amount), [-6., 0.]);
+    }
     assert_eq!(matrix::amount_text(4, 4, -12.), "−12 %");
     assert_eq!(matrix::amount_text(0, 0, 0.15), "±0.15 st");
 }
