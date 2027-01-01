@@ -989,6 +989,14 @@ impl Driver {
         self.update(cx, draw)
     }
 
+    /// The controls as the last command has left them. The window learns only every 10 ms what
+    /// has changed. Until then the inspector has the strip of the track before, for example.
+    /// No person is that quick, but a script is.
+    async fn look(&self, cx: &mut AsyncApp) -> Result<Vec<widgets::Control>> {
+        pause(FRAME, cx).await;
+        self.frame(cx)
+    }
+
     async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
         // It can close the song before the next picture.
         cx.update(|cx| marks::note_names(cx));
@@ -1057,7 +1065,7 @@ impl Driver {
                 "clock" => fs::write(path, cx.update(|cx| clock(cx))?)?,
                 "text" => {
                     let top = self.top();
-                    let mut controls = self.frame(cx)?;
+                    let mut controls = self.look(cx).await?;
                     for control in &mut controls {
                         control.bounds.origin.y -= top;
                     }
@@ -1259,8 +1267,7 @@ impl Driver {
         let mut previous = None;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
-            pause(FRAME, cx).await;
-            let controls = self.frame(cx)?;
+            let controls = self.look(cx).await?;
             let pending = self.update(cx, |w, _| w.has_pending_keystrokes())?;
             let current = (cx.update(|cx| cx.windows()), controls);
             if !pending && previous.as_ref() == Some(&current) {
@@ -1341,7 +1348,7 @@ impl Driver {
     ) -> Result<[Position; N]> {
         let start = Instant::now();
         loop {
-            let controls = self.frame(cx)?;
+            let controls = self.look(cx).await?;
             let mut positions = [Position::default(); N];
             let mut missing = None;
             for (target, pos) in targets.iter().zip(&mut positions) {
@@ -1361,7 +1368,6 @@ impl Driver {
                 "Target {target:?} not found after {:.2} s. Check text output or use x,y.",
                 waited.as_secs_f64()
             );
-            pause(FRAME, cx).await;
         }
     }
 
@@ -1797,6 +1803,8 @@ mod tests {
             })
             .detach();
         });
+        cx.run_until_parked();
+        cx.executor().advance_clock(FRAME);
         for _ in 0..4 {
             cx.run_until_parked();
             assert!(!finished.get());
@@ -1809,6 +1817,8 @@ mod tests {
     #[gpui::test]
     fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
         let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
         cx.update(|_, cx| {
             cx.spawn(async move |cx| {
                 let mut driver = Driver::default();
@@ -1820,10 +1830,16 @@ mod tests {
                     .update(cx, |w, _| assert!(w.modifiers().shift))
                     .unwrap();
                 driver.execute(Action::DropFile, cx).await.unwrap();
+                done.set(true);
             })
             .detach();
         });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(FRAME);
+        }
         cx.run_until_parked();
+        assert!(finished.get());
         assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
     }
 
@@ -2179,6 +2195,42 @@ mod tests {
         });
         assert!(!is_behind.unwrap(), "the next picture takes no time");
         drop(cx);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Otherwise it lands in the strip of the track before whenever the runner is quick.
+    #[test]
+    fn a_click_right_after_another_finds_the_strip_of_the_new_track() {
+        let folder = script_folder("strip");
+        let dir = folder.display();
+        // Drums and Bass.
+        let script = format!(
+            "click 303,272\nwait-idle\nclick 303,356\ntext {dir}/text\n\
+             click 303,272\nwait-idle\nclick 303,356\nclick #R\nwait-idle\nstate {dir}/state\nquit\n"
+        );
+        fs::write(folder.join("commands"), script).unwrap();
+        let (mut cx, outcome) = hidden_window(&folder);
+        let mut unseen = Duration::ZERO;
+        for _ in 0..100 {
+            turn(&mut cx, FRAME, &mut unseen);
+            if outcome.get().is_some() {
+                break;
+            }
+        }
+        assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
+        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+        let state = read("state");
+        let armed: Vec<_> = state
+            .lines()
+            .filter(|line| line.contains(" R true "))
+            .collect();
+        assert!(
+            armed.len() == 1 && armed[0].contains("\"Bass\""),
+            "{armed:?}"
+        );
+        let text = read("text");
+        let name = text.lines().find(|line| line.starts_with("#track-name "));
+        assert!(name.unwrap().contains("\"Bass\""), "{name:?}");
         fs::remove_dir_all(folder).unwrap();
     }
 
