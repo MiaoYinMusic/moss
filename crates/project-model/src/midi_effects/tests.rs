@@ -2766,6 +2766,28 @@ fn two_windows_read_every_strike() {
     assert_eq!(steps.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
 }
 
+#[test]
+fn a_cursor_of_other_lights_reads_all_of_these() {
+    let light = |tick| MidiLight {
+        tick,
+        passed: 1,
+        kind: MidiLightKind::Step(3),
+    };
+    let [old, new] = [3, 5].map(|count| {
+        let lights = MidiLights::default();
+        (0..count).for_each(|tick| lights.show(light(tick)));
+        lights
+    });
+    for (from, to, count) in [(&old, &new, 5), (&new, &old, 3)] {
+        let mut cursor = from.now();
+        assert!(from.knows(cursor) && !to.knows(cursor));
+        let mut seen = Vec::new();
+        to.read(&mut cursor, |light| seen.push(light.tick));
+        assert_eq!(seen, (0..count).collect::<Vec<_>>());
+        assert_eq!(cursor, to.now());
+    }
+}
+
 /// A window that was away forgets the lights it saw before the gap.
 #[test]
 fn old_lights_are_left_out() {
@@ -2803,8 +2825,9 @@ fn lights_overwritten_during_a_read_are_cleared_before_the_next_light() {
     };
     for written in [259, 261] {
         let lights = MidiLights::default();
+        let first = lights.now();
         (0..6).for_each(|tick| lights.show(light(tick)));
-        let mut cursor = 0;
+        let mut cursor = first;
         let mut seen = Vec::new();
         lights.read(&mut cursor, |event| {
             seen.push(event);
@@ -2814,10 +2837,10 @@ fn lights_overwritten_during_a_read_are_cleared_before_the_next_light() {
         });
         if written == 259 {
             assert_eq!(seen, [light(0), clear(4), light(4), light(5)]);
-            assert_eq!(cursor, 6);
+            assert_eq!(cursor, first + 6);
         } else {
             assert_eq!(seen, [light(0)]);
-            assert_eq!(cursor, 1);
+            assert_eq!(cursor, first + 1);
             seen.clear();
             lights.read(&mut cursor, |event| seen.push(event));
             assert_eq!(seen[..2], [clear(6), light(6)]);

@@ -154,9 +154,9 @@ impl Strikes {
             return self.clear(Ticks::MIN);
         };
         let cursor = self.cursor.get_or_insert_with(|| lights.now());
-        if lights.now() < *cursor {
-            // The track was made anew and counts from 0 again.
-            *cursor = 0;
+        if !lights.knows(*cursor) {
+            // The track was made anew, and nobody will hear these.
+            self.waiting.clear();
         }
         lights.read(cursor, |light| self.waiting.push_back(light));
 
@@ -726,6 +726,29 @@ mod tests {
         stand.press(Q, 72, 100, false);
         assert!(stand.picture(&mut strikes, None));
         assert!(keys(&strikes.held).contains(&72));
+    }
+
+    #[test]
+    fn a_track_that_was_made_anew_during_the_song_leaves_nothing_of_the_old_one() {
+        let mut stand = Stand::new(&[(0, 4 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(3 * Q);
+        stand.press(3 * Q, 72, 100, true);
+        stand.picture(&mut strikes, Some(Q));
+        assert_eq!(keys(&strikes.held), [60]);
+        assert!(!strikes.waiting.is_empty(), "the player is ahead");
+
+        // Its player has already shown as much as the one before.
+        let mut stand = Stand::new(&[(0, 4 * Q, 64)]);
+        stand.player.seek(&stand.score, Q);
+        stand.play(Q + 1);
+        for key in [67, 71] {
+            stand.press(Q + 1, key, 100, true);
+        }
+        stand.picture(&mut strikes, Some(Q + 2));
+        assert_eq!(keys(&strikes.held), [64, 67, 71]);
+        stand.picture(&mut strikes, Some(3 * Q + 2));
+        assert_eq!(keys(&strikes.held), [64, 67, 71]);
     }
 
     #[test]
