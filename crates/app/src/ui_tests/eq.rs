@@ -249,8 +249,7 @@ fn a_tilt_is_not_called_alone(cx: &mut TestAppContext) {
         "This band does not follow the sound. Choose a bell or a shelf."
     )));
     song.rig.click_and_draw("listening");
-    // A press on the quiet switch gives up the wish, even though there is no notice.
-    song.rig.click_and_draw("solo");
+    // Nobody has pressed it again.
     song.turn(FIFTH.kind, f64::from(EqType::Bell as u8));
     assert!(!song.rig.is_shown("solo-notice"));
     both(song.peaks(120));
@@ -264,7 +263,6 @@ fn an_off_band_is_not_called_alone(cx: &mut TestAppContext) {
     song.turn(FIFTH.on, 0.);
     assert!(!song.rig.is_shown("solo-notice"));
     both(song.peaks(120));
-    song.rig.click_and_draw("solo");
     song.turn(FIFTH.on, 1.);
     assert!(!song.rig.is_shown("solo-notice"));
     both(song.peaks(120));
@@ -439,7 +437,7 @@ fn a_solo_ends_that_of_another_eq(cx: &mut TestAppContext) {
     song.rig.click_and_draw("solo");
     song.frame();
     let alone = song.rig.shell(|shell| shell.effects.panels.clone());
-    let alone = song.rig.cx.read(|cx| alone.read(cx).solo_bands(cx));
+    let alone = alone.update(song.rig.cx, |panels, cx| panels.solo_bands(cx));
     assert_eq!(alone, [(song.eq.raw(), 7)].into());
 }
 

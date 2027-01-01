@@ -238,7 +238,7 @@ impl Effects {
                     .update(cx, |panels, cx| panels.hear(raw, news, cx));
             });
         }
-        let solo = self.panels.read(cx).solo_bands(cx);
+        let solo = (self.panels).update(cx, |panels, cx| panels.solo_bands(cx));
         for (&slot, &band) in &solo {
             session.listen_to_band(SlotId::from_raw(slot), Some(band));
         }
