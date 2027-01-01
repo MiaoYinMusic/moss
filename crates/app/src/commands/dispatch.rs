@@ -88,7 +88,11 @@ impl ProjectWindow {
                 Self::go_to_end_of_last_region,
             ))
             .on_action(in_window::<GoToPosition>(cx, |this, window, cx| {
+                #[cfg(target_os = "macos")]
+                crate::macos::consume_field_opener(window);
                 this.open_entry(Subject::Position, true, window, cx);
+                #[cfg(target_os = "linux")]
+                crate::app_menu::consume_field_opener("/", window, cx);
             }))
             .on_action(in_timeline::<GoToBeginning>(cx, |t, cx| t.go_to(0, cx)))
             .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
@@ -263,17 +267,21 @@ impl ProjectWindow {
                     let was_coming = (this.effects.panels).update(cx, |p, cx| p.cancel_coming(cx));
                     let is_tried = this.document.read(cx).session().slot_tried().is_some();
                     if !was_coming || is_tried {
+                        let before = this.document.read(cx).session().editor().history_len();
                         this.document.update(cx, |document, cx| document.undo(cx));
+                        this.timeline
+                            .update(cx, |t, cx| t.follow_history(before, cx));
                     }
-                    this.timeline.update(cx, Timeline::follow_history);
                 }))
             })
             .when(can_redo, |root| {
                 root.on_action(in_shell::<Redo>(cx, |this, cx| {
                     (this.effects.panels).update(cx, |p, cx| p.give_up_hand(cx));
                     this.timeline.update(cx, Timeline::cancel_before_history);
+                    let before = this.document.read(cx).session().editor().history_len();
                     this.document.update(cx, |document, cx| document.redo(cx));
-                    this.timeline.update(cx, Timeline::follow_history);
+                    this.timeline
+                        .update(cx, |t, cx| t.follow_history(before, cx));
                 }))
             });
         // Menus dispatch actions directly, without checking key contexts.

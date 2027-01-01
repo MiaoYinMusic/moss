@@ -4,6 +4,8 @@
 #[cfg_attr(not(target_os = "macos"), path = "decode_audio_linux.rs")]
 mod decode_audio;
 mod file_store;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 pub mod midi_file;
 mod peaks;
 mod record_and_export;
@@ -16,7 +18,9 @@ pub use decode_audio::{
 };
 pub use file_store::{Hash, Store};
 pub use peaks::{Channel, Peaks};
-pub use record_and_export::{Format, LoopInfo, Recorder, write_wav, write_wav_with};
+pub use record_and_export::{
+    Format, LoopInfo, Recorder, write_wav, write_wav_with, write_wav_with_progress,
+};
 pub use resample::to_44100;
 pub use write_m4a::write_m4a;
 

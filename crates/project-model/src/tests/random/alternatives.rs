@@ -78,13 +78,7 @@ fn assert_same(e: &Editor, other: &Editor) {
     assert_eq!(e.document(), other.document());
     assert_eq!(e.project(), other.project());
     assert_eq!(e.history(), other.history());
-    let ([mut undo, redo], [all, other_redo]) =
-        (e.history.undo_and_redo(), other.history.undo_and_redo());
-    // What the person has gone past without undoing it is there again after a restart.
-    let mut left = all.iter();
-    undo.retain(|id| !left.any(|other| other == id));
-    assert_eq!(undo, []);
-    assert_eq!(redo, other_redo);
+    assert_eq!(e.history.undo_and_redo(), other.history.undo_and_redo());
     assert_eq!(e.seen(), other.seen());
     assert!(e.unsent().eq(other.unsent()));
 }

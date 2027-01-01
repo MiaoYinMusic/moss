@@ -10,7 +10,7 @@ use crate::effect_panel::tests::{center, click};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::SliceEdit::{self, *};
 use moss_project_model::{MIN_SLICE, SliceMapping};
-use moss_project_session::SAMPLE_RATE;
+use moss_project_session::{FileState, SAMPLE_RATE};
 
 /// The frames of each slice of the example.
 const HIT: u64 = (5.217 * SAMPLE_RATE / 16.) as u64;
@@ -322,11 +322,22 @@ fn a_cut_in_the_hand_is_only_a_picture(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
     type Leave = fn(&mut Stand, &mut VisualTestContext);
-    let leaves: [(Leave, bool); 5] = [
+    let leaves: [(Leave, bool); 7] = [
         (|_, _| {}, true),
         (|stand, cx| stand.set(cx, &[(MODE, CLASSIC)]), false),
         (|_, cx| click(cx, "preset-name"), false),
         (|stand, cx| give(stand, &[(CUT_BY, BY_HAND)], cx), false),
+        (
+            |stand, cx| {
+                let file = moss_project_model::FileHash([9; 32]);
+                stand.change(cx, |data| data.zones[0].zone.file = file);
+            },
+            false,
+        ),
+        (
+            |stand, cx| stand.change(cx, |data| data.zones[0].state = FileState::Damaged),
+            false,
+        ),
         (
             |stand, cx| {
                 let other = |data: &mut PanelData| {
@@ -356,6 +367,24 @@ fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
         // And not once more.
         stand.change(cx, |data| data.zones[0].zone.pan = 0.5);
         assert_eq!(edits(stand.told()), [], "{n}");
+    }
+}
+
+#[gpui::test]
+fn a_file_that_cannot_be_read_ends_the_wait_for_its_hits(cx: &mut TestAppContext) {
+    let unsupported = FileState::Unsupported("Audio files can't be read on Linux yet.");
+    let cases = [
+        (FileState::Damaged, "1 slice"),
+        (unsupported, "Can't be read yet"),
+    ];
+    for (state, notice) in cases {
+        let (mut stand, cx) = uncut(cx);
+        stand.change(cx, |data| data.zones[0].analysis = None);
+        give(&stand, &[(CUT_BY, BY_HITS)], cx);
+        assert_eq!(says(&stand, cx), "Waiting for hits…");
+        stand.change(cx, |data| data.zones[0].state = state);
+        assert_eq!(says(&stand, cx), notice);
+        assert_eq!(edits(stand.told()), []);
     }
 }
 

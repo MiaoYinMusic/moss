@@ -14,6 +14,7 @@ use moss_project_model::{
 };
 
 use crate::automation::TINY;
+use crate::playback_plan::{Planner, TakePlan};
 use crate::session::DISK_FULL;
 use crate::sharing::lead;
 use crate::state::Core;
@@ -41,6 +42,12 @@ pub(crate) struct TakeAudition {
     jumps: u64,
     /// The last place that was heard. If playback is before it, the cycle has jumped.
     here: f64,
+}
+
+struct PreparedTake {
+    run: TakeAudition,
+    tracks: BTreeSet<TrackId>,
+    plan: TakePlan,
 }
 
 fn place(clip: &Clip) -> (TrackId, Ticks, Ticks, Loop, Ticks) {
@@ -120,7 +127,32 @@ impl Session {
         range: Option<(Ticks, Ticks)>,
         is_held: bool,
     ) -> Result<(), SessionError> {
+        let PreparedTake { run, tracks, plan } = self.prepare_take(clip, take, range, is_held)?;
+        let needs = self
+            .planner
+            .audition_needs(run.place.0, run.info.range, Some(&plan));
+        let ready = self.sounds.is_settled(&needs)?;
         self.end_audition();
+        self.stop_file();
+        self.planner.set_take_plan(plan);
+        self.core.audition = Some(run);
+        self.core.audition_tracks = tracks;
+        self.core.changed.transport = true;
+        if ready {
+            self.start_take(run);
+        } else {
+            self.update_needs();
+        }
+        Ok(())
+    }
+
+    fn prepare_take(
+        &mut self,
+        clip: ClipId,
+        take: TakeId,
+        range: Option<(Ticks, Ticks)>,
+        is_held: bool,
+    ) -> Result<PreparedTake, SessionError> {
         if self.transport().recording {
             return Err(SessionError::say("Stop recording to listen to a take."));
         }
@@ -130,7 +162,7 @@ impl Session {
         }
         let (project, dirty) = self.try_take(clip, take)?;
         let region = project.clip(clip).expect("just chose its take");
-        let here = self.playhead();
+        let here = self.resting_playhead();
         let rest = (!self.transport().playing).then_some(here.round() as Ticks);
         let range = self.audition_range(&project, region, range);
         let at = if rest.is_some() { range.0 as f64 } else { here };
@@ -146,8 +178,6 @@ impl Session {
                 "Playback is outside this take. Stop it, or move the playhead into the take.",
             ));
         }
-        self.stop_file();
-        self.planner.try_take(&project, &dirty, &self.sounds);
         let run = TakeAudition {
             info: AuditionedTake {
                 clip,
@@ -162,17 +192,8 @@ impl Session {
             jumps: self.core.jumps,
             here,
         };
-        self.core.audition = Some(run);
-        self.core.audition_tracks = tracks;
-        self.core.changed.transport = true;
-        if let Err(error) = self.start_when_ready(run) {
-            self.end_audition();
-            return Err(error);
-        }
-        if !self.planner.hearing_take {
-            self.update_needs();
-        }
-        Ok(())
+        let plan = Planner::prepare_take(&project, &dirty, &self.sounds);
+        Ok(PreparedTake { run, tracks, plan })
     }
 
     fn try_take(&mut self, clip: ClipId, take: TakeId) -> Result<(Project, Dirty), SessionError> {
@@ -285,8 +306,7 @@ impl Session {
             // The room can announce Play before it actually starts the engine.
             if !core.transport.playing || !moved {
                 self.recording.hear(core);
-                self.recording.release_keys();
-                core.engine.stop();
+                core.stop_engine();
             }
             core.engine.set_loop(core.transport.active_cycle());
         }
@@ -352,12 +372,15 @@ impl Session {
             ));
         }
         self.core.audition_tracks = self.check_takes(&project, &dirty, clip, run.info.take)?;
-        self.planner.try_take(&project, &dirty, &self.sounds);
+        let plan = Planner::prepare_take(&project, &dirty, &self.sounds);
+        self.planner.set_take_plan(plan);
         Ok(())
     }
 
-    fn start_when_ready(&mut self, mut run: TakeAudition) -> Result<(), SessionError> {
-        let needs = self.planner.audition_needs(run.place.0, run.info.range);
+    fn start_when_ready(&mut self, run: TakeAudition) -> Result<(), SessionError> {
+        let needs = self
+            .planner
+            .audition_needs(run.place.0, run.info.range, None);
         if !self.sounds.is_settled(&needs)? {
             if run.since.elapsed() < Duration::from_secs(30) {
                 return Ok(());
@@ -371,6 +394,11 @@ impl Session {
                 "“{name}” could not be prepared in time. Try again."
             )));
         }
+        self.start_take(run);
+        Ok(())
+    }
+
+    fn start_take(&mut self, mut run: TakeAudition) {
         run.info.is_playing = true;
         self.core.audition = Some(run);
         self.core.changed.transport = true;
@@ -384,6 +412,5 @@ impl Session {
             core.engine.seek(run.info.range.0);
             core.engine.play();
         }
-        Ok(())
     }
 }

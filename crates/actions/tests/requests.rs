@@ -1722,6 +1722,127 @@ fn flatten_and_merge_of_all_regions_leaves_out_what_is_no_folder() {
 }
 
 #[test]
+fn flatten_and_merge_of_all_folders_leaves_out_a_muted_comp() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let muted = rig
+        .project()
+        .clips()
+        .find(|c| c.name == "Voice")
+        .unwrap()
+        .id;
+    let whole = rig
+        .edit(|e| {
+            let clip = e.project().clip(muted).unwrap();
+            let (track, start) = (clip.track, clip.end());
+            let target = moss_project_model::ClipTarget {
+                clip: muted,
+                track,
+                start,
+            };
+            let whole = e.copy_clips(&[target], false)?[0];
+            let clip = e.project().clip(whole).unwrap();
+            let take = e.project().takes_of(clip).unwrap().takes[0].id;
+            e.choose_take(whole, moss_project_model::Choice::Take(take))?;
+            e.mute_clips(&[muted], true)?;
+            Ok(whole)
+        })
+        .unwrap();
+    let named = request(json!([{"do":"flatten_takes","regions":"r4","merge":true}]));
+    let before = rig.editor().document().clone();
+    let why = perform(&mut desk, &mut rig, &named).unwrap_err();
+    assert!(why.text.contains("Unmute"), "{why:?}");
+    assert_eq!(rig.editor().document(), &before);
+
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_u64());
+    let done = &answer["done"][0];
+    assert_eq!(done["regions"].as_array().unwrap().len(), 1);
+    assert!(done["left_out"].as_array().unwrap().iter().any(|row| {
+        row["region"] == "r4" && row["reason"].as_str().unwrap().contains("Unmute")
+    }));
+    assert!(rig.project().clip(muted).unwrap().chosen.is_some());
+    assert!(rig.project().clip(whole).unwrap().chosen.is_none());
+
+    let before = rig.editor().document().clone();
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_null());
+    assert_eq!(answer["done"][0]["regions"], json!([]));
+    assert_eq!(rig.editor().document(), &before);
+}
+
+#[test]
+fn flatten_and_merge_leaves_out_a_folder_with_another_region_playing_inside_it() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    rig.edit(|e| {
+        let track = e
+            .project()
+            .clips()
+            .find(|c| c.name == "Voice")
+            .unwrap()
+            .track;
+        let clicks = e.project().clips().find(|c| c.name == "Clicks").unwrap().id;
+        let target = moss_project_model::ClipTarget {
+            clip: clicks,
+            track,
+            start: BEAT,
+        };
+        let inside = e.copy_clips(&[target], false)?[0];
+        e.trim_right(&[(inside, 2 * BEAT)])
+    })
+    .unwrap();
+    let before = rig.editor().document().clone();
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_null());
+    let done = &answer["done"][0];
+    assert_eq!(done["regions"], json!([]));
+    assert!(done["left_out"].as_array().unwrap().iter().any(|row| {
+        row["region"] == "r4"
+            && row["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Another region lies among")
+    }));
+    assert_eq!(rig.editor().document(), &before);
+}
+
+#[test]
+fn flatten_and_merge_handles_midi_and_audio_folders_in_one_job() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let keys = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let passes = [60, 62].map(|key| moss_project_model::NewMidiTake {
+                start: 0,
+                end: 4 * BEAT,
+                notes: vec![moss_project_model::NewNote {
+                    start: 0,
+                    length: BEAT,
+                    key,
+                    velocity: 100,
+                    hold: Default::default(),
+                }],
+                ..Default::default()
+            });
+            e.record_midi_takes(track, None, &passes, Some(1))
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert_eq!(rig.project(), &before);
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 2);
+    assert_eq!(done["result"]["recordings"].as_array().unwrap().len(), 1);
+    assert!(rig.project().clip(keys).unwrap().chosen.is_none());
+    desk.undo(&mut rig, done["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "flatten_takes");
+}
+
+#[test]
 fn cancelling_a_join_leaves_both_tracks_untouched() {
     let (mut desk, mut rig) = comp_from_two_passes();
     let setup = request(json!([
@@ -1798,6 +1919,82 @@ fn joining_all_regions_in_a_job_leaves_out_a_track_with_one() {
     desk.undo(&mut rig, done["result"]["step"].as_u64().unwrap())
         .unwrap();
     same_song(&before, rig.project(), "join_regions");
+}
+
+#[test]
+fn joining_all_regions_leaves_out_a_track_whose_file_would_be_too_large() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"delete_regions","regions":["r1","r2"]}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let blocked = rig
+        .edit(|e| {
+            let clicks = e.project().clips().find(|c| c.name == "Clicks").unwrap();
+            let target = moss_project_model::ClipTarget {
+                clip: clicks.id,
+                track: clicks.track,
+                start: 30_000 * BEAT,
+            };
+            let later = e.copy_clips(&[target], false)?[0];
+            Ok([target.clip, later])
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let join = request(json!([{"do":"join_regions","regions":"all"}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+    for region in left_out {
+        assert_eq!(
+            region["reason"],
+            "The file would be too large. Join fewer regions."
+        );
+    }
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    for id in blocked {
+        assert_eq!(rig.project().clip(id), before.clip(id));
+    }
+}
+
+#[test]
+fn joining_a_range_leaves_out_a_track_whose_other_sound_would_change() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"delete_regions","regions":["r1","r2"]}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let blocked = rig
+        .edit(|e| {
+            let first = e.project().clips().find(|c| c.name == "Clicks").unwrap().id;
+            let middle = e.split_clips(&[first], 3 * BEAT)?[0];
+            e.set_fade_length(&[middle], true, 900.)?;
+            let last = e.split_clips(&[middle], 4 * BEAT)?[0];
+            assert!(!e.joins_at_once(&[first, middle])?);
+            Ok([first, middle, last])
+        })
+        .unwrap();
+    let before = rig.project().clone();
+    let join = request(json!([{"do":"join_regions","regions":{"to":"2"}}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+    assert!(left_out.iter().all(|row| {
+        row["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Another region would sound different")
+    }));
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    for id in blocked {
+        assert_eq!(rig.project().clip(id), before.clip(id));
+    }
 }
 
 #[test]

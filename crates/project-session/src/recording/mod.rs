@@ -47,8 +47,8 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project, Ticks,
-    TrackId, TrackKind, UndoScope,
+    Change, ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio,
+    Project, Ticks, TrackId, TrackKind, UndoScope, project_file,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview, TestedInput};
@@ -56,12 +56,12 @@ pub use keyboards::Keyboards;
 
 use crate::playback_plan::{Overlay, plan_control};
 use crate::session::{DISK_FULL, STILL_WRITING};
-use crate::state::{Core, key_of};
+use crate::state::{Core, UNFINISHED, key_of};
 use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::{AudioTake, note_of};
 use keyboards::Played;
 use moss_audio_engine::PlanNote;
-use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
+use notes::{Beginning, CopiedDiary, DiaryCopy, HeldMidiInput, NoteTake, Unsaved};
 use punch::Punch;
 use recovery::Unfinished;
 pub(crate) use recovery::is_left_in;
@@ -118,7 +118,7 @@ pub(crate) struct Recording {
     is_unheard: bool,
     /// The selected track, if the user was told that it is frozen.
     told_frozen: Option<TrackId>,
-    was_playing: bool,
+    stops: u64,
 
     monitor: input_monitoring::Monitoring,
     input: Option<AudioInput>,
@@ -128,8 +128,8 @@ pub(crate) struct Recording {
     input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
-    /// Unplugged while it was needed. It is opened again when it comes back. Arming, monitoring,
-    /// recording and a test never take another one for it. That is a choice for the settings.
+    /// Missing when needed. It is opened again when it comes back. Arming, monitoring, recording
+    /// and a test never take another one for it. That is a choice for the settings.
     lost: Option<Lost>,
     is_testing: bool,
     talking: Option<Talking>,
@@ -175,12 +175,28 @@ struct Takes {
 }
 
 /// The microphone of the call is on.
+#[derive(Default)]
 struct Talking {
     channels: InputChannels,
     /// The device that the person has agreed to. A call never moves to another one.
     device: Option<String>,
+    input: CallInput,
     /// For the thread of the call, until it takes it.
     voice: Option<VoiceIn>,
+}
+
+#[derive(Default)]
+enum CallInput {
+    #[default]
+    Shared,
+    /// Opened for the call while the recording input is away. Empty during a buffer size change.
+    Separate(Option<Box<AudioInput>>),
+}
+
+impl Talking {
+    fn shares_input(&self) -> bool {
+        matches!(self.input, CallInput::Shared)
+    }
 }
 
 impl NoteTake {
@@ -243,9 +259,9 @@ impl Recording {
         self.copies.held_back(core)
     }
 
-    /// See [`SafetyCopies::hold_back_no_longer`].
-    pub fn hold_back_no_longer(&mut self) {
-        self.copies.hold_back_no_longer();
+    /// See [`SafetyCopies::release_through`].
+    pub fn release_through(&mut self, core: &mut Core, tempo: ChangeId) -> Vec<Change> {
+        self.copies.release_through(core, tempo)
     }
 
     /// Takes what was played since the last tick, updates the preview, and puts
@@ -267,7 +283,7 @@ impl Recording {
         }
         self.recovering = recovering;
         self.unwanted.retain_mut(|take| !take.is_put_away());
-        self.look_at_input(core);
+        self.look_at_input(core, find_input);
         self.look_at_output(core);
         self.check_monitor(core);
         self.tell_what_is_missing(core);
@@ -278,9 +294,9 @@ impl Recording {
     /// Hands what was played since the last time to the recording. Call it before the
     /// transport stops: what is down then is let go.
     pub fn hear(&mut self, core: &Core) {
-        let was_playing = std::mem::replace(&mut self.was_playing, core.transport.playing);
-        if was_playing && !core.transport.playing {
-            self.release_keys();
+        if self.stops != core.stops {
+            self.stops = core.stops;
+            self.hands.values_mut().for_each(HeldMidiInput::let_go);
         }
         let heard = core.engine.heard_at(core.engine.host_time());
         if !self.waits_for_punch(core, heard) {
@@ -316,10 +332,6 @@ impl Recording {
         // The note beside a voice is written again whenever the music jumps.
         let audio = (audio.iter()).flat_map(|take| [note_of(&take.path), take.path.clone()]);
         self.copies.sync(core, notes.chain(audio).collect());
-    }
-
-    pub fn release_keys(&mut self) {
-        self.hands.values_mut().for_each(HeldMidiInput::let_go);
     }
 
     /// One bit for each key.
@@ -1151,8 +1163,10 @@ impl Recording {
             return;
         }
         if changed && !self.waiting.is_empty() {
-            for (preview, take) in self.previews.iter_mut().zip(notes) {
-                preview.notes = take.shown(editor, true);
+            for preview in &mut self.previews {
+                if let Some(take) = notes.iter().find(|take| take.track == preview.track) {
+                    (preview.notes, preview.midi_take) = take.shown(editor, true);
+                }
             }
         }
         self.waiting = notes.iter().map(|take| take.track).collect();
@@ -1252,7 +1266,7 @@ impl Recording {
         if !self.is_undone && self.punch_in.is_none() {
             if self.is_finishing() && !self.waiting.is_empty() && !self.previews.is_empty() {
                 new = std::mem::take(&mut self.previews);
-                new.truncate(takes.notes.len());
+                new.retain(|preview| takes.notes.iter().any(|take| take.track == preview.track));
             } else {
                 for notes in &takes.notes {
                     let preview = preview_of_notes(core, notes, self.is_finishing());
@@ -1292,7 +1306,8 @@ impl Recording {
         Ok(())
     }
 
-    /// Closes the input, before anything opens with another buffer size, and returns its ID.
+    /// Closes both inputs before anything opens with another buffer size. Returns the recording
+    /// input's ID if it was open.
     ///
     /// So it opens with the new size, too, and never gets another one in the middle of a stream.
     ///
@@ -1300,6 +1315,12 @@ impl Recording {
     pub fn close_for_new_size(&mut self, core: &mut Core) -> Option<String> {
         if core.is_offline || self.input_is_fed {
             return None;
+        }
+        if let Some(talking) = &mut self.talking
+            && let CallInput::Separate(input) = &mut talking.input
+        {
+            *input = None;
+            talking.voice = None;
         }
         // It may have failed since the last tick.
         if self.check_connection(core) {
@@ -1318,6 +1339,18 @@ impl Recording {
     pub fn reopen_closed(&mut self, core: &mut Core) {
         self.remind_of_lost(core);
         self.route(core);
+    }
+
+    /// Once the output size is settled, reopen the call's separate input by its own ID.
+    pub fn reopen_call_input(&mut self, core: &Core) {
+        if let Some(talking) = &mut self.talking
+            && let CallInput::Separate(input) = &mut talking.input
+            && input.is_none()
+            && let Some(id) = &talking.device
+        {
+            *input = find_input(core, id).map(Box::new);
+            self.listen_to_talk();
+        }
     }
 
     /// The input device, its channel, the buffer size or the delay are different. `closed` is
@@ -1382,7 +1415,7 @@ impl Recording {
     pub fn test_input(&mut self, core: &mut Core, on: bool) -> Result<(), SessionError> {
         if on {
             // It can have gone since the last tick.
-            self.look_at_input(core);
+            self.look_at_input(core, find_input);
             // An armed track has used it until now.
             self.tested.get_mut().fill(0.0);
         }
@@ -1403,7 +1436,10 @@ impl Recording {
         let open = (self.input.as_ref()).map(AudioInput::info);
         let open = open.map(|info| (info.device.clone(), info.channels));
         let may_ask = open.is_none() && !self.input_is_fed && !core.is_offline;
-        let wanted = core.preferences.input.clone();
+        let wanted = match &self.lost {
+            Some(lost) => Some(lost.id.clone()),
+            None => core.preferences.input.clone(),
+        };
         move || {
             if !may_ask {
                 return open;
@@ -1483,30 +1519,44 @@ impl Recording {
     /// Opens the input if somebody needs it, and closes it when nobody does, so
     /// that macOS does not show that the microphone is in use.
     fn fit_input(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        self.fit_input_with(core, open_input)
+    }
+
+    fn fit_input_with(
+        &mut self,
+        core: &mut Core,
+        open: impl FnOnce(&Core) -> Result<AudioInput, SessionError>,
+    ) -> Result<(), SessionError> {
         if self.input_is_fed && !core.is_offline {
             return Ok(());
         }
         if !self.needs_input(core) {
-            if !core.is_offline {
-                self.input = None;
-            }
+            self.close_unused_input(core);
             return Ok(());
         }
-        if self.input.as_ref().is_some_and(AudioInput::is_connected) {
+        if self.check_connection(core) && self.input.is_none() {
+            self.route(core);
+            return Err(SessionError::say(DISCONNECTED));
+        }
+        if self.input.is_some() {
             return Ok(());
         }
-        // The default input is another microphone by now, and nobody has chosen that. Only a click
-        // on the microphone of a call takes it, while no track needs the input.
-        let is_for_call = core.mix.armed.is_empty() && !self.has_monitors() && !self.is_testing;
-        if self.lost.is_some() && !is_for_call {
+        if self.lost.is_some() {
             return match self.bring_back(core, find_input) {
                 true => Ok(()),
                 false => Err(SessionError::say(DISCONNECTED)),
             };
         }
-        self.input = None;
-        let input = open_input(core)?;
-        self.use_input(core, input);
+        let result = open(core);
+        if let Err(SessionError::Engine(EngineError::NotConnected)) = &result
+            && let Some(id) = &core.preferences.input
+        {
+            self.lost = Some(Lost {
+                id: id.clone(),
+                looked: Instant::now(),
+            });
+        }
+        self.use_input(core, result?);
         Ok(())
     }
 
@@ -1519,11 +1569,13 @@ impl Recording {
     }
 
     fn needs_input(&self, core: &Core) -> bool {
-        self.has_monitors()
-            || !core.mix.armed.is_empty()
+        self.tracks_need_input(core)
             || self.is_testing
-            || self.talking.is_some()
-            || self.is_recording_audio()
+            || self.talking.as_ref().is_some_and(Talking::shares_input)
+    }
+
+    fn tracks_need_input(&self, core: &Core) -> bool {
+        self.has_input_tracks(core) || self.is_recording_audio()
     }
 
     /// Also while the last samples are on their way.
@@ -1539,15 +1591,19 @@ impl Recording {
         }
     }
 
-    /// An input that was unplugged is opened again for the next recording.
-    fn look_at_input(&mut self, core: &mut Core) {
+    /// Opens a missing input when it comes back and is needed.
+    fn look_at_input(
+        &mut self,
+        core: &mut Core,
+        find: impl FnOnce(&Core, &str) -> Option<AudioInput>,
+    ) {
         self.measure_input(core);
         if self.check_connection(core) {
             self.route(core);
         }
         let is_due = (self.lost.as_ref()).is_some_and(|lost| lost.looked.elapsed() >= LOOK_AGAIN);
         if is_due && self.needs_input(core) && !self.is_recording_audio() {
-            self.bring_back(core, find_input);
+            self.bring_back(core, find);
         }
     }
 
@@ -1584,10 +1640,10 @@ impl Recording {
         drop(lost);
         core.changed.devices = true;
         let is_recording = !self.running.audio.is_empty() || !self.finishing.audio.is_empty();
-        let is_needed = self.is_testing || self.has_monitors() || !core.mix.armed.is_empty();
+        let is_needed = self.is_testing || self.has_input_tracks(core);
+        let is_wanted = self.needs_input(core);
         // With another sample rate, a device is lost for a moment only. The call says by
         // itself when it has ended.
-        let is_wanted = is_needed || self.talking.is_some();
         if is_recording || (is_wanted && self.bring_back(core, find_input)) {
             // The writer says it if something was being recorded.
             return true;
@@ -1622,7 +1678,9 @@ impl Recording {
         correct(&mut input, &core.preferences);
         self.input = Some(input);
         self.streams += 1;
-        self.listen_to_talk();
+        if self.talking.as_ref().is_some_and(Talking::shares_input) {
+            self.listen_to_talk();
+        }
     }
 
     /// Opens the input for the call, or ends that. A recording goes on either way.
@@ -1631,22 +1689,40 @@ impl Recording {
         core: &mut Core,
         channels: Option<InputChannels>,
     ) -> Result<(), SessionError> {
+        self.set_talking_with(core, channels, open_input)
+    }
+
+    fn set_talking_with(
+        &mut self,
+        core: &mut Core,
+        channels: Option<InputChannels>,
+        open: impl FnOnce(&Core) -> Result<AudioInput, SessionError>,
+    ) -> Result<(), SessionError> {
         if channels.is_some() {
             // It can have gone since the last tick.
-            self.look_at_input(core);
+            self.look_at_input(core, find_input);
         }
-        let device = self.talking.take().and_then(|talking| talking.device);
+        let previous = self.talking.take();
         if let Some(channels) = channels {
-            self.talking = Some(Talking {
-                channels,
-                device,
-                voice: None,
-            });
-            // A test that waits for a lost input does not keep the call from another one.
-            let is_testing = std::mem::take(&mut self.is_testing);
-            let result = self.fit_input(core);
-            self.is_testing = is_testing;
-            if let Err(error) = result {
+            let mut talking = previous.unwrap_or_default();
+            talking.channels = channels;
+            talking.voice = None;
+            // A test waiting for the lost device can continue while the call uses another one.
+            if talking.device.is_none()
+                && !self.tracks_need_input(core)
+                && (!self.input_is_fed || core.is_offline)
+                && let Some(lost) = &self.lost
+            {
+                let input = open(core)?;
+                if !lost.id.is_empty() && input.info().id == lost.id {
+                    self.use_input(core, input);
+                } else {
+                    talking.input = CallInput::Separate(Some(Box::new(input)));
+                }
+            }
+            let shares_input = talking.shares_input();
+            self.talking = Some(talking);
+            if shares_input && let Err(error) = self.fit_input(core) {
                 self.talking = None;
                 return Err(error);
             }
@@ -1666,14 +1742,24 @@ impl Recording {
         Ok(())
     }
 
-    fn close_unused_input(&mut self, core: &Core) {
+    fn close_unused_input(&mut self, core: &mut Core) {
         if !self.needs_input(core) && !core.is_offline && !self.input_is_fed {
+            if self.check_connection(core) {
+                self.route(core);
+            }
             self.input = None;
         }
     }
 
     fn listen_to_talk(&mut self) {
-        let (Some(talking), Some(input)) = (&mut self.talking, &mut self.input) else {
+        let Some(talking) = &mut self.talking else {
+            return;
+        };
+        let input = match &mut talking.input {
+            CallInput::Shared => self.input.as_mut(),
+            CallInput::Separate(input) => input.as_deref_mut(),
+        };
+        let Some(input) = input.filter(|input| input.is_connected()) else {
             return;
         };
         let id = &input.info().id;
@@ -1697,17 +1783,43 @@ impl Recording {
         &self.interrupted
     }
 
-    /// The project is a copy now. What was interrupted goes with it, and the old one
-    /// keeps its own.
-    pub fn project_moved(&mut self, core: &Core) {
+    pub(crate) fn recovery_copy(&self) -> RecoveryCopy {
+        RecoveryCopy {
+            interrupted: self
+                .interrupted
+                .iter()
+                .map(|take| take.path.clone())
+                .collect(),
+            finishing: self
+                .finishing
+                .audio
+                .iter()
+                .map(|take| take.path.clone())
+                .collect(),
+            diaries: self
+                .finishing
+                .notes
+                .iter()
+                .map(NoteTake::diary_copy)
+                .collect(),
+        }
+    }
+
+    /// Keep the old paths for interrupted recordings that could not be copied.
+    pub(crate) fn project_moved(&mut self, path: &Path, copied: CopiedRecovery) {
         self.copies.song_moved();
-        let Some(folder) = core.unfinished_folder() else {
-            return;
-        };
-        for recording in &mut self.interrupted {
-            // If this fails, the old place is still right.
-            if let Ok(path) = recovery::copy(&recording.path, &folder) {
-                recording.path = path;
+        for (take, copied) in self.interrupted.iter_mut().zip(copied.interrupted) {
+            if let Some(path) = copied {
+                take.path = path;
+            }
+        }
+        let folder = path.join(UNFINISHED);
+        for take in &mut self.finishing.audio {
+            take.path = folder.join(take.path.file_name().unwrap_or_default());
+        }
+        for (take, diary) in self.finishing.notes.iter_mut().zip(copied.diaries) {
+            if let Some(diary) = diary {
+                take.use_diary(diary);
             }
         }
     }
@@ -1797,7 +1909,7 @@ impl Recording {
             self.input = None;
         }
         // From here on it can take long, and nobody could stop the music.
-        core.engine.stop();
+        core.stop_engine();
     }
 
     /// The project closes. Ends the recording and the music, and waits for the file of the
@@ -1836,9 +1948,19 @@ impl Recording {
         self.written.extend(self.copies.finish(core, for_edits));
     }
 
+    /// Whether the original disk still has to answer for what was recorded.
+    pub(crate) fn is_waiting_for_disk(&mut self, core: &mut Core) -> bool {
+        self.written.extend(self.copies.poll_flush(core));
+        self.copies.is_flushing()
+    }
+
+    pub(crate) fn unconfirmed_audio(&self) -> Vec<FileHash> {
+        self.copies.unconfirmed_audio().collect()
+    }
+
     /// ⌘S has worked.
-    pub fn disk_is_well(&mut self) {
-        self.copies.disk_is_well();
+    pub fn disk_is_well(&mut self, core: &mut Core) {
+        self.copies.disk_is_well(core);
     }
 
     /// What the disk has refused until the end, with the names of the tracks. It is
@@ -1853,6 +1975,56 @@ impl Recording {
                     .map(|_| format!("the recording on “{}”", take.track_name))
             })
             .collect()
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RecoveryCopy {
+    interrupted: Vec<PathBuf>,
+    finishing: Vec<PathBuf>,
+    diaries: Vec<Option<DiaryCopy>>,
+}
+
+pub(crate) struct CopiedRecovery {
+    interrupted: Vec<Option<PathBuf>>,
+    diaries: Vec<Option<CopiedDiary>>,
+}
+
+impl RecoveryCopy {
+    pub fn has_files(&self) -> bool {
+        !self.interrupted.is_empty()
+            || !self.finishing.is_empty()
+            || self.diaries.iter().any(Option::is_some)
+    }
+
+    pub fn write(&self, path: &Path) -> std::io::Result<CopiedRecovery> {
+        let folder = path.join(UNFINISHED);
+        if !self.finishing.is_empty() || self.diaries.iter().any(Option::is_some) {
+            project_file::directory(&folder)?;
+        }
+        for from in &self.finishing {
+            recovery::copy(from, &folder)?;
+        }
+        let diaries = self
+            .diaries
+            .iter()
+            .map(|diary| diary.as_ref().map(|diary| diary.write(&folder)).transpose())
+            .collect::<std::io::Result<_>>()?;
+        let interrupted: Vec<_> = self
+            .interrupted
+            .iter()
+            .map(|from| recovery::copy(from, &folder).ok())
+            .collect();
+        if !self.finishing.is_empty()
+            || self.diaries.iter().any(Option::is_some)
+            || interrupted.iter().any(Option::is_some)
+        {
+            project_file::if_possible(project_file::sync_folder(&folder))?;
+        }
+        Ok(CopiedRecovery {
+            interrupted,
+            diaries,
+        })
     }
 }
 
@@ -1922,8 +2094,7 @@ fn unfinished_folder(core: &Core) -> PathBuf {
     })
 }
 
-/// Opens the one from the settings. The window has asked for the permission.
-/// An input that was unplugged.
+/// An input that is away or was closed for a buffer size change.
 struct Lost {
     id: String,
     /// The last time that somebody looked whether it is back.
@@ -1948,11 +2119,12 @@ fn input_to_open<'a>(
 
 /// Only this one. Tests never open a device.
 fn find_input(core: &Core, id: &str) -> Option<AudioInput> {
-    let is_there = !core.is_offline && moss_audio_engine::has_input(id);
+    let is_there = !core.is_offline && !id.is_empty() && moss_audio_engine::has_input(id);
     let input = is_there.then(|| core.engine.open_input(Some(id)))?;
     input.ok()
 }
 
+/// Opens the one from the settings. The window has asked for permission.
 fn open_input(core: &Core) -> Result<AudioInput, SessionError> {
     if !HAS_INPUTS {
         return Err(SessionError::say(match cfg!(windows) {
@@ -1960,9 +2132,7 @@ fn open_input(core: &Core) -> Result<AudioInput, SessionError> {
             false => "Recording audio is not available on Linux yet.",
         }));
     }
-    let mut input = (core.engine).open_input(core.preferences.input.as_deref())?;
-    correct(&mut input, &core.preferences);
-    Ok(input)
+    Ok(core.engine.open_input(core.preferences.input.as_deref())?)
 }
 
 /// The delay of the settings moves recordings later, the correction of the engine
@@ -1980,17 +2150,18 @@ fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> Recordin
     } else {
         start
     };
+    let (notes, midi_take) = take.shown(&mut core.editor, is_over);
     RecordingPreview {
         track: take.track,
         start,
         // Equal until it begins.
         end: if end > take.from { end } else { start },
-        notes: take.shown(&mut core.editor, is_over),
+        notes,
         peaks: None,
         first_frame: 0,
         frames: 0,
         pass: take.pass(),
-        makes_takes: take.makes_takes(),
+        midi_take,
         new_region: false,
         previous: None,
         passes: Vec::new(),
@@ -2033,7 +2204,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         first_frame: 0,
         frames: 0,
         pass,
-        makes_takes: true,
+        midi_take: None,
         new_region: facts.overlapping == OverlappingAudio::NewRegion,
         previous: None,
         passes: Vec::new(),

@@ -13,20 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
 use moss_media_files::Store;
+use moss_project_model::project_file::{FileId, id_at, rename_folder};
 use moss_project_model::{
     Editor, FileHash, FolderError, FolderLock, Person, PersonId, ProjectFolder, Snapshot,
-    bring_back,
+    bring_back, file_name,
 };
-
-use moss_project_model::file_name;
-use moss_project_model::project_file::{FileId, id_at, rename_folder};
 
 use crate::session::{check_media_folder, settings_lost};
 use crate::sounds::{SettingsWait, Task};
-use crate::state::media_hash;
+use crate::state::{TemporaryMedia, media_hash};
 use crate::{Session, SessionError, SharingStatus};
 
 const FOLDER: &str = "Templates";
@@ -136,43 +134,61 @@ impl Template {
         Ok(new)
     }
 
-    /// Whether it can be read, before somebody closes a project for it. Does not look at the
-    /// recordings, so it takes only a moment.
-    pub fn check(&self) -> Result<(), SessionError> {
-        self.read(PersonId::generate()).map(drop)
-    }
-
     fn read(&self, person: PersonId) -> Result<Snapshot, SessionError> {
         let files = self.path.join("files");
         check_media_folder(&files)?;
-        if !files.is_dir() {
-            return Err(self.explain(FolderError::Damaged(files)));
+        match files.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(self.explain(FolderError::Damaged(files))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(self.explain(FolderError::Damaged(files)));
+            }
+            Err(error) => return Err(FolderError::Io(files, error).into()),
         }
-        Snapshot::read(&self.path, person).map_err(|error| self.explain(error))
+        let snapshot = Snapshot::read(&self.path, person).map_err(|error| self.explain(error))?;
+        snapshot.check_files(&files)?;
+        Ok(snapshot)
+    }
+
+    /// Reads the template and keeps it locked until the new project is made or abandoned.
+    /// If it is the open project, keep its lock and read its final state after it closes.
+    pub fn prepare_begin(
+        &self,
+        me: Person,
+        open: Option<Weak<FolderLock>>,
+    ) -> Result<PreparedTemplate, SessionError> {
+        let turn = Turn::wait(self);
+        match ProjectFolder::log_file_id_at(&self.path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let name = &self.name;
+                return Err(SessionError::say(format!(
+                    "The template “{name}” is not there any more."
+                )));
+            }
+            Err(error) => return Err(FolderError::Io(self.path.clone(), error).into()),
+        }
+        let open = open.and_then(|lock| ProjectFolder::reuse_lock(&self.path, lock));
+        let reread = open.is_some();
+        let closed = match open {
+            Some(lock) => lock,
+            None => Arc::new(self.keep_closed()?),
+        };
+        let snapshot = self.read(me.id)?;
+        Ok(PreparedTemplate {
+            snapshot: (!reread).then_some(snapshot),
+            template: self.clone(),
+            me,
+            _closed: closed,
+            _turn: turn,
+        })
     }
 
     /// Makes a new project at `path`, which gets its name from there. All of it belongs to
     /// `me`. Once written, the project stays on disk even if opening it fails. Blocks while
     /// somebody saves this template.
     pub fn begin(&self, path: &Path, me: Person) -> Result<Editor, SessionError> {
-        self.begin_with(path, me, |_| {})
-    }
-
-    fn begin_with(
-        &self,
-        path: &Path,
-        me: Person,
-        after_publish: impl FnOnce(&Path),
-    ) -> Result<Editor, SessionError> {
-        let _turn = Turn::wait(self);
-        // Otherwise another Moss could exchange it while this reads one file after the other.
-        let _closed = self.keep_closed()?;
-        let snapshot = self.read(me.id)?;
-        let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        let files = self.path.join("files");
-        snapshot.write(path, &name, "New from Template", &files, false)?;
-        after_publish(path);
-        Session::prepare_open(path, me).map(|(editor, _)| editor)
+        self.prepare_begin(me, None)?.begin(path)
     }
 
     fn explain(&self, error: FolderError) -> SessionError {
@@ -198,6 +214,39 @@ impl Template {
             ),
             other => return other.into(),
         })
+    }
+}
+
+/// A snapshot with the lock that keeps its source files in place.
+pub struct PreparedTemplate {
+    snapshot: Option<Snapshot>,
+    template: Template,
+    me: Person,
+    _closed: Arc<FolderLock>,
+    _turn: Turn,
+}
+
+impl PreparedTemplate {
+    /// If this uses the open project's lock, call it after closing that project.
+    /// Once written, the new project stays on disk even if opening it fails.
+    pub fn begin(self, path: &Path) -> Result<Editor, SessionError> {
+        self.begin_with(path, |_| {})
+    }
+
+    fn begin_with(
+        self,
+        path: &Path,
+        after_publish: impl FnOnce(&Path),
+    ) -> Result<Editor, SessionError> {
+        let snapshot = match self.snapshot {
+            Some(snapshot) => snapshot,
+            None => self.template.read(self.me.id)?,
+        };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let files = self.template.path.join("files");
+        snapshot.write(path, &name, "New from Template", &files, false)?;
+        after_publish(path);
+        Session::prepare_open(path, self.me).map(|(editor, _)| editor)
     }
 }
 
@@ -267,6 +316,7 @@ pub struct TemplateCopy {
     pub lost_settings: String,
     /// The folder of the project that has its files.
     files: PathBuf,
+    _temporary: Option<Arc<TemporaryMedia>>,
     /// The same folder.
     store: Store,
     /// Those that the others were still sending. Moss gets them as long as this copy is there.
@@ -280,15 +330,33 @@ impl TemplateCopy {
         &self.template.name
     }
 
+    /// How many files were missing when the snapshot was taken.
+    pub fn initially_missing(&self) -> usize {
+        self.awaited.len()
+    }
+
     /// How many files of the others have not arrived yet, and would be silent for good. Reads
     /// the folder: do not ask in every frame.
     pub fn missing(&self) -> usize {
-        if self.awaited.is_empty() {
-            return 0;
+        self.check_missing()().map_or(self.awaited.len(), |files| files.len())
+    }
+
+    /// Reads the source folder on a worker to find the files the template still waits for.
+    pub fn check_missing(
+        &self,
+    ) -> impl FnOnce() -> Result<BTreeSet<FileHash>, SessionError> + Send + use<> {
+        let (store, awaited) = (self.store.clone(), self.awaited.clone());
+        move || {
+            if awaited.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+            let here = store.list()?;
+            Ok(awaited
+                .iter()
+                .copied()
+                .filter(|file| here.binary_search(&media_hash(*file)).is_err())
+                .collect())
         }
-        let here = self.store.list().unwrap_or_default();
-        let is_missing = |file: &&FileHash| here.binary_search(&media_hash(**file)).is_err();
-        self.awaited.iter().filter(is_missing).count()
     }
 
     /// Somebody wants this copy now. All older ones for the same template are outdated then:
@@ -464,6 +532,7 @@ impl Session {
             snapshot,
             lost_settings: lost.join(" "),
             files,
+            _temporary: self.core.temporary.clone(),
             store: self.core.store.clone(),
             awaited,
             number: None,
@@ -483,7 +552,9 @@ impl Session {
 
     fn files(&self) -> PathBuf {
         let folder = self.core.editor.folder().map(|folder| folder.files());
-        folder.or(self.core.temporary.clone()).unwrap_or_default()
+        folder
+            .or_else(|| self.core.temporary.as_ref().map(|media| media.path.clone()))
+            .unwrap_or_default()
     }
 }
 
@@ -492,7 +563,35 @@ mod tests {
     use moss_project_model::TrackKind;
 
     use super::*;
-    use crate::support::{TempFolder, effect};
+    use crate::support::{Rig, TempFolder, effect};
+
+    #[test]
+    fn a_template_can_copy_untitled_media_after_the_song_closes() {
+        let mut rig = Rig::untitled("Anna");
+        let settings = rig.core.store.put_bytes(b"Gain settings", "bin").unwrap();
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.edit(|e| e.add_slot(track, effect().into(), None, Some(FileHash(settings.0))))
+            .unwrap();
+        let rock = rig.template("Rock").unwrap();
+        let copy = rig.copy_for(&rock).unwrap();
+        let source = rig.core.temporary.as_ref().unwrap().path.clone();
+        rig.close();
+
+        assert!(source.is_dir());
+        let written = std::thread::spawn(move || copy.write(false))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(written, Some(rock.clone()));
+        assert!(
+            Store::open(rock.path.join("files"))
+                .unwrap()
+                .contains(&settings)
+        );
+        assert!(!source.exists());
+    }
 
     #[test]
     fn a_song_stays_when_somebody_else_opens_it_first() {
@@ -521,7 +620,8 @@ mod tests {
         let song = folder.path().join("New.moss");
         let copied = song.join("files").join(format!("{state}.bin"));
         let mut owner = None;
-        let begun = rock.begin_with(&song, anna, |path| {
+        let prepared = rock.prepare_begin(anna, None).unwrap();
+        let begun = prepared.begin_with(&song, |path| {
             assert_eq!(fs::read(&copied).unwrap().as_slice(), settings);
             let (mut open, _) = Session::prepare_open(path, ben.clone()).unwrap();
             open.rename_track(track, "Lead").unwrap();

@@ -373,6 +373,71 @@ impl Shown {
         }
         self.points.extend(course);
     }
+
+    /// Shows the pencil stroke and the old curve on both sides of the write range.
+    fn put_stroke(
+        &mut self,
+        drawn: &BTreeMap<Ticks, f64>,
+        old: Option<&Curve>,
+        fixed: f64,
+        motion: Motion,
+    ) {
+        let points = &mut self.points;
+        let ends = (drawn.first_key_value(), drawn.last_key_value());
+        let (Some((&first, _)), Some((&last, &value))) = ends else {
+            return;
+        };
+        let point = |tick, value| CurvePoint {
+            id: PointId::from_raw(0),
+            tick,
+            value,
+            bend: Bend::STRAIGHT,
+        };
+        let was = |tick| old.map_or(fixed, |curve| curve.at(tick as f64));
+        let cut = |from, to| old.map_or(Bend::STRAIGHT, |curve| curve.cut(from, to)[0].2);
+        let from = points.partition_point(|p| p.tick < first);
+        let after = last + 1;
+        let to = points.partition_point(|p| p.tick <= after);
+
+        let mut course = Vec::with_capacity(drawn.len() + 4);
+        let before = first - 1;
+        if before >= 0 {
+            if let Some(previous) = from.checked_sub(1).and_then(|index| points.get_mut(index)) {
+                previous.bend = cut(previous.tick, before);
+            }
+            if from == 0 || points[from - 1].tick != before {
+                course.push(point(before, was(before)));
+            }
+        }
+        if let Some(pair) = points[from..to].get(..2)
+            && pair.iter().all(|p| p.tick == first)
+        {
+            course.push(CurvePoint {
+                bend: Bend::STRAIGHT,
+                ..pair[0]
+            });
+        }
+        course.extend(drawn.iter().map(|(&tick, &value)| point(tick, value)));
+        if after <= MAX_TIME {
+            let right = was(after);
+            let jump = motion == Motion::Fader && value != right;
+            if jump {
+                course.push(point(after, value));
+            }
+            if let Some(boundary) = points[from..to].last().filter(|p| p.tick == after && !jump) {
+                course.push(*boundary);
+            } else {
+                let bend = points
+                    .get(to)
+                    .map_or(Bend::STRAIGHT, |p| cut(after, p.tick));
+                course.push(CurvePoint {
+                    bend,
+                    ..point(after, right)
+                });
+            }
+        }
+        points.splice(from..to, course);
+    }
 }
 
 impl Timeline {
@@ -721,7 +786,8 @@ impl Timeline {
         };
         let is_own = drag.button == MouseButton::Right;
         // On the Mac GPUI makes the release of the left button one of this button if ⌃ is held.
-        if !is_own && !drag.modifiers.control {
+        let is_control_release = cfg!(target_os = "macos") && drag.modifiers.control;
+        if !is_own && !is_control_release {
             return;
         }
         let opens_menu = is_own && !drag.has_moved;
@@ -1135,19 +1201,9 @@ impl Timeline {
                 }
             }
             Kind::Draw(_) => {
-                let drawn = &self.automation.drawn;
-                let ends = drawn.keys().next().zip(drawn.keys().next_back());
-                if let Some((first, last)) = ends {
-                    let range = *first..=*last;
-                    shown.points.retain(|point| !range.contains(&point.tick));
+                if let Some(fixed) = w.session().value_of(lane.of) {
+                    shown.put_stroke(&self.automation.drawn, curve, fixed, lane.of.motion());
                 }
-                let course = drawn.iter().map(|(tick, value)| CurvePoint {
-                    id: PointId::from_raw(0),
-                    tick: *tick,
-                    value: *value,
-                    bend: Default::default(),
-                });
-                shown.put(course.collect(), curve);
             }
             _ => {}
         }

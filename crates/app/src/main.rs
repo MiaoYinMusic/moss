@@ -230,7 +230,7 @@ fn main() -> ExitCode {
         let profile = parts.store.profile.clone();
         file_dialogs::install(cx);
         application::follow_reduce_motion(macos::reduces_motion, cx);
-        macos::hear_keys_that_come_up_under_command();
+        macos::install_key_monitor();
         application::install(args, parts, cx);
         updates::install(&profile, cx);
         application::start(requests, notice, cx);

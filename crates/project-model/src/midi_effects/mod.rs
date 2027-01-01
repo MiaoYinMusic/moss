@@ -583,6 +583,7 @@ impl Device {
 #[derive(Clone, Debug, PartialEq)]
 struct Stage {
     effect: MidiEffect,
+    slot: Option<SlotId>,
     /// The pitches of Chord for each key. Everything else is in `values`, `curves` or `pattern`.
     knobs: BTreeMap<u16, f64>,
     /// In the order of [`MidiEffect::knobs`], which only ever gets longer.
@@ -618,6 +619,7 @@ impl Stage {
             values,
             pattern,
             effect,
+            slot: None,
             knobs,
             curves,
             ordinal,
@@ -824,7 +826,10 @@ impl Project {
         if let Some(drawn) = drawn.filter(|drawn| drawn.slot == slot.id) {
             drawn.write_to(&mut knobs);
         }
-        Some(Stage::new(effect, knobs, curves, same.count() as u8))
+        Some(Stage {
+            slot: Some(slot.id),
+            ..Stage::new(effect, knobs, curves, same.count() as u8)
+        })
     }
 
     /// One effect in this song, for the pictures in its window: with the numbers that somebody

@@ -913,6 +913,45 @@ fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppC
     assert_eq!(now, after);
 }
 
+#[gpui::test]
+fn undo_can_retry_a_skip_after_the_disk_refuses_it(cx: &mut TestAppContext) {
+    let mut r = song(&[], cx);
+    let mut ben = r.join_ben();
+    let track = r.project(|p| p.tracks_in_order()[0].id);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.add_marker(0, "Verse")?;
+            e.rename_track(track, "Lead")
+        })
+        .unwrap();
+    });
+    r.follow_ben(&mut ben, "Ben has Anna's rename", |_, ben| {
+        ben.project().track(track).unwrap().name == "Lead"
+    });
+    ben.edit(|e| e.rename_track(track, "Choir")).unwrap();
+    r.follow_ben(&mut ben, "Anna has Ben's rename", |anna, _| {
+        anna.project().track(track).unwrap().name == "Choir"
+    });
+    r.document.update(r.cx, Workspace::undo);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.folder_mut().unwrap().break_log();
+            Ok(())
+        })
+        .unwrap();
+        w.undo(cx);
+        w.edit(cx, |e| {
+            e.folder_mut().unwrap().mend_log();
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert_eq!(r.project(|p| p.markers().len()), 1);
+    r.document.update(r.cx, Workspace::undo);
+    assert!(r.project(|p| p.markers().is_empty()));
+    assert!(r.project(|p| p.track(track).unwrap().name == "Choir"));
+}
+
 /// The menu bar of macOS lies outside of the window, so a press there closes nothing.
 #[gpui::test]
 fn no_popup_stays_open_over_another_alternative(cx: &mut TestAppContext) {

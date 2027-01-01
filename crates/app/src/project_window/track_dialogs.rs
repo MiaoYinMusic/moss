@@ -166,6 +166,8 @@ impl Timeline {
         } else {
             t!("Rename Regions")
         };
+        #[cfg(target_os = "macos")]
+        crate::macos::consume_field_opener(window);
         let field = widgets::Editor::open(
             c.name.clone(),
             window,
@@ -181,6 +183,8 @@ impl Timeline {
             |this| this.dialog = None,
         );
         self.dialog = Some(Dialog::Rename(title, field));
+        #[cfg(target_os = "linux")]
+        crate::app_menu::consume_field_opener("f2", window, cx);
     }
 
     // ---- new tracks --------------------------------------------------------

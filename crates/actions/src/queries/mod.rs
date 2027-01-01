@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
+    drums,
     effects::{
         built_in, info, list_automation_value, own_effect, param_name, pattern, shown,
         somebody_elses, title,
@@ -16,7 +17,7 @@ use moss_project_model::{
     SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::{
-    FactoryDevice, FreezeState, Session, Silence, instrument_presets::PresetsOfSlots,
+    FactoryDevice, FreezeState, PADS, Session, Silence, instrument_presets::PresetsOfSlots,
     wave_synth::is_off_point,
 };
 use serde_json::{Value, json};
@@ -1916,6 +1917,7 @@ fn join_bands(rows: Vec<Value>) -> Vec<Value> {
 /// The knobs that are asked for. Of a device with more than a page of them, a reader usually needs
 /// one group, so the answer says which there are.
 fn of_group<'a>(
+    device: &moss_project_model::Device,
     all: Vec<&'a moss_effects::Parameter>,
     group: Option<&str>,
 ) -> Result<(Vec<&'a moss_effects::Parameter>, Value), Problem> {
@@ -1932,6 +1934,13 @@ fn of_group<'a>(
             Value::Null
         };
         return Ok((all, names));
+    };
+    let group = if drums::is_built_in(device)
+        && let Some(pad) = drums::named_pad(group)
+    {
+        PADS[pad].1
+    } else {
+        group
     };
     if !groups.iter().any(|it| it.eq_ignore_ascii_case(group)) {
         let names: Vec<_> = groups.iter().map(|it| format!("“{it}”")).collect();
@@ -1956,7 +1965,7 @@ fn defaults(
     let list = parameters
         .iter()
         .filter(|k| !is_off_point(device, &none, k.id));
-    let (list, mut groups) = of_group(list.collect(), group)?;
+    let (list, mut groups) = of_group(device, list.collect(), group)?;
     let mut rows: Vec<_> = (list.into_iter())
         .map(|k| {
             let spec = info(k);
@@ -1987,7 +1996,11 @@ fn knobs(s: &Session, id: SlotId, group: Option<&str>, skip: usize) -> Result<Va
     {
         let is_shown =
             |k: &&moss_effects::Parameter| !is_off_point(&slot.device, &slot.knobs, k.id);
-        let (list, groups) = of_group(parameters.iter().filter(is_shown).collect(), group)?;
+        let (list, groups) = of_group(
+            &slot.device,
+            parameters.iter().filter(is_shown).collect(),
+            group,
+        )?;
         let mut result = page(
             skip,
             list.into_iter().map(|k| {

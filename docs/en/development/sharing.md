@@ -59,9 +59,13 @@ Each Mac merges documents and renders audio locally.
 
 **At the entry point, nobody waits for a place either.** When more than 128 connections have not said yet what they want, the one goes that has been silent for longest. At most 12 invitations and keys are looked up on the disk at once, and none of somebody who has gone meanwhile. Those that the network process passes on have places of their own: 96 through the relay and 128 of the older kind.
 
+On macOS, the server uses ordinary sync for invitations, its log and files when its disk cannot do a full flush. Data can still be in the disk’s cache when the server confirms a write.
+
+A move soon after a project is opened gives collaborators up to 6 seconds to reconnect. If a failed move reopens the local share, Moss gives them the same time. At the move deadline Moss applies collected edits and settles crossed edits before checking whether the copy has caught up. If it is still behind, Moss checks once more before refusing the move.
+
 ## Who is where
 
-Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.
+Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format. The server reads the start of the status to see whether someone plays on Together.
 
 - **Outside Main, `elsewhere` says it.** It holds the ID of the alternative and what the person does there. All fields in front of it are empty then, because an older Moss takes them for Main, where the same tracks have the same IDs. Only `formats` stays: with 0, versions 0.2.7 to 0.2.13 would say that somebody is using an older Moss.
 - **Whoever sends a status without that field knows only Main.** Versions up to 0.2.14 end in front of it, and skip it when they receive it. `PersonState::knows_only_main` says so.
@@ -80,13 +84,15 @@ Two questions about the others look alike:
 
 The playheads in the tracks area, the panel People and Take Over look at the alternative in the same way. People names tracks only for those who are here, and says where somebody is only while somebody who is online is outside Main. `Place` in [people_panel.rs](../../../crates/app/src/project_window/people_panel.rs) holds the cases and the way there. Take Over refuses only while the owner records on that track in the same alternative.
 
+In Main, People also uses `knows_only_main` to identify the releases that play the old built-in sounds. `Session::playback_differences` names the devices in use with a different [recipe algorithm](rendering.md#what-collaborators-hear-rendered-audio). An effect on a deleted strip counts if it is part of the instrument sound borrowed by a region that follows the current sound. The notice about whether an older Moss can read an edit still uses `formats`.
+
 **Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. The command of [the room](#listening-together) names no alternative. So Moss switches Play Together off before it opens another one, and nobody can switch it on there. `Together::only_in_main` says why, to the person and to an agent. Otherwise Play and Stop would move the others in Main. Coming back does not switch it on again. Whoever does that then hears what the others play. If somebody has changed the tempo without a connection and then opens another alternative, the tempo holds all the same when they come back.
 
 ## Changes and files
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
 
-**An edit goes out when the disk here has it.** So a power cut takes nothing that the others already have. On an SSD, the first edit after a pause waits a few milliseconds, and those right after it up to a quarter of a second. If the disk has not answered after two seconds, or if somebody begins to play together in a tempo that still waits, the edit goes out all the same, and then a power cut can still take it here. See [Until the disk has the take](recording.md#until-the-disk-has-the-take).
+**An edit waits for the local disk to confirm it.** On an SSD, the first edit after a pause waits a few milliseconds, and those right after it up to a quarter of a second. If the disk has not answered after two seconds, the edit goes out all the same. If someone on Together needs a local tempo edit to start, Moss sends the waiting edits through that tempo edit. A power cut can still take the edit here if it went out before sync or if the disk only did ordinary sync and still had it in its cache. See [Until the disk has the take](recording.md#until-the-disk-has-the-take).
 
 **Offline edits keep the server’s time.** Edits carry timestamps corrected to the server’s clock, because the later one wins. Each computer keeps the last correction for each server in its settings folder. The project never contains it. Moss applies it from the first edit after opening a project offline and measures again on reconnect. The server’s time goes on while its computer sleeps. If someone sets the clock of that computer, the server follows only after a restart.
 
@@ -103,13 +109,16 @@ If Moss has measured the server’s time since it opened, it knows how far the c
 - Moss asks for plug-in settings and samples first, then works in region start order. It keeps playing an older local version until the new download finishes. Only regions with no local version fall silent. They show progress without holding up others.
 - After everything that the open alternative needs comes a file that somebody asks for: one opened in the file editor or selected in Project Audio, or one whose length an agent needs for an edit. Then come the files of the other alternatives, Main first: recordings, samples, plug-in settings, rendered sounds and what the effects of others make of the regions. So going to another alternative sounds at once, also without a connection.
 - A background thread finds out what the others need, because that takes reading all changes. It does so when none has arrived for 2 seconds, or 30 seconds after the first one. For 100,000 changes and ten alternatives it took 0.2 seconds and 70 MB of memory, longer if many regions had been rendered with older settings of an effect. Until then, the Share window says “Checking files…”. Save As reads the alternatives itself, which can stop the window for half a second in a large song. Moving to another server waits for the answer for up to 10 seconds, and then does the same. See [Opening, copying and sharing](project-model.md#opening-copying-and-sharing).
-- Save As waits for the missing files. Moss says that nobody has one only if the server does not have it either and nobody else is connected. Whoever is there may still be sending it, because everybody uploads what they have, small files first. So Moss waits then, and asks again when nothing has come for half a minute. A second computer of the same person counts as nobody.
+- Save As waits for the missing files. While sharing, Moss says that nobody has one only if the server does not have it either and nobody else is connected. Whoever is there may still be sending it, because everybody uploads what they have, small files first. So Moss waits then, and asks again when nothing has come for half a minute. A second computer of the same person counts as nobody.
+- Before copying, Moss settles crossed edits in the original and checks the files again. If a file is missing that you have not agreed to leave out, the original stays open and you can try Save As again. After Stop Sharing, Moss can still ask about missing files, but they no longer arrive from the others.
 - Deleted alternatives count, too, because Restore must have sound. So their files stay on every computer, and Moss downloads more than the open alternative plays. If a newer version of Moss has edited an alternative, an older one can’t tell what that needs. Its files come after an update.
 - The server keeps completed files so you can return to earlier sounds in History. Disk usage for those files only grows. See [Build and install](../guide/sharing-server-linux.md#build-and-install) for storage limits.
 
 ## Listening together
 
 The server forwards room state outside the document. The last command wins.
+
+While playing on Together, Moss sends its status every quarter second, even at the same playhead position. After two seconds without a report, the server leaves the person in People with no current status. A join or a ping can prompt this update. Moss keeps the last known place of a listener through the gap. The room keeps its last command, so listeners already playing go on. Someone who joins during the gap waits for a fresh playing report or a new Play. They can keep playing Alone at their own place meanwhile. A seek from rest stays local while a listener with no current status may still be playing.
 
 If the server restarts with an empty room, someone who is still following the last Play offers it again. The server accepts only the first offer while the room is empty. It keeps the whole command, including its number, so people who already heard it treat it as a repeat.
 
@@ -118,17 +127,21 @@ If the server restarts with an empty room, someone who is still following the la
 ```
 
 - A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until a ping has come back alone, Moss uses the time that an answer took while connecting. Each computer derives the playback position from server time and its own output latency.
+- On a new connection to a remote server, an answer that takes about as long as the first round trip of the greeting lets a listener start right away. If the first answer is slow, Moss sends a fresh probe and waits for the greeting’s first round trip plus 100 ms, up to 2 seconds. If all the answers are slow, it uses the fastest one when the wait ends. A returning listener who is still playing also waits for the clock before jumping to a new Play from the room.
 - Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none. If the error grows above 250 ms during that wait and stays there for 200 ms, Moss seeks at once. After Stop, it corrects nothing until the room has answered the last command, also if you press Play again meanwhile.
+- If Stop cancels a local Play that the room has yet to echo, a late echo of that Play cannot start playback here.
 
-`PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A first join needs the numbered introduction and all earlier history before Moss can send a tempo correction to the room. This also applies when a copy is closed and reopened during its first join. After that, a listener can send a new command for a tempo edit made outside the room. An edit of the tempo can still wait for the disk of whoever makes it, and then the room hears of the new tempo only together with the edit. If somebody presses Play or jumps meanwhile, the edit waits no longer, because the others could not begin without it. Cycle playback wraps using the received range and locally elapsed seconds.
+`PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A first join needs the numbered introduction and all earlier history before Moss can send a tempo correction to the room. This also applies when a copy is closed and reopened during its first join. After that, a listener can send a new command for a tempo edit made outside the room. An edit of the tempo can still wait for the disk of whoever makes it, and then the room hears of the new tempo only together with the edit. If Play or a jump starts the room while another person is on Together, Moss can send the waiting edits through the local tempo edit needed for that start once they are in the log. If a refused write holds back a local tempo change and keeps this copy from starting with the room, Moss tells the listener why playback is waiting. Cycle playback wraps using the received range and locally elapsed seconds.
 
-Whoever changes the tempo or the cycle without a connection plays on where they are. When the connection is back, they go where the room is if somebody still plays there, and the room’s cycle counts. If the others have pressed Stop meanwhile, they stop, too. If nobody else is there any more, the room goes on from their place. One case still takes the others along: the last command was theirs, and the tempo at its start beat is another one now.
+Whoever changes the tempo or the cycle without a connection plays on where they are. When the connection is back, they go where the room is if somebody still plays there, and the room’s cycle counts. If the others have pressed Stop meanwhile, they stop, too. If nobody else plays, the room goes on from their place.
+
+Someone playing Alone who chooses Together joins the room’s playback, or brings in their own if nobody else plays. If the tempo at the room command’s start beat differs, they keep playing at their own place and wait for a matching command or tempo. If nobody has sent one after five seconds, they bring in their own playback. While catching up, they leave tempo corrections to the people already playing in the room.
 
 ## Voice calls
 
 ```text
 AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say ═══► Server Hub ═══► VoiceConnection::hear
-  (same input as recording)                                                                       │
+  (usually shared with recording)                                                                │
   End of output callback ◄─ VoiceOut ◄─ Mix ◄─ RemoteVoice (jitter buffer and decoder per link) ◄─┘
 ```
 

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::storage_limits::{Purpose, StorageLimits};
 use crate::wire::{Reply, invalid};
-use crate::{CHUNK_SIZE, Hash, hex};
+use crate::{CHUNK_SIZE, Hash, file_sync, hex};
 
 pub const MAX_FILE: u64 = 64 * 1024 * 1024 * 1024;
 
@@ -223,7 +223,7 @@ impl Store {
             return Ok(Reply::Resume(hash, end));
         }
         // Windows does this only with a file that is open for writing.
-        File::options().write(true).open(&part)?.sync_all()?;
+        file_sync::sync(&File::options().write(true).open(&part)?)?;
         if !verify(&part, hash, &self.stop)? {
             self.space.remove(&part)?;
             return Ok(Reply::BadHash(hash));

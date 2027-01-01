@@ -109,6 +109,178 @@ fn pitches_velocity_and_repeats_are_exact() {
 }
 
 #[test]
+fn a_held_chord_keeps_a_pitch_shared_with_another_key() {
+    for stages in [
+        vec![stage(Chord, &[])],
+        vec![stage(Chord, &[]), stage(Velocity, &[])],
+    ] {
+        let output = stages.len();
+        let score = chain(stages).score(&Performance::default(), []);
+        let live = [
+            press(0, 60, 100),
+            press(100, 64, 90),
+            press(200, 64, 0),
+            press(300, 60, 0),
+        ];
+        let mut player = MidiPlayer::default();
+        let mut sounding = Sounding::default();
+        let lights = MidiLights::default();
+        player.run_lit(&score, 201, false, &live[..3], Some(&lights), |_, k, v| {
+            sounding.hear(k, v)
+        });
+        assert_eq!(sounding.0, (1 << 60) | (1 << 64) | (1 << 67));
+        player.run_lit(&score, 301, false, &live[3..], Some(&lights), |_, k, v| {
+            sounding.hear(k, v)
+        });
+        assert_eq!(sounding.0, 0);
+        assert!(player.is_idle());
+
+        let mut shared = Vec::new();
+        lights.read(&mut 0, |light| {
+            if light.passed == output
+                && let MidiLightKind::Note { key: 64, velocity } = light.kind
+            {
+                shared.push((light.tick, velocity != 0));
+            }
+        });
+        assert_eq!(shared, [(0, true), (100, true), (300, false)]);
+    }
+}
+
+#[test]
+fn three_keys_hold_one_pitch_until_the_last_release() {
+    for (c, a) in [(500, 300), (300, 500)] {
+        let m = music(vec![
+            note(0, c, 60, 100),
+            note(100, a, 57, 90),
+            note(200, 400, 64, 80),
+        ]);
+        let score = chain(vec![stage(Chord, &[])]).score(&m, [600]);
+        let e: Vec<_> = score.notes().into_iter().filter(|n| n.key == 64).collect();
+        assert_eq!(
+            e,
+            [
+                note(0, 100, 64, 100),
+                note(100, 200, 64, 90),
+                note(200, 500, 64, 80),
+            ]
+        );
+
+        let mut player = MidiPlayer::default();
+        let mut heard = Vec::new();
+        player.seek(&score, 450);
+        player.run(&score, 600, true, &[], |t, k, v| {
+            if k == 64 {
+                heard.push((t, v));
+            }
+        });
+        assert_eq!(heard, [(450, 80), (500, 0)]);
+    }
+}
+
+#[test]
+fn overlapping_strikes_keep_their_own_mapping() {
+    let mut transpose = stage(Transposer, &[]);
+    let shift = Curve::new(crate::Motion::Step, [(0, 0.5), (100, 0.75)]).unwrap();
+    transpose.curves.push((transpose::BY, shift));
+    let score = chain(vec![stage(Chord, &[]), transpose]).score(
+        &music(vec![note(0, 300, 60, 100), note(100, 200, 64, 90)]),
+        [400],
+    );
+    let notes = score.notes();
+    assert!(notes.contains(&note(0, 300, 64, 100)));
+    assert!(notes.contains(&note(100, 200, 76, 90)));
+}
+
+#[test]
+fn a_checkpoint_keeps_every_strike_of_a_shared_pitch() {
+    let mut m = music(vec![
+        note(0, 500, 60, 100),
+        note(100, 350, 64, 90),
+        note(150, 420, 57, 80),
+    ]);
+    m.notes.extend(
+        (110..270)
+            .step_by(4)
+            .flat_map(|t| [note(t, t + 3, 72, 100), note(t + 1, t + 2, 76, 100)]),
+    );
+    let score = chain(vec![stage(Chord, &[]), stage(Velocity, &[])]).score(&m, [600]);
+    assert!(score.kept() > 0);
+    let mut player = MidiPlayer::default();
+    let mut heard = Vec::new();
+    player.seek(&score, 300);
+    player.run(&score, 600, true, &[], |t, k, v| {
+        if k == 64 {
+            heard.push((t, v));
+        }
+    });
+    assert_eq!(heard, [(300, 80), (500, 0)]);
+}
+
+#[test]
+fn a_cycle_jump_keeps_both_live_strikes_of_a_shared_pitch() {
+    let score =
+        chain(vec![stage(Chord, &[]), stage(Velocity, &[])]).score(&Performance::default(), []);
+    let mut player = MidiPlayer::default();
+    let live = [press(100, 60, 100), press(200, 64, 90)];
+    player.run(&score, 300, true, &live, |_, _, _| {});
+    let held = player.live_output(&score);
+    player.position(&score, 0, true, Some(300), held);
+    let mut heard = Vec::new();
+    let releases = [press(100, 64, 0), press(200, 60, 0)];
+    player.run(&score, 300, true, &releases, |t, k, v| {
+        if k == 64 {
+            heard.push((t, v));
+        }
+    });
+    assert_eq!(heard, [(200, 0)]);
+    assert!(player.is_idle());
+}
+
+#[test]
+fn too_many_overlapping_chords_leave_sounding_keys_held() {
+    let stages = vec![stage(Chord, &[]); 3];
+    let score = chain(stages).score(&Performance::default(), []);
+    let mut player = MidiPlayer::default();
+    let mut sounding = Sounding::default();
+    let presses: Vec<_> = (0..128u8)
+        .map(|key| press(Ticks::from(key), key, 100))
+        .collect();
+    player.run(&score, 128, false, &presses, |_, k, v| sounding.hear(k, v));
+    assert_eq!(sounding.0 & 1, 1);
+
+    let releases: Vec<_> = (0..128u8)
+        .map(|key| press(200 + Ticks::from(key), key, 0))
+        .collect();
+    player.run(&score, 328, false, &releases, |_, k, v| sounding.hear(k, v));
+    assert_eq!(sounding.0, 0);
+    assert!(player.is_idle());
+}
+
+#[test]
+fn a_jump_into_many_song_chords_keeps_live_chords_held() {
+    let stages = vec![stage(Chord, &[]); 3];
+    let notes = (0..96u8).map(|key| note(300 + Ticks::from(key), 600, key, 80));
+    let score = chain(stages).score(&music(notes.collect()), [625]);
+    let mut player = MidiPlayer::default();
+    let mut sounding = Sounding::default();
+    let presses: Vec<_> = (0..96u8)
+        .map(|key| press(Ticks::from(key), key, 100))
+        .collect();
+    player.run(&score, 128, true, &presses, |_, k, v| sounding.hear(k, v));
+    player.position(&score, 450, true, Some(128), sounding.0);
+    player.run(&score, 626, true, &[], |_, k, v| sounding.hear(k, v));
+    assert_eq!(sounding.0 & 1, 1);
+
+    let releases: Vec<_> = (0..96u8)
+        .map(|key| press(700 + Ticks::from(key), key, 0))
+        .collect();
+    player.run(&score, 796, true, &releases, |_, k, v| sounding.hear(k, v));
+    assert_eq!(sounding.0, 0);
+    assert!(player.is_idle());
+}
+
+#[test]
 fn chord_then_arp_obeys_pedal_bar_lines_and_order() {
     let mut c = chain(vec![stage(Chord, &[]), stage(Arpeggiator, &[(3003, 50)])]);
     let mut m = music(vec![note(0, 100, 60, 100)]);
@@ -722,6 +894,160 @@ fn arpeggiated(values: &[(u16, i32)], notes: &[PlayNote], end: Ticks) -> Vec<Pla
 
 fn held_chord(end: Ticks) -> [PlayNote; 3] {
     [60, 64, 67].map(|key| note(0, end, key, 100))
+}
+
+#[test]
+fn catch_gathers_the_next_chord_after_the_old_keys_are_up() {
+    let early_press = BAR - 200;
+    let late_press = BAR + 2;
+    let late_release = BAR + 20 * Q / 500;
+    for (catch, first, release, strike, keys) in [
+        (48, early_press, early_press - 1, BAR + 56, &[65u8, 69][..]),
+        (48, early_press, early_press, BAR + 56, &[65, 69]),
+        (48, early_press, early_press + 1, BAR, &[65]),
+        (48, early_press, BAR, BAR, &[65]),
+        (48, early_press, late_release, BAR, &[60, 64, 65]),
+        (48, late_press, BAR - 1, BAR + 258, &[65, 69]),
+        (48, late_press, BAR + 1, BAR, &[60, 64]),
+        (0, early_press, early_press - 1, BAR, &[65]),
+        (0, early_press, late_release, BAR, &[60, 64, 65]),
+    ] {
+        let mut values = drawn("C");
+        values.extend([(4002, catch), (4005, 1)]);
+        let score = chain(vec![stage(Arpeggiator, &values)]).score(&music(vec![]), []);
+        let mut live = [
+            press(BAR - S, 60, 100),
+            press(BAR - S, 64, 100),
+            press(release, 60, 0),
+            press(release, 64, 0),
+            press(first, 65, 100),
+            press(first + 240, 69, 100),
+        ];
+        live.sort_by_key(|&(at, _)| at);
+        let heard: Vec<_> = strikes(&mut MidiPlayer::default(), &score, BAR + S, &live)
+            .into_iter()
+            .filter(|&(at, _)| at >= BAR)
+            .collect();
+        let expected: Vec<_> = keys.iter().map(|&key| (strike, key)).collect();
+        assert_eq!(
+            heard, expected,
+            "Catch {catch}, press {first}, release {release}"
+        );
+    }
+}
+
+#[test]
+fn adding_a_key_to_a_held_chord_keeps_the_step_on_the_line() {
+    let mut values = drawn("C");
+    values.push((4005, 1));
+    let score = chain(vec![stage(Arpeggiator, &values)]).score(&music(vec![]), []);
+    let live = [
+        press(BAR - S, 60, 100),
+        press(BAR - S, 64, 100),
+        press(BAR - 200, 65, 100),
+    ];
+    assert_eq!(
+        strikes(&mut MidiPlayer::default(), &score, BAR + 2 * S, &live),
+        [
+            (BAR - S, 60),
+            (BAR - S, 64),
+            (BAR, 60),
+            (BAR, 64),
+            (BAR, 65),
+            (BAR + S, 60),
+            (BAR + S, 64),
+            (BAR + S, 65),
+        ]
+    );
+}
+
+#[test]
+fn the_pedal_releases_overlapping_chords_after_the_last_key() {
+    let mut values = drawn("C");
+    values.extend([(3003, 50), (4002, 0), (4005, 1)]);
+    let score = chain(vec![stage(Chord, &[]), stage(Arpeggiator, &values)])
+        .score(&Performance::default(), []);
+    let mut player = MidiPlayer::default();
+    let live = [
+        press(0, 60, 100),
+        press(1, 64, 90),
+        press(100, 64, 0),
+        (S + 1, MidiInput::Sustain(true)),
+        press(S + 2, 60, 0),
+        press(2 * S + 1, 60, 80),
+        press(2 * S + 2, 60, 0),
+        (3 * S + 1, MidiInput::Sustain(false)),
+    ];
+    let mut shared = Vec::new();
+    player.run(&score, 5 * S, false, &live, |t, k, v| {
+        if k == 64 && v != 0 {
+            shared.push((t, v));
+        }
+    });
+    assert_eq!(shared, [(0, 100), (S, 100), (2 * S, 100), (3 * S, 80)]);
+    assert!(player.is_idle());
+}
+
+#[test]
+fn a_new_chord_replaces_overlapping_keys_held_by_latch() {
+    let mut values = drawn("C");
+    values.extend([(3003, 50), (3005, 1), (4002, 0), (4005, 1)]);
+    let mut arp = stage(Arpeggiator, &values);
+    let latch = Curve::new(crate::Motion::Step, [(0, 1.), (4 * S, 0.)]).unwrap();
+    arp.curves.push((arp::LATCH, latch));
+    let score = chain(vec![stage(Chord, &[]), arp]).score(&Performance::default(), []);
+    let mut player = MidiPlayer::default();
+    let live = [
+        press(0, 60, 100),
+        press(1, 64, 90),
+        press(100, 64, 0),
+        press(S + 1, 60, 0),
+        press(2 * S + 1, 72, 80),
+        press(3 * S + 1, 72, 0),
+    ];
+    let mut heard = Vec::new();
+    player.run(&score, 5 * S, false, &live, |t, k, v| {
+        if v != 0 && t != 0 {
+            heard.push((t, k, v));
+        }
+    });
+    assert_eq!(
+        heard,
+        [
+            (S, 60, 100),
+            (S, 64, 100),
+            (S, 67, 100),
+            (S, 68, 90),
+            (S, 71, 90),
+            (2 * S, 60, 100),
+            (2 * S, 64, 100),
+            (2 * S, 67, 100),
+            (2 * S, 68, 90),
+            (2 * S, 71, 90),
+            (3 * S, 72, 80),
+            (3 * S, 76, 80),
+            (3 * S, 79, 80),
+        ]
+    );
+    assert!(player.is_idle());
+}
+
+#[test]
+fn a_short_arpeggiator_step_ends_before_the_gate_it_replaced() {
+    let mut values = drawn("xx.");
+    values.extend(lane(StepLane::Length, &[200, 50]));
+    values.extend([(3003, 100), (4002, 0), (4005, 3)]);
+    let m = music(vec![note(0, 2 * S, 60, 100)]);
+    for stages in [
+        vec![stage(Arpeggiator, &values)],
+        vec![stage(Arpeggiator, &values), stage(Velocity, &[])],
+    ] {
+        let score = chain(stages).score(&m, [3 * S]);
+        assert_eq!(
+            score.notes(),
+            [note(0, S, 60, 100), note(S, S + S / 2, 60, 100)]
+        );
+    }
 }
 
 #[test]
@@ -1703,6 +2029,18 @@ fn the_neutral_curve_changes_nothing() {
 }
 
 #[test]
+fn an_echo_and_a_held_key_share_a_pitch_until_both_end() {
+    let m = music(vec![note(0, 100, 60, 100), note(Q / 4, Q, 64, 100)]);
+    let repeater = stage(NoteRepeater, &[(3040, 1), (3043, 4)]);
+    let score = chain(vec![repeater]).score(&m, [2 * Q]);
+    let shared: Vec<_> = score.notes().into_iter().filter(|n| n.key == 64).collect();
+    assert_eq!(
+        shared,
+        [note(Q / 4, Q / 2, 64, 100), note(Q / 2, Q, 64, 85)]
+    );
+}
+
+#[test]
 fn echoes_fall_by_a_share() {
     let echoes = |values: &[(u16, i32)]| {
         let mut all = vec![(3043, 1)];
@@ -2149,7 +2487,7 @@ fn held_keys_go_on_when_a_knob_turns() {
     let mut between = |from: Ticks, to: Ticks| from + rng.below((to - from) as u64) as Ticks;
     let mut count = 0;
     for (i, score) in strange_scores(600).enumerate() {
-        // There, a turn ends the step that sounds, as it always has.
+        // A replacement player cannot keep an arpeggio's scheduled steps.
         if score.has_arp() {
             continue;
         }
@@ -2171,6 +2509,47 @@ fn held_keys_go_on_when_a_knob_turns() {
         count += plain.len();
     }
     assert!(count > 1000, "{count}");
+}
+
+#[test]
+fn a_release_keeps_the_pitch_and_delay_of_its_strike_after_an_edit() {
+    for (effect, old, new) in [
+        (Chord, &[(4256, 480)][..], &[(3012, 3)][..]),
+        (Transposer, &[(3020, 12)][..], &[(3020, -12)][..]),
+        (Randomizer, &[(3052, 960)][..], &[(4384, 0)][..]),
+        (
+            NoteRepeater,
+            &[(3043, 4), (4353, 80)][..],
+            &[(3043, -4), (4353, 130)][..],
+        ),
+    ] {
+        let score = |knobs| chain(vec![stage(effect, knobs)]).score(&Performance::default(), []);
+        let old = score(old);
+        let new = score(new);
+        let hear = |after: &MidiScore| {
+            let mut player = MidiPlayer::default();
+            let mut heard = Vec::new();
+            let mut emit = |at, key, velocity| heard.push((at, key, velocity));
+            player.run(
+                &old,
+                Q / 32,
+                false,
+                &[press(0, 60, 100), press(0, 64, 100)],
+                &mut emit,
+            );
+            player.run(
+                after,
+                2 * Q,
+                false,
+                &[press(Q / 16, 60, 0), press(Q / 8, 64, 0)],
+                emit,
+            );
+            heard
+        };
+        let before = hear(&old);
+        assert!(before.iter().any(|&(_, _, velocity)| velocity == 0));
+        assert_eq!(hear(&new), before, "{effect:?}");
+    }
 }
 
 #[test]

@@ -139,6 +139,8 @@ struct Keys {
     /// That key has opened or closed a menu or a question. It repeats, and what has the keys by then
     /// must not get it: Enter is also Go to Beginning.
     is_used: bool,
+    /// The field opened by the last press. While it has focus, a stall cannot end the press.
+    field_opener: Option<FocusHandle>,
     /// The key that goes down now is for the strip alone.
     has_taken: bool,
     /// X11 sends each repeat as a new press. Wayland says what repeats, but an input method there
@@ -156,12 +158,29 @@ impl Keys {
     /// GPUI reports one that is tapped as a key, too. It does not end the repeats of the last key.
     const MODIFIERS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
 
+    fn is_last(&self, key: &str) -> bool {
+        self.down.as_ref().is_some_and(|(last, _)| {
+            // Shift can change the name of the held punctuation key.
+            last == key
+                || self.field_opener.is_some()
+                    && matches!((last.as_str(), key), ("\"", "'") | ("/", "?"))
+        })
+    }
+
     /// Whether this press is a repeat, as far as nobody has heard that the key came up. Only the
     /// last key repeats, so another one ends it.
     fn repeats(&mut self, key: &str, now: Instant) -> bool {
         if Self::MODIFIERS.contains(&key) {
             return false;
         }
+        if self.field_opener.is_some()
+            && self.is_last(key)
+            && let Some((_, seen)) = self.down.as_mut()
+        {
+            *seen = now;
+            return true;
+        }
+        self.field_opener = None;
         let is_repeat = (self.down.as_ref())
             .is_some_and(|(last, seen)| last == key && now.duration_since(*seen) < Self::PAUSE);
         self.is_used &= is_repeat;
@@ -173,17 +192,20 @@ impl Keys {
 
     /// Whether the key that came up was a used one. X11 names a key by the modifiers of the moment:
     /// with Shift let go first, the French “.” comes up as “;”. So the last key is over with any
-    /// name but that of an older one. A used one is Enter, Escape or
-    /// F10, which have only one name.
+    /// name but that of an older one. For a field opener, modifiers may come up first.
     fn end(key: &str, cx: &mut App) -> bool {
         let keys = cx.default_global::<Self>();
+        if keys.field_opener.is_some() && Self::MODIFIERS.contains(&key) {
+            return false;
+        }
         if let Some(older) = keys.before.iter().position(|older| older == key) {
             keys.before.remove(older);
             return false;
         }
-        let is_last = keys.down.as_ref().is_some_and(|(last, _)| last == key);
+        let is_last = keys.is_last(key);
         if is_last || !keys.is_used {
             keys.down = None;
+            keys.field_opener = None;
         }
         is_last && std::mem::take(&mut keys.is_used)
     }
@@ -192,6 +214,21 @@ impl Keys {
 /// The key that is down has done what it was for, and does nothing more until it comes up.
 pub fn use_up_key(cx: &mut App) {
     cx.default_global::<Keys>().is_used = true;
+}
+
+/// X11 can send repeats as fresh presses, even after a stall.
+#[cfg(target_os = "linux")]
+pub fn consume_field_opener(key: &str, window: &Window, cx: &mut App) {
+    let focus = window.focused(cx);
+    let keys = cx.default_global::<Keys>();
+    if keys.is_x11
+        && keys
+            .down
+            .as_ref()
+            .is_some_and(|(last, _)| last == key || (key == "/" && last == "／"))
+    {
+        keys.field_opener = focus;
+    }
 }
 
 /// A panel in another program may have answered with this key. On X11 this lets the window
@@ -257,15 +294,22 @@ fn access_key(key: &Keystroke, is_open: bool) -> Option<AccessMenu> {
 /// has the keys, such as Undo in a text field or the keys a field takes while
 /// an input method composes, are deeper than those of the menu on the root and
 /// would win, so the key of the menu is run here and goes no further. Neither
-/// does the one that has opened or closed a menu or a question, until it comes up.
+/// does the one that has opened or closed a menu, question or field, until it comes up.
 fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let stack = &event.context_stack;
     let is_open = stack.iter().any(|context| context.contains(MENU_OPEN));
     let key = &event.keystroke.key;
     let now = cx.background_executor().now();
     let keys = cx.default_global::<Keys>();
+    if keys
+        .field_opener
+        .as_ref()
+        .is_some_and(|focus| !focus.is_focused(window))
+    {
+        keys.field_opener = None;
+    }
     let is_held = keys.repeats(key, now);
-    let is_used = is_held && keys.is_used;
+    let is_used = is_held && (keys.is_used || keys.field_opener.is_some());
     let system_key = widgets::is_window_system_key(&event.keystroke);
     keys.has_taken = !system_key && (is_open || is_used);
     let is_unnamed = is_held && keys.is_x11;

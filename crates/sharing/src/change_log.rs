@@ -11,7 +11,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use crate::storage_limits::StorageLimits;
-use crate::{Change, Id, MAX_CHANGE, change_check, wire};
+use crate::{Change, Id, MAX_CHANGE, change_check, file_sync, wire};
 use wire::invalid;
 
 /// For any damage. All versions of Moss know the first words, and show their own advice instead.
@@ -109,7 +109,7 @@ impl Log {
         let mut copy = File::create_new(&path)?;
         let mut keep = || {
             let bytes = io::copy(&mut self.file, &mut copy)?;
-            copy.sync_all()?;
+            file_sync::sync(&copy)?;
             let folder = log.parent().ok_or(io::ErrorKind::InvalidInput)?;
             self.space.sync_folder(folder)?;
             Ok(bytes)
@@ -148,7 +148,7 @@ impl Log {
         {
             self.syncs += 1;
         }
-        self.file.sync_all()
+        file_sync::sync(&self.file)
     }
 
     fn end(&self) -> u64 {
@@ -178,7 +178,7 @@ impl Log {
         Ok(())
     }
 
-    /// Returns their numbers once all of them are on the disk. That takes about 5 ms,
+    /// Returns their numbers once the log has been synced. That takes about 5 ms,
     /// for a hundred changes as for one.
     pub fn append(&mut self, changes: &[Change]) -> io::Result<Vec<u64>> {
         let size = self.file.metadata()?.len();

@@ -487,17 +487,19 @@ impl Track {
 
     /// Takes over what the plan says about this track.
     pub fn follow(&mut self, previous: &PlanTrack, plan: &mut Compiled, from: f64) {
+        use crate::renderer::midi_performance::{ScoreChange, score_change};
+
         self.routes
             .follow(previous, plan, self.place, self.is_unheard);
         if let Some(i) = self.place {
             let track = &plan.plan.tracks[i];
             PrintInput::follow(&mut self.prints, &mut plan.states[i].prints, previous);
             self.is_instrument = track.is_instrument;
-            if !crate::renderer::midi_performance::same_score(track, previous) {
-                self.performance.change_score();
-            } else {
+            let change = score_change(track, previous);
+            if !matches!(change, ScoreChange::Replace) {
                 self.performance.follow_takes(previous, track, from);
             }
+            self.performance.change_score(change);
             let notes_by_key = &plan.states[i].notes_by_key;
             self.performance.follow(track, notes_by_key, from);
         }

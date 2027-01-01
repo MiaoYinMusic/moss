@@ -18,7 +18,7 @@ use objc2_core_foundation::CFURL;
 
 use crate::decode_audio::pcm_format;
 use crate::record_and_export::validate;
-use crate::{M4A_NOT_WRITTEN, MediaError, Pending, check_rate};
+use crate::{M4A_NOT_WRITTEN, MediaError, Pending, check_rate, file_sync};
 
 const BITS_PER_SECOND: u32 = 256_000;
 const CHUNK: usize = 16_384;
@@ -44,7 +44,7 @@ pub fn write_m4a(
     }
     encoder.finish()?;
     // The encoder has opened the file for itself.
-    File::open(&temp.path)?.sync_all()?;
+    file_sync::sync(&File::open(&temp.path)?)?;
     Ok(temp.publish(path)?)
 }
 

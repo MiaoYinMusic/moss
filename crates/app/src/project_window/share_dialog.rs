@@ -402,14 +402,42 @@ impl ShareDialog {
             .can_move_to()
             .filter(|_| question == Question::Move)
         else {
-            return body.child(if self.data.is_host {
-                t!("Other windows will disconnect. They’ll keep their local copies.")
-            } else {
-                t!(
-                    "This copy will stop syncing. Others can keep working on the server. Choose \
-                     Share to reconnect."
-                )
-            });
+            let uploads = match (self.data.uploads, self.data.upload_errors.is_empty()) {
+                (None, true) => Some(t!("Checking files…").to_owned()),
+                (Some(0), true) => None,
+                (None | Some(0), false) => {
+                    Some(t!("Moss couldn’t check or upload some files.").to_owned())
+                }
+                (Some(count), _) => Some(t!(
+                    count,
+                    "Moss still needs to check or upload {n} file."
+                        | "Moss still needs to check or upload {n} files."
+                )),
+            };
+            return body
+                .child(if self.data.is_host {
+                    t!("Other windows will disconnect. They’ll keep their local copies.")
+                } else {
+                    t!(
+                        "This copy will stop syncing. Others can keep working on the server. \
+                         Choose Share to reconnect."
+                    )
+                })
+                .children(uploads.map(|text| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_color(theme::cycle())
+                        .child(widgets::text("uploads-left", text))
+                        .child(widgets::text(
+                            "unsent-regions",
+                            t!(
+                                "If you disconnect now, others won’t hear regions that still need \
+                                 files from this copy."
+                            ),
+                        ))
+                }));
         };
         let others = self.data.people.iter().any(|person| !person.you);
         let missing = match self.data.missing {
@@ -972,6 +1000,81 @@ mod tests {
         data.downloads_to_retry = false;
         show(&dialog, &data, cx);
         assert!(cx.debug_bounds("retry-share").is_none());
+    }
+
+    #[cfg(feature = "drive")]
+    #[gpui::test]
+    fn disconnect_questions_update_the_warning_as_files_go_out(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        cx.simulate_resize(size(px(360.), px(450.)));
+        for (is_host, invite, button) in [
+            (true, "moss://127.0.0.1:1234/example", "stop-sharing"),
+            (false, "moss+tls://relay.test:8443/invite", "leave-project"),
+        ] {
+            let mut data = ShareData {
+                state: ShareState::Connected,
+                is_host,
+                invite: Some(invite.into()),
+                ..Default::default()
+            };
+            show(&dialog, &data, cx);
+            click(cx, button);
+            for (uploads, error, expected) in [
+                (None, None, Some("Checking files…")),
+                (
+                    Some(3),
+                    None,
+                    Some("Moss still needs to check or upload 3 files."),
+                ),
+                (
+                    Some(1),
+                    None,
+                    Some("Moss still needs to check or upload 1 file."),
+                ),
+                (Some(0), None, None),
+                (
+                    None,
+                    Some("Check the media folder."),
+                    Some("Moss couldn’t check or upload some files."),
+                ),
+                (
+                    Some(0),
+                    Some("The server refused the file."),
+                    Some("Moss couldn’t check or upload some files."),
+                ),
+                (Some(0), None, None),
+            ] {
+                data.uploads = uploads;
+                data.upload_errors = error.into_iter().map(str::to_owned).collect();
+                show(&dialog, &data, cx);
+                let controls = cx.update(|window, cx| {
+                    cx.set_global(widgets::Registry::default());
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    cx.remove_global::<widgets::Registry>().0
+                });
+                let text = |id: &str| {
+                    controls
+                        .iter()
+                        .find(|control| control.id.as_ref() == id)
+                        .map(|control| -> &str { control.text.as_ref() })
+                };
+                assert_eq!(
+                    text("uploads-left"),
+                    expected,
+                    "{button}: {uploads:?}, {error:?}"
+                );
+                assert_eq!(
+                    text("unsent-regions"),
+                    expected.map(|_| {
+                        "If you disconnect now, others won’t hear regions that still need files \
+                         from this copy."
+                    }),
+                    "{button}: {uploads:?}, {error:?}"
+                );
+                assert!(cx.debug_bounds("confirm-stop").is_some());
+            }
+        }
     }
 
     fn server(has_list: bool) -> ShareTarget {

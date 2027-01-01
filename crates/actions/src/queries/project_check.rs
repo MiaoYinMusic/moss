@@ -652,7 +652,7 @@ fn no_sound(s: &Session, c: &Clip) -> Option<String> {
     let has_file = || {
         !matches!(
             s.region_sound(c.id),
-            Some(RegionSound::NoSound | RegionSound::Loading)
+            Some(RegionSound::NoSound | RegionSound::Loading | RegionSound::Damaged)
         )
     };
     match s.slot_state(slot.id).status {

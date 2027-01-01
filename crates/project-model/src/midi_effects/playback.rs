@@ -2,7 +2,10 @@
 
 use super::{
     MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, MidiPage, Stage, arp,
-    arpeggiator::TIED, chord, mapping::song_key, transpose,
+    arpeggiator::TIED,
+    chord,
+    mapping::{Release, song_key},
+    transpose,
 };
 use crate::{ControlKind, Performance, PlayNote, Ticks};
 use std::{
@@ -11,8 +14,8 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-// A chain of repeaters can request billions of echoes. On overflow release
-// everything, including any note whose matching release would have been lost.
+// A chain of repeaters can request billions of echoes. If the event heap overflows,
+// release everything, including any note whose matching release would have been lost.
 // A repeater stops at less than half of it, because a Chord behind it makes up
 // to seven notes of each echo later.
 const CAPACITY: usize = 4096;
@@ -46,17 +49,84 @@ pub(super) const LIVE: usize = 1;
 pub(super) struct Voice {
     pub output: u64,
     pub start: Ticks,
-    /// The low bits of the tick at which it was struck, on a clock that jumps with the song.
-    /// They tell how long ago that is. `start` stays, because it tells which numbers count.
-    pub struck: u32,
     /// Tells the release that belongs to this strike. That of an arpeggiator also holds, as the
     /// rest by 128, the key that it comes from.
     pub token: u64,
+    /// The low bits of the tick at which it was struck, on a clock that jumps with the song.
+    /// They tell how long ago that is. `start` stays, because it tells which numbers count.
+    pub struck: u32,
+    /// Index plus one of the next earlier strike, or zero.
+    pub(super) older: u16,
     pub velocity: u8,
-    /// How many echoes a repeater has taken for this strike.
-    pub copies: u8,
+    /// The pitches and delays chosen at the strike, before any later settings edit.
+    pub(super) release: Release,
     /// The key of the song for this strike in a Transposer, from [`song_key`].
     pub song: u8,
+}
+
+#[derive(Default)]
+struct Overlaps {
+    voices: Vec<Voice>,
+    /// Free slots reuse the same link as the held strikes.
+    free: u16,
+    len: usize,
+}
+
+impl Overlaps {
+    fn new() -> Self {
+        Self {
+            voices: Vec::with_capacity(CAPACITY),
+            ..Self::default()
+        }
+    }
+
+    fn clear(&mut self) {
+        self.voices.clear();
+        self.free = 0;
+        self.len = 0;
+    }
+
+    fn push(&mut self, voice: Voice) -> Option<u16> {
+        let index = if self.free != 0 {
+            let index = self.free;
+            let slot = &mut self.voices[usize::from(index) - 1];
+            self.free = slot.older;
+            *slot = voice;
+            index
+        } else {
+            if self.voices.len() == CAPACITY {
+                return None;
+            }
+            self.voices.push(voice);
+            self.voices.len() as u16
+        };
+        self.len += 1;
+        Some(index)
+    }
+
+    fn remove(&mut self, first: u16, token: Option<u64>) -> Option<(Voice, u16)> {
+        let (mut previous, mut index) = (0, first);
+        while index != 0 {
+            let pos = usize::from(index) - 1;
+            let voice = self.voices[pos];
+            if token.is_none_or(|token| voice.token == token) {
+                self.voices[pos] = Voice {
+                    older: self.free,
+                    ..Voice::default()
+                };
+                self.free = index;
+                self.len -= 1;
+                if previous == 0 {
+                    return Some((voice, voice.older));
+                }
+                self.voices[usize::from(previous) - 1].older = voice.older;
+                return Some((voice, first));
+            }
+            previous = index;
+            index = voice.older;
+        }
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,6 +226,7 @@ struct Checkpoint {
     at: Ticks,
     keys: Keys,
     voices: Vec<(usize, Voice)>,
+    overlaps: Vec<Voice>,
     pending: Vec<Reverse<Edge>>,
 }
 
@@ -164,6 +235,8 @@ struct Checkpoint {
 #[derive(Debug)]
 pub struct MidiScore {
     chain: MidiChain,
+    /// The last stage that receives strikes that have not come from an arpeggiator.
+    hold_through: usize,
     input: Vec<(Ticks, MidiInput)>,
     checkpoints: Vec<Checkpoint>,
     prefixes: Vec<u64>,
@@ -179,6 +252,7 @@ impl PartialEq for MidiScore {
 pub struct MidiPlayer {
     pub(super) keys: Keys,
     pub(super) voices: Vec<[Voice; 2]>,
+    overlaps: [Overlaps; 2],
     pending: BinaryHeap<Reverse<Edge>>,
     overflow: bool,
     chase: Option<(Ticks, u128, bool)>,
@@ -200,6 +274,30 @@ pub struct MidiPlayer {
 impl MidiChain {
     pub fn has_arp(&self) -> bool {
         self.stages.iter().any(Stage::is_arp)
+    }
+
+    fn same_stages(&self, other: &Self) -> bool {
+        self.stages
+            .iter()
+            .map(|stage| (stage.slot, stage.effect))
+            .eq(other.stages.iter().map(|stage| (stage.slot, stage.effect)))
+    }
+
+    /// Keep gates and echoes for settings edits in the same rack and song context. What comes
+    /// before them decides which notes are held, and a turn there is heard without a new key.
+    /// A Note Repeater before an Arpeggiator may change all the same.
+    pub fn keeps_timing_of(&self, other: &Self) -> bool {
+        let place = |effect| self.stages.iter().position(|s| s.effect == effect);
+        let timed = place(MidiEffect::Arpeggiator).or_else(|| place(MidiEffect::NoteRepeater));
+        let same = |(a, b): (&Stage, &Stage)| a.effect == MidiEffect::NoteRepeater || a == b;
+        self.same_stages(other)
+            && timed.is_some_and(|i| self.stages[..i].iter().zip(&other.stages).all(same))
+            && self.bars == other.bars
+            && self.tempo == other.tempo
+            // A turn of More Scales can start or stop reading the song's keys.
+            && (self.keys == other.keys
+                || !self.stages.iter().any(Stage::can_hear_key)
+                || !other.stages.iter().any(Stage::can_hear_key))
     }
 
     /// Whether each strike makes all of its notes at once, and the same ones at any time.
@@ -224,7 +322,7 @@ impl MidiChain {
             let at = player.next(&score, true);
             // As much work as the checkpoint is long. So all of them together stay in proportion
             // to the notes, however many echoes wait.
-            if work >= 128 + player.waiting() {
+            if work >= 128 + player.waiting() + player.overlaps[PLAN].len {
                 score.checkpoints.push(player.snapshot(at));
                 work = 0;
             }
@@ -284,6 +382,11 @@ impl MidiChain {
             })
             .collect();
         MidiScore {
+            hold_through: self
+                .stages
+                .iter()
+                .position(Stage::is_arp)
+                .unwrap_or(self.stages.len()),
             chain: self,
             prefixes,
             input,
@@ -343,6 +446,7 @@ impl MidiScore {
         let size = |c: &Checkpoint| {
             size_of::<Checkpoint>()
                 + size_of_val(c.voices.as_slice())
+                + size_of_val(c.overlaps.as_slice())
                 + size_of_val(c.pending.as_slice())
         };
         self.checkpoints.iter().map(size).sum()
@@ -397,6 +501,7 @@ impl Default for MidiPlayer {
         Self {
             keys: Keys::default(),
             voices: vec![[Voice::default(); 2]; 128 * (MAX_MIDI_FX + 1)],
+            overlaps: [Overlaps::new(), Overlaps::new()],
             pending: BinaryHeap::with_capacity(CAPACITY),
             overflow: false,
             chase: None,
@@ -413,22 +518,44 @@ impl Default for MidiPlayer {
 
 impl MidiPlayer {
     fn snapshot(&self, at: Ticks) -> Checkpoint {
+        let plan = &self.overlaps[PLAN];
+        let mut overlaps = Vec::with_capacity(plan.len);
+        let voices = self
+            .voices
+            .iter()
+            .map(|pair| pair[PLAN])
+            .enumerate()
+            .filter(|(_, v)| v.velocity != 0)
+            .map(|(pos, mut voice)| {
+                let mut next = voice.older;
+                if next != 0 {
+                    voice.older = overlaps.len() as u16 + 1;
+                }
+                while next != 0 {
+                    let mut earlier = plan.voices[usize::from(next) - 1];
+                    next = earlier.older;
+                    if next != 0 {
+                        earlier.older = overlaps.len() as u16 + 2;
+                    }
+                    overlaps.push(earlier);
+                }
+                (pos, voice)
+            })
+            .collect();
         Checkpoint {
             at,
             keys: self.keys,
-            voices: self
-                .voices
-                .iter()
-                .map(|pair| pair[PLAN])
-                .enumerate()
-                .filter(|(_, v)| v.velocity != 0)
-                .collect(),
+            voices,
+            overlaps,
             pending: self.pending.as_slice().to_vec(),
         }
     }
     pub fn reset(&mut self) {
         self.keys = Keys::default();
         self.voices.fill([Voice::default(); 2]);
+        for overlaps in &mut self.overlaps {
+            overlaps.clear();
+        }
         self.pending.clear();
         self.overflow = false;
         self.chase = None;
@@ -443,13 +570,6 @@ impl MidiPlayer {
     /// far their arpeggios have got. Otherwise each movement of a knob would begin a strum, the
     /// echoes and the last line again.
     pub fn carry_on(&mut self, new: &MidiScore, old: &Self, before: &MidiScore) {
-        let effects = |score: &MidiScore| {
-            let mut all = [None; MAX_MIDI_FX];
-            for (effect, stage) in all.iter_mut().zip(&score.chain.stages) {
-                *effect = Some(stage.effect);
-            }
-            all
-        };
         // Two chains can come before a block is played.
         let mut carried = old.carried.unwrap_or_else(|| {
             let stages = (0..before.chain.stages.len()).filter(|&i| old.holds(LIVE, i..i + 2));
@@ -465,7 +585,7 @@ impl MidiPlayer {
                 },
             }
         });
-        if effects(new) != effects(before) {
+        if !new.chain.same_stages(&before.chain) {
             carried.stages = 0;
         }
         self.carried = Some(carried);
@@ -508,6 +628,9 @@ impl MidiPlayer {
             for &(i, v) in &c.voices {
                 self.voices[i][PLAN] = v;
             }
+            let plan = &mut self.overlaps[PLAN];
+            plan.voices.extend_from_slice(&c.overlaps);
+            plan.len = c.overlaps.len();
             for &edge in &c.pending {
                 self.pending.push(edge);
             }
@@ -541,16 +664,18 @@ impl MidiPlayer {
     ) {
         let old = self.keys;
         let carried = self.carried.take();
-        if previous.is_some() {
+        // Seeking reconstructs only the arrangement, so the keyboard can keep its pool.
+        let live = previous.map(|until| {
             std::mem::swap(&mut self.voices, &mut self.saved_voices);
             std::mem::swap(&mut self.pending, &mut self.saved_edges);
-        }
+            (until, std::mem::take(&mut self.overlaps[LIVE]))
+        });
         if playing {
             self.seek(score, from);
         } else {
             self.reset();
         }
-        if let Some(until) = previous {
+        if let Some((until, mut overlaps)) = live {
             self.keys.pressed[LIVE] = old.pressed[LIVE];
             self.keys.pedal[LIVE] = old.pedal[LIVE];
             self.keys.down[LIVE] = old.down[LIVE];
@@ -565,21 +690,30 @@ impl MidiPlayer {
                 self.keys.played[keep_from..].copy_from_slice(&old.played[keep_from..]);
                 self.keys.count[keep_from..].copy_from_slice(&old.count[keep_from..]);
             }
+            let jump = |pos: usize, v: &mut Voice| {
+                // Keep strike order across a loop where the two players share a pitch.
+                let stage = pos / 128;
+                let arp = old.next.get(stage).is_some_and(Option::is_some);
+                if arp || stage == score.chain.stages.len() {
+                    v.start = from - (until - v.start);
+                }
+                v.struck = v.struck.wrapping_add((from - until) as u32);
+            };
             for (pos, pair) in self.saved_voices[..keep_from * 128].iter().enumerate() {
                 let mut v = pair[LIVE];
                 if v.velocity == 0 {
                     continue;
                 }
-                let stage = pos / 128;
-                let arp = old.next.get(stage).is_some_and(Option::is_some);
-                // Keep strike order across a loop. Mapped notes instead
-                // need the original song tick to reproduce their Off.
-                if arp || stage == score.chain.stages.len() {
-                    v.start = from - (until - v.start);
+                jump(pos, &mut v);
+                let mut next = v.older;
+                while next != 0 {
+                    let earlier = &mut overlaps.voices[usize::from(next) - 1];
+                    jump(pos, earlier);
+                    next = earlier.older;
                 }
-                v.struck = v.struck.wrapping_add((from - until) as u32);
                 self.voices[pos][LIVE] = v;
             }
+            self.overlaps[LIVE] = overlaps;
             for i in 0..keep_from.min(score.chain.stages.len()) {
                 // Also if only a note sounds that is tied over the next lines.
                 if old.next[i].is_none() || !self.holds(LIVE, i..i + 2) {
@@ -629,15 +763,18 @@ impl MidiPlayer {
     /// Anew, after voices have gone or come.
     fn count_owed(&mut self) {
         let voices = self.voices.iter().flatten().filter(|v| v.velocity != 0);
-        self.keys.owed = voices.map(|v| usize::from(v.copies)).sum();
+        self.keys.owed = voices
+            .chain(self.overlaps.iter().flat_map(|overlaps| &overlaps.voices))
+            .map(|v| v.release.owed())
+            .sum();
     }
 
     pub(super) fn waiting(&self) -> usize {
         self.pending.len()
     }
 
-    /// Continue with an edited score on the same clock and chain. Only
-    /// chase if the region input before this block actually changed.
+    /// Continue with an edited score on the same clock and a compatible chain.
+    /// Only chase if the region input before this block actually changed.
     pub fn follow(&mut self, score: &MidiScore, from: Ticks, sounding: u128) {
         let cursor = score.input.partition_point(|e| e.0 < from);
         let prefix = cursor.checked_sub(1).map_or(0, |i| score.prefixes[i]);
@@ -645,16 +782,26 @@ impl MidiPlayer {
             self.keys.cursor = cursor;
             return;
         }
-        // The score alone cannot reconstruct which step the combined
-        // chord actually played. Let that step and its echoes finish.
-        let mut keep_from = MAX_MIDI_FX + 1;
-        for (i, stage) in score.chain.stages.iter().enumerate() {
-            if stage.is_arp() && self.voices[i * 128..].iter().any(|v| v[LIVE].velocity != 0) {
-                keep_from = i + 1;
-                break;
+        // The score alone cannot reconstruct which step the combined chord played. Keep
+        // the first arpeggiator's output and later stages. Overlaps end at its input.
+        let i = score.hold_through;
+        let keep_from = if i < score.chain.stages.len()
+            && self.voices[i * 128..].iter().any(|v| v[LIVE].velocity != 0)
+        {
+            i + 1
+        } else {
+            MAX_MIDI_FX + 1
+        };
+        self.reposition(score, from, true, Some(from), sounding, keep_from);
+    }
+
+    /// Move the next grid check after a settings edit. Already queued edges keep their times.
+    pub fn retime(&mut self, score: &MidiScore, from: Ticks) {
+        for i in 0..score.chain.stages.len() {
+            if self.keys.next[i].is_some() {
+                self.keys.next[i] = Some(self.strike(&score.chain, i, from));
             }
         }
-        self.reposition(score, from, true, Some(from), sounding, keep_from);
     }
 
     pub fn plan_keys(&self) -> impl Iterator<Item = (u8, Ticks)> + '_ {
@@ -926,10 +1073,16 @@ impl MidiPlayer {
 
     fn release(&mut self, score: &MidiScore, at: Ticks, emit: &mut impl FnMut(Ticks, u8, u8)) {
         self.sounding(score, |key, _| emit(at, key, 0));
-        let Keys { cursor, played, .. } = self.keys;
+        let Keys {
+            cursor,
+            played,
+            prefix,
+            ..
+        } = self.keys;
         self.reset();
         self.keys.cursor = cursor;
         self.keys.played = played;
+        self.keys.prefix = prefix;
     }
 
     fn input(
@@ -948,12 +1101,13 @@ impl MidiPlayer {
                 self.keys.pedal[PLAN] = false;
                 self.keys.down[PLAN].fill(0);
                 self.pending.retain(|e| e.0.owner == LIVE);
+                self.overlaps[PLAN].clear();
                 let base = score.chain.stages.len() * 128;
                 for (pos, pair) in self.voices[..base + 128].iter_mut().enumerate() {
                     if pos >= base && pair[PLAN].velocity != 0 && pair[LIVE].velocity == 0 {
                         emit(at, (pos - base) as u8, 0);
                     }
-                    pair[PLAN].velocity = 0;
+                    pair[PLAN] = Voice::default();
                 }
                 self.is_unseen = true;
                 self.count_owed();
@@ -1051,8 +1205,14 @@ impl MidiPlayer {
         let i = e.stage;
         let pos = i * 128 + e.key as usize;
         let old = self.voices[pos][e.owner];
-        if !e.strike && (old.velocity == 0 || old.token != e.token) {
-            return false;
+        if !e.strike {
+            if old.older != 0 {
+                self.release_overlap(&score.chain, e, pos, old);
+                return false;
+            }
+            if old.velocity == 0 || old.token != e.token {
+                return false;
+            }
         }
         let s = score.chain.stages.get(i);
         let arp = s.is_some_and(Stage::is_arp);
@@ -1063,9 +1223,22 @@ impl MidiPlayer {
             struck: start as u32,
             velocity: e.velocity,
             token: e.token,
-            copies: 0,
+            older: 0,
+            release: Release::default(),
             song: 0,
         };
+        let keep = e.strike
+            && old.velocity != 0
+            && i != 0
+            && i <= score.hold_through
+            && (!arp || self.keys.down[e.owner][i] & (1 << e.key) != 0);
+        if keep {
+            let Some(older) = self.overlaps[e.owner].push(old) else {
+                // This strike cannot be tracked. The strikes already held still have releases.
+                return false;
+            };
+            voice.older = older;
+        }
         if arp {
             let bit = 1u128 << e.key;
             if e.strike {
@@ -1105,10 +1278,8 @@ impl MidiPlayer {
                 }
             }
         } else if let Some(s) = s {
-            // Re-evaluate a note's mapping at its original strike, even if
-            // automation has since changed the key or delay.
-            if old.velocity != 0 {
-                self.map(&score.chain, e, old, false);
+            if old.velocity != 0 && !keep {
+                self.unmap(e, old);
             }
             if e.strike {
                 self.keys.serial += 1;
@@ -1116,7 +1287,7 @@ impl MidiPlayer {
                 if s.can_hear_key() {
                     voice.song = song_key(score.chain.keys.at(self.stands.unwrap_or(start)));
                 }
-                voice.copies = self.map(&score.chain, e, voice, true);
+                voice.release = self.map(&score.chain, e, voice);
             }
         } else if e.age.0 == 0 {
             let other = self.voices[pos][1 - e.owner].velocity != 0;
@@ -1132,6 +1303,27 @@ impl MidiPlayer {
         // What has come before sounds already, or it begins with the other notes of the chase.
         self.voices[pos][e.owner] = voice;
         true
+    }
+
+    fn release_overlap(&mut self, chain: &MidiChain, e: Edge, pos: usize, old: Voice) {
+        let newest = old.token == e.token;
+        let token = (!newest).then_some(e.token);
+        let Some((earlier, older)) = self.overlaps[e.owner].remove(old.older, token) else {
+            return;
+        };
+        let head = &mut self.voices[pos][e.owner];
+        head.older = older;
+        if newest {
+            if e.stage == chain.stages.len() {
+                // A chase must hear the last attack's velocity until the pitch ends.
+                head.token = earlier.token;
+            } else {
+                *head = Voice { older, ..earlier };
+            }
+        }
+        if chain.stages.get(e.stage).is_some_and(|s| !s.is_arp()) {
+            self.unmap(e, if newest { old } else { earlier });
+        }
     }
 }
 

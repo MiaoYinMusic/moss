@@ -1,7 +1,6 @@
 //! What the effects other than the arpeggiator make of one note.
 //!
-//! A release is mapped again with the numbers of its strike. So whatever depends on time has to
-//! ask for the strike, or a note would never end.
+//! A release follows the pitches and delays chosen by its strike, even across a settings edit.
 
 use super::{
     MidiChain, MidiEffect, REPEAT, STEPS, Stage, chord, chord_start,
@@ -19,6 +18,37 @@ const ROOM: usize = 1792;
 const STRING: Ticks = 1920;
 /// Echoes that come closer than 5 ms at 120 BPM are no echoes any more.
 const CLOSE: Ticks = 160;
+const NO_PITCH: u8 = 128;
+const STRINGS: usize = 7;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum Release {
+    #[default]
+    None,
+    Note {
+        pitch: u8,
+        delay: u16,
+    },
+    Chord {
+        pitches: [u8; STRINGS],
+        delays: [u16; STRINGS],
+    },
+    Echoes {
+        pitches: [u8; ECHOES + 1],
+        interval: u16,
+        spacing: u8,
+        count: u8,
+    },
+}
+
+impl Release {
+    pub(super) fn owed(self) -> usize {
+        match self {
+            Self::Echoes { count, .. } => usize::from(count),
+            _ => 0,
+        }
+    }
+}
 
 /// Where a note goes and which strike it belongs to.
 #[derive(Clone, Copy)]
@@ -33,11 +63,29 @@ struct Way {
 }
 
 impl Way {
+    fn new(e: Edge, v: Voice, strike: bool) -> Self {
+        Self {
+            at: e.at,
+            stage: e.stage,
+            owner: e.owner,
+            token: v.output,
+            strike,
+            age: e.age.0.into(),
+        }
+    }
+
     /// `copy` tells the notes of one strike apart. Overlapping echoes of the same key have
     /// separate releases. Of a key that is played again, what has come before comes at once.
-    fn send(self, player: &mut MidiPlayer, copy: u64, pitch: i32, velocity: i32, delay: Ticks) {
+    fn send(
+        self,
+        player: &mut MidiPlayer,
+        copy: usize,
+        pitch: i32,
+        velocity: i32,
+        delay: Ticks,
+    ) -> u8 {
         if !(0..128).contains(&pitch) {
-            return;
+            return NO_PITCH;
         }
         let velocity = if self.strike {
             velocity.clamp(1, 127) as u8
@@ -48,7 +96,7 @@ impl Way {
         player.push(Edge {
             age: Reverse((-late).max(0) as u32),
             velocity,
-            token: self.token * 32 + copy,
+            token: self.token * 32 + copy as u64,
             ..Edge::new(
                 self.at + late.max(0),
                 self.stage + 1,
@@ -56,53 +104,81 @@ impl Way {
                 self.owner,
             )
         });
+        pitch as u8
+    }
+
+    fn note(self, player: &mut MidiPlayer, pitch: i32, loud: i32, delay: Ticks) -> Release {
+        Release::Note {
+            pitch: self.send(player, 0, pitch, loud, delay),
+            delay: delay as u16,
+        }
     }
 }
 
 impl MidiPlayer {
-    /// Sends the strike `v`, or its release at `e`, through the stage of `e`. Returns how many
-    /// echoes the strike has taken.
-    pub(super) fn map(&mut self, chain: &MidiChain, e: Edge, v: Voice, strike: bool) -> u8 {
+    pub(super) fn map(&mut self, chain: &MidiChain, e: Edge, v: Voice) -> Release {
         let s = &chain.stages[e.stage];
-        let way = Way {
-            at: e.at,
-            stage: e.stage,
-            owner: e.owner,
-            token: v.output,
-            strike,
-            age: e.age.0.into(),
-        };
+        let way = Way::new(e, v, true);
         let (key, loud) = (i32::from(e.key), i32::from(v.velocity));
         if !s.takes(key, v.start) {
-            way.send(self, 0, key, loud, 0);
-            return 0;
+            return way.note(self, key, loud, 0);
         }
         match s.effect {
             MidiEffect::Chord => self.chord(chain, way, e.key, v),
-            MidiEffect::Transposer => {
-                if let Some(pitch) = s.transposed(key, v) {
-                    way.send(self, 0, pitch, loud, 0);
-                }
-            }
-            MidiEffect::Velocity => {
-                way.send(self, 0, key, s.touched(key, loud, v.start), 0);
-            }
-            MidiEffect::NoteRepeater => return self.echoes(s, way, e.key, v),
-            MidiEffect::Randomizer => {
-                if let Some((pitch, velocity, delay)) = s.shaken(chain, e.key, v) {
-                    way.send(self, 0, pitch, velocity, delay);
-                }
-            }
-            MidiEffect::Arpeggiator => {}
+            MidiEffect::Transposer => s
+                .transposed(key, v)
+                .map_or(Release::None, |pitch| way.note(self, pitch, loud, 0)),
+            MidiEffect::Velocity => way.note(self, key, s.touched(key, loud, v.start), 0),
+            MidiEffect::NoteRepeater => self.echoes(s, way, e.key, v),
+            MidiEffect::Randomizer => s
+                .shaken(chain, e.key, v)
+                .map_or(Release::None, |(pitch, velocity, delay)| {
+                    way.note(self, pitch, velocity, delay)
+                }),
+            MidiEffect::Arpeggiator => Release::None,
         }
-        0
     }
 
-    fn chord(&mut self, chain: &MidiChain, way: Way, key: u8, v: Voice) {
+    pub(super) fn unmap(&mut self, e: Edge, v: Voice) {
+        let way = Way::new(e, v, false);
+        let mut end = |copy, pitch, delay| {
+            way.send(self, copy, i32::from(pitch), 0, delay);
+        };
+        match v.release {
+            Release::None => {}
+            Release::Note { pitch, delay } => end(0, pitch, Ticks::from(delay)),
+            Release::Chord { pitches, delays } => {
+                let held = Ticks::from(((way.at - way.age) as u32).wrapping_sub(v.struck));
+                for (copy, (pitch, delay)) in pitches.into_iter().zip(delays).enumerate() {
+                    let delay = (Ticks::from(delay) + held.min(STRING) - held).max(0);
+                    end(copy, pitch, delay);
+                }
+            }
+            Release::Echoes {
+                pitches,
+                interval,
+                spacing,
+                count,
+            } => {
+                let (mut delay, mut gap) = (0, Ticks::from(interval));
+                end(0, pitches[0], 0);
+                for (copy, &pitch) in pitches[..=usize::from(count)].iter().enumerate().skip(1) {
+                    end(
+                        copy,
+                        pitch,
+                        echo_delay(&mut delay, &mut gap, spacing.into()),
+                    );
+                }
+                self.keys.owed -= usize::from(count);
+            }
+        }
+    }
+
+    fn chord(&mut self, chain: &MidiChain, way: Way, key: u8, v: Voice) -> Release {
         let s = &chain.stages[way.stage];
         let p = |n| s.value(n, v.start);
         // The voices in the order in which they are set, and a bass behind them.
-        let mut voices = [0; 7];
+        let mut voices = [0; STRINGS];
         let mut n = 0;
         let mut add = |pitch| {
             voices[n] = pitch;
@@ -122,7 +198,7 @@ impl MidiPlayer {
             }
         }
         if n == 0 {
-            return;
+            return Release::None;
         }
         let (voicing, strum, tilt) = (p(chord::VOICING), p(chord::STRUM), p(chord::TILT));
         if voicing != 0 {
@@ -145,13 +221,14 @@ impl MidiPlayer {
         }
         let voices = &voices[..n];
         let loud = i32::from(v.velocity);
+        let mut pitches = [NO_PITCH; STRINGS];
+        let mut delays = [0; STRINGS];
         if strum == 0 && tilt == 0 {
             for (copy, pitch) in voices.iter().enumerate() {
-                way.send(self, copy as u64, *pitch, loud, 0);
+                pitches[copy] = way.send(self, copy, *pitch, loud, 0);
             }
-            return;
+            return Release::Chord { pitches, delays };
         }
-        let held = Ticks::from(((way.at - way.age) as u32).wrapping_sub(v.struck));
         let set = set_of(voices);
         let last = set.count_ones() as i32 - 1;
         let is_down = strum != 0 && s.strums_down(chain, v.start);
@@ -167,48 +244,53 @@ impl MidiPlayer {
                 let place = if is_down { last - rank } else { rank };
                 delay = TICKS_PER_SHOWN_TICK * Ticks::from(strum * place) / Ticks::from(last);
             }
-            if !way.strike {
-                // The strings stop with their key.
-                delay = (delay + held.min(STRING) - held).max(0);
-            }
-            way.send(self, copy as u64, pitch, loud, delay);
+            pitches[copy] = way.send(self, copy, pitch, loud, delay);
+            delays[copy] = delay as u16;
         }
+        Release::Chord { pitches, delays }
     }
 
-    fn echoes(&mut self, s: &Stage, way: Way, key: u8, v: Voice) -> u8 {
+    fn echoes(&mut self, s: &Stage, way: Way, key: u8, v: Voice) -> Release {
         let p = |n| s.value(n, v.start);
-        way.send(self, 0, i32::from(key), i32::from(v.velocity), 0);
-        let repeats = if way.strike {
-            p(repeat::REPEATS)
-        } else {
-            self.keys.owed -= usize::from(v.copies);
-            v.copies.into()
-        };
+        let mut pitches = [NO_PITCH; ECHOES + 1];
+        pitches[0] = way.send(self, 0, i32::from(key), i32::from(v.velocity), 0);
         let (shift, chance) = (p(repeat::PITCH), p(repeat::CHANCE));
         // One draw for a whole chord, also if a hand plays it: the same within a 1/32.
         let luck = s.luck(repeat::SEED, v.start);
         let place = (v.start + repeat::HALF).div_euclid(2 * repeat::HALF);
-        let mut copies = 0;
-        for (n, echo) in (1..=repeats).zip(Echoes::new(p, v.velocity)) {
+        let echoes = Echoes::new(p, v.velocity);
+        let (interval, spacing) = (echoes.gap as u16, echoes.spacing as u8);
+        let mut count = 0;
+        for (n, echo) in (1..=p(repeat::REPEATS)).zip(echoes) {
             if echo.end.is_some() {
                 break;
             }
-            if way.strike {
-                // Room for this strike and its release, and for all releases to come.
-                if self.waiting() + self.keys.owed + 2 > ROOM {
-                    break;
-                }
-                self.keys.owed += 1;
+            // Room for this strike and its release, and for all releases to come.
+            if self.waiting() + self.keys.owed + 2 > ROOM {
+                break;
             }
-            copies = n as u8;
+            self.keys.owed += 1;
+            count = n as u8;
             let draw = || luck.draw(place, 0, 4354, n as u16);
             if s.lets_all || chance == 100 || below(draw(), 100) < chance.into() {
                 let pitch = i32::from(key) + n * shift;
-                way.send(self, n as u64, pitch, echo.loud, echo.delay);
+                pitches[n as usize] = way.send(self, n as usize, pitch, echo.loud, echo.delay);
             }
         }
-        copies
+        Release::Echoes {
+            pitches,
+            interval,
+            spacing,
+            count,
+        }
     }
+}
+
+/// Advance the same spacing for the strike and its release.
+fn echo_delay(delay: &mut Ticks, gap: &mut Ticks, spacing: Ticks) -> Ticks {
+    *delay += *gap;
+    *gap = *gap * spacing / 100;
+    *delay
 }
 
 struct Echo {
@@ -255,10 +337,8 @@ impl Iterator for Echoes {
         } else {
             (self.gap < CLOSE).then_some(EchoEnd::TooClose)
         };
-        self.delay += self.gap;
-        self.gap = self.gap * self.spacing / 100;
         Some(Echo {
-            delay: self.delay,
+            delay: echo_delay(&mut self.delay, &mut self.gap, self.spacing),
             loud: self.loud,
             end,
         })

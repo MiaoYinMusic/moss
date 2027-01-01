@@ -170,6 +170,35 @@ fn the_files_of_a_merged_comp_keep_the_names_of_their_takes() {
     e.undo(UndoScope::Edits).unwrap();
     let undone = ["Verse: 0", "Verse, Take 2: 1", "Verse, Take 1: 1"];
     assert_eq!(rows(&e), undone);
+    e.redo(UndoScope::Edits).unwrap();
+    assert_eq!(rows(&e), merged);
+}
+
+#[test]
+fn flattening_renaming_and_deleting_in_one_step_names_the_file_after_the_region() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record_takes(track, &passes(1, 1), "Verse").unwrap()[0];
+    e.record_takes(track, &passes(2, 1), "Punch").unwrap();
+    e.group("Flatten and Remove", |e| {
+        let regions = e.flatten_takes(&[clip])?;
+        assert_eq!(regions, [clip]);
+        e.rename_clips(&regions, "Chorus")?;
+        e.delete_clips(&regions)
+    })
+    .unwrap();
+    let row = |e: &Editor| {
+        e.audio_files()
+            .into_iter()
+            .find(|row| row.file == hash(2))
+            .unwrap()
+    };
+    assert_eq!(row(&e).name, "Chorus");
+    assert_eq!(row(&e).uses(), 0);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(row(&e).name, "Verse, Take 2");
+    e.redo(UndoScope::Edits).unwrap();
+    assert_eq!(row(&e).name, "Chorus");
 }
 
 /// After Flatten or Unpack, a region can get a name of its own before somebody deletes it.

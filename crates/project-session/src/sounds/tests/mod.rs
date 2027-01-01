@@ -17,6 +17,7 @@ use moss_project_model::{
     ChangeId, Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
 };
 
+use super::export::bounce_plan::Snapshot;
 use super::plugins::live_instance::Phase;
 use super::plugins::state_saver::PluginStateSaver;
 use super::*;
@@ -1011,6 +1012,99 @@ fn a_new_side_chain_waits_until_a_knob_is_saved() {
     assert_eq!(host.fakes.running()[0].knob(), 9);
 }
 
+const ROUTE_WAITS: &str =
+    "The side chain or output change will take effect after Moss saves the plug-in settings.";
+
+fn settings_disk_notice(session: &Session) -> Option<&str> {
+    session.core.changed.notices.iter().find_map(|notice| {
+        notice
+            .text
+            .starts_with("The change could not be saved and was not made:")
+            .then_some(notice.text.as_str())
+    })
+}
+
+#[test]
+fn a_refused_settings_edit_explains_why_the_side_chain_waits() {
+    for keep_side_chain in [true, false] {
+        let (host, mut stage) = moody();
+        let (slot, key) = effect_with_a_key(&mut stage);
+        let started = state(&stage.rig, slot);
+        host.fakes.running()[0].turn_knob(9);
+        stage
+            .rig
+            .edit(|e| e.set_side_chain(&[slot], Some(key)))
+            .unwrap();
+        stage.tick(&[]);
+        if !keep_side_chain {
+            let undone = stage
+                .rig
+                .undo(moss_project_model::UndoScope::Everything)
+                .unwrap();
+            assert_eq!(undone, "Change Side Chain");
+        }
+        stage.rig.core.editor.folder_mut().unwrap().break_log();
+
+        stage.until("the log has refused the settings", |session| {
+            settings_disk_notice(session).is_some()
+        });
+        let notice = settings_disk_notice(&stage.rig).unwrap();
+        assert_eq!(notice.contains(ROUTE_WAITS), keep_side_chain, "{notice}");
+        assert_eq!(host.fakes.loads.get(), 1);
+        assert_eq!(host.fakes.running()[0].knob(), 9);
+        assert_eq!(state(&stage.rig, slot), started);
+
+        stage.rig.core.editor.folder_mut().unwrap().mend_log();
+        if keep_side_chain {
+            assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+        } else {
+            stage.until("the knob is saved", |session| {
+                state(session, slot) != started
+            });
+            assert_eq!(host.fakes.loads.get(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_refused_settings_file_explains_why_a_side_chain_added_during_the_save_waits() {
+    let mut stage = Stage::new();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let started = state(&stage.rig, slot);
+    let write = hold_knob_save(&mut stage, slot);
+    stage
+        .rig
+        .edit(|e| e.set_side_chain(&[slot], Some(key)))
+        .unwrap();
+    let files = stage.rig.song().join("files");
+    let put_away = stage.rig.folder().join("gone");
+    std::fs::rename(&files, &put_away).unwrap();
+    drop(write);
+
+    let refused = |session: &Session| {
+        session.core.changed.notices.iter().position(|notice| {
+            notice
+                .text
+                .starts_with("The settings of “Fake Gain” on “Voice” cannot be saved:")
+        })
+    };
+    stage.until("the settings file could not be saved", |session| {
+        refused(session).is_some()
+    });
+    let notice = &stage.rig.core.changed.notices[refused(&stage.rig).unwrap()].text;
+    assert!(notice.contains(ROUTE_WAITS), "{notice}");
+    assert_eq!(state(&stage.rig, slot), started);
+    assert_eq!(stage.rig.plugins.loads.get(), 1);
+    assert_eq!(stage.rig.plugin().knob(), 9);
+
+    std::fs::rename(put_away, files).unwrap();
+    let loads = stage.rig.plugins.clone();
+    stage.until("another one is there", |session| {
+        loads.loads.get() == 2 && is_ready(session, slot)
+    });
+    assert_eq!(stage.rig.plugin().knob(), 9);
+}
+
 /// Somebody tries a knob and puts it back, and sets it to 9 later. A plug-in that says all
 /// the time that something has changed is saved only every ten seconds.
 fn turn_a_knob_to_nine(host: &MoodyHost, stage: &mut Stage, reports_all_the_time: bool) {
@@ -1063,6 +1157,121 @@ fn a_new_output_does_not_take_back_a_knob() {
         knob_of_the_next_one(&host, &mut stage, slot)
     });
     assert_eq!(knobs, [9, 9]);
+}
+
+#[test]
+fn a_refused_first_settings_edit_explains_why_the_output_waits() {
+    let (host, mut stage) = moody();
+    host.fakes.starts_at_random.set(true);
+    host.fakes.saving.set(Saving::NoAnswer);
+    host.fakes
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let track = stage
+        .rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let plugin = moss_project_model::Plugin {
+        format: moss_project_model::PluginFormat::Clap,
+        id: "test.organ".into(),
+        ..instrument()
+    };
+    let slot = stage.rig.insert_plugin(track, plugin, None).unwrap();
+    stage.until("the instrument has started", |s| {
+        is_ready(s, slot) && s.project().slot(slot).unwrap().output_names.len() == 2
+    });
+    let (started, write) = keeper(&mut stage.rig, slot).unwrap().hold_next_write();
+    let first = host.fakes.running().remove(0);
+    host.fakes.saving.set(Saving::Works);
+    first.saving.set(Saving::Works);
+    stage.until("the starting settings are at the disk", |_| {
+        started.try_recv().is_ok()
+    });
+    assert_eq!(state(&stage.rig, slot), None);
+
+    // A knob change, rather than an initial read by itself, holds up a reroute.
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the window is open", |s| s.slot_state(slot).window_is_open);
+    first.turn_knob(9);
+    stage.rig.edit(|e| e.add_output_bus(track)).unwrap();
+    stage.rig.core.editor.folder_mut().unwrap().break_log();
+    drop(write);
+
+    stage.until("the log has refused the first settings", |session| {
+        settings_disk_notice(session).is_some()
+    });
+    let notice = settings_disk_notice(&stage.rig).unwrap();
+    assert!(notice.contains(ROUTE_WAITS), "{notice}");
+    assert_eq!(host.fakes.loads.get(), 1);
+    assert_eq!(state(&stage.rig, slot), None);
+    assert_eq!(first.knob(), 9);
+
+    stage.rig.core.editor.folder_mut().unwrap().mend_log();
+    drop(first);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+    assert!(state(&stage.rig, slot).is_some());
+}
+
+#[test]
+fn a_refused_first_settings_file_is_reported_again_when_an_output_waits() {
+    let mut stage = Stage::new();
+    let host = stage.rig.plugins.clone();
+    host.saving.set(Saving::Refused);
+    host.outputs.replace(vec!["Main".into(), "Room".into()]);
+    let (track, slot) = stage.rig.add_instrument("Keys");
+    stage.until("the instrument has started without a baseline", |session| {
+        is_ready(session, slot)
+            && session.project().slot(slot).unwrap().output_names.len() == 2
+            && session
+                .sounds
+                .slots
+                .live
+                .iter()
+                .find(|live| live.slot == slot)
+                .and_then(|live| live.keeper())
+                .is_some_and(|keeper| !keeper.waits_for_first())
+    });
+    assert_eq!(state(&stage.rig, slot), None);
+    let first = stage.rig.plugin();
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the window is open", |s| s.slot_state(slot).window_is_open);
+    let files = stage.rig.song().join("files");
+    let put_away = stage.rig.folder().join("gone");
+    std::fs::rename(&files, &put_away).unwrap();
+    host.saving.set(Saving::Works);
+    first.saving.set(Saving::Works);
+    first.turn_knob(9);
+    drop(first);
+
+    let refused = |session: &Session| {
+        session.core.changed.notices.iter().position(|notice| {
+            notice
+                .text
+                .starts_with("The settings of “Fake Organ” on “Keys” cannot be saved:")
+        })
+    };
+    stage.until("the first settings file could not be saved", |session| {
+        refused(session).is_some()
+    });
+    let notice = &stage.rig.core.changed.notices[refused(&stage.rig).unwrap()].text;
+    assert!(!notice.contains(ROUTE_WAITS), "{notice}");
+    stage.rig.core.changed.notices.clear();
+    stage.rig.edit(|e| e.add_output_bus(track)).unwrap();
+    stage.until(
+        "the first settings file still could not be saved",
+        |session| refused(session).is_some(),
+    );
+    let notice = &stage.rig.core.changed.notices[refused(&stage.rig).unwrap()].text;
+    assert!(notice.contains(ROUTE_WAITS), "{notice}");
+    assert_eq!(host.loads.get(), 1);
+    assert_eq!(state(&stage.rig, slot), None);
+
+    std::fs::rename(put_away, files).unwrap();
+    stage.until("another one is there", |session| {
+        host.loads.get() == 2 && is_ready(session, slot)
+    });
+    assert_eq!(stage.rig.plugin().knob(), 9);
+    assert!(state(&stage.rig, slot).is_some());
 }
 
 #[test]
@@ -1194,6 +1403,89 @@ fn a_side_chain_that_is_undone_does_not_hurry_the_next_one() {
     stage.tick(&[]);
     (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
     assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// Whether a bounce that is ordered now takes the settings that are about to be saved.
+fn a_bounce_takes_the_next_settings(stage: &mut Stage, slot: SlotId) -> bool {
+    stage.rig.sounds.slots.hurry();
+    let snapshot = Snapshot::new(&stage.rig.core, &stage.rig.sounds, true, false);
+    snapshot.pending.contains(&slot)
+}
+
+#[test]
+fn a_bounce_takes_a_knob_after_a_turn_that_was_put_back() {
+    let mut stage = Stage::new();
+    let (slot, _) = effect_with_a_key(&mut stage);
+    let plugin = stage.rig.plugin();
+    assert!(!a_bounce_takes_the_next_settings(&mut stage, slot));
+
+    let initial = plugin.knob();
+    plugin.turn_knob(initial.wrapping_add(1));
+    plugin.turn_knob(initial);
+    stage.rig.sounds.slots.hurry();
+    stage.until("there was nothing to save", |s| s.sounds.slots.is_saved());
+
+    plugin.turn_knob(initial ^ 128);
+    assert!(a_bounce_takes_the_next_settings(&mut stage, slot));
+}
+
+#[test]
+fn a_bounce_takes_a_knob_that_was_refused_before() {
+    let mut stage = Stage::new();
+    let (slot, _) = effect_with_a_key(&mut stage);
+    let started = state(&stage.rig, slot);
+    let plugin = stage.rig.plugin();
+    plugin.saving.set(Saving::Refused);
+    plugin.turn_knob(plugin.knob() ^ 128);
+    stage.rig.sounds.slots.hurry();
+    stage.until("it was refused", |s| s.sounds.slots.is_saved());
+    assert_eq!(state(&stage.rig, slot), started);
+
+    plugin.saving.set(Saving::Works);
+    assert!(a_bounce_takes_the_next_settings(&mut stage, slot));
+    stage.until("the knob is saved", |session| {
+        state(session, slot) != started
+    });
+}
+
+#[test]
+fn a_knob_after_an_unchanged_reply_for_a_cancelled_side_chain_is_unsaved() {
+    let mut stage = Stage::new();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let track = stage.rig.project().slot(slot).unwrap().track;
+    let started = state(&stage.rig, slot);
+    let plugin = stage.rig.plugin();
+
+    plugin.keeps_settings.set(true);
+    stage
+        .rig
+        .edit(|e| e.set_side_chain(&[slot], Some(key)))
+        .unwrap();
+    stage.tick(&[]);
+    assert!(
+        !stage.rig.sounds.slots.is_saved(),
+        "the reply is still held"
+    );
+    stage.rig.edit(|e| e.set_side_chain(&[slot], None)).unwrap();
+    stage.tick(&[]);
+    plugin.keeps_settings.set(false);
+    stage.tick(&[]);
+    assert!(stage.rig.sounds.slots.is_saved());
+    assert!(!stage.rig.sounds.slots.is_unsaved(track));
+
+    plugin.turn_knob(plugin.knob() ^ 128);
+    stage.tick(&[]);
+    assert_eq!(state(&stage.rig, slot), started);
+    assert!(stage.rig.sounds.slots.is_unsaved(track));
+    let live = stage
+        .rig
+        .sounds
+        .slots
+        .live
+        .iter()
+        .find(|live| live.slot == slot)
+        .unwrap();
+    assert!(!live.keeper().unwrap().is_restless());
 }
 
 #[test]
@@ -1590,6 +1882,8 @@ fn a_bounce_in_another_alternative_waits_again() {
     };
     is_refused(bounce(&mut stage));
     stage.rig.open_alternative(slow).unwrap();
+    is_refused(bounce(&mut stage));
+    stage.rig.new_alternative("Fast").unwrap();
     is_refused(bounce(&mut stage));
     assert!(bounce(&mut stage).is_ok(), "he asks for the same again");
 }

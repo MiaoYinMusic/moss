@@ -927,6 +927,69 @@ fn changing_the_rendered_segment_also_invalidates_borrowed_instruments() {
 }
 
 #[test]
+fn a_deleted_strip_only_counts_effects_used_by_its_borrowed_instrument() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let keys = e.synth_track("Keys");
+    let clip = e.chords(keys, 0, BAR);
+    let built_in = |effect, name: &str| {
+        Device::BuiltIn(BuiltIn {
+            effect,
+            name: name.into(),
+        })
+    };
+    e.add_slot(keys, built_in(3, "Reverb"), None, None).unwrap();
+    e.add_slot(keys, plugin("Echo", false), None, None).unwrap();
+    e.add_slot(keys, built_in(4, "Delay"), None, None).unwrap();
+    let version = e.render(clip).unwrap();
+    let empty = band.editors[1]
+        .add_track(TrackKind::Instrument, "Empty", None)
+        .unwrap();
+    band.sync_all();
+    let e = &mut band.editors[1];
+    e.move_clips(&[crate::ClipTarget {
+        clip,
+        track: empty,
+        start: 0,
+    }])
+    .unwrap();
+    e.delete_tracks(&[keys]).unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().sound_from, keys);
+    let names: Vec<_> = e.project().devices_with_new_sound().collect();
+    assert_eq!(names, ["Reverb"]);
+
+    e.pin_version(clip, Some(version)).unwrap();
+    assert_eq!(e.project().devices_with_new_sound().next(), None);
+    e.pin_version(clip, None).unwrap();
+    assert_eq!(e.project().devices_with_new_sound().next(), Some("Reverb"));
+
+    e.delete_clips(&[clip]).unwrap();
+    assert_eq!(e.project().devices_with_new_sound().next(), None);
+}
+
+#[test]
+fn checking_the_sound_of_live_inserts_does_not_visit_the_regions() {
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    e.chords(keys, 0, BAR);
+    e.add_slot(
+        keys,
+        Device::BuiltIn(BuiltIn {
+            effect: 3,
+            name: "Reverb".into(),
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+
+    crate::CLIP_VISITS.set(0);
+    let names: Vec<_> = e.project().devices_with_new_sound().collect();
+    assert_eq!(names, ["Reverb"]);
+    assert_eq!(crate::CLIP_VISITS.get(), 0);
+}
+
+#[test]
 fn foreign_points_are_visible_only_when_their_target_is_the_right_kind() {
     use crate::{ChangeKind, Field, project::value::Birth};
     let mut e = editor(0);

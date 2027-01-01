@@ -1180,7 +1180,7 @@ fn undo_gives_up_a_trial_when_the_song_has_no_undo_step(cx: &mut TestAppContext)
     let (mut r, slot) = opened(cx);
     r.edit(|e| {
         while e.undo_label(UndoScope::Edits).is_some() {
-            e.skip_undo(UndoScope::Edits);
+            e.skip_undo(UndoScope::Edits).unwrap();
         }
     });
     r.tick();
