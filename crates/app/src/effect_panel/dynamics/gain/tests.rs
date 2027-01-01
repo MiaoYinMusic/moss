@@ -375,6 +375,20 @@ fn every_grip_stays_under_the_hand(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_name_of_balance_stands_above_its_rail(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    for balance in [-100., 0., 100.] {
+        test_parts::set(&panels, DEVICE, &[(BALANCE, balance)], cx);
+        let (rail, name) = (center(cx, BALANCE_KEY), center(cx, "tag-Balance"));
+        assert!(
+            (rail.y - name.y - px(13.)).abs() <= px(2.),
+            "{rail:?}, {name:?}"
+        );
+        assert!((rail.x - name.x).abs() < px(80.));
+    }
+}
+
+#[gpui::test]
 fn a_tip_can_be_pulled_shut_and_open_again(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx, &[(WIDTH, 100.)]);
     let params = parameters(&panels, cx);
@@ -604,6 +618,9 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
         );
     }
     let channel = Effect::Gain.parameter(CHANNEL).unwrap();
+    // Not the arrows on the keyboard.
+    assert_eq!(value_of(channel, 1.), t!("Left" as channel));
+    assert_eq!(value_of(channel, 2.), t!("Right" as channel));
     for i in 0..3 {
         let name = value_of(channel, channel.value_of(i));
         fits(

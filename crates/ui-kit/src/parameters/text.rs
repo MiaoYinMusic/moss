@@ -22,7 +22,7 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
 
 /// The same for an item of a menu. Each word that means something else elsewhere is here.
 pub(super) fn item_of(p: &Parameter, item: &'static str) -> &'static str {
-    let is_channel = p.name == "Channels";
+    let is_channel = ["Channel", "Channels"].contains(&p.name);
     let is_voicing = p.name == "Voicing";
     match () {
         // What a warp does to a wave, and not to a pitch.

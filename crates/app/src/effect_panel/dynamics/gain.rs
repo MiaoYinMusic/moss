@@ -282,7 +282,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         );
 
     placed(layout.stage())
-        .child(leaders.size_full())
+        .child(leaders.absolute().size_full())
         .child(names(vec![balance_name], Vec::new()).size_full())
         .when(can_turn, |stage| stage.child(width_name))
         .child(letter("M", place(CENTER, FAN.1 + 8.)))
