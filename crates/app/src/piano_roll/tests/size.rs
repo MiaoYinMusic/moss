@@ -940,3 +940,21 @@ fn a_pull_at_the_strip_ends_as_it_looks_also_outside_the_window(cx: &mut TestApp
         }
     }
 }
+
+#[gpui::test]
+fn a_strip_that_has_no_room_is_as_high_as_before_after_escape(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 700.0);
+    let strip = |r: &Rig| r.read(|roll| f32::from(roll.areas.strip.size.height));
+    let edge = pull_strip(&mut r, 300.0);
+    r.cx.simulate_mouse_up(edge, MouseButton::Left, NONE);
+    frames(&mut r);
+    assert_eq!(strip(&r), 300.0);
+    resize(&mut r, WIDE, 300.0);
+    assert!(strip(&r) < 200.0);
+    pull_strip(&mut r, 90.0);
+    assert_eq!(strip(&r), 90.0);
+    r.key("escape");
+    resize(&mut r, WIDE, 700.0);
+    assert_eq!(strip(&r), 300.0);
+}

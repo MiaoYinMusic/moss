@@ -467,6 +467,8 @@ enum Drag {
 /// back leads to the same view, also if higher lanes had no place for it.
 struct Pull {
     height: f32,
+    /// Lower than that if the pane had no room for it.
+    shown: Pixels,
     viewport: Viewport,
     fitted: Viewport,
     fitted_to: Size<Pixels>,
@@ -1123,7 +1125,8 @@ impl PianoRoll {
             Drag::Zoom
         } else if self.on_strip_edge(p) {
             Drag::Height(Pull {
-                height: self.areas.strip.size.height.into(),
+                height: self.strip.height,
+                shown: self.areas.strip.size.height,
                 viewport: self.viewport,
                 fitted: self.fitted,
                 fitted_to: self.fitted_to,
@@ -1378,7 +1381,7 @@ impl PianoRoll {
                 }
             }
             Drag::Height(pull) => {
-                self.set_strip_height(pull.height + f32::from(g.pressed.y - p.y));
+                self.set_strip_height((pull.shown + g.pressed.y - p.y).into());
                 self.views_from(pull);
             }
             _ => {}
