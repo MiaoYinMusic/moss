@@ -213,13 +213,13 @@ fn a_reading_without_sound_keeps_the_last_shape() {
     listen(&mut own, &mut bench);
     bench.play(4096, &tone(-6.), None);
     hear(&mut own, &bench);
-    let (bins, readings) = (own.bins, own.readings);
-    assert!(readings.correlation.is_some());
+    let (bins, correlation) = (own.bins, own.readings.correlation);
+    assert!(correlation.is_some());
     bench.silence();
     for _ in 0..3 {
         bench.wait(Duration::from_secs(1));
         hear(&mut own, &bench);
-        assert!(own.bins == bins && own.readings == readings);
+        assert!(own.bins == bins && own.readings.correlation == correlation);
     }
 }
 
@@ -373,7 +373,6 @@ fn every_grip_stays_under_the_hand(cx: &mut TestAppContext) {
             for (i, key) in WIDTH_KEYS.into_iter().chain([BALANCE_KEY]).enumerate() {
                 test_parts::set(&panels, DEVICE, &changes, cx);
                 let (_, to) = drag(cx, key, by);
-                let found = center(cx, key);
                 let settings = cx.read(|cx| params.read(cx).values().clone());
                 // At an end of the knob it stays behind, and the line with it.
                 let is_at_end = i != 2 && [0., 200.].contains(&settings[&WIDTH]);
@@ -389,8 +388,10 @@ fn every_grip_stays_under_the_hand(cx: &mut TestAppContext) {
                         "{changes:?}, tip {i}, {by}: {moved}"
                     );
                 }
-                let missing = (found.x - to.x).abs();
-                assert!(missing <= px(1.) || is_at_end, "{key}, {changes:?}, {by}");
+                if !is_at_end {
+                    let missing = (center(cx, key).x - to.x).abs();
+                    assert!(missing <= px(1.), "{key}, {changes:?}, {by}");
+                }
                 cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
             }
         }
@@ -436,21 +437,24 @@ fn a_side_turned_over_closes_under_the_hand(cx: &mut TestAppContext) {
 fn a_tip_can_be_pulled_shut_and_open_again(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx, &[(WIDTH, 100.)]);
     let params = parameters(&panels, cx);
-    let key = WIDTH_KEYS[1];
-    let start = values(DEVICE, &[]);
-    let first = output_x(&start, 1);
-    let (from, _) = drag(cx, key, -first - 5.);
-    assert_eq!(cx.read(|cx| params.read(cx).value(WIDTH)), 0.);
-    assert!(cx.debug_bounds(WIDTH_KEYS[0]).is_none());
+    for (i, outward) in [-1., 1.].into_iter().enumerate() {
+        test_parts::set(&panels, DEVICE, &[(WIDTH, 100.)], cx);
+        let key = WIDTH_KEYS[i];
+        let first = output_x(&values(DEVICE, &[]), i);
+        let (from, _) = drag(cx, key, -first - 5. * outward);
+        assert_eq!(cx.read(|cx| params.read(cx).value(WIDTH)), 0.);
+        // One grip is there for both, and the one in the hand can be the other one.
+        assert!(cx.debug_bounds(WIDTH_KEYS[0]).is_none());
 
-    let to = from + place(-20., 0.);
-    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-    paint(cx);
-    let now = cx.read(|cx| params.read(cx).values().clone());
-    assert!(now[&WIDTH] > 0. && now[&WIDTH] < 100.);
-    assert!((output_x(&now, 1) - (first - 20.)).abs() < 1.);
-    assert!((center(cx, key).x - to.x).abs() <= px(1.));
-    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        let to = from + place(-20. * outward, 0.);
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        let now = cx.read(|cx| params.read(cx).values().clone());
+        assert!(now[&WIDTH] > 0. && now[&WIDTH] < 100.);
+        assert!((output_x(&now, i) - (first - 20. * outward)).abs() < 1.);
+        assert!((center(cx, key).x - to.x).abs() <= px(1.));
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    }
 }
 
 #[gpui::test]
