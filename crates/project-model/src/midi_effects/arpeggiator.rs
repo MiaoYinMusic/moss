@@ -132,6 +132,15 @@ impl Lines {
         2 * (length / self.pair) + i64::from(rest > 0) + i64::from(rest > self.second)
     }
 
+    /// The number of the first line on the page around `place`, which has room for `count` lines.
+    fn page_number(&self, place: Ticks, steps: i64, count: i64) -> i64 {
+        if self.count() <= count {
+            return 0;
+        }
+        let (_, number) = self.before(place);
+        number - number.rem_euclid(page_size(steps, count))
+    }
+
     /// The last line at or before `tick`, and its number.
     fn before(&self, tick: Ticks) -> (Ticks, i64) {
         let n = (tick - self.origin).div_euclid(self.pair);
@@ -156,6 +165,11 @@ impl Lines {
             (self.end, 0)
         }
     }
+}
+
+/// Whole rounds of the pattern, as many as there is room for.
+fn page_size(steps: i64, count: i64) -> i64 {
+    (count / steps).max(1) * steps
 }
 
 impl MidiChain {
@@ -236,26 +250,28 @@ impl MidiChain {
     /// page begins with the pattern and the next ones after whole rounds of Steps, so a step
     /// stays in its column. With Restart at Chord the pattern begins with the `chord` that came
     /// at this time, if there is one. `None` if its first effect is no arpeggiator.
-    pub fn page_at(&self, place: Ticks, chord: Option<Ticks>, count: usize) -> Option<Ticks> {
+    pub fn page_at(&self, place: Ticks, chord: Option<Ticks>, count: usize) -> Option<MidiPage> {
         let s = self.stages.first().filter(|stage| stage.is_arp())?;
         let steps = i64::from(s.value(arp::STEPS, place));
         let count = count as i64;
-        let page = (count / steps).max(1) * steps;
         let chord = chord.filter(|_| s.value(arp::RESTART, place) == arp::CHORD);
         let Some(chord) = chord else {
             let lines = self.lines(0, place, place);
-            let (_, number) = lines.before(place);
-            let is_whole = lines.count() <= count;
-            let number = if is_whole {
-                0
-            } else {
-                number - number.rem_euclid(page)
-            };
-            return Some(lines.at(number));
+            let number = lines.page_number(place, steps, count);
+            let from = lines.at(number);
+            // Without a chord, one sees the pattern as the next one would begin it.
+            let is_waiting = s.value(arp::RESTART, place) == arp::CHORD;
+            let number = if is_waiting { 0 } else { number };
+            return Some(MidiPage { from, number });
         };
 
-        let (mut begin, mut number) = self.first_strike(chord);
+        let page = page_size(steps, count);
+        let (begin, mut number) = self.first_strike(chord);
         let place = place.max(begin);
+        let mut shown = MidiPage {
+            from: begin,
+            number: 0,
+        };
         let (mut from, mut counted) = (begin, 0);
         // The player counts on behind a bar line, where the lines begin anew.
         loop {
@@ -263,10 +279,13 @@ impl MidiChain {
             let last = lines.before(place.min(lines.end - 1)).1;
             let first = (counted + last - number) / page * page;
             if first >= counted {
-                begin = lines.at(number + first - counted);
+                shown = MidiPage {
+                    from: lines.at(number + first - counted),
+                    number: first,
+                };
             }
             if place < lines.end {
-                return Some(begin);
+                return Some(shown);
             }
             counted += last - number + 1;
             (from, number) = (lines.end, 0);
@@ -281,19 +300,30 @@ impl MidiChain {
         self.line_from(0, chord - caught.min(pair / 8))
     }
 
-    /// Which step of this lane plays on each of so many lines, from the place on where the
-    /// pattern around `place` begins. It is as if somebody had drawn in this lane, because a long
-    /// lane moves the place where the pattern begins anew. `None` as in [`Self::page_at`].
-    pub fn steps_of(&self, lane: StepLane, place: Ticks, count: usize) -> Option<Vec<usize>> {
+    /// Which step of this lane plays on each line of the page. It is as if somebody had drawn in
+    /// this lane, because a long lane moves the place where the pattern begins anew. `None` as in
+    /// [`Self::page_at`].
+    pub fn steps_of(&self, lane: StepLane, page: MidiPage, count: usize) -> Option<Vec<usize>> {
         let s = self.stages.first().filter(|stage| stage.is_arp())?;
-        let length = s.lane_length(lane, place);
-        let whole = match s.value(arp::RESTART, place) {
-            arp::CHORD => i64::MAX,
-            _ => self.lines_for(0, place, place, length).count(),
-        };
-        let step = |line| (line % whole % length) as usize;
+        let length = s.lane_length(lane, page.from);
+        if s.value(arp::RESTART, page.from) == arp::CHORD {
+            let step = |line: i64| (page.number + line).rem_euclid(length) as usize;
+            return Some((0..count as i64).map(step).collect());
+        }
+        let lines = self.lines_for(0, page.from, page.from, length);
+        let steps = i64::from(s.value(arp::STEPS, page.from));
+        let number = lines.page_number(page.from, steps, count as i64);
+        let whole = lines.count();
+        let step = |line: i64| ((number + line).rem_euclid(whole) % length) as usize;
         Some((0..count as i64).map(step).collect())
     }
+}
+
+/// Where a page begins, and how many lines the player has counted there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MidiPage {
+    pub from: Ticks,
+    pub number: i64,
 }
 
 /// Where the steps of an arpeggiator begin.

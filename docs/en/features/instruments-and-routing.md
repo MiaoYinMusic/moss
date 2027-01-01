@@ -190,7 +190,7 @@ The upper half shows the notes that come out, the lower half the steps that make
 
 ### Build a chord in the Chord
 
-Choose a key on the upper keyboard, then click keys on the lower one to build what it plays. A green key sounds. Click it again to take its voice away. There are up to six voices, each at most two octaves from the key. With Close and Bass or Open and Bass the lowest note is added by Voicing, so it has no voice to take away.
+Choose a key on the upper keyboard, then click keys on the lower one to build what it plays. A green key sounds. Click it again to take its voice away. There are up to six voices, each at most two octaves from the key. With Close and Bass or Open and Bass the lowest note is added by Voicing, so it has no voice to take away. Each click is one step to undo.
 
 On the right you see the same notes in time. Pull the last note to set Strum, and the grip beside the highest one to set Velocity Tilt.
 

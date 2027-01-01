@@ -142,17 +142,22 @@ pub(super) type Move = (usize, Option<u8>);
 /// that Voicing adds, which is no voice.
 pub(super) fn click(numbers: Numbers, stroke: &Stroke, key: u8) -> Result<Option<Move>, Refused> {
     let pitch = i32::from(key);
+    let sounds = stroke.has(key);
+    let has_bass = numbers.get(VOICING).round() >= CLOSE_AND_BASS;
+    let lowest = parameter(LOWEST).clamp(numbers.get(LOWEST).round());
+    // Only the added bass can sound below the player's Lowest Note.
+    if sounds && has_bass && f64::from(key) < lowest {
+        return Ok(None);
+    }
     let voices = numbers.voices(stroke.key);
     let first = |is_it: &dyn Fn(i32) -> bool| voices.iter().position(|v| v.is_some_and(is_it));
     if let Some(voice) = first(&|voice| voice == pitch) {
         return Ok(Some((voice, None)));
     }
-    if stroke.has(key) {
+    if sounds {
         // Voicing has brought a voice here from another octave.
-        let has_bass = numbers.get(VOICING) >= CLOSE_AND_BASS;
-        let is_bass = has_bass && f64::from(key) < numbers.get(LOWEST);
         let voice = first(&|voice| (voice - pitch) % 12 == 0);
-        return Ok(voice.filter(|_| !is_bass).map(|voice| (voice, None)));
+        return Ok(voice.map(|voice| (voice, None)));
     }
     let free = voices.iter().position(Option::is_none);
     let free = free.ok_or(Refused::SixVoices)?;
@@ -206,6 +211,24 @@ mod tests {
         assert_eq!(clicked(&close, 60, 55), Ok(Some((2, None))));
         // Voice 3 is set to G3, where nothing sounds now, and a click there finds it too.
         assert_eq!(clicked(&close, 60, 67), Ok(Some((2, None))));
+    }
+
+    #[test]
+    fn a_sounding_bass_never_takes_away_a_voice_set_to_its_pitch() {
+        for voicing in [CLOSE_AND_BASS, 4.] {
+            let own = [(VOICING, voicing), (LOWEST, 72.)];
+            let sounds = Stroke::of(Numbers(&set(&own)), 60);
+            assert!(sounds.has(60));
+            assert_eq!(clicked(&own, 60, 60), Ok(None));
+            assert!(!sounds.has(64));
+            assert_eq!(clicked(&own, 60, 64), Ok(Some((1, None))));
+
+            // The player limits Lowest Note to 24, so the bass sounds even at the given limit.
+            let low = [(VOICING, voicing), (LOWEST, 12.)];
+            assert!(Stroke::of(Numbers(&set(&low)), 12).has(12));
+            assert_eq!(clicked(&low, 12, 12), Ok(None));
+            assert_eq!(clicked(&low, 24, 24), Ok(Some((0, None))));
+        }
     }
 
     #[test]

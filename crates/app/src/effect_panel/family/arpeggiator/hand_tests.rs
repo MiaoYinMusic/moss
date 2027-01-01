@@ -51,6 +51,16 @@ impl Hands<'_> {
         let kinds = self.lane(StepLane::Kind, count).into_iter();
         kinds.map(|kind| letters[kind as usize]).collect()
     }
+
+    fn focus_pattern(&mut self) {
+        let Self { panel, cx, .. } = self;
+        cx.update(|w, cx| {
+            let params = panel.read(cx).parameters.clone();
+            let focus = params.read(cx).stop_focus(pattern::PATTERN, cx);
+            focus.focus(w, cx);
+        });
+        self.settle();
+    }
 }
 
 const VELOCITY: StepLane = StepLane::Velocity;
@@ -118,6 +128,22 @@ fn a_fast_stroke_leaves_no_step_out(cx: &mut TestAppContext) {
     };
     hands.desk.rig.edit(|e| e.set_midi_steps(&steps)).unwrap();
     assert_eq!(notes(&hands), drawn);
+}
+
+#[gpui::test]
+fn a_stroke_writes_the_step_that_sounds_on_the_second_page(cx: &mut TestAppContext) {
+    let mut own = drawn(VELOCITY, &[100, 90, 80, 70, 60]);
+    own.extend([(RESTART, SONG), (VELOCITY_STEPS, 5.)]);
+    let mut hands = hands(cx, &own);
+    hands.desk.run();
+    hands.desk.rig.play_from(TICKS_PER_WHOLE);
+    hands.settle();
+    let now = hands.own(|own| own.now).unwrap();
+    assert_eq!((now.column, now.step), (0, 0));
+    let at = hands.place(VELOCITY, now.column, 120);
+    hands.down(at, Modifiers::none());
+    hands.up(at);
+    assert_eq!(hands.lane(VELOCITY, 5), [100, 120, 80, 70, 60]);
 }
 
 #[gpui::test]
@@ -326,18 +352,31 @@ fn the_bracket_runs_to_32_while_16_columns_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_keys_add_history_only_when_the_step_changes(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &drawn(VELOCITY, &[90, 100]));
+    hands.focus_pattern();
+    let before = hands.history();
+
+    hands.press("enter");
+    assert!(hands.cx.debug_bounds("text-field").is_some());
+    hands.cx.simulate_keystrokes("enter");
+    hands.settle();
+    assert_eq!(hands.history(), before);
+    hands.press("right");
+    hands.press("delete");
+    assert_eq!(hands.history(), before);
+
+    hands.press("up");
+    assert_eq!(hands.lane(VELOCITY, 2), [90, 101]);
+    assert_eq!(hands.history(), before + 1);
+    hands.undo(UndoScope::Edits);
+    assert_eq!(hands.lane(VELOCITY, 2), [90, 100]);
+}
+
+#[gpui::test]
 fn the_keys_change_one_step_after_the_other(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &[]);
-    let focus = |hands: &mut Hands| {
-        let Hands { panel, cx, .. } = hands;
-        cx.update(|w, cx| {
-            let params = panel.read(cx).parameters.clone();
-            let focus = params.read(cx).stop_focus(pattern::PATTERN, cx);
-            focus.focus(w, cx);
-        });
-        hands.settle();
-    };
-    focus(&mut hands);
+    hands.focus_pattern();
     let before = hands.history();
     for name in [
         "right", "up", "up", "right", "pagedown", "left", "left", "left", "down",
@@ -364,7 +403,7 @@ fn the_keys_change_one_step_after_the_other(cx: &mut TestAppContext) {
 
     // The kinds go up and down as they are drawn, and Return opens their menu.
     hands.choose(StepLane::Kind);
-    focus(&mut hands);
+    hands.focus_pattern();
     hands.press("up");
     assert_eq!(hands.kinds(2), "Cx");
     hands.press("down");

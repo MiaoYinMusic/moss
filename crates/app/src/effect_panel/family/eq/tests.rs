@@ -278,6 +278,20 @@ fn each_slope_button_writes_its_own_number(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_lit_slope_is_grey_while_the_eq_is_off(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let green = gpui::Background::from(theme::accent_soft());
+    for bypassed in [false, true] {
+        let mut data = cx.read(|cx| panel.read(cx).data.clone());
+        (data.values, data.bypassed) = (CUTS.into(), bypassed);
+        panels.update(cx, |p, cx| p.set_data(vec![data], cx));
+        paint(cx);
+        let quads = cx.update(|w, _| w.painted_quads());
+        assert_ne!(quads.iter().any(|quad| quad.background == green), bypassed);
+    }
+}
+
+#[gpui::test]
 fn the_power_in_the_card_and_the_one_in_the_strip_are_one_number(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);
     let mut events = cx.events(&panels);

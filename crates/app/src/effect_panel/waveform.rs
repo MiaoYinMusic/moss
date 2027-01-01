@@ -377,6 +377,22 @@ impl Panel {
         cx.notify();
     }
 
+    pub(in crate::effect_panel) fn has_sample_drag(&self) -> bool {
+        self.selection.trim.is_some() || self.slice_dragging()
+    }
+
+    pub(in crate::effect_panel) fn give_up_sample_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.slice_dragging() {
+            self.cancel_slice(cx);
+        } else if let Some(trim) = self.selection.trim.take() {
+            self.selection.wave.change(|v| v.pan(trim.first));
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     fn time_field(&self, view: &ZoneView, z: Zone, i: usize, cx: &Context<Self>) -> Div {
         let (title, n) = [
             (t!("Start"), z.start),
@@ -486,16 +502,8 @@ impl Panel {
         let mut root = area(0., 42., 898., 277.)
             .track_focus(focus)
             .on_key_down(cx.listener(|p, e: &gpui::KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && p.slice_dragging() {
-                    p.cancel_slice(cx);
+                if e.keystroke.key == "escape" && p.give_up_sample_drag(cx) {
                     cx.stop_propagation();
-                    cx.notify();
-                } else if e.keystroke.key == "escape"
-                    && let Some(trim) = p.selection.trim.take()
-                {
-                    p.selection.wave.change(|v| v.pan(trim.first));
-                    cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|p, _: &ZoomIn, w, cx| {

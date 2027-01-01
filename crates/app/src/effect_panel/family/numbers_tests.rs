@@ -3,7 +3,7 @@
 
 use super::own::{Own, Turned};
 use super::*;
-use crate::effect_panel::tests::{center, name_in_focus};
+use crate::effect_panel::tests::{center, double, name_in_focus};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::{Picture, Wants};
 use moss_effects::{Kind, Unit};
@@ -83,6 +83,15 @@ static CHORD: Family = Family {
             let stored = |id| shown.data.values.get(&(from + id - 1)).copied();
             VOICES.map(|id| (id, stored(id).unwrap_or(OFF))).into()
         },
+        about: |shown| {
+            let from = chord_start(chosen(shown.open));
+            shown
+                .data
+                .values
+                .range(from..from + 6)
+                .map(|(_, &pitch)| pitch)
+                .collect()
+        },
         turn: |numbers, shown| {
             let key = chosen(shown.open);
             let voices = numbers.values().filter(|&&key| key != OFF);
@@ -108,6 +117,7 @@ static TRANSPOSER: Family = Family {
             let at = if more == 0. { plain } else { more - 3. };
             [(MENU, at)].into()
         },
+        about: |_| Vec::new(),
         turn: |numbers, _| {
             let to = numbers[&MENU];
             let knobs = if to < 2. { [to, 0.] } else { [0., to + 3.] };
@@ -271,6 +281,21 @@ fn a_device_that_is_gone_gets_nothing_of_an_own_number(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_changed_chord_closes_its_field_and_shows_its_new_voice(cx: &mut TestAppContext) {
+    let song = data(MidiEffect::Chord, &stored(60, &[60, 64]));
+    let (panels, cx) = open(cx, song, &CHORD);
+    double(cx, "knob-2");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("field-2").is_some());
+
+    let song = data(MidiEffect::Chord, &stored(60, &[60, 69]));
+    panels.update(cx, |panels, cx| panels.set_data(vec![song], cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("field-2").is_none());
+    assert_eq!(numbers(cx, &panels)[&2], 69.);
+}
+
+#[gpui::test]
 fn a_menu_that_stands_for_two_knobs_turns_both_in_one_step(cx: &mut TestAppContext) {
     let song = data(MidiEffect::Transposer, &[(3021, 0.), (4289, 5.)]);
     let (panels, cx) = open(cx, song, &TRANSPOSER);
@@ -313,6 +338,7 @@ static SAMPLE: Family = Family {
             let fade = zone.crossfade as f64;
             [(1, fade), (2, f64::from(u8::from(zone.reverse)))].into()
         },
+        about: |_| Vec::new(),
         turn: |numbers, shown| {
             let ZoneView { id, mut zone, .. } = shown.data.zones[0];
             let reverse = numbers[&2] != 0.;

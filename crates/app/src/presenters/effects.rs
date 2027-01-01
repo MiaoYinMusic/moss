@@ -330,6 +330,7 @@ impl Effects {
             | PanelEvent::NamePreset { .. }
             | PanelEvent::SavePreset { .. }
             | PanelEvent::ChangePad { .. }
+            | PanelEvent::ChangeVoice { .. }
             | PanelEvent::LoadPreset { .. }
             | PanelEvent::Preset(..)
             | PanelEvent::Chord(..)
@@ -371,6 +372,9 @@ impl Effects {
         match *event {
             PanelEvent::Chord(slot, key, ref notes) => {
                 session.set_midi_chord(SlotId::from_raw(slot), key, notes)
+            }
+            PanelEvent::ChangeVoice { slot, voice } => {
+                session.change_chord_voice(SlotId::from_raw(slot), voice)
             }
             PanelEvent::Draw {
                 ref steps,

@@ -321,6 +321,10 @@ fn slopes(params: &Parameters, id: u16) -> Div {
     let tabs = params.each_item(grid, id, |label, lit| {
         let number = label.split_once(' ').map_or(label, |(number, _)| number);
         button(number, lit)
+            .when(lit && params.is_off(), |face| {
+                let background = gpui::rgb(look::lit_field(false));
+                face.bg(background).text_color(look::signal(false, 0))
+            })
             .relative()
             .size(px(26.))
             .flex_none()

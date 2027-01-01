@@ -2,7 +2,9 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, TimeSignature};
+use moss_project_model::{
+    FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, SlotId, TimeSignature, UndoScope,
+};
 use moss_project_session::instrument_presets::load;
 use moss_project_session::{Effect, FactoryDevice, Instrument, built_in_parameters};
 
@@ -61,6 +63,16 @@ impl Rig<'_> {
         slot
     }
 
+    fn open_midi_effect(&mut self, track: TrackId, effect: MidiEffect) -> SlotId {
+        let slot = self.document.update(self.cx, |w, cx| {
+            w.with_session(cx, |s| s.insert_midi_effect(track, effect, None).unwrap())
+        });
+        self.shell
+            .update(self.cx, |shell, cx| shell.open_plugin(slot, cx));
+        self.frames();
+        slot
+    }
+
     pub(super) fn press_all(&mut self, keys: &[&'static str]) {
         for key in keys {
             self.press(key, false);
@@ -94,6 +106,101 @@ impl Rig<'_> {
         assert!(!self.is_playing());
         self.document
             .update(self.cx, |w, _| w.session_mut().seek(song.3 as Ticks));
+    }
+}
+
+#[gpui::test]
+fn undo_and_redo_give_up_a_device_pull_before_changing_the_song(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    let slot = r.open_midi_effect(track, MidiEffect::Chord);
+    let track_name = |r: &mut Rig| r.project(|p| p.track(track).unwrap().name.clone());
+    let original = track_name(&mut r);
+    let tilt = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().setting(slot, 4258))
+    };
+    let press = |r: &mut Rig, key| {
+        r.press(key, false);
+        r.tick();
+        r.frames();
+    };
+    r.edit(|e| e.rename_track(track, "Lead").unwrap());
+    r.edit(|e| e.rename_track(track, "Solo").unwrap());
+    press(&mut r, "cmd-z");
+    assert_eq!(track_name(&mut r), "Lead");
+
+    for (control, key, name) in [
+        ("knob-4258", "cmd-z", "Lead"),
+        ("tilt", "cmd-z", "Lead"),
+        ("tilt", "cmd-shift-z", "Solo"),
+    ] {
+        let before = tilt(&r);
+        let from = r.center(control);
+        let to = from - point(px(0.), px(20.));
+        r.drag_moves(from, to, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_ne!(tilt(&r), before, "{control}");
+        press(&mut r, key);
+        assert_eq!(tilt(&r), before, "{control}");
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert_eq!(tilt(&r), before, "{control}");
+        assert_eq!(track_name(&mut r), name);
+    }
+
+    press(&mut r, "cmd-z");
+    assert_eq!(track_name(&mut r), "Lead");
+    press(&mut r, "cmd-z");
+    assert_eq!(track_name(&mut r), original);
+}
+
+#[gpui::test]
+fn undo_gives_up_an_arpeggiator_stroke_and_keeps_the_older_edit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    let slot = r.open_midi_effect(track, MidiEffect::Arpeggiator);
+    let before = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    let fields = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().midi_fields(slot))
+    };
+    let old_fields = fields(&r);
+    r.edit(|e| e.rename_track(track, "Lead").unwrap());
+    r.frames();
+
+    let lane = r.cx.debug_bounds("lane").unwrap();
+    let from = lane.origin + point(px(24.), px(15.));
+    let to = from + point(px(140.), px(10.));
+    for has_older_edit in [true, false] {
+        r.drag_moves(from, to, Modifiers::none());
+        r.tick();
+        r.frames();
+        assert!(r.is_shown("step-in-hand"));
+        assert_ne!(fields(&r), old_fields);
+        r.press("cmd-z", false);
+        r.tick();
+        r.frames();
+        assert!(!r.is_shown("step-in-hand"));
+        assert_eq!(fields(&r), old_fields);
+
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        r.tick();
+        assert_eq!(r.project(|p| p.slot(slot).unwrap().knobs.clone()), before);
+        assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Lead");
+        r.cx.read(|cx| {
+            let editor = r.document.read(cx).session().editor();
+            let expected = has_older_edit.then_some("Rename Track");
+            assert_eq!(editor.undo_label(UndoScope::Edits), expected);
+        });
+        if has_older_edit {
+            r.edit(|e| {
+                while e.undo_label(UndoScope::Edits).is_some() {
+                    e.skip_undo(UndoScope::Edits);
+                }
+            });
+            r.frames();
+        }
     }
 }
 
