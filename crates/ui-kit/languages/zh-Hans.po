@@ -8678,8 +8678,8 @@ msgstr "其他人正在播放。下次播放时你会加入。"
 msgid "The others hear you. Click to switch your microphone off"
 msgstr "其他人能听到你。点按可关闭麦克风"
 
-msgid "The others keep their copies. Without yours, their changes no longer come together."
-msgstr "其他人的副本还在，但没有你这份副本，他们的更改就不能再合并到一起了。"
+msgid "The others keep their copies. Moss keeps its shared copy too."
+msgstr "其他人的副本会保留，Moss 也会保留共享的副本。"
 
 msgid "The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
 msgstr "峰值被削掉了。请将 Stereo Out 调低这么多，然后重新并轨。"

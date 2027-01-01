@@ -770,9 +770,7 @@ fn detail_before_trash(others: Option<Others>) -> String {
     let recordings =
         t!("All its recordings go with it. Until you empty the Trash, you can put it back.");
     let copies = others.filter(|it| !it.is_alone).map(|it| match () {
-        () if it.is_host => t!(
-            "The others keep their copies. Without yours, their changes no longer come together."
-        ),
+        () if it.is_host => t!("The others keep their copies. Moss keeps its shared copy too."),
         () if it.on_server => {
             t!("The copies of the others and the one on the server stay as they are.")
         }
@@ -1572,11 +1570,21 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
     let title = title_with(program.name(), &song_title(&session));
     let saved =
         SavedWindow::read(session.window_state()).map(|w| w.with_extra(session.window_extra()));
-    let bounds = saved.as_ref().and_then(|saved| saved.bounds);
+    let placement = saved.as_ref().and_then(|saved| {
+        let bounds = saved.bounds?;
+        let displays = cx
+            .displays()
+            .into_iter()
+            .map(|d| (d.id(), d.bounds(), d.visible_bounds()));
+        place(bounds, displays, &interface_size::of(cx))
+    });
+    let (window_bounds, display_id) = match placement {
+        Some((bounds, display)) => (bounds, Some(display)),
+        None => (interface_size::centered(WINDOW, cx), None),
+    };
     let options = WindowOptions {
-        window_bounds: bounds
-            .and_then(|bounds| place(bounds, cx))
-            .or_else(|| Some(interface_size::centered(WINDOW, cx))),
+        window_bounds: Some(window_bounds),
+        display_id,
         titlebar: Some(title_bar(title, window_buttons(BUTTONS, cx))),
         // Otherwise macOS 27 waits for a second click before it passes one on.
         app_owns_titlebar_drag: true,
@@ -1680,21 +1688,25 @@ pub(crate) fn title_bar(title: String, buttons: Point<Pixels>) -> TitlebarOption
 
 /// Where the window was, unless that display is gone. It is remembered in points of the system, so
 /// that it has the same place when the interface has another size.
-fn place([x, y, width, height]: [f32; 4], cx: &App) -> Option<WindowBounds> {
+fn place<D>(
+    [x, y, width, height]: [f32; 4],
+    displays: impl IntoIterator<Item = (D, Bounds<Pixels>, Bounds<Pixels>)>,
+    factor: &InterfaceSize,
+) -> Option<(WindowBounds, D)> {
     let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
     let title = point(bounds.center().x, bounds.top() + px(10.0));
-    let displays = cx.displays();
-    let display = displays.iter().find(|d| d.bounds().contains(&title))?;
-    let factor = interface_size::of(cx);
+    let (display, _, visible) = displays
+        .into_iter()
+        .find(|(_, bounds, _)| bounds.contains(&title))?;
     let mut bounds = bounds.map(|v| factor.to_moss(v));
     let needed = bounds.size.max(&MIN_WINDOW);
     if factor.factor() > 1.0 && needed != bounds.size {
         // It is from a time when everything needed less room.
-        let screen = display.visible_bounds().map(|v| factor.to_moss(v));
+        let screen = visible.map(|v| factor.to_moss(v));
         let last = screen.bottom_right() - point(needed.width, needed.height);
         bounds = Bounds::new(bounds.origin.min(&last).max(&screen.origin), needed);
     }
-    Some(WindowBounds::Windowed(bounds))
+    Some((WindowBounds::Windowed(bounds), display))
 }
 
 /// File > Close, and the red button. Shows the start window instead.
@@ -2256,7 +2268,12 @@ mod tests {
         choose_size(150, cx);
         cx.update(|cx| {
             let place = |bounds, cx: &App| {
-                let bounds = place(bounds, cx).unwrap().get_bounds();
+                let displays = cx
+                    .displays()
+                    .into_iter()
+                    .map(|d| (d.id(), d.bounds(), d.visible_bounds()));
+                let (bounds, _) = place(bounds, displays, &interface_size::of(cx)).unwrap();
+                let bounds = bounds.get_bounds();
                 let (at, size) = (bounds.origin, bounds.size);
                 [at.x, at.y, size.width, size.height].map(f32::from)
             };
@@ -2375,6 +2392,36 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(open_project_name(cx).as_deref(), Some("One"));
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[test]
+    fn a_project_returns_to_the_display_with_its_title_bar() {
+        let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let factor = InterfaceSize::default();
+        for (x, y) in [(1920.0, 0.0), (-1920.0, 0.0), (0.0, -1080.0)] {
+            let secondary = Bounds::new(point(px(x), px(y)), primary.size);
+            let saved = [x + 160.0, y + 90.0, 1440.0, 860.0];
+            let displays = [(1, primary, primary), (2, secondary, secondary)];
+            let (bounds, display) = place(saved, displays, &factor).unwrap();
+            assert_eq!(display, 2);
+            let Bounds { origin, size } = bounds.get_bounds();
+            assert_eq!(
+                [origin.x, origin.y, size.width, size.height].map(f32::from),
+                saved
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_uses_default_placement_when_its_title_bar_is_offscreen() {
+        let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let displays = [(1, primary, primary)];
+        let factor = InterfaceSize::default();
+        for saved in [[2080.0, 90.0, 1440.0, 860.0], [160.0, -20.0, 1440.0, 860.0]] {
+            assert!(place(saved, displays, &factor).is_none());
+        }
+        let (_, display) = place([160.0, 90.0, 1440.0, 860.0], displays, &factor).unwrap();
+        assert_eq!(display, 1);
     }
 
     #[gpui::test]
@@ -6298,10 +6345,8 @@ mod tests {
         rig.close();
         let unknown =
             "Moss cannot tell whether the others have all changes and files of this copy.";
-        let rest = format!(
-            "{RECORDINGS}\n\nThe others keep their copies. Without yours, their changes no longer \
-             come together."
-        );
+        let rest =
+            format!("{RECORDINGS}\n\nThe others keep their copies. Moss keeps its shared copy too.");
         assert_eq!(ask(&rig, cx), format!("{unknown}\n\n{rest}"));
 
         // Something new is there when the answer comes, so the question comes again.
@@ -6327,8 +6372,9 @@ mod tests {
         cx.simulate_prompt_answer("Move to Trash");
         cx.run_until_parked();
         assert_eq!(copies(cx), 0);
-        let in_trash = rig.folder().join("Trash/Song.moss/unfinished/take.caf");
-        assert!(in_trash.is_file());
+        let in_trash = rig.folder().join("Trash/Song.moss");
+        assert!(in_trash.join("unfinished/take.caf").is_file());
+        assert!(Session::others(&in_trash, rig.profile.folder()).unwrap().is_host);
     }
 
     #[gpui::test]
