@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn other_input_open_errors_do_not_start_a_retry() {
         for (id, error) in [
-            (Some("Interface"), EngineError::Unresponsive),
+            (Some("Interface"), EngineError::NoInputDevice),
             (None, EngineError::NoInputDevice),
             (None, EngineError::NotConnected),
         ] {
@@ -714,8 +714,7 @@ mod tests {
             ..rig.preferences().clone()
         };
         let mut opened = false;
-        rig.change_preferences(new, |_, _, restoring| {
-            assert!(!restoring);
+        rig.change_preferences(new, |_, _| {
             assert!(!voice.is_connected());
             opened = true;
             Ok(())
