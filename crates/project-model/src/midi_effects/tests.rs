@@ -1625,6 +1625,17 @@ fn touch_says_what_the_player_does() {
 }
 
 #[test]
+fn a_chain_with_other_knobs_keeps_the_luck_of_its_place() {
+    let knobs: BTreeMap<u16, f64> = [(3050, 24.), (3051, 90.)].into();
+    let of = |ordinal| chain(vec![Stage::new(Randomizer, knobs.clone(), vec![], ordinal)]);
+    let other = Stage::new(Randomizer, BTreeMap::new(), vec![], 1);
+    let other = chain(vec![other]).with_knobs(&knobs);
+    assert!(other == of(1) && other != of(0));
+    let plays = |chain: MidiChain| chain.plays(&[note(0, Q, 60, 64)], Q);
+    assert_ne!(plays(other), plays(of(0)));
+}
+
+#[test]
 fn an_echo_row_ends_where_the_player_ends() {
     let presets = 0..NoteRepeater.presets().len();
     let of = |i| NoteRepeater.preset(i).unwrap().into_iter().collect();

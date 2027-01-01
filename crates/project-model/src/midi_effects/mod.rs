@@ -710,6 +710,16 @@ impl MidiChain {
         self.keys.at(at)
     }
 
+    /// The same where nothing moves by itself and these are the numbers of its first effect. The
+    /// luck of an effect depends on those before it in the rack, so a picture of an example asks
+    /// this and not [`Self::alone`].
+    pub fn with_knobs(mut self, knobs: &BTreeMap<u16, f64>) -> Self {
+        if let Some(stage) = self.stages.first_mut() {
+            *stage = Stage::new(stage.effect, knobs.clone(), Vec::new(), stage.ordinal);
+        }
+        self
+    }
+
     /// The same chain, but Chance leaves nothing out. So it strikes a key whenever the chain
     /// itself does, and more often. A note can end earlier, with the next strike of its key.
     pub fn letting_all(mut self) -> Self {
