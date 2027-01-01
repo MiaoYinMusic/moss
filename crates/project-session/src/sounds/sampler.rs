@@ -103,35 +103,17 @@ impl Session {
         zone: Zone,
         slicing: bool,
     ) -> Result<(), EditError> {
-        let Some((_, &old)) = editor.project().zone(id) else {
-            return Err(EditError::Impossible(
-                "Choose a sample that is still in the project.",
-            ));
+        let project = editor.project();
+        let zones = project.pulled(id, zone, slicing)?;
+        let label = match slicing && project.cuts(id, zone) {
+            true => "Move Slice",
+            false => "Edit Sample",
         };
-        let is_turn = (editor.project().sound(id)).is_some_and(|sound| sound.turn_of.is_some());
-        let is_cut = old.file == zone.file && (old.start, old.end) != (zone.start, zone.end);
-        if slicing && is_cut && !is_turn {
-            let set = editor.slice_set(id)?;
-            let i = set.iter().position(|s| s.0 == id).unwrap();
-            return editor.group("Move Slice", |e| {
-                if old.start != zone.start && i > 0 {
-                    let (other, mut left) = set[i - 1];
-                    left.end = zone.start;
-                    check_width(left)?;
-                    check_width(zone)?;
-                    e.change_zone(other, left)?;
-                }
-                if old.end != zone.end && i + 1 < set.len() {
-                    let (other, mut right) = set[i + 1];
-                    right.start = zone.end;
-                    check_width(right)?;
-                    check_width(zone)?;
-                    e.change_zone(other, right)?;
-                }
-                e.change_zone(id, zone)
-            });
-        }
-        editor.change_zone(id, zone)
+        editor.group(label, |e| {
+            zones
+                .into_iter()
+                .try_for_each(|(id, zone)| e.change_zone(id, zone))
+        })
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), SessionError> {
         self.core.editor.remove_zone(id)?;
@@ -482,15 +464,6 @@ pub(super) fn finish(
 }
 
 use moss_project_model::{MIN_SLICE, Project, SAMPLE_RATE};
-
-fn check_width(z: Zone) -> Result<(), EditError> {
-    if z.end.saturating_sub(z.start) < MIN_SLICE {
-        return Err(EditError::Impossible(
-            "Keep at least 1 ms on both sides of a slice border.",
-        ));
-    }
-    Ok(())
-}
 
 /// The tempo of each file that a region plays, in one pass.
 pub fn recorded_tempos(
