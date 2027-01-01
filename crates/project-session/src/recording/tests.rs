@@ -1459,6 +1459,14 @@ fn redo_brings_back_a_rename_and_then_a_refused_take() {
     assert_eq!(rig.project().performance(keys).notes.len(), 1);
 }
 
+/// The next Undo after that of a recording. A slow disk makes Moss ask for another try.
+fn undo_again(rig: &mut Rig) -> Result<String, EditError> {
+    (0..40)
+        .map(|_| rig.undo(UndoScope::Edits))
+        .find(|undone| !matches!(undone, Err(EditError::Impossible(why)) if *why == STILL_WRITING))
+        .expect("the recording is written")
+}
+
 /// A voice alone is not tried again, so the second Undo is the last that can say it.
 #[test]
 fn a_second_undo_leaves_the_step_before_a_refused_voice_alone() {
@@ -1477,7 +1485,7 @@ fn a_second_undo_leaves_the_step_before_a_refused_voice_alone() {
     mic.feed(&vec![0.2; heard.len() / 2], at);
     assert_eq!(rig.undo(scope).unwrap(), "Record");
 
-    let refused = rig.undo(scope).unwrap_err().to_string();
+    let refused = undo_again(&mut rig).unwrap_err().to_string();
     assert!(refused.contains("nothing more was undone"), "{refused}");
     assert_eq!(name(&rig), "Lead");
     assert_eq!(rig.interrupted_recordings().len(), 1);
@@ -1508,7 +1516,7 @@ fn a_preset_on_trial_leaves_undo_and_redo_of_a_recording_alone() {
 
     assert_eq!(rig.undo(scope).unwrap(), "Record");
     rig.try_preset(gain, Some(&quiet)).unwrap();
-    assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
+    assert_eq!(undo_again(&mut rig).unwrap(), "Rename Track");
     rig.tick();
     assert_eq!(
         (name(&rig), rig.project().clips().len()),
