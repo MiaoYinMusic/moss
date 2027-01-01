@@ -640,47 +640,27 @@ impl Timeline {
         cx.notify();
     }
 
+    // Never start on top of what was copied, or of another copy.
     pub(super) fn paste_start(
         &self,
         project: &Project,
         targets: &[ClipTarget],
-        at: Ticks,
-        copy_existing: bool,
-    ) -> Result<Ticks, EditError> {
-        // An open loop can stop at the new region, after its first pass.
-        let region_end = Clip::end_with_fixed_loop;
-        let mut taken = HashMap::new();
-        for ids in &self.pasted {
-            let Some(group_end) = clips(ids, project).map(region_end).max() else {
-                continue;
-            };
-            taken.extend(clips(ids, project).map(|clip| (clip.id, (region_end(clip), group_end))));
+        mut at: Ticks,
+    ) -> Ticks {
+        let taken: Vec<_> = self
+            .pasted
+            .iter()
+            .filter(|ids| clips(ids, project).any(|c| targets.iter().any(|t| t.track == c.track)))
+            .filter_map(|ids| {
+                clips(ids, project)
+                    .map(|c| c.start..c.end_with_fixed_loop())
+                    .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            })
+            .collect();
+        while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
+            at = range.end;
         }
-        let mut start = at;
-        loop {
-            let mut behind = None;
-            for (track, span) in self
-                .clipboard
-                .spans(project, targets, start - at, copy_existing)
-            {
-                if span.end > MAX_TIME {
-                    return Err(EditError::OutOfRange(
-                        n!("this is beyond the longest time that a project can have").0,
-                    ));
-                }
-                for other in Placed::between(project.placed_on(track), span.start, span.end) {
-                    if let Some(&(end, group_end)) = taken.get(&other.id)
-                        && end > span.start
-                    {
-                        behind = behind.max(Some(group_end));
-                    }
-                }
-            }
-            let Some(behind) = behind else {
-                return Ok(start);
-            };
-            start = behind;
-        }
+        at
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {

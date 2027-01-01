@@ -114,16 +114,8 @@ impl Timeline {
             self.complain(error, cx);
             return None;
         }
-        let copy_existing = if let Placement::Paste { at, targets, .. } = &mut placement {
-            let copy_existing = self.clipboard.can_copy_existing(w.project());
-            let start = match self.paste_start(w.project(), targets, *at, copy_existing) {
-                Ok(start) => start,
-                Err(error) => {
-                    self.complain(error, cx);
-                    return None;
-                }
-            };
-            let by = start - *at;
+        if let Placement::Paste { at, targets, .. } = &mut placement {
+            let by = self.paste_start(w.project(), targets, *at) - *at;
             if by != 0 {
                 *at += by;
                 targets.iter_mut().for_each(|t| t.start += by);
@@ -131,10 +123,7 @@ impl Timeline {
                 self.place(placement, cx);
                 return None;
             }
-            copy_existing
-        } else {
-            false
-        };
+        }
         let automation = match choice {
             MoveAutomation::Never => None,
             _ => placement.automation(w, &self.clipboard),
@@ -170,9 +159,8 @@ impl Timeline {
             Placement::Paste { targets, track, at } => {
                 let (ids, step) = self.document.update(cx, |w, cx| {
                     let before = w.session().editor().history_len();
-                    let (ids, skipped) = w.edit(cx, |e| {
-                        paste(e, &self.clipboard, &targets, copy_existing, with, &standing)
-                    })?;
+                    let (ids, skipped) =
+                        w.edit(cx, |e| paste(e, &self.clipboard, &targets, with, &standing))?;
                     w.select(Some(track), ids.clone(), cx);
                     left_behind(w, &targets, &skipped);
                     let editor = w.session().editor();
@@ -219,17 +207,14 @@ fn paste(
     editor: &mut Editor,
     clipboard: &Clipboard,
     targets: &[ClipTarget],
-    copy_existing: bool,
     with: bool,
     standing: &Standing,
 ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
     if !with {
-        return clipboard
-            .paste_at(editor, targets, copy_existing)
-            .map(|ids| (ids, vec![]));
+        return clipboard.paste_at(editor, targets).map(|ids| (ids, vec![]));
     }
     editor.group(n!("Paste Regions").0, |e| {
-        let ids = clipboard.paste_at(e, targets, copy_existing)?;
+        let ids = clipboard.paste_at(e, targets)?;
         let pairs: Vec<_> = targets
             .iter()
             .zip(&ids)
