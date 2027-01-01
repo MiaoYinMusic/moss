@@ -159,3 +159,101 @@ impl RenderOnce for OpenLight {
             .children(lights.into_iter().map(light))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::family::stand::open_window;
+    use crate::effect_panel::family::tests::{key, page_key};
+    use crate::effect_panel::tests::{click, name_in_focus};
+    use crate::effect_panel::{Face, Panels, drums::DRUMS};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use moss_project_session::Instrument;
+    use std::time::Duration;
+
+    fn open(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
+        let (panels, cx) = open_window(cx, Face::Instrument(Instrument::Drums), &DRUMS);
+        cx.update(|w, cx| {
+            cx.set_reduce_motion(false);
+            w.activate_window();
+        });
+        cx.run_until_parked();
+        (panels, cx)
+    }
+
+    /// Where the light is after this many milliseconds, and whether it needs another frame.
+    fn later(cx: &mut VisualTestContext, millis: u64) -> (Rect, usize) {
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        let wanted = cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        (cx.debug_bounds("page-light").unwrap(), wanted)
+    }
+
+    #[gpui::test]
+    fn the_light_behind_a_page_slides_once_and_then_rests(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        let [first, last] = ["View-0", "View-1"].map(|id| cx.debug_bounds(id).unwrap());
+        assert_eq!(
+            later(cx, 100),
+            (first, 0),
+            "it does not move when it appears"
+        );
+        click(cx, "View-1");
+        let mut places = vec![first.left()];
+        while let (light, 1..) = later(cx, 16) {
+            places.push(light.left());
+        }
+        assert!(places.is_sorted() && (15..30).contains(&places.len()));
+        assert!(places[5] > first.left() && places[5] < last.left());
+        assert_eq!(later(cx, 1000), (last, 0));
+    }
+
+    #[gpui::test]
+    fn with_reduce_motion_the_light_comes_and_goes_where_it_is(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let pages = ["View-0", "View-1"].map(|id| cx.debug_bounds(id).unwrap());
+        let mut way_to = |page: &'static str| {
+            click(cx, page);
+            let mut places = Vec::new();
+            loop {
+                let (light, wanted) = later(cx, 16);
+                places.push(pages.iter().position(|page| *page == light).unwrap());
+                if wanted == 0 {
+                    return places;
+                }
+            }
+        };
+        // Of two, the one of the last page is drawn above the other.
+        assert!(way_to("View-1").iter().all(|&page| page == 1));
+        let back = way_to("View-0");
+        assert!(back.starts_with(&[1]) && back.ends_with(&[0]), "{back:?}");
+    }
+
+    #[gpui::test]
+    fn left_and_right_go_round_the_pages_from_one_stop(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx);
+        for _ in 0..20 {
+            assert!(page_key(cx, &panels, &key("tab")));
+            if name_in_focus(cx) == "Pads" {
+                break;
+            }
+        }
+        assert_eq!(name_in_focus(cx), "Pads");
+        for (press, page) in [
+            ("right", "Mix"),
+            ("right", "Pads"),
+            ("left", "Mix"),
+            ("left", "Pads"),
+        ] {
+            cx.simulate_keystrokes(press);
+            assert_eq!(name_in_focus(cx), page, "{press}");
+        }
+        for press in ["alt-right", "shift-right"] {
+            cx.simulate_keystrokes(press);
+            assert_eq!(name_in_focus(cx), "Pads", "{press}");
+        }
+        assert!(page_key(cx, &panels, &key("tab")));
+        assert!(!matches!(name_in_focus(cx).as_str(), "Pads" | "Mix"));
+    }
+}

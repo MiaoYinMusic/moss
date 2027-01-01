@@ -324,7 +324,7 @@ fn open<'a>(
             device: Some(device),
             ..Sound::default()
         };
-        let mut data = preview::data(device, SLOT, sound);
+        let mut data = stand::data(device, SLOT, sound);
         data.values.extend(look.values.iter().copied());
         if let Some(more) = look.data {
             more(&mut data);
@@ -467,8 +467,7 @@ mod tests {
         stage: |_, _, _| div(),
         notes: |_| BTreeMap::new(),
         cards: |panel, _, cx| fields(panel, all(), cx),
-        live: || Box::new(preview::Still),
-        ..example::REVERB
+        ..stand::EMPTY
     };
 
     #[gpui::test]

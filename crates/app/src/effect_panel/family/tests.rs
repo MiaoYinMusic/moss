@@ -5,19 +5,11 @@ use crate::effect_panel::tests::{center, double, name_in_focus};
 use crate::presenters::support::Rig;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{Automated, SlotId, TrackKind};
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 fn setup<'a>(
     cx: &'a mut TestAppContext,
     slots: &[u128],
-) -> (Entity<Panels>, &'a mut VisualTestContext) {
-    setup_as(cx, slots, &example::REVERB)
-}
-
-fn setup_as<'a>(
-    cx: &'a mut TestAppContext,
-    slots: &[u128],
-    family: &'static Family,
 ) -> (Entity<Panels>, &'a mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut panels = Panels::default();
@@ -27,8 +19,8 @@ fn setup_as<'a>(
                 device: Some(device),
                 ..Sound::default()
             };
-            let data = preview::data(device, slot, sound);
-            panels.open_as(data, Some(family), cx);
+            let data = stand::data(device, slot, sound);
+            panels.open_as(data, Some(&reverb::REVERB), cx);
         }
         panels
     });
@@ -66,7 +58,7 @@ fn a_window_takes_the_largest_size_that_has_room() {
     assert_eq!(Layout::LARGE.extent(), size(px(900.), px(672.)));
     assert_eq!(Layout::LOW.extent(), size(px(900.), px(480.)));
     let open = Open::default();
-    let height = |room| preview::DRUMS.layout(open, px(room)).height;
+    let height = |room| drums::DRUMS.layout(open, px(room)).height;
     assert_eq!(
         [900., 672., 671., 480., 300.].map(height),
         [672., 672., 480., 480., 480.]
@@ -140,7 +132,7 @@ fn the_preset_and_stage_controls_share_the_width_set_by_the_layout() {
         (Layout::NARROW_PLAIN, 278.),
         (Layout::LARGE, 306.),
         (Layout::LOW, 306.),
-        ((preview::NARROW.sizes)(Open::default())[0], 228.),
+        ((dynamics::gain::GAIN.sizes)(Open::default())[0], 228.),
     ] {
         let (x, y, w, h) = layout.preset_row();
         assert_eq!((x, w, h), (24., width, 30.));
@@ -209,10 +201,14 @@ fn a_knob_turns_by_drag_and_opens_a_value_editor_on_double_click(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_tail_handle_turns_decay_and_size_together(cx: &mut TestAppContext) {
+fn the_low_decay_grip_turns_time_and_frequency_together(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, &[7]);
     let mut events = cx.events(&view);
-    drag(cx, "reverb-tail", point(px(25.), px(-12.)));
+    let from = cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        [13, 14].map(|id| panel.value(id, cx))
+    });
+    drag(cx, "low-decay", point(px(25.), px(-12.)));
     let PanelEvent::Turn {
         knobs,
         finished: false,
@@ -222,10 +218,10 @@ fn the_tail_handle_turns_decay_and_size_together(cx: &mut TestAppContext) {
         panic!("the drag must send a preview");
     };
     assert_eq!(knobs.len(), 2);
-    assert_eq!(knobs[0].0, 2);
-    assert!(knobs[0].1 > 2.4);
-    assert_eq!(knobs[1].0, 1);
-    assert!(knobs[1].1 > 100.);
+    assert_eq!(knobs[0].0, 13);
+    assert_ne!(knobs[0].1, from[0]);
+    assert_eq!(knobs[1].0, 14);
+    assert!(knobs[1].1 > from[1]);
     assert_eq!(
         events.try_recv().unwrap(),
         PanelEvent::Turn {
@@ -234,57 +230,6 @@ fn the_tail_handle_turns_decay_and_size_together(cx: &mut TestAppContext) {
             finished: true
         }
     );
-}
-
-#[gpui::test]
-fn a_level_change_reuses_the_decay_picture_and_a_knob_change_rebuilds_it(cx: &mut TestAppContext) {
-    let (view, cx) = setup(cx, &[7]);
-    let counts = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| {
-            w.draw(cx).clear(cx);
-            let live = view
-                .read(cx)
-                .get(7)
-                .unwrap()
-                .panel
-                .read(cx)
-                .family
-                .as_ref()
-                .map(|(_, live)| live)
-                .unwrap();
-            let kept = &live.read(cx).kept;
-            (kept.times_made(0), kept.times_made(1))
-        })
-    };
-    let before = counts(cx);
-    assert!(before.0 > 0);
-    let redraws = Rc::new(Cell::new(0));
-    cx.update(|_, cx| {
-        let live = view
-            .read(cx)
-            .get(7)
-            .unwrap()
-            .panel
-            .read(cx)
-            .family
-            .as_ref()
-            .map(|(_, live)| live.clone())
-            .unwrap();
-        let count = redraws.clone();
-        cx.observe(&live, move |_, _| count.set(count.get() + 1))
-            .detach();
-    });
-    view.update(cx, |p, cx| p.hear(7, &news(0.), cx));
-    cx.run_until_parked();
-    assert_eq!(redraws.get(), 0);
-    view.update(cx, |p, cx| p.hear(7, &news(0.5), cx));
-    assert_eq!(counts(cx), (before.0, before.1 + 1));
-    view.update(cx, |p, cx| p.set_values(7, &BTreeMap::from([(2, 3.)]), cx));
-    assert_eq!(counts(cx), (before.0 + 1, before.1 + 1));
-    view.update(cx, |p, cx| p.hear(7, &news(0.5), cx));
-    assert_eq!(counts(cx), (before.0 + 1, before.1 + 1));
-    cx.run_until_parked();
-    assert_eq!(redraws.get(), 2);
 }
 
 fn news(level: f32) -> News<'static> {
@@ -299,7 +244,7 @@ fn news(level: f32) -> News<'static> {
 }
 
 #[gpui::test]
-fn the_front_example_gets_every_meter_reading_and_two_behind_take_turns(cx: &mut TestAppContext) {
+fn the_front_window_gets_every_meter_reading_and_two_behind_take_turns(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, &[7, 8, 9]);
     for (behind, level) in [(8, 0.3), (7, 0.5), (8, 0.7), (7, 0.9)] {
         view.update(cx, |p, cx| {
@@ -354,16 +299,8 @@ fn the_title_drags_the_window_and_the_power_button_only_switches_it(cx: &mut Tes
 
 #[gpui::test]
 fn a_title_control_has_a_rule_and_keeps_the_panel_still_when_pressed(cx: &mut TestAppContext) {
-    const WITH_CONTROL: Family = Family {
-        title: |_, _, _| {
-            vec![(
-                (560., 5., 86., 24.),
-                div().size_full().debug_selector(|| "title-control".into()),
-            )]
-        },
-        ..example::REVERB
-    };
-    let (_, cx) = setup_as(cx, &[7], &WITH_CONTROL);
+    let device = Face::Fx(Effect::Compressor);
+    let (_, cx) = stand::open_window(cx, device, &dynamics::compressor::COMPRESSOR);
     cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 672.)));
     let start = cx.debug_bounds("effect-7").unwrap();
     let rule = cx.debug_bounds("title-rule").unwrap();
@@ -373,7 +310,7 @@ fn a_title_control_has_a_rule_and_keeps_the_panel_still_when_pressed(cx: &mut Te
     );
     assert_eq!(rule.size, size(px(1.), px(16.)));
     let offset = point(px(-30.), px(25.));
-    drag(cx, "title-control", offset);
+    drag(cx, "side-chain", offset);
     assert_eq!(cx.debug_bounds("effect-7"), Some(start));
     drag(cx, "title-7", offset);
     assert_eq!(
@@ -384,22 +321,22 @@ fn a_title_control_has_a_rule_and_keeps_the_panel_still_when_pressed(cx: &mut Te
 
 #[gpui::test]
 fn a_long_name_of_a_track_ends_before_the_first_control_in_the_title(cx: &mut TestAppContext) {
-    const WITH_CONTROLS: Family = Family {
-        title: |_, _, _| vec![((623., 5., 80., 24.), div()), ((500., 5., 80., 24.), div())],
-        ..preview::NARROW
-    };
-    let (view, cx) = setup_as(cx, &[7], &WITH_CONTROLS);
+    let device = Face::Fx(Effect::Compressor);
+    let (view, cx) = stand::open_window(cx, device, &dynamics::compressor::COMPRESSOR);
     let sound = Sound {
-        device: Some(Face::Fx(Effect::Reverb)),
+        device: Some(device),
         ..Sound::default()
     };
-    let mut data = preview::data(Face::Fx(Effect::Reverb), 7, sound);
-    data.track = "Ben’s double, second verse, take three, wider than in the chorus".into();
+    let mut data = stand::data(device, 7, sound);
+    data.track = "Ben’s double, second verse, take three, wider than in the chorus, but only \
+                  in the last four bars before the band comes back in"
+        .into();
     view.update(cx, |panels, cx| panels.set_data(vec![data], cx));
     cx.run_until_parked();
     let panel = cx.debug_bounds("effect-7").unwrap();
     let track = cx.debug_bounds("title-track").unwrap();
-    assert_eq!(track.right(), panel.left() + px(492.));
+    // The side-chain title control begins 259 points before the right edge.
+    assert_eq!(track.right(), panel.right() - px(259. + 8.));
 }
 
 /// The whole window of a song with the family window of one slot in front.
@@ -457,7 +394,7 @@ impl Whole {
             device: Some(device),
             ..Sound::default()
         };
-        let mut data = preview::data(device, slot.raw(), sound);
+        let mut data = stand::data(device, slot.raw(), sound);
         data.side_chain = side_chain.map(Into::into);
         let panels = cx.read(|cx| shell.read(cx).effects.panels.clone());
         panels.update(cx, |panels, cx| panels.open_as(data, Some(family), cx));
@@ -532,13 +469,13 @@ fn a_lost_mouse_release_does_not_turn_transpose_in_the_other_alternative(cx: &mu
 fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAppContext) {
     use crate::menus::Popup;
 
-    const FAMILY: Family = Family {
-        sizes: |_| &[Layout::EFFECT],
-        title: |panel, layout, cx| vec![panel.title_side_chain(layout, cx)],
-        ..preview::EMPTY
-    };
     let source = "Ben’s vocal bus with a name that does not fit in the title";
-    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Eq), &FAMILY, Some(source));
+    let (whole, cx) = Whole::open(
+        cx,
+        Face::Fx(Effect::Compressor),
+        &dynamics::compressor::COMPRESSOR,
+        Some(source),
+    );
     let id: &'static str = format!("effect-{}", whole.slot.raw()).leak();
     let start = cx.debug_bounds(id).unwrap();
     let button = cx.debug_bounds("side-chain").unwrap();
@@ -563,7 +500,7 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
 /// Its clock takes what is held to the session, from where the others hear of it.
 #[gpui::test]
 fn the_window_of_a_song_tells_what_is_held_in_it(cx: &mut TestAppContext) {
-    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Reverb), &example::REVERB, None);
+    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Reverb), &reverb::REVERB, None);
     let knob = cx.debug_bounds("knob-2").unwrap().center();
     cx.simulate_mouse_down(knob, MouseButton::Left, Modifiers::none());
     for _ in 0..3 {
@@ -581,7 +518,7 @@ fn the_window_of_a_song_tells_what_is_held_in_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tab_is_the_pedal_while_musical_typing_is_open(cx: &mut TestAppContext) {
-    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Reverb), &example::REVERB, None);
+    let (whole, cx) = Whole::open(cx, Face::Fx(Effect::Reverb), &reverb::REVERB, None);
     let params = cx.read(|cx| {
         let panels = whole.shell.read(cx).effects.panels.read(cx);
         let panel = panels.get(whole.slot.raw()).unwrap().panel.read(cx);
@@ -657,7 +594,7 @@ fn a_picture_knows_the_settings_of_the_press_until_the_hand_lets_go(cx: &mut Tes
     };
     let (set, before) = shown(cx);
     assert_eq!(before, None);
-    let at = center(cx, "reverb-tail");
+    let at = center(cx, "decay");
     let none = Modifiers::none();
     cx.simulate_mouse_down(at, MouseButton::Left, none);
     for x in [20., 40.] {
@@ -674,22 +611,12 @@ fn a_picture_knows_the_settings_of_the_press_until_the_hand_lets_go(cx: &mut Tes
 
 #[gpui::test]
 fn a_time_said_as_a_note_follows_the_tempo(cx: &mut TestAppContext) {
-    const SYNCED: Family = Family {
-        notes: |shown| {
-            let eighth = 30_000. / shown.song.bpm;
-            let says = Some(format!("1/8  {eighth} ms"));
-            [(
-                3,
-                Note {
-                    says,
-                    ..Note::default()
-                },
-            )]
-            .into()
-        },
-        ..example::REVERB
-    };
-    let (view, cx) = setup_as(cx, &[7], &SYNCED);
+    let (view, cx) = setup(cx, &[7]);
+    let notes = Effect::Reverb.parameter(17).unwrap().items().unwrap();
+    let eighth = notes.iter().position(|note| *note == "1/8").unwrap() as f64;
+    view.update(cx, |panels, cx| {
+        panels.set_values(7, &BTreeMap::from([(16, 1.), (17, eighth)]), cx);
+    });
     let params = cx.read(|cx| {
         view.read(cx)
             .get(7)
@@ -699,21 +626,22 @@ fn a_time_said_as_a_note_follows_the_tempo(cx: &mut TestAppContext) {
             .parameters
             .clone()
     });
-    for (bpm, says) in [(120., "1/8  250 ms"), (100., "1/8  300 ms")] {
+    for (bpm, says) in [(120., "250 ms"), (100., "300 ms")] {
         let song = Song {
             bpm,
             ..Song::default()
         };
         let news = News { song, ..news(0.) };
         view.update(cx, |panels, cx| panels.hear(7, &news, cx));
-        let said = cx.read(|cx| params.read(cx).note(3).unwrap().says.clone());
+        let said = cx.read(|cx| params.read(cx).note(17).unwrap().also.clone());
         assert_eq!(said.as_deref(), Some(says));
     }
 }
 
 #[gpui::test]
 fn a_family_reopens_where_it_was_and_escape_steps_back_one_place(cx: &mut TestAppContext) {
-    let (view, cx) = setup(cx, &[7]);
+    let face = Face::Instrument(Instrument::Drums);
+    let (view, cx) = stand::open_window(cx, face, &drums::DRUMS);
     view.update(cx, |panels, cx| {
         let panel = panels.get(7).unwrap().panel.clone();
         let data = panel.read(cx).data.clone();
@@ -724,7 +652,7 @@ fn a_family_reopens_where_it_was_and_escape_steps_back_one_place(cx: &mut TestAp
         };
         panel.update(cx, |p, cx| p.show(open, cx));
         panels.close(7, cx);
-        panels.open_as(data, Some(&example::REVERB), cx);
+        panels.open_as(data, Some(&drums::DRUMS), cx);
 
         let panel = panels.get(7).unwrap().panel.clone();
         assert_eq!(panel.read(cx).open, open);
@@ -842,7 +770,10 @@ fn dry_says_why_it_is_quiet_on_a_bus_that_only_gets_sends(cx: &mut TestAppContex
     };
     assert_eq!(quiet(Vec::new()), None);
     let on_a_bus = vec![(10, Some(0.)), (11, Some(100.))];
-    assert_eq!(quiet(on_a_bus.clone()), Some("Dry comes from the track"));
+    assert_eq!(
+        quiet(on_a_bus.clone()),
+        Some(t!("Dry comes from the track"))
+    );
     assert_eq!(quiet(Vec::new()), None);
     assert!(quiet(on_a_bus).is_some());
     // The knob stands at 0, but a curve brings the sound in.
@@ -861,14 +792,10 @@ fn dry_says_why_it_is_quiet_on_a_bus_that_only_gets_sends(cx: &mut TestAppContex
 #[gpui::test]
 fn midi_effects_turn_in_whole_numbers(cx: &mut TestAppContext) {
     let device = Face::Midi(MidiEffect::Velocity);
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut panels = Panels::default();
-        let mut data = preview::data(device, 7, Sound::default());
-        example::notes::set_limits(&mut data);
-        panels.open_as(data, Some(&example::notes::NOTES), cx);
-        panels
+    let (view, cx) = stand::open_window(cx, device, &velocity::VELOCITY);
+    view.update(cx, |panels, cx| {
+        panels.set_values(7, &BTreeMap::from([(4323, 40.)]), cx)
     });
-    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
     let params = cx.read(|cx| {
         view.read(cx)
             .get(7)
@@ -891,15 +818,13 @@ fn midi_effects_turn_in_whole_numbers(cx: &mut TestAppContext) {
 fn a_file_is_over_a_window_only_where_one_sees_it(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| Panels::default());
     cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
-    const NARROW: Family = Family {
-        sizes: |_| &[Layout::NARROW],
-        ..example::REVERB
-    };
-    for family in [&example::REVERB, &NARROW] {
+    for (device, family) in [
+        (Face::Fx(Effect::Reverb), &reverb::REVERB),
+        (Face::Fx(Effect::Gain), &dynamics::gain::GAIN),
+    ] {
         view.update(cx, |panels, cx| {
-            let device = Face::Fx(Effect::Reverb);
             panels.close(7, cx);
-            let data = preview::data(device, 7, Sound::default());
+            let data = stand::data(device, 7, Sound::default());
             panels.open_as(data, Some(family), cx);
         });
         cx.update(|w, cx| w.draw(cx).clear(cx));
@@ -931,17 +856,7 @@ fn a_window_without_room_keeps_its_title_and_scrolls(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tab_goes_through_the_title_and_the_preset_as_one_reads_them(cx: &mut TestAppContext) {
     let device = Face::Fx(Effect::Compressor);
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let sound = Sound {
-            device: Some(device),
-            ..Sound::default()
-        };
-        let mut panels = Panels::default();
-        let data = preview::data(device, 7, sound);
-        panels.open_as(data, Some(&example::dynamics::DYNAMICS), cx);
-        panels
-    });
-    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+    let (view, cx) = stand::open_window(cx, device, &dynamics::compressor::COMPRESSOR);
     let params = cx.read(|cx| {
         let panel = view.read(cx).get(7).unwrap().panel.read(cx);
         panel.parameters.clone()
@@ -960,7 +875,7 @@ fn tab_goes_through_the_title_and_the_preset_as_one_reads_them(cx: &mut TestAppC
     for wanted in ["Previous Preset", "Next Preset"] {
         assert_eq!(tab(false).0, wanted);
     }
-    assert!(tab(false).1.is_some(), "then the first knob");
+    assert_eq!(tab(false).0, "Max", "then the first control of the stage");
     for wanted in ["Next Preset", "Previous Preset"] {
         assert_eq!(tab(true).0, wanted);
     }
@@ -980,7 +895,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
             };
             BTreeMap::from([(2187, note)])
         },
-        ..preview::DRUMS
+        ..drums::DRUMS
     };
     let (view, cx) = cx.add_window_view(|_, cx| {
         let device = Face::Instrument(Instrument::Drums);
@@ -989,7 +904,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
             ..Sound::default()
         };
         let mut panels = Panels::default();
-        let data = preview::data(device, 7, sound);
+        let data = stand::data(device, 7, sound);
         panels.open_as(data, Some(&WITH_A_NOTE), cx);
         panels
     });
@@ -1028,4 +943,105 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
     double(cx, "knob-2187");
     cx.run_until_parked();
     assert!(cx.debug_bounds("field-2187").is_some());
+}
+
+struct Host {
+    panels: Entity<Panels>,
+    focus: gpui::FocusHandle,
+    tabs: usize,
+    spaces: usize,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .child(self.panels.clone())
+            .capture_key_down(cx.listener(|host, event: &KeyDownEvent, w, cx| {
+                let typing = w
+                    .context_stack()
+                    .into_iter()
+                    .any(|it| it.contains("TextField"));
+                let handled = host
+                    .panels
+                    .update(cx, |panels, cx| panels.page_key(event, typing, w, cx));
+                if handled {
+                    if event.keystroke.key == "tab" {
+                        host.tabs += 1;
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|host, event: &KeyDownEvent, _, _| {
+                if event.keystroke.key == "space" {
+                    host.spaces += 1;
+                }
+            }))
+    }
+}
+
+#[gpui::test]
+fn a_family_tabs_from_the_search_and_space_still_reaches_the_window(cx: &mut TestAppContext) {
+    let (host, cx) = cx.add_window_view(|w, cx| {
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        let panels = cx.new(|cx| {
+            let mut panels = Panels::default();
+            let device = Face::Fx(Effect::Reverb);
+            let sound = Sound {
+                device: Some(device),
+                ..Sound::default()
+            };
+            panels.open_as(stand::data(device, 7, sound), Some(&reverb::REVERB), cx);
+            panels
+        });
+        Host {
+            panels,
+            focus,
+            tabs: 0,
+            spaces: 0,
+        }
+    });
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+    let panels = cx.read(|cx| host.read(cx).panels.clone());
+    let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+    let params = cx.read(|cx| panel.read(cx).parameters.clone());
+    let in_panel = |w: &mut Window, cx: &mut App| {
+        assert!(params.read(cx).has_focus(w));
+        w.focused(cx).unwrap()
+    };
+
+    cx.simulate_keystrokes("tab");
+    let first = cx.update(in_panel);
+    cx.simulate_keystrokes("tab shift-tab space");
+    assert_eq!(cx.update(in_panel), first);
+    cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (3, 1)));
+
+    cx.update(|w, cx| params.update(cx, |p, cx| p.type_value(2, w, cx)));
+    cx.simulate_keystrokes("tab");
+    cx.read(|cx| assert_eq!(host.read(cx).tabs, 3));
+    cx.update(|_, cx| assert!(params.update(cx, Parameters::escape)));
+
+    cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let p = panel.read(cx);
+        assert!(p.is_browsing());
+        assert!(p.browser.has_focus(w, cx));
+    });
+    cx.simulate_keystrokes("tab space");
+    cx.update(in_panel);
+    cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (4, 2)));
+
+    // The keys of the list are not for a control that has the focus ring.
+    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(20) {
+        cx.simulate_keystrokes("tab");
+    }
+    let usual = cx.read(|cx| params.read(cx).value(20));
+    cx.simulate_keystrokes("enter");
+    cx.read(|cx| {
+        assert_eq!(params.read(cx).value(20), 1. - usual);
+        assert!(panel.read(cx).is_browsing());
+    });
 }

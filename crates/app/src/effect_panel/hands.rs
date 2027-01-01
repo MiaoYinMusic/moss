@@ -299,9 +299,9 @@ mod tests {
                 Turned::Knobs(vec![(1, chosen), (2, middle)])
             },
         };
-        let family = &family::example::REVERB;
+        let family = &dynamics::gain::GAIN;
         let device = Face::Fx(Effect::Gain);
-        let data = family::preview::data(device, 7, Sound::default());
+        let data = family::stand::data(device, 7, Sound::default());
         let live = Live::new(
             family,
             &BTreeMap::new(),

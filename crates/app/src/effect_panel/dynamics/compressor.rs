@@ -1686,4 +1686,116 @@ mod tests {
         assert_eq!(heard, [0., 0.]);
         assert!(cx.debug_bounds("monitor-notice").is_none());
     }
+
+    #[test]
+    fn levels_are_joined_by_a_straight_line_in_decibels() {
+        struct TwoSlices;
+
+        impl Ask for TwoSlices {
+            fn slices(&self, _: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+                vec![
+                    (
+                        Some(0.005),
+                        EffectSlice {
+                            input: 0.1,
+                            ..EffectSlice::default()
+                        },
+                    ),
+                    (
+                        Some(0.045),
+                        EffectSlice {
+                            input: 1.,
+                            ..EffectSlice::default()
+                        },
+                    ),
+                ]
+            }
+        }
+
+        let mut compressor = Compressor::default();
+        let heard = BTreeMap::new();
+        let news = News {
+            song: Song {
+                beat: 0.045,
+                bpm: 120.,
+                rate: 24_000.,
+                is_playing: true,
+            },
+            ask: &TwoSlices,
+            ..News::quiet(&heard)
+        };
+        compressor.hear(&news, Open::default());
+        let levels = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = levels.clone();
+        let read = move |piece: &Piece<4>, _| {
+            let runs = piece.runs();
+            let columns = runs.iter().flat_map(|run| &run.columns);
+            seen.borrow_mut()
+                .extend(columns.map(|(_, levels)| levels[INPUT].round()));
+            Vec::new()
+        };
+        let pieces = compressor
+            .pass
+            .history
+            .pieces((0., 0., 800., 10.), &[], read);
+        (pieces[0].draw)(Rect::default());
+        assert_eq!(*levels.borrow(), [-20., -15., -10., -5., 0.]);
+    }
+
+    #[gpui::test]
+    fn the_browser_below_leaves_the_reduction_in_sight(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[]);
+        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+        cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
+        paint(cx);
+        assert!(cx.read(|cx| panel.read(cx).is_browsing()));
+        assert!(cx.debug_bounds("reduction").is_some());
+    }
+
+    #[gpui::test]
+    fn a_switch_and_one_button_of_a_row_each_turn_their_number(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[(CHARACTER, 0.), (AUTO_RELEASE, 0.)]);
+        let mut events = cx.events(&panels);
+        for (button, turned) in [
+            ("knob-5", (AUTO_RELEASE, 1.)),
+            ("tab-20-1", (CHARACTER, 1.)),
+        ] {
+            click(cx, button);
+            let Ok(PanelEvent::Turn { knobs, .. }) = events.try_recv() else {
+                panic!("{button} should turn a number")
+            };
+            assert_eq!(knobs, [turned]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_line_is_a_grip_along_its_whole_width(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, &[(THRESHOLD, -24.)]);
+        let params = parameters(&view, cx);
+        let line = cx.debug_bounds(grip(THRESHOLD)).unwrap();
+        assert_eq!(line.size, size(px(RIGHT - LEFT), px(15.)));
+        let threshold = |cx: &mut VisualTestContext| cx.read(|cx| params.read(cx).value(THRESHOLD));
+        let left = MouseButton::Left;
+        let none = Modifiers::none();
+        let middle = line.center().y;
+        let places = [
+            (line.left() + px(2.), middle, true),
+            (line.center().x, middle - px(6.), true),
+            (line.right() - px(2.), middle + px(6.), true),
+            (line.center().x, middle - px(8.), false),
+            (line.center().x, middle + px(8.), false),
+        ];
+        for (x, y, is_on_it) in places {
+            let before = threshold(cx);
+            let at = point(x, y);
+            cx.simulate_mouse_down(at, left, none);
+            cx.simulate_mouse_move(at + point(px(0.), px(10.)), left, none);
+            let is_pulled = threshold(cx) < before;
+            params.update(cx, |params, cx| params.escape(cx));
+            cx.simulate_mouse_up(at, left, none);
+            paint(cx);
+            assert_eq!(is_pulled, is_on_it, "at {at:?}");
+            assert_eq!(threshold(cx), before);
+        }
+    }
 }

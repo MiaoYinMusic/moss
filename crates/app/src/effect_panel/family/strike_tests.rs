@@ -55,6 +55,7 @@ impl Alive for Follower {
 }
 
 static FOLLOWER: Family = Family {
+    sizes: |_| &[Layout::NARROW],
     live: || {
         Box::new(Follower {
             news: 0,
@@ -64,7 +65,7 @@ static FOLLOWER: Family = Family {
             cursor: None,
         })
     },
-    ..preview::NARROW
+    ..stand::EMPTY
 };
 
 /// What both have of the notes before this time, or before the last one of the player.
@@ -234,7 +235,7 @@ fn midi_windows_show_their_examples_again_in_another_song(cx: &mut TestAppContex
         (MidiEffect::NoteRepeater, &note_repeater::REPEATER),
         (MidiEffect::Randomizer, &randomizer::RANDOMIZER),
     ] {
-        let (panels, cx) = example::tests::open_example(cx, Face::Midi(effect), family);
+        let (panels, cx) = stand::open_window(cx, Face::Midi(effect), family);
         let mut player = Bench::new(effect, &[]);
         let tell = |cx: &mut VisualTestContext, player: &Bench| {
             panels.update(cx, |panels, cx| {
@@ -294,6 +295,7 @@ impl Alive for Quiet {
 const LANE: Frame = (16., 60., 80., 100.);
 
 static LANES: Family = Family {
+    sizes: |_| &[Layout::EFFECT],
     title: |_, _, _| Vec::new(),
     stage: |_, _, cx| {
         let lane = parts::placed(LANE).debug_selector(|| "steps".into());
@@ -302,7 +304,7 @@ static LANES: Family = Family {
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
     live: || Box::new(Quiet),
-    ..example::REVERB
+    ..stand::EMPTY
 };
 
 fn draw_steps(panel: &mut Panel, press: &MouseDownEvent, _: &mut Window, cx: &mut Context<Panel>) {

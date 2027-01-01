@@ -1090,3 +1090,90 @@ fn what_the_player_was_ahead_with_at_a_stop_is_no_strike() {
     let keys: Vec<_> = own.played.iter().map(|pair| pair.key).collect();
     assert_eq!(keys, [60]);
 }
+
+#[gpui::test]
+fn each_velocity_range_grip_turns_its_own_limit(cx: &mut TestAppContext) {
+    let (panels, cx) = stand::open_window(cx, DEVICE, &VELOCITY);
+    panels.update(cx, |panels, cx| {
+        panels.set_values(7, &BTreeMap::from([(LOW, 40.), (HIGH, 89.)]), cx);
+    });
+    cx.run_until_parked();
+    let mut events = cx.events(&panels);
+    let [(x, y, w, _), _] = card_frames(LAYOUT);
+    let strip = live::bounds((x + 44., y + 8., w - 52., 24.));
+    let x = |key| parts::notes::ALL.place(strip, key).unwrap().center().x;
+    for (id, selector, from, to) in [
+        (RANGE[0], "range-grip-4323", 40, 50),
+        (RANGE[1], "range-grip-4324", 89, 80),
+    ] {
+        crate::effect_panel::family::tests::drag(cx, selector, point(x(to) - x(from), px(0.)));
+        let mut finished = false;
+        while let Ok(PanelEvent::Turn {
+            slot,
+            knobs,
+            finished: done,
+        }) = events.try_recv()
+        {
+            assert_eq!(slot, 7);
+            assert_eq!(knobs, [(id, f64::from(to))]);
+            finished = done;
+        }
+        assert!(finished);
+    }
+}
+
+#[gpui::test]
+fn scale_is_quiet_while_a_curve_brings_a_fixed_velocity(cx: &mut TestAppContext) {
+    let desk = open(cx);
+    let setting = desk.bench.values[&FIXED];
+    assert_eq!(setting, 0.);
+    let mut heard = Bench::new(MidiEffect::Velocity, &[(FIXED, 64.)]);
+    for (fixed, quiet) in [(64., Some(t!("Fixed replaces it"))), (0., None)] {
+        heard.values.insert(FIXED, fixed);
+        desk.panels.update(desk.cx, |panels, cx| {
+            panels.hear(7, &heard.news(), cx);
+        });
+        desk.cx.read(|cx| {
+            let panel = desk.panel.read(cx);
+            let params = panel.parameters.read(cx);
+            assert_eq!(params.value(FIXED), setting);
+            assert_eq!(params.note(SCALE).and_then(|note| note.quiet), quiet);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_key_is_typed_as_it_is_said(cx: &mut TestAppContext) {
+    let (panels, cx) = stand::open_window(cx, DEVICE, &VELOCITY);
+    let mut events = cx.events(&panels);
+    for (text, key) in [("g2", 55.), ("G♯2", 56.), ("43", 43.)] {
+        crate::effect_panel::tests::double(cx, "knob-4323");
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        let turn = PanelEvent::Turn {
+            slot: 7,
+            knobs: vec![(RANGE[0], key)],
+            finished: true,
+        };
+        assert_eq!(events.try_recv().unwrap(), turn, "{text}");
+    }
+}
+
+#[gpui::test]
+fn a_range_without_a_key_says_pass_through_beside_its_grips(cx: &mut TestAppContext) {
+    let (panels, cx) = stand::open_window(cx, DEVICE, &VELOCITY);
+    assert!(cx.debug_bounds("pass-through").is_none());
+    for range in [[127., 0.], [40., 38.], [127., 120.], [90., 30.]] {
+        let values = RANGE.into_iter().zip(range).collect();
+        panels.update(cx, |panels, cx| panels.set_values(7, &values, cx));
+        cx.run_until_parked();
+        let word = cx.debug_bounds("pass-through").unwrap();
+        for grip in ["range-grip-4323", "range-grip-4324"] {
+            let bar = Rect::centered_at(
+                crate::effect_panel::tests::center(cx, grip),
+                size(px(8.), px(24.)),
+            );
+            assert!(!bar.intersects(&word), "{range:?} {grip}");
+        }
+    }
+}

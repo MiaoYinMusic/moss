@@ -8,17 +8,14 @@ use gpui::{Div, FontWeight, Stateful, StyleRefinement, div, prelude::*, px};
 
 pub(super) mod arcs;
 pub(super) mod light;
-pub(super) mod says;
-pub(super) mod shapes;
-// Some helpers still belong to the examples.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod look;
 pub(super) mod notes;
 pub(super) mod over;
 pub(super) mod pages;
 pub(super) mod reduction;
+pub(super) mod says;
+pub(super) mod shapes;
 pub(super) mod strikes;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tags;
 pub(super) mod tiles;
 

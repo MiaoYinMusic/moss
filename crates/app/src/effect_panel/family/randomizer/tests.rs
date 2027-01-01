@@ -967,3 +967,46 @@ fn the_longest_played_readout_fits_in_both_languages(cx: &mut TestAppContext) {
         assert!(needed * 1.05 <= room, "{label}: {needed} of {room}");
     });
 }
+
+#[gpui::test]
+fn the_die_is_one_step_and_another_number(cx: &mut TestAppContext) {
+    let desk = open(cx);
+    let mut events = desk.cx.events(&desk.panels);
+    let mut seed = desk.bench.values[&SEED];
+    for _ in 0..3 {
+        crate::effect_panel::tests::click(desk.cx, "die-3053");
+        let PanelEvent::Turn {
+            slot: 7,
+            knobs,
+            finished: true,
+        } = events.try_recv().unwrap()
+        else {
+            panic!("one finished turn");
+        };
+        let [(SEED, thrown)] = knobs[..] else {
+            panic!("the seed alone: {knobs:?}");
+        };
+        assert_ne!(thrown, seed);
+        assert!((0. ..=65535.).contains(&thrown) && thrown.fract() == 0.);
+        assert!(events.try_recv().is_err());
+        seed = thrown;
+    }
+}
+
+#[gpui::test]
+fn a_time_of_the_song_is_typed_as_it_is_said(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.bench.bpm = 60.;
+    desk.hear();
+    let mut events = desk.cx.events(&desk.panels);
+    let cx = desk.cx;
+    for (text, ticks) in [("500", 480.), ("250 ms", 240.), ("960 ticks", 960.)] {
+        crate::effect_panel::tests::double(cx, "knob-3052");
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        let PanelEvent::Turn { knobs, .. } = events.try_recv().unwrap() else {
+            panic!("a turn");
+        };
+        assert_eq!(knobs, [(DELAY, ticks)], "{text}");
+    }
+}

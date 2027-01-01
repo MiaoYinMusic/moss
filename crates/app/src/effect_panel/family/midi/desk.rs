@@ -5,8 +5,7 @@ use super::bench::Bench;
 use super::*;
 use crate::presenters::effects::Effects;
 use ask_tests::Desk as Song;
-use example::tests::open_example;
-use family::tests::key;
+use family::{stand::open_window, tests::key};
 use gpui::{KeyDownEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use moss_project_model::{MidiEffect, SlotId, UndoScope};
 use std::marker::PhantomData;
@@ -27,7 +26,7 @@ impl<'a, A: Alive> Desk<'a, A> {
         (effect, family): (MidiEffect, &'static Family),
         own: &[(u16, f64)],
     ) -> Self {
-        let (panels, cx) = open_example(cx, Face::Midi(effect), family);
+        let (panels, cx) = open_window(cx, Face::Midi(effect), family);
         let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
         let mut desk = Self {
             panels,

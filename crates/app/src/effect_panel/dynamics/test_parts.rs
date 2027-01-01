@@ -2,7 +2,7 @@
 
 use super::bench::Bench;
 use super::*;
-use crate::effect_panel::family::{Open, example::tests::open_example};
+use crate::effect_panel::family::{Open, stand::open_window};
 use gpui::{TestAppContext, VisualTestContext};
 use std::cell::Cell;
 
@@ -49,7 +49,7 @@ pub(super) fn open<'a>(
     family: &'static Family,
     changes: &[(u16, f64)],
 ) -> (Entity<Panels>, &'a mut VisualTestContext) {
-    let (panels, cx) = open_example(cx, device, family);
+    let (panels, cx) = open_window(cx, device, family);
     set(&panels, device, changes, cx);
     (panels, cx)
 }
@@ -65,7 +65,7 @@ pub(super) fn set(
             device: Some(device),
             ..Sound::default()
         };
-        let mut data = family::preview::data(device, 7, sound);
+        let mut data = family::stand::data(device, 7, sound);
         data.automated.clear();
         data.values = values(device, changes);
         panels.set_data(vec![data], cx);

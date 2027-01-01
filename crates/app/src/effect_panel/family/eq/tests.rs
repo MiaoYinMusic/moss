@@ -62,7 +62,7 @@ pub(super) fn open(
             device: Some(DEVICE),
             ..Sound::default()
         };
-        let data = preview::data(DEVICE, SLOT, sound);
+        let data = stand::data(DEVICE, SLOT, sound);
         let mut panels = Panels::default();
         panels.open(data, cx);
         panels
@@ -858,7 +858,7 @@ fn an_eq_behind_another_window_still_gets_news(cx: &mut TestAppContext) {
     let other = insert(&mut desk, Effect::Reverb);
     for (slot, family) in [
         (eq, &EQ),
-        (gain, &preview::NARROW),
+        (gain, &dynamics::gain::GAIN),
         (other, &reverb::REVERB),
     ] {
         desk.open(slot, family, cx);

@@ -181,6 +181,7 @@ impl<const N: usize> History<N> {
                         .map(|&n| if n.is_nan() { f64::INFINITY } else { n }),
                 );
                 let piece = Piece {
+                    #[cfg(test)]
                     number,
                     resting: self.resting,
                     pass: self.pass,
@@ -199,7 +200,7 @@ impl<const N: usize> History<N> {
 }
 
 pub(super) struct Piece<const N: usize> {
-    #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+    #[cfg(test)]
     pub number: usize,
     pub resting: bool,
     pass: u64,

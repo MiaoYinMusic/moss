@@ -250,7 +250,7 @@ fn a_name_stands_at_a_knob_until_the_hand_is_gone(cx: &mut TestAppContext) {
         }),
     ];
     for (name, end) in ends {
-        let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
+        let mut both = Both::with(Effect::Reverb, &reverb::REVERB, cx);
         let steps = both.anna.rig.history().len();
         let at = both.ben.press("knob-2");
         both.anna_sees("hand-2");
@@ -266,7 +266,7 @@ fn a_name_stands_at_a_knob_until_the_hand_is_gone(cx: &mut TestAppContext) {
 /// She opens hers while he holds something in his.
 #[gpui::test]
 fn a_window_that_opens_later_has_the_name_too(cx: &mut TestAppContext) {
-    let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
+    let mut both = Both::with(Effect::Reverb, &reverb::REVERB, cx);
     let (slot, effects) = (both.slot, &both.anna.effects);
     both.anna.cx.update(|_, cx| effects.close(slot, cx));
     both.ben.press("knob-2");
@@ -274,7 +274,7 @@ fn a_window_that_opens_later_has_the_name_too(cx: &mut TestAppContext) {
         both.anna.rig.hands().next().is_some()
     });
     both.beats(2);
-    both.anna.open(slot, Some(&example::REVERB));
+    both.anna.open(slot, Some(&reverb::REVERB));
     both.anna.cx.run_until_parked();
     assert!(both.anna.sees("hand-2"));
 }
@@ -282,7 +282,7 @@ fn a_window_that_opens_later_has_the_name_too(cx: &mut TestAppContext) {
 /// Anna removes the device under his hand.
 #[gpui::test]
 fn a_device_that_somebody_else_removes_leaves_no_hand(cx: &mut TestAppContext) {
-    let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
+    let mut both = Both::with(Effect::Reverb, &reverb::REVERB, cx);
     both.ben.press("knob-2");
     both.anna_sees("hand-2");
     let slot = both.slot;
@@ -296,7 +296,7 @@ fn a_device_that_somebody_else_removes_leaves_no_hand(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_quick_touch_gets_lost(cx: &mut TestAppContext) {
     type Touch = fn(&mut Both);
-    let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
+    let mut both = Both::with(Effect::Reverb, &reverb::REVERB, cx);
     let touches: [(&str, &str, Touch); 5] = [
         ("a click", "hand-2", |both| {
             let at = both.ben.press("knob-2");
@@ -322,8 +322,8 @@ fn no_quick_touch_gets_lost(cx: &mut TestAppContext) {
             let alt = Modifiers { alt: true, ..NONE };
             both.ben.cx.simulate_click(at, alt);
         }),
-        ("a grip", "hand-on-reverb-tail", |both| {
-            let at = both.ben.press("reverb-tail");
+        ("a grip", "hand-on-decay", |both| {
+            let at = both.ben.press("decay");
             both.ben.release(at);
         }),
     ];
@@ -341,7 +341,7 @@ fn no_quick_touch_gets_lost(cx: &mut TestAppContext) {
 /// A field in which he types, and a list from which he chooses, for as long as they are open.
 #[gpui::test]
 fn who_types_or_chooses_is_at_the_number_too(cx: &mut TestAppContext) {
-    let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
+    let mut both = Both::with(Effect::Reverb, &reverb::REVERB, cx);
     let panel = both.ben.panel(both.slot);
     let params = both.ben.cx.read(|cx| panel.read(cx).parameters.clone());
     let at = both.ben.at("knob-2");
@@ -374,7 +374,7 @@ fn who_types_or_chooses_is_at_the_number_too(cx: &mut TestAppContext) {
 /// Both pull the same knob: each sees the own hand, and whoever stays sees no name of oneself.
 #[gpui::test]
 fn ones_own_hand_wins(cx: &mut TestAppContext) {
-    let mut both = Both::with(Effect::Reverb, &example::REVERB, cx);
+    let mut both = Both::with(Effect::Reverb, &reverb::REVERB, cx);
     both.ben.press("knob-2");
     both.anna_sees("hand-2");
     let at = both.anna.press("knob-2");
@@ -395,9 +395,9 @@ fn nothing_is_drawn_for_a_hand_that_is_not_seen(cx: &mut TestAppContext) {
     const COUNTED: Family = Family {
         cards: |panel, layout, cx| {
             PICTURES.set(PICTURES.get() + 1);
-            (example::REVERB.cards)(panel, layout, cx)
+            (reverb::REVERB.cards)(panel, layout, cx)
         },
-        ..example::REVERB
+        ..reverb::REVERB
     };
     let mut both = Both::with(Effect::Reverb, &COUNTED, cx);
     both.beats(20);
@@ -463,7 +463,7 @@ fn a_number_of_the_window_itself_stands_for_the_knobs_that_it_turns(cx: &mut Tes
         stage: |panel, _, cx| div().child(field(panel.numbers(cx), PAIR, 120.)),
         cards: |panel, _, cx| div().child(field(panel.parameters.read(cx), 0, 340.)),
         notes: |_| BTreeMap::new(),
-        live: || Box::new(preview::Still),
+        sizes: |_| &[Layout::EFFECT],
         own: Some(own::Own {
             parameters: || &PAIRS,
             values: |_| [(PAIR, 0.)].into(),
@@ -474,7 +474,7 @@ fn a_number_of_the_window_itself_stands_for_the_knobs_that_it_turns(cx: &mut Tes
                 own::Turned::Knobs(vec![(0, gain), (1, to), (2, to)])
             },
         }),
-        ..example::REVERB
+        ..stand::EMPTY
     };
     let mut both = Both::with(Effect::Gain, &OWN, cx);
     let at = both.ben.press("knob-900");

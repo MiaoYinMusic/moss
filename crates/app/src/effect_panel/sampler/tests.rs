@@ -2,8 +2,8 @@ use super::controls::{AFTER, CROSSFADE, LOOP, REVERSE};
 use super::example::{one_hit, samples, second};
 use super::tiles::{Amp, Filter};
 use super::*;
-use crate::effect_panel::family::example::tests::open_example;
 use crate::effect_panel::family::homes::{self, Look};
+use crate::effect_panel::family::stand::open_window;
 use crate::effect_panel::family::tests::key;
 use crate::effect_panel::tests::{center, click, name_in_focus};
 use crate::ui_tests::automation::in_each_language;
@@ -35,7 +35,7 @@ pub(super) struct Stand {
 impl Stand {
     pub(super) fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
         let family = Family::of(FACE).expect("the Sampler has a window");
-        let (panels, cx) = open_example(cx, FACE, family);
+        let (panels, cx) = open_window(cx, FACE, family);
         // An open tile is there at once.
         cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));

@@ -183,7 +183,8 @@ fn reset_without_a_preset_leaves_what_one_tries(cx: &mut TestAppContext) {
 #[gpui::test]
 fn whatever_closes_the_card_ends_what_one_tries(cx: &mut TestAppContext) {
     type Way = fn(&mut Stand, &mut VisualTestContext);
-    let ways: [(&str, bool, Way); 5] = [
+    let ways: [(&str, bool, Way); 7] = [
+        ("the cross", true, |_, cx| click(cx, "card-close")),
         ("another pad", true, |_, cx| click(cx, "pad-38")),
         ("the page Mix", true, |_, cx| click(cx, "View-1")),
         ("the presets", true, |_, cx| click(cx, "preset-name")),
@@ -191,6 +192,11 @@ fn whatever_closes_the_card_ends_what_one_tries(cx: &mut TestAppContext) {
             let slot = stand.slot.raw();
             let close = |panels: &mut Panels, cx: &mut Context<Panels>| panels.close(slot, cx);
             stand.panels.update(cx, close);
+        }),
+        ("another song", false, |stand, cx| {
+            stand
+                .panels
+                .update(cx, |panels, cx| panels.song_changed(cx));
         }),
         ("the Drums go", false, |stand, cx| {
             stand.desk.rig.remove_plugin(stand.slot).unwrap();
@@ -212,6 +218,8 @@ fn whatever_closes_the_card_ends_what_one_tries(cx: &mut TestAppContext) {
         assert_eq!(stand.steps(), steps + usize::from(is_kept), "{name}");
         if is_kept {
             assert_eq!(stand.pad(0), tried, "{name}");
+        } else if name == "another song" {
+            assert_eq!(stand.pad(0), before, "{name}");
         }
     }
 }
@@ -418,6 +426,9 @@ fn the_keys_go_back_to_the_button(cx: &mut TestAppContext) {
         let kick: &str = leaked(format!("card-item-{}", stand.line(cx)));
         // Every line can be reached and is seen then.
         let lines = cx.debug_bounds("card-lines").unwrap();
+        let card = cx.debug_bounds("card-over-the-stage").unwrap();
+        assert!(card.contains(&lines.origin) && card.contains(&lines.bottom_right()));
+        assert!(!page_key(cx, &stand.panels, &key("space")));
         for (keys, name) in [
             ("right right", "Closed Hat"),
             ("down down down down down", "Crash"),
@@ -469,4 +480,62 @@ fn the_chosen_sound_is_not_green_while_the_drums_are_off(cx: &mut TestAppContext
         cx.notify();
     });
     assert_eq!(green(cx), 0);
+}
+
+#[gpui::test]
+fn a_press_leaves_the_keys_with_the_tracks(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    click(cx, "part-0");
+    stand.settle(cx);
+    let tracks = cx.update(|w, cx| {
+        let tracks = cx.focus_handle();
+        tracks.focus(w, cx);
+        tracks
+    });
+    let press = |cx: &mut VisualTestContext, at| {
+        cx.simulate_click(at, Modifiers::none());
+        paint(cx);
+        assert!(cx.update(|w, _| tracks.is_focused(w)));
+    };
+    let cross = cx.debug_bounds("part-close").unwrap();
+    press(cx, cross.origin - point(px(3.), px(0.)));
+    let pad = cx.debug_bounds("pad-36").unwrap();
+    press(cx, pad.origin - point(px(3.), px(0.)));
+    stand.open_sounds(cx);
+    cx.update(|w, cx| tracks.focus(w, cx));
+    let card = cx.debug_bounds("card-over-the-stage").unwrap();
+    press(cx, card.origin + point(px(4.), px(4.)));
+    assert!(stand.has_card(&SOUNDS, cx));
+}
+
+#[gpui::test]
+fn a_pad_menu_opens_without_striking_the_pad(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let at = center(cx, "pad-38");
+    let has_menu = |stand: &Stand, cx: &VisualTestContext| {
+        cx.read(|cx| stand.panel_ref(cx).parameters.read(cx).has_menu())
+    };
+    let control = cfg!(target_os = "macos").then_some((MouseButton::Left, Modifiers::control()));
+    for (button, held) in control
+        .into_iter()
+        .chain([(MouseButton::Right, Modifiers::none())])
+    {
+        cx.simulate_mouse_down(at, button, held);
+        cx.simulate_mouse_up(at, button, held);
+        assert!(stand.settle(cx).is_empty());
+        assert!(has_menu(&stand, cx));
+        stand.escape(cx);
+    }
+
+    while name_in_focus(cx) != "Kit" {
+        stand.press("tab", cx);
+    }
+    cx.simulate_keystrokes("right");
+    #[cfg(target_os = "macos")]
+    cx.simulate_keystrokes("ctrl-enter");
+    #[cfg(not(target_os = "macos"))]
+    cx.dispatch_action(crate::commands::OpenContextMenu);
+    assert!(stand.settle(cx).is_empty());
+    assert!(has_menu(&stand, cx));
+    assert_eq!(name_in_focus(cx), "Kit");
 }

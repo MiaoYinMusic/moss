@@ -132,7 +132,7 @@ fn row(
     renderer: &SharedRenderer,
     cx: &mut gpui::HeadlessAppContext,
 ) -> anyhow::Result<()> {
-    let data = |slot| preview::data(case.face, slot, case.sound.clone());
+    let data = |slot| stand::data(case.face, slot, case.sound.clone());
     let window = cx.open_window(WINDOW, |_, cx| {
         cx.new(|cx| {
             let mut panels = Panels::default();

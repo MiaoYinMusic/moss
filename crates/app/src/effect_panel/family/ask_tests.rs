@@ -12,7 +12,10 @@ use moss_project_model::{
 use moss_project_session::{EffectSlice, EqBand, FileState, LiveEvent, Session, SlotStatus};
 use std::time::{Duration, Instant};
 
-const NARROW: Family = preview::NARROW;
+const NARROW: Family = Family {
+    sizes: |_| &[Layout::NARROW],
+    ..stand::EMPTY
+};
 
 /// A song with windows whose devices are heard.
 pub(in crate::effect_panel) struct Desk {
@@ -334,7 +337,7 @@ fn nobody_works_out_what_no_window_asks(cx: &mut TestAppContext) {
     let (mut desk, drums) = Desk::with(Instrument::Drums, cx);
     let [reverb, gain] = [Effect::Reverb, Effect::Gain].map(|effect| desk.insert(effect));
     for slot in [drums, reverb, gain] {
-        desk.open(slot, &NARROW_AND_STILL, cx);
+        desk.open(slot, &NARROW, cx);
     }
     desk.play();
     for _ in 0..10 {
@@ -357,18 +360,13 @@ fn nobody_works_out_what_no_window_asks(cx: &mut TestAppContext) {
     );
 }
 
-static NARROW_AND_STILL: Family = Family {
-    live: || Box::new(preview::Still),
-    ..NARROW
-};
-
 #[gpui::test]
 fn a_side_chain_a_zone_and_a_chord_that_change_are_seen(cx: &mut TestAppContext) {
     let panels = cx.update(|cx| cx.new(|_| Panels::default()));
     let device = Face::Midi(MidiEffect::Chord);
-    let mut data = preview::data(device, 7, Sound::default());
+    let mut data = stand::data(device, 7, Sound::default());
     panels.update(cx, |panels, cx| {
-        panels.open_as(data.clone(), Some(&NARROW_AND_STILL), cx);
+        panels.open_as(data.clone(), Some(&NARROW), cx);
     });
     let live = cx.read(|cx| {
         let panel = panels.read(cx).get(7).unwrap().panel.read(cx);

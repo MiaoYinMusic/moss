@@ -22,8 +22,6 @@ mod browser_tests;
 pub(super) mod chord;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(super) mod cost;
-#[cfg(any(test, feature = "capture"))]
-pub(super) mod example;
 #[cfg(test)]
 mod hands_tests;
 #[cfg(test)]
@@ -35,11 +33,11 @@ pub(super) mod note_repeater;
 mod numbers_tests;
 #[cfg(test)]
 mod own_tests;
-#[cfg(any(test, feature = "capture"))]
-pub(super) mod preview;
 pub(super) mod randomizer;
 pub(super) mod reverb;
 mod space;
+#[cfg(any(test, feature = "capture"))]
+pub(super) mod stand;
 #[cfg(test)]
 mod strike_tests;
 #[cfg(test)]

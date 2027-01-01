@@ -317,7 +317,7 @@ fn the_height_in_the_pad_is_the_velocity(cx: &mut TestAppContext) {
         let press = |cx: &mut VisualTestContext, y, keys: Modifiers| {
             let at = point(pad.center().x, y);
             cx.simulate_mouse_down(at, MouseButton::Left, keys);
-            cx.simulate_mouse_up(at, MouseButton::Left, keys);
+            cx.simulate_mouse_up(at + point(px(300.), px(0.)), MouseButton::Left, keys);
             paint(cx);
             events.take()
         };

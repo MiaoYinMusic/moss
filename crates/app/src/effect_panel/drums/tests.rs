@@ -2,8 +2,8 @@ use super::live::Beat;
 use super::shapes::{self, Outline, Plan, Strike};
 use super::*;
 use crate::effect_panel::family::ask_tests::Desk;
-use crate::effect_panel::family::example::tests::open_example;
 use crate::effect_panel::family::homes::{self, Look};
+use crate::effect_panel::family::stand::open_window;
 use crate::effect_panel::tests::{center, name_in_focus};
 use crate::presenters::effects::Effects;
 use crate::presenters::support::Rig;
@@ -25,7 +25,7 @@ pub(super) fn open(
     cx: &mut TestAppContext,
     layout: Layout,
 ) -> (Entity<Panels>, &mut VisualTestContext) {
-    let (panels, cx) = open_example(cx, FACE, &DRUMS);
+    let (panels, cx) = open_window(cx, FACE, &DRUMS);
     // An open tile is there at once.
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
@@ -929,6 +929,66 @@ fn tab_stops_once_at_the_pads_in_mix(cx: &mut TestAppContext) {
         for name in ["Level", "Pan"] {
             let count = round.iter().filter(|it| *it == name).count();
             assert_eq!(count, 1, "{name} in {round:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn no_two_controls_overlap(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::drums::tests::no_two_controls_overlap";
+    crate::ui_tests::automation::in_each_language(TEST, &["zh-Hans"]);
+    for layout in SIZES {
+        let (panels, cx) = open(cx, layout);
+        for part in [None, Some(0), Some(1), Some(2), Some(3)] {
+            show(
+                cx,
+                &panels,
+                Open {
+                    part,
+                    ..Open::default()
+                },
+            );
+            let window = cx.debug_bounds("effect-7").unwrap();
+            let mut names = [
+                "effect-power",
+                "effect-close",
+                "preset-name",
+                "preset-previous",
+                "preset-next",
+                "part-close",
+                "View-0",
+                "View-1",
+            ]
+            .map(String::from)
+            .to_vec();
+            names.extend((0..4).map(|part| format!("part-{part}")));
+            names.extend((0..PADS.len()).map(name_of_pad));
+            let pad = knobs_of_pad(0);
+            let choke = pad[Of::Choke as usize];
+            let items = Instrument::Drums.parameter(choke).unwrap().items().unwrap();
+            names.extend((0..items.len()).map(|item| format!("tab-{choke}-{item}")));
+            let knobs = pad.into_iter().chain([
+                VARY, ROOM_DECAY, ROOM_LEVEL, ROOM_GATE, GLUE, KIT_DRIVE, LO_FI, KIT_LEVEL,
+            ]);
+            names.extend(knobs.map(|id| format!("knob-{id}")));
+            let controls: Vec<_> = names
+                .into_iter()
+                .filter_map(|name| Some((cx.debug_bounds(name.clone().leak())?, name)))
+                .collect();
+            assert!(controls.len() > 25, "{layout:?} {part:?}");
+            for (n, (one, name)) in controls.iter().enumerate() {
+                assert!(
+                    window.contains(&one.origin) && window.contains(&one.bottom_right()),
+                    "{name} leaves the window"
+                );
+                for (other, other_name) in &controls[n + 1..] {
+                    let both = one.intersect(other).size;
+                    assert!(
+                        both.width < px(0.5) || both.height < px(0.5),
+                        "{name} and {other_name} at {layout:?} with {part:?}"
+                    );
+                }
+            }
         }
     }
 }

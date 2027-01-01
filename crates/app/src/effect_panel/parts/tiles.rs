@@ -441,3 +441,188 @@ pub(in crate::effect_panel) fn faces(
         .child(light)
         .children(shown(part, row.picture, true))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::family::stand::open_window;
+    use crate::effect_panel::tests::{center, click, name_in_focus};
+    use crate::effect_panel::{BELOW_TITLE_ROW, Face, Panels};
+    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, size};
+    use moss_project_session::Instrument;
+    use moss_project_session::drums::{Of, knobs_of_pad};
+    use std::time::Duration;
+
+    fn open(cx: &mut TestAppContext, layout: Layout) -> (Entity<Panels>, &mut VisualTestContext) {
+        let face = Face::Instrument(Instrument::Drums);
+        let (panels, cx) = open_window(cx, face, &crate::effect_panel::drums::DRUMS);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
+        paint(cx);
+        (panels, cx)
+    }
+
+    fn panel(cx: &VisualTestContext, panels: &Entity<Panels>) -> Entity<Panel> {
+        cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone())
+    }
+
+    fn paint(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+    }
+
+    fn later(cx: &mut VisualTestContext, millis: u64) -> usize {
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        let asked = cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        asked
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        while later(cx, 16) > 0 {}
+        paint(cx);
+    }
+
+    fn opened(cx: &VisualTestContext, panels: &Entity<Panels>) -> Open {
+        let panel = panel(cx, panels);
+        cx.read(|cx| panel.read(cx).open)
+    }
+
+    fn drawn(cx: &mut VisualTestContext) -> (usize, bool) {
+        let wide = |b: Bounds<Pixels>| b.size.width > px(150.);
+        let tiles = ["part-0", "part-1", "part-2", "part-3"];
+        let tiles = tiles.map(|it| cx.debug_bounds(it).is_some_and(wide));
+        let tiles = tiles.into_iter().filter(|it| *it).count();
+        (tiles, cx.debug_bounds("part-close").is_some())
+    }
+
+    fn tab(cx: &mut VisualTestContext, panels: &Entity<Panels>, back: bool) {
+        let params = panel(cx, panels);
+        let params = cx.read(|cx| params.read(cx).parameters.clone());
+        cx.update(|w, cx| {
+            assert!(crate::widgets::parameters::Parameters::tab(
+                &[&params],
+                back,
+                w,
+                cx
+            ));
+        });
+        paint(cx);
+    }
+
+    #[gpui::test]
+    fn a_tile_opens_its_row_and_escape_brings_the_tiles_back(cx: &mut TestAppContext) {
+        for layout in [Layout::LARGE, Layout::LOW] {
+            let (panels, cx) = open(cx, layout);
+            assert_eq!(drawn(cx), (4, false));
+            click(cx, "part-1");
+            settle(cx);
+            assert_eq!(opened(cx, &panels).part, Some(1));
+            assert_eq!(drawn(cx), (0, true));
+            let shown = |cx: &mut VisualTestContext, of: Of| {
+                let id = knobs_of_pad(0)[of as usize];
+                cx.debug_bounds(format!("knob-{id}").leak()).is_some()
+            };
+            assert!(shown(cx, Of::Hold) && !shown(cx, Of::Body));
+            // Another part from the row, without the tiles in between.
+            click(cx, "part-0");
+            paint(cx);
+            assert_eq!(drawn(cx), (0, true));
+            assert!(shown(cx, Of::Body) && !shown(cx, Of::Hold));
+            panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+            settle(cx);
+            assert_eq!(opened(cx, &panels).part, None);
+            assert_eq!(drawn(cx), (4, false));
+            // The cross does the same.
+            click(cx, "part-3");
+            settle(cx);
+            click(cx, "part-close");
+            settle(cx);
+            assert_eq!(drawn(cx), (4, false));
+        }
+    }
+
+    #[gpui::test]
+    fn tab_goes_from_tile_to_tile_and_return_opens_one(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, Layout::LARGE);
+        while name_in_focus(cx) != "Layers" {
+            tab(cx, &panels, false);
+        }
+        for name in ["Shape", "Response", "Room & Vary"] {
+            tab(cx, &panels, false);
+            assert_eq!(name_in_focus(cx), name);
+        }
+        tab(cx, &panels, true);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(opened(cx, &panels).part, Some(2));
+        assert_eq!(name_in_focus(cx), "Response", "the keys stay with the part");
+        tab(cx, &panels, false);
+        assert_eq!(name_in_focus(cx), "Room & Vary");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(opened(cx, &panels).part, Some(3));
+        // From a knob of the row, the tile of the part gets the keys.
+        for _ in 0..2 {
+            tab(cx, &panels, false);
+        }
+        panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+        settle(cx);
+        assert_eq!(name_in_focus(cx), "Room & Vary");
+    }
+
+    #[gpui::test]
+    fn tiles_and_row_are_never_seen_together(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, Layout::LARGE);
+        assert_eq!(later(cx, 16), 0, "at rest it asks for no frame");
+        let live = panel(cx, &panels);
+        let live = cx.read(|cx| live.read(cx).family.as_ref().unwrap().1.clone());
+        for is_open in [true, false] {
+            if is_open {
+                click(cx, "part-0");
+            } else {
+                panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+            }
+            paint(cx);
+            let mut last = None;
+            let mut turned = 0;
+            for _ in 0..60 {
+                let seen = drawn(cx);
+                assert!(matches!(seen, (4, false) | (0, true)), "{seen:?}");
+                turned += usize::from(last.is_some_and(|last| last != seen));
+                if last.is_some_and(|last| last != seen) {
+                    let way = cx.read(|cx| live.read(cx).change.seen().1);
+                    assert!(way < 0.5, "{way}: it comes in from nothing");
+                }
+                last = Some(seen);
+                later(cx, 10);
+                paint(cx);
+            }
+            assert_eq!(turned, 1);
+            assert_eq!(last, Some(if is_open { (0, true) } else { (4, false) }));
+            assert_eq!(cx.read(|cx| live.read(cx).change.seen().1), 1.);
+            assert_eq!(later(cx, 16), 0, "at rest it asks for no frame");
+        }
+        // With Reduce Motion the row is there at once.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        click(cx, "part-0");
+        paint(cx);
+        assert_eq!(drawn(cx), (0, true));
+        assert_eq!(cx.read(|cx| live.read(cx).change.seen().1), 1.);
+    }
+
+    #[gpui::test]
+    fn a_press_during_the_change_goes_to_what_comes(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, Layout::LARGE);
+        let [first, second] = ["part-0", "part-1"].map(|it| center(cx, it));
+        cx.simulate_click(first, Modifiers::none());
+        paint(cx);
+        assert_eq!(drawn(cx), (4, false));
+        cx.simulate_click(second, Modifiers::none());
+        paint(cx);
+        assert_eq!(opened(cx, &panels).part, Some(0));
+    }
+}

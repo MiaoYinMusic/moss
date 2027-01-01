@@ -105,11 +105,6 @@ pub(in crate::effect_panel) fn stage(frame: Frame, on: bool) -> Div {
         ])
 }
 
-/// Marks a picture drawn before there is any real sound to show.
-pub(in crate::effect_panel) fn example(frame: Frame) -> Div {
-    placed(frame).child(word(t!("Example")))
-}
-
 /// Says whether a picture shows an example or what is played.
 pub(in crate::effect_panel) fn word(says: &'static str) -> Div {
     div()
@@ -758,48 +753,6 @@ pub(super) fn cell(slot: Slot, dial: Div) -> Div {
     let dial = div().flex_none().w(px(DIAL)).h_full().child(dial);
     cell.child(dial.ml(px(-edge)).mr(px(gap - edge)))
         .child(buttons.children(beside))
-}
-
-pub(in crate::effect_panel) fn detail_card(
-    frame: Frame,
-    name: Text,
-    art: gpui::Canvas<()>,
-    params: &Parameters,
-    ids: &[u16],
-) -> Stateful<Div> {
-    lit_card(frame, name)
-        .p(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .w(px(116.))
-                .flex_none()
-                .child(heading(name.look_up()))
-                .child(
-                    div()
-                        .h(px(36.))
-                        .rounded(px(5.))
-                        .bg(rgb(STAGE_OFF[1]))
-                        .child(art.size_full()),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .gap(px(4.))
-                .children(ids.chunks(2).map(|ids| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .children(ids.iter().map(|&id| datum(params, id)))
-                })),
-        )
 }
 
 /// The dark ground of a small picture on a card, as its first shape.
@@ -1508,43 +1461,6 @@ fn edited_with_hover(params: &Parameters, id: u16, face: Div, hover: Hsla) -> Di
     }
 }
 
-/// A field that gives each of its numbers a turn and a stop of its own. One of them can be a list.
-pub(in crate::effect_panel) fn double(
-    params: &Parameters,
-    name: Text,
-    ids: &[u16],
-    inset: f32,
-) -> Div {
-    let quiet = ids.iter().all(|&id| is_quiet(params, id));
-    field(DATUM, 0., quiet)
-        .h(px(24.))
-        .gap_0()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pl(px(inset))
-                .truncate()
-                .text_color(rgb(DIM))
-                .child(name.look_up()),
-        )
-        .children(ids.iter().enumerate().map(|(index, &id)| {
-            // A name of its own, such as "Release" for "Ducking Release".
-            let name = params.note(id).and_then(|note| note.name);
-            let name = name.map(|_| drawn_name(params, id).text_color(rgb(DIM)));
-            let is_last = index + 1 == ids.len();
-            let face = half(params, id)
-                .when(is_last, |face| face.pr(px(inset)))
-                .children(name)
-                .children(readout(params, id));
-            centered()
-                .h_full()
-                .flex_none()
-                .when(index != 0, |d| d.child(divider().h(gpui::relative(0.56))))
-                .child(edited_half(params, id, face))
-        }))
-}
-
 /// One of the numbers of [`shares`].
 #[derive(Clone, Copy)]
 pub(in crate::effect_panel) struct Share {
@@ -1699,7 +1615,12 @@ mod tests {
                     Slot::new(1, Ring::Middle).beside(button),
                 ],
             );
-            let field = placed((20., 18., 280., 24.)).child(double(p, n!("Tone"), &[5, 6], 7.));
+            let share = |id| Share {
+                id,
+                width: 140.,
+                has_name: true,
+            };
+            let field = placed((20., 18., 280., 24.)).child(shares(p, [5, 6].map(share), 7.));
             p.panel(
                 div().size_full().child(field).child(row),
                 size(px(320.), px(200.)),
@@ -1757,7 +1678,8 @@ mod tests {
     impl Render for Lists {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let p = self.0.read(cx);
-            let field = placed((20., 18., 280., 24.)).child(double(p, n!("Filter"), &FILTER, 7.));
+            let field =
+                placed((20., 18., 280., 24.)).child(list_and_number(p, n!("Filter"), FILTER, 7.));
             p.panel(div().size_full().child(field), size(px(320.), px(200.)))
         }
     }
@@ -1919,7 +1841,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_double_field_turns_and_tabs_through_each_number_on_its_own(cx: &mut TestAppContext) {
+    fn a_field_with_two_numbers_turns_and_tabs_through_each_on_its_own(cx: &mut TestAppContext) {
         let (p, cx) = controls(cx);
         let values =
             |cx: &mut VisualTestContext| cx.read(|cx| [5, 6].map(|id| p.read(cx).value(id)));
