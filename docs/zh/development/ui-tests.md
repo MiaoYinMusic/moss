@@ -133,7 +133,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums` 对 Drums 做同样的测量：静止时、每秒敲响全部鼓垫两次时，以及拖动吊镲的衰减时。`behind` 是在窗口后面计算轮廓的时间。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums` 对 Drums 做同样的测量：静止时、每秒敲响全部鼓垫两次时，以及拖动吊镲的衰减时。`--show delay` 用一个常用的和一个回声最密的预置测量 Delay。`behind` 是在窗口后面计算轮廓的时间。
 
 ## 两个人
 
@@ -284,6 +284,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
 | `chain` | 导入合成底鼓和贝斯，在 Compressor 的窗口和 Gate 的面板里接上底鼓，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
+| `delay` | 按音符拖动“时间”，拖动“反馈”，放弃一次拖动，再看“来回”的两行出现和消失。播放时墙会亮起来，“冻结”保持循环。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | time.png、pull.png、ping-1.png 到 ping-4.png、playing-1.png、held.png、low.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `drums` | 用鼠标敲鼓垫，拖衰减和一个层次，中途按 Esc，从鼓垫的菜单选声音再撤销，拷贝鼓垫，然后是“混音”、现场演奏和矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 跑 | loud.png、soft.png、pull.png、shape.png、menu.png、sounds.png、mix.png、playing.png、low.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |

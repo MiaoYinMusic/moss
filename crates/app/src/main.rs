@@ -146,6 +146,10 @@ fn main() -> ExitCode {
         if show == "drums" {
             return effect_panel::measure_drums();
         }
+        #[cfg(feature = "offscreen")]
+        if show == "delay" {
+            return effect_panel::measure_delay();
+        }
         if show == "controls" {
             return widgets::capture_controls(&args);
         }
