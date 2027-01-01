@@ -370,7 +370,7 @@ fn meter((x, y, ..): Frame, readings: Readings, is_playing: bool) -> Picture {
     }
 }
 
-fn sketch(values: &BTreeMap<u16, f64>, (w, h): (f32, f32)) -> Sketch {
+fn sketch(values: &Values, (w, h): (f32, f32)) -> Sketch {
     let ways: Vec<_> = (0..=40).map(|n| n as f64 / 40.).collect();
     let times: Vec<_> = ways.iter().map(|way| way * 0.65).collect();
     let hits = |t: f64| {
@@ -402,7 +402,7 @@ fn sketch(values: &BTreeMap<u16, f64>, (w, h): (f32, f32)) -> Sketch {
 pub(in crate::effect_panel) mod captures {
     use super::*;
     use crate::effect_panel::capture::FamilyCapture;
-    use bench::{Bench, mix};
+    use bench::{Bench, mix, preset};
 
     const PLAIN: FamilyCapture = FamilyCapture::new(Face::Fx(Effect::Limiter), LAYOUT, &LIMITER);
     const PLAYING: FamilyCapture = FamilyCapture {
@@ -498,26 +498,15 @@ pub(in crate::effect_panel) mod captures {
 
     fn prepare(
         panels: &mut Panels,
-        mut data: PanelData,
+        data: PanelData,
         changes: &[(u16, f64)],
         heard: &[(u16, f64)],
         cx: &mut Context<Panels>,
     ) -> (u128, Bench) {
-        let preset = data
-            .effect
-            .presets()
-            .iter()
-            .find(|p| p.name == "Streaming")
-            .expect("a factory preset");
-        data.sound = preset.to_sound().expect("the Streaming preset");
-        data.values = data.sound.knobs.clone();
-        data.values.insert(INPUT_GAIN, 4.);
-        data.values.extend(changes.iter().copied());
-        data.sound.knobs = data.values.clone();
-        data.track = t!("Stereo Out").into();
+        let changes = [&[(INPUT_GAIN, 4.)], changes].concat();
+        let data = preset(data, ("Streaming", t!("Stereo Out")), &changes);
         let slot = data.slot;
-        let mut playing = data.values.clone();
-        playing.extend(heard.iter().copied());
+        let playing = with(&data.values, heard);
         panels.set_data(vec![data], cx);
         (slot, Bench::new(Effect::Limiter, &playing))
     }
@@ -539,19 +528,13 @@ pub(in crate::effect_panel) mod captures {
     }
 
     fn hold_ceiling(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-        let floating = panels.read(cx).get(1).expect("the window");
-        let panel = floating.panel.read(cx);
-        let top = panel.scale(TOP, cx) - OFFSET;
-        let db = panel.parameters.read(cx).value(CEILING) as f32;
-        let (x, y, width, h) = HISTORY;
-        let grip = point(px(x + width - 5.), px(y + h * down(db - top, SEEN)));
-        let press = MouseDownEvent {
-            position: floating.origin.expect("the window has been placed") + grip,
-            button: MouseButton::Left,
-            click_count: 1,
-            ..MouseDownEvent::default()
+        let at = |panel: &Panel, _: &Window, cx: &App| {
+            let db = panel.parameters.read(cx).value(CEILING) as f32;
+            let top = panel.scale(TOP, cx) - OFFSET;
+            let (x, y, w, h) = HISTORY;
+            point(px(x + w - 5.), px(y + h * down(db - top, SEEN)))
         };
-        w.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+        bench::press(panels, at, w, cx);
     }
 }
 

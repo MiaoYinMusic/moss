@@ -19,6 +19,18 @@ pub(super) mod limiter;
 #[cfg(test)]
 mod test_parts;
 
+type Values = BTreeMap<u16, f64>;
+
+fn with(values: &Values, changes: &[(u16, f64)]) -> Values {
+    let mut values = values.clone();
+    values.extend(changes.iter().copied());
+    values
+}
+
+fn numbers(values: &Values, ids: &[u16]) -> Vec<f64> {
+    ids.iter().map(|id| values[id]).collect()
+}
+
 /// How many quarters one sees.
 const QUARTERS: i64 = 8;
 /// The switches that let everybody hear something else than the sound: what the detector hears,

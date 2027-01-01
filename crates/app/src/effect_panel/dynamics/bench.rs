@@ -275,6 +275,41 @@ pub(in crate::effect_panel) fn mix(frame: i64) -> [f32; 2] {
     })
 }
 
+/// A factory preset on a track, with some of its numbers changed.
+#[cfg(feature = "capture")]
+pub(super) fn preset(
+    mut data: PanelData,
+    (name, track): (&str, &str),
+    changes: &[(u16, f64)],
+) -> PanelData {
+    let mut presets = data.effect.presets().iter();
+    let preset = presets.find(|preset| preset.name == name);
+    data.sound = preset.and_then(|p| p.to_sound().ok()).expect("a preset");
+    data.sound.knobs.extend(changes.iter().copied());
+    data.values = data.sound.knobs.clone();
+    data.track = track.into();
+    data
+}
+
+/// A hand takes hold of the place that `at` finds in the window.
+#[cfg(feature = "capture")]
+pub(super) fn press(
+    panels: &Entity<Panels>,
+    at: impl FnOnce(&Panel, &Window, &App) -> Pos,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let floating = panels.read(cx).get(1).expect("the window");
+    let origin = floating.origin.expect("the window has been placed");
+    let press = MouseDownEvent {
+        position: origin + at(floating.panel.read(cx), w, cx),
+        button: MouseButton::Left,
+        click_count: 1,
+        ..MouseDownEvent::default()
+    };
+    w.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+}
+
 /// Two bars of a singer who comes near and goes away again.
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) fn voice(frame: i64) -> [f32; 2] {

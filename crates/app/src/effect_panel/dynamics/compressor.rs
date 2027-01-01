@@ -67,8 +67,6 @@ pub(in crate::effect_panel) const COMPRESSOR: Family = Family {
     own: None,
 };
 
-type Values = BTreeMap<u16, f64>;
-
 /// The pictures, with places in the window.
 struct Plots {
     history: Frame,
@@ -118,12 +116,6 @@ fn out(values: &Values, input: f64) -> f64 {
 fn lift(values: &Values) -> f64 {
     const DEEP: f64 = -200.;
     out(values, DEEP) - DEEP
-}
-
-fn with(values: &Values, changes: &[(u16, f64)]) -> Values {
-    let mut values = values.clone();
-    values.extend(changes.iter().copied());
-    values
 }
 
 /// By how much the loudest steady tone is over the threshold, as the knee counts it.
@@ -600,10 +592,6 @@ impl Alive for Compressor {
     }
 }
 
-fn numbers(values: &Values, ids: &[u16]) -> Vec<f64> {
-    ids.iter().map(|id| values[id]).collect()
-}
-
 /// The places of the small pictures in the two cards.
 fn small_plots(layout: Layout) -> [Frame; 2] {
     let cards = Layout::split(layout.cards(), Some(CARDS));
@@ -837,7 +825,7 @@ fn threshold(layout: Layout, shown: &Shown) -> Picture {
 pub(in crate::effect_panel) mod captures {
     use super::*;
     use crate::effect_panel::capture::{FamilyCapture, open_list};
-    use bench::{Bench, Sound, drums, kick, voice};
+    use bench::{Bench, Sound, drums, kick, preset, voice};
 
     const PLAIN: FamilyCapture =
         FamilyCapture::new(Face::Fx(Effect::Compressor), LAYOUT, &COMPRESSOR);
@@ -852,7 +840,7 @@ pub(in crate::effect_panel) mod captures {
             "effect-compressor-voice",
             FamilyCapture {
                 prepare: Some(|panels, data, cx| {
-                    let data = preset(data, "Vocal Level", "Vocals");
+                    let data = preset(data, ("Vocal Level", "Vocals"), &[]);
                     let heard = data.values.clone();
                     play(panels, data, &heard, &voice, cx);
                 }),
@@ -863,7 +851,7 @@ pub(in crate::effect_panel) mod captures {
             "effect-compressor-parallel",
             FamilyCapture {
                 prepare: Some(|panels, data, cx| {
-                    let data = preset(data, "Parallel Drums", "Drums");
+                    let data = preset(data, ("Parallel Drums", "Drums"), &[]);
                     let heard = data.values.clone();
                     play(panels, data, &heard, &drums, cx);
                 }),
@@ -902,7 +890,7 @@ pub(in crate::effect_panel) mod captures {
             FamilyCapture {
                 prepare: Some(|panels, mut data, cx| {
                     data.automated = [THRESHOLD].into();
-                    let data = preset(data, "Drum Bus", "Drums");
+                    let data = preset(data, ("Drum Bus", "Drums"), &[]);
                     let heard = with(&data.values, &[(THRESHOLD, -36.)]);
                     play(panels, data, &heard, &drums, cx);
                 }),
@@ -967,7 +955,7 @@ pub(in crate::effect_panel) mod captures {
             "effect-compressor-rest",
             FamilyCapture {
                 prepare: Some(|panels, data, cx| {
-                    let data = preset(data, "Drum Bus", "Drums");
+                    let data = preset(data, ("Drum Bus", "Drums"), &[]);
                     let slot = data.slot;
                     let mut bench = Bench::new(Effect::Compressor, &data.values);
                     panels.set_data(vec![data], cx);
@@ -983,7 +971,7 @@ pub(in crate::effect_panel) mod captures {
             "effect-compressor-fresh",
             FamilyCapture {
                 prepare: Some(|panels, data, cx| {
-                    let data = preset(data, "Drum Bus", "Drums");
+                    let data = preset(data, ("Drum Bus", "Drums"), &[]);
                     let slot = data.slot;
                     let bench = Bench::new(Effect::Compressor, &data.values);
                     panels.set_data(vec![data], cx);
@@ -1016,30 +1004,11 @@ pub(in crate::effect_panel) mod captures {
 
     /// A hand has the line of the threshold.
     fn hold_threshold(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-        let at = {
-            let floating = panels.read(cx).get(1).expect("the window");
-            let panel = floating.panel.read(cx);
+        let at = |panel: &Panel, w: &Window, cx: &App| {
             let (x, y, ..) = panel.layout(w).expect("the layout").stage();
-            let grip = Grips::of(panel.parameters.read(cx).values()).threshold;
-            floating.origin.expect("the window has been placed") + point(px(x), px(y)) + grip
+            point(px(x), px(y)) + Grips::of(panel.parameters.read(cx).values()).threshold
         };
-        let press = MouseDownEvent {
-            position: at,
-            button: MouseButton::Left,
-            click_count: 1,
-            ..MouseDownEvent::default()
-        };
-        w.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
-    }
-
-    fn preset(mut data: PanelData, name: &str, track: &str) -> PanelData {
-        let presets = data.effect.presets();
-        let mut named = presets.iter().filter(|preset| preset.name == name);
-        let preset = named.next().expect("a factory preset");
-        data.sound = preset.to_sound().expect("factory presets can be read");
-        data.values = data.sound.knobs.clone();
-        data.track = track.into();
-        data
+        bench::press(panels, at, w, cx);
     }
 
     fn drum_bus(
@@ -1048,10 +1017,11 @@ pub(in crate::effect_panel) mod captures {
         changes: &[(u16, f64)],
         cx: &mut Context<Panels>,
     ) {
-        let mut data = preset(data, "Drum Bus", "Drums");
-        data.values.insert(RATIO, 4.);
-        data.values.extend(changes.iter().copied());
-        data.sound.knobs = data.values.clone();
+        let data = preset(
+            data,
+            ("Drum Bus", "Drums"),
+            &[&[(RATIO, 4.)], changes].concat(),
+        );
         let heard = data.values.clone();
         play(panels, data, &heard, &drums, cx);
     }
