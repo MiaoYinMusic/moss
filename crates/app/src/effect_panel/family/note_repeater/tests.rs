@@ -284,7 +284,7 @@ fn tag_clears_the_bars(desk: &mut Desk<'_>, why: &str) {
     let tag = desk.cx.debug_bounds(selector).unwrap() - origin;
     desk.with_shown(|own, shown| {
         let row = own.row(State::Example);
-        let plot = pictures::Plot::new(row, shown.scale("beats"), own.pitched);
+        let plot = pictures::Plot::new(row, shown.scale("beats"), own.meter, own.pitched);
         assert!(
             plot.bars(row)
                 .all(|(_, frame)| !tag.intersects(&live::bounds(frame)))
@@ -310,7 +310,7 @@ fn an_echo_without_luck_is_an_outline(cx: &mut TestAppContext) {
         assert!(outside.key > 127);
         assert!(strike.sounds && !first.sounds && !second.sounds);
         assert_eq!(first.end - first.start, row.strike.end - row.strike.start);
-        let plot = pictures::Plot::new(row, shown.scale("beats"), true);
+        let plot = pictures::Plot::new(row, shown.scale("beats"), own.meter, true);
         let bars: Vec<_> = plot.bars(row).collect();
         assert_eq!(bars.len(), 3);
         let at = pictures::PLOT;
@@ -880,6 +880,36 @@ fn the_measures_show_only_while_spacing_is_held(cx: &mut TestAppContext) {
     hands.down(grip, Modifiers::none());
     assert_eq!(spacings(&mut hands), [None; 2]);
     hands.up(grip);
+}
+
+#[gpui::test]
+fn in_other_meters_an_echo_stands_at_its_part_of_the_beat(cx: &mut TestAppContext) {
+    for (meter, beats, mark, says) in [
+        ((2, 2), 2., 1, "0.25 beats"),
+        ((3, 1), 4., 0, "0.13 beats"),
+        ((6, 8), 1., 1, "1 beat"),
+    ] {
+        let meter = TimeSignature::new(meter.0, meter.1).unwrap();
+        let mut hands = Hands::open(cx, (EFFECT, &REPEATER), |song, slot| {
+            song.rig.edit(|e| e.set_signature(0, Some(meter))).unwrap();
+            song.rig.turn_knobs(slot, &[(REPEATS, Some(1.))]).unwrap();
+        });
+        set_in_song(&mut hands, INTERVAL, 4.);
+        hands.with_shown(|own, shown| {
+            let row = own.row(State::Example);
+            assert_eq!(shown.scale("beats"), beats, "{meter:?}");
+            assert_eq!(pictures::beat_words(row, own.meter), says);
+            let plot = own.plot(row, shown.scale("beats"));
+            let echo = plot.x(row.at[0]);
+            let words = pictures::axis_words(row, plot, own.meter, State::Example);
+            let axis: Vec<_> = (words.iter().map(|(at, _)| at.0))
+                .filter(|x| *x >= plot.x(0))
+                .collect();
+            if mark != 0 {
+                assert_eq!(axis[mark], echo, "{meter:?}");
+            }
+        });
+    }
 }
 
 #[gpui::test]

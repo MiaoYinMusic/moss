@@ -220,8 +220,9 @@ fn last_offset(n: u8, at: &[Ticks; 16]) -> Ticks {
     if n == 0 { 0 } else { at[usize::from(n - 1)] }
 }
 
-fn beats_for(end: Ticks) -> f32 {
-    let mut beats = 1.;
+/// How many quarters the axis shows. It names the parts of a beat, so it has room for a whole one.
+fn beats_for(end: Ticks, meter: TimeSignature) -> f32 {
+    let mut beats = (meter.beat_length() as f64 / BEAT as f64).max(1.);
     while end as f64 >= beats * BEAT as f64 * 0.96 {
         beats *= 2.;
     }
@@ -302,7 +303,7 @@ impl Repeater {
     fn plot(&self, row: &Row, beats: f32) -> pictures::Plot {
         // A pull can go through 0 and back.
         let pitched = self.pitched || self.pitch_in_hand.is_some();
-        pictures::Plot::new(row, beats, pitched).with_pitch_range(self.pitch_in_hand)
+        pictures::Plot::new(row, beats, self.meter, pitched).with_pitch_range(self.pitch_in_hand)
     }
 }
 
@@ -379,7 +380,7 @@ impl Alive for Repeater {
         } else {
             row.span()
         };
-        vec![("beats", beats_for(span))]
+        vec![("beats", beats_for(span, self.meter))]
     }
 
     fn grounds(&self, layout: Layout) -> Vec<Frame> {
@@ -507,7 +508,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 fn sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
     let chain = MidiChain::alone(EFFECT, values);
     let row = Row::example(&chain, values);
-    let span = beats_for(row.release() - row.strike.start) * BEAT as f32;
+    let span = beats_for(row.release() - row.strike.start, TimeSignature::default()) * BEAT as f32;
     let mut peaks = [0_u8; 64];
     for echo in row.echoes.iter().filter(|echo| echo.sounds) {
         let at = (62. * (echo.start - row.strike.start) as f32 / span).round() as usize;

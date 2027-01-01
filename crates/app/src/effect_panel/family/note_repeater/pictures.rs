@@ -31,12 +31,12 @@ pub(super) struct Plot {
 }
 
 impl Plot {
-    pub fn new(row: &Row, beats: f32, pitched: bool) -> Self {
+    pub fn new(row: &Row, beats: f32, meter: TimeSignature, pitched: bool) -> Self {
         let tick = row.strike.start;
         Self {
             tick,
             seen: beats * BEAT as f32,
-            goal: beats_for(row.span()) as Ticks * BEAT,
+            goal: beats_for(row.span(), meter) as Ticks * BEAT,
             top: if pitched { 145. } else { 92. },
             pitch_range: if pitched { row.pitch_range() } else { 0 },
         }
