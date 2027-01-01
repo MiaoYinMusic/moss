@@ -296,6 +296,25 @@ fn the_two_grips_turn_strum_and_velocity_tilt(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn strum_keeps_its_tag_in_a_hand_and_hides_it_during_a_tilt_pull(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(STRUM, 480.)]);
+    let strum = hands.cx.debug_bounds("strum").unwrap().center();
+    let tilt = hands.cx.debug_bounds("tilt").unwrap().center();
+    assert!(hands.cx.debug_bounds("tag-Strum").is_some());
+    hands.down(strum, Modifiers::none());
+    assert!(hands.cx.debug_bounds("tag-Strum").is_some());
+    hands.up(strum);
+
+    hands.down(tilt, Modifiers::none());
+    let to = tilt - point(px(0.), px(10.));
+    hands.move_to(to);
+    assert!(hands.cx.debug_bounds("tag-Velocity Tilt").is_some());
+    assert!(hands.cx.debug_bounds("tag-Strum").is_none());
+    hands.up(to);
+    assert!(hands.cx.debug_bounds("tag-Strum").is_some());
+}
+
 /// A chord is played on the real keyboard to choose its key, and only in Per Key.
 #[gpui::test]
 fn a_real_key_opens_its_chord(cx: &mut TestAppContext) {

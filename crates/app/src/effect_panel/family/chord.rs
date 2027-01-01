@@ -356,7 +356,7 @@ impl Chords {
                 let key = key_name(key);
                 Some(t!("No chord on {key}, it is silent", key))
             }
-            (true, false) => None,
+            (true, false) => (!self.plays()).then(|| t!("Click keys to build the chord").into()),
             (false, true) => Some(t!("Click a key below to add a note").into()),
             (false, false) => {
                 let is_told = !self.plays() && has_the_voices_of_its_preset(shown);
@@ -777,13 +777,22 @@ fn grips(panel: &Panel, cx: &Context<Panel>) -> Div {
         let pull = Pull::to("tilt".into(), vec![TILT], tilt, value);
         all.push(grip_at(params, tilt, Way::Up, pull));
 
-        let beside = if plot.is_down() { 18. } else { -18. };
-        let end = Side::EndsAt(strum + point(px(-14.), px(beside)));
-        let room = live::bounds((pictures::PLOT.0 - 33., 92., 210., 232.));
-        let name = look::name(params, strum, &[STRUM]).side(end).needed();
-        names_of.push(name.within(room));
-        let end = Side::EndsAt(point(tilt.x - px(18.), tilt.y.min(px(111.))));
-        names_of.push(look::name(params, tilt, &[TILT]).side(end));
+        let mut tilts = look::name(params, tilt, &[TILT]);
+        let is_tilted = tilts.is_held || tilts.hand.is_some();
+        // Its value needs the place of the other name.
+        if !is_tilted || params.holds(STRUM) || params.hand(STRUM).is_some() {
+            let beside = if plot.is_down() { 18. } else { -18. };
+            let end = Side::EndsAt(strum + point(px(-14.), px(beside)));
+            let room = live::bounds((pictures::PLOT.0 - 33., 92., 210., 232.));
+            let name = look::name(params, strum, &[STRUM]).side(end).needed();
+            names_of.push(name.within(room));
+        }
+        if !is_tilted {
+            // At rest there is only room for the name.
+            tilts.says.iter_mut().for_each(|(_, value)| value.clear());
+        }
+        let end = Side::EndsAt(point(tilt.x - px(18.), tilt.y.min(px(110.))));
+        names_of.push(tilts.side(end));
     }
     // Who holds an end of the range looks at the line, and the fields are far below.
     for id in RANGE.into_iter().filter(|id| params.holds(*id)) {
