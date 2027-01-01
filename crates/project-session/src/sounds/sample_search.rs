@@ -15,7 +15,7 @@ use crate::{AgentEdit, FileState, SAMPLE_RATE, Session, SessionError};
 pub struct SampleSearch {
     task: Task<Found>,
     by: Option<AgentEdit>,
-    left_out: Vec<ZoneId>,
+    left_out: Vec<(ZoneId, FileState)>,
     _is_under_way: Rc<()>,
 }
 
@@ -74,9 +74,10 @@ impl Session {
         let mut unheard = Vec::new();
         for sound in self.project().sounds_in_order(slot) {
             let frames = self.zone_frames(&sound.zone);
+            let state = self.file_state(sound.zone.file);
             if frames.is_none() {
                 if matches!(
-                    self.file_state(sound.zone.file),
+                    state,
                     FileState::OnDisk | FileState::Loading(_) | FileState::Downloading(_)
                 ) {
                     let name = name(sound.id);
@@ -86,15 +87,15 @@ impl Session {
                 }
                 unheard.push(sound);
             }
-            all.push((sound, frames));
+            all.push((sound, frames, state));
         }
         let silent: HashSet<_> = unheard.iter().map(first).collect();
         let mut samples = Vec::new();
         let mut left_out = Vec::new();
-        for (sound, frames) in all {
+        for (sound, frames, state) in all {
             match frames.filter(|_| !silent.contains(&first(&sound))) {
                 Some(frames) => samples.push((sound, frames)),
-                None => left_out.push(sound.id),
+                None => left_out.push((sound.id, state)),
             }
         }
         if samples.is_empty()
@@ -146,8 +147,8 @@ impl SampleSearch {
     }
 
     /// What [`Session::map_by_pitch`] does not listen to, because its file, or one that takes turns
-    /// with it, cannot be read.
-    pub fn left_out(&self) -> &[ZoneId] {
+    /// with it, cannot be read. Each with the state of its own file as it was then.
+    pub fn left_out(&self) -> &[(ZoneId, FileState)] {
         &self.left_out
     }
 
