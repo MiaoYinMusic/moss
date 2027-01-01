@@ -8,7 +8,7 @@ use gpui::point;
 use std::rc::Rc;
 
 const BEATS: usize = 8;
-const COLUMNS: usize = 100;
+pub(super) const COLUMNS: usize = 100;
 const WIDTH: usize = BEATS * COLUMNS;
 /// In beats. A quick song and a late picture stay below it.
 const JUMP: f64 = 0.5;

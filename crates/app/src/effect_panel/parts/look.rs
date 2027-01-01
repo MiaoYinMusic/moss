@@ -212,6 +212,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
         side: Side::Right,
         has_grip: true,
+        has_leader: true,
         is_needed: false,
         ink: INK,
         handle: None,
@@ -273,6 +274,16 @@ pub(in crate::effect_panel) fn line_grip(
         _ => (start.x, start.y - half, px(length), 2. * half),
     };
     grip(params, at, way, pull, target)
+}
+
+/// A rail with its own hit area, apart from the bar that stands on it.
+pub(in crate::effect_panel) fn grip_rail(params: &Parameters, target: Frame, pull: Pull) -> Div {
+    let tip = grip_tip(params, &pull);
+    let face = div()
+        .size_full()
+        .cursor(Way::Up.cursor())
+        .group("picture-grip");
+    placed(target).child(params.handle(face, pull.says(tip)).occlude())
 }
 
 fn grip(
