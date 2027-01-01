@@ -2638,8 +2638,7 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
             }
             ben.edit(|e| e.set_bpm(bpm)).unwrap();
             ben.tick();
-            // If Ben stands, he still names the place, and Carla can go forward to it.
-            let carla_before_rejoining = (!stands).then(|| (carla.playhead(), carla.core.jumps));
+            let carla_before_rejoining = Some((carla.playhead(), carla.core.jumps));
             ben.follow(true);
             ben.tick();
             if changes_mind {
@@ -2650,12 +2649,11 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
             }
             let case =
                 format!("slow {is_slow}, stands {stands}, seeks {seeks}, changes {changes_mind}");
-            let leader = if stands { ben_id } else { carla_id };
             go_on_together(
                 ben,
                 &mut carla,
                 bpm,
-                (ben_id, leader),
+                (ben_id, carla_id),
                 carla_before_rejoining,
                 &case,
             );

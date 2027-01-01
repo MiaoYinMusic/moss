@@ -135,7 +135,7 @@ If the server restarts with an empty room, someone who is still following the la
 
 Whoever changes the tempo or the cycle without a connection plays on where they are. When the connection is back, they go where the room is if somebody still plays there, and the room’s cycle counts. If the others have pressed Stop meanwhile, they stop, too. If nobody else plays, the room goes on from their place.
 
-Someone playing Alone who chooses Together joins the room’s playback, or brings in their own if nobody else plays. If the tempo at the room command’s start beat differs, they keep playing at their own place and wait for a matching command or tempo. While catching up, they leave tempo corrections to the people already playing in the room.
+Someone playing Alone who chooses Together joins the room’s playback, or brings in their own if nobody else plays. If the tempo at the room command’s start beat differs, they keep playing at their own place and wait for a matching command or tempo. If nobody has sent one after five seconds, they bring in their own playback. While catching up, they leave tempo corrections to the people already playing in the room.
 
 ## Voice calls
 
