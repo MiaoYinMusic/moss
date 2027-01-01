@@ -30,7 +30,8 @@ pub(super) struct Field {
 impl Field {
     pub(super) fn new(shown: &Shown, ms: f32, limit: f32) -> Self {
         // At a press the cross must stay at the same origin as the scale.
-        let zero = if extent(shown.before.unwrap_or(shown.heard)) == 0 {
+        let now = both(shown).map(extent) == [0; 2];
+        let zero = if shown.before.map_or(now, |before| extent(before) == 0) {
             (LEFT + RIGHT) / 2.
         } else {
             LEFT

@@ -33,13 +33,7 @@ const RANGE: [u16; 2] = [LOW, HIGH];
 const KEPT: usize = 16;
 
 fn number(values: &BTreeMap<u16, f64>, id: u16) -> i32 {
-    let knob = MidiEffect::Velocity
-        .knobs()
-        .iter()
-        .find(|knob| knob.id == id)
-        .expect("one of Velocity's numbers");
-    let value = values.get(&id).copied().unwrap_or(f64::from(knob.default));
-    (value.round() as i32).clamp(knob.min, knob.max)
+    midi::number(MidiEffect::Velocity, values, id)
 }
 
 /// The longest preset names get 197 points, and "127 → 127" has its own 178 points.

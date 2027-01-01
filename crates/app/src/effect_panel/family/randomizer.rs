@@ -56,13 +56,7 @@ pub(super) const RANDOMIZER: Family = Family {
 };
 
 fn number(values: &BTreeMap<u16, f64>, id: u16) -> i32 {
-    let knob = EFFECT
-        .knobs()
-        .iter()
-        .find(|knob| knob.id == id)
-        .expect("one of Randomizer's numbers");
-    let value = values.get(&id).copied().unwrap_or(f64::from(knob.default));
-    (value.round() as i32).clamp(knob.min, knob.max)
+    midi::number(EFFECT, values, id)
 }
 
 fn key_range(values: &BTreeMap<u16, f64>) -> std::ops::RangeInclusive<u8> {
@@ -174,6 +168,11 @@ fn extent(values: &BTreeMap<u16, f64>) -> i32 {
     4 * number(values, TIMING) + number(values, DELAY)
 }
 
+/// A curve can play something else than what is set, and a grip stands on what is set.
+fn both<'a>(shown: &Shown<'a>) -> [&'a BTreeMap<u16, f64>; 2] {
+    [shown.heard, shown.values]
+}
+
 fn time_scale(extent: i32, bpm: f64) -> f32 {
     let ticks_per_minute = tempo(bpm) * (TICKS_PER_QUARTER / TICKS_PER_SHOWN_TICK) as f64;
     let longest = f64::from(extent) * 60_000. / ticks_per_minute;
@@ -210,15 +209,20 @@ impl Alive for Randomizer {
     }
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
-        let time = time_scale(extent(shown.heard), shown.song.bpm);
+        let latest = both(shown).map(extent).into_iter().max().unwrap_or(0);
+        let time = time_scale(latest, shown.song.bpm);
         let furthest = self
             .throws(self.state(shown.is_on))
             .iter()
             .filter_map(|throw| throw.out.map(|out| throw.change(out).abs()))
             .max()
             .unwrap_or(0);
-        let spread =
-            1.25 * number(shown.heard, VELOCITY) as f32 + 2.5 * number(shown.heard, TOUCH) as f32;
+        let spread = both(shown)
+            .map(|values| {
+                1.25 * number(values, VELOCITY) as f32 + 2.5 * number(values, TOUCH) as f32
+            })
+            .into_iter()
+            .fold(0., f32::max);
         let velocity = (4. * (spread.max(f32::from(furthest)) / 4.).ceil()).clamp(12., 128.);
         vec![(TIME_SCALE, time), (VELOCITY_SCALE, velocity)]
     }

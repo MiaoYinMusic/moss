@@ -419,3 +419,24 @@ fn at_rest_it_draws_nothing(cx: &mut TestAppContext) {
         assert_eq!(desk.made(), after);
     }
 }
+
+#[gpui::test]
+fn a_grip_stands_at_what_is_set_while_a_curve_plays_something_else(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(DELAY, 0.), (VELOCITY, 0.)]);
+    let mut set = desk.bench.values.clone();
+    set.extend([(DELAY, 960.), (VELOCITY, 40.)]);
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.set_values(7, &set, cx);
+        panels.hear(7, &desk.bench.news(), cx);
+    });
+    desk.rest();
+    desk.with_shown(|own, shown| {
+        assert_eq!(own.throws(State::Example)[0].out.unwrap().delay, 0);
+        // 960 of 960 ticks are 500 ms, the whole width, and 40 of 52 steps up.
+        let field = Field::shown(shown);
+        assert_eq!(field.grip(DELAY, 960.), (520., 91.));
+        let (x, y) = field.grip(VELOCITY, 40.);
+        assert_eq!((x, y.round()), (382., (162. - 59. * 40. / 52_f32).round()));
+    });
+}

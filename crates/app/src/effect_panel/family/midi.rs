@@ -128,6 +128,14 @@ impl Sheet {
     }
 }
 
+/// A whole number of this effect, or its usual value.
+pub(super) fn number(effect: MidiEffect, values: &BTreeMap<u16, f64>, id: u16) -> i32 {
+    let knob = effect.knobs().iter().find(|knob| knob.id == id);
+    let knob = knob.expect("a number of this effect");
+    let value = values.get(&id).copied().unwrap_or(f64::from(knob.default));
+    (value.round() as i32).clamp(knob.min, knob.max)
+}
+
 /// "+12", "0" and "−12", with the long sign.
 pub(super) fn signed(value: i32) -> String {
     match value {
