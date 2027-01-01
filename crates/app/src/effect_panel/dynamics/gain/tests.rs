@@ -286,6 +286,29 @@ fn the_highest_begin_anew_with_play_and_not_with_a_loop() {
     assert!((db(next_high[1]) - peak(&next)).abs() < 1e-6);
 }
 
+#[test]
+fn the_highest_are_not_those_of_a_playback_that_the_window_missed() {
+    let mut bench = bench(&[]);
+    let mut own = Gain::default();
+    bench.play(4096, &tone(-3.), None);
+    hear(&mut own, &bench);
+    let high = own.readings.high;
+
+    // Closed for a moment, and nothing is missed.
+    bench.play(48_000, &tone(-20.), None);
+    hear(&mut own, &bench);
+    assert_eq!(own.readings.high, high);
+
+    // Closed for longer than the slices are kept, and with them goes the one that tells of Stop.
+    bench.stand(4096, &|_| [0.; 2]);
+    bench.controls.set(LEVEL, -12.);
+    bench.play(7 * 48_000, &tone(-20.), None);
+    hear(&mut own, &bench);
+    let [input, output] = own.readings.high.unwrap();
+    assert!((db(input) + 20.).abs() < 0.1, "{}", db(input));
+    assert!((db(output) + 32.).abs() < 0.1, "{}", db(output));
+}
+
 fn drag(cx: &mut VisualTestContext, key: &'static str, by: f32) -> (Pos, Pos) {
     let from = center(cx, key);
     let to = from + place(by, 0.);

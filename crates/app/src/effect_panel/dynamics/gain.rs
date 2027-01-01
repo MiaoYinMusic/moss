@@ -480,7 +480,11 @@ impl Gain {
             self.new_highs = true;
             self.bins.fill(0.);
         }
-        for (at, slice) in news.ask.slices(&mut self.seen) {
+        let seen = self.seen;
+        let slices = news.ask.slices(&mut self.seen);
+        // The window was closed for so long that it does not know what it has missed.
+        self.new_highs |= self.seen.saturating_sub(seen) > slices.len() as u64;
+        for (at, slice) in slices {
             if at.is_none() {
                 // A window can miss a short stop between two pictures.
                 self.new_highs = true;
