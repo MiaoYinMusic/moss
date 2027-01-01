@@ -75,6 +75,10 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
             let cases = sampler::cost::moving().map(|(name, case)| (Some(name), case));
             return Some(run(cases, &[1], &[Now::IsPulled]));
         }
+        "sampler-mapping" | "sampler-modulation" => {
+            let case = sampler::cost::page(show);
+            return Some(run([(None, case)], &[1, 10], &[Now::Rests, Now::Plays]));
+        }
         _ => return Some(run([(None, sampler::cost::case(show)?)], &[1], &ROWS)),
     };
     Some(run([(None, case)], &[1, 10], &ROWS))

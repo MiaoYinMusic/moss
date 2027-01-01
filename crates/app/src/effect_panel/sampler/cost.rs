@@ -7,6 +7,7 @@ use super::*;
 use family::cost::{Case, Heard, Setup};
 use family::live::News;
 use gpui::{MouseMoveEvent, PlatformInput};
+use moss_project_session::sampler::Swing;
 
 const SLOT: u128 = 0;
 type Fill = fn(&mut PanelData);
@@ -22,26 +23,52 @@ const CASES: [(&str, Fill, f64); 6] = [
 
 pub(in crate::effect_panel) fn case(show: &str) -> Option<Case> {
     let (_, fill, closer) = CASES.into_iter().find(|(name, ..)| *name == show)?;
-    Some(sampler(fill, closer, false))
+    Some(sampler(SAMPLE, fill, closer, false))
+}
+
+/// The other two pages, with as many zones and notes as there can be.
+pub(in crate::effect_panel) fn page(show: &str) -> Case {
+    let (page, fill): (_, Fill) = if show == "sampler-mapping" {
+        (MAPPING, many)
+    } else {
+        (MODULATION, routes)
+    };
+    sampler(page, fill, 1., false)
+}
+
+fn routes(data: &mut PanelData) {
+    samples(data);
+    let routes = [
+        (7001, 10.),
+        (7010, 1.),
+        (7012, 6.),
+        (7031, 24.),
+        (7041, 12.),
+    ];
+    data.values.extend(routes);
 }
 
 pub(in crate::effect_panel) fn moving() -> impl Iterator<Item = (&'static str, Case)> {
     // A whole file has no room to pan.
     CASES
         .into_iter()
-        .map(|(name, fill, closer)| (name, sampler(fill, closer.max(2.), true)))
+        .map(|(name, fill, closer)| (name, sampler(SAMPLE, fill, closer.max(2.), true)))
 }
 
-fn sampler(fill: Fill, closer: f64, moves: bool) -> Case {
+fn sampler(page: u8, fill: Fill, closer: f64, moves: bool) -> Case {
     Case {
         face: Face::Instrument(Instrument::Sampler),
-        open: example::open(2),
+        open: Open {
+            page,
+            ..example::open(2)
+        },
         sound: Sound::default(),
         setup: Setup::Window {
             family: &SAMPLER,
             fill,
             heard: Box::new(move || {
                 Box::new(Played {
+                    page,
                     closer,
                     moves,
                     begins: 0.,
@@ -68,6 +95,7 @@ fn many(data: &mut PanelData) {
 }
 
 struct Played {
+    page: u8,
     closer: f64,
     moves: bool,
     begins: f64,
@@ -90,6 +118,9 @@ impl Heard for Played {
         cx: &mut App,
     ) {
         self.picture = n;
+        if self.page != SAMPLE {
+            return;
+        }
         let zooms = n == 1;
         if zooms || (n > 2 && is_pulled && self.moves) {
             let panel = panels.read(cx).get(SLOT).expect("a window").panel.clone();
@@ -137,9 +168,26 @@ impl Heard for Played {
         let frame = (self.begins as usize + 40 * self.picture) as u32;
         let notes = [0, 300, 700, 900, 1_500, 2_000, 4_000, 9_000];
         let notes = notes.map(|late| (2, frame + late, 0.7));
-        let notes = if self.plays { &notes[..] } else { &[] };
+        // Each picture lights other zones.
+        let on_the_map = |k: usize| ((8 * k + self.picture) as u128 % 128 + 1, frame, 0.7);
+        let on_the_map: [_; 16] = std::array::from_fn(on_the_map);
+        let notes = match self.page {
+            _ if !self.plays => &[],
+            MAPPING => &on_the_map[..],
+            _ => &notes[..],
+        };
+        let mut sounds = playing(notes);
+        if self.plays {
+            let way = (self.picture as f32 / 60.) % 2.;
+            sounds.0.lfos = [Swing {
+                level: (way * std::f32::consts::PI).sin(),
+                way,
+                fade: 1.,
+                random: 0.,
+            }; 2];
+        }
         hear(&News {
-            ask: &playing(notes),
+            ask: &sounds,
             ..News::quiet(&BTreeMap::new())
         });
     }
