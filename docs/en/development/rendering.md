@@ -216,7 +216,7 @@ Regions with matching markers share a range so splitting stretched audio leaves 
 
 - **Slicing** divides audio at markers and transients during processing. The region stays intact. Each slice moves without changing speed. Each computer finds the transients again while it renders. The song stores only the Flex markers. To fill a gap, the algorithm plays up to the last 40 ms of the slice back and forth at decreasing volume. When shortening audio, the next slice covers the tail. Joins use crossfades of a few milliseconds.
 - **Polyphonic** uses Signalsmith Stretch for continuous stretching while keeping transients in place.
-- **Transients** come from a single background analysis after import or recording (`Session::analysis`). It also estimates which algorithm suits the material. A transient stands where its attack begins to rise, or at the loudest moment if that is more than 15 ms later. If the sound stops growing for 5 ms and then gets 14 dB stronger, the attack begins there, so a quiet note that still rings in front of a loud hit does not move its transient. Transients are at least 30 ms apart.
+- **Transients** come from a single background analysis after import or recording (`Session::analysis`). It also estimates which algorithm suits the material. A transient stands where its attack begins to rise, or at the loudest moment if that is more than 15 ms later. If for 5 ms the sound grows by less than 1 dB in each, and then gets 14 dB stronger, the attack begins there, so a quiet note that still rings in front of a loud hit does not move its transient. Transients are at least 30 ms apart.
 
 ## How Flex Pitch finds notes
 
