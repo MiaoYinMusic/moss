@@ -338,9 +338,10 @@ impl Ask for MadeAnew<'_> {
 /// From each place, all the way out and all the way in, and further than the fan goes.
 #[test]
 fn a_pull_at_a_tip_goes_only_one_way() {
-    let sides = [(0., 0.), (-6., 0.), (0., -6.)];
+    // With the last one, a line comes to the ground at 200 %.
+    let sides = [(0., 0.), (-6., 0.), (0., -6.), (0., -20. * 4_f64.log10())];
     for bits in 0..8 {
-        for balance in [-80., -50., 0., 50., 80.] {
+        for balance in [-80., -200. / 3., -50., 0., 50., 200. / 3., 80.] {
             for (mid, side) in sides {
                 for width in [0., 40., 100., 150., 180., 200.] {
                     let values = values(
@@ -372,6 +373,22 @@ fn a_pull_at_a_tip_goes_only_one_way() {
                                 goes(|by| by) || goes(|by| -by),
                                 "{bits}, {balance}, {mid}, {side}, {width}, {i}, {way}: {pull:?}"
                             );
+                            // The line goes with the hand as far as it can, and never back. From
+                            // a closed fan it is the one that opens to this side.
+                            let end_at = |width: f64, line: usize| {
+                                let now = tips(&with(&values, &[(WIDTH, width)]));
+                                f64::from((now[line].unwrap().x - px(CENTER)) / px(TIP))
+                            };
+                            let is_other = are_one(ends) && (end_at(1., i) - from) * way < 0.;
+                            let line = if is_other { 1 - i } else { i };
+                            let drawn: Vec<_> = pull.iter().map(|&w| end_at(w, line)).collect();
+                            for (n, two) in drawn.windows(2).enumerate() {
+                                let by = (two[1] - two[0]) * way.signum();
+                                assert!(
+                                    (-1e-3..0.02).contains(&by),
+                                    "{bits}, {balance}, {mid}, {side}, {width}, {i}, {way}, {n}: {two:?}"
+                                );
+                            }
                         }
                     }
                 }

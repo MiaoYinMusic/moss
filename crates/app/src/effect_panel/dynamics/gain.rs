@@ -55,6 +55,9 @@ const TIP: f32 = 78.;
 const BALANCE_KEY: &str = "gain-balance";
 const WIDTH_KEYS: [&str; 2] = ["gain-width-left", "gain-width-right"];
 const BINS: usize = 49;
+/// A line that is on the ground at one width is on its own side of the fan at one so far beside it,
+/// in %.
+const INSIDE: f64 = 1e-3;
 
 pub(in crate::effect_panel) const GAIN: Family = Family {
     sizes: |_| &[LAYOUT],
@@ -112,18 +115,31 @@ fn columns(values: &Values, width: f64) -> [[f64; 2]; 2] {
 }
 
 /// Of the left input and of the right one. Both ends of the ground are the same direction, and a
-/// line on it goes to the end at which its side arrives when the fan closes.
+/// line on it goes to the end where it lies with a little less width, or at no width with a little
+/// more. If no width takes it away from there, each side has its own end.
 fn angles(values: &Values) -> [Option<f64>; 2] {
-    let found = columns(values, values[&WIDTH]).map(direction);
+    let width = values[&WIDTH];
+    let found = columns(values, width).map(direction);
+    let beside = if width > INSIDE {
+        width - INSIDE
+    } else {
+        width + INSIDE
+    };
+    let beside = columns(values, beside).map(direction);
     let ends = if values[&SWAP] == 0. {
         [-FRAC_PI_2, FRAC_PI_2]
     } else {
         [FRAC_PI_2, -FRAC_PI_2]
     };
+    let is_off_ground = |angle: &f64| angle.abs() < FRAC_PI_2 - 1e-9;
     std::array::from_fn(|i| {
         let angle = found[i]?;
-        let is_on_ground = angle.abs() > FRAC_PI_2 - 1e-9;
-        Some(if is_on_ground { ends[i] } else { angle })
+        let end = beside[i].filter(is_off_ground).unwrap_or(ends[i]);
+        Some(if is_off_ground(&angle) {
+            angle
+        } else {
+            FRAC_PI_2.copysign(end)
+        })
     })
 }
 
@@ -172,9 +188,6 @@ fn aside(tips: [Option<Pos>; 2]) -> [f32; 2] {
     sides(tips).map(|side| side * by)
 }
 
-/// So far inside the widths of a pull, in %, a line that ends on the ground is on its own side.
-const INSIDE: f64 = 1e-3;
-
 /// Turns Stereo Width so that the line of this input ends at a place across the fan.
 struct WidthAt {
     /// The sum and the difference of both sides at no width and at the usual one. Between them
@@ -192,24 +205,20 @@ impl WidthAt {
             let [l, r] = columns(values, width)[side];
             [r + l, r - l]
         });
-        let (start, tips) = (values[&WIDTH], tips(values));
-        let least = if are_one(tips) { -200. } else { 0. };
-        let mut turn = Self {
-            ends,
-            reach: [least, 200.],
-        };
+        let least = if are_one(tips(values)) { -200. } else { 0. };
         let [[a, _], [c, _]] = ends;
         let ground = 100. * a / (a - c);
-        if least < ground && ground < 200. {
-            // On the ground itself, it goes to the side on which one sees the tip.
-            let is_right = tips[side].is_some_and(|tip| tip.x > px(CENTER));
-            let is_wider = match (start - ground).abs() < 1e-6 {
-                true => (turn.place(ground + INSIDE) > 0.) == is_right,
-                false => start > ground,
-            };
-            turn.reach[usize::from(!is_wider)] = ground;
-        }
-        turn
+        // On the ground itself, the line is where less width has it, and at no width where more has.
+        let reach = if ground.abs() < 1e-6 {
+            [least, 200.]
+        } else if values[&WIDTH] > ground + 1e-6 {
+            [f64::max(least, ground + INSIDE), 200.]
+        } else if ground > least {
+            [least, ground.min(200.)]
+        } else {
+            [least, 200.]
+        };
+        Self { ends, reach }
     }
 
     /// From -1 at the left end of the fan to 1 at the right.
