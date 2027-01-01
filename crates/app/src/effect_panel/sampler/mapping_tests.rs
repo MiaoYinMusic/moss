@@ -4,7 +4,7 @@ use super::*;
 use crate::effect_panel::family::homes;
 use crate::effect_panel::sampler::ends_tests::escape;
 use crate::effect_panel::sampler::heard::{Plays, notes};
-use crate::effect_panel::sampler::tests::{SIZES, Stand, let_go, paint, place, pull};
+use crate::effect_panel::sampler::tests::{SIZES, Stand, hear_mode, let_go, paint, place, pull};
 use crate::effect_panel::sampler::wave_tests::made;
 use crate::effect_panel::tests::center;
 use crate::ui_tests::automation::in_each_language;
@@ -99,6 +99,26 @@ fn a_zone_is_pulled_to_another_key(cx: &mut TestAppContext) {
     let middle = zone_at(cx, 3).center();
     cx.simulate_click(middle, Modifiers::none());
     assert!(stand.told().is_empty(), "a press alone writes nothing");
+}
+
+/// A zone lies on the same keys in each mode, and a song with a curve on Mode can play meanwhile.
+#[gpui::test]
+fn a_zone_stays_in_the_hand_when_mode_moves(cx: &mut TestAppContext) {
+    let (mut stand, cx) = open_map(cx, LARGE, example::kit, 3);
+    let from = zone_at(cx, 3).center();
+    let to = pull(cx, from, (14., 0.));
+    stand.told();
+    for mode in [SLICE, ONE_SHOT, CLASSIC] {
+        hear_mode(&stand, mode, cx);
+    }
+    stand.set(cx, &[(MODE, ONE_SHOT)]);
+    assert_eq!(stand.told(), []);
+    let_go(cx, to);
+    let events = stand.told();
+    assert!(
+        matches!(events[..], [PanelEvent::Zone(_, zone)] if zone.keys == (39, 39)),
+        "{events:?}"
+    );
 }
 
 #[gpui::test]
