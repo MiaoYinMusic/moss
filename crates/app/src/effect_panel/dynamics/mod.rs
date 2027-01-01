@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
 pub(super) mod compressor;
+#[cfg(test)]
+mod test_parts;
 
 /// How many quarters one sees.
 const QUARTERS: i64 = 8;
@@ -598,6 +600,7 @@ fn notice(panel: &Panel, cx: &Context<Panel>) -> Option<Stateful<Div>> {
 #[cfg(test)]
 mod tests {
     use super::bench::{Bench, bars_of};
+    use super::test_parts::tone;
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -632,15 +635,6 @@ mod tests {
 
     fn compressor(values: &[(u16, f64)]) -> Bench {
         Bench::new(Effect::Compressor, &values.iter().copied().collect())
-    }
-
-    /// Both sides are never quiet at the same time, so every slice has this level.
-    fn tone(level: f64) -> impl Fn(i64) -> [f32; 2] {
-        let gain = 10_f64.powf(level / 20.);
-        move |frame| {
-            let turn = std::f64::consts::TAU * 1000. * frame as f64 / bench::RATE;
-            [turn.sin(), turn.cos()].map(|x| (x * gain) as f32)
-        }
     }
 
     #[test]

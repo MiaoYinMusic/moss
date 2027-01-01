@@ -1077,8 +1077,8 @@ pub(in crate::effect_panel) mod captures {
 #[cfg(test)]
 mod tests {
     use super::bench::{Bench, RATE, drums, kick};
+    use super::test_parts::{paint, parameters, peak, room, tone, width};
     use super::*;
-    use crate::effect_panel::family::example::tests::open_example;
     use crate::effect_panel::family::homes::{self, Look};
     use crate::effect_panel::tests::{center, click};
     use crate::ui_tests::automation::in_each_language;
@@ -1089,25 +1089,7 @@ mod tests {
     const CHARACTERS: [f64; 3] = [0., 1., VCA];
 
     fn values(changes: &[(u16, f64)]) -> Values {
-        let usual = Effect::Compressor.parameters().iter();
-        with(&usual.map(|p| (p.id, p.default)).collect(), changes)
-    }
-
-    /// The sides are a quarter of a wave apart, so the peak of a slice is always that of the tone.
-    fn tone(db: f64) -> impl Fn(i64) -> [f32; 2] {
-        let gain = 10_f64.powf(db / 20.);
-        move |frame| {
-            let turn = std::f64::consts::TAU * 1000. * frame as f64 / RATE;
-            [turn.sin(), turn.cos()].map(|x| (x * gain) as f32)
-        }
-    }
-
-    fn peak(sound: &[[f32; 2]]) -> f64 {
-        let peak = sound
-            .iter()
-            .flatten()
-            .fold(0_f32, |most, x| most.max(x.abs()));
-        20. * f64::from(peak).log10()
+        test_parts::values(DEVICE, changes)
     }
 
     #[test]
@@ -1211,38 +1193,11 @@ mod tests {
         cx: &'a mut TestAppContext,
         changes: &[(u16, f64)],
     ) -> (Entity<Panels>, &'a mut VisualTestContext) {
-        let (panels, cx) = open_example(cx, DEVICE, &COMPRESSOR);
-        set(&panels, changes, cx);
-        (panels, cx)
+        test_parts::open(cx, DEVICE, &COMPRESSOR, changes)
     }
 
     fn set(panels: &Entity<Panels>, changes: &[(u16, f64)], cx: &mut VisualTestContext) {
-        panels.update(cx, |panels, cx| {
-            let sound = Sound {
-                device: Some(DEVICE),
-                ..Sound::default()
-            };
-            let mut data = family::preview::data(DEVICE, 7, sound);
-            data.automated.clear();
-            data.values = values(changes);
-            panels.set_data(vec![data], cx);
-        });
-        paint(cx);
-    }
-
-    fn paint(cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        cx.update(|w, cx| {
-            w.refresh();
-            w.draw(cx).clear(cx);
-        });
-    }
-
-    fn parameters(panels: &Entity<Panels>, cx: &mut VisualTestContext) -> Entity<Parameters> {
-        cx.read(|cx| {
-            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
-            panel.parameters.clone()
-        })
+        test_parts::set(panels, DEVICE, changes, cx);
     }
 
     const PIECES: std::ops::Range<usize> = 1..9;
@@ -1451,11 +1406,6 @@ mod tests {
         }
         let (panels, cx) = open(cx, &[(FILTER, 1.), (RANGE, 59.9)]);
         let params = parameters(&panels, cx);
-        let width = |text: &str, size: f32| {
-            let letters = text.chars();
-            let wide = letters.map(|letter| if letter < '\u{2e80}' { 0.6 } else { 1. });
-            wide.sum::<f32>() * size
-        };
         let longest = |id: u16| {
             let knob = Effect::Compressor.parameter(id).unwrap();
             let numbers = [-1e9, 1e9, 12.34, 99.94, 456.7, 1234.5, 12_345.6];
@@ -1468,15 +1418,6 @@ mod tests {
             if needed > room {
                 tight.push(format!("{what} needs {needed} and has {room}"));
             }
-        };
-        let room = |id: &str, cx: &mut VisualTestContext| {
-            let place = cx.debug_bounds(id.to_owned().leak());
-            f32::from(
-                place
-                    .unwrap_or_else(|| panic!("{id} is not drawn"))
-                    .size
-                    .width,
-            )
         };
         // A field has its name, its longest number, space around them and perhaps a triangle.
         for id in [RANGE, HOLD, LOW_CUT, LINK, LOOKAHEAD] {
@@ -1561,7 +1502,7 @@ mod tests {
     #[cfg(feature = "capture")]
     #[gpui::test]
     fn the_hand_of_somebody_else_stands_at_every_number(cx: &mut TestAppContext) {
-        let (panels, cx) = open_example(cx, DEVICE, &captures::ALL_OTHERS);
+        let (panels, cx) = test_parts::open(cx, DEVICE, &captures::ALL_OTHERS, &[]);
         set(&panels, &[(FILTER, 1.)], cx);
         for knob in Effect::Compressor.parameters() {
             let hand = format!("hand-{}", knob.id).leak();
