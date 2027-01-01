@@ -1570,8 +1570,7 @@ impl Panel {
                 });
                 placed(places.category).child(choose)
             });
-        let is_off = self.data.bypassed;
-        let ok = look::plain_button(is_off, true).child(accept);
+        let ok = look::plain_button(false, true).child(accept);
         let ok = named(ok, "preset-ok".into(), accept);
         let ok = self.pressed(ok, "preset-ok", cx, |p, _, w, cx| p.confirm_form(w, cx));
         let ok = placed(places.ok).child(ok);

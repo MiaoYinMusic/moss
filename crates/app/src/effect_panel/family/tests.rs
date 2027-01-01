@@ -1039,9 +1039,11 @@ fn a_family_tabs_from_the_search_and_space_still_reaches_the_window(cx: &mut Tes
         cx.simulate_keystrokes("tab");
     }
     let usual = cx.read(|cx| params.read(cx).value(20));
-    cx.simulate_keystrokes("enter");
-    cx.read(|cx| {
-        assert_eq!(params.read(cx).value(20), 1. - usual);
-        assert!(panel.read(cx).is_browsing());
-    });
+    for (key, value) in [("enter", 1. - usual), ("left", 0.), ("right", 1.)] {
+        cx.simulate_keystrokes(key);
+        cx.read(|cx| {
+            assert_eq!(params.read(cx).value(20), value, "{key}");
+            assert!(panel.read(cx).is_browsing());
+        });
+    }
 }

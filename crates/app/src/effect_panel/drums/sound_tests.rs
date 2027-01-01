@@ -538,4 +538,19 @@ fn a_pad_menu_opens_without_striking_the_pad(cx: &mut TestAppContext) {
     assert!(stand.settle(cx).is_empty());
     assert!(has_menu(&stand, cx));
     assert_eq!(name_in_focus(cx), "Kit");
+
+    // The last command is Choose Sound…, and it is for the pad that is chosen.
+    let pad = cx.read(|cx| chosen(stand.panel_ref(cx).open));
+    for name in ["down", "down", "down", "enter"] {
+        let handled = |w: &mut Window, cx: &mut App| {
+            let menu =
+                |panels: &mut Panels, cx: &mut Context<Panels>| panels.menu_key(&key(name), w, cx);
+            stand.panels.update(cx, menu)
+        };
+        assert!(cx.update(handled), "{name}");
+        stand.settle(cx);
+    }
+    stand.settle(cx);
+    assert!(stand.has_card(&SOUNDS, cx));
+    assert_eq!(cx.read(|cx| chosen(stand.panel_ref(cx).open)), pad);
 }
