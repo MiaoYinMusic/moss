@@ -288,14 +288,14 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.open_delay();
+    r.open_effect(Effect::Gate);
     r.click_and_draw("instrument-presets");
     let row = r.center("preset-0");
     r.cx.simulate_mouse_move(row, None, Modifiers::default());
     r.cx.executor().advance_clock(Duration::from_secs(1));
     r.frames();
     assert!(r.is_shown("preset-list"));
-    assert!(!r.is_shown("One close echo that thickens a voice"));
+    assert!(!r.is_shown("Kick drum without the rest of the kit"));
 }
 
 #[gpui::test]
@@ -820,7 +820,7 @@ fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     r.tick();
     let slot = r.open_delay();
     r.keeps_keys("option-1", |r| r.click_widget("knob-1"));
-    // The note that is in effect is marked at first. They stand in three columns.
+    // The note that is in effect is marked at first. They stand in three rows.
     let note = |r: &mut Rig| {
         let values = |p: &Project| p.slot(slot).unwrap().knobs.get(&1).copied();
         r.project(values)
@@ -830,7 +830,7 @@ fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     r.press_all(&["down", "left", "enter"]);
     r.frames();
     assert!(!r.is_shown("option-1"));
-    assert_eq!(note(&mut r), Some(12.));
+    assert_eq!(note(&mut r), Some(8.));
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
 }

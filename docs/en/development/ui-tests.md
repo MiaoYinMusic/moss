@@ -133,7 +133,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
   For two copies of the same project, only fields marked `here` can differ in the first part.
 - `clock file` writes local monotonic time in nanoseconds, the playhead position in ticks and playback status. `quit` exits directly. Use `key cmd-q` to see any prompts before quitting.
 - To check a narrow panel on its own, build Moss in release mode with `--features capture` or `--features drive`. Then run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` tells how long a picture of the Wave Synth takes while a note sounds, with one window open and with ten. `--show drums` does the same for the Drums at rest, while all pads are struck twice a second and while a hand pulls the Decay of the Crash. `behind` is the time of the outlines, which are made behind the window.
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` tells how long a picture of the Wave Synth takes while a note sounds, with one window open and with ten. `--show drums` does the same for the Drums at rest, while all pads are struck twice a second and while a hand pulls the Decay of the Crash, and `--show delay` for a Delay with a usual and with a dense preset. `behind` is the time of the outlines, which are made behind the window.
 
 ## Two people
 
@@ -284,6 +284,7 @@ Run one story with `scripts/test-all.sh story-name`. This runner keeps its stori
 | `capture-midi` | Play without recording, then keep it with ⇧R, also round a cycle as takes. A notice says so if nobody has played | nothing.png, playing.png, menu.png, takes.png |
 | `chain` | Import synthetic kick and bass. Connect the kick in the window of the Compressor and in the panel of the Gate. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
 | `chords` | Write chords together and check positions after moving sections | chords.png |
+| `delay` | Pull Time from note to note and Feedback, give up a pull, and see the lanes of Ping-Pong come and go. While the song plays, the walls light up, and Freeze holds the loop. Then a low window. It also runs with `MOSS_DRIVE_LANGUAGE=zh-Hans` | time.png, pull.png, ping-1.png to ping-4.png, playing-1.png, held.png, low.png |
 | `drag-preview` | A file that is dragged in changes only the preview until it lands, also with ⌃⇧ | anna/preview.png, exited.png, dropped.png |
 | `drums` | Strike pads with the mouse, pull the decay and a layer, give up a pull, choose a sound from the menu of a pad and undo it, copy a pad, then Mix, live playing and a low window. It also runs with `MOSS_DRIVE_LANGUAGE=zh-Hans` | loud.png, soft.png, pull.png, shape.png, menu.png, sounds.png, mix.png, playing.png, low.png |
 | `everything` | Arrange, correct pitch, choose takes, mix and export with built-in instruments only. Compare wide and narrow windows | arp-1440.png, pitch-1120.png, comp-1120.png, mixer-1440.png, export-1120.png |

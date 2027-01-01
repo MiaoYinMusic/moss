@@ -1,11 +1,15 @@
 //! The seven effects after the voices: a tile for each, in the order in which the sound goes through
 //! them, and all of the open one. The tiles change places by hand and with the keys.
 
-use super::super::layout::beats;
 use super::*;
 use crate::widgets::editor_paint::label;
 use gpui::PathBuilder;
 use moss_effects::{EqChannels, EqCurve, compressor_curve};
+
+/// How many beats a note of a synced delay lasts, by its place in the menu.
+fn beats(note: usize) -> f64 {
+    (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
+}
 
 /// An effect as the window has it. Its switch is `id`, and its place among the others `id + 1`.
 struct Shown {
