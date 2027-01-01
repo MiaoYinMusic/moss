@@ -158,6 +158,11 @@ impl Way {
     }
 }
 
+/// The square around the bars of a grip. Like a bar, which is 5 thick, it has an odd number of points:
+/// GPUI rounds each distance to whole pixels, and with one pixel for a point a half would lift the bar
+/// from the line that it lies on.
+const AROUND_BARS: f32 = 25.;
+
 /// The bars of a grip, with a dark edge around both of them and, in the hand, a green line around
 /// the edge.
 fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
@@ -170,10 +175,15 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
     let layer = |edge: f32, color: Hsla, hover: u32| {
         bars.iter().map(move |&(width, height)| {
             let (width, height) = (width + 2. * edge, height + 2. * edge);
-            placed(((24. - width) * 0.5, (24. - height) * 0.5, width, height))
-                .rounded_full()
-                .bg(color)
-                .group_hover("picture-grip", move |s| s.bg(rgb(hover)))
+            placed((
+                (AROUND_BARS - width) * 0.5,
+                (AROUND_BARS - height) * 0.5,
+                width,
+                height,
+            ))
+            .rounded_full()
+            .bg(color)
+            .group_hover("picture-grip", move |s| s.bg(rgb(hover)))
         })
     };
     let line = if held {
@@ -184,7 +194,7 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
     div()
         .relative()
         .flex_none()
-        .size(px(24.))
+        .size(px(AROUND_BARS))
         .children(layer(2.5, line, GREEN))
         .children(layer(1.5, rgb(OUTLINE).into(), OUTLINE))
         .children(layer(0., color, HELD))
@@ -241,17 +251,13 @@ fn grip_tip(params: &Parameters, pull: &Pull) -> String {
 
 /// A grip whose middle is at `at` in the element around it.
 pub(in crate::effect_panel) fn grip_at(params: &Parameters, at: Pos, way: Way, pull: Pull) -> Div {
-    grip(
-        params,
-        at,
-        way,
-        pull,
-        (at.x - px(12.), at.y - px(12.), px(24.), px(24.)),
-    )
+    let (half, whole) = (px(AROUND_BARS / 2.), px(AROUND_BARS));
+    let target = (at.x - half, at.y - half, whole, whole);
+    grip(params, at, way, pull, target)
 }
 
 /// The same for a line in a picture that is so long and begins at `start`. One can pull all of it,
-/// 7 points to each side, and `at` on it stand the bars. With `Way::Up` it lies, with `Way::Across`
+/// 7.5 points to each side, and `at` on it stand the bars. With `Way::Up` it lies, with `Way::Across`
 /// it stands.
 pub(in crate::effect_panel) fn line_grip(
     params: &Parameters,
@@ -261,7 +267,7 @@ pub(in crate::effect_panel) fn line_grip(
     way: Way,
     pull: Pull,
 ) -> Div {
-    let half = px(7.);
+    let half = px(7.5);
     let target = match way {
         Way::Across => (start.x - half, start.y, 2. * half, px(length)),
         _ => (start.x, start.y - half, px(length), 2. * half),
@@ -282,8 +288,8 @@ fn grip(
     let quiet = ids.iter().all(|&id| is_quiet(params, id));
     let bars = grip_face(way, grip_color(held, others, quiet), held)
         .absolute()
-        .left(at.x - px(12.) - x)
-        .top(at.y - px(12.) - y);
+        .left(at.x - px(AROUND_BARS / 2.) - x)
+        .top(at.y - px(AROUND_BARS / 2.) - y);
     let key = pull.key();
     let bars = bars.when(others, |bars| {
         bars.debug_selector(move || format!("hand-on-{key}"))
