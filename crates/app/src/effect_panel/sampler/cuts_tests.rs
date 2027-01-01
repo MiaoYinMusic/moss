@@ -10,7 +10,7 @@ use crate::effect_panel::tests::{center, click};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::SliceEdit::{self, *};
 use moss_project_model::{MIN_SLICE, SliceMapping};
-use moss_project_session::SAMPLE_RATE;
+use moss_project_session::{FileState, SAMPLE_RATE};
 
 /// The frames of each slice of the example.
 const HIT: u64 = (5.217 * SAMPLE_RATE / 16.) as u64;

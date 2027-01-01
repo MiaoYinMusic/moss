@@ -946,6 +946,7 @@ mod tests {
                 mode: moss_project_model::FlexMode::Slicing,
                 transients: vec![Transient {
                     frame: 30_000,
+                    loudest: 30_000,
                     strength: 1.,
                 }],
             });
@@ -972,6 +973,7 @@ mod tests {
             mode: moss_project_model::FlexMode::Slicing,
             transients: vec![Transient {
                 frame: 30_000,
+                loudest: 30_000,
                 strength: 1.,
             }],
         });
