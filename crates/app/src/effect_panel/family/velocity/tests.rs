@@ -474,6 +474,8 @@ fn a_grip_goes_in_whole_steps_and_is_one_step_to_undo(cx: &mut TestAppContext) {
         hands.move_to(to);
         assert_ne!(value(&hands), before, "{grip}");
         assert_eq!(value(&hands).fract(), 0., "{grip}");
+        let off = hands.cx.debug_bounds(grip).unwrap().center() - to;
+        assert!(off.magnitude() < 1.2, "{grip} is {off:?} from the hand");
         assert_eq!(hands.history(), steps);
         hands.up(to);
         assert_eq!(hands.history(), steps + 1, "{grip}");
