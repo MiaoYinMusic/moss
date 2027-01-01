@@ -933,8 +933,8 @@ fn another_buffer_size_closes_the_input_before_the_output_opens() {
     let open = take[0].handle();
     let mut opened = Vec::new();
     let new = with_buffer(&rig, 32);
-    let result = rig.change_preferences(new, |_, preferences, restoring| {
-        opened.push((preferences.buffer_frames, open.status(), restoring));
+    let result = rig.change_preferences(new, |_, preferences| {
+        opened.push((preferences.buffer_frames, open.status()));
         Ok(())
     });
     assert!(rig.recording.input.is_none());
@@ -943,13 +943,13 @@ fn another_buffer_size_closes_the_input_before_the_output_opens() {
         // This engine opens no input. So the old size is back, and Moss looks for the input
         // that was open. The system can use another one by now, and nobody has chosen that.
         let closed = TakeStatus::Stopped;
-        assert_eq!(opened, [(32, closed, false), (before, closed, true)]);
+        assert_eq!(opened, [(32, closed), (before, closed)]);
         assert!(result.is_err());
         assert_eq!(rig.preferences().buffer_frames, before);
         assert_eq!(rig.recording.lost.as_ref().unwrap().id, id);
         assert_eq!(rig.core.changed.notices[0].text, DISCONNECTED);
     } else {
-        assert_eq!(opened, [(32, TakeStatus::Stopped, false)]);
+        assert_eq!(opened, [(32, TakeStatus::Stopped)]);
         assert_eq!(rig.preferences().buffer_frames, 32);
     }
 }
@@ -961,8 +961,7 @@ fn a_refused_buffer_size_keeps_the_input() {
     let before = rig.preferences().clone();
     let id = rig.recording.input.as_ref().unwrap().info().id.clone();
     let new = with_buffer(&rig, 32);
-    let result = rig.change_preferences(new, |_, _, restoring| {
-        assert!(!restoring);
+    let result = rig.change_preferences(new, |_, _| {
         Err(moss_audio_engine::EngineError::NoOutputDevice)
     });
     assert!(result.unwrap_err().to_string().contains("audio output"));
@@ -981,11 +980,7 @@ fn another_output_of_the_same_buffer_size_leaves_the_input_open() {
         output: Some("Moss: other speakers".into()),
         ..rig.preferences().clone()
     };
-    rig.change_preferences(other, |_, _, restoring| {
-        assert!(!restoring);
-        Ok(())
-    })
-    .unwrap();
+    rig.change_preferences(other, |_, _| Ok(())).unwrap();
     microphone.feed(&[0.5; 256], rig.host_time());
     let input = rig.recording.input.as_ref().unwrap();
     assert_eq!(input.buffers(), 1);

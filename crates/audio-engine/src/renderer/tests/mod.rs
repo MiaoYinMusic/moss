@@ -3708,6 +3708,63 @@ fn a_song_key_edit_updates_a_sounding_arpeggio() {
 }
 
 #[test]
+fn a_chord_knob_before_an_arpeggiator_changes_the_held_chord() {
+    use moss_project_model::{
+        Editor, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind,
+    };
+
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let track = editor
+        .add_track(TrackKind::Instrument, "Keys", None)
+        .unwrap();
+    let chord = editor
+        .insert_midi_effect(track, MidiEffect::Chord, None)
+        .unwrap();
+    editor
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let compile = |editor: &Editor, is_live: bool| {
+        let held = PlayNote {
+            hold: Default::default(),
+            start: 0,
+            end: 4 * BEAT,
+            key: 60,
+            velocity: 100,
+        };
+        let music = Performance {
+            notes: if is_live { vec![] } else { vec![held] },
+            ..Default::default()
+        };
+        let chain = editor.project().midi_chain(track).unwrap();
+        let mut plan = notes_plan(&[]);
+        plan.tracks[0].midi_fx = Some(Arc::new(chain.score(&music, [4 * BEAT])));
+        plan
+    };
+    for is_live in [false, true] {
+        editor.turn_knobs(chord, &[(3012, Some(4.))]).unwrap();
+        let mut rig = fx_rig(compile(&editor, is_live));
+        rig.send(Message::Play);
+        if is_live {
+            rig.play_live(HIT, 60);
+        }
+        rig.run(FRAMES_PER_BEAT, 100);
+        let has = |rig: &Rig, key| strikes(rig).iter().any(|&(_, k)| k == key);
+        assert!(has(&rig, 64), "live {is_live}");
+
+        editor.turn_knobs(chord, &[(3012, Some(3.))]).unwrap();
+        rig.set_plan(compile(&editor, is_live));
+        rig.run(FRAMES_PER_BEAT, 100);
+        let after = strikes(&rig);
+        assert!(after.iter().any(|&(_, key)| key == 63), "{after:?}");
+        assert!(after.iter().all(|&(_, key)| key != 64), "{after:?}");
+    }
+}
+
+#[test]
 fn a_time_signature_edit_updates_the_gate_at_the_new_bar_line() {
     use moss_project_model::{
         Editor, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind,

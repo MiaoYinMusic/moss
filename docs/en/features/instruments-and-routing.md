@@ -214,7 +214,7 @@ Human Timing can only delay notes, so the whole track plays later by about twice
 
 The echoes of a Note Repeater end with their region, and so does a strum. Make the region longer to hear all of them.
 
-While the same MIDI effects stay in the same order, turning a knob lets the current arpeggio note finish at its original length. Echoes already set off by the Note Repeater play on after you let go of the key.
+Turning a knob of the Arpeggiator, or of an effect behind it, lets the current arpeggio note finish at its original length. Echoes already set off by the Note Repeater play on in the same way, also after you let go of the key. A knob of an effect before them changes the held notes at once.
 
 ### Older songs and versions
 

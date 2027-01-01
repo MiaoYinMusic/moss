@@ -41,7 +41,6 @@ pub struct DeviceInfo {
 pub enum EngineError {
     NoOutputDevice,
     NoInputDevice,
-    Unresponsive,
     /// The device that was asked for is not there.
     NotConnected,
     /// The input has fewer channels than were asked for.
@@ -59,9 +58,6 @@ impl fmt::Display for EngineError {
             }
             Self::NoInputDevice => {
                 f.write_str("There is no audio input. Connect a microphone or an interface.")
-            }
-            Self::Unresponsive => {
-                f.write_str("Audio has stopped responding. Save the project and start Moss again.")
             }
             Self::NotConnected => f.write_str(
                 "The chosen audio device is not connected. Connect it or choose another one.",

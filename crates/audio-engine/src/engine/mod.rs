@@ -38,6 +38,8 @@ const OFFLINE_FRAMES: usize = 256;
 /// How often to look for an output while there is none.
 const RETRY: Duration = Duration::from_secs(1);
 
+const STUCK: &str = "Audio has stopped responding. Save the project and start Moss again.";
+
 /// The main thread's handle to the audio thread.
 ///
 /// Requests are queued and status is read from atomics, so almost nothing here
@@ -114,7 +116,7 @@ enum Driver {
         renderer: Box<Renderer>,
         frames: u64,
     },
-    /// Between streams, or if the renderer could not be taken back.
+    /// Only for a moment, while one of the others takes over.
     Changing,
 }
 
@@ -312,7 +314,7 @@ impl Engine {
     ///
     /// `device` is a [`DeviceInfo::id`](crate::DeviceInfo::id), or `None` for the
     /// one that is chosen in the system settings. If it cannot be opened, the
-    /// error says why and the engine tries the previous choice.
+    /// error says why, and the old one plays on.
     pub fn set_output(
         &mut self,
         device: Option<String>,
@@ -336,19 +338,6 @@ impl Engine {
             }
         }
         result
-    }
-
-    /// Restores an earlier choice after the input rejected a change. Any fallback
-    /// output must also use the restored buffer size.
-    pub fn restore_output(&mut self, device: Option<String>, buffer_frames: u32) {
-        if let Driver::Offline { .. } = self.driver {
-            return;
-        }
-        self.send(Message::ResetInput);
-        self.close_output();
-        self.wanted = device;
-        self.wanted_frames = buffer_frames;
-        self.open_output();
     }
 
     /// Tries the wanted output, and then the default one.
@@ -411,7 +400,6 @@ impl Engine {
     fn try_output(&mut self, id: Option<&str>) -> Result<(), EngineError> {
         let renderer = match std::mem::replace(&mut self.driver, Driver::Changing) {
             Driver::None(renderer) => RendererCell::new(renderer),
-            Driver::Changing => return Err(EngineError::Unresponsive),
             other => {
                 self.driver = other;
                 return Ok(());
@@ -451,7 +439,7 @@ impl Engine {
                 match renderer.take() {
                     Some(renderer) => self.driver = Driver::None(renderer),
                     // A plugin never returned, so there is no way to go on.
-                    None => self.problem = Some(EngineError::Unresponsive.to_string()),
+                    None => self.problem = Some(STUCK.to_owned()),
                 }
             }
             other => self.driver = other,

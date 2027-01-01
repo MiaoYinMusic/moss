@@ -2069,22 +2069,15 @@ impl Session {
 
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.
     pub fn set_preferences(&mut self, new: Preferences) -> Result<(), SessionError> {
-        self.change_preferences(new, |engine, preferences, restoring| {
-            let device = preferences.output.clone();
-            let frames = preferences.buffer_frames;
-            if restoring {
-                engine.restore_output(device, frames);
-                Ok(())
-            } else {
-                engine.set_output(device, frames)
-            }
+        self.change_preferences(new, |engine, preferences| {
+            engine.set_output(preferences.output.clone(), preferences.buffer_frames)
         })
     }
 
     pub(crate) fn change_preferences(
         &mut self,
         mut new: Preferences,
-        mut set_output: impl FnMut(&mut Engine, &Preferences, bool) -> Result<(), EngineError>,
+        mut set_output: impl FnMut(&mut Engine, &Preferences) -> Result<(), EngineError>,
     ) -> Result<(), SessionError> {
         new.check_ranges();
         self.recording.check_preferences(&self.core, &new)?;
@@ -2098,7 +2091,7 @@ impl Session {
         if has_new_output {
             // An error can leave nothing that plays, and the window says why.
             self.core.changed.devices = true;
-            if let Err(error) = set_output(&mut self.core.engine, &new, false) {
+            if let Err(error) = set_output(&mut self.core.engine, &new) {
                 if closed.is_some() {
                     self.recording.reopen_closed(&mut self.core);
                 }
@@ -2113,8 +2106,8 @@ impl Session {
         if result.is_err() {
             self.core.preferences = old;
             if has_new_output {
-                // Keep the old choice even if only the default output can open.
-                let _ = set_output(&mut self.core.engine, &self.core.preferences, true);
+                // If that fails, too, the window says why nothing plays.
+                let _ = set_output(&mut self.core.engine, &self.core.preferences);
             }
             if closed.is_some() {
                 self.recording.reopen_closed(&mut self.core);
