@@ -366,50 +366,6 @@ fn click_through_and_project_space_except_during_entry(cx: &mut TestAppContext) 
     });
 }
 
-#[cfg(feature = "drive")]
-#[gpui::test]
-fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestAppContext) {
-    let shown = |effect: Effect, cx: &mut VisualTestContext| {
-        let controls = cx.update(|w, cx| {
-            cx.set_global(widgets::Registry::default());
-            w.refresh();
-            w.draw(cx).clear(cx);
-            cx.remove_global::<widgets::Registry>().0
-        });
-        let frame = cx.debug_bounds("effect-7").unwrap();
-        let screen = Rect::new(Pos::default(), MIN_WINDOW);
-        assert_eq!(screen.intersect(&frame), frame);
-        let mut seen: Vec<(u16, Rect)> = vec![];
-        for control in controls {
-            let id = control.id.strip_prefix("knob-");
-            let Some(id) = id.and_then(|id| id.parse().ok()) else {
-                continue;
-            };
-            assert_eq!(control.text, effect.parameter(id).unwrap().name);
-            let b = control.bounds;
-            assert_eq!(b.intersect(&frame), b);
-            assert!(
-                b.size.width >= px(70.) && b.size.height >= px(20.),
-                "{id} {b:?}"
-            );
-            for (other, bounds) in &seen {
-                assert!(b.intersect(bounds).is_empty(), "{id} intersects {other}");
-            }
-            seen.push((id, b));
-        }
-        seen
-    };
-    // A new window has a test of this for each of its looks: `homes`.
-    let is_old = |effect: &&Effect| !shows_settings(Face::Fx(**effect));
-    for &effect in Effect::ALL.iter().filter(is_old) {
-        let (_, cx) = setup(cx, effect);
-        let ids: BTreeSet<_> = shown(effect, cx).into_iter().map(|(id, _)| id).collect();
-        for param in effect.parameters() {
-            assert!(ids.contains(&param.id), "{effect:?} {param:?}");
-        }
-    }
-}
-
 #[gpui::test]
 fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Reverb);

@@ -108,31 +108,16 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         return Err("Use --mute --capture PATH 0 with --show.".into());
     };
     let family = families().find_map(|&(name, family)| (name == show).then_some(family));
-    let named = |effect: &Effect| show == format!("effect-{}", effect.name().to_lowercase());
-    let effect = Effect::ALL.iter().copied().find(|effect| {
-        family.is_none() && Family::of(Face::Fx(*effect)).is_none() && named(effect)
-    });
-    let extent = family
-        .map(|family| family.layout.extent())
-        .or_else(|| effect.map(|effect| dimensions(Face::Fx(effect))))
-        .ok_or_else(|| {
-            let names = families().map(|&(name, _)| name);
-            let names = names.collect::<Vec<_>>().join(", ");
-            format!("Choose {names} or an effect name such as effect-reverb.")
-        })?;
-    let temp = family.map(|_| TempProfile::new()).transpose()?;
-    let profile = temp
-        .as_ref()
-        .map(|temp| Profile::open(temp.folder()))
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let sound = match (family, &profile) {
-        (Some(family), Some((profile, _))) => picture_sound(family.device, family.browse, profile)?,
-        _ => Sound::default(),
-    };
-    let in_song = family.filter(|family| family.prepare.is_none());
-    let midi = match in_song.map(|family| (family.device, family.knobs)) {
-        Some((Face::Midi(effect), knobs)) => Some(midi_song(effect, knobs)?),
+    let family = family.ok_or_else(|| {
+        let names = families().map(|&(name, _)| name);
+        format!("Choose {}.", names.collect::<Vec<_>>().join(", "))
+    })?;
+    let extent = family.layout.extent();
+    let temp = TempProfile::new()?;
+    let (profile, _) = Profile::open(temp.folder()).map_err(|error| error.to_string())?;
+    let sound = picture_sound(family.device, family.browse, &profile)?;
+    let midi = match (family.device, family.prepare) {
+        (Face::Midi(effect), None) => Some(midi_song(effect, family.knobs)?),
         _ => None,
     };
     let mut cx = HeadlessAppContext::with_platform(
@@ -140,70 +125,60 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         std::sync::Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    if let Some((profile, _)) = &profile {
-        cx.update(|cx| library::install(profile, cx));
-    }
-    let overhead = if family.is_some() {
-        BELOW_TITLE_ROW + 24.
-    } else {
-        32.
-    };
+    cx.update(|cx| library::install(&profile, cx));
     let window = cx
         .open_window(
-            size(extent.width + px(32.), extent.height + px(overhead)),
+            size(
+                extent.width + px(32.),
+                extent.height + px(BELOW_TITLE_ROW + 24.),
+            ),
             |w, cx| {
                 let focus = cx.focus_handle();
                 focus.focus(w, cx);
-                let panels = cx.new(|cx| match effect {
-                    Some(effect) => example(effect, cx),
-                    None => {
-                        let family = family.expect("a family capture");
-                        let mut panels = Panels::default();
-                        if let Some((session, slot, _)) = &midi {
-                            let data = effects::panel(session, *slot).expect("its window");
-                            panels.open_as(data, Some(family.family), cx);
-                            effects::tell(session, *slot, effects::song(session), |news| {
-                                panels.hear(slot.raw(), news, cx);
-                            });
-                            return panels;
-                        }
-                        let mut data = families::data(family.device, 1, sound);
-                        if !family.browse {
-                            data.automated.clear();
-                        }
-                        panels.open_as(data.clone(), Some(family.family), cx);
-                        if let Some(prepare) = family.prepare {
-                            prepare(&mut panels, data, cx);
-                        } else {
-                            readings(&mut panels, cx);
-                        }
-                        panels
+                let panels = cx.new(|cx| {
+                    let mut panels = Panels::default();
+                    if let Some((session, slot, _)) = &midi {
+                        let data = effects::panel(session, *slot).expect("its window");
+                        panels.open_as(data, Some(family.family), cx);
+                        effects::tell(session, *slot, effects::song(session), |news| {
+                            panels.hear(slot.raw(), news, cx);
+                        });
+                        return panels;
                     }
+                    let mut data = families::data(family.device, 1, sound);
+                    if !family.browse {
+                        data.automated.clear();
+                    }
+                    panels.open_as(data.clone(), Some(family.family), cx);
+                    if let Some(prepare) = family.prepare {
+                        prepare(&mut panels, data, cx);
+                    } else {
+                        readings(&mut panels, cx);
+                    }
+                    panels
                 });
                 cx.new(|_| Preview { panels, focus })
             },
         )
         .map_err(|e| e.to_string())?;
-    if let Some(family) = family {
-        cx.update_window(window.into(), |view, w, cx| {
-            let preview = view.downcast::<Preview>().expect("the capture window");
-            let panels = preview.read(cx).panels.clone();
-            if family.browse {
-                panels.update(cx, |panels, cx| panels.search(w, cx));
-            }
-            if let Some(input) = family.input {
-                w.draw(cx).clear(cx);
-                input(&panels, w, cx);
-            }
-        })
-        .map_err(|e| e.to_string())?;
-        cx.run_until_parked();
-        // What is made behind the window begins with a picture, and the next with that of the last.
-        for _ in 0..3 {
-            cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
-                .map_err(|e| e.to_string())?;
-            cx.run_until_parked();
+    cx.update_window(window.into(), |view, w, cx| {
+        let preview = view.downcast::<Preview>().expect("the capture window");
+        let panels = preview.read(cx).panels.clone();
+        if family.browse {
+            panels.update(cx, |panels, cx| panels.search(w, cx));
         }
+        if let Some(input) = family.input {
+            w.draw(cx).clear(cx);
+            input(&panels, w, cx);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    cx.run_until_parked();
+    // What is made behind the window begins with a picture, and the next with that of the last.
+    for _ in 0..3 {
+        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .map_err(|e| e.to_string())?;
+        cx.run_until_parked();
     }
     cx.advance_clock(*delay);
     // A display that is no Retina display has one pixel for a point.
@@ -370,30 +345,6 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
     let project = editor.project();
     sound = Sound::of(project, project.slot(slot).expect("the example's slot"));
     Ok(sound)
-}
-
-fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
-    let mut panels = Panels::default();
-    panels.open(
-        PanelData {
-            slot: 1,
-            effect: Face::Fx(effect),
-            zones: vec![],
-            turns: vec![],
-            track: "Glass Piano".into(),
-            side_chain: None,
-            bypassed: false,
-            values: BTreeMap::new(),
-            automated: BTreeSet::from([2]),
-            sound: Sound::default(),
-            is_tried: false,
-            fitted: Vec::new(),
-            wave: WaveView::default(),
-        },
-        cx,
-    );
-    readings(&mut panels, cx);
-    panels
 }
 
 pub(super) const EXAMPLE_METERS: Meters = Meters {

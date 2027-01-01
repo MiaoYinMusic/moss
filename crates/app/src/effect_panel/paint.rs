@@ -1,4 +1,4 @@
-//! Draw lines in the EQ and Wave Synth panels.
+//! Draw lines in the pictures of the Wave Synth, and the mark of automation.
 
 use super::*;
 use crate::widgets::editor_paint::rect;

@@ -819,12 +819,10 @@ const TITLE: f32 = 34.;
 
 /// Whether a press here in the title moves the panel. Its buttons are beside.
 fn holds_panel(effect: Face, x: Pixels) -> bool {
-    let end = match effect {
-        Face::Instrument(Instrument::WaveSynth) => return wave::holds_panel(x),
-        Face::Instrument(_) | Face::Midi(_) => 250.,
-        Face::Fx(_) => 38.,
-    };
-    x > px(42.) && x < dimensions(effect).width - px(end)
+    if effect == Face::Instrument(Instrument::WaveSynth) {
+        return wave::holds_panel(x);
+    }
+    x > px(42.) && x < dimensions(effect).width - px(250.)
 }
 
 /// Below the title of the window. A panel that is higher scrolls.
