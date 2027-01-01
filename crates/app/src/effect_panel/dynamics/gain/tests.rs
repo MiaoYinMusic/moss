@@ -84,13 +84,18 @@ fn the_lines_are_where_each_side_alone_comes_out() {
         let sounding = with(&settings, &[(LEVEL, 0.)]);
         let mut device = Bench::new(Effect::Gain, &sounding);
         let apex = place(CENTER, FOOT);
-        let mut expected = Vec::new();
-        for side in 0..2 {
-            let angle = played_angle(one_side(&mut device, side));
-            let is_new = |angle: &f64| expected.iter().all(|old: &f64| (old - angle).abs() > 1e-4);
-            expected.extend(angle.filter(is_new));
-        }
-        assert_eq!(lines.len(), expected.len(), "{changes:?}");
+        let played = [0, 1].map(|side| played_angle(one_side(&mut device, side)));
+        // Both ends of the ground are one axis, and there each side has its own.
+        let apart = |a: f64, b: f64| (a - b).abs();
+        let is_one = matches!(played, [Some(a), Some(b)]
+            if apart(a, b) < 1e-4 && a.abs() < FRAC_PI_2 - 1e-4);
+        let count = if is_one {
+            1
+        } else {
+            played.iter().flatten().count()
+        };
+        assert_eq!(lines.len(), count, "{changes:?}");
+        let expected = played.into_iter().flatten();
         for (line, expected) in lines.into_iter().zip(expected) {
             let corners: Vec<_> = drawing::places(line)
                 .into_iter()
@@ -198,6 +203,24 @@ fn the_shape_falls_with_time_and_not_with_pictures() {
     assert!(hear(&mut one, &bench));
     assert_eq!(radius(&one), 0.);
     assert!(!hear(&mut one, &bench));
+}
+
+/// So does a bypassed one, whose ring is empty while the song goes on.
+#[test]
+fn a_reading_without_sound_keeps_the_last_shape() {
+    let mut own = Gain::default();
+    let mut bench = bench(&[]);
+    listen(&mut own, &mut bench);
+    bench.play(4096, &tone(-6.), None);
+    hear(&mut own, &bench);
+    let (bins, readings) = (own.bins, own.readings);
+    assert!(readings.correlation.is_some());
+    bench.silence();
+    for _ in 0..3 {
+        bench.wait(Duration::from_secs(1));
+        hear(&mut own, &bench);
+        assert!(own.bins == bins && own.readings == readings);
+    }
 }
 
 #[test]
@@ -385,6 +408,27 @@ fn the_name_of_balance_stands_above_its_rail(cx: &mut TestAppContext) {
             "{rail:?}, {name:?}"
         );
         assert!((rail.x - name.x).abs() < px(80.));
+    }
+}
+
+/// A side turned over closes at the ground, where both ends are one axis.
+#[gpui::test]
+fn a_side_turned_over_closes_under_the_hand(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let params = parameters(&panels, cx);
+    for (id, swap, key, by) in [
+        (INVERT_LEFT, 0., WIDTH_KEYS[0], -24.),
+        (INVERT_RIGHT, 0., WIDTH_KEYS[1], 24.),
+        (INVERT_LEFT, 1., WIDTH_KEYS[0], 24.),
+    ] {
+        test_parts::set(&panels, DEVICE, &[(id, 1.), (SWAP, swap)], cx);
+        let (from, to) = drag(cx, key, by);
+        assert_eq!(cx.read(|cx| params.read(cx).value(WIDTH)), 0.);
+        assert!(
+            (center(cx, key).x - to.x).abs() <= px(2.),
+            "{from:?}, {to:?}"
+        );
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     }
 }
 

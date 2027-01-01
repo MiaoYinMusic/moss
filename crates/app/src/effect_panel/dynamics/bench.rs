@@ -103,6 +103,12 @@ impl Bench {
         }
     }
 
+    /// What the engine does with a bypassed device.
+    #[cfg(test)]
+    pub fn silence(&mut self) {
+        self.device.silence();
+    }
+
     /// Time goes on, and the device is not asked for a sound.
     #[cfg(test)]
     pub fn wait(&mut self, time: Duration) {

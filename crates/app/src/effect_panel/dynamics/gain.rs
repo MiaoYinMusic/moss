@@ -111,8 +111,20 @@ fn columns(values: &Values, width: f64) -> [[f64; 2]; 2] {
     [[a, c], [b, d]]
 }
 
+/// Of the left input and of the right one. Both ends of the ground are the same direction, and a
+/// line on it goes to the end at which its side arrives when the fan closes.
 fn angles(values: &Values) -> [Option<f64>; 2] {
-    columns(values, values[&WIDTH]).map(direction)
+    let found = columns(values, values[&WIDTH]).map(direction);
+    let ends = if values[&SWAP] == 0. {
+        [-FRAC_PI_2, FRAC_PI_2]
+    } else {
+        [FRAC_PI_2, -FRAC_PI_2]
+    };
+    std::array::from_fn(|i| {
+        let angle = found[i]?;
+        let is_on_ground = angle.abs() > FRAC_PI_2 - 1e-9;
+        Some(if is_on_ground { ends[i] } else { angle })
+    })
 }
 
 fn close(a: Pos, b: Pos) -> bool {
@@ -482,24 +494,27 @@ impl Gain {
             self.readings.high = Some([high[0].max(slice.input), high[1].max(slice.output)]);
         }
         self.readings.bars = [[0.; 2]; 2];
-        self.readings.correlation = None;
         if playing {
             self.readings.bars =
                 [news.meters.input, news.meters.output].map(|side| side.map(meter_way));
             let (mut left, mut right) = ([0.; 2048], [0.; 2048]);
+            // None while the device writes, and none of a bypassed one: then the last picture stays.
             let n = news.ask.pair(&mut left, &mut right);
-            let (bins, correlation) = pair_stats(&left[..n], &right[..n]);
-            let dt = self.last_playing.replace(news.now).map_or(0., |last| {
-                news.now.saturating_duration_since(last).as_secs_f64()
-            });
-            let fall = (-1.6 * dt).exp();
-            for (old, now) in self.bins.iter_mut().zip(bins) {
-                let next = now.max(*old * fall);
-                *old = if next < 1e-5 { 0. } else { next };
+            let last = *self.last_playing.get_or_insert(news.now);
+            if n > 0 {
+                self.last_playing = Some(news.now);
+                let dt = news.now.saturating_duration_since(last).as_secs_f64();
+                let fall = (-1.6 * dt).exp();
+                let (bins, correlation) = pair_stats(&left[..n], &right[..n]);
+                for (old, now) in self.bins.iter_mut().zip(bins) {
+                    let next = now.max(*old * fall);
+                    *old = if next < 1e-5 { 0. } else { next };
+                }
+                self.readings.correlation = correlation;
             }
-            self.readings.correlation = correlation;
         } else {
             self.last_playing = None;
+            self.readings.correlation = None;
         }
         self.readings != before
             || self.bins != old_bins

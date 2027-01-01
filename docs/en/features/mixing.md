@@ -85,7 +85,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 
 **Gate** shows the recent signal and when the gate opens or closes. Beside it are an example of how it handles a hit and a curve with both the opening and closing thresholds. Pull Threshold, Hysteresis and Range in the pictures, or Attack, Hold and Release in the example.
 
-**Gain** shows the input and output levels. Peak Change is the highest output peak minus the highest input peak since Play. The stereo picture shows the output. Pull Balance on the rail or Stereo Width at either tip. Below the picture, a negative Correlation reading warns that the sound gets quieter in mono.
+**Gain** shows the input and output levels. Peak Change is the highest output peak minus the highest input peak since Play, or since you opened the window. The stereo picture shows the output. Pull Balance on the rail or Stereo Width at either tip. Below the picture, a negative Correlation reading warns that the sound gets quieter in mono.
 
 A very fast Release still follows the waves of a deep bass and roughens it. Digital and VCA without Auto Release are clean from 50 ms on. Opto needs about 75 ms for 42 Hz, and the lowest string of a five-string bass is not quite clean even at 150 ms.
 

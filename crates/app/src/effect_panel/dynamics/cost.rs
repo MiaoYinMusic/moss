@@ -44,7 +44,7 @@ impl Heard for Bench {
             let ago = n as f64 / RATE % 0.5;
             ((n as f64 * 0.03).sin() * (-8. * ago).exp()) as f32
         };
-        let hits = |n: i64| [hit(n), hit((n - 20).max(0))];
+        let hits = move |n: i64| [hit(n), hit((n - 20).max(0))];
         self.play(RATE as usize / PACE, &hits, None);
     }
 
