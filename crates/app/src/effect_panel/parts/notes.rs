@@ -643,8 +643,14 @@ pub(in crate::effect_panel) fn range_card(
     beside: &[u16],
 ) -> Div {
     let name = placed((8., 8., 36., STRIP_HEIGHT)).flex().items_center();
+    // "Key Track" and "−127" need the room beside the two keys.
+    let datum = if beside.is_empty() {
+        look::datum
+    } else {
+        look::narrow_datum
+    };
     let fields = ids.iter().chain(beside);
-    let fields = fields.map(|&id| div().flex_1().min_w_0().child(look::datum(params, id)));
+    let fields = fields.map(|&id| div().flex_1().min_w_0().child(datum(params, id)));
     let fields = placed((8., 38., frame.2 - 16., 24.))
         .flex()
         .gap(px(4.))
