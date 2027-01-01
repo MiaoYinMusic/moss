@@ -128,8 +128,8 @@ pub(crate) struct Recording {
     input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
-    /// Unplugged while it was needed. It is opened again when it comes back. Arming, monitoring,
-    /// recording and a test never take another one for it. That is a choice for the settings.
+    /// Missing when needed. It is opened again when it comes back. Arming, monitoring, recording
+    /// and a test never take another one for it. That is a choice for the settings.
     lost: Option<Lost>,
     is_testing: bool,
     talking: Option<Talking>,
@@ -283,7 +283,7 @@ impl Recording {
         }
         self.recovering = recovering;
         self.unwanted.retain_mut(|take| !take.is_put_away());
-        self.look_at_input(core);
+        self.look_at_input(core, find_input);
         self.look_at_output(core);
         self.check_monitor(core);
         self.tell_what_is_missing(core);
@@ -1419,7 +1419,7 @@ impl Recording {
     pub fn test_input(&mut self, core: &mut Core, on: bool) -> Result<(), SessionError> {
         if on {
             // It can have gone since the last tick.
-            self.look_at_input(core);
+            self.look_at_input(core, find_input);
             // An armed track has used it until now.
             self.tested.get_mut().fill(0.0);
         }
@@ -1523,6 +1523,14 @@ impl Recording {
     /// Opens the input if somebody needs it, and closes it when nobody does, so
     /// that macOS does not show that the microphone is in use.
     fn fit_input(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        self.fit_input_with(core, open_input)
+    }
+
+    fn fit_input_with(
+        &mut self,
+        core: &mut Core,
+        open: impl FnOnce(&Core) -> Result<AudioInput, SessionError>,
+    ) -> Result<(), SessionError> {
         if self.input_is_fed && !core.is_offline {
             return Ok(());
         }
@@ -1543,8 +1551,16 @@ impl Recording {
                 false => Err(SessionError::say(DISCONNECTED)),
             };
         }
-        let input = open_input(core)?;
-        self.use_input(core, input);
+        let result = open(core);
+        if let Err(SessionError::Engine(EngineError::NotConnected)) = &result
+            && let Some(id) = &core.preferences.input
+        {
+            self.lost = Some(Lost {
+                id: id.clone(),
+                looked: Instant::now(),
+            });
+        }
+        self.use_input(core, result?);
         Ok(())
     }
 
@@ -1563,7 +1579,7 @@ impl Recording {
     }
 
     fn tracks_need_input(&self, core: &Core) -> bool {
-        self.has_monitors() || !core.mix.armed.is_empty() || self.is_recording_audio()
+        self.has_input_tracks(core) || self.is_recording_audio()
     }
 
     /// Also while the last samples are on their way.
@@ -1579,15 +1595,19 @@ impl Recording {
         }
     }
 
-    /// An input that was unplugged is opened again for the next recording.
-    fn look_at_input(&mut self, core: &mut Core) {
+    /// Opens a missing input when it comes back and is needed.
+    fn look_at_input(
+        &mut self,
+        core: &mut Core,
+        find: impl FnOnce(&Core, &str) -> Option<AudioInput>,
+    ) {
         self.measure_input(core);
         if self.check_connection(core) {
             self.route(core);
         }
         let is_due = (self.lost.as_ref()).is_some_and(|lost| lost.looked.elapsed() >= LOOK_AGAIN);
         if is_due && self.needs_input(core) && !self.is_recording_audio() {
-            self.bring_back(core, find_input);
+            self.bring_back(core, find);
         }
     }
 
@@ -1624,7 +1644,7 @@ impl Recording {
         drop(lost);
         core.changed.devices = true;
         let is_recording = !self.running.audio.is_empty() || !self.finishing.audio.is_empty();
-        let is_needed = self.is_testing || self.has_monitors() || !core.mix.armed.is_empty();
+        let is_needed = self.is_testing || self.has_input_tracks(core);
         let is_wanted = self.needs_input(core);
         // With another sample rate, a device is lost for a moment only. The call says by
         // itself when it has ended.
@@ -1684,7 +1704,7 @@ impl Recording {
     ) -> Result<(), SessionError> {
         if channels.is_some() {
             // It can have gone since the last tick.
-            self.look_at_input(core);
+            self.look_at_input(core, find_input);
         }
         let previous = self.talking.take();
         if let Some(channels) = channels {
@@ -1992,7 +2012,7 @@ fn unfinished_folder(core: &Core) -> PathBuf {
     })
 }
 
-/// An input that was unplugged.
+/// An input that is away or was closed for a buffer size change.
 struct Lost {
     id: String,
     /// The last time that somebody looked whether it is back.

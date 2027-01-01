@@ -102,8 +102,13 @@ impl Recording {
         self.monitor.explicit.len() != old
     }
 
-    pub(super) fn has_monitors(&self) -> bool {
-        !self.monitor.explicit.is_empty()
+    pub(super) fn has_input_tracks(&self, core: &Core) -> bool {
+        // A received edit can remove a track before the tick clears its local controls.
+        self.monitor
+            .explicit
+            .iter()
+            .chain(&core.mix.armed)
+            .any(|&track| core.track_kind(track) == Some(TrackKind::Audio))
     }
 
     pub(super) fn missing_monitored(&self, core: &Core) -> Option<SessionError> {
@@ -297,11 +302,16 @@ mod tests {
     use crate::support::{Rig, peak};
     use InputMonitoring::*;
 
-    fn setup() -> (Rig, TrackId, OfflineInput) {
+    fn voice_track() -> (Rig, TrackId) {
         let mut rig = Rig::new("Ana");
         let track = rig
             .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
             .unwrap();
+        (rig, track)
+    }
+
+    fn setup() -> (Rig, TrackId, OfflineInput) {
+        let (mut rig, track) = voice_track();
         let mic = rig.use_offline_input(1);
         rig.tick();
         (rig, track, mic)
@@ -472,6 +482,101 @@ mod tests {
             assert_eq!(said.as_deref(), (channels == 2).then_some(missing));
         }
         assert!(rig.transport().recording);
+    }
+
+    fn first_input_open_fails(
+        id: Option<&str>,
+        explicit: bool,
+        error: EngineError,
+    ) -> (Rig, TrackId) {
+        let (mut rig, track) = voice_track();
+        let preferences = Preferences {
+            input: id.map(str::to_owned),
+            ..rig.preferences().clone()
+        };
+        rig.set_preferences(preferences).unwrap();
+        if explicit {
+            rig.set_monitoring(track, true).unwrap();
+        } else {
+            rig.arm_track(track, true);
+        }
+        let session = &mut *rig;
+        let error = SessionError::from(error);
+        let said = error.to_string();
+        let result = session
+            .recording
+            .fit_input_with(&mut session.core, |_| Err(error));
+        assert_eq!(result.unwrap_err().to_string(), said);
+        assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        (rig, track)
+    }
+
+    fn poll_input(rig: &mut Rig, find: impl FnOnce(&Core, &str) -> Option<AudioInput>) {
+        let session = &mut **rig;
+        if let Some(lost) = &mut session.recording.lost {
+            lost.looked = Instant::now() - LOOK_AGAIN;
+        }
+        session.recording.look_at_input(&mut session.core, find);
+    }
+
+    #[test]
+    fn an_input_missing_at_first_is_heard_when_it_arrives() {
+        for explicit in [true, false] {
+            let (mut rig, track) =
+                first_input_open_fails(Some("Interface"), explicit, EngineError::NotConnected);
+            poll_input(&mut rig, |_, id| {
+                assert_eq!(id, "Interface");
+                None
+            });
+            assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+
+            let mut mic = None;
+            poll_input(&mut rig, |core, id| {
+                assert_eq!(id, "Interface");
+                let (input, feed) = core.engine.open_offline_input(SAMPLE_RATE, 1, Duration::ZERO);
+                mic = Some(feed);
+                Some(input)
+            });
+            assert_eq!(rig.track_state(track).input_monitoring, Input);
+            assert!(listen(&mut rig, &mut mic.unwrap(), 0.3, 12) > 0.1);
+        }
+    }
+
+    #[test]
+    fn an_input_missing_at_first_waits_without_a_monitoring_track() {
+        let (mut rig, track) =
+            first_input_open_fails(Some("Interface"), true, EngineError::NotConnected);
+        rig.set_monitoring(track, false).unwrap();
+        poll_input(&mut rig, |_, _| panic!("nothing needs the input"));
+        assert_eq!(rig.track_state(track).input_monitoring, Off);
+        assert_eq!(rig.recording.lost.as_ref().unwrap().id, "Interface");
+    }
+
+    #[test]
+    fn a_deleted_track_cannot_reopen_a_missing_input() {
+        for explicit in [true, false] {
+            let (mut rig, track) =
+                first_input_open_fails(Some("Interface"), explicit, EngineError::NotConnected);
+            rig.edit(|e| e.delete_tracks(&[track])).unwrap();
+            // The retry runs before the next tick clears the local track controls.
+            assert_eq!(rig.recording.explicit(track), explicit);
+            assert_eq!(rig.core.mix.armed.contains(&track), !explicit);
+            poll_input(&mut rig, |_, _| panic!("the track that needed the input is gone"));
+            assert_eq!(rig.recording.lost.as_ref().unwrap().id, "Interface");
+        }
+    }
+
+    #[test]
+    fn other_input_open_errors_do_not_start_a_retry() {
+        for (id, error) in [
+            (Some("Interface"), EngineError::Unresponsive),
+            (None, EngineError::NoInputDevice),
+            (None, EngineError::NotConnected),
+        ] {
+            let (mut rig, _) = first_input_open_fails(id, true, error);
+            poll_input(&mut rig, |_, _| panic!("there is no chosen input to reopen"));
+            assert!(rig.recording.lost.is_none());
+        }
     }
 
     /// Nobody may be recorded from a microphone that they did not choose. This engine opens

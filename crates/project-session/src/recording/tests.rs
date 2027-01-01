@@ -1559,7 +1559,7 @@ fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
     rig.until("recorded", |s| !s.recording.is_finishing());
     assert_eq!(rig.project().clips_on(track).count(), 1);
     rig.disarm_tracks();
-    assert!(rig.recording.has_monitors());
+    assert!(rig.track_state(track).monitoring);
     rig.set_monitoring(track, false).unwrap();
     assert!(rig.recording.is_testing);
     rig.test_input(false).unwrap();
