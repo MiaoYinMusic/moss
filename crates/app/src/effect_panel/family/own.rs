@@ -3,7 +3,7 @@
 //! typed value and the focus of the others.
 
 use super::*;
-use moss_project_model::{Zone, ZoneId};
+use moss_project_model::{SliceEdit, Zone, ZoneId};
 
 type Numbers = BTreeMap<u16, f64>;
 
@@ -25,6 +25,12 @@ pub(in crate::effect_panel) enum Turned {
     Chord(u8, Vec<u8>),
     /// This sample is so now, which one hears while the hand still turns.
     Zone(ZoneId, Zone),
+    /// The same for the slices of a file: this is heard meanwhile, and that is written then.
+    Slices {
+        id: ZoneId,
+        held: SliceEdit,
+        then: SliceEdit,
+    },
     /// Whatever has nothing in between, such as the way of a loop.
     Once(PanelEvent),
 }
@@ -47,9 +53,14 @@ impl Panel {
         });
         cx.subscribe(&numbers, |panel, set, edit: &Edit, cx| {
             panel.touch(&set, Some(edit), cx);
-            if let Some(event) = panel.number_event(edit, cx) {
-                cx.emit(event);
+            let event = panel.number_event(edit, cx);
+            if let Some(event) = &event {
+                panel.settle(event, cx);
+            } else if !matches!(edit, Edit::Menu { .. }) {
+                // The song does not change, and so neither do they.
+                panel.sync_numbers(cx);
             }
+            event.into_iter().for_each(|event| cx.emit(event));
         })
         .detach();
         cx.observe(&numbers, |panel, set, cx| {
@@ -86,7 +97,12 @@ impl Panel {
             Edit::Menu { .. } => return None,
         };
         let slot = self.data.slot;
-        match (own.turn)(self.numbers(cx).values(), &live.read(cx).shown()) {
+        let (numbers, live) = (self.numbers(cx).values(), live.read(cx));
+        let turned = (own.turn)(numbers, &live.shown());
+        if finished || matches!(edit, Edit::LetGo(_)) {
+            live.let_go(numbers, finished);
+        }
+        match turned {
             Turned::Knobs(knobs) if knobs.is_empty() => None,
             Turned::Knobs(knobs) if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::LetGo {
                 slot,
@@ -101,8 +117,47 @@ impl Panel {
             Turned::Zone(..) if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::DropZones),
             Turned::Zone(id, zone) if finished => Some(PanelEvent::Zone(id, zone)),
             Turned::Zone(id, zone) => Some(PanelEvent::HoldZone(id, zone)),
+            Turned::Slices { .. } if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::DropZones),
+            Turned::Slices { id, then, .. } if finished => Some(PanelEvent::Slice(id, then)),
+            Turned::Slices { id, held, .. } => Some(PanelEvent::HoldSlices(id, held)),
             Turned::Once(event) => finished.then_some(event),
         }
+    }
+
+    /// The sample can have no room for what a number says now, such as an end behind its file. So
+    /// the numbers stand where the sample will be, and the next step begins there.
+    fn settle(&self, event: &PanelEvent, cx: &mut Context<Self>) {
+        let (family, live) = self.family.as_ref().expect("the window of these numbers");
+        let own = family.own.as_ref().expect("its numbers are here");
+        let mut data = self.data.clone();
+        let samples = data.zones.iter_mut().chain(&mut data.turns);
+        match event {
+            PanelEvent::Zone(id, zone) => {
+                let changed = samples.filter(|view| view.id == *id);
+                changed.for_each(|view| view.zone = *zone);
+            }
+            PanelEvent::Slice(id, SliceEdit::Move(to)) => {
+                let old = self.data.zones.iter().find(|view| view.id == *id);
+                let Some(old) = old.map(|view| view.zone) else {
+                    return;
+                };
+                for view in samples.filter(|view| view.zone.file == old.file) {
+                    match view.id == *id {
+                        true => view.zone.start = *to,
+                        false if view.zone.end == old.start => view.zone.end = *to,
+                        false => {}
+                    }
+                }
+            }
+            _ => return,
+        }
+        let values = (own.values)(&live.read(cx).shown_of(&data));
+        let numbers = self.numbers.as_ref().expect("its numbers are here");
+        numbers.update(cx, |numbers, cx| {
+            if numbers.update_values(&values) {
+                cx.notify();
+            }
+        });
     }
 
     /// Ends what a hand does there, before they stand for something else.
@@ -114,7 +169,9 @@ impl Panel {
         let ids: Vec<_> = (own.parameters)().iter().map(|p| p.id).collect();
         let numbers = self.numbers.as_ref()?;
         let edit = numbers.update(cx, |numbers, cx| numbers.finish_hidden(&ids, cx))?;
-        self.number_event(&edit, cx)
+        let event = self.number_event(&edit, cx)?;
+        self.settle(&event, cx);
+        Some(event)
     }
 
     /// Lets go of what a hand turns there, because the thing that it belongs to is gone.
