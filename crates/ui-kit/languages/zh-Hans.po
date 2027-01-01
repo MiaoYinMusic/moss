@@ -2072,9 +2072,6 @@ msgstr "延迟"
 msgid "Delay Level"
 msgstr "延迟电平"
 
-msgid "Delay is in ticks, with 960 ticks per quarter note."
-msgstr "延迟以音位为单位，每个四分音符有 960 个音位。"
-
 msgid "Delete"
 msgstr "删除"
 
@@ -6388,9 +6385,6 @@ msgstr "变调"
 
 msgid "Pitch Steps"
 msgstr "音高步数"
-
-msgid "Pitch and velocity changes add up with each repeat."
-msgstr "每次重复都会累加音高和力度的变化。"
 
 msgid "Pitch bend ({value})"
 msgstr "弯音（{value}）"

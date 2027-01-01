@@ -576,6 +576,8 @@ fn a_small_picture_fits_its_list(cx: &mut TestAppContext) {
         (DRUMS, &preview::DRUMS, Layout::LOW, 40.),
         midi_window(MidiEffect::Transposer),
         midi_window(MidiEffect::Velocity),
+        midi_window(MidiEffect::NoteRepeater),
+        midi_window(MidiEffect::Randomizer),
     ];
     for (device, family, layout, width) in windows {
         let sound = Sound {

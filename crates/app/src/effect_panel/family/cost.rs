@@ -92,16 +92,11 @@ fn row(
     cx: &mut gpui::HeadlessAppContext,
 ) -> anyhow::Result<()> {
     let data = |slot| preview::data(case.face, slot, case.sound.clone());
-    let family = match case.face {
-        Face::Midi(MidiEffect::NoteRepeater) => Some(&note_repeater::REPEATER),
-        Face::Midi(MidiEffect::Randomizer) => Some(&randomizer::RANDOMIZER),
-        face => Family::of(face),
-    };
     let window = cx.open_window(WINDOW, |_, cx| {
         cx.new(|cx| {
             let mut panels = Panels::default();
             for slot in 0..slots {
-                panels.open_as(data(slot), family, cx);
+                panels.open(data(slot), cx);
                 let panel = panels.get(slot).expect("a window").panel.clone();
                 panel.update(cx, |panel, cx| panel.show(case.open, cx));
             }

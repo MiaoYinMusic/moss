@@ -30,7 +30,6 @@ mod hands_tests;
 pub(super) mod homes;
 #[cfg(test)]
 mod look_tests;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod note_repeater;
 #[cfg(test)]
 mod numbers_tests;
@@ -38,7 +37,6 @@ mod numbers_tests;
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod randomizer;
 pub(super) mod reverb;
 mod space;
@@ -99,6 +97,8 @@ impl Family {
             Face::Midi(MidiEffect::Chord) => Some(&chord::CHORD),
             Face::Midi(MidiEffect::Transposer) => Some(&transposer::TRANSPOSER),
             Face::Midi(MidiEffect::Velocity) => Some(&velocity::VELOCITY),
+            Face::Midi(MidiEffect::NoteRepeater) => Some(&note_repeater::REPEATER),
+            Face::Midi(MidiEffect::Randomizer) => Some(&randomizer::RANDOMIZER),
             #[cfg(feature = "drive")]
             Face::Instrument(Instrument::Sampler) if sampler::is_asked_for() => {
                 Some(&sampler::SAMPLER)

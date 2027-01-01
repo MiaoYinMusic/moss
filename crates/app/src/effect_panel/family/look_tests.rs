@@ -405,6 +405,8 @@ fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
         Face::Midi(MidiEffect::Chord),
         Face::Midi(MidiEffect::Transposer),
         Face::Midi(MidiEffect::Velocity),
+        Face::Midi(MidiEffect::NoteRepeater),
+        Face::Midi(MidiEffect::Randomizer),
     ] {
         let family = Family::of(device).unwrap();
         let (panels, cx) = example::tests::open_example(cx, device, family);

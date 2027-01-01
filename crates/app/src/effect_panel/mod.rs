@@ -5,18 +5,17 @@ mod controls;
 
 mod instrument;
 mod preview;
+use instrument::Selection;
 pub use library::{install as install_presets, refresh as refresh_presets};
+use moss_project_model::MidiEffect;
+use moss_project_session::Instrument;
+use moss_project_session::instrument_presets::{InstrumentPreset, Sound, preset_there};
 pub use preview::SamplePreview;
 pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use {
     family::cost::measure, sampler::measure as measure_sampler, wave::measure as measure_wave_synth,
 };
-mod midi;
-use instrument::Selection;
-use moss_project_model::MidiEffect;
-use moss_project_session::Instrument;
-use moss_project_session::instrument_presets::{InstrumentPreset, Sound, preset_there};
 
 pub(crate) use moss_project_session::FactoryDevice as Face;
 
@@ -828,17 +827,10 @@ pub fn shows_settings(face: Face) -> bool {
 
 fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
-        Face::Midi(
-            MidiEffect::Arpeggiator
-            | MidiEffect::Chord
-            | MidiEffect::Transposer
-            | MidiEffect::Velocity,
-        ) => unreachable!("its family has the size"),
-        Face::Midi(MidiEffect::NoteRepeater | MidiEffect::Randomizer) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Instrument(Instrument::Drums) | Face::Fx(_) => {
+        Face::Instrument(Instrument::Drums) | Face::Midi(_) | Face::Fx(_) => {
             unreachable!("its family has the size")
         }
     };
