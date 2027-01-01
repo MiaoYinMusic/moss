@@ -313,7 +313,7 @@ impl Cell {
             .items_center()
             .justify_end()
             .text_color(ink)
-            .text_size(px(10.5))
+            .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
             .when(!used, |word| {
@@ -377,7 +377,7 @@ impl Cell {
         let [from, to] = ends.map(|end| self.x(end));
         // Only amounts with decimals say more, and those are near the middle.
         let says = amount_text(self.source, self.target, amount);
-        let room = 128. - 13. - 6.3 * says.chars().count() as f32;
+        let room = 128. - 13. - 6.6 * says.chars().count() as f32;
         let end = room.min(INSET + TRACK);
         let bare = straight(&[at(INSET), at(end)], 3., color.opacity(0.22));
         let bar = straight(&[at(from), at(to)], 3., color.opacity(0.82));
@@ -608,7 +608,7 @@ fn sign(source: usize, b: Rect, ink: Hsla) -> Vec<Shape> {
             white.chain(black).flatten().collect()
         }
         6 => {
-            let wheel = Rect::from_corners(place(0.39, 0.), place(0.61, 1.));
+            let wheel = Rect::from_corners(place(0.37, -0.19), place(0.63, 1.19));
             rounded(wheel, px(4.), ink.opacity(0.22))
                 .into_iter()
                 .chain(drawing::rounded_line(wheel, 4., 1., ink.opacity(0.7)))
