@@ -218,7 +218,7 @@ pub(crate) fn open(
         buffer_frames: stream.buffer_size()?,
         latency: Duration::ZERO,
     };
-    measure_latency(id, &mut info, shared);
+    measure_latency(&mut info, shared);
     stream.play()?;
     Ok((stream, info))
 }
@@ -279,8 +279,8 @@ pub(crate) fn default_id() -> Option<String> {
     id_of(&find(None, Direction::Output).ok()?)
 }
 
-fn measure_latency(id: Option<&str>, info: &mut OutputInfo, shared: &Shared) {
-    let Some(device) = latency::of_device(id, Direction::Output) else {
+fn measure_latency(info: &mut OutputInfo, shared: &Shared) {
+    let Some(device) = latency::of_device(Some(&info.id), Direction::Output) else {
         return;
     };
     (shared.latency_after_timestamp).store(device.beyond_timestamp.as_nanos() as u64, Relaxed);
@@ -295,7 +295,7 @@ pub(crate) fn follow_default(stream: &OutputStream, info: &mut OutputInfo, share
     if let Ok(frames) = stream.buffer_size() {
         info.buffer_frames = frames;
     }
-    measure_latency(None, info, shared);
+    measure_latency(info, shared);
 }
 
 fn take_default(device: Option<Device>, info: &mut OutputInfo, shared: &Shared) {

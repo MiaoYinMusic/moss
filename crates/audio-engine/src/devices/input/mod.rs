@@ -835,13 +835,14 @@ pub(crate) fn open(
     let frames = allowed_buffer(buffer_frames, *supported.buffer_size());
     let sample_rate = f64::from(config.sample_rate);
 
+    let latency = latency::of_device(Some(&id_found), Direction::Input)
+        .map_or(Duration::ZERO, |device| device.beyond_timestamp);
     let info = InputInfo {
         device: name_of(&device).unwrap_or_else(|| "Unknown input".to_owned()),
         id: id_found,
         sample_rate,
         channels: config.channels,
-        latency: latency::of_device(id, Direction::Input)
-            .map_or(Duration::ZERO, |device| device.beyond_timestamp),
+        latency,
     };
     let start = |channels| -> Result<AudioInput, EngineError> {
         let info = InputInfo {
