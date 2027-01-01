@@ -158,6 +158,23 @@ fn a_copy_does_not_leave_a_share_that_began_while_it_was_written() {
     }
 }
 
+/// Somebody can have joined as soon as the server has accepted it.
+#[test]
+fn a_copy_does_not_leave_a_share_that_was_accepted_while_it_was_written() {
+    let server = TestServer::start();
+    let mut rig = Rig::new("Anna");
+    rig.use_server(&server);
+    rig.begin_share().unwrap();
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    assert!(rig.sharing().invite.is_none());
+
+    rig.share().unwrap();
+    let mut copy = write().unwrap();
+    assert!(rig.finish_save_as(&mut copy).is_err());
+}
+
 #[test]
 fn a_second_copy_does_not_leave_a_share_that_began_after_the_first() {
     let server = TestServer::start();
@@ -174,7 +191,7 @@ fn a_second_copy_does_not_leave_a_share_that_began_after_the_first() {
     drop(copy);
 
     rig.share().unwrap();
-    let again = rig.save_as_without(&path, &BTreeSet::new(), shared_as);
+    let again = rig.save_as_without(&path, &BTreeSet::new(), shared_as.as_ref());
     assert!(again.is_err());
     assert!(!path.exists());
     assert_eq!(rig.path(), Some(old));

@@ -68,7 +68,7 @@ pub use recording::{
 pub use session::{AgentEdit, SavedProject, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
     FollowState, Hand, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget,
-    SharedCopy, SharingState, SharingStatus,
+    SharedAs, SharedCopy, SharingState, SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,

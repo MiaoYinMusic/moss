@@ -1034,7 +1034,8 @@ pub fn save_project_as(
                 cx.background_spawn(async move { drop(copy) }).await;
                 let again = |w: &mut Workspace, cx: &mut Context<Workspace>| {
                     // Somebody has edited the song meanwhile, and can go on with that for ever.
-                    let save = |s: &mut Session| s.save_as_without(&path, &without, shared_as);
+                    let save =
+                        |s: &mut Session| s.save_as_without(&path, &without, shared_as.as_ref());
                     (!w.is_closed()).then(|| w.change(cx, save))?
                 };
                 let saved = match saved {

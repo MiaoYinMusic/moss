@@ -5464,6 +5464,7 @@ fn who_returns_from_a_rest_far_from_the_server_moves_nobody() {
         let moved = jumps_until([&mut a, &mut b], "she plays again", |_| {
             start.elapsed() > Duration::from_secs(9)
         });
+        play_together(&mut a, &mut b, 0, 400 * BAR);
         let leads = b.follow_state().leader == Some(b.editor().me());
         leads && moved.iter().all(|(nth, from, to)| *nth == 0 && to > from)
     });

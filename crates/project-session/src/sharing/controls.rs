@@ -11,7 +11,7 @@ use crate::playback_plan::Material;
 use crate::recording;
 use crate::{FileState, Session, SessionError, Setup};
 
-use super::{Hand, RECORDING, file_transfers, invite, local_server, upload_receipts};
+use super::{Hand, RECORDING, SharedAs, file_transfers, invite, local_server, upload_receipts};
 
 /// The connection, for the Share dialog.
 #[derive(Clone, Default, PartialEq)]
@@ -297,8 +297,8 @@ impl Session {
         Ok(())
     }
 
-    /// Under which number the project is shared, also if the server has not accepted it yet.
-    pub fn shared_as(&self) -> Option<moss_sharing::Id> {
+    /// As what the project is shared, also if the server has not accepted it yet.
+    pub fn shared_as(&self) -> Option<SharedAs> {
         self.sharing.shared_as()
     }
 
