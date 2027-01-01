@@ -1,7 +1,8 @@
 //! `--show sampler`: what the window costs while nothing plays, while eight notes sound, while a
-//! hand pulls the end of the loop, and while the wave moves below the pointer. It needs
-//! `--release --features offscreen,capture`.
+//! hand pulls the end of the loop or a slice border, and while the wave moves below the pointer.
+//! It needs `--release --features offscreen,capture`.
 
+use super::cuts::BORDER;
 use super::ends::across;
 use super::example::{minutes, samples, slices};
 use super::heard::playing;
@@ -140,6 +141,7 @@ fn row(
     });
     let heard = BTreeMap::new();
     let mut begins = 0.;
+    let mut pulling = None;
     let mut times = Vec::new();
     for n in 0..WARM + LONG {
         let way = (n as f64 * 0.05).sin();
@@ -159,7 +161,8 @@ fn row(
                 });
             }
             if n == 2 && now == Now::IsPulled {
-                let at = end_of_loop(&panels, w, cx);
+                let (at, travel) = grip_to_pull(&panels, w, cx);
+                pulling = Some((at, travel));
                 let press = MouseDownEvent {
                     position: at,
                     button: MouseButton::Left,
@@ -167,12 +170,9 @@ fn row(
                     ..MouseDownEvent::default()
                 };
                 w.dispatch_event(PlatformInput::MouseDown(press), cx);
-            }
-            if n > 2 && now == Now::IsPulled {
-                let home = end_of_loop(&panels, w, cx);
-                let middle = point(across(wave::WIDE * 0.5), home.y);
+            } else if let Some((at, travel)) = pulling {
                 let pull = MouseMoveEvent {
-                    position: middle + point(px(90. * way as f32), px(0.)),
+                    position: at + point(px(travel * way as f32), px(0.)),
                     pressed_button: Some(MouseButton::Left),
                     ..MouseMoveEvent::default()
                 };
@@ -223,23 +223,20 @@ fn row(
     Ok(())
 }
 
-fn end_of_loop(panels: &Entity<Panels>, w: &Window, cx: &App) -> Pos {
+fn grip_to_pull(panels: &Entity<Panels>, w: &Window, cx: &App) -> (Pos, f32) {
     let floating = panels.read(cx).get(SLOT).expect("the window");
     let panel = floating.panel.read(cx);
-    let id = match panel.value(MODE, cx) == SLICE {
-        true => controls::END,
-        false => controls::LOOP_END,
+    let (id, travel) = match panel.value(MODE, cx) == SLICE {
+        // The second slice is open. Its border stays between its neighbours.
+        true => (BORDER, 14.),
+        false => (controls::LOOP_END, 90.),
     };
     let view = sample(&panel.data, panel.open).expect("a sample");
     let part = panel.own::<live::Sounding>(cx).zoom.of(view);
     let x = part.along(panel.numbers(cx).value(id) * moss_project_session::SAMPLE_RATE);
     let rows = wave::Rows::of(panel.layout(w).expect("the layout"));
-    let y = if id == controls::END {
-        rows.axis
-    } else {
-        rows.top - 7.
-    };
-    floating.origin.expect("the window has been placed") + point(across(x), px(y))
+    let origin = floating.origin.expect("the window has been placed");
+    (origin + point(across(x), px(rows.top - 7.)), travel)
 }
 
 fn says(name: &str, times: impl Iterator<Item = Duration>) -> String {

@@ -122,6 +122,28 @@ fn a_click_adds_a_voice_and_a_second_one_takes_it_away(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn undo_takes_back_one_voice_click_and_keeps_the_track_name(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[]);
+    let track = hands.desk.track;
+    hands
+        .desk
+        .rig
+        .edit(|e| e.rename_track(track, "Lead"))
+        .unwrap();
+    hands.settle();
+    for (key, voice, value) in [(71, 3, 11.), (64, 1, OFF)] {
+        let before = hands.voices();
+        let history = hands.history();
+        hands.click_below(key);
+        assert_eq!(hands.voices()[voice], value);
+        assert_eq!(hands.history(), history + 1);
+        hands.undo(UndoScope::Edits);
+        assert_eq!(hands.desk.rig.project().track(track).unwrap().name, "Lead");
+        assert_eq!(hands.voices(), before);
+    }
+}
+
 /// The picture is the same whoever has written the numbers.
 #[gpui::test]
 fn a_field_a_grip_and_an_agent_write_the_same(cx: &mut TestAppContext) {
@@ -274,6 +296,25 @@ fn the_two_grips_turn_strum_and_velocity_tilt(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn strum_keeps_its_tag_in_a_hand_and_hides_it_during_a_tilt_pull(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(STRUM, 480.)]);
+    let strum = hands.cx.debug_bounds("strum").unwrap().center();
+    let tilt = hands.cx.debug_bounds("tilt").unwrap().center();
+    assert!(hands.cx.debug_bounds("tag-Strum").is_some());
+    hands.down(strum, Modifiers::none());
+    assert!(hands.cx.debug_bounds("tag-Strum").is_some());
+    hands.up(strum);
+
+    hands.down(tilt, Modifiers::none());
+    let to = tilt - point(px(0.), px(10.));
+    hands.move_to(to);
+    assert!(hands.cx.debug_bounds("tag-Velocity Tilt").is_some());
+    assert!(hands.cx.debug_bounds("tag-Strum").is_none());
+    hands.up(to);
+    assert!(hands.cx.debug_bounds("tag-Strum").is_some());
+}
+
 /// A chord is played on the real keyboard to choose its key, and only in Per Key.
 #[gpui::test]
 fn a_real_key_opens_its_chord(cx: &mut TestAppContext) {
@@ -359,6 +400,18 @@ fn one_builds_a_chord_with_the_keys_alone(cx: &mut TestAppContext) {
     };
     assert_eq!(voices(cx), [0., 4., 7., 12., OFF, OFF]);
     assert_eq!(name_in_focus(cx), "Output, D4, sounds, Voice 4");
+    whole.document.update(cx, |doc, _| {
+        assert_eq!(
+            doc.session_mut().undo(UndoScope::Edits).unwrap(),
+            "Change Chord"
+        );
+    });
+    frame(cx);
+    assert_eq!(voices(cx), [0., 4., 7., OFF, OFF, OFF]);
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    frame(cx);
+    assert_eq!(voices(cx), [0., 4., 7., 12., OFF, OFF]);
     // Delete takes one away and adds none, and the track stays.
     for _ in 0..2 {
         cx.simulate_keystrokes("backspace");
@@ -370,4 +423,72 @@ fn one_builds_a_chord_with_the_keys_alone(cx: &mut TestAppContext) {
     frame(cx);
     assert!(cx.read(|cx| whole.document.read(cx).session().transport().playing));
     whole.close(cx);
+}
+
+#[gpui::test]
+fn a_changed_chord_takes_its_voice_out_of_the_hand(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &chords_of(&[(60, &[60, 64, 67])]));
+    let field = hands.cx.debug_bounds("knob-2").unwrap().center();
+    let to = field - point(px(0.), px(20.));
+    hands.down(field, Modifiers::none());
+    hands.move_to(to);
+    assert!(hands.in_fields()[1] > 64);
+    assert_eq!(hands.of_key(60), [60, 64, 67]);
+
+    hands
+        .desk
+        .rig
+        .set_midi_chord(hands.slot, 60, &[64, 67])
+        .unwrap();
+    hands.settle();
+    let before = hands.history();
+    hands.up(to);
+    assert_eq!(hands.of_key(60), [64, 67]);
+    assert_eq!(hands.history(), before);
+}
+
+#[gpui::test]
+fn transpose_takes_the_voice_of_a_key_out_of_the_hand(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &chords_of(&[(60, &[60, 64, 67])]));
+    let field = hands.cx.debug_bounds("knob-2").unwrap().center();
+    let to = field - point(px(0.), px(20.));
+    hands.down(field, Modifiers::none());
+    hands.move_to(to);
+    assert!(hands.in_fields()[1] > 64);
+
+    let slot = hands.slot;
+    hands
+        .desk
+        .rig
+        .edit(|e| e.turn_knobs(slot, &[(MODE, Some(0.))]))
+        .unwrap();
+    hands.settle();
+    let before = hands.history();
+    hands.up(to);
+    assert_eq!(Numbers(&hands.fields()).get(MODE), 0.);
+    assert_eq!(hands.of_key(60), [60, 64, 67]);
+    assert_eq!(hands.history(), before);
+}
+
+#[gpui::test]
+fn a_chord_of_another_key_leaves_the_voice_in_the_hand(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &chords_of(&[(60, &[60, 64, 67])]));
+    let field = hands.cx.debug_bounds("knob-2").unwrap().center();
+    let to = field - point(px(0.), px(20.));
+    hands.down(field, Modifiers::none());
+    hands.move_to(to);
+    let held = hands.in_fields();
+    assert!(held[1] > 64);
+
+    hands
+        .desk
+        .rig
+        .set_midi_chord(hands.slot, 62, &[62, 65])
+        .unwrap();
+    hands.settle();
+    let before = hands.history();
+    hands.up(to);
+    assert_eq!(hands.of_key(60), held);
+    assert_eq!(hands.of_key(62), [62, 65]);
+    assert_eq!(hands.history(), before + 1);
 }

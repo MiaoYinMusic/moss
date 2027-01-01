@@ -519,3 +519,131 @@ fn each_line_is_seen_with_one_pixel_for_a_point(cx: &mut TestAppContext) {
     });
     assert_eq!(thin, 0);
 }
+
+#[gpui::test]
+fn another_mode_takes_the_start_of_all_slices_out_of_the_hand(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::slices);
+    stand.show(cx, example::open(5));
+    stand.told();
+
+    let from = grip(cx, START);
+    let to = pull(cx, from, (16., 0.));
+    assert!(
+        matches!(stand.told().last(), Some(PanelEvent::HoldZone(id, zone))
+            if id.raw() == 1 && zone.start > 0)
+    );
+    stand.set(cx, &[(MODE, CLASSIC)]);
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+    let_go(cx, to);
+    assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn a_shifted_fade_counts_the_pull_from_its_grip(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    for before in [2_400, 0] {
+        for reverse in [false, true] {
+            stand.change(cx, |data| {
+                let view = &mut data.zones[1];
+                let frames = view.frames();
+                view.zone.start = 0;
+                view.zone.end = frames;
+                view.zone.reverse = reverse;
+                view.zone.sustain = Some(if reverse {
+                    (frames - 144_000, frames - before)
+                } else {
+                    (before, 144_000)
+                });
+            });
+            stand.told();
+            let from = grip(cx, CROSSFADE);
+            let at = pull(cx, from, (0., 4.));
+            let_go(cx, at);
+            assert_eq!(stand.told(), []);
+
+            let sign = if reverse { 1. } else { -1. };
+            let to = pull(cx, from, (sign, 4.));
+            let pace = part(&stand, cx).span / f64::from(WIDE);
+            let held = last_held(&stand).unwrap();
+            assert_eq!(held.crossfade, 14_400 + pace.round() as u64);
+            assert!((grip(cx, CROSSFADE).x - from.x).abs() < px(0.01));
+
+            if before > 0 {
+                // Short enough, the fade lies before the unshifted seam again.
+                let shorter = from - point(px(sign * (13_200. / pace) as f32), px(0.));
+                cx.simulate_mouse_move(shorter, MouseButton::Left, Modifiers::none());
+                paint(cx);
+                let held = last_held(&stand).unwrap();
+                assert!(held.crossfade.abs_diff(1_200) <= 1);
+                let moved = f64::from((grip(cx, CROSSFADE).x - from.x) / px(-sign));
+                assert!((moved * pace - 1_200.).abs() <= pace);
+            }
+            escape(&stand, cx);
+            let_go(cx, to);
+            assert_eq!(stand.told(), [PanelEvent::DropZones]);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_long_fade_leaves_start_free_to_move(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    let second = FRAMES as u64;
+    let fade = 90 * second;
+    stand.change(cx, |data| {
+        let mut view = example::long_take();
+        // The time scale needs the length of the file, and the picture can use these peaks.
+        view.peaks.clone_from(&data.zones[1].peaks);
+        view.zone.sustain = Some((180 * second, 540 * second));
+        view.zone.crossfade = fade;
+        data.zones[1] = view;
+    });
+    stand.told();
+    let from = grip(cx, START);
+    let to = pull(cx, from, (15., 0.));
+    let_go(cx, to);
+    let told = stand.told();
+    assert!(
+        matches!(told.last(), Some(PanelEvent::Zone(id, zone))
+            if id.raw() == ID && zone.start > 0 && zone.crossfade == fade),
+        "{told:?}"
+    );
+    let label = stand.read(cx, |panel, cx| {
+        let (_, live) = panel.family.as_ref().unwrap();
+        controls::notes(&live.read(cx).shown())[&CROSSFADE]
+            .says
+            .clone()
+    });
+    assert_eq!(label, Some(crate::widgets::parameters::ms(90_000.)));
+}
+
+#[gpui::test]
+fn option_moves_both_ends_when_start_is_out_of_sight(cx: &mut TestAppContext) {
+    let (stand, cx) = stand(cx);
+    let old = stand.data.zones[1].zone;
+    look_at(&stand, 60_000., 400., cx);
+    assert!(place(cx, "grip-60106").is_none());
+    let from = grip(cx, START);
+    let wave = place(cx, "wave").unwrap();
+    assert!((from.x - wave.left()).abs() < px(0.01));
+    let option = Modifiers::alt();
+
+    cx.simulate_mouse_down(from, MouseButton::Left, option);
+    paint(cx);
+    cx.simulate_mouse_up(from, MouseButton::Left, option);
+    paint(cx);
+    assert_eq!(stand.told(), []);
+
+    cx.simulate_mouse_down(from, MouseButton::Left, option);
+    let to = from + point(px(20.), px(0.));
+    cx.simulate_mouse_move(to, MouseButton::Left, option);
+    paint(cx);
+    let shift = (20. * part(&stand, cx).span / f64::from(WIDE)).round() as u64;
+    assert!(shift > 0);
+    let held = last_held(&stand).unwrap();
+    assert_eq!((held.start, held.end), (old.start + shift, old.end + shift));
+    cx.simulate_mouse_up(to, MouseButton::Left, option);
+    paint(cx);
+    assert_eq!(stand.told(), [PanelEvent::Zone(ZoneId::from_raw(ID), held)]);
+}

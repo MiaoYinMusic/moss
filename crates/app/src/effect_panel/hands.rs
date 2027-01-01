@@ -286,6 +286,7 @@ mod tests {
         const OWN: Own = Own {
             parameters: || &PAIR,
             values: |_| [(ID, 0.)].into(),
+            about: |_| Vec::new(),
             turn: |numbers, _| {
                 let chosen = numbers[&ID];
                 let middle = f64::from(u8::from(chosen == 1.));

@@ -151,6 +151,14 @@ impl Bench {
         (self.beat, self.is_playing) = (beat, true);
     }
 
+    #[cfg(test)]
+    pub(in crate::effect_panel::family) fn play_from(&mut self, beat: f64) {
+        let tick = (beat * TICKS_PER_QUARTER as f64).round() as Ticks;
+        let score = self.score();
+        self.player.seek(&score, tick);
+        self.play_to(beat);
+    }
+
     /// The song stands at once where it is.
     #[cfg(test)]
     pub fn stop(&mut self) {

@@ -132,6 +132,7 @@ pub struct Parameters {
     own_lists: &'static [u16],
     places: Option<Places>,
     is_framed: bool,
+    is_off: bool,
     /// Those that get a control, while somebody wants to know it.
     asked: RefCell<Option<BTreeSet<u16>>>,
     origin: Rc<Cell<Pos>>,
@@ -213,6 +214,7 @@ impl Parameters {
             own_lists: &[],
             places: None,
             is_framed: false,
+            is_off: false,
             asked: RefCell::default(),
             origin: Rc::default(),
             view: cx.weak_entity(),
@@ -268,6 +270,15 @@ impl Parameters {
             return false;
         }
         self.put(id, value)
+    }
+
+    /// The device is switched off. One can still turn everything.
+    pub fn set_off(&mut self, is_off: bool) {
+        self.is_off = is_off;
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.is_off
     }
 
     /// Turn the ranges of this device in whole numbers.
@@ -451,11 +462,18 @@ impl Parameters {
             edit.editor.field.update(cx, |_, cx| {
                 cx.emit(widgets::text_field::TextFieldEvent::Cancelled)
             });
-        } else if let Some(drag) = self.drag.take() {
-            self.cancel_pull(drag, cx);
         } else {
-            return false;
+            return self.give_up_pull(cx);
         }
+        true
+    }
+
+    /// Gives up the knob or grip in the hand and restores its values.
+    pub fn give_up_pull(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        self.cancel_pull(drag, cx);
         true
     }
 

@@ -167,6 +167,54 @@ fn the_hint_goes_with_the_first_change(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_key_with_a_chord_shows_the_hint_until_notes_play(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &two_keys());
+    assert_eq!(
+        desk.message().as_deref(),
+        Some(t!("Click keys to build the chord"))
+    );
+    assert!(desk.cx.debug_bounds("between-keys").is_some());
+    desk.bench.notes = vec![held(60, 0., 4.)];
+    desk.play_to(1.);
+    assert!(desk.cx.debug_bounds("between-keys").is_none());
+}
+
+#[gpui::test]
+fn velocity_tilt_has_room_for_its_name_alone_at_rest(cx: &mut TestAppContext) {
+    // From the highest note to the lowest one, the name of Strum is far away.
+    let mut desk = open(cx, &[(DIRECTION, 1.)]);
+    let tag = desk.cx.debug_bounds("tag-Velocity Tilt").unwrap();
+    let grip = desk.cx.debug_bounds("tilt").unwrap();
+    let y = grip.center().y - px(126. - 110.);
+    assert!((tag.center().y - y).abs() < px(0.5));
+    assert!((tag.size.width - px(8. + 13. * 0.6 * 11.)).abs() < px(0.5));
+
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.set_hands([((7, TILT), "Anna".into())].into(), cx);
+    });
+    desk.paint();
+    let held = desk.cx.debug_bounds("tag-Velocity Tilt").unwrap();
+    assert!(held.size.width > tag.size.width);
+    assert!(desk.cx.debug_bounds("tag-Strum").is_none());
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.set_hands(
+            [((7, TILT), "Anna".into()), ((7, STRUM), "Ben".into())].into(),
+            cx,
+        );
+    });
+    desk.paint();
+    assert!(desk.cx.debug_bounds("tag-Strum").is_some());
+
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.set_hands(BTreeMap::new(), cx);
+    });
+    desk.set(&[(DIRECTION, 0.), (STRUM, 480.)]);
+    desk.rest();
+    assert!(desk.cx.debug_bounds("tag-Strum").is_some());
+    assert!(desk.cx.debug_bounds("tag-Velocity Tilt").is_none());
+}
+
+#[gpui::test]
 fn a_key_with_a_chord_has_its_dot_until_the_chord_goes(cx: &mut TestAppContext) {
     let mut desk = open(cx, &two_keys());
     let dots = |desk: &Desk| desk.with_shown(|own, shown| marks_above(own, shown).dots);
@@ -195,7 +243,8 @@ fn a_key_with_a_chord_has_its_dot_until_the_chord_goes(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_key_without_a_chord_says_that_it_is_silent(cx: &mut TestAppContext) {
     let mut desk = open(cx, &two_keys());
-    assert_eq!(desk.message(), None);
+    let hint = t!("Click keys to build the chord");
+    assert_eq!(desk.message().as_deref(), Some(hint));
     desk.show(64);
     let key = "E3";
     assert_eq!(

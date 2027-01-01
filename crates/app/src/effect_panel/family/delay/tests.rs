@@ -42,6 +42,24 @@ fn at_rest_view(walls: &Walls) -> View {
     View::new(walls.span_ms, walls.lanes.into())
 }
 
+#[test]
+fn the_dense_benchmark_uses_a_preset_with_the_most_walls() {
+    let counts: Vec<_> = presets(&[])
+        .into_iter()
+        .map(|(name, knobs)| (name, Walls::new(&knobs, 120.).echoes.len()))
+        .collect();
+    let (_, dense) = counts
+        .iter()
+        .find(|(name, _)| name == DENSE_PRESET)
+        .expect("a factory preset");
+    for (name, count) in &counts {
+        assert!(
+            dense >= count,
+            "{DENSE_PRESET} has {dense} walls, {name} has {count}"
+        );
+    }
+}
+
 pub(super) fn open<'a>(
     cx: &'a mut TestAppContext,
     family: &'static Family,

@@ -45,8 +45,8 @@ const GREY: u32 = 0xc2c7c8; // Signals when bypassed.
 pub(in crate::effect_panel) const GREEN: u32 = 0x8cc860; // Rings and pictures.
 pub(in crate::effect_panel) const GOLD: u32 = 0xe6b840; // Automation dots and preset stars.
 pub(super) const LIT: u32 = 0xa4dc7d; // Text and icons on a lit button.
-pub(super) const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
-const GREY_FIELD: u32 = 0x45494b; // The same while the device is off.
+const LIT_FIELD: u32 = 0x3c5130; // Behind a lit button.
+const LIT_OFF: u32 = 0x494e50; // The same when bypassed.
 const NOTICE: u32 = 0xedc456; // Behind the words that one hears something else than the sound.
 const NOTICE_HOVER: u32 = 0xf3d07a; // The same under the pointer.
 const NOTICE_INK: u32 = 0x171510; // These words.
@@ -59,6 +59,11 @@ const STAGE_SHADOW: u32 = 0x00000077; // Inside the stage.
 /// Use for signals, including gold and violet, so bypass has one palette.
 pub(in crate::effect_panel) fn signal(on: bool, color: u32) -> Hsla {
     rgb(if on { color } else { GREY }).into()
+}
+
+/// Behind what is lit or open.
+pub(super) fn lit_field(on: bool) -> u32 {
+    if on { LIT_FIELD } else { LIT_OFF }
 }
 
 fn gradient([top, bottom]: [u32; 2]) -> Background {
@@ -971,8 +976,9 @@ pub(in crate::effect_panel) fn switch_with(
 ) -> Stateful<Div> {
     let is_lit = params.value(id) != 0.;
     let quiet = is_quiet(params, id);
-    let color = field_color(button_ink(is_lit, quiet), quiet);
-    let face = button(is_lit, quiet)
+    let (face, ink) = button_of(params, is_lit, quiet);
+    let color = field_color(ink, quiet);
+    let face = face
         .children(params.place(id))
         .children(shape.map(|shape| icon(shape, 16., color)))
         .child(name.look_up())
@@ -1016,16 +1022,16 @@ fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
 
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, usize::MAX, 4., true, |face, _, label, _| {
-        face.flex_1().child(label)
+    tabs_of(params, id, usize::MAX, 4., |face, tab| {
+        face.flex_1().child(tab.label)
     })
 }
 
 /// The same, each as wide as its word. Nobody can choose those from `count` on, and one sees them
 /// only while they are chosen, such as Custom.
 pub(in crate::effect_panel) fn tabs_to_choose(params: &Parameters, id: u16, count: usize) -> Div {
-    tabs_of(params, id, count, 4., true, |face, _, label, _| {
-        face.flex_none().px(px(9.)).child(label)
+    tabs_of(params, id, count, 4., |face, tab| {
+        face.flex_none().px(px(9.)).child(tab.label)
     })
 }
 
@@ -1037,29 +1043,21 @@ pub(in crate::effect_panel) fn sign_tabs(
     signs: &[Option<Icon>],
 ) -> Div {
     let quiet = is_quiet(params, id);
-    tabs_of(
-        params,
-        id,
-        usize::MAX,
-        4.,
-        true,
-        |face, item, label, lit| {
-            let face = face.flex_1().px_0();
-            let Some(sign) = signs[item] else {
-                return face.child(label);
-            };
-            let color = field_color(button_ink(lit, quiet), quiet);
-            let over = div().absolute().inset_0().id((label, usize::from(id)));
-            face.child(icon(sign, 16., color))
-                .child(over.tooltip(tip(label)))
-        },
-    )
+    tabs_of(params, id, usize::MAX, 4., |face, tab| {
+        let face = face.flex_1().px_0();
+        let Some(sign) = signs[tab.item] else {
+            return face.child(tab.label);
+        };
+        let over = div().absolute().inset_0().id((tab.label, usize::from(id)));
+        face.child(icon(sign, 16., field_color(tab.ink, quiet)))
+            .child(over.tooltip(tip(tab.label)))
+    })
 }
 
 /// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
 pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, usize::MAX, 2., true, |face, _, label, _| {
-        face.w(px(24.)).px_0().child(label)
+    tabs_of(params, id, usize::MAX, 2., |face, tab| {
+        face.w(px(24.)).px_0().child(tab.label)
     })
 }
 
@@ -1067,27 +1065,26 @@ pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div 
 pub(in crate::effect_panel) fn pictured_tabs(
     params: &Parameters,
     id: u16,
-    on: bool,
     picture: impl Fn(usize, Hsla) -> gpui::Canvas<()>,
 ) -> Div {
-    tabs_of(
-        params,
-        id,
-        usize::MAX,
-        4.,
-        on,
-        |face, item, label, selected| {
-            let ink = signal(on, button_ink(selected, is_quiet(params, id)));
-            face.w(px(90.))
-                .h(px(44.))
-                .px_0()
-                .flex_col()
-                .gap(px(3.))
-                .child(picture(item, ink).w(px(34.)).h(px(15.)))
-                .child(label)
-                .children(other_edge(selected && params.hand(id).is_some()))
-        },
-    )
+    tabs_of(params, id, usize::MAX, 4., |face, tab| {
+        let picture = picture(tab.item, rgb(tab.ink).into());
+        face.w(px(90.))
+            .h(px(44.))
+            .px_0()
+            .flex_col()
+            .gap(px(3.))
+            .child(picture.w(px(34.)).h(px(15.)))
+            .child(tab.label)
+            .children(other_edge(tab.is_lit && params.hand(id).is_some()))
+    })
+}
+
+struct Tab {
+    item: usize,
+    label: &'static str,
+    ink: u32,
+    is_lit: bool,
 }
 
 fn tabs_of(
@@ -1095,8 +1092,7 @@ fn tabs_of(
     id: u16,
     count: usize,
     gap: f32,
-    on: bool,
-    face: impl Fn(Div, usize, &'static str, bool) -> Div,
+    face: impl Fn(Div, Tab) -> Div,
 ) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
@@ -1106,12 +1102,15 @@ fn tabs_of(
         .children(params.place(id));
     params
         .each_item_of(frame, id, count, |item, label, is_lit| {
-            let dot = automation(params, id, on).filter(|_| is_lit);
-            let button = match !on && is_lit {
-                true => push_button(INK, GREY_FIELD, GREY_FIELD, quiet),
-                false => button(is_lit, quiet),
+            let dot = automation(params, id, !params.is_off()).filter(|_| is_lit);
+            let (button, ink) = button_of(params, is_lit, quiet);
+            let tab = Tab {
+                item,
+                label,
+                ink,
+                is_lit,
             };
-            face(button, item, label, is_lit).children(dot)
+            face(button, tab).children(dot)
         })
         .children(hand_on_corner(params, id))
 }
@@ -1252,6 +1251,21 @@ fn button(is_lit: bool, quiet: bool) -> Div {
         true => push_button(ink, LIT_FIELD, LIT_FIELD, quiet),
         false => push_button(ink, FIELD, HOVER, quiet),
     }
+}
+
+/// The same for a number of the device, which has no green while the device is off. Returns the
+/// color of its words, too.
+fn button_of(params: &Parameters, is_lit: bool, quiet: bool) -> (Div, u32) {
+    let is_grey = is_lit && params.is_off();
+    let ink = match is_grey && !quiet {
+        true => GREY,
+        false => button_ink(is_lit, quiet),
+    };
+    let face = match is_grey {
+        true => push_button(ink, LIT_OFF, LIT_OFF, quiet),
+        false => button(is_lit, quiet),
+    };
+    (face, ink)
 }
 
 fn gold(quiet: bool) -> Div {

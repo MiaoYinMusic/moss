@@ -84,6 +84,10 @@ impl Rings {
         cx.notify();
     }
 
+    pub(in crate::effect_panel) fn has_source_in_hand(&self) -> bool {
+        self.carry.is_some()
+    }
+
     /// Nothing comes of it. Returns false if nobody holds a source.
     pub fn put_back(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();

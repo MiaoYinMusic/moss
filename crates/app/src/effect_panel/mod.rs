@@ -231,6 +231,11 @@ pub enum PanelEvent {
         label: &'static str,
         knobs: Vec<(u16, f64)>,
     },
+    /// A click on a key gives a voice of a Chord another interval, and Cmd-Z takes it back.
+    ChangeVoice {
+        slot: u128,
+        voice: (u16, f64),
+    },
     LoadPreset {
         slot: u128,
         preset: Box<InstrumentPreset>,
@@ -541,6 +546,20 @@ impl Panels {
     /// Whether the tables of a chosen preset are still being made.
     pub fn is_coming(&self, cx: &App) -> bool {
         self.stack.iter().any(|f| f.panel.read(cx).is_coming())
+    }
+
+    /// Whether a hand pulls or draws something in one of the windows.
+    pub fn has_hand(&self, cx: &App) -> bool {
+        self.stack.iter().any(|f| f.panel.read(cx).has_hand(cx))
+    }
+
+    /// Gives that up, as Escape does. Returns false if there is none.
+    pub fn give_up_hand(&self, cx: &mut App) -> bool {
+        let had_hand = self.has_hand(cx);
+        for f in self.stack.iter().filter(|_| had_hand) {
+            f.panel.update(cx, Panel::give_up_hand);
+        }
+        had_hand
     }
 
     /// Opens the menu of the preset that is loaded. Returns false if no browser has the keys.
@@ -994,11 +1013,14 @@ impl PanelData {
         self.zones.iter().chain(&self.turns)
     }
 
-    fn sync_parameters(&mut self, p: &mut Parameters) -> bool {
+    fn sync_parameters(&mut self, p: &mut Parameters, has_own: bool) -> bool {
         let changed = p.sync(&self.values, &self.automated);
-        // Keep only extra data such as stored chords.
-        self.values
-            .retain(|&id, _| self.effect.parameter(id).is_none());
+        // Keep only extra data such as stored chords. The numbers of a window itself are compared
+        // with what the song has, which can differ from what one sees.
+        if !has_own {
+            self.values
+                .retain(|&id, _| self.effect.parameter(id).is_none());
+        }
         self.automated.clear();
         changed
     }
@@ -1046,7 +1068,7 @@ impl Panel {
             if family.is_none() {
                 p.set_framed();
             }
-            data.sync_parameters(&mut p);
+            data.sync_parameters(&mut p, family.is_some_and(|family| family.own.is_some()));
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
@@ -1187,10 +1209,18 @@ impl Panel {
             running: None,
             layers: parts::over::Layers::new(cx),
         };
+        panel.follow_power(cx);
         panel.follow_family(cx);
         panel.sync_numbers(cx);
         panel.follow_rings(cx);
         panel
+    }
+
+    /// The buttons of a device that is off are grey.
+    fn follow_power(&self, cx: &mut App) {
+        for set in self.sets() {
+            set.update(cx, |set, _| set.set_off(self.data.bypassed));
+        }
     }
 
     fn leave(&self, cx: &mut App) -> Left {
@@ -1233,6 +1263,33 @@ impl Panel {
             cx.emit(PanelEvent::Preview(zone, false));
         }
         self.end_gesture(keep, cx)
+    }
+
+    fn has_hand(&self, cx: &App) -> bool {
+        self.gesture.is_some()
+            || self.all_sets().any(|p| p.read(cx).in_hand().is_some())
+            || self.has_sample_drag()
+            || self.moved.is_some()
+            || self
+                .rings
+                .as_ref()
+                .is_some_and(|rings| rings.read(cx).has_source_in_hand())
+    }
+
+    fn give_up_hand(&mut self, cx: &mut Context<Self>) {
+        for set in self.all_sets() {
+            set.update(cx, Parameters::give_up_pull);
+        }
+        if self.gesture.is_some() {
+            self.let_go(false, cx);
+        }
+        self.give_up_sample_drag(cx);
+        if let Some(rings) = &self.rings {
+            rings.update(cx, |rings, cx| rings.put_back(cx));
+        }
+        if self.moved.is_some() {
+            self.put_effect_back(cx);
+        }
     }
 
     /// A gesture does not go on while the person is in another app.
@@ -1393,7 +1450,10 @@ impl Panel {
         let is_over = self.data.is_tried && !data.is_tried;
         self.loading
             .take_if(|coming| is_over || coming.tables.is_none());
-        let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
+        self.check_numbers(&data, cx);
+        let changed = self
+            .parameters
+            .update(cx, |p, _| data.sync_parameters(p, self.numbers.is_some()));
         if self.data != data || changed {
             self.sync_zones(&data, cx);
             self.data = data;
@@ -1420,6 +1480,7 @@ impl Panel {
                 .update(self.parameters.read(cx).values(), self.rate);
         }
         self.check_gesture(cx);
+        self.follow_power(cx);
         self.follow_family(cx);
         self.follow(cx);
         cx.notify();

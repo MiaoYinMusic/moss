@@ -137,7 +137,7 @@ impl RenderOnce for OpenLight {
         } else {
             light_at(&places, &parts).into_iter().collect()
         };
-        let color = if self.on { look::LIT_FIELD } else { 0x494e50 };
+        let color = look::lit_field(self.on);
         let light = |(at, part): (Rect, f32)| {
             let at = placed((
                 at.left().into(),

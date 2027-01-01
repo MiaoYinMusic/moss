@@ -593,6 +593,31 @@ impl Session {
     ) -> Result<(), SessionError> {
         Ok(self.core.editor.set_midi_chord(slot, key, notes)?)
     }
+
+    /// Gives a voice of a Chord another interval, as a step that Cmd-Z takes back. A knob does the
+    /// same without one.
+    pub fn change_chord_voice(
+        &mut self,
+        slot: SlotId,
+        (id, value): (u16, f64),
+    ) -> Result<(), SessionError> {
+        const LABEL: &str = "Change Chord";
+        let there = self
+            .project()
+            .slot(slot)
+            .ok_or(EditError::NoSuchSlot(slot))?;
+        if there.device.midi_effect() != Some(crate::MidiEffect::Chord) {
+            return Err(EditError::WrongKind("choose a Chord slot").into());
+        }
+        let device = FactoryDevice::Midi(crate::MidiEffect::Chord);
+        let voice = device.parameter(id).filter(|_| (3011..=3016).contains(&id));
+        let voice = voice.ok_or_else(|| SessionError::say("There is no such knob."))?;
+        let knobs = [(id, Some(device.stored(voice, value)))];
+        self.drop_hold(slot, &[id]);
+        let write = |e: &mut Editor| write_as_a_whole(e, LABEL, slot, &knobs, None, None);
+        Ok(self.load_over_rides(LABEL, slot, |knob| knob == id, write)?)
+    }
+
     /// Draws steps of an arpeggiator. Until `finished`, only this computer plays them.
     pub fn draw_midi_steps(
         &mut self,
@@ -633,6 +658,55 @@ impl Session {
 mod tests {
     use super::*;
     use crate::support::Rig;
+    use moss_project_model::StepLane;
+
+    #[test]
+    fn a_stroke_that_ends_where_it_began_leaves_nothing_held() {
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let slot = rig
+            .insert_midi_effect(track, crate::MidiEffect::Arpeggiator, None)
+            .unwrap();
+        let lane = StepLane::Velocity;
+        let stroke = |value| DrawnSteps {
+            slot,
+            lane,
+            values: [(0, value)].into(),
+        };
+        let before = rig.editor().history_len();
+
+        rig.draw_midi_steps(stroke(70), false).unwrap();
+        assert_eq!(rig.midi_fields(slot)[&lane.id(0)], 70.);
+        rig.draw_midi_steps(stroke(100), false).unwrap();
+        assert!(rig.core.mix.drawn.is_some());
+        rig.draw_midi_steps(stroke(100), true).unwrap();
+        assert!(rig.core.mix.drawn.is_none());
+        assert!(!rig.midi_fields(slot).contains_key(&lane.id(0)));
+        assert_eq!(rig.editor().history_len(), before);
+        rig.close();
+    }
+
+    #[test]
+    fn changing_a_chord_voice_only_accepts_voices_and_limits_the_interval() {
+        use crate::MidiEffect::{Arpeggiator, Chord};
+        use moss_project_model::UndoScope;
+
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
+            .unwrap();
+        let other = rig.insert_midi_effect(track, Arpeggiator, None).unwrap();
+        let chord = rig.insert_midi_effect(track, Chord, None).unwrap();
+        assert!(rig.change_chord_voice(other, (3001, 2.)).is_err());
+        assert!(rig.change_chord_voice(chord, (4256, 120.)).is_err());
+        rig.change_chord_voice(chord, (3011, -100.)).unwrap();
+        assert_eq!(rig.setting(chord, 3011), Some(-24.));
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Change Chord");
+        assert_eq!(rig.setting(chord, 3011), Some(0.));
+        rig.close();
+    }
 
     #[test]
     fn a_curve_moves_the_heard_knob_and_a_hand_moves_both_readings() {

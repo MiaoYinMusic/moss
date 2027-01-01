@@ -557,6 +557,7 @@ mod tests {
         own: Some(own::Own {
             parameters: || &PAIRS,
             values: |_| [(PAIR, 0.)].into(),
+            about: |_| Vec::new(),
             turn: |numbers, _| {
                 let to = numbers[&PAIR];
                 own::Turned::Knobs(vec![(1, to), (2, to)])

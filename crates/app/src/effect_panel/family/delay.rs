@@ -29,6 +29,9 @@ mod sounding_tests;
 mod tests;
 mod walls;
 
+#[cfg(any(test, all(feature = "offscreen", feature = "capture")))]
+pub(super) const DENSE_PRESET: &str = "Dub Echo";
+
 const SYNC: u16 = 0;
 const NOTE: u16 = 1;
 const TIME: u16 = 2;

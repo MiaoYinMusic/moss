@@ -4,7 +4,6 @@
 use super::cuts::Slices;
 use super::heard::Heard;
 use super::*;
-use crate::piano_roll::key_name;
 use crate::widgets::mix;
 use drawing::{Shape, filled, shaded, straight};
 use family::live::Picture;
@@ -14,6 +13,7 @@ use instrument::waveform::{View, WIDTH, column};
 use moss_project_session::SAMPLE_RATE as FRAMES;
 use moss_project_session::sampler::{loop_gains, velocity_gain};
 use parts::look::{GREEN, SILVER, signal};
+use parts::notes::key_name;
 use std::cell::RefCell;
 use std::rc::Rc;
 

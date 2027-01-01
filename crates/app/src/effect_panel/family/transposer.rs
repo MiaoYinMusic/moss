@@ -95,6 +95,7 @@ pub(super) const TRANSPOSER: Family = Family {
     own: Some(Own {
         parameters: || &*MENU,
         values: |shown| [(SCALE_MENU, selected(shown.values) as f64)].into(),
+        about: |_| Vec::new(),
         turn: |numbers, _| {
             let n = MENU[0].item(numbers[&SCALE_MENU]);
             let mut knobs = selection(n);
@@ -592,7 +593,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(look::INK));
-    let outside = look::pictured_tabs(params, OUTSIDE, on, pictures::outside_icon);
+    let outside = look::pictured_tabs(params, OUTSIDE, pictures::outside_icon);
     div().child(
         look::lit_card(layout.knobs(), n!("Transposer"))
             .child(placed((0., 0., 232., height)).child(look::knobs(params, on, knobs)))
