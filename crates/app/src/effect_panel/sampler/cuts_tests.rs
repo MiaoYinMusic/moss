@@ -548,6 +548,57 @@ fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_sample_that_cannot_be_read_waits_for_no_hits(cx: &mut TestAppContext) {
+    let unsupported = FileState::Unsupported("Audio files can't be read on Linux yet.");
+    for state in [FileState::Damaged, unsupported] {
+        let (mut stand, cx) = uncut(cx);
+        let known = stand.data.zones[0].analysis.take();
+        stand.change(cx, |data| data.zones[0].state = FileState::Loading(0.));
+        let by_hits = [(CUT_BY, BY_HITS), (SENSITIVITY, 100.)];
+        give(&stand, &by_hits, cx);
+        assert_ne!(says(&stand, cx), "1 slice");
+        // The read fails.
+        stand.change(cx, |data| data.zones[0].state = state);
+        assert_eq!(says(&stand, cx), "1 slice");
+        // Nor do hits cut it that were found before it was damaged.
+        if state == FileState::Damaged {
+            stand.change(cx, |data| data.zones[0].analysis = known);
+            give(&stand, &[(CUT_BY, BY_HAND)], cx);
+            give(&stand, &by_hits, cx);
+            assert_eq!(says(&stand, cx), "1 slice");
+        }
+        assert_eq!(edits(stand.told()), []);
+    }
+}
+
+#[gpui::test]
+fn slices_stay_if_another_file_comes_under_all_of_them_before_its_hits(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 4);
+    let known = stand.data.zones[4].analysis.clone();
+    assert!(known.is_some());
+    let file = stand.data.zones[4].zone.file;
+    let all = |data: &mut PanelData, to: &dyn Fn(&mut ZoneView)| {
+        data.zones
+            .iter_mut()
+            .filter(|view| view.zone.file == file)
+            .for_each(to);
+    };
+    stand.change(cx, |data| all(data, &|view| view.analysis = None));
+    let before = says(&stand, cx);
+    give(&stand, &[(CUT_BY, BY_HITS), (SENSITIVITY, 100.)], cx);
+    assert_ne!(says(&stand, cx), before, "it waits");
+    let other = moss_project_model::FileHash([9; 32]);
+    stand.change(cx, |data| {
+        all(data, &|view| {
+            view.zone.file = other;
+            view.analysis = known.clone();
+        });
+    });
+    assert_eq!(edits(stand.told()), []);
+    assert_eq!(says(&stand, cx), before);
+}
+
+#[gpui::test]
 fn the_key_of_a_slice_is_learned_from_a_keyboard(cx: &mut TestAppContext) {
     let (mut stand, cx) = sliced(cx, 4);
     let hold = |stand: &Stand, keys: &[u8], cx: &mut VisualTestContext| {
