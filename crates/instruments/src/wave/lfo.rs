@@ -29,10 +29,18 @@ impl Tempo {
     pub fn new(transport: &Transport, rate: f64) -> Self {
         let (beats, note) = transport.time_signature;
         let bar = 4. * f64::from(beats.max(1)) / f64::from(note.max(1));
+        Self::at(transport.bpm / (60. * rate), bar)
+    }
+
+    fn at(beats_per_frame: f64, bar: f64) -> Self {
         Self {
-            beats_per_frame: transport.bpm / (60. * rate),
+            beats_per_frame,
             bar: (bar * PARTS) as i128,
         }
+    }
+
+    fn cycles(&self, note: u32) -> f64 {
+        self.beats_per_frame * PARTS / self.length(note) as f64
     }
 
     /// Of a place in the menu Note, in [`PARTS`].
@@ -42,6 +50,11 @@ impl Tempo {
             Some(n) => self.bar.max(1) << (n + 1),
         }
     }
+}
+
+/// The tempo-synced frequency, in cycles per second.
+pub fn note_rate(note: u32, bpm: f64, quarters_per_bar: f64) -> f64 {
+    Tempo::at(bpm / 60., quarters_per_bar).cycles(note)
 }
 
 /// From this place on in the menu Note it is bars: 2, 4 and 8.
@@ -74,13 +87,17 @@ impl Lfo {
 
     /// Whether the song moves it and not each note its own.
     pub fn is_free(&self) -> bool {
-        self.mode != RETRIGGER && self.mode != ONCE
+        self.mode != RETRIGGER && !self.is_once()
+    }
+
+    pub(crate) fn is_once(&self) -> bool {
+        self.mode == ONCE
     }
 
     /// How far it goes in a frame. `rate` is in cycles, and Sync does not listen to it.
     pub fn speed(&self, rate: f64, tempo: &Tempo) -> u64 {
         let cycles = match self.note {
-            Some(note) => tempo.beats_per_frame * PARTS / tempo.length(note) as f64,
+            Some(note) => tempo.cycles(note),
             None => rate,
         };
         (cycles * CYCLE as f64) as u64
@@ -100,7 +117,7 @@ impl Lfo {
 
     /// The number of a cycle, and how much of it is over, from 0 to 1.
     pub fn phase(&self, way: u128) -> (u32, f64) {
-        if self.mode == ONCE && way >= CYCLE {
+        if self.is_once() && way >= CYCLE {
             return (0, 1.);
         }
         ((way >> 64) as u32, way as u64 as f64 / CYCLE as f64)

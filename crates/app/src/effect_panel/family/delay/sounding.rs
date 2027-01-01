@@ -42,7 +42,7 @@ impl Held {
 
 #[derive(Default)]
 pub(super) struct Sounding {
-    /// So many slices it knows.
+    /// How far it has read, for the next question.
     seen: u64,
     /// The time of the picture before and of this one.
     times: Option<[Instant; 2]>,

@@ -335,15 +335,11 @@ impl Render for Panel {
             self.groups(cx)
         };
         let height = extent.height;
-        // The window of the Sampler shows it in its stage.
-        let preview = self.preview.as_ref();
-        let preview = preview.filter(|_| self.sampler_family(cx).is_none());
         let mut body = self
             .parameters
             .read(cx)
             .panel(body, extent)
-            .child(self.hand_tracker(cx))
-            .children(preview.map(|v| v.wave(self.data.zones.is_empty())));
+            .child(self.hand_tracker(cx));
         for more in self.amounts.iter().chain(&self.numbers) {
             body = more.read(cx).panel(body, extent);
         }
@@ -373,19 +369,21 @@ impl Render for Panel {
             .text_size(px(12.))
             .text_color(theme::text())
             .line_height(px(16.))
-            .when(self.amounts.is_some(), |d| {
-                d.capture_any_mouse_down(cx.listener(|p, e, w, cx| {
-                    if p.press_arc(e, w, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-            })
+            .when(
+                self.amounts.is_some() || self.sampler_family(cx).is_some(),
+                |d| {
+                    d.capture_any_mouse_down(cx.listener(|p, e, w, cx| {
+                        if p.press_arc(e, w, cx) || sampler::press_arc(p, e, w, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                },
+            )
             .child(self.title(family_title, cx))
             .child(body)
             .when(layout.is_none(), |panel| {
                 panel.children(self.preset_menu(cx))
             })
-            .children(self.sample_tracker(cx))
             .children(self.menu_guard())
     }
 }

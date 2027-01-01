@@ -1,8 +1,9 @@
 //! Compare the Gain window with a device and use its controls in a test window.
 
 use super::bench::Bench;
-use super::test_parts::{self, paint, parameters, peak, room, tone, values, width};
+use super::test_parts::{self, paint, parameters, peak, room, silence, tone, values, width};
 use super::*;
+use crate::effect_panel::family::ask_tests::Desk;
 use crate::effect_panel::family::homes::{self, Look};
 use crate::effect_panel::tests::center;
 use crate::ui_tests::automation::in_each_language;
@@ -85,10 +86,11 @@ fn the_lines_are_where_each_side_alone_comes_out() {
         let mut device = Bench::new(Effect::Gain, &sounding);
         let apex = place(CENTER, FOOT);
         let played = [0, 1].map(|side| played_angle(one_side(&mut device, side)));
-        // Both ends of the ground are one axis, and there each side has its own.
+        // Both ends of the ground are one axis, and there each side has its own if a width can
+        // part them.
         let apart = |a: f64, b: f64| (a - b).abs();
-        let is_one = matches!(played, [Some(a), Some(b)]
-            if apart(a, b) < 1e-4 && a.abs() < FRAC_PI_2 - 1e-4);
+        let is_one = matches!(played, [Some(a), Some(b)] if apart(a, b) < 1e-4
+            && (a.abs() < FRAC_PI_2 - 1e-4 || settings[&MONO] != 0.));
         let count = if is_one {
             1
         } else {
@@ -275,6 +277,8 @@ fn the_highest_begin_anew_with_play_and_not_with_a_loop() {
     let stopped = own.readings.high.unwrap();
     assert!((db(stopped[0]) - peak(&last)).abs() < 1e-6);
     assert!((db(stopped[1]) - peak(&last)).abs() < 1e-6);
+    bench.stand(9_600, &silence);
+    assert!(hear(&mut own, &bench));
     assert_eq!(own.readings.bars, [[0.; 2]; 2]);
     assert_eq!(own.readings.correlation, None);
     assert!(!hear(&mut own, &bench));
@@ -307,41 +311,45 @@ fn the_highest_are_not_those_of_a_playback_that_the_window_missed() {
     let [input, output] = own.readings.high.unwrap();
     assert!((db(input) + 20.).abs() < 0.1, "{}", db(input));
     assert!((db(output) + 32.).abs() < 0.1, "{}", db(output));
-
-    // Made anew, it counts from 0 again, as the window does then.
-    let mut bench = self::bench(&[]);
-    bench.play(4096, &tone(-30.), None);
-    bench.tell(|news| {
-        let made_anew = MadeAnew(news.ask);
-        own.hear(
-            &News {
-                ask: &made_anew,
-                ..*news
-            },
-            Open::default(),
-        )
-    });
-    let [input, _] = own.readings.high.unwrap();
-    assert!((db(input) + 30.).abs() < 0.1, "{}", db(input));
 }
 
-/// Answers as the song does when the device counts from 0 again.
-struct MadeAnew<'a>(&'a dyn Ask);
-
-impl Ask for MadeAnew<'_> {
-    fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
-        *seen = 0;
-        self.0.slices(seen)
+#[gpui::test]
+fn the_highest_are_not_those_of_the_device_before(cx: &mut TestAppContext) {
+    // A short time and a long one: the new device has done less than the old one, or more.
+    for (old, new) in [(1_000, 200), (200, 1_000)] {
+        let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+        let slot = desk.insert(Effect::Gain);
+        desk.open(slot, &GAIN, cx);
+        desk.play();
+        desk.frame(old, cx);
+        let high = |desk: &Desk, cx: &TestAppContext| {
+            desk.own(slot, cx, |own: &Gain| own.readings.high.unwrap())
+        };
+        let [_, before] = high(&desk, cx);
+        assert!(before > 0.);
+        desk.rig.turn_knobs(slot, &[(LEVEL, Some(-96.))]).unwrap();
+        desk.make_anew(slot);
+        desk.frame(new, cx);
+        let [_, after] = high(&desk, cx);
+        assert_eq!(after, 0., "{new} ms after {old}");
     }
 }
 
 /// From each place, all the way out and all the way in, and further than the fan goes.
 #[test]
 fn a_pull_at_a_tip_goes_only_one_way() {
-    // With the last one, a line comes to the ground at 200 %.
-    let sides = [(0., 0.), (-6., 0.), (0., -6.), (0., -20. * 4_f64.log10())];
+    // With the third one, a closed fan with one side turned over is beside the ground. With the
+    // last ones, a line comes to the ground at 200 % or a hair before.
+    let sides = [
+        (0., 0.),
+        (-6., 0.),
+        (-12., 6.),
+        (0., -6.),
+        (0., -20. * 4_f64.log10()),
+        (0., -9.5424),
+    ];
     for bits in 0..8 {
-        for balance in [-80., -200. / 3., -50., 0., 50., 200. / 3., 80.] {
+        for balance in [-80., -200. / 3., -50., -10., 0., 10., 50., 200. / 3., 80.] {
             for (mid, side) in sides {
                 for width in [0., 40., 100., 150., 180., 200.] {
                     let values = values(
@@ -379,7 +387,7 @@ fn a_pull_at_a_tip_goes_only_one_way() {
                                 let now = tips(&with(&values, &[(WIDTH, width)]));
                                 f64::from((now[line].unwrap().x - px(CENTER)) / px(TIP))
                             };
-                            let is_other = are_one(ends) && (end_at(1., i) - from) * way < 0.;
+                            let is_other = are_one(ends) && (end_at(0.1, i) - from) * way < 0.;
                             let line = if is_other { 1 - i } else { i };
                             let drawn: Vec<_> = pull.iter().map(|&w| end_at(w, line)).collect();
                             for (n, two) in drawn.windows(2).enumerate() {
@@ -629,6 +637,85 @@ fn what_does_nothing_is_quiet_and_says_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn live_gain_moves_the_bars_fan_and_correlation_and_keeps_the_song_peaks(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let live = cx.read(|cx| {
+        let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+        panel.family.as_ref().unwrap().1.clone()
+    });
+    let picture = |cx: &mut VisualTestContext| {
+        paint(cx);
+        cx.read(|cx| {
+            let live = live.read(cx);
+            (
+                live.kept.made_of(1),
+                live.kept.made_of(2),
+                live.kept.made_of(4)[0],
+            )
+        })
+    };
+    let mut bench = bench(&[]);
+    for _ in 0..2 {
+        bench.play(4_096, &tone(-18.), None);
+        tell(&panels, &bench, cx);
+    }
+    let (_, song_fan, _) = picture(cx);
+    assert_eq!(song_fan[BINS], 1.);
+    let high = cx.read(|cx| live.read(cx).shown().own::<Gain>().readings.high.unwrap());
+    assert!(high.into_iter().all(|peak| (db(peak) + 18.).abs() < 0.1));
+    bench.stand(9_600, &silence);
+    tell(&panels, &bench, cx);
+    let (_, resting_fan, resting_correlation) = picture(cx);
+    assert_eq!(&resting_fan[..BINS], &song_fan[..BINS]);
+    assert_eq!(resting_fan[BINS], 0.5);
+
+    let tone = tone(-6.);
+    let sound = move |frame| {
+        let sample = tone(frame)[0];
+        [sample, -0.5 * sample]
+    };
+    bench.stand(4_096, &sound);
+    tell(&panels, &bench, cx);
+    let (bars, live_fan, correlation) = picture(cx);
+    let [left_in, right_in, left_out, right_out] = bars[..4] else {
+        panic!("two bars for each side");
+    };
+    assert!(left_in > right_in && right_in > 0.);
+    assert!(left_out > right_out && right_out > 0.);
+    // It begins empty, without the shape of the song.
+    let directions = live_fan[..BINS].iter().filter(|&&bin| bin > 0.);
+    assert_eq!(directions.count(), 1);
+    assert_eq!(live_fan[BINS], 1.);
+    assert!((correlation + 1.).abs() < 1e-6);
+    cx.read(|cx| {
+        let shown = live.read(cx).shown();
+        let own = shown.own::<Gain>();
+        assert!(own.is_live && !shown.song.is_playing);
+        assert_eq!(own.readings.high, Some(high));
+    });
+
+    bench.stand(9_600, &silence);
+    tell(&panels, &bench, cx);
+    let (bars, fan, correlation) = picture(cx);
+    assert_eq!(bars[..4], [0.; 4]);
+    assert_eq!(&fan[..BINS], &live_fan[..BINS]);
+    assert_eq!(fan[BINS], 0.5);
+    assert_eq!(correlation, resting_correlation);
+    cx.read(|cx| {
+        let shown = live.read(cx).shown();
+        let own = shown.own::<Gain>();
+        assert!(!own.is_live);
+        assert_eq!(own.readings.correlation, None);
+        assert_eq!(own.readings.high, Some(high));
+    });
+    for _ in 0..10 {
+        bench.stand(1_440, &silence);
+        let (_, wants) = live.update(cx, |live, cx| bench.tell(|news| live.hear(news, cx)));
+        assert!(!wants.pictures);
+    }
+}
+
+#[gpui::test]
 fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx, &[]);
     let live = cx.read(|cx| {
@@ -657,11 +744,11 @@ fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
         tell(&panels, &bench, cx);
     }
     assert_ne!(made(cx), expected);
-    bench.stand(480, &tone(0.));
+    bench.stand(9_600, &silence);
     tell(&panels, &bench, cx);
     let stopped = made(cx);
     for _ in 0..10 {
-        bench.stand(480, &tone(0.));
+        bench.stand(480, &silence);
         tell(&panels, &bench, cx);
         assert_eq!(made(cx), stopped);
     }
@@ -835,4 +922,30 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
     fits(t!("Peak Change"), width(t!("Peak Change"), 12.), 100.);
     fits("peak change", width("−96.0 dB", 25.), PEAK_CHANGE.2 - 100.);
     fits("correlation", width("−100", 12.) + 3., CORRELATION_VALUE.2);
+}
+
+#[gpui::test]
+fn the_song_begins_without_the_fan_of_the_count_in(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let fan = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+            let own = panel.own::<Gain>(cx);
+            let sides = own.bins.iter().filter(|&&bin| bin > 0.).count();
+            (own.is_live, sides)
+        })
+    };
+    let mut bench = bench(&[]);
+    tell(&panels, &bench, cx);
+    bench.count_in(4_096, &|frame| [tone(-6.)(frame)[0], 0.]);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (true, 1));
+    bench.count_in(9_600, &silence);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (false, 1));
+    bench.count_in(4_096, &|frame| [tone(-6.)(frame)[0], 0.]);
+    tell(&panels, &bench, cx);
+    bench.play(4_096, &|frame| [0., tone(-6.)(frame)[0]], None);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (true, 1));
 }

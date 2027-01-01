@@ -3,7 +3,7 @@
 
 use super::*;
 use dynamics::bench::{Bench, RATE, drums};
-use family::cost::{Case, Heard, PACE};
+use family::cost::{Case, Heard, PACE, Setup};
 
 pub(in crate::effect_panel::family) fn delay(preset: &str) -> Case {
     let face = Face::Fx(Effect::Delay);
@@ -15,9 +15,10 @@ pub(in crate::effect_panel::family) fn delay(preset: &str) -> Case {
     Case {
         face,
         open: Open::default(),
-        pulled: (FEEDBACK, sound.knobs[&FEEDBACK], 5.),
+        setup: Setup::Number((FEEDBACK, sound.knobs[&FEEDBACK], 5.), |sound| {
+            Box::new(Echoes(Bench::new(Effect::Delay, &sound.knobs)))
+        }),
         sound,
-        heard: |sound| Box::new(Echoes(Bench::new(Effect::Delay, &sound.knobs))),
     }
 }
 

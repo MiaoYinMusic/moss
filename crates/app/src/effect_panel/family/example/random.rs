@@ -103,7 +103,7 @@ impl Alive for Row {
         Wants::pictures(is_new)
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         let [range, _] = card_frames(layout);
         vec![range]
     }

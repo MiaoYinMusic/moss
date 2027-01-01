@@ -1,5 +1,5 @@
 //! What sounds just now: where each note is in its sample, which slices play, and where the
-//! envelopes of the newest note are.
+//! envelopes and LFOs of the newest note are.
 
 use super::wave::{Outline, Scene, bright, place_of, seen};
 use super::*;
@@ -14,23 +14,25 @@ const SOUNDS: [u32; 2] = [0x69984e, 0x396632];
 const EDGE: u32 = 0xe4ffc9;
 
 /// What a window of the Sampler shows of that.
-pub(super) struct Heard(pub View);
+pub(super) struct Heard(pub View, pub modulation::Motion);
 
 impl Default for Heard {
     fn default() -> Self {
-        Self(View::SILENT)
+        Self(View::SILENT, modulation::Motion::default())
     }
 }
 
 impl Heard {
     /// Returns whether a picture is different now.
-    pub fn hear(&mut self, news: &News, open: Open) -> bool {
-        // The other pages have pictures of their own.
-        let now = (open.page == SAMPLE).then(|| news.ask.sampler()).flatten();
-        let now = now.unwrap_or(View::SILENT);
+    pub fn hear(&mut self, news: &News, open: Open, map: &mapping::State) -> bool {
+        let now = news.ask.sampler().unwrap_or(View::SILENT);
         let old = std::mem::replace(&mut self.0, now);
-        // The LFOs go on without a note, and nothing here shows them.
-        (old.voices, old.envelopes) != (now.voices, now.envelopes)
+        match open.page {
+            // The LFOs go on without a note, and nothing here shows them.
+            SAMPLE => (old.voices, old.envelopes) != (now.voices, now.envelopes),
+            MAPPING => mapping::is_new(map, &old, &now),
+            _ => self.1.hear(news, &old, &now),
+        }
     }
 
     /// The frame and the level of each note that plays this sample or one of its slices.
@@ -112,6 +114,7 @@ pub(super) fn notes(all: &[(u128, u32, f32)]) -> View {
     for (voice, (zone, frame, level)) in view.voices.iter_mut().zip(all) {
         *voice = Some(Seen {
             zone: ZoneId::from_raw(*zone),
+            key: 60,
             frame: *frame,
             level: *level,
         });

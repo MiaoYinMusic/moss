@@ -1223,12 +1223,16 @@ impl Timeline {
         if c.muted || drag.horizontal_only(&self.held, w) {
             return None;
         }
-        let mut view = crate::effect_panel::SamplePreview::new(slot, c.name.clone());
-        view.seconds = Some(
-            project.tempo().frames_between(c.start, c.end()) / moss_project_model::SAMPLE_RATE,
-        );
-        view.columns = sample_columns(project, c, 878, |file| w.peaks(file))?.into();
-        Some(view)
+        project.recording(c.source)?;
+        // The render waits for a file that comes from the disk, and for no other one.
+        let missing = w
+            .session()
+            .unavailable_audio(c, c.start..c.start + c.length);
+        let is_loading = |state| matches!(state, moss_project_session::FileState::Loading(_));
+        Some(crate::effect_panel::SamplePreview {
+            invalid: !missing.iter().all(|audio| is_loading(audio.state)),
+            ..crate::effect_panel::SamplePreview::new(slot, c.name.clone())
+        })
     }
 
     pub fn move_region(

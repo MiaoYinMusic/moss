@@ -496,6 +496,11 @@ impl Session {
         controls.map_or(0, |controls| controls.since(seen, into))
     }
 
+    /// See [`moss_effects::Controls::number`]. `None` while the device does not run.
+    pub fn effect_number(&self, slot: SlotId) -> Option<u64> {
+        Some(self.sounds.controls(slot)?.number())
+    }
+
     /// How loud a Limiter's sound is now, and how loud the song has been since the Limiter was
     /// loaded or since somebody has called [`Self::restart_effect_loudness`]. Stop, Play and jumps
     /// end nothing, and what sounds while the song stands does not count.

@@ -96,6 +96,9 @@ impl Panel {
         // A control with the focus comes before the list, and Return presses the button that Tab
         // has reached.
         if self.family.is_some() {
+            if self.sets().any(|set| set.read(cx).reads_own_keys(w)) {
+                return false;
+            }
             if (self.sets()).any(|set| set.update(cx, |p, cx| p.key(event, w, cx))) {
                 return true;
             }
@@ -104,7 +107,13 @@ impl Panel {
                 return false;
             }
         }
-        self.is_browsing() && self.preset_key(event, w, cx)
+        self.is_browsing()
+            && !sampler::zone::rows_have_focus(self, w, cx)
+            && !(matches!(key.key.as_str(), "left" | "right")
+                && w.context_stack()
+                    .iter()
+                    .any(|it| it.contains("PanelArrows")))
+            && self.preset_key(event, w, cx)
     }
 
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {

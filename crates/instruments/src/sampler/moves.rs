@@ -20,6 +20,16 @@ const LEVEL: usize = 2;
 pub const PAN: usize = 3;
 pub const START: usize = 4;
 
+/// The extrema of a source in the units used to move its targets.
+pub fn source_range(source: usize) -> (f64, f64) {
+    match source {
+        0..=RANDOM => (-1., 1.),
+        VELOCITY => (-1., 0.),
+        KEY => (-1., 67. / 60.),
+        _ => (0., 1.),
+    }
+}
+
 /// How far each source moves each target.
 #[derive(Default)]
 pub struct Amounts {
@@ -76,25 +86,29 @@ impl Sources {
         all.map(|(_, value, amount)| value * amount).sum()
     }
 
-    /// In decibels. A source only takes away, so nothing gets louder than the knob says: at
-    /// its top a positive amount leaves the sound alone, and at its bottom a negative one.
+    /// In decibels.
     pub fn level(&self, amounts: &Amounts) -> f64 {
         let all = self.all(LEVEL, amounts);
-        let way = |(source, value, amount): (usize, f64, f64)| {
-            let up = match source {
-                0..=RANDOM => 0.5 + 0.5 * value,
-                VELOCITY => 1. + value,
-                // The lowest key is 0, and the highest is 1.
-                KEY => (value * 60. + 60.) / 127.,
-                _ => value,
-            };
-            if amount > 0. {
-                -amount * (1. - up)
-            } else {
-                amount * up
-            }
-        };
-        all.map(way).sum()
+        all.map(|(source, value, amount)| level_from(source, value, amount))
+            .sum()
+    }
+}
+
+/// How many decibels a source brings to the level at this value. It only takes away, so nothing
+/// gets louder than the knob says: at its top a positive amount leaves the sound alone, and at its
+/// bottom a negative one.
+pub fn level_from(source: usize, value: f64, amount: f64) -> f64 {
+    let up = match source {
+        0..=RANDOM => 0.5 + 0.5 * value,
+        VELOCITY => 1. + value,
+        // The lowest key is 0, and the highest is 1.
+        KEY => (value * 60. + 60.) / 127.,
+        _ => value,
+    };
+    if amount > 0. {
+        -amount * (1. - up)
+    } else {
+        amount * up
     }
 }
 
@@ -116,12 +130,7 @@ mod tests {
                     };
                     sources.level(&amounts)
                 };
-                let (low, high) = match source {
-                    0..=RANDOM => (-1., 1.),
-                    VELOCITY => (-1., 0.),
-                    KEY => (-1., 67. / 60.),
-                    _ => (0., 1.),
-                };
+                let (low, high) = source_range(source);
                 if source == RANDOM {
                     let all = (0..1000).map(|seed| level(0., seed));
                     assert!(all.into_iter().all(|x| (-24. ..=0.).contains(&x)));

@@ -1,5 +1,6 @@
 //! Which part of the file one sees: the wheel, two fingers, the bar below the wave and Z.
 
+use super::controls::{END, LOOP_END, LOOP_START, START};
 use super::cuts::{self, BORDER};
 use super::ends::focus;
 use super::live::{Sounding, drawn};
@@ -159,7 +160,14 @@ fn across(panel: &Panel, at: Pos, cx: &App) -> f64 {
 /// Lies over the whole wave, below its grips.
 pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
     let rows = Rows::of(layout);
-    let wheel = cx.listener(|panel, e: &ScrollEvent, w, cx| {
+    let (left, top) = (12., rows.top - 20.);
+    let wheel = cx.listener(move |panel, e: &ScrollEvent, w, cx| {
+        let pos = panel.parameters.read(cx).inside(e.position);
+        let over_wave = (px(LEFT)..=px(LEFT + WIDE)).contains(&pos.x)
+            && (px(rows.top)..=px(rows.foot)).contains(&pos.y);
+        if !over_wave && !widgets::wheel_zooms(e.modifiers) {
+            return;
+        }
         cx.stop_propagation();
         let at = across(panel, e.position, cx);
         look(panel, w, cx, |zoom, view| {
@@ -170,7 +178,7 @@ pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
                 if zooms {
                     let way = f64::from(widgets::wheel_zoom(e));
                     part.zoom(at, (way * 0.01).exp());
-                } else {
+                } else if over_wave {
                     let way = f64::from(f32::from(e.delta.pixel_delta(px(20.)).x));
                     part.pan(part.first - way * part.span / WIDTH);
                 }
@@ -192,21 +200,33 @@ pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         };
         let at = across(panel, e.position, cx) as f32 * WIDE;
         let frame = panel.own::<Sounding>(cx).zoom.of(view).frame_at(at);
+        let turn_of = view.turn_of;
         cuts::press(panel, frame, cx);
         // The arrows go on from there.
-        if panel.sets().any(|set| set.read(cx).has_focus(w)) {
-            let own = panel.own::<Sounding>(cx);
-            let is_slicing = panel.value(MODE, cx) == SLICE;
-            let id = if is_slicing { BORDER } else { own.end.get() };
-            focus(panel, id, w, cx);
-        }
+        let own = panel.own::<Sounding>(cx);
+        let has_slices = mode_now(panel, cx) == SLICE && turn_of.is_none();
+        let id = if has_slices {
+            BORDER
+        } else {
+            // A loop end may have lost its stop when the loop went away.
+            let seen = panel.numbers(cx).homes();
+            [own.end.get(), START, LOOP_START, LOOP_END, END]
+                .into_iter()
+                .find(|id| seen.contains_key(id))
+                .unwrap_or(START)
+        };
+        focus(panel, id, w, cx);
     });
-    parts::placed((LEFT, rows.top, WIDE, rows.foot - rows.top))
+    let wave = parts::placed((LEFT - left, rows.top - top, WIDE, rows.foot - rows.top))
         .id("wave")
         .on_mouse_down(MouseButton::Left, press)
         .debug_selector(|| "wave".into())
+        .on_pinch(pinch);
+    // The grips and their labels can lie just above or below the wave.
+    parts::placed((left, top, 888. - left, rows.axis + 12. - top))
+        .id("sample-wheel")
         .on_scroll(wheel)
-        .on_pinch(pinch)
+        .child(wave)
 }
 
 /// The keys of the main window, while the focus is somewhere in this part of the window.

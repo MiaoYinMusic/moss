@@ -11,6 +11,7 @@ use moss_project_model::{FileHash, MIN_SLICE, SliceEdit, SliceMapping, slice_map
 use moss_project_session::{FileState, SAMPLE_RATE as FRAMES, SliceBy};
 use parts::notes::key_name;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 pub(super) const CUT_BY: u16 = 60109;
@@ -159,15 +160,21 @@ impl Cutting {
 }
 
 pub(super) fn is_slicing(shown: &Shown) -> bool {
-    shown.values.get(&MODE) == Some(&SLICE)
+    shown.heard[&MODE] == SLICE
+}
+
+pub(super) fn file_zones(data: &PanelData, file: FileHash) -> impl Iterator<Item = Piece> + '_ {
+    data.zones
+        .iter()
+        .filter(move |view| view.turn_of.is_none() && view.zone.file == file)
+        .map(|view| (view.id, view.zone))
 }
 
 /// The slices of its file in turn, as the song has them. Outside of the mode Slice each sample
 /// stands alone.
 pub(super) fn set_of(shown: &Shown, view: &ZoneView) -> Vec<Piece> {
-    let all = shown.data.zones.iter().map(|view| (view.id, view.zone));
     let set = match is_slicing(shown) && view.turn_of.is_none() {
-        true => slice_set(view.id, all),
+        true => slice_set(view.id, file_zones(shown.data, view.zone.file)),
         false => Vec::new(),
     };
     if set.is_empty() {
@@ -186,7 +193,7 @@ pub(super) fn of_the_set(
     view: &ZoneView,
     set: &[Piece],
 ) -> impl Iterator<Item = (u16, f64)> + use<> {
-    let settings = settings(shown, view, set);
+    let settings = settings(shown, set);
     let way = WAYS.iter().position(|way| *way == settings.way);
     let is_custom = set.len() > 1 && slice_mapping(set, settings.mapping).is_none();
     let order = ORDERS.iter().position(|order| *order == settings.mapping);
@@ -210,8 +217,8 @@ pub(super) fn of_the_set(
     numbers.into_iter().map(clamped)
 }
 
-fn settings(shown: &Shown, view: &ZoneView, set: &[Piece]) -> Settings {
-    shown.own::<Sounding>().cutting.settings.get().of(set, view)
+fn settings(shown: &Shown, set: &[Piece]) -> Settings {
+    shown.own::<Sounding>().cutting.settings.get().of(set)
 }
 
 /// What a hand changes at the slices. None if it holds or has turned another number.
@@ -248,7 +255,7 @@ fn cut(
         return None;
     }
     let number = |id| numbers[&id].round();
-    let old = settings(shown, view, set);
+    let old = settings(shown, set);
     let mut next = Settings {
         way: WAYS[number(CUT_BY) as usize],
         sensitivity: number(SENSITIVITY) as u8,
@@ -283,9 +290,7 @@ fn border(to: f64, shown: &Shown, view: &ZoneView, set: &[Piece]) -> Turned {
     if at == 0 {
         return NEUTRAL;
     }
-    let frame = (to * FRAMES).round() as u64;
-    let near = room(set, at).map_or(view.zone.start, |(low, high)| frame.clamp(low, high));
-    let held = SliceEdit::Move(near);
+    let held = SliceEdit::Move(border_frame(to, set, at));
     let then = match shown.own::<Sounding>().cutting.goes.get() {
         true => SliceEdit::Join,
         false => held.clone(),
@@ -297,10 +302,16 @@ fn border(to: f64, shown: &Shown, view: &ZoneView, set: &[Piece]) -> Turned {
     }
 }
 
+fn border_frame(to: f64, set: &[Piece], at: usize) -> u64 {
+    let frame = (to * FRAMES).round() as u64;
+    room(set, at).map_or(set[at].1.start, |(low, high)| frame.clamp(low, high))
+}
+
 /// A hand has let go of these numbers, and what the song does not keep stays here.
 pub(super) fn let_go(own: &Sounding, numbers: &BTreeMap<u16, f64>, shown: &Shown, is_kept: bool) {
     let goes = own.cutting.goes.take();
-    let view = sample(shown.data, shown.open).filter(|_| is_kept && is_slicing(shown));
+    let view = sample(shown.data, shown.open)
+        .filter(|_| is_kept && shown.open.page == SAMPLE && is_slicing(shown));
     let Some(view) = view else {
         return;
     };
@@ -308,7 +319,10 @@ pub(super) fn let_go(own: &Sounding, numbers: &BTreeMap<u16, f64>, shown: &Shown
     let before = values(shown, view);
     if let Some((settings, cut)) = cut(numbers, &before, shown, view, &set) {
         own.cutting.keep(settings, &cut, view);
-    } else if goes {
+    } else if goes
+        || (numbers[&BORDER] != before[&BORDER]
+            && border_frame(numbers[&BORDER], &set, place(&set, view.id)) != view.zone.start)
+    {
         own.cutting.is_by_hand();
     }
 }
@@ -316,6 +330,8 @@ pub(super) fn let_go(own: &Sounding, numbers: &BTreeMap<u16, f64>, shown: &Shown
 /// The slices as the hand has them now.
 pub(super) struct Slices {
     pub all: Vec<Piece>,
+    /// Borders of other sets of this file. They have no grips.
+    pub outside: Vec<u64>,
     /// Which of them is open.
     pub chosen: usize,
     /// See [`Cutting::goes`].
@@ -325,10 +341,18 @@ pub(super) struct Slices {
 impl Slices {
     /// None outside of the mode Slice.
     pub fn in_hand(shown: &Shown, view: &ZoneView, turned: &Turned) -> Option<Self> {
-        if !is_slicing(shown) {
+        // The model cuts no sample into slices that takes turns with another one.
+        if !is_slicing(shown) || view.turn_of.is_some() {
             return None;
         }
         let mut all = set_of(shown, view);
+        let ids: HashSet<_> = all.iter().map(|piece| piece.0).collect();
+        let mut outside: Vec<_> = file_zones(shown.data, view.zone.file)
+            .filter(|(id, _)| !ids.contains(id))
+            .flat_map(|(_, zone)| [zone.start, zone.end])
+            .collect();
+        outside.sort_unstable();
+        outside.dedup();
         let mut chosen = place(&all, view.id);
         match turned {
             Turned::Zone(id, zone) => {
@@ -351,19 +375,26 @@ impl Slices {
             _ => {}
         }
         let goes = shown.own::<Sounding>().cutting.goes.get();
-        Some(Self { all, chosen, goes })
+        Some(Self {
+            all,
+            outside,
+            chosen,
+            goes,
+        })
     }
 
     /// From the beginning of the first one to the end of the last one.
     pub fn ends(&self) -> (u64, u64) {
         (self.all[0].1.start, self.all[self.all.len() - 1].1.end)
     }
+}
 
-    /// The one that has this frame, or the nearest.
-    fn at(&self, frame: u64) -> usize {
-        let after = self.all.partition_point(|piece| piece.1.start <= frame);
-        after.saturating_sub(1)
-    }
+fn order((id, zone): Piece) -> (u64, u64, ZoneId) {
+    (zone.start, zone.end, id)
+}
+
+fn contains((_, zone): Piece, frame: u64) -> bool {
+    (zone.start..zone.end).contains(&frame)
 }
 
 fn slide(all: &mut [Piece], at: usize, edit: &SliceEdit) {
@@ -382,14 +413,23 @@ fn slide(all: &mut [Piece], at: usize, edit: &SliceEdit) {
     }
 }
 
-/// Opens another slice of the file. Returns false if there is none.
+/// Steps through the file when a slice is open, stopping at either end.
 pub(super) fn open_beside(panel: &mut Panel, way: i8, cx: &mut Context<Panel>) -> bool {
-    let Some(slices) = slices(panel, cx) else {
+    let Some(view) = sample(&panel.data, panel.open)
+        .filter(|view| view.turn_of.is_none() && mode_now(panel, cx) == SLICE)
+    else {
         return false;
     };
-    let last = slices.all.len() - 1;
-    let next = slices.chosen.saturating_add_signed(way.into()).min(last);
-    open(panel, slices.all[next].0, cx);
+    let here = order((view.id, view.zone));
+    let all = file_zones(&panel.data, view.zone.file).map(order);
+    let next = if way < 0 {
+        all.filter(|place| *place < here).max()
+    } else {
+        all.filter(|place| *place > here).min()
+    };
+    if let Some((_, _, id)) = next {
+        open(panel, id, cx);
+    }
     true
 }
 
@@ -419,21 +459,51 @@ pub(super) fn join(panel: &mut Panel, cx: &mut Context<Panel>) {
     cx.emit(PanelEvent::Slice(right, SliceEdit::Join));
 }
 
-/// A press on the wave opens the slice there. If one cuts by hand, it cuts it there.
+/// Whether other recordings take turns with this sample. The model does not cut it then.
+pub(super) fn has_turns(data: &PanelData, id: ZoneId) -> bool {
+    data.samples().any(|view| view.turn_of == Some(id))
+}
+
+/// A press auditions the slice there. It can cut only the slice that was already open.
 pub(super) fn press(panel: &mut Panel, frame: f64, cx: &mut Context<Panel>) {
     let Some(slices) = slices(panel, cx) else {
         return;
     };
     let frame = frame.max(0.).round() as u64;
-    let (id, zone) = slices.all[slices.at(frame)];
-    open(panel, id, cx);
-    let cuts = WAYS.get(panel.numbers(cx).value(CUT_BY) as usize) == Some(&Way::Manual);
+    let chosen = slices.all[slices.chosen];
+    let all = || file_zones(&panel.data, chosen.1.file);
+    let piece = slices
+        .all
+        .iter()
+        .copied()
+        .find(|piece| contains(*piece, frame));
+    let piece = piece.or_else(|| {
+        all()
+            .filter(|piece| contains(*piece, frame))
+            .min_by_key(|piece| order(*piece))
+    });
+    let Some((id, zone)) = piece else {
+        let nearest = all().min_by_key(|piece| {
+            let (_, zone) = *piece;
+            let distance = frame.abs_diff(frame.clamp(zone.start, zone.end));
+            (distance, order(*piece))
+        });
+        if let Some((id, _)) = nearest {
+            open(panel, id, cx);
+        }
+        return;
+    };
+    let by_hand = WAYS.get(panel.numbers(cx).value(CUT_BY) as usize) == Some(&Way::Manual);
+    let cuts = by_hand && !has_turns(&panel.data, id);
     let room = zone.start + MIN_SLICE..=zone.end.saturating_sub(MIN_SLICE);
-    if cuts && room.contains(&frame) {
+    if id == chosen.0 && cuts && room.contains(&frame) {
+        open(panel, id, cx);
         let order = panel.numbers(cx).value(ORDER) as usize;
         let map = ORDERS.get(order).copied().unwrap_or_default();
         panel.tell(cx, |own: &mut Sounding| own.cutting.is_by_hand());
         cx.emit(PanelEvent::Slice(id, SliceEdit::Insert(frame, map)));
+    } else {
+        stage::audition(panel, id, cx);
     }
 }
 
@@ -485,11 +555,12 @@ impl Panel {
         let Some(live) = self.sampler_family(cx) else {
             return;
         };
-        let is_here = self.open.page == SAMPLE && self.value(MODE, cx) == SLICE;
+        let is_here = self.open.page == SAMPLE && mode_now(self, cx) == SLICE;
         let is_here = is_here && !self.is_browsing();
         let open = sample(&self.data, self.open).filter(|_| is_here);
         let id = open.map(|view| view.id);
-        let is_busy = self.sets().any(|set| set.read(cx).in_hand().is_some());
+        let in_use = |set: &Entity<Parameters>| set.read(cx).in_use().iter().any(Option::is_some);
+        let is_busy = self.sets().any(in_use);
         let shown = live.read(cx).shown();
         let cutting = &shown.own::<Sounding>().cutting;
         let mut edit = None;
@@ -503,7 +574,7 @@ impl Panel {
             && !is_busy
         {
             let set = set_of(&shown, view);
-            let mut settings = settings(&shown, view, &set);
+            let mut settings = settings(&shown, &set);
             let cut = settings.cut(&set, view, &self.data.zones, false);
             cutting.keep(settings, &cut, view);
             edit = cut.edit.map(|edit| PanelEvent::Slice(view.id, edit));

@@ -2,7 +2,7 @@
 
 use super::bench::{Bench, held};
 use super::*;
-use family::cost::{Case, Heard, PACE};
+use family::cost::{Case, Heard, PACE, Setup};
 use live::News;
 
 pub(in crate::effect_panel::family) fn arpeggiator() -> Case {
@@ -10,8 +10,9 @@ pub(in crate::effect_panel::family) fn arpeggiator() -> Case {
         face: Face::Midi(MidiEffect::Arpeggiator),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (arpeggiator::SWING, 60., 10.),
-        heard: |_| Box::new(song(MidiEffect::Arpeggiator, &[57, 60, 64])),
+        setup: Setup::Number((arpeggiator::SWING, 60., 10.), |_| {
+            Box::new(song(MidiEffect::Arpeggiator, &[57, 60, 64]))
+        }),
     }
 }
 
@@ -20,8 +21,9 @@ pub(in crate::effect_panel::family) fn chord() -> Case {
         face: Face::Midi(MidiEffect::Chord),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (chord::STRUM, 480., 400.),
-        heard: |_| Box::new(song(MidiEffect::Chord, &[60])),
+        setup: Setup::Number((chord::STRUM, 480., 400.), |_| {
+            Box::new(song(MidiEffect::Chord, &[60]))
+        }),
     }
 }
 

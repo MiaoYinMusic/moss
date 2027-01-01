@@ -1,7 +1,7 @@
 //! All pads are struck twice in a second, and a hand pulls the Decay of the Crash.
 
 use super::*;
-use family::cost::{Case, Heard, PACE};
+use family::cost::{Case, Heard, PACE, Setup};
 use family::live::{Ask, News};
 use moss_project_session::drums::View;
 
@@ -15,8 +15,9 @@ pub(in crate::effect_panel) fn drums() -> Case {
             ..Open::default()
         },
         sound: Sound::default(),
-        pulled: (knobs_of_pad(crash)[Of::Decay as usize], 100., 50.),
-        heard: |_| Box::new(Played::default()),
+        setup: Setup::Number((knobs_of_pad(crash)[Of::Decay as usize], 100., 50.), |_| {
+            Box::new(Played::default())
+        }),
     }
 }
 
