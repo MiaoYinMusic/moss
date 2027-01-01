@@ -73,6 +73,7 @@ wait 1.5
 shot gain-playing.png
 drag #gain-balance #gain-balance+-30,0
 wait-state "Balance"
+shot gain-pull-before.png
 down #gain-width-right
 move #gain-width-right+-90,0
 wait-idle
@@ -83,6 +84,7 @@ wait-idle
 shot gain-pull.png
 up #gain-width-right
 wait-state "Stereo Width"
+shot gain-pull-after.png
 click #knob-3
 wait-gone #gain-width-right
 shot gain-mono.png
