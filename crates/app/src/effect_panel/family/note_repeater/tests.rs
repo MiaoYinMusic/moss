@@ -822,6 +822,32 @@ fn the_row_of_a_strike_is_what_the_player_plays(cx: &mut TestAppContext) {
     );
 }
 
+#[test]
+fn a_note_outside_the_range_leaves_the_row_of_one_inside() {
+    for later in [0., 0.25] {
+        let mut bench = Bench::new(EFFECT, &[(HIGH, 60.)]);
+        bench.notes = vec![
+            held(76, 0., 0.2),
+            held(48, 1., 1.2),
+            held(76, 1. + later, 3.),
+        ];
+        let mut own = Repeater::default();
+        let mut hear = |bench: &mut Bench, beat| {
+            bench.play_to(beat);
+            own.hear(&bench.news(), Open::default());
+            let state = own.state(true);
+            let row = own.row(state);
+            (state, row.strike.key, row.inside, own.lit(true))
+        };
+        hear(&mut bench, -1.);
+        assert_eq!(hear(&mut bench, 0.), (State::Playing, 76, false, 0));
+        assert_eq!(hear(&mut bench, 1.), (State::Playing, 48, true, 0));
+        // Between the echoes, only the note outside sounds.
+        assert_eq!(hear(&mut bench, 1.4), (State::LastPlayed, 48, true, 0));
+        assert_eq!(hear(&mut bench, 1.5), (State::Playing, 48, true, 1 << 1));
+    }
+}
+
 #[gpui::test]
 fn one_pull_is_one_step_to_undo_and_escape_none(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &[(RATIO, 70.), (STEP, 0.)]);
@@ -1021,7 +1047,7 @@ fn a_moving_curve_keeps_the_row_that_was_struck_until_an_edit() {
     assert_ne!(own.example.at, struck.at);
 
     bench.song = Some(MidiChain::alone(EFFECT, &bench.values));
-    own.hear(&bench.news(), Open::default());
+    assert!(own.hear(&bench.news(), Open::default()).controls);
     assert_eq!(own.row(State::Playing).at, own.example.at);
 }
 

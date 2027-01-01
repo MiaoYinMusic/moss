@@ -192,6 +192,14 @@ impl Row {
             .max(24)
     }
 
+    /// Which of its notes this is.
+    fn sounding(&self, note: Down) -> Option<Echo> {
+        let is_it = |echo: &&Echo| {
+            echo.sounds && echo.start == note.tick && echo.key == i16::from(note.key)
+        };
+        self.echoes.iter().find(is_it).copied()
+    }
+
     fn cells(&self) -> [Cell; 16] {
         let mut cells = [Cell::Empty; 16];
         for echo in self.echoes.iter().skip(1) {
@@ -269,10 +277,16 @@ impl Default for Repeater {
 
 impl Repeater {
     fn state(&self, on: bool) -> State {
-        if on && self.played.is_some() {
-            self.strikes.state()
+        let Some(row) = self.played.as_ref().filter(|_| on) else {
+            return State::Example;
+        };
+        // A note outside the range can sound beside this row.
+        let Strikes { held, sounds, .. } = &self.strikes;
+        let is_held = |note: &Down| (note.key, note.tick) == (row.strike.key, row.strike.start);
+        if held.iter().any(is_held) || sounds.iter().any(|&note| row.sounding(note).is_some()) {
+            State::Playing
         } else {
-            State::Example
+            State::LastPlayed
         }
     }
 
@@ -286,15 +300,10 @@ impl Repeater {
     fn lit(&self, on: bool) -> u32 {
         let mut lit = 0;
         if on && let Some(row) = &self.played {
-            for echo in row.echoes.iter().skip(1).filter(|echo| echo.sounds) {
-                if self
-                    .strikes
-                    .sounds
-                    .iter()
-                    .any(|note| echo.start == note.tick && echo.key == i16::from(note.key))
-                {
-                    lit |= 1 << echo.n;
-                }
+            let sounds = self.strikes.sounds.iter();
+            let echoes = sounds.filter_map(|&note| row.sounding(note));
+            for echo in echoes.filter(|echo| echo.n != 0) {
+                lit |= 1 << echo.n;
             }
         }
         lit
@@ -328,10 +337,20 @@ impl Alive for Repeater {
             .chain()
             .unwrap_or_else(|| MidiChain::alone(EFFECT, news.heard));
         let chain = song.clone().with_knobs(news.heard);
-        let mut newest = self.waiting.take();
-        let moved = self
-            .strikes
-            .hear_each(news, |strike, _| newest = Some(strike.note));
+        let [low, high] = key_range(news.heard);
+        let inside = |key| (low..=high).contains(&key);
+        let mut has_echoes = (self.played.as_ref()).is_some_and(|row| inside(row.strike.key));
+        let mut newest = None;
+        // One that only passes through does not take the echoes of another one away.
+        let mut take = |note: Down| {
+            let is_inside = inside(note.key);
+            if is_inside || !has_echoes {
+                newest = Some(note);
+            }
+            has_echoes |= is_inside;
+        };
+        self.waiting.take().into_iter().for_each(&mut take);
+        let moved = (self.strikes).hear_each(news, |strike, _| take(strike.note));
         let changed = self.chain != chain;
         if changed {
             self.example = Row::example(&chain, news.heard);
@@ -352,7 +371,8 @@ impl Alive for Repeater {
             let strike = row.strike;
             (strike.key, strike.velocity, strike.start, row.length())
         });
-        if let Some((key, velocity, tick, length)) = strike.or(remake) {
+        let made = strike.or(remake);
+        if let Some((key, velocity, tick, length)) = made {
             self.played = Some(Row::new(
                 &self.chain,
                 news.heard,
@@ -365,7 +385,7 @@ impl Alive for Repeater {
         self.pitched = number(news.heard, PITCH) != 0;
         let tick = self.row(self.state(true)).strike.start;
         let meter = news.ask.bars().at(tick).signature;
-        let controls = changed || newest.is_some() || self.meter != meter;
+        let controls = changed || made.is_some() || self.meter != meter;
         let pictures = controls || moved || self.bpm != news.song.bpm;
         (self.meter, self.bpm) = (meter, news.song.bpm);
         Wants { pictures, controls }
