@@ -10,8 +10,8 @@ const DEVICE: Face = Face::Fx(Effect::Eq);
 const PLAIN: FamilyCapture = FamilyCapture::new(DEVICE, LAYOUT, &EQ);
 const VOCALS: FamilyCapture = preset(|panels, data, cx| vocals(panels, data, &[], cx));
 const BEFORE_PULL: FamilyCapture = preset(pull_before);
-const PULL_FROM: (f64, f64) = (240., -11.);
-const PULL_TO: (f64, f64) = (300., -8.);
+/// So far does the hand pull the low bell of "Vocal Clear", in dB.
+const PULL: f64 = -5.;
 
 /// Band 5 takes down what is sharp in a voice.
 const SHARP: [(u16, f64); 4] = [(501, 3200.), (503, 2.), (508, -6.), (509, -33.)];
@@ -169,23 +169,8 @@ fn choose(panels: &Panels, slot: u128, band: u128, cx: &mut App) {
 
 fn pull_before(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
     let slot = data.slot;
-    // Band 5 takes the place of the low bell in the reference picture.
-    let own = [
-        (301, 3200.),
-        (302, 0.),
-        (303, 2.),
-        (308, -6.),
-        (309, -33.),
-        (501, PULL_FROM.0),
-        (502, PULL_FROM.1),
-        (503, 1.2),
-        (508, 0.),
-        (509, -24.),
-        (510, 10.),
-        (511, 120.),
-    ];
-    load(panels, data, "Vocal Clear", &own, cx);
-    choose(panels, slot, 5, cx);
+    load(panels, data, "Vocal Clear", &SHARP, cx);
+    choose(panels, slot, 3, cx);
     sing(panels, slot, true, cx);
 }
 
@@ -202,9 +187,8 @@ fn pull(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) -> Pos {
         let (x, y) = eq.places(&shown, &eq.set(&shown), plot, band).points[band];
         let at = floating.origin.expect("the window has been placed")
             + point(px(left + x as f32), px(top + y as f32));
-        let dx = plot::x(PULL_TO.0) - plot::x(PULL_FROM.0);
-        let dy = plot.y(PULL_TO.1) - plot.y(PULL_FROM.1);
-        (at, at + point(px(dx as f32), px(dy as f32)))
+        let down = plot.y(PULL) - plot.y(0.);
+        (at, at + point(px(0.), px(down as f32)))
     };
     w.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {

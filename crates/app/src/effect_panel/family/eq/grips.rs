@@ -256,12 +256,13 @@ pub(super) fn points(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
     let names = names(params, band, &places, caption_at, width);
     let caption = caption_at.map(|(left, top)| caption.draw(width, left, top, places.points[n]));
     parts::placed(stage)
+        // First, because its line goes to the middle of the point.
+        .children(caption)
         .children((0..8).filter(|&i| i != n).map(make_point))
         .children(shoulders)
         .children(range)
         .child(stop)
         .child(names)
-        .children(caption)
 }
 
 fn names(
