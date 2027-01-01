@@ -5611,6 +5611,9 @@ msgctxt "month"
 msgid "November"
 msgstr "11月"
 
+msgid "Now"
+msgstr "当前"
+
 msgid "Nudge Region Position Left"
 msgstr "向左挪动片段位置"
 

@@ -8,10 +8,13 @@ use live::{Analyzer, Eq};
 use moss_effects::{EqBand, EqType};
 use std::rc::Rc;
 
+mod caption;
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) mod captures;
 mod controls;
 mod grips;
+#[cfg(test)]
+mod grips_tests;
 mod live;
 mod pictures;
 mod plot;

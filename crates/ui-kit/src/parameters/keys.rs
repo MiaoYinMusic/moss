@@ -240,6 +240,11 @@ impl Parameters {
         }
     }
 
+    pub(super) fn focus_named(&self, key: &str, w: &mut Window, cx: &mut App) {
+        let focus = self.stop_focus(key, cx);
+        self.pointer_focus(&focus, w, cx);
+    }
+
     fn pointer_focus(&self, focus: &FocusHandle, w: &mut Window, cx: &mut App) {
         // GPUI would give this stop focus even when the tracks still have the keys.
         w.prevent_default();

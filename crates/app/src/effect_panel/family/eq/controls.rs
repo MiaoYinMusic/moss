@@ -342,10 +342,8 @@ fn dynamics(panel: &Panel, layout: Layout, band: EqBand, cx: &Context<Panel>) ->
         )
         .child(area(551., 8., 94., 24.).child(set.w_full().px(px(5.))))
         .child(
-            placed((tx - x, ty - y, tw, th)).child(look::datum_over_picture(
-                params,
-                band.threshold,
-                5.,
-            )),
+            placed((tx - x, ty - y, tw, th))
+                .child(look::datum_over_picture(params, band.threshold, 5.))
+                .children(grips::threshold(params, band)),
         )
 }

@@ -37,6 +37,10 @@ pub trait Handle: 'static {
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
     }
+    /// The stop for Tab that has the keys after a press, if it is not that of the first number.
+    fn focus_stop(&self) -> Option<&'static str> {
+        None
+    }
     fn drag(&self) -> Box<Movement>;
 }
 
@@ -69,7 +73,13 @@ impl Parameters {
         }
         let id = target.id();
         let p = self.parameter(id);
-        self.focus_knob(id, w, cx);
+        if let Target::Handle(h) = &target
+            && let Some(key) = h.focus_stop()
+        {
+            self.focus_named(key, w, cx);
+        } else {
+            self.focus_knob(id, w, cx);
+        }
         if widgets::wants_menu(e) {
             cx.emit(Edit::Menu { id, at: e.position });
             return;

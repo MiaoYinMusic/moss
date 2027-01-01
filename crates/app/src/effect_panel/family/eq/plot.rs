@@ -2,8 +2,8 @@
 
 use super::{AMOUNT, AUTO_GAIN, BANDS, EqBand, OUTPUT_GAIN};
 use moss_effects::{Effect, EqChannels, EqCurve, EqType};
-use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::{cell::OnceCell, collections::BTreeMap};
 
 pub(super) const LEFT: f64 = 42.;
 pub(super) const TOP: f64 = 51.;
@@ -23,7 +23,6 @@ impl Plot {
         ZERO - (HEIGHT / 2.) * db / self.scale_db
     }
 
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) fn db(self, y: f64) -> f64 {
         (ZERO - y) * self.scale_db / (HEIGHT / 2.)
     }
@@ -114,6 +113,7 @@ pub(super) struct Curves {
     pub bands: [Band; 8],
     pub sums: Vec<(EqChannels, Line)>,
     pub values: BTreeMap<u16, f64>,
+    full_sums: OnceCell<Vec<Line>>,
     rate: f64,
 }
 
@@ -128,6 +128,7 @@ impl Curves {
             bands,
             sums,
             values: values.clone(),
+            full_sums: OnceCell::new(),
             rate,
         }
     }
@@ -154,9 +155,34 @@ impl Curves {
             }
         }
         self.sums = sum_lines(&self.set, &self.bands, channels, dense);
+        self.full_sums.take();
         self.values.clone_from(values);
         self.rate = rate;
         true
+    }
+
+    pub(super) fn full_sums(&self) -> &[Line] {
+        self.full_sums.get_or_init(|| {
+            let moved = std::array::from_fn(|i| {
+                if value(&self.values, BANDS[i].on) != 0. {
+                    self.set.range(i)
+                } else {
+                    0.
+                }
+            });
+            if moved == [0.; 8] {
+                return Vec::new();
+            }
+            let full = self.set.moved(moved);
+            self.sums
+                .iter()
+                .map(|(channels, line)| {
+                    line.iter()
+                        .map(|&(x, _)| (x, full.sum(*channels, hz(x))))
+                        .collect()
+                })
+                .collect()
+        })
     }
 }
 
@@ -276,4 +302,183 @@ pub(super) fn apart(mut centres: [(f64, f64); 8], chosen: usize) -> [(f64, f64);
         placed.push(*centre);
     }
     centres
+}
+
+pub(super) type Pos = (f64, f64);
+
+#[derive(Clone, Copy)]
+pub(super) struct RangePlace {
+    pub at: Pos,
+    pub end: Pos,
+}
+
+pub(super) struct Places {
+    pub points: [Pos; 8],
+    pub owns: [Pos; 8],
+    pub shoulders: [Option<Pos>; 2],
+    pub range: Option<RangePlace>,
+}
+
+impl Places {
+    pub(super) fn taken(&self) -> impl Iterator<Item = Pos> + '_ {
+        self.points
+            .iter()
+            .copied()
+            .chain(self.shoulders.into_iter().flatten())
+            .chain(self.range.map(|range| range.at))
+    }
+}
+
+pub(super) fn has_q(band: EqBand, kind: EqType, slope: f64) -> bool {
+    kind != EqType::Tilt && (!kind.is_cut() || super::parameter(band.slope).item(slope) != 0)
+}
+
+pub(super) fn spread(q: f64) -> f64 {
+    25_f64.hypot((0.5 / q).asinh() * WIDTH / 1000_f64.ln())
+}
+
+pub(super) fn q_at(spread: f64) -> f64 {
+    let across = (spread.max(25.).powi(2) - 625.).sqrt();
+    0.5 / (across * 1000_f64.ln() / WIDTH).max(0.0001).sinh()
+}
+
+fn crowded((x, y): Pos, (a, b): Pos) -> bool {
+    (x - a).abs() < 24. && (y - b).abs() < 24.
+}
+
+fn in_width(x: f64) -> bool {
+    (LEFT..=RIGHT).contains(&x)
+}
+
+fn centres(values: &BTreeMap<u16, f64>, set: &EqCurve, plot: Plot) -> [Pos; 8] {
+    std::array::from_fn(|n| place(values, set, n, plot))
+}
+
+fn resting_shoulders(
+    values: &BTreeMap<u16, f64>,
+    curve: &EqCurve,
+    plot: Plot,
+    chosen: usize,
+    points: &[Pos; 8],
+) -> (f64, [Option<Pos>; 2]) {
+    let band = BANDS[chosen];
+    let middle = points[chosen].0;
+    let edge = (middle - LEFT).min(RIGHT - middle);
+    let h = spread(value(values, band.q));
+    let distance = if edge < 25. { h } else { h.min(edge) };
+    let at = |x| (x, plot.y(curve.band(chosen, hz(x))).clamp(TOP, BOTTOM));
+    let free = |d| {
+        [-1., 1.].into_iter().all(|sign| {
+            let tip = middle + sign * d;
+            !in_width(tip)
+                || points
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &point)| i == chosen || !crowded(point, at(tip)))
+        })
+    };
+    let distance = if free(distance) {
+        distance
+    } else {
+        (1..80)
+            .flat_map(|j| [distance - f64::from(j), distance + f64::from(j)])
+            .find(|&d| (25.0..=edge).contains(&d) && free(d))
+            .unwrap_or(distance)
+    };
+    let shoulders = [-1., 1.].map(|sign| {
+        let x = middle + sign * distance;
+        in_width(x).then(|| at(x))
+    });
+    (distance, shoulders)
+}
+
+fn range_offset(end: Pos, points: &[Pos; 8], shoulders: &[Option<Pos>; 2]) -> f64 {
+    [0., -24., 24., -48., 48., -72., 72., -96., 96.]
+        .into_iter()
+        .find(|&dx| {
+            let tip = (end.0 + dx, end.1);
+            in_width(tip.0)
+                && points
+                    .iter()
+                    .chain(shoulders.iter().flatten())
+                    .all(|&point| !crowded(tip, point))
+        })
+        .unwrap_or(0.)
+}
+
+/// The same places for the controls and the lines that lead to them.
+pub(super) fn places(
+    curves: &Curves,
+    plot: Plot,
+    chosen: usize,
+    press: Option<(&BTreeMap<u16, f64>, u16)>,
+) -> Places {
+    let (values, set) = (&curves.values, &curves.set);
+    let owns = centres(values, set, plot);
+    let points = apart(owns, chosen);
+    let band = BANDS[chosen];
+    let kind = curves.bands[chosen].kind;
+    let pressed = press.map(|(values, id)| {
+        let set = curve(values, curves.rate);
+        let points = apart(centres(values, &set, plot), chosen);
+        let (d, shoulders) = resting_shoulders(values, &set, plot, chosen, &points);
+        (values, id, set, points, d, shoulders)
+    });
+    let middle = points[chosen].0;
+    let range_db = reach(curves, chosen);
+    let holding_range = press.is_some_and(|(_, id)| id == band.range);
+    let has_shoulders = !kind.is_cut()
+        && has_q(band, kind, value(values, band.slope))
+        && (state(values, set, chosen) == Node::Heard || holding_range);
+    let shoulders = if !has_shoulders {
+        [None; 2]
+    } else if let Some((before, id, _, _, d, shoulders)) = &pressed {
+        let distance =
+            (spread(value(values, band.q)) + (*d - spread(value(before, band.q)))).max(25.);
+        [-1., 1.].map(|sign| {
+            let from = shoulders[usize::from(sign > 0.)];
+            let x = middle + sign * distance;
+            if !in_width(x) && (*id != band.q || from.is_none()) {
+                return None;
+            }
+            let x = x.clamp(LEFT, RIGHT);
+            let y = if *id == band.q {
+                from.map(|(_, y)| y)
+            } else {
+                None
+            };
+            Some((
+                x,
+                y.unwrap_or_else(|| plot.y(set.band(chosen, hz(x))).clamp(TOP, BOTTOM)),
+            ))
+        })
+    } else {
+        resting_shoulders(values, set, plot, chosen, &points).1
+    };
+    let can_move = value(values, band.on) != 0. && kind.can_move() && value(values, AMOUNT) > 0.;
+    let range = range_db
+        .or_else(|| (holding_range && can_move).then(|| set.gain(chosen)))
+        .map(|db| {
+            let end = (middle, plot.y(db).clamp(TOP, BOTTOM));
+            let dx = match &pressed {
+                Some((_, _, before, points, _, shoulders)) if before.range(chosen) != 0. => {
+                    let y = plot
+                        .y(before.gain(chosen) + before.range(chosen))
+                        .clamp(TOP, BOTTOM);
+                    range_offset((points[chosen].0, y), points, shoulders)
+                }
+                Some(_) => 0.,
+                None => range_offset(end, &points, &shoulders),
+            };
+            RangePlace {
+                at: ((middle + dx).clamp(LEFT, RIGHT), end.1),
+                end,
+            }
+        });
+    Places {
+        points,
+        owns,
+        shoulders,
+        range,
+    }
 }

@@ -249,9 +249,9 @@ pub(super) fn letter_discs(b: Rect, letters: &[(Place, EqChannels)]) -> Vec<Shap
 }
 
 /// A line that leads to a point, or from it.
-pub(super) fn stem(b: Rect, ends: [Place; 2], ink: Hsla) -> Option<Shape> {
+pub(super) fn stem(b: Rect, ends: [Place; 2], width: f32, ink: Hsla) -> Option<Shape> {
     let ends = ends.map(|(x, y)| (x.clamp(LEFT, RIGHT), y.clamp(TOP, BOTTOM)));
-    (ends[0] != ends[1]).then(|| axis(b, ends, 1.4, ink))?
+    (ends[0] != ends[1]).then(|| axis(b, ends, width, ink))?
 }
 
 fn response(shapes: &mut Vec<Shape>, b: Rect, line: &[Place], plot: Plot, width: f32, ink: Hsla) {

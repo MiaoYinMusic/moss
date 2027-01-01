@@ -5,7 +5,7 @@ use super::plot::{Curves, Plot};
 use super::*;
 use crate::effect_panel::spectrum::Spectrum;
 use drawing::Shape;
-use gpui::{FontWeight, SharedString};
+use gpui::{FontWeight, SharedString, rgba};
 use moss_effects::EqChannels;
 use parts::Frame;
 use std::cell::RefCell;
@@ -260,19 +260,26 @@ impl Alive for Eq {
 
         // From the point of the chosen band as far as the sound can move it, and from each point
         // that has made room to where its numbers say.
-        let own = plot::place(shown.values, &set.set, n, plot);
-        let end = plot::reach(&set, n).map(|db| (own.0, plot.y(db)));
-        let travel = end.map(|end| (n, own, end));
-        let [centres, owns] = grips::centres(&set, plot, n);
-        let leads = (0..8).map(|n| (n, centres[n], owns[n]));
-        let stems: Vec<_> = leads
-            .filter(|(_, at, own)| at != own)
-            .chain(travel)
-            .map(|(band, from, to)| {
+        let places = plot::places(&set, plot, n, shown.before.zip(shown.held));
+        let leads = (0..8)
+            .filter(|&i| places.points[i] != places.owns[i])
+            .map(|band| {
                 let is_off = plot::state(&set.values, &set.set, band) == plot::Node::Off;
-                (color(band, on && !is_off), from, to)
-            })
-            .collect();
+                (
+                    color(band, on && !is_off).opacity(0.65),
+                    places.points[band],
+                    places.owns[band],
+                    1.,
+                )
+            });
+        let travel = places
+            .range
+            .map(|range| (color(n, on), places.owns[n], range.end, 1.4));
+        let aside = places
+            .range
+            .filter(|range| range.at != range.end)
+            .map(|range| (rgba(0xd7dad988).into(), range.at, range.end, 1.));
+        let stems: Vec<_> = leads.chain(travel).chain(aside).collect();
 
         let [surfaces, moved, sums] = [(); 3].map(|()| heard.clone());
         vec![
@@ -308,10 +315,23 @@ impl Alive for Eq {
             Picture {
                 at: stage,
                 of: (stems.iter())
-                    .flat_map(|(ink, from, to)| [ink.h.into(), from.0, from.1, to.0, to.1])
+                    .flat_map(|(ink, from, to, width)| {
+                        [
+                            ink.h.into(),
+                            ink.s.into(),
+                            ink.l.into(),
+                            ink.a.into(),
+                            from.0,
+                            from.1,
+                            to.0,
+                            to.1,
+                            f64::from(*width),
+                        ]
+                    })
                     .collect(),
                 draw: Box::new(move |b| {
-                    let stem = |&(ink, from, to): &_| pictures::stem(b, [from, to], ink);
+                    let stem =
+                        |&(ink, from, to, width): &_| pictures::stem(b, [from, to], width, ink);
                     stems.iter().filter_map(stem).collect()
                 }),
             },
@@ -383,7 +403,7 @@ impl Eq {
                     drawing::straight(&[start, start + point(px(width), px(0.))], 3., ink)
                 };
                 let heard = level.map(along).filter(|width| *width > 0.);
-                let at = b.origin + point(px(7. + along(threshold as f32)), px(19.));
+                let at = b.origin + point(px(grips::threshold_x(threshold) as f32), px(19.));
                 let mark = Rect::centered_at(at, size(px(6.), px(10.)));
                 let ink = match is_quiet {
                     true => Hsla::from(rgb(look::INK)).opacity(0.45),

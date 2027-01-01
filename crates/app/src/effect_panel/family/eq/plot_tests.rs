@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::rc::Rc;
 
-fn presets() -> impl Iterator<Item = (&'static str, BTreeMap<u16, f64>)> {
+pub(super) fn presets() -> impl Iterator<Item = (&'static str, BTreeMap<u16, f64>)> {
     let presets = Face::Fx(Effect::Eq).presets();
     assert_eq!(presets.len(), 18);
     presets
@@ -229,6 +229,7 @@ fn no_shape_leaves_the_plot() {
                     shapes.extend(pictures::stem(
                         stage,
                         [(LEFT, -100.), (LEFT, 400.)],
+                        1.4,
                         gpui::white(),
                     ));
                     shapes

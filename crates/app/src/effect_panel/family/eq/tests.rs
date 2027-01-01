@@ -15,8 +15,8 @@ use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 const DEVICE: Face = Face::Fx(Effect::Eq);
-const SLOT: u128 = 7;
-const BAND: EqBand = EqBand::of(5);
+pub(super) const SLOT: u128 = 7;
+pub(super) const BAND: EqBand = EqBand::of(5);
 
 static BELLS: [(u16, f64); 8] = kinds(0.);
 static CUTS: [(u16, f64); 8] = kinds(3.);
@@ -46,7 +46,7 @@ fn looks() -> Vec<Look> {
         .collect()
 }
 
-fn paint(cx: &mut VisualTestContext) {
+pub(super) fn paint(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|w, cx| {
         w.refresh();
@@ -54,21 +54,23 @@ fn paint(cx: &mut VisualTestContext) {
     });
 }
 
-fn open(cx: &mut TestAppContext) -> (Entity<Panels>, Entity<Panel>, &mut VisualTestContext) {
+pub(super) fn open(
+    cx: &mut TestAppContext,
+) -> (Entity<Panels>, Entity<Panel>, &mut VisualTestContext) {
     let (panels, cx) = open_example(cx, DEVICE, &EQ);
     let panel = cx.read(|cx| panels.read(cx).get(SLOT).unwrap().panel.clone());
     paint(cx);
     (panels, panel, cx)
 }
 
-fn set(panels: &Entity<Panels>, values: &[(u16, f64)], cx: &mut VisualTestContext) {
+pub(super) fn set(panels: &Entity<Panels>, values: &[(u16, f64)], cx: &mut VisualTestContext) {
     panels.update(cx, |p, cx| {
         p.set_values(SLOT, &values.iter().copied().collect(), cx)
     });
     paint(cx);
 }
 
-fn turn(slot: u128, id: u16, value: f64) -> PanelEvent {
+pub(super) fn turn(slot: u128, id: u16, value: f64) -> PanelEvent {
     PanelEvent::Turn {
         slot,
         knobs: vec![(id, value)],
@@ -701,7 +703,7 @@ fn at_rest_nothing_is_made_again(cx: &mut TestAppContext) {
     }
 }
 
-const POINTS: [&str; 8] = [
+pub(super) const POINTS: [&str; 8] = [
     "point-1", "point-2", "point-3", "point-4", "point-5", "point-6", "point-7", "point-8",
 ];
 
