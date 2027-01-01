@@ -11,7 +11,7 @@ use moss_project_model::{
     UndoScope,
 };
 use moss_project_session::{
-    Effect, FactoryDevice, Instrument, MatchLoudness, Session, SessionError,
+    AutomationMode, Effect, FactoryDevice, Instrument, MatchLoudness, Session, SessionError,
 };
 use support::{Rig, TICK, peak};
 
@@ -323,6 +323,15 @@ fn match_loudness_waits_for_a_hand_to_let_go() {
     rig.turn_by_hand(slot, &[(MIX, 50.)], true).unwrap();
     let makeup = matched(&mut rig, matching).unwrap();
     assert!((makeup - at_half).abs() < 0.5, "{makeup}, not {at_half}");
+
+    // In Latch it goes on as the hand has left it, and becomes a curve when the song stops.
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    let matching = half_matched(&mut rig, slot);
+    for finished in [false, true] {
+        rig.turn_by_hand(slot, &[(MIX, 100.)], finished).unwrap();
+    }
+    let error = matched(&mut rig, matching).unwrap_err().to_string();
+    assert!(error.contains("A curve moves"), "{error}");
 }
 
 #[test]

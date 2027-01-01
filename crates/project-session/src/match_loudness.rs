@@ -183,7 +183,11 @@ fn check(session: &Session, slot: SlotId) -> Result<f64, SessionError> {
     if session.slot_tried() == Some(slot) {
         return Err(SessionError::say("Finish choosing the preset first."));
     }
-    let moved = |id| project.heard_curve(Automated::Knob(slot, id)).is_some();
+    let moved = |id| {
+        let knob = Automated::Knob(slot, id);
+        // A hand can have let go already, and its curve still grows until the song stops.
+        project.heard_curve(knob).is_some() || session.is_writing(knob)
+    };
     if [MAKEUP, AUTO_GAIN, MIX].into_iter().any(moved) {
         return Err(SessionError::say(
             "A curve moves Makeup Gain, Auto Gain or Mix, so no single number can match the loudness.",
