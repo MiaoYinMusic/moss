@@ -706,14 +706,13 @@ impl PianoRoll {
                         bg = theme::accent().opacity(0.5);
                     }
                     rect(window, b, bg);
-                    if !dark {
-                        // Edges go to whole pixels. A thinner line can lose its last one.
+                    // Edges go to whole pixels. A thinner line can lose its last one.
+                    let edge = b.bottom() - px(1.0);
+                    // A key of a single pixel keeps its own color, which shows that it sounds.
+                    if !dark && window.pixel_snap(edge) > window.pixel_snap(b.top()) {
                         rect(
                             window,
-                            Rect::new(
-                                point(b.left(), b.bottom() - px(1.0)),
-                                size(b.size.width, px(1.0)),
-                            ),
+                            Rect::new(point(b.left(), edge), size(b.size.width, px(1.0))),
                             theme::text_dim(),
                         );
                     }

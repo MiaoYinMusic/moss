@@ -1209,6 +1209,42 @@ fn each_note_is_there_on_every_display_however_small_it_is(cx: &mut TestAppConte
     }
 }
 
+/// In the lowest rows some white keys are a single pixel high without Retina.
+#[gpui::test]
+fn a_white_key_that_sounds_is_seen_however_low_it_is(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    for scale in [1., 1.1, 1.25, 1.5, 2.] {
+        let window = r.cx.window_handle();
+        r.cx.simulate_window_scale_factor_change(window, scale);
+        r.roll.update(r.cx, |v, _| {
+            let extent = v.extent();
+            v.viewport.zoom_rows_at(0., 1e-9, extent, KEY_HEIGHTS);
+        });
+        for key in (36..84).filter(|&key| !black(key)) {
+            r.roll
+                .update(r.cx, |v, cx| v.set_held_keys([key].into_iter(), cx));
+            r.cx.run_until_parked();
+            let keys = r.read(|v| v.areas.keys);
+            let quads = r.cx.update(|window, _| window.painted_quads());
+            let of = |color| {
+                let wide = f32::from(keys.size.width) * scale - 1.;
+                let quads = quads.iter().filter(move |q| q.bounds.size.width.0 >= wide);
+                let quads = quads.filter(move |q| q.background.as_solid() == Some(color));
+                quads.map(|q| (q.bounds.top().0, q.bounds.bottom().0))
+            };
+            let (top, bottom) = of(crate::widgets::theme::accent())
+                .find(|(top, _)| *top > f32::from(keys.top()) * scale)
+                .unwrap();
+            let edges = of(crate::widgets::theme::text_dim());
+            let covered: f32 = edges
+                .map(|(from, to)| (to.min(bottom) - from.max(top)).max(0.))
+                .sum();
+            let name = key_name(key);
+            assert!(bottom - top - covered >= 1., "{name} at {scale}");
+        }
+    }
+}
+
 #[gpui::test]
 fn painting_tracks_hover_and_the_half_open_sounding_interval(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
