@@ -156,7 +156,7 @@ pub(super) fn plot(row: &Row, plot: Plot, meter: TimeSignature, shown: &Shown) -
             f64::from(u8::from(echo.sounds)),
         ]);
     }
-    let guides = row.inside.then(|| guides(row, plot, shown.heard));
+    let guides = row.inside.then(|| guides(row, plot, shown.values));
     if let Some([first, (x, y), (edge, _)]) = guides {
         of.extend([first.0, x, y, edge].map(f64::from));
     }
@@ -485,15 +485,19 @@ pub(super) fn measure_words(row: &Row, plot: Plot, shown: &Shown) -> Vec<(Frame,
         .collect()
 }
 
+/// Where the grips stand. A curve can play something else than what is set.
 pub(super) fn guides(row: &Row, plot: Plot, values: &BTreeMap<u16, f64>) -> [(f32, f32); 3] {
-    let first = plot.x(row.at[0]).min(RIGHT);
+    let set = echo_row(values, row.strike.velocity);
+    let first = plot.x(set.at[0]).min(RIGHT);
     // The head has a place even when the player has left the first echo out.
     let loud =
         (i32::from(row.strike.velocity) * number(values, RATIO) + 50) / 100 + number(values, STEP);
     let y = plot.y(loud.clamp(1, 127) as u8);
     let side = if first + 25. > RIGHT { -25. } else { 25. };
     let ratio = if y > FLOOR - 24. { first + side } else { first };
-    let edge = plot.x(row.offset() + row.length()).min(RIGHT);
+    let edge = plot
+        .x(last_offset(set.count, &set.at) + row.length())
+        .min(RIGHT);
     let rail = plot.top + 15.;
     let lower = (edge - ratio).abs() < 24. && (rail - y).abs() < 24.;
     [
@@ -538,17 +542,17 @@ pub(super) fn grips(params: &Parameters, row: &Row, plot: Plot, shown: &Shown) -
     }
 
     if row.inside {
-        let [(first, foot), (rx, ry), (ex, ey)] = guides(row, plot, shown.heard);
+        let [(first, foot), (rx, ry), (ex, ey)] = guides(row, plot, shown.values);
         let travel = params.grip_travel(INTERVAL_GRIP);
-        let pressed = shown.own::<Repeater>().interval_in_hand;
-        let interval = if let (Some(travel), Some(tick)) = (travel, pressed) {
-            (plot.x(tick).min(RIGHT) + f32::from(travel.x)).clamp(LEFT, RIGHT)
+        let velocity = row.strike.velocity;
+        let interval = if let (Some(travel), Some(before)) = (travel, shown.before) {
+            (plot.x(echo_row(before, velocity).at[0]).min(RIGHT) + f32::from(travel.x))
+                .clamp(LEFT, RIGHT)
         } else {
             first
         };
         let interval_at = at(interval, foot);
-        let values = shown.heard.clone();
-        let velocity = row.strike.velocity;
+        let values = shown.values.clone();
         let places = OnceCell::new();
         let interval_pull = Pull::to(
             INTERVAL_GRIP.into(),
@@ -566,7 +570,8 @@ pub(super) fn grips(params: &Parameters, row: &Row, plot: Plot, shown: &Shown) -
             },
         );
         let ratio_at = at(rx, ry);
-        let step = f64::from(number(shown.heard, STEP));
+        let [ratio, step, repeats] =
+            [RATIO, STEP, REPEATS].map(|id| f64::from(number(shown.values, id)));
         let ratio_pull = Pull::to(
             "velocity-ratio".into(),
             vec![RATIO],
@@ -574,12 +579,20 @@ pub(super) fn grips(params: &Parameters, row: &Row, plot: Plot, shown: &Shown) -
             move |hand| {
                 let dy = f64::from((px(FLOOR) - hand.y) / px(1.));
                 let velocity_under_hand = 1. + dy * 126. / f64::from(FLOOR - plot.top);
-                let ratio = 100. * (velocity_under_hand - step) / f64::from(velocity);
-                vec![(RATIO, ratio.round().clamp(0., 100.))]
+                let wanted = 100. * (velocity_under_hand - step) / f64::from(velocity);
+                let wanted = wanted.round().clamp(0., 100.);
+                // All heads that are cut off have the same place, so it goes only with the hand.
+                let wanted = match ratio_at.y - hand.y {
+                    up if up > px(0.) => wanted.max(ratio),
+                    up if up < px(0.) => wanted.min(ratio),
+                    _ => ratio,
+                };
+                vec![(RATIO, wanted)]
             },
         );
         let repeats_at = at(ex, ey);
-        let ends = row.at.map(|tick| plot.x(tick + row.length()));
+        let set = echo_row(shown.values, velocity);
+        let ends = set.at.map(|tick| plot.x(tick + row.length()));
         let repeats_pull = Pull::to("repeats".into(), vec![REPEATS], repeats_at, move |hand| {
             let x = f32::from(hand.x);
             let n = if x > ends[15] {
@@ -587,7 +600,9 @@ pub(super) fn grips(params: &Parameters, row: &Row, plot: Plot, shown: &Shown) -
             } else {
                 1 + nearest(&ends, x)
             };
-            vec![(REPEATS, n as f64)]
+            // The row can end before the last echo. Then its end still stands for all of them.
+            let is_still = hand.x >= repeats_at.x && n <= usize::from(set.count);
+            vec![(REPEATS, if is_still { repeats } else { n as f64 })]
         });
         let room_at_rest = first - LEFT >= 88. && !plot.pitched() && shown.held != Some(SPACING);
         let tag_y = if ry - plot.top >= 20. { -15. } else { 15. };
@@ -612,7 +627,7 @@ pub(super) fn grips(params: &Parameters, row: &Row, plot: Plot, shown: &Shown) -
             ),
         ];
         if plot.pitched() {
-            let pitch_at = at(first, plot.pitch_y(number(shown.heard, PITCH) as i16));
+            let pitch_at = at(first, plot.pitch_y(number(shown.values, PITCH) as i16));
             let pull = Pull::to("pitch".into(), vec![PITCH], pitch_at, move |hand| {
                 let dy = f64::from((px(111.) - hand.y) / px(1.));
                 let value = dy * f64::from(plot.pitch_range) / 19.;

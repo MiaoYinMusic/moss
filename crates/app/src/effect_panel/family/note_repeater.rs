@@ -235,7 +235,6 @@ struct Repeater {
     pitched: bool,
     /// A grip is in the hand.
     is_held: bool,
-    interval_in_hand: Option<Ticks>,
     pitch_in_hand: Option<i16>,
     meter: TimeSignature,
     bpm: f64,
@@ -253,7 +252,6 @@ impl Default for Repeater {
             played: None,
             pitched: false,
             is_held: false,
-            interval_in_hand: None,
             pitch_in_hand: None,
             meter: TimeSignature::default(),
             bpm: 0.,
@@ -304,10 +302,6 @@ impl Repeater {
 impl Alive for Repeater {
     fn holding(&mut self, grip: Option<u16>, on: bool) {
         self.is_held = grip.is_some();
-        self.interval_in_hand = (grip == Some(INTERVAL)).then(|| {
-            self.interval_in_hand
-                .unwrap_or_else(|| self.row(self.state(on)).at[0])
-        });
         self.pitch_in_hand = (grip == Some(PITCH)).then(|| {
             self.pitch_in_hand
                 .unwrap_or_else(|| self.row(self.state(on)).pitch_range())
@@ -479,8 +473,8 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             look::open_card(echoes, n!("Echoes"))
                 .child(placed((8., 8., 64., 20.)).child(heading(t!("Echoes"))))
                 .child(field(CHANCE, (76., 9., 220., 24.)))
-                .child(placed((76., 39., 117., 24.)).child(look::narrow_datum(params, STEP)))
-                .child(placed((197., 39., 71., 24.)).child(look::narrow_datum(params, SEED)))
+                .child(placed((76., 39., 111., 24.)).child(look::narrow_datum(params, STEP)))
+                .child(placed((191., 39., 77., 24.)).child(look::narrow_datum(params, SEED)))
                 .child(placed((272., 39., 24., 24.)).child(look::die(panel, SEED, cx))),
         )
 }

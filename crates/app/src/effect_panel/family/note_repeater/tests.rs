@@ -942,3 +942,42 @@ fn the_first_echo_has_its_place_also_in_silence(cx: &mut TestAppContext) {
     pull_to(&mut hands, "interval", -1., 0.);
     assert_eq!(in_song(&hands, INTERVAL), 0.);
 }
+
+#[gpui::test]
+fn a_number_goes_only_the_way_of_the_hand(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(RATIO, 0.), (STEP, -15.)]);
+    // All heads below 1 have the same place.
+    pull_to(&mut hands, "velocity-ratio", 1., 0.);
+    assert_eq!(in_song(&hands, RATIO), 0.);
+    set_in_song(&mut hands, RATIO, 70.);
+    set_in_song(&mut hands, STEP, 127.);
+    pull_to(&mut hands, "velocity-ratio", 0., -1.);
+    assert_eq!(in_song(&hands, RATIO), 70.);
+
+    // The row ends after four echoes, they would come too close.
+    set_in_song(&mut hands, INTERVAL, 11.);
+    set_in_song(&mut hands, SPACING, 50.);
+    set_in_song(&mut hands, REPEATS, 16.);
+    hands.with_shown(|own, _| assert!(own.example.last() < 16));
+    pull_to(&mut hands, "repeats", 1., 0.);
+    assert_eq!(in_song(&hands, REPEATS), 16.);
+}
+
+#[gpui::test]
+fn the_grips_stand_at_what_is_set_while_a_curve_plays_something_else(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let places = |desk: &mut Desk<'_>| GRIPS.map(|(_, grip)| desk.cx.debug_bounds(grip));
+    desk.set(&[(STEP, 0.), (RATIO, 90.), (REPEATS, 6.), (PITCH, 2.)]);
+    desk.rest();
+    let wanted = places(&mut desk);
+    let set = desk.bench.values.clone();
+    desk.set(&[(RATIO, 80.), (REPEATS, 7.), (PITCH, 3.)]);
+    desk.rest();
+    assert_ne!(places(&mut desk), wanted);
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.set_values(7, &set, cx);
+        panels.hear(7, &desk.bench.news(), cx);
+    });
+    desk.rest();
+    assert_eq!(places(&mut desk), wanted);
+}
