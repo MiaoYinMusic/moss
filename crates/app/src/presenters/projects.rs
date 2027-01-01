@@ -489,11 +489,13 @@ impl ProjectStore {
 
     pub fn create(folder: &Path, name: &str, me: Person) -> Result<Editor, String> {
         let path = Self::destination(folder, name)?;
-        let mut editor = Editor::create(&path, me).map_err(sentence)?;
-        if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
-            editor.rename_project(name).map_err(sentence)?;
-        }
-        Ok(editor)
+        let editor = Editor::create(&path, me).map_err(sentence)?;
+        editor.finish_creation(|mut editor| {
+            if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
+                editor.rename_project(name).map_err(sentence)?;
+            }
+            Ok(editor)
+        })
     }
 }
 
@@ -656,7 +658,7 @@ pub fn start_event(
                 let editor = cx
                     .background_spawn(async move { ProjectStore::create(&folder, &name, me) })
                     .await?;
-                Session::with_editor(editor, setup)
+                editor.finish_creation(|editor| Session::with_editor(editor, setup))
             }
             StartEvent::FromTemplate {
                 template,

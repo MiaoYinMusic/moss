@@ -10,9 +10,9 @@ use moss_project_model::{
 };
 use moss_sharing::{ClockCorrection, Event};
 
-use super::{Others, Sent, SharingStatus, still_crossed_in};
+use super::{Others, PreparedJoin, Sent, SharingStatus, still_crossed_in};
 use crate::support::{Rig, until};
-use crate::{LiveEvent, Session};
+use crate::{LiveEvent, Session, SessionError};
 
 mod alternatives;
 mod apart;
@@ -28,6 +28,69 @@ fn shared() -> Rig {
         session.sharing().unsent == 0
     });
     rig
+}
+
+#[test]
+fn a_refused_invitation_write_leaves_only_existing_copies() {
+    let invitation = moss_sharing::Invite {
+        address: "relay.moss.test:8443".parse().unwrap(),
+        project: [1; 16],
+        secret: [2; 32],
+    };
+    for created in [true, false] {
+        let rig = Rig::without_project("Ben");
+        let path = rig.song();
+        let editor = Editor::create(&path, rig.profile.me().clone()).unwrap();
+        let local = path.join("local");
+        fs::remove_file(&local).unwrap();
+        fs::create_dir(&local).unwrap();
+        let kept = local.join("Keep");
+        fs::write(&kept, b"before").unwrap();
+
+        let result = PreparedJoin { editor, created }.remember(&invitation);
+        assert!(matches!(result, Err(SessionError::Io(..))));
+        if created {
+            assert_eq!(
+                path.symlink_metadata().unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        } else {
+            assert_eq!(fs::read(kept).unwrap(), b"before");
+        }
+    }
+}
+
+#[test]
+fn a_refused_join_permission_leaves_only_existing_copies() {
+    let invitation = moss_sharing::Invite {
+        address: "relay.moss.test:8443".parse().unwrap(),
+        project: [1; 16],
+        secret: [2; 32],
+    };
+    for created in [true, false] {
+        let rig = Rig::without_project("Ben");
+        let path = rig.song();
+        let editor = Editor::create(&path, rig.profile.me().clone()).unwrap();
+        let join = PreparedJoin { editor, created }
+            .remember(&invitation)
+            .unwrap();
+        let log = path.join("changes.log");
+        let before = fs::read(&log).unwrap();
+        fs::create_dir(rig.profile.folder().join("profile.new")).unwrap();
+
+        assert!(matches!(
+            Session::finish_join(join, rig.setup()),
+            Err(SessionError::Io("The profile could not be saved", _))
+        ));
+        if created {
+            assert_eq!(
+                path.symlink_metadata().unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        } else {
+            assert_eq!(fs::read(log).unwrap(), before);
+        }
+    }
 }
 
 fn on_server() -> (Rig, moss_sharing::Server, moss_sharing::test_relay::Relay) {

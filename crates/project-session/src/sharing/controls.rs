@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use moss_project_model::{ChangeId, FileHash, PersonId, ProjectFolder, TrackId};
+use moss_project_model::{ChangeId, Editor, FileHash, PersonId, ProjectFolder, TrackId};
 use moss_sharing::Address;
 
 use crate::playback_plan::Material;
@@ -209,7 +209,34 @@ pub enum Sent {
 }
 
 /// Only an explicit, checked Join can grant permission without prompting.
-pub struct PreparedJoin(moss_project_model::Editor);
+pub struct PreparedJoin {
+    pub(super) editor: Editor,
+    pub(super) created: bool,
+}
+
+impl PreparedJoin {
+    pub(super) fn remember(self, invitation: &moss_sharing::Invite) -> Result<Self, SessionError> {
+        let created = self.created;
+        let editor = self.finish(|mut editor| {
+            if let Some(folder) = editor.folder_mut() {
+                invite::remember(folder, invitation)?;
+            }
+            Ok(editor)
+        })?;
+        Ok(Self { editor, created })
+    }
+
+    fn finish<T>(
+        self,
+        finish: impl FnOnce(Editor) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        if self.created {
+            self.editor.finish_creation(finish)
+        } else {
+            finish(self.editor)
+        }
+    }
+}
 
 impl Session {
     /// The saved server awaiting a decision. The project stays offline until then.
@@ -400,7 +427,7 @@ impl Session {
         me: moss_project_model::Person,
         tls: moss_sharing::TlsOptions,
     ) -> Result<PreparedJoin, SessionError> {
-        invite::prepare_join(&invite::read(text)?, path, me, tls, false).map(PreparedJoin)
+        invite::prepare_join(&invite::read(text)?, path, me, tls, false)
     }
 
     /// Rejoin a copy selected from the session list. Run on a worker.
@@ -410,16 +437,18 @@ impl Session {
         me: moss_project_model::Person,
         tls: moss_sharing::TlsOptions,
     ) -> Result<PreparedJoin, SessionError> {
-        invite::prepare_join(invite, path, me, tls, true).map(PreparedJoin)
+        invite::prepare_join(invite, path, me, tls, true)
     }
 
     pub fn finish_join(join: PreparedJoin, setup: Setup) -> Result<Self, SessionError> {
-        if let Some(text) = join.0.folder().and_then(|f| f.local().invite.as_deref()) {
-            setup
-                .profile
-                .remember_connection(&invite::read(text)?, true)?;
-        }
-        Self::with_editor(join.0, setup)
+        join.finish(|editor| {
+            if let Some(text) = editor.folder().and_then(|f| f.local().invite.as_deref()) {
+                setup
+                    .profile
+                    .remember_connection(&invite::read(text)?, true)?;
+            }
+            Self::with_editor(editor, setup)
+        })
     }
 
     /// Another process hosts this share, including a server on loopback.

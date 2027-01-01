@@ -683,6 +683,32 @@ fn what_save_as_cannot_copy_can_be_recovered_and_stays_in_the_old_song() {
 }
 
 #[test]
+fn save_as_that_cannot_open_the_media_folder_keeps_the_original() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    player.record();
+    player.stop();
+    let mut next = after_a_cut(&player.rig, player.on_disk);
+    let original = next.song();
+    let [take] = next.interrupted_recordings() else {
+        panic!("expected one interrupted MIDI take");
+    };
+    let diary = take.path.clone();
+    let bytes = fs::read(&diary).unwrap();
+    let copy = next.folder().join("Copy.moss");
+    crate::session::REPLACE_DIR_BEFORE_OPEN_STORE.set(Some(copy.join("files")));
+
+    let error = next.save_as(&copy).unwrap_err();
+    assert!(matches!(error, SessionError::Media(_)), "{error}");
+    assert_eq!(next.core.place(), Some(original.as_path()));
+    assert_eq!(next.interrupted_recordings()[0].path, diary);
+    assert_eq!(fs::read(&diary).unwrap(), bytes);
+    assert!(!copy.exists());
+
+    next.save_as(&copy).unwrap();
+    assert_eq!(next.core.place(), Some(copy.as_path()));
+}
+
+#[test]
 fn save_as_waits_for_the_disk_and_leaves_no_copies_behind() {
     let mut player = Player::new(What::Band, How::Straight);
     player.record();

@@ -1568,6 +1568,44 @@ fn an_alternative_that_is_there_opens_also_if_the_log_cannot_say_so() {
     assert_eq!((e.alternative(), told), (ChangeId::MAIN, None));
 }
 
+#[test]
+fn save_as_confirms_the_open_alternative_before_preparing_the_copy() {
+    use crate::project_file::REFUSED;
+
+    let scratch = Scratch::new("alternative-copy-confirm");
+    let original = scratch.project();
+    let mut e = create(&original, 0);
+    let slow = e.new_alternative("Slow").unwrap();
+    let copy = original.with_file_name("Copy.moss");
+
+    // The empty media folder and the project folder are synced before the log on Unix.
+    let syncs_before_log = if cfg!(windows) {
+        0
+    } else if cfg!(target_os = "macos") {
+        2
+    } else {
+        3
+    };
+    REFUSED.set(Some(syncs_before_log + 1));
+    let refused: Result<(), FolderError> =
+        e.save_as_with(&copy, |_| panic!("the log has not been confirmed"));
+    assert_eq!(REFUSED.take(), None);
+    assert!(matches!(
+        refused,
+        Err(FolderError::Io(_, error)) if error.kind() == std::io::ErrorKind::Other
+    ));
+    assert!(!copy.exists());
+    assert_eq!(e.folder().unwrap().path(), original);
+
+    e.save_as_with(&copy, |folder| {
+        assert_eq!(folder.confirmed(), folder.log_length());
+        Ok::<_, FolderError>(())
+    })
+    .unwrap();
+    let (e, told) = reopen(e, 1);
+    assert_eq!((e.alternative(), told), (slow, None));
+}
+
 /// Renaming an alternative is a step of mine in Main, but I was not there to look at it.
 #[test]
 fn what_has_come_where_i_am_not_is_told_once() {

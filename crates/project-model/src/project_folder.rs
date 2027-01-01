@@ -44,6 +44,7 @@ const CHANGES_IN_A_GROUP: usize = 64;
 /// An open project folder. Nobody else can open it until this is dropped.
 pub struct ProjectFolder {
     path: PathBuf,
+    created: Option<project_file::FileId>,
     log: File,
     log_file_id: project_file::FileId,
     log_length: u64,
@@ -55,7 +56,7 @@ pub struct ProjectFolder {
     disk: Arc<Mutex<Disk>>,
     session: Option<u64>,
     local: Local,
-    _lock: FolderLock,
+    lock: Arc<FolderLock>,
 }
 
 /// Nobody else can lock the file before this is dropped. The system releases it even if Moss
@@ -353,6 +354,10 @@ impl FolderError {
 thread_local! {
     /// Records of this kind cannot be written, as if the disk had room only for a shorter one.
     pub(crate) static REFUSED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+    /// A backup puts a different log in place at the same time as the write fails.
+    #[cfg(unix)]
+    pub(crate) static REPLACE_LOG_ON_REFUSAL: std::cell::Cell<Option<(PathBuf, PathBuf)>> =
+        const { std::cell::Cell::new(None) };
     pub(crate) static REFUSED_LOCAL_READ: std::cell::Cell<Option<io::ErrorKind>> =
         const { std::cell::Cell::new(None) };
 }
@@ -432,20 +437,34 @@ pub(crate) struct Opened {
 
 impl ProjectFolder {
     pub(crate) fn create(path: &Path, person: PersonId) -> Result<Self, FolderError> {
-        let error = |error: io::Error| match error.kind() {
+        fs::create_dir(path).map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists => FolderError::AlreadyExists(path.to_owned()),
             _ => FolderError::Io(path.to_owned(), error),
-        };
-        fs::create_dir(path).map_err(error)?;
+        })?;
+        let created = project_file::id_at(path).ok();
+        let initialized = Self::initialize(path, person, created);
+        if initialized.is_err()
+            && created.is_some_and(|id| project_file::id_at(path).is_ok_and(|now| now == id))
+        {
+            fs::remove_dir_all(path).ok();
+        }
+        initialized
+    }
+
+    fn initialize(
+        path: &Path,
+        person: PersonId,
+        created: Option<project_file::FileId>,
+    ) -> Result<Self, FolderError> {
+        let error = |error| FolderError::Io(path.to_owned(), error);
         let lock = lock(path)?;
         fs::create_dir(path.join(FILES)).map_err(error)?;
-        let mut log = project_file::options()
+        let log = project_file::options()
             .read(true)
             .write(true)
             .create_new(true)
             .open(path.join(LOG))
             .map_err(error)?;
-        log.write_all(LOG_HEADER).map_err(error)?;
         let (disk, log_file_id) = Disk::open(path, &log).map_err(error)?;
         // Not on Windows, see `project_file::sync_folder`.
         if cfg!(unix) {
@@ -457,6 +476,7 @@ impl ProjectFolder {
         }
         let mut folder = Self {
             path: path.to_owned(),
+            created,
             log,
             log_file_id,
             disk,
@@ -465,11 +485,13 @@ impl ProjectFolder {
             held: None,
             waiting: Vec::new(),
             local: Local::new(person),
-            _lock: lock,
+            lock: Arc::new(lock),
         };
         folder
             .update_local(|local| local.sessions = 1)
             .map_err(error)?;
+        // Publish a readable log only after the rest of setup has succeeded.
+        folder.log.write_all(LOG_HEADER).map_err(error)?;
         Ok(folder)
     }
 
@@ -534,6 +556,7 @@ impl ProjectFolder {
         let (disk, log_file_id) = Disk::open(path, &log).map_err(error)?;
         let mut folder = Self {
             path: path.to_owned(),
+            created: None,
             disk,
             log,
             log_file_id,
@@ -542,7 +565,7 @@ impl ProjectFolder {
             held: None,
             waiting: Vec::new(),
             local,
-            _lock: lock,
+            lock: Arc::new(lock),
         };
         folder
             .update_local(|local| local.sessions += 1)
@@ -660,34 +683,77 @@ impl ProjectFolder {
         }
     }
 
-    /// A new folder with the same files, these changes, and no invitation. The disk has confirmed
-    /// all of it, except for the window and the inputs, which a power cut may take, and on a Mac
-    /// the name of the folder itself, see [`Self::create`].
-    pub(crate) fn copy_to<'a>(
-        &self,
+    pub(crate) fn rollback_creation(&self) -> impl FnOnce() + use<> {
+        let path = self.path.clone();
+        let created = self.created;
+        let log = self.log_file_id;
+        let lock = self.lock.clone();
+        move || {
+            let same_folder = || {
+                created.is_some_and(|id| project_file::id_at(&path).is_ok_and(|now| now == id))
+            };
+            let lock_path = path.join(LOCK);
+            if !same_folder()
+                || !project_file::id_of(&lock.0)
+                    .is_ok_and(|id| project_file::id_at(&lock_path).is_ok_and(|now| now == id))
+            {
+                return;
+            }
+            let log_path = path.join(LOG);
+            let removed = match Self::log_file_id_at(&path) {
+                Ok(id) if id == log => fs::remove_file(&log_path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                _ => return,
+            };
+            if removed.is_err_and(|error| error.kind() != io::ErrorKind::NotFound) {
+                return;
+            }
+            // The log is gone, so no other Moss can open this project. Windows needs the lock
+            // closed before removing the folder.
+            drop(lock);
+            if same_folder()
+                && log_path
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                fs::remove_dir_all(&path).ok();
+            }
+        }
+    }
+
+    /// A new folder with the same files, these changes, and no invitation. Confirm the copy before
+    /// opening its resources. For a first save, the caller confirms the log with the temporary media.
+    pub(crate) fn copy_from<'a, T, E: From<FolderError>>(
+        source: Option<&Self>,
         path: &Path,
+        person: PersonId,
         changes: impl Iterator<Item = &'a Change>,
         open: ChangeId,
-    ) -> Result<Self, FolderError> {
-        let mut copy = Self::create(path, self.local.person)?;
-        let change = |local: &mut Local| local.set_settings(self.local.settings());
-        let copied = copy_files(&self.files(), &copy.files())
-            .and_then(|()| copy.update_local(change))
-            .map_err(|error| FolderError::Io(path.to_owned(), error))
-            .and_then(|()| copy.with_changes(changes, open))
-            .and_then(|mut copy| match copy.flush() {
-                Ok(()) => Ok(copy),
-                Err(error) => Err(FolderError::Io(path.to_owned(), error)),
-            });
+        prepare: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<(Self, T), E> {
+        let error = |error| FolderError::Io(path.to_owned(), error);
+        let mut copy = Self::create(path, source.map_or(person, |from| from.local.person))?;
+        let rollback = copy.rollback_creation();
+        let copied = (|| {
+            if let Some(source) = source {
+                copy_files(&source.files(), &copy.files()).map_err(error)?;
+                copy.update_local(|local| local.set_settings(source.local.settings()))
+                    .map_err(error)?;
+            }
+            let mut copy = copy.with_changes(changes, open)?;
+            if source.is_some() {
+                copy.flush().map_err(error)?;
+            }
+            let prepared = prepare(&copy)?;
+            Ok((copy, prepared))
+        })();
         if copied.is_err() {
-            // Half a copy is of no use, and it would be in the way of the next
-            // attempt. There was nothing here before.
-            fs::remove_dir_all(path).ok();
+            rollback();
         }
         copied
     }
 
-    pub(crate) fn with_changes<'a>(
+    fn with_changes<'a>(
         mut self,
         mut changes: impl Iterator<Item = &'a Change>,
         open: ChangeId,
@@ -971,6 +1037,10 @@ impl ProjectFolder {
     fn write(&mut self, records: &[Vec<u8>]) -> io::Result<()> {
         #[cfg(test)]
         if (REFUSED.get()).is_some_and(|kind| records.iter().any(|it| it[RECORD_HEADER] == kind)) {
+            #[cfg(unix)]
+            if let Some((replacement, log)) = REPLACE_LOG_ON_REFUSAL.take() {
+                fs::rename(replacement, log).unwrap();
+            }
             return Err(io::ErrorKind::StorageFull.into());
         }
         let bytes = [self.waiting.concat(), records.concat()].concat();
@@ -1386,7 +1456,7 @@ fn a_new_project_does_not_open_the_folder_around_it() {
 fn a_closed_project_can_be_opened_while_a_program_starts() {
     let path = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
     let folder = ProjectFolder::create(&path, PersonId::generate()).unwrap();
-    let _copy = folder._lock.0.try_clone().unwrap();
+    let _copy = folder.lock.0.try_clone().unwrap();
     drop(folder);
     let again = ProjectFolder::open(&path, PersonId::generate());
     let problem = again.map(drop).err().map(|error| error.to_string());

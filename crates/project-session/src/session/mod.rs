@@ -349,11 +349,12 @@ impl Session {
     /// name.
     pub fn create(path: &Path, setup: Setup) -> Result<Self, SessionError> {
         let me = setup.profile.me().clone();
-        let mut editor = Editor::create(path, me)?;
-        if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
-            editor.rename_project(name)?;
-        }
-        Self::new(editor, setup)
+        Editor::create(path, me)?.finish_creation(|mut editor| {
+            if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
+                editor.rename_project(name)?;
+            }
+            Self::new(editor, setup)
+        })
     }
 
     /// Opens a project. The string tells the user what had to be repaired. Takes
@@ -394,8 +395,14 @@ impl Session {
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
             editor.introduce(&me)?;
         }
-        let temporary = editor.folder().is_none().then(temporary_folder);
-        let store = open_store(&editor, temporary.as_deref())?;
+        let (files, temporary) = match editor.folder() {
+            Some(folder) => (folder.files(), None),
+            None => {
+                let temporary = temporary_folder();
+                (temporary.clone(), Some(temporary))
+            }
+        };
+        let store = open_store(&files)?;
         let is_offline = setup.output == Output::Offline;
         let engine = match setup.output {
             Output::Offline => Engine::offline(Plan::default(), SAMPLE_RATE),
@@ -626,7 +633,10 @@ impl Session {
         // If this fails, a take that the disk has refused must still wait here.
         let rest = self.core.editor.last_outgoing();
         let before = self.core.place().map(Path::to_owned);
-        self.core.editor.save_as(path)?;
+        let store = self
+            .core
+            .editor
+            .save_as_with(path, |folder| open_store(&folder.files()))?;
         self.sharing.send_last(&mut self.core, rest);
         for (id, why) in not_settled {
             let why = why.trim_end_matches('.');
@@ -639,7 +649,6 @@ impl Session {
                 ),
             ));
         }
-        let store = open_store(&self.core.editor, None)?;
         if let Some(from) = before
             && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
         {
@@ -2210,11 +2219,21 @@ fn check_media_tree(folder: &Path) -> Result<(), SessionError> {
     Ok(())
 }
 
-fn open_store(editor: &Editor, temporary: Option<&Path>) -> Result<Store, SessionError> {
-    let folder = editor.folder().map(|folder| folder.files());
-    let folder = folder.or(temporary.map(Path::to_owned));
-    let folder = folder.unwrap_or_else(temporary_folder);
-    check_media_folder(&folder)?;
+#[cfg(test)]
+thread_local! {
+    /// Simulates another program replacing the destination after the project log is written.
+    pub(crate) static REPLACE_DIR_BEFORE_OPEN_STORE: std::cell::Cell<Option<PathBuf>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn open_store(folder: &Path) -> Result<Store, SessionError> {
+    #[cfg(test)]
+    if let Some(expected) = REPLACE_DIR_BEFORE_OPEN_STORE.take() {
+        assert_eq!(folder, expected.as_path());
+        std::fs::rename(folder, folder.with_file_name("moved-files")).unwrap();
+        std::fs::write(folder, b"not a folder").unwrap();
+    }
+    check_media_folder(folder)?;
     Ok(Store::open(folder)?)
 }
 

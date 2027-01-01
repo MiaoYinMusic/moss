@@ -63,6 +63,21 @@ fn a_project_is_open_only_once() {
 }
 
 #[test]
+fn a_new_project_that_cannot_open_its_media_folder_leaves_the_name_free() {
+    let rig = Rig::without_project("Anna");
+    let path = rig.song();
+    super::REPLACE_DIR_BEFORE_OPEN_STORE.set(Some(path.join("files")));
+
+    let result = Session::create(&path, rig.setup());
+    assert!(matches!(result, Err(SessionError::Media(_))));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    drop(Session::create(&path, rig.setup()).unwrap());
+}
+
+#[test]
 fn save_as_goes_on_with_the_copy() {
     let mut rig = Rig::new("Anna");
     let other = TempFolder::new("copy");

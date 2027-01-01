@@ -40,6 +40,15 @@ recording::tests::output::a_returning_output_waits_for_the_last_samples_after_st
 # - Plug-ins: all tests in crates/app/src/agents/plugins/tests.rs, and those of the process and the
 #   memory of a plug-in in crates/plugin-host/src/process.
 
+# Unix path limits for project setup.
+tests::project_folder::a_failed_folder_setup_leaves_the_name_free
+tests::project_folder::a_failed_save_as_setup_leaves_the_name_free
+
+# Rename or replace a log while Moss has it open.
+tests::project_folder::a_failed_creation_keeps_a_replacement_folder_with_the_same_log
+tests::project_folder::a_failed_introduction_leaves_a_replaced_log_in_place
+tests::project_folder::a_failed_save_as_leaves_a_replaced_log_in_place
+
 # Plug-ins: the program that looks at them.
 library::scan_process::tests::a_grandchild_holding_stdout_does_not_block_the_parent
 library::scan_process::tests::a_hanging_child_is_killed

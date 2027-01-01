@@ -543,8 +543,22 @@ impl Editor {
         let folder = ProjectFolder::create(path, me.id)?;
         let mut editor = Self::empty(me.id, session, clock);
         editor.folder = Some(folder);
-        editor.introduce(&me).map_err(FolderError::from_edit)?;
-        Ok(editor)
+        editor.finish_creation(|mut editor| {
+            editor.introduce(&me).map_err(FolderError::from_edit)?;
+            Ok(editor)
+        })
+    }
+
+    /// Finishes setting up an editor made by [`Self::create`]. On error, tries to remove the
+    /// folder this attempt created. The callback must release the editor and its files on error.
+    pub fn finish_creation<T, E>(self, finish: impl FnOnce(Self) -> Result<T, E>) -> Result<T, E> {
+        let folder = self.folder().expect("newly created project folder");
+        let rollback = folder.rollback_creation();
+        let result = finish(self);
+        if result.is_err() {
+            rollback();
+        }
+        result
     }
 
     /// Opens a project with the alternative that was open last, and locks it until the editor
@@ -963,6 +977,15 @@ impl Editor {
     /// Goes on in a new folder, with the whole history and all files. The old
     /// one stays as it is. The copy takes the new name in every alternative and is not shared.
     pub fn save_as(&mut self, path: &Path) -> Result<(), FolderError> {
+        self.save_as_with(path, |_| Ok(()))
+    }
+
+    /// Opens resources for the copy before switching to it. An error leaves the editor here.
+    pub fn save_as_with<T, E: From<FolderError>>(
+        &mut self,
+        path: &Path,
+        prepare: impl FnOnce(&ProjectFolder) -> Result<T, E>,
+    ) -> Result<T, E> {
         let failed = |error| FolderError::Io(path.to_owned(), io::Error::other(error));
         self.between_gestures().map_err(failed)?;
         let name = path.file_stem().and_then(|s| s.to_str());
@@ -973,10 +996,14 @@ impl Editor {
         let all = self.alternatives.with(&self.history.steps);
         let changes = all.map(|it| it.change).chain(&names);
         let open = self.alternatives.open;
-        let folder = match &self.folder {
-            Some(folder) => folder.copy_to(path, changes, open)?,
-            None => ProjectFolder::create(path, self.me)?.with_changes(changes, open)?,
-        };
+        let (folder, prepared) = ProjectFolder::copy_from(
+            self.folder.as_ref(),
+            path,
+            self.me,
+            changes,
+            open,
+            prepare,
+        )?;
         self.folder = Some(folder);
         let mut touched = Vec::new();
         for change in names {
@@ -985,7 +1012,7 @@ impl Editor {
         self.show(touched, false);
         self.forget_numbers();
         self.has_left_server = false;
-        Ok(())
+        Ok(prepared)
     }
 
     /// What gives a copy its name in each alternative. These are no edits, because they have to be
