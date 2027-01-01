@@ -94,15 +94,23 @@ fn scene(panel: &Entity<Panel>, cx: &VisualTestContext) -> Scene {
     })
 }
 
+fn looks() -> [homes::Look; 3] {
+    [&[][..], &[(SYNC, 0.)], &[(DUAL, 1.)]].map(|values| homes::Look {
+        values,
+        ..homes::Look::default()
+    })
+}
+
 #[gpui::test]
 fn every_number_of_the_delay_has_one_place(cx: &mut TestAppContext) {
     const TEST: &str =
         "effect_panel::family::delay::tests::every_number_of_the_delay_has_one_place";
-    let looks = [&[][..], &[(SYNC, 0.)], &[(DUAL, 1.)]].map(|values| homes::Look {
-        values,
-        ..homes::Look::default()
-    });
-    homes::every_number_has_one_home(TEST, DEVICE, &DELAY, &looks, cx);
+    homes::every_number_has_one_home(TEST, DEVICE, &DELAY, &looks(), cx);
+}
+
+#[gpui::test]
+fn nothing_of_the_delay_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(DEVICE, &DELAY, &looks(), cx);
 }
 
 /// Two controls that lie on each other cannot both be pressed, and no name leaves its place.
