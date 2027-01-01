@@ -38,6 +38,19 @@ def choose_preset(name):
             "wait-idle", "key enter", "wait-for #preset-next", "wait-idle")
 
 
+def midi_number(state, effect, name, default=None):
+    _, slot, body = state.partition(f'\n  slot "{effect}" ')
+    assert slot, state
+    knob = f'    knob "" "{name}" '
+    for line in body.splitlines()[1:]:
+        if not line.startswith("    "):
+            break
+        if line.startswith(knob):
+            return int(line[len(knob):].removesuffix(" ticks"))
+    assert default is not None, state
+    return default
+
+
 together("size 1440,928", "size 1440,928")
 (anna.folder / "riff.mid").write_bytes(chord())
 anna.do("key enter", "choose riff.mid", "key cmd-i")
@@ -129,6 +142,29 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
         changed = agree()
         curve = re.search(r'^    knob "" "Curve" (-?\d+) %$', changed.replace("−", "-"), re.MULTILINE)
         assert curve and int(curve[1]) > -35, changed
+    elif effect == "Note Repeater":
+        anna.do(*choose_preset("Dotted Echo"))
+        dotted = expect('knob "" "Repeats" 4\n')
+        anna.do("drag #repeats #repeats+60,0", "wait-idle")
+        repeated = agree()
+        assert midi_number(repeated, effect, "Repeats") > 4, repeated
+        anna.do("key cmd-z", "wait-idle")
+        assert agree() == dotted
+    elif effect == "Randomizer":
+        anna.do(*choose_preset("Piano Hands"))
+        piano = expect('knob "" "Human Timing" 12 ticks\n')
+        anna.do("drag #human-timing #human-timing+25,0", "wait-idle")
+        timed = agree()
+        assert midi_number(timed, effect, "Human Timing") > 12, timed
+        # The state omits knobs that still have their default value.
+        seed = midi_number(timed, effect, "Seed", default=1)
+        anna.do("click #die-3053", "wait-idle")
+        rolled = agree()
+        assert midi_number(rolled, effect, "Seed", default=1) != seed, rolled
+        anna.do("key cmd-z", "wait-idle")
+        assert agree() == timed
+        anna.do("key cmd-z", "wait-idle")
+        assert agree() == piano
     anna.do("move 410,158", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
     expect(f'slot "{effect}" of "everybody"')
 anna.do('drag "Chord" "Arpeggiator" 420', "wait-idle", "shot moved.png")
