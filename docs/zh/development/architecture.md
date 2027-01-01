@@ -137,7 +137,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 
 ### Moss 自带设备的窗口
 
-从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)，以及带四块的大窗口[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)。[Compressor 的窗口](../../../crates/app/src/effect_panel/dynamics/compressor.rs)是真正在用的一个。
+从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)，以及带四块的大窗口[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)。[Compressor、Limiter、Gate 和 Gain 的窗口](../../../crates/app/src/effect_panel/dynamics)是真正在用的。
 给设备写一个 `Family`，把各页支持的尺寸从大到小列出来。
 820 × 480 用 `EFFECT` 或 `PLAIN`，560 × 480 用 `NARROW` 或 `NARROW_PLAIN`。带 `PLAIN` 的尺寸有两行。
 主显示区右侧有浏览器时，用 `LARGE`（900 × 672）和 `LOW`（900 × 480）。
@@ -153,7 +153,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 在 `Alive::pictures` 中固定每张图在列表中的顺序，给出它的位置和所依赖的数值。
 单独画电平，这样电平变化时可以沿用主图。随声音变化的数字由 `Alive::words` 连同位置一起返回，打开的浏览器只隐藏被它遮住的内容。
 图画在控件下面。要在卡片里放会动的图，就在 `Alive::grounds` 里列出这张卡片，并把它的控件放进 `open_card`。
-控件显示设定值。`Alive::hear` 收到听到的数值、电平、歌曲位置、这一帧的时间，以及打开的是哪一页。自动化曲线使听到的数值与设定不同时，旋钮环上有一个白点。
+控件显示设定值。`Alive::hear` 通过 `News` 收到听到的数值、电平、歌曲位置和这一帧的时间。它还知道打开了哪一页、哪一行，选中了什么。自动化曲线使听到的数值与设定不同时，旋钮环上有一个白点。
 其余的内容由窗口通过 `News::ask` 询问：采样、效果在歌曲各处做了什么、响度、小节、Drums 的鼓垫、Sampler 的音符，或 MIDI 效果的 `MidiChain`。`Ask` 列出所有问题，没有窗口问的就不会计算。
 只属于这个窗口的内容，例如缩放或打开的是哪一行，写成它的 `Alive` 的字段。用 `Panel::own` 读取，用 `Panel::tell` 修改。按 Esc 或关闭窗口后都会保留。
 不调节数值的手势，例如画一笔或移动音区，在按下时调用 `Panel::take_hold`。写明手里拿的是什么，再给一个函数，每次移动调用一次，结束时调用一次。关闭窗口、换页或切到别的应用时保留结果。按 Esc、插槽或歌曲不在了、或者手里的内容被别人改动时放弃。

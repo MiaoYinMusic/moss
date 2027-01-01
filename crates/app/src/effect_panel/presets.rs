@@ -23,12 +23,11 @@ const NAME: Pixels = px(23.);
 const BESIDE_NAME: f32 = 129.;
 
 /// A name that is too long for its room is smaller, as long as one can still read it as the title.
-/// `whole` is how wide it is in the usual size.
-pub(super) fn name_size(whole: Pixels, room: Pixels) -> Pixels {
-    if whole <= room {
-        return NAME;
-    }
-    (NAME * (room / whole)).floor().max(px(18.))
+/// `width` measures it, because small letters stand further apart than large ones.
+pub(super) fn name_size(room: Pixels, width: impl Fn(Pixels) -> Pixels) -> Pixels {
+    let smaller = [22., 21., 20., 19., 18., 17., 16.].map(px);
+    let mut sizes = std::iter::once(NAME).chain(smaller);
+    sizes.find(|&size| width(size) <= room).unwrap_or(px(16.))
 }
 
 /// Frames inside the browser card, except for the card itself.
@@ -1445,7 +1444,7 @@ impl Panel {
         let (name, edited) = self.sound_name(&all);
         // It can come from the song of somebody else, and only a single line can be measured.
         let name = name.replace(['\n', '\r'], " ");
-        let run = gpui::TextRun {
+        let run = [gpui::TextRun {
             len: name.len(),
             font: gpui::Font {
                 weight: FontWeight::SEMIBOLD,
@@ -1455,9 +1454,11 @@ impl Panel {
             background_color: None,
             underline: None,
             strikethrough: None,
-        };
-        let whole = (w.text_system()).shape_line(name.clone().into(), NAME, &[run], None);
-        let size = name_size(whole.width, px(layout.preset_row().2 - BESIDE_NAME));
+        }];
+        let size = name_size(px(layout.preset_row().2 - BESIDE_NAME), |size| {
+            let line = name.clone().into();
+            (w.text_system().shape_line(line, size, &run, None)).width
+        });
         let on = !self.data.bypassed;
         let browsing = self.is_browsing();
         let sign = if browsing {

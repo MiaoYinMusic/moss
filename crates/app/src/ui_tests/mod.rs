@@ -10,6 +10,7 @@ mod calls;
 mod ctrl_drags;
 mod drums;
 mod dynamics;
+mod eq;
 mod favorites;
 mod fields;
 mod file_drag;

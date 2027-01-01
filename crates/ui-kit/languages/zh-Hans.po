@@ -90,6 +90,12 @@ msgctxt "attack"
 msgid "A"
 msgstr "起音"
 
+msgid "A 6 dB/oct cut has no Q"
+msgstr "斜率为 6 dB/oct 的截频没有 Q"
+
+msgid "A Tilt has no range to hear alone"
+msgstr "倾斜没有可以单独聆听的频率范围"
+
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 
@@ -155,6 +161,9 @@ msgstr "每个音从新的位置开始"
 msgid "A new, sparse rhythm from a full one"
 msgstr "从密集的节奏里得到稀疏的新节奏"
 
+msgid "A notch has no Gain"
+msgstr "陷波没有增益"
+
 msgid "A plain start for a pattern of your own"
 msgstr "从这里画自己的音型"
 
@@ -217,6 +226,9 @@ msgstr "现在有一个子轨道把声音送到堆栈之外。请检查路由，
 
 msgid "A tail that climbs in octaves"
 msgstr "一个八度一个八度往上升的尾音"
+
+msgid "A tilt has no Q"
+msgstr "倾斜没有 Q"
 
 msgid "A track has room for 8 effects. Remove one, or use another track."
 msgstr "一个轨道最多放 8 个效果。请移除一个，或使用其他轨道。"
@@ -338,6 +350,9 @@ msgstr "已添加 {address}。要共享项目，请在项目窗口中点按“�
 
 msgid "Added {address}. To use it, choose it above."
 msgstr "已添加 {address}。要使用它，请在上方选取。"
+
+msgid "After"
+msgstr "处理后"
 
 msgid "After Release"
 msgstr "释音后"
@@ -649,9 +664,6 @@ msgstr "抒情歌，以及人声后面的和弦"
 msgid "Ballads. Steps back while somebody sings"
 msgstr "抒情歌，有人唱时自动退后"
 
-msgid "Band"
-msgstr "频段"
-
 msgid "Band 1"
 msgstr "频段 1"
 
@@ -684,6 +696,9 @@ msgstr "带通 12"
 
 msgid "Band Pass 24"
 msgstr "带通 24"
+
+msgid "Band {n}"
+msgstr "频段 {n}"
 
 msgid "Bar"
 msgstr "小节"
@@ -778,6 +793,12 @@ msgstr "每小节的拍数和一拍的音符时值：7/8"
 
 msgid "Beats per minute, from 20 to 400"
 msgstr "每分钟的拍数，从 20 到 400"
+
+msgid "Before"
+msgstr "处理前"
+
+msgid "Before and After"
+msgstr "处理前后"
 
 msgid "Bell"
 msgstr "钟形"
@@ -1590,6 +1611,10 @@ msgstr "仍要关闭吗？"
 msgid "Close the other Moss server using this folder."
 msgstr "请关闭正在使用这个文件夹的另一个 Moss 服务器。"
 
+msgctxt "gate"
+msgid "Closed"
+msgstr "已关闭"
+
 msgid "Closed Hat"
 msgstr "合音踏钹"
 
@@ -1794,6 +1819,9 @@ msgstr "珊瑚色"
 
 msgid "Correct Pitch"
 msgstr "修正音高"
+
+msgid "Correlation"
+msgstr "相关性"
 
 msgid "Could not establish TLS with {host}. The local network may be blocking the connection. Check the network and server address."
 msgstr "无法与 {host} 建立 TLS 连接。本地网络可能阻止了连接。请检查网络和服务器地址。"
@@ -2423,6 +2451,10 @@ msgstr "跟随侧链闪避"
 msgid "Ducking"
 msgstr "闪避"
 
+msgctxt "gate"
+msgid "Ducking"
+msgstr "闪避中"
+
 msgid "Ducking Release"
 msgstr "闪避释音"
 
@@ -2451,6 +2483,9 @@ msgstr "旧唱片箱"
 
 msgid "Dynamics"
 msgstr "动态"
+
+msgid "Dynamics work with bells and shelves"
+msgstr "动态适用于钟形和搁架"
 
 msgid "EQ"
 msgstr "均衡器"
@@ -3041,9 +3076,6 @@ msgstr "增益"
 msgid "Gain  {db} dB"
 msgstr "增益  {db} dB"
 
-msgid "Gain / Slope"
-msgstr "增益 / 斜率"
-
 msgid "Gain tool. Drag an audio region up or down to change its volume"
 msgstr "增益工具。上下拖移音频片段来更改它的音量"
 
@@ -3082,6 +3114,9 @@ msgstr "发生器"
 msgctxt "preset"
 msgid "Gentle Top"
 msgstr "柔和上限"
+
+msgid "Gets quieter in mono"
+msgstr "合成单声道时音量会变小"
 
 msgid "Getting the last settings of the plug-ins…"
 msgstr "正在获取插件的最后设置…"
@@ -3259,6 +3294,9 @@ msgctxt "preset"
 msgid "Harp Sweep"
 msgstr "竖琴扫弦"
 
+msgid "Has no effect in Mono"
+msgstr "单声道时不起作用"
+
 msgctxt "preset"
 msgid "Hat Doubles"
 msgstr "踏钹加倍"
@@ -3373,6 +3411,9 @@ msgstr "稳住贝斯，不带杂音"
 
 msgid "Holds a whole mix together"
 msgstr "让整个混音更紧密"
+
+msgid "Holds at least 25 ms"
+msgstr "至少保持 25 毫秒"
 
 msgid "Hollow"
 msgstr "空心"
@@ -3564,6 +3605,9 @@ msgstr "更新乐器输出"
 msgid "Instrument bypassed."
 msgstr "乐器已旁通。"
 
+msgid "Integrated"
+msgstr "完整"
+
 msgid "Interface Size"
 msgstr "界面大小"
 
@@ -3597,8 +3641,14 @@ msgstr "参数值无效"
 msgid "Invalid settings"
 msgstr "设置无效"
 
+msgid "Invert L"
+msgstr "反转左声道"
+
 msgid "Invert Left"
 msgstr "反转左声道"
+
+msgid "Invert R"
+msgstr "反转右声道"
 
 msgid "Invert Right"
 msgstr "反转右声道"
@@ -3886,6 +3936,9 @@ msgstr "LFO 4"
 msgid "LFO To"
 msgstr "LFO 目标"
 
+msgid "LUFS"
+msgstr "LUFS"
+
 msgid "Lane"
 msgstr "通道"
 
@@ -4051,6 +4104,9 @@ msgstr "电平"
 
 msgid "Lime"
 msgstr "青柠色"
+
+msgid "Limiter"
+msgstr "Limiter"
 
 msgctxt "search"
 msgid "Limiter"
@@ -4450,6 +4506,9 @@ msgstr "用于测量电平的片段"
 msgid "Measurement cancelled."
 msgstr "测量已取消。"
 
+msgid "Measures from here"
+msgstr "从这里开始测量"
+
 msgid "Media file error: {error}"
 msgstr "媒体文件出错：{error}"
 
@@ -4654,6 +4713,9 @@ msgstr "调制（{value}）"
 
 msgid "Modulation Rate"
 msgstr "调制速率"
+
+msgid "Momentary"
+msgstr "瞬间"
 
 msgid "Monitor Anyway"
 msgstr "仍要监听"
@@ -5225,6 +5287,9 @@ msgstr "需要处理"
 msgid "Needs a newer Moss"
 msgstr "需要更高版本的 Moss"
 
+msgid "Needs both channels"
+msgstr "需要两个声道"
+
 msgid "Network"
 msgstr "网络"
 
@@ -5639,6 +5704,9 @@ msgctxt "month"
 msgid "November"
 msgstr "11月"
 
+msgid "Now"
+msgstr "当前"
+
 msgid "Nudge Region Position Left"
 msgstr "向左挪动片段位置"
 
@@ -5842,6 +5910,10 @@ msgid "Open"
 msgstr "打开"
 
 msgctxt "alternatives"
+msgid "Open"
+msgstr "已打开"
+
+msgctxt "gate"
 msgid "Open"
 msgstr "已打开"
 
@@ -6149,6 +6221,9 @@ msgstr "已暂停   {done} / {total} 个插件包"
 msgid "Peak"
 msgstr "峰值"
 
+msgid "Peak Change"
+msgstr "峰值变化"
+
 msgid "Pedal Hat"
 msgstr "踏板踏钹"
 
@@ -6438,6 +6513,9 @@ msgstr "推子后"
 
 msgid "Post Pan"
 msgstr "后声像"
+
+msgid "Power for {band}"
+msgstr "{band} 开关"
 
 msgid "Pre Fader"
 msgstr "推子前"
@@ -6962,6 +7040,9 @@ msgstr "报告问题…"
 msgid "Request at most 20,000 parameters at once."
 msgstr "一次最多请求 20,000 个参数。"
 
+msgid "Reset"
+msgstr "重置"
+
 msgid "Reset All"
 msgstr "全部还原"
 
@@ -7264,6 +7345,10 @@ msgctxt "amount"
 msgid "Scale"
 msgstr "缩放"
 
+msgctxt "eq"
+msgid "Scale"
+msgstr "刻度"
+
 msgid "Scale Quantize"
 msgstr "音阶量化"
 
@@ -7498,6 +7583,12 @@ msgstr "设置服务器…"
 msgid "Set Vibrato to 0"
 msgstr "将颤音设定为 0"
 
+msgid "Set a Range to use Side Chain"
+msgstr "设置范围后即可使用侧链"
+
+msgid "Set from Sound"
+msgstr "根据声音设定"
+
 msgid "Set to Original Pitch"
 msgstr "设定为原始音高"
 
@@ -7599,6 +7690,9 @@ msgstr "短促明亮的旋律"
 
 msgid "Short, clean drum loops"
 msgstr "短而干净的鼓循环"
+
+msgid "Short-Term"
+msgstr "短期"
 
 msgid "Shortens the room around drums"
 msgstr "缩短鼓周围的房间声"
@@ -7921,6 +8015,9 @@ msgstr "连接中断了（错误 {n}）"
 msgid "Solo"
 msgstr "独奏"
 
+msgid "Solo {n}"
+msgstr "独奏 {n}"
+
 msgid "Solos over a blues. Set Root"
 msgstr "布鲁斯上的独奏。请设定“根音”"
 
@@ -7963,6 +8060,9 @@ msgstr "某人"
 
 msgid "Somebody changed the Compressor while it listened. Match the loudness again."
 msgstr "有人在 Compressor 聆听时改了它的设置。请重新匹配响度。"
+
+msgid "Somebody changed the band while it listened. Set the Threshold again."
+msgstr "聆听时有人改动了这个频段。请重新设定阈值。"
 
 msgid "Somebody else has edited the song at the same moment as you, and Moss could not put both together: {error}. Check that the music is where it belongs."
 msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{error}。请检查音乐是否在正确的位置。"
@@ -9550,6 +9650,9 @@ msgctxt "preset"
 msgid "Triplet Climb"
 msgstr "三连音攀升"
 
+msgid "True Peak"
+msgstr "真实峰值"
+
 msgid "True peak {peak} dBTP."
 msgstr "真峰值 {peak} dBTP。"
 
@@ -10771,6 +10874,9 @@ msgstr "载入时崩溃（{how}）"
 msgid "cut inside a note, away from its edges"
 msgstr "请在音符内部拆分，不要太靠近边缘"
 
+msgid "dB/oct"
+msgstr "dB/oct"
+
 msgctxt "why"
 msgid "damaged message"
 msgstr "消息已损坏"
@@ -11786,6 +11892,9 @@ msgctxt "who"
 msgid "{agent}, for {who},"
 msgstr "{who} 的 {agent}"
 
+msgid "{band}, {kind}"
+msgstr "{band}，{kind}"
+
 msgid "{bpm} BPM   at  {position}"
 msgstr "{bpm} BPM  ·  位于  {position}"
 
@@ -11885,6 +11994,9 @@ msgstr "{gap}，因此其中可能有一处空白。"
 
 msgid "{gap}. Try again. If that does not help, bypass the plug-in."
 msgstr "{gap}。请再试一次。如果还不行，请将这个插件旁通。"
+
+msgid "{group} {name}"
+msgstr "{group} {name}"
 
 msgid "{input} and following"
 msgstr "从 {input} 起依次分配"
@@ -12274,6 +12386,9 @@ msgstr "{why}请再试一次。如果还不行，请将这个插件旁通。"
 
 msgid "{why}. Try again, or choose the plug-in again to start without them."
 msgstr "{why}。请再试一次，或重新选取这个插件，不用这些设置启动。"
+
+msgid "±{db} dB"
+msgstr "±{db} dB"
 
 msgctxt "quoted"
 msgid "‘{name}’"

@@ -240,6 +240,11 @@ impl Parameters {
         }
     }
 
+    pub(super) fn focus_named(&self, key: &str, w: &mut Window, cx: &mut App) {
+        let focus = self.stop_focus(key, cx);
+        self.pointer_focus(&focus, w, cx);
+    }
+
     /// Gives the keys to the knob of this number, also if it is only drawn in the next picture.
     /// Panics for an unknown parameter ID.
     pub fn give_keys(&self, id: u16, w: &mut Window, cx: &mut App) {
