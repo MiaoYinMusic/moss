@@ -251,6 +251,11 @@ pub(in crate::effect_panel) trait Alive: Any {
     fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
         Vec::new()
     }
+    /// Whether a scale waits until the hand lets go. One that answers no glides meanwhile, too, and
+    /// must not move what is in the hand.
+    fn waits(&self, _scale: &'static str, _: &Shown) -> bool {
+        true
+    }
     /// Returns the same number of pictures in the same order.
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture>;
     /// The cards that have pictures. Their faces lie below the pictures, and the controls of such
@@ -444,8 +449,10 @@ impl Live {
     /// The controls and the pictures are two views. Whichever is drawn first moves the scales and
     /// the tiles, so that a grip and the picture below it have the same one in each frame.
     pub(in crate::effect_panel) fn move_scales(&self, w: &mut Window, cx: &App) {
-        for (name, goal) in self.alive.scales(&self.shown()) {
-            self.scales.at(name, goal, self.before.is_some(), w, cx);
+        let shown = self.shown();
+        for (name, goal) in self.alive.scales(&shown) {
+            let waits = self.before.is_some() && self.alive.waits(name, &shown);
+            self.scales.at(name, goal, waits, w, cx);
         }
         if self.tiles().is_some() {
             self.change.go(self.open.part, w, cx);
