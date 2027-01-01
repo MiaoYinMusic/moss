@@ -3,8 +3,8 @@
 use super::keys_between;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, MidiEffect, PersonId, Slot,
-    SlotId, TrackId, TrackKind, Value,
+    Automated, ChangeId, ChangeKind, Device, EditError, Editor, Field, FileHash, MidiEffect,
+    PersonId, Slot, SlotId, TrackId, TrackKind, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -437,6 +437,13 @@ impl Editor {
             editor.put(slot, Field::BYPASSED, bypassed);
             Ok(())
         })
+    }
+
+    /// The last write to the slot's state, including undo and redo.
+    pub fn slot_state_revision(&self, slot: SlotId) -> Option<ChangeId> {
+        self.document
+            .entry(slot.0, Field::STATE)
+            .map(|entry| entry.stamp)
     }
 
     /// The settings have changed and are now in the file `state`. Call it only

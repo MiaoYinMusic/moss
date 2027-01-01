@@ -4,7 +4,9 @@
 use super::Client;
 use crate::presenters::together::Together;
 use crate::project_window::people_panel::QUIETEST_DB;
-use moss_actions::{ActionRunner, Outcome, Pointing, Position, Problem, Request, Undo, position};
+use moss_actions::{
+    ActionRunner, Outcome, Pointing, Position, Problem, Request, Undo, Waiting, position,
+};
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::{
     Audition, CallStatus, FollowState, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PersonState,
@@ -18,12 +20,24 @@ use std::num::NonZeroUsize;
 const NAMES: usize = 30;
 
 impl Client {
+    #[cfg(test)]
     pub(super) fn execute(
         &mut self,
         s: &mut Session,
         p: &Pointing,
         tool: &str,
         args: &Value,
+    ) -> Result<Value, Problem> {
+        self.execute_waiting(s, p, tool, args, &mut Waiting::default())
+    }
+
+    pub(super) fn execute_waiting(
+        &mut self,
+        s: &mut Session,
+        p: &Pointing,
+        tool: &str,
+        args: &Value,
+        waiting: &mut Waiting,
     ) -> Result<Value, Problem> {
         if tool == "job" && args == &json!({}) {
             return Err(self.desk.choose_job(s));
@@ -82,7 +96,7 @@ impl Client {
                     self.desk
                         .set_microphone_denied(denied.then_some(macos::MICROPHONE_DENIED));
                 }
-                match self.desk.perform(s, p, &req)? {
+                match self.desk.perform_waiting(s, p, &req, waiting)? {
                     Outcome::Done(result) => Ok(result),
                     Outcome::NotYet(why) => Err(Problem {
                         is_early: true,

@@ -3,7 +3,7 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_model::{Automated, TICKS_PER_QUARTER as BEAT};
+use moss_project_model::{Automated, FlexPoint, TICKS_PER_QUARTER as BEAT};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -54,9 +54,12 @@ fn click_file(r: &Rig, name: &str, hits: &[usize]) -> std::path::PathBuf {
     path
 }
 fn audio() -> (ActionRunner, Rig) {
-    let mut r = Rig::new("Anna");
+    let r = Rig::new("Anna");
     let path = click_file(&r, "Hits.wav", &[360, 30500, 61500, 98600]);
-    r.import_audio(&path, None, 0).unwrap();
+    analyzed_audio(r, &path)
+}
+fn analyzed_audio(mut r: Rig, path: &std::path::Path) -> (ActionRunner, Rig) {
+    r.import_audio(path, None, 0).unwrap();
     r.until("analysis", |s| {
         s.project().clips().any(|c| {
             s.analysis(s.project().recording(c.source).unwrap().file)
@@ -66,6 +69,26 @@ fn audio() -> (ActionRunner, Rig) {
     let mut d = ActionRunner::new("Agent");
     d.look(&r, &Pointing::default());
     (d, r)
+}
+fn many_hits() -> (ActionRunner, Rig, Vec<i64>) {
+    let r = Rig::new("Anna");
+    let spacing = 4_800i64;
+    let frames: Vec<_> = (1..=101).map(|hit| hit * spacing).collect();
+    let mut samples = vec![0.0f32; 102 * spacing as usize];
+    for &frame in &frames {
+        samples[frame as usize] = 0.8;
+    }
+    let path = r.folder().join("Many Hits.wav");
+    moss_media_files::write_wav(
+        &path,
+        &samples,
+        48_000.,
+        1,
+        moss_project_session::Format::Float32,
+    )
+    .unwrap();
+    let (d, r) = analyzed_audio(r, &path);
+    (d, r, frames)
 }
 /// Parallel recordings of one pass, as one import of several files.
 fn microphones(hits: &[&[usize]]) -> (ActionRunner, Rig) {
@@ -274,6 +297,77 @@ fn flex_hit_keeps_neighbours_and_can_be_moved_or_deleted_by_frame() {
         &["r1"],
     );
 }
+
+#[test]
+fn flex_hit_pages_continue_without_markers() {
+    let (mut d, mut r, frames) = many_hits();
+    let first = d
+        .read(
+            &mut r,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1"}),
+        )
+        .unwrap();
+    assert_eq!(first["items"], json!([]));
+    assert_eq!(first["hits"].as_array().unwrap().len(), 100);
+    assert_eq!(first["more"], 0);
+    assert_eq!(first["more_hits"], 1);
+    assert_eq!(first["skip"], 100);
+
+    let last = d
+        .read(
+            &mut r,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1","skip":first["skip"]}),
+        )
+        .unwrap();
+    assert_eq!(last["items"], json!([]));
+    assert_eq!(last["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(last["hits"][0]["hit"], 101);
+    assert_eq!(last["hits"][0]["frame"], frames[100]);
+    assert_eq!(last["more"], 0);
+    assert_eq!(last["more_hits"], 0);
+    assert!(last.get("skip").is_none());
+}
+
+#[test]
+fn flex_shares_the_offset_when_either_list_ends() {
+    let (mut d, mut r, frames) = many_hits();
+    let clip = r.project().clips().next().unwrap().id;
+    let points: Vec<_> = std::iter::once(0)
+        .chain(frames.iter().copied())
+        .map(|frame| FlexPoint::new(frame, frame))
+        .collect();
+    r.edit(|e| e.flex(clip, &points, "Add Flex Markers"))
+        .unwrap();
+
+    let q = json!({"kind":"flex","region":"r1"});
+    let first = d.read(&mut r, &Pointing::default(), q.clone()).unwrap();
+    assert_eq!(first["more"], 2);
+    assert_eq!(first["more_hits"], 1);
+    assert_eq!(first["skip"], 100);
+
+    let markers = d
+        .read(
+            &mut r,
+            &Pointing::default(),
+            json!({"kind":"flex","region":"r1","skip":1}),
+        )
+        .unwrap();
+    assert_eq!(markers["hits"].as_array().unwrap().len(), 100);
+    assert_eq!(markers["more"], 1);
+    assert_eq!(markers["more_hits"], 0);
+    assert_eq!(markers["skip"], 101);
+
+    r.edit(|e| e.delete_flex_markers(clip, &[0, frames[0]]))
+        .unwrap();
+    let hits = d.read(&mut r, &Pointing::default(), q).unwrap();
+    assert_eq!(hits["items"].as_array().unwrap().len(), 100);
+    assert_eq!(hits["more"], 0);
+    assert_eq!(hits["more_hits"], 1);
+    assert_eq!(hits["skip"], 100);
+}
+
 #[test]
 fn cut_join_and_shorten_only_selected_pitches() {
     let (mut d, mut r) = keys();

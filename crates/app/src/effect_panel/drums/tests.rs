@@ -485,6 +485,47 @@ fn only_what_has_changed_is_made_again(cx: &mut TestAppContext) {
     assert_eq!(times(cx), expected);
 }
 
+/// A picture is made again only when its numbers change, so they have to have all that is in it.
+#[gpui::test]
+fn what_one_turns_is_drawn_again(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, LARGE);
+    let panel = panel(cx, &panels);
+    let start = new_kit();
+    let mut draw = |values: &BTreeMap<u16, f64>| {
+        set(cx, &panels, values);
+        paint(cx);
+        cx.read(|cx| {
+            let panel = panel.read(cx);
+            let (beat, shown) = (panel.own::<Beat>(cx), &panel.family.as_ref().unwrap().1);
+            let shown = shown.read(cx).shown();
+            let tile = |part| beat.part(&shown, part, (0., 0., 200., 40.), false);
+            let pictures = beat.pictures(&shown, LARGE).into_iter();
+            let drawn = pictures.chain((0..4).map(tile)).map(|picture| {
+                let shapes = (picture.draw)(family::live::bounds(picture.at));
+                (picture.of, format!("{shapes:?}"))
+            });
+            drawn.collect::<Vec<_>>()
+        })
+    };
+    let all = Instrument::Drums.parameters().iter();
+    let of_pad = knobs_of_pad(0);
+    for p in all.filter(|p| p.id >= 2180 || of_pad.contains(&p.id)) {
+        // Each time the same strike before it.
+        let before = draw(&start);
+        let far = if start[&p.id] < p.from_unit(0.6) {
+            0.9
+        } else {
+            0.2
+        };
+        let mut turned = start.clone();
+        turned.insert(p.id, p.from_unit(far));
+        for (n, (old, new)) in before.iter().zip(draw(&turned)).enumerate() {
+            let is_same = old.1 == new.1;
+            assert!(is_same || old.0 != new.0, "{} and picture {n}", p.name);
+        }
+    }
+}
+
 pub(super) fn press(cx: &mut VisualTestContext, at: Pos) {
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     paint(cx);

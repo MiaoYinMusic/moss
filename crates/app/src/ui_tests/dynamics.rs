@@ -108,29 +108,40 @@ fn match_loudness_needs_a_song_that_plays(cx: &mut TestAppContext) {
     assert_eq!((knobs(&mut r, slot), steps(&mut r)), (before, history));
 }
 
-/// The number would be for other knobs than those that one hears.
+/// The number would be for other knobs than those that one hears. Who has chosen the preset knows
+/// that, and needs no reason.
 #[gpui::test]
-fn a_tried_preset_ends_match_loudness_without_a_word(cx: &mut TestAppContext) {
+fn another_preset_ends_match_loudness_without_a_word(cx: &mut TestAppContext) {
+    use crate::effect_panel::PanelEvent;
     let mut r = Rig::new(cx);
     let slot = compressed(&mut r);
-    let (before, history) = (knobs(&mut r, slot), steps(&mut r));
-    play(&mut r);
-    r.click_and_draw("match");
-    hear(&mut r, 20);
-    assert!(r.is_shown("listening"));
-    let preset = Face::Fx(Effect::Compressor).presets()[1].clone();
+    let preset = Box::new(Face::Fx(Effect::Compressor).presets()[1].clone());
     let panels = r.shell(|s| s.effects.panels.clone());
-    panels.update(r.cx, |_, cx| {
-        cx.emit(crate::effect_panel::PanelEvent::TryPreset {
-            slot: slot.raw(),
-            preset: Some(Box::new(preset)),
-        });
-    });
-    hear(&mut r, 1);
-    assert!(!r.is_shown("listening"));
-    hear(&mut r, 40);
-    assert!(!r.is_shown("listening"));
-    assert_eq!((knobs(&mut r, slot), steps(&mut r)), (before, history));
+    let slot_id = slot.raw();
+    let loads = PanelEvent::LoadPreset {
+        slot: slot_id,
+        preset: preset.clone(),
+    };
+    let tries = PanelEvent::TryPreset {
+        slot: slot_id,
+        preset: Some(preset),
+    };
+    for (event, steps_of_it) in [(loads, 1), (tries, 0)] {
+        let (before, history) = (knobs(&mut r, slot), steps(&mut r));
+        play(&mut r);
+        r.click_and_draw("match");
+        hear(&mut r, 20);
+        assert!(r.is_shown("listening"));
+        panels.update(r.cx, |_, cx| cx.emit(event));
+        hear(&mut r, 1);
+        assert!(!r.is_shown("listening"));
+        let now = knobs(&mut r, slot);
+        assert_eq!(now == before, steps_of_it == 0);
+        hear(&mut r, 40);
+        assert!(!r.is_shown("listening"));
+        let history = history + steps_of_it;
+        assert_eq!((knobs(&mut r, slot), steps(&mut r)), (now, history));
+    }
 }
 
 #[gpui::test]

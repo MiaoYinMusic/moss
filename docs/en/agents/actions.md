@@ -40,7 +40,7 @@ Use a fresh ID to rerun a failed or cancelled job. Moss doesn’t reserve an ID 
 
 Use list numbers for notes, takes, comps, transients and Flex Pitch notes. Each number refers to the item this connection last saw in a `read` or `do` reply. The selected notes in `look` count too. It still refers to that item after someone inserts or deletes others. Moss combines pages as you read them.
 
-If you haven’t read that list for a region, Moss uses the order at the start of the request. Earlier actions in the request can’t shift later numbers. If an item is gone, Moss rejects the request and names the person who deleted it if that information is available. It accepts an unseen number only if every item you saw is still in place. Otherwise, read the list again.
+If you haven’t read that list for a region, Moss uses the order at the start of the request. Earlier actions in the request can’t shift later numbers. If an item is gone, Moss rejects the request and names the person who deleted it if that information is available. It accepts an unseen number only if every item you saw is still in place. Otherwise, read the list again. If a request has to wait, for example for the length of an audio file, and its numbers get another meaning meanwhile, Moss rejects it.
 
 If two reads disagree on the numbering, the new numbers replace the old ones. Each connection remembers up to 50,000 entries. Moss forgets the least recently used lists first. Read those lists again. After reconnecting under the same agent name, reread any lists the earlier connection used. Short IDs still work while the project stays open. When the person opens [another alternative](mcp.md#when-the-person-opens-another-alternative), the numbers no longer count, but short IDs do.
 

@@ -128,6 +128,8 @@ const ROOM: usize = 2 * VOICES;
 /// How long that takes, in seconds.
 const REPLACED: f64 = 0.005;
 const CHOKED: f64 = 0.003;
+/// The age of a hit in seconds after which nobody can hear it any more.
+const LONG_AGO: f32 = 3600.;
 
 struct Player {
     rate: f64,
@@ -309,6 +311,17 @@ impl AudioProcessor for Player {
         self.voices.clear();
         self.kit.sleep();
         self.started = 0;
+        // Nobody may ask for a block after this, so a window hears it now.
+        self.view = View {
+            hits: self.view.hits,
+            velocities: self.view.velocities,
+            ages: [LONG_AGO; PADS.len()],
+            room: self.kit.room().open(),
+            ..View::default()
+        };
+        if self.watched > 0 {
+            self.shared.shown.write(&self.view);
+        }
     }
 
     fn reset(&mut self) {}

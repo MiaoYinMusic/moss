@@ -102,6 +102,28 @@ fn a_tail_brings_no_crests_of_its_own() {
     }
 }
 
+/// It rings already when somebody looks at the window again, and nothing comes in.
+#[test]
+fn a_tail_from_before_one_looked_is_no_crest() {
+    let mut bench = sending(&[(DECAY, 8.)]);
+    let mut sounding = bench.begin();
+    // Nobody asks for more than a second, in which a sound comes.
+    for n in 0..60 {
+        bench.play(|i| {
+            if n > 50 {
+                0.5 * noise(n * FRAMES + i)
+            } else {
+                0.
+            }
+        });
+    }
+    for _ in 0..10 {
+        bench.hear(&mut sounding, silence);
+    }
+    assert!(sounding.level.db().unwrap() > -40., "one hears it");
+    assert_eq!(seen(&sounding).len(), 0);
+}
+
 #[test]
 fn each_hit_of_four_has_a_crest_of_its_own() {
     let mut bench = sending(&[(DECAY, 2.5)]);

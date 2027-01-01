@@ -2246,6 +2246,190 @@ fn the_room_has_one_cycle() {
     assert_eq!(b.transport().active_cycle(), Some((BAR, 2 * BAR)));
 }
 
+fn record_in_the_rooms_cycle(own_cycle: Option<(i64, i64)>, on: bool) -> (Rig, Rig, TrackId) {
+    let (mut a, mut b) = together();
+    let (track, slot) = b.add_instrument("Keys");
+    b.until("Ben's instrument is ready", |b| {
+        b.slot_state(slot).status == SlotStatus::Ready
+    });
+    b.arm_track(track, true);
+    agree(&mut a, &mut b);
+
+    b.set_cycle(own_cycle, on);
+    a.set_cycle(Some((BAR, 2 * BAR)), true);
+    a.follow(true);
+    b.follow(true);
+    a.play();
+    until([&mut a, &mut b], "Ben plays in Anna's cycle", |[a, b]| {
+        is_in(b)
+            && b.follow_state().leader == Some(a.editor().me())
+            && person(b, "Anna").is_playing
+            && b.transport().playing
+            && b.transport().active_cycle() == Some((BAR, 2 * BAR))
+            && b.playhead() > BAR as f64
+            && b.playhead() < (2 * BAR) as f64
+    });
+    b.record().unwrap();
+    assert!(b.transport().recording && b.follow_state().comes_back && !is_in(&b));
+    assert_eq!(b.transport().active_cycle(), a.transport().active_cycle());
+    (a, b, track)
+}
+
+fn play_a_recorded_note(b: &mut Rig) {
+    let send = |b: &Rig, message| {
+        b.keyboards.inject(MidiEvent {
+            source: 1,
+            host_time: b.host_time(),
+            channel: 0,
+            message,
+        });
+    };
+    send(
+        b,
+        Message::NoteOn {
+            key: 60,
+            velocity: 100,
+        },
+    );
+    b.play_for(Duration::from_millis(100));
+    send(
+        b,
+        Message::NoteOff {
+            key: 60,
+            velocity: 0,
+        },
+    );
+    b.play_for(TICK);
+}
+
+#[test]
+fn a_recording_uses_the_rooms_cycle_and_alone_brings_back_the_recorders_cycle() {
+    let locators = Some((10 * BAR, 11 * BAR));
+    for (cycle, on) in [(locators, true), (locators, false), (None, false)] {
+        let (mut a, mut b, track) = record_in_the_rooms_cycle(cycle, on);
+        let pass = b.recording()[0].pass;
+        for _ in 0..12 {
+            b.play_for(Duration::from_millis(250));
+            if b.recording()[0].pass > pass {
+                break;
+            }
+        }
+        assert!(
+            b.recording()[0].pass > pass,
+            "Ben records another cycle pass"
+        );
+        play_a_recorded_note(&mut b);
+        b.record().unwrap();
+        assert!(!b.transport().recording && b.transport().playing);
+
+        let notes = b.project().performance(track).notes;
+        assert_eq!(notes.len(), 1);
+        let note = &notes[0];
+        assert_eq!(note.key, 60);
+        assert!((BAR..2 * BAR).contains(&note.start));
+        assert!(note.end <= 2 * BAR);
+
+        until([&mut a, &mut b], "Ben follows Anna again", |[a, b]| {
+            is_in(b)
+                && !b.follow_state().waits
+                && b.follow_state().leader == Some(a.editor().me())
+                && a.transport().playing
+        });
+        assert_eq!(b.transport().active_cycle(), Some((BAR, 2 * BAR)));
+        b.follow(false);
+        assert_eq!(
+            (b.transport().cycle, b.transport().cycle_is_on),
+            (cycle, on)
+        );
+    }
+}
+
+#[test]
+fn alone_during_a_recording_brings_back_the_personal_cycle_when_it_ends() {
+    let own = Some((10 * BAR, 11 * BAR));
+    for cancel in [false, true] {
+        let (mut a, mut b, track) = record_in_the_rooms_cycle(own, false);
+        until([&mut a, &mut b], "Anna sees Ben recording", |[a, _]| {
+            person(a, "Ben").recording == Some(track)
+        });
+        b.follow(false);
+        b.tick();
+        assert!(!b.follow_state().comes_back);
+        assert_eq!(b.transport().active_cycle(), Some((BAR, 2 * BAR)));
+        play_a_recorded_note(&mut b);
+        if cancel {
+            b.cancel_recording();
+        } else {
+            b.record().unwrap();
+        }
+        assert_eq!(
+            (b.transport().cycle, b.transport().cycle_is_on),
+            (own, false)
+        );
+        until([&mut a, &mut b], "Anna sees the recording end", |[a, _]| {
+            person(a, "Ben").recording.is_none()
+        });
+        assert!(!is_in(&b) && !b.follow_state().comes_back);
+        assert_eq!(b.transport().playing, !cancel);
+        assert_eq!(b.project().performance(track).notes.is_empty(), cancel);
+        assert_eq!(
+            (b.transport().cycle, b.transport().cycle_is_on),
+            (own, false)
+        );
+        assert_eq!(a.transport().active_cycle(), Some((BAR, 2 * BAR)));
+        assert!(a.transport().playing);
+    }
+}
+
+#[test]
+fn a_cycle_changed_during_recording_is_kept_for_alone() {
+    let (_a, mut b, _) = record_in_the_rooms_cycle(Some((10 * BAR, 11 * BAR)), true);
+    let cycle = Some((3 * BAR, 4 * BAR));
+    b.follow(false);
+    b.set_cycle(cycle, false);
+    b.record().unwrap();
+    b.tick();
+    assert!(!is_in(&b) && !b.follow_state().comes_back);
+    assert_eq!(
+        (b.transport().cycle, b.transport().cycle_is_on),
+        (cycle, false)
+    );
+}
+
+#[test]
+fn stopping_sharing_leaves_the_rooms_cycle_on_until_the_take_ends() {
+    let own = Some((10 * BAR, 11 * BAR));
+    let (_a, mut b, _) = record_in_the_rooms_cycle(own, false);
+    b.stop_sharing().unwrap();
+    assert!(b.transport().recording);
+    assert_eq!(b.transport().active_cycle(), Some((BAR, 2 * BAR)));
+
+    b.cancel_recording();
+    assert_eq!(
+        (b.transport().cycle, b.transport().cycle_is_on),
+        (own, false)
+    );
+}
+
+#[test]
+fn alone_brings_back_the_personal_cycle_while_returning_to_a_quiet_room() {
+    let own = Some((10 * BAR, 11 * BAR));
+    let (mut a, mut b, _) = record_in_the_rooms_cycle(own, true);
+    a.stop();
+    until([&mut a, &mut b], "Ben sees that Anna stopped", |[_, b]| {
+        let anna = person(b, "Anna");
+        anna.is_following && !anna.is_playing
+    });
+    b.record().unwrap();
+    b.tick();
+    assert!(!is_in(&b) && b.follow_state().comes_back && b.transport().playing);
+    assert_eq!(b.transport().active_cycle(), Some((BAR, 2 * BAR)));
+
+    b.follow(false);
+    assert!(!is_in(&b) && !b.follow_state().comes_back);
+    assert_eq!(b.transport().active_cycle(), own);
+}
+
 #[test]
 fn another_tempo_does_not_separate_them() {
     let (mut a, mut b) = together();
@@ -3341,9 +3525,18 @@ fn a_choice_during_a_recording_counts_afterwards() {
     agree(&mut a, &mut b);
     a.select_track(Some(track));
     let press = |a: &mut Rig, b: &mut Rig| {
+        // Otherwise a press of hers that he hears only now could bring him in instead.
+        until([&mut *a, &mut *b], "Ben sees her recording", |[_, b]| {
+            person(b, "Anna").recording.is_some()
+        });
         b.follow(false);
+        until([&mut *a, &mut *b], "Anna sees him leave", |[a, _]| {
+            !person(a, "Ben").is_following
+        });
         b.follow(true);
-        pass_time([a, b]);
+        until([a, b], "Anna has heard of his press", |[a, _]| {
+            person(a, "Ben").is_following
+        });
     };
     let choose = |a: &mut Rig, on| {
         a.follow(on);
@@ -3351,7 +3544,7 @@ fn a_choice_during_a_recording_counts_afterwards() {
         assert_eq!(a.follow_state().comes_back, on);
     };
     a.follow(true);
-    pass_time([&mut a, &mut b]);
+    until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
 
     // She was in before, so nobody brings her in.
     a.record().unwrap();

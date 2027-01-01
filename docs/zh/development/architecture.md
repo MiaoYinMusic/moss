@@ -105,7 +105,7 @@ Editor ── 一个手势 ──► Change ──► Document ──► Project
 - 循环跳回、自动插入的切换和节拍器都在音频线程里算到具体的采样。`Engine::offline` 不用声卡就能运行同一段代码，测试用它检查每一下节拍的位置。
 - 界面上的播放头由音频时钟驱动：回调写入位置和时间戳，界面按时间戳插值，并扣除输出延迟。
 
-试用预置也通过 `Editor::preview`。`Session::slot_heard` 把试用后的设置提供给本机播放和面板。播放时，手动调整和自动化仍然优先。保存乐曲、共享和智能体操作都使用乐曲中的插槽。用户打开并轨或音频导出对话框，或冻结轨道时，窗口会先保留试用中的预置。保留预置时，会以一次普通编辑载入它。
+试用预置也通过 `Editor::preview`。`Session::slot_heard` 把试用后的设置提供给本机播放和面板。播放时，手动调整和自动化仍然优先。保存乐曲、共享和智能体操作都使用乐曲中的插槽。用户打开并轨、音频导出或模板对话框，或冻结轨道时，窗口会先保留试用中的预置。关闭乐曲时也会保留，如果磁盘拒绝写入，会告诉用户。保留预置时，会以一次普通编辑载入它。
 
 ## 窗口
 
@@ -118,7 +118,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
         └ 混音器、检查器、钢琴卷帘、音频编辑器、项目音频、成员、历史记录、共享……（只认识自己的数据）
 ```
 
-- **`application`** 同时只打开一个项目。换项目时先关旧的，再开新的，因为键盘、声卡和文件夹的锁一次只能归一个。启动时指定的项目、“文件”菜单、访达里双击都走 `application::perform`。启动时没有指定项目，就由 `projects::startup` 打开上次的项目或启动窗口。
+- **`application`** 同时只运行一个项目会话。通过“文件 → 打开”切换项目时，Moss 先加载并锁定选中的项目文件夹，再关闭当前会话。旧会话释放键盘和音频设备后，新会话才开始。启动时指定的项目、“文件”菜单、访达里双击都走 `application::perform`。启动时没有指定项目，就由 `projects::startup` 打开上次的项目或启动窗口。
 
   会失败的事先检查，免得白白关掉手上的项目。键盘要在任何插件之前打开，见 `midi-input`。退出 Moss 时不运行 Rust 的析构函数（`Drop`），收尾工作必须从 `on_app_quit` 里调用。
 - **`ProjectWindow::tick`** 每 10 ms 调用 `Session::tick`，它返回的 `Changed` 说明什么变了，presenters 只更新受影响的视图。
@@ -228,7 +228,7 @@ cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 10
 
 音频线程不参与[测量分析](rendering.md#并轨导出和测量)。接口和已知限制见[操作说明](../agents/actions.md)。
 
-`ActionRunner::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。
+`ActionRunner::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。重发要用 `perform_waiting`：它记住请求开始时的列表编号，重试不会改到别的音符。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。
 
 并轨、导入、采样文件导入、切片到 Sampler、在采样里查找、正常化、导出和测量各自单独发。`flatten_takes` 带 `merge:true` 时和 `join_regions` 需要新录音时也单独发。接合有自己的队列。`Session::join_progress` 给出进度，`take_finished_job` 返回的结果类型与并轨相同。
 

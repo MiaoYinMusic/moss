@@ -174,6 +174,7 @@ impl ActionRunner {
                 frames,
                 names: &mut names,
                 known: &self.numbers,
+                sent_with: None,
                 numbers: &mut Default::default(),
                 catalog: &Default::default(),
                 presets: &presets,

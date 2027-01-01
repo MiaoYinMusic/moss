@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project, TrackId,
+    Agent, ChangeId, ChangeKind, ClipId, EditError, HistoryEntry, LeftOut, NewNote, Project,
+    TrackId, TrackKind,
 };
 use moss_project_session::Session;
 use schemars::JsonSchema;
@@ -105,9 +106,14 @@ pub enum Outcome {
     /// Renders include a "job" for [`ActionRunner::job`].
     Done(Value),
     /// Something is still being loaded or looked at. Nothing has changed. Call
-    /// [`ActionRunner::perform`] again with the same request after the next ticks.
+    /// [`ActionRunner::perform_waiting`] with the same request after the next ticks.
     NotYet(String),
 }
+
+/// One for each request that may have to wait. The connection can read a list again
+/// meanwhile, and whoever sent the request did not know the new numbers.
+#[derive(Default)]
+pub struct Waiting(Option<ListNumbers>);
 
 /// Which step to take back. A number stands for a whole step.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
@@ -416,6 +422,31 @@ impl ActionRunner {
         pointing: &Pointing,
         request: &Request,
     ) -> Result<Outcome, Problem> {
+        self.perform_waiting(session, pointing, request, &mut Waiting::default())
+    }
+
+    /// Like [`Self::perform`], again and again until the request does not have to wait.
+    pub fn perform_waiting(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        request: &Request,
+        waiting: &mut Waiting,
+    ) -> Result<Outcome, Problem> {
+        let outcome = self.attempt(session, pointing, request, waiting.0.as_ref());
+        if matches!(outcome, Ok(Outcome::NotYet(_))) {
+            waiting.0.get_or_insert_with(|| self.numbers.clone());
+        }
+        outcome
+    }
+
+    fn attempt(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        request: &Request,
+        sent_with: Option<&ListNumbers>,
+    ) -> Result<Outcome, Problem> {
         if let Some(answer) = self.repeated(session, request)? {
             return Ok(Outcome::Done(with_sharing(session, answer)));
         }
@@ -542,6 +573,7 @@ impl ActionRunner {
                         editor,
                         names: &mut names,
                         known: &self.numbers,
+                        sent_with,
                         numbers: &mut numbers,
                         pointing,
                         hits,
@@ -1095,15 +1127,36 @@ fn check_alias(names: &ShortIds, alias: &str, i: usize) -> Result<(), Problem> {
     Ok(())
 }
 
-fn changed_notes(
-    before: &moss_project_model::Project,
-    after: &moss_project_model::Project,
-) -> Option<moss_project_model::ClipId> {
+fn changed_notes(before: &Project, after: &Project) -> Option<ClipId> {
+    let mut used_sources = None;
     before
         .clips()
+        .filter(|c| c.kind == TrackKind::Instrument)
         .find(|c| {
-            c.kind == moss_project_model::TrackKind::Instrument
-                && before.notes(c.source) != after.notes(c.source)
+            // A removed region can still have edits to its old source.
+            let source = after.clip(c.id).map_or(c.source, |clip| clip.source);
+            let old = before.notes(c.source);
+            let new = after.notes(source);
+            if c.source == source {
+                return old != new;
+            }
+            if !old
+                .iter()
+                .map(NewNote::from)
+                .eq(new.iter().map(NewNote::from))
+            {
+                return true;
+            }
+            // An alias made in the same request can still play the old source.
+            old != after.notes(c.source)
+                && used_sources
+                    .get_or_insert_with(|| {
+                        after
+                            .clips()
+                            .map(|clip| clip.source)
+                            .collect::<BTreeSet<_>>()
+                    })
+                    .contains(&c.source)
         })
         .map(|c| c.id)
 }

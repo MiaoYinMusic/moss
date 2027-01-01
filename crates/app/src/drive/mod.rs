@@ -256,8 +256,7 @@ fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
 /// `Window::resize`, which a hidden window does not notice by itself. Before each step of the clock,
 /// so that no command that waits at all sees a window with the scale or the size from before.
 fn scale(cx: &mut HeadlessAppContext) {
-    let (handles, factor) = cx.update(|cx| (cx.windows(), interface_size::of(cx).factor()));
-    let wanted = SCALE * factor;
+    let (handles, wanted) = cx.update(|cx| (cx.windows(), wanted_scale(cx)));
     for handle in handles {
         let now = cx.update_window(handle, |_, window, _| window.scale_factor());
         if now.is_ok_and(|now| now != wanted) {
@@ -269,6 +268,18 @@ fn scale(cx: &mut HeadlessAppContext) {
             }
         });
     }
+}
+
+/// Of the pictures of a hidden window.
+fn wanted_scale(cx: &App) -> f32 {
+    SCALE * interface_size::of(cx).factor()
+}
+
+/// Whether [`scale`] has something to do in this window.
+fn is_behind(window: &Window, cx: &App) -> bool {
+    cx.has_global::<Hidden>()
+        && (window.scale_factor() != wanted_scale(cx)
+            || window.bounds().size != window.viewport_size())
 }
 
 /// A visible script follows the clock of the real output.
@@ -1052,13 +1063,18 @@ impl Driver {
                     }
                     fs::write(path, dump(&controls))?
                 }
-                _ => self.update(cx, |w, cx| {
-                    draw(w, cx);
-                    let mut image = w.render_to_image()?;
-                    arrow(&mut image, self.pointer, w.scale_factor());
-                    image.save(path)?;
-                    Ok::<_, anyhow::Error>(())
-                })??,
+                _ => {
+                    if self.update(cx, |w, cx| is_behind(w, cx))? {
+                        pause(FRAME, cx).await;
+                    }
+                    self.update(cx, |w, cx| {
+                        draw(w, cx);
+                        let mut image = w.render_to_image()?;
+                        arrow(&mut image, self.pointer, w.scale_factor());
+                        image.save(path)?;
+                        Ok::<_, anyhow::Error>(())
+                    })??
+                }
             },
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
             Action::Menu(path) => self.choose_in_menu(path, cx).await?,
@@ -2127,6 +2143,41 @@ mod tests {
         let mut unseen = Duration::ZERO;
         turn(&mut cx, 4 * FRAME, &mut unseen);
         assert_eq!(seen.get(), 1.5 * SCALE);
+        drop(cx);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A click on a size of the interface comes to its end before the scale can follow.
+    #[test]
+    fn a_picture_right_after_a_new_size_shows_that_size() {
+        let folder = script_folder("shot");
+        fs::write(folder.join("commands"), "").unwrap();
+        let (mut cx, _) = hidden_window(&folder);
+        cx.run_until_parked();
+        let path = folder.join("larger.png").display().to_string();
+        let wanted = cx.update(|cx| {
+            interface_size::of(cx).set(1.5);
+            let handle = cx.windows()[0];
+            let line = format!("shot {path}");
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                driver.execute(parse(&line).unwrap(), cx).await.unwrap();
+            })
+            .detach();
+            let size = handle.update(cx, |_, window, _| window.viewport_size());
+            size.unwrap().map(|it| (f32::from(it) * 1.5 * SCALE) as u32)
+        });
+        let mut unseen = Duration::ZERO;
+        cx.run_until_parked();
+        turn(&mut cx, 4 * FRAME, &mut unseen);
+        let size = image::image_dimensions(&path).unwrap();
+        assert_eq!(size, (wanted.width, wanted.height));
+        let is_behind = cx.update(|cx| {
+            let handle = cx.windows()[0];
+            handle.update(cx, |_, window, cx| is_behind(window, cx))
+        });
+        assert!(!is_behind.unwrap(), "the next picture takes no time");
         drop(cx);
         fs::remove_dir_all(folder).unwrap();
     }

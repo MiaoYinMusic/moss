@@ -6,9 +6,8 @@
 //! typically within a few milliseconds. Anything with unbounded latency is
 //! therefore forbidden:
 //!
-//! * **No allocation and no freeing.** Buffers are allocated on the main thread,
-//!   in [`Renderer::new`] and [`Track::new`]. Replaced objects are sent back
-//!   through the garbage ring and freed on the main thread.
+//! * **No allocation and no freeing.** Buffers are prepared on the main thread.
+//!   Replaced objects go back through the garbage ring to be freed there.
 //! * **No locks.** Messages arrive through a wait-free ring buffer and status
 //!   leaves through atomics.
 //! * **No logging, and no syscalls**, with one exception: a plugin in a process of
@@ -91,7 +90,11 @@ pub(crate) enum Message {
     LiveTracks(Destinations),
     ResetInput,
     Input(Box<crate::devices::monitor::Reader>),
-    Monitor(TrackKey, Option<crate::devices::monitor::Selection>),
+    Monitor(
+        TrackKey,
+        Option<crate::devices::monitor::Selection>,
+        Option<DelayLine>,
+    ),
 }
 
 /// Objects the audio thread is done with, on their way to being freed.
@@ -99,6 +102,7 @@ pub(crate) enum Garbage {
     Destinations(Destinations),
     Input(Box<crate::devices::monitor::Reader>),
     Plan(#[allow(dead_code, reason = "only dropped")] Box<Compiled>),
+    MonitorHistory(#[allow(dead_code, reason = "only dropped")] DelayLine),
     Track(Box<Track>),
     Processor(Box<dyn AudioProcessor>),
 }
@@ -107,7 +111,7 @@ impl Garbage {
     /// Drops everything else.
     pub fn into_processors(self) -> Vec<Box<dyn AudioProcessor>> {
         match self {
-            Self::Plan(_) => Vec::new(),
+            Self::Plan(_) | Self::MonitorHistory(_) => Vec::new(),
             Self::Destinations(old) => {
                 drop(old);
                 Vec::new()
@@ -419,6 +423,18 @@ impl Renderer {
         timing: Timing,
         playhead: &Playhead,
     ) {
+        self.render_with(output, channels, timing, playhead, |_, _, _| {});
+    }
+
+    /// Lets an offline render read processor outputs before the next block replaces them.
+    pub(crate) fn render_with(
+        &mut self,
+        output: &mut [f32],
+        channels: usize,
+        timing: Timing,
+        playhead: &Playhead,
+        mut capture: impl FnMut(&mut Self, usize, usize),
+    ) {
         // A strike arriving after we read the route changes might already
         // belong to the next route. Snapshot the queue first.
         let until = self.live.next();
@@ -461,6 +477,7 @@ impl Renderer {
             self.publish(timing.heard_at + late as u64, playhead);
             let frames = (rest.len() / channels).min(MAX_BLOCK);
             let frames = self.render_block(frames, rendered, timing.heard_at, deadlines);
+            capture(self, rendered, frames);
             let (block, tail) = rest.split_at_mut(frames * channels);
             rest = tail;
             rendered += frames;
@@ -584,9 +601,15 @@ impl Renderer {
                         track.monitor.select(None);
                     }
                 }
-                Message::Monitor(key, source) => {
+                Message::Monitor(key, source, mut history) => {
                     if let Some(track) = self.track(key) {
                         track.monitor.select(source);
+                        if track.detector_delay.is_none() {
+                            track.detector_delay = history.take();
+                        }
+                    }
+                    if let Some(unused) = history {
+                        self.retire(Garbage::MonitorHistory(unused));
                     }
                 }
                 Message::LiveTracks(new) => {
