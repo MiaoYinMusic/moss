@@ -146,10 +146,6 @@ fn main() -> ExitCode {
         if let Some(result) = effect_panel::measure(&show) {
             return result;
         }
-        #[cfg(feature = "offscreen")]
-        if show == "delay" {
-            return effect_panel::measure_delay();
-        }
         if show == "controls" {
             return widgets::capture_controls(&args);
         }

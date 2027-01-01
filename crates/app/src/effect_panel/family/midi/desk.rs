@@ -6,10 +6,10 @@ use super::*;
 use crate::presenters::effects::Effects;
 use ask_tests::Desk as Song;
 use example::tests::open_example;
+use family::tests::key;
 use gpui::{KeyDownEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use moss_project_model::{MidiEffect, SlotId, UndoScope};
 use std::marker::PhantomData;
-use tests::key;
 
 /// The window of an effect, whose `Alive` is an `A`.
 pub(in crate::effect_panel::family) struct Desk<'a, A> {

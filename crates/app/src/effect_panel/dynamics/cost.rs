@@ -8,10 +8,10 @@ use family::cost::{Case, Heard, PACE};
 pub(in crate::effect_panel) fn compressor() -> Case {
     Case {
         face: Face::Fx(Effect::Compressor),
-        sound: Sound::default,
         open: Open::default(),
+        sound: Sound::default(),
         pulled: (0, -24., 12.),
-        heard: || Box::new(Bench::new(Effect::Compressor, &BTreeMap::new())),
+        heard: |sound| Box::new(Bench::new(Effect::Compressor, &sound.knobs)),
     }
 }
 
@@ -23,6 +23,10 @@ impl Heard for Bench {
             [tone as f32; 2]
         };
         self.play(RATE as usize / PACE, &hits, None);
+    }
+
+    fn pull(&mut self, id: u16, value: f64) {
+        self.controls.set(id, value);
     }
 
     fn tell(&self, hear: &mut dyn FnMut(&News)) {

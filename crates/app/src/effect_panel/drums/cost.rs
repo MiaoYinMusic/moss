@@ -10,13 +10,13 @@ pub(in crate::effect_panel) fn drums() -> Case {
     let crash = crash.expect("a pad of the kit");
     Case {
         face: Face::Instrument(Instrument::Drums),
-        sound: Sound::default,
         open: Open {
             chosen: Some(crash as u128),
             ..Open::default()
         },
+        sound: Sound::default(),
         pulled: (knobs_of_pad(crash)[Of::Decay as usize], 100., 50.),
-        heard: || Box::new(Played::default()),
+        heard: |_| Box::new(Played::default()),
     }
 }
 

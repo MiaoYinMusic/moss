@@ -63,22 +63,30 @@ impl Desk<'_> {
     }
 }
 
+fn looks() -> [State; 3] {
+    let look = |values| State {
+        values,
+        ..State::default()
+    };
+    [
+        look(&[(VOICING, 1.), (STRUM, 30.)]),
+        look(&[(MODE, 1.)]),
+        look(&[(RANGE[0], 90.), (RANGE[1], 20.)]),
+    ]
+}
+
 #[gpui::test]
 fn every_number_of_chord_has_one_place(cx: &mut TestAppContext) {
     const TEST: &str = concat!(
         "effect_panel::family::chord::tests::",
         "every_number_of_chord_has_one_place"
     );
-    let look = |values| State {
-        values,
-        ..State::default()
-    };
-    let looks = [
-        look(&[(VOICING, 1.), (STRUM, 30.)]),
-        look(&[(MODE, 1.)]),
-        look(&[(RANGE[0], 90.), (RANGE[1], 20.)]),
-    ];
-    homes::every_number_has_one_home(TEST, DEVICE, &CHORD, &looks, cx);
+    homes::every_number_has_one_home(TEST, DEVICE, &CHORD, &looks(), cx);
+}
+
+#[gpui::test]
+fn nothing_of_chord_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(DEVICE, &CHORD, &looks(), cx);
 }
 
 /// What is green, its bars and the line back are the notes that a song gets for the same key.

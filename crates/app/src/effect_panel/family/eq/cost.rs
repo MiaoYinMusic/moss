@@ -32,13 +32,13 @@ pub(in crate::effect_panel) mod measure {
     pub(in crate::effect_panel) fn case() -> Case {
         Case {
             face: Face::Fx(Effect::Eq),
-            sound: || Sound {
+            open: Open::default(),
+            sound: Sound {
                 knobs: bands(),
                 ..Sound::default()
             },
-            open: Open::default(),
             pulled: (BANDS[4].gain, 2., 4.),
-            heard: || Box::new(Playing(Bench::new(Effect::Eq, &bands()))),
+            heard: |sound| Box::new(Playing(Bench::new(Effect::Eq, &sound.knobs))),
         }
     }
 
@@ -56,6 +56,10 @@ pub(in crate::effect_panel) mod measure {
                 sides
             };
             self.0.play(RATE as usize / PACE, &sound, None);
+        }
+
+        fn pull(&mut self, id: u16, value: f64) {
+            self.0.pull(id, value);
         }
 
         fn tell(&self, hear: &mut dyn FnMut(&News)) {

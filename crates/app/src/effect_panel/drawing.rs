@@ -47,6 +47,12 @@ pub(super) fn on_edge(at: Pixels) -> Pixels {
     }
 }
 
+/// The same surface between the edges of pixels, as GPUI draws an element there.
+pub(super) fn on_edges(b: Rect) -> Rect {
+    let place = |at: Pos| point(on_edge(at.x), on_edge(at.y));
+    Rect::from_corners(place(b.origin), place(b.bottom_right()))
+}
+
 /// The middle of a line that is so wide, which [`whole`] has rounded: that of a pixel if the line
 /// has an odd number of them. Between two it is the one above or left, as in the grips that stand
 /// on a line.
@@ -246,16 +252,17 @@ pub(super) fn rounded(b: Rect, radius: Pixels, color: impl Into<Background>) -> 
     Some((path.build().ok()?, color.into()))
 }
 
-/// The line around one, inside of its bounds.
+/// The line around one, inside of its bounds. Its sides lie on whole pixels.
 pub(super) fn rounded_line(
     b: Rect,
     radius: f32,
     width: f32,
     color: impl Into<Background>,
 ) -> Option<Shape> {
-    let mut path = PathBuilder::stroke(px(width));
+    let width = whole(px(width));
+    let mut path = PathBuilder::stroke(width);
     let half = width * 0.5;
-    rounded_contour(&mut path, b.inset(px(half)), px(radius - half));
+    rounded_contour(&mut path, on_edges(b).inset(half), px(radius) - half);
     Some((path.build().ok()?, color.into()))
 }
 
@@ -375,6 +382,47 @@ mod tests {
                         assert!((to - from - wide).abs() < 0.01, "{width} at {at}, {scale}");
                         let off = (0.5 * (from + to) - at * scale).abs();
                         assert!(off < 0.51, "{width} at {at}, {scale}: {off} beside");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_straight_sides_of_a_rounded_line_lie_on_whole_pixels() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for step in 0..40 {
+                let at = 10. + 0.037 * step as f32;
+                let b = Rect::new(point(px(at), px(at + 0.3)), size(px(40.2), px(25.7)));
+                for width in [0.9, 1., 1.25, 2.] {
+                    let shape =
+                        made_for(scale, || rounded_line(b, 4., width, theme::text())).unwrap();
+                    let thick = width * scale;
+                    let thick = if scale < 2. {
+                        thick.round().max(1.)
+                    } else {
+                        thick
+                    };
+                    let place = |at: Pixels| {
+                        let at = f32::from(at) * scale;
+                        if scale < 2. { (at - 0.5).ceil() } else { at }
+                    };
+                    let corners = places(&shape);
+                    for (level, edges) in [
+                        (true, [b.top(), b.bottom()]),
+                        (false, [b.left(), b.right()]),
+                    ] {
+                        let [from, to] = edges.map(place);
+                        let outer = edges_of(&shape, level, scale);
+                        assert!((outer[0] - from).abs() < 0.01, "{at}, {width}, {scale}");
+                        assert!((outer[1] - to).abs() < 0.01, "{at}, {width}, {scale}");
+                        for inner in [from + thick, to - thick] {
+                            let has_edge = corners.iter().any(|p| {
+                                let across = if level { p.y } else { p.x };
+                                (f32::from(across) * scale - inner).abs() < 0.01
+                            });
+                            assert!(has_edge, "{inner} at {at}, {width}, {scale}");
+                        }
                     }
                 }
             }

@@ -15,10 +15,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use walls::{View, Walls};
 
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-mod bench;
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) mod captures;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 mod grips;
 mod pictures;
 mod sounding;
@@ -27,9 +27,6 @@ mod sounding_tests;
 #[cfg(test)]
 mod tests;
 mod walls;
-
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use bench::measure;
 
 const SYNC: u16 = 0;
 const NOTE: u16 = 1;

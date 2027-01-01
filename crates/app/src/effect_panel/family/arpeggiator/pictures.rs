@@ -3,7 +3,7 @@
 
 use super::pass::Bar;
 use super::*;
-use drawing::filled;
+use drawing::{filled, on_edge};
 use gpui::{linear_color_stop, linear_gradient, rgba};
 use midi::{GRID, PALE, STRONG, Sheet, TEAL};
 
@@ -224,7 +224,7 @@ impl Columns {
                     shapes.push(sheet.block((x, y.min(ground), w, (y - ground).abs()), 2., fill));
                     let top = if y > ground { y - 2. } else { y };
                     let top = top.clamp(BAR, FOOT - 2.);
-                    shapes.push(sheet.block((x, top, w, 2.), 1., edge));
+                    shapes.push(sheet.bar((x, top, w, 2.), 1., edge));
                 }
             }
         }
@@ -329,8 +329,18 @@ impl Columns {
         let weak = || rgba(0xffffff13).into();
         let x = self.x(now.column as f64);
         let [from, to] = lines;
-        let bent = [(from, BASE), (to, BASE), (x + self.width, BAR), (x, BAR)];
-        let bent = bent.map(|(x, y)| sheet.at(x.min(RIGHT), y));
+        let bent = [
+            (from, TOP),
+            (to, TOP),
+            (to, BASE),
+            (x + self.width, BAR),
+            (x, BAR),
+            (from, BASE),
+        ];
+        let bent = bent.map(|(x, y)| {
+            let at = sheet.at(x.min(RIGHT), y);
+            point(on_edge(at.x), on_edge(at.y))
+        });
         let in_lane = |color: Hsla| {
             let at = (x + 1., BAR, self.width - 2., FOOT - BAR);
             sheet.block(at, 2., color)
@@ -339,7 +349,6 @@ impl Columns {
         let cell =
             |x: f32, color: Hsla| sheet.block((x + 1., FOOT, self.width - 2., CELL), 4., color);
         let mut shapes = vec![
-            sheet.block((from, TOP, to - from, BASE - TOP), 0., strong()),
             filled(&bent, strong()),
             in_lane(if light.is_in_lane { strong() } else { weak() }),
         ];
@@ -409,7 +418,7 @@ fn note(
     let loud = f32::from(bar.velocity) / 127.;
     let strong = (0.29 + 0.71 * loud) * if repeats { 0.58 } else { 1. };
     let color = between_greens((loud - 0.32) * 1.6, columns.on);
-    sheet.block(at, 2., color.opacity(strong))
+    sheet.bar(at, 2., color.opacity(strong))
 }
 
 pub(super) fn all(own: &Arpeggio, shown: &Shown, layout: Layout) -> Vec<Picture> {
@@ -551,7 +560,7 @@ fn drawn_now(sheet: Sheet, touch: Touch, width: f32, open: StepLane) -> Vec<Opti
     let mut shapes = vec![sheet.block((x, BAR, w, FOOT - BAR), 2., lit())];
     if lane != StepLane::Kind {
         let y = height_of(lane, value).round().clamp(BAR, FOOT - 2.);
-        shapes.push(sheet.block((x, y, w, 2.), 1., rgb(PALE)));
+        shapes.push(sheet.bar((x, y, w, 2.), 1., rgb(PALE)));
     }
     shapes
 }
@@ -590,7 +599,7 @@ impl Light {
     fn shapes(&self, sheet: Sheet, columns: &Columns) -> Vec<Option<Shape>> {
         let mut shapes = columns.light(sheet, self);
         let color = signal(columns.on, SOUNDS);
-        shapes.extend(self.notes.iter().map(|at| sheet.block(*at, 2., color)));
+        shapes.extend(self.notes.iter().map(|at| sheet.bar(*at, 2., color)));
         shapes
     }
 }

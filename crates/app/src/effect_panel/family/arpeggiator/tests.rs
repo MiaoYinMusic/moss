@@ -24,23 +24,31 @@ impl Desk<'_> {
     }
 }
 
+fn looks() -> [Look; 3] {
+    let look = |lane, values| Look {
+        open: Place { lane, column: 0 }.open(Open::default()),
+        values,
+    };
+    let long = &[(STEPS, 32.)][..];
+    [
+        look(StepLane::Velocity, &[]),
+        look(StepLane::Pitch, &[]),
+        look(StepLane::Kind, long),
+    ]
+}
+
 #[gpui::test]
 fn every_number_of_the_arpeggiator_has_one_place(cx: &mut TestAppContext) {
     const TEST: &str = concat!(
         "effect_panel::family::arpeggiator::tests::",
         "every_number_of_the_arpeggiator_has_one_place"
     );
-    let look = |lane, values| Look {
-        open: Place { lane, column: 0 }.open(Open::default()),
-        values,
-    };
-    let long = &[(STEPS, 32.)][..];
-    let looks = [
-        look(StepLane::Velocity, &[]),
-        look(StepLane::Pitch, &[]),
-        look(StepLane::Kind, long),
-    ];
-    homes::every_number_has_one_home(TEST, DEVICE, &ARPEGGIATOR, &looks, cx);
+    homes::every_number_has_one_home(TEST, DEVICE, &ARPEGGIATOR, &looks(), cx);
+}
+
+#[gpui::test]
+fn nothing_of_the_arpeggiator_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(DEVICE, &ARPEGGIATOR, &looks(), cx);
 }
 
 #[gpui::test]
