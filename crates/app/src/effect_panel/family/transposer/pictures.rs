@@ -1,41 +1,36 @@
 //! The two keyboards, their routes and the fixed semitone ruler.
 
 use super::*;
+use crate::effect_panel::pull::Pull;
+use crate::widgets::parameters::Parameters;
 use drawing::{Shape, made_for, spot};
-use gpui::{Canvas, canvas, rgba};
+use gpui::{Canvas, RenderOnce, TextRun, canvas, rgba};
 use look::{DIM, GREEN, INK, signal};
 use midi::{PALE, STRONG, Sheet, bow, far_middle};
-use parts::notes::{Look, Marks};
+use parts::notes::{Look, Marks, Touch};
+use std::rc::Rc;
 
 const ABOVE: Frame = (28., 108., 504., 68.);
 const BETWEEN: Frame = (28., 176., 504., 54.);
-const BELOW: Frame = (28., 230., 504., 68.);
+pub(super) const BELOW: Frame = (28., 230., 504., 68.);
 pub(super) const KEYBOARD: Frame = (28., 108., 504., 190.);
 const RIGHT: f32 = 532.;
+pub(super) const RULER_Y: f32 = 310.;
 pub(super) const RULER: Frame = (28., 305., 504., 10.);
 const SILVER: u32 = 0xc4cbca;
 
-/// Also the zero and the ends of the coming grip.
 pub(super) fn ruler_x(semitones: i32) -> f32 {
     280. + 10.5 * semitones as f32
 }
 
-pub(super) fn example_out(map: &Map) -> Vec<u8> {
-    EXAMPLE
-        .into_iter()
-        .filter_map(|key| map.route(key).to)
-        .collect()
-}
-
 pub(super) fn marks_below(map: &Map) -> Marks {
     let keys = map.lower();
-    let lit = example_out(map).into_iter().map(|key| (key, Look::Sounds));
     let tones = keys.from..keys.from + keys.count;
     let tones = tones.filter(|&key| map.setting.contains(i32::from(key)));
     let root = |&key: &u8| !map.setting.own && key % 12 == map.setting.root;
     Marks {
         dots: tones.clone().filter(root).collect(),
-        lit: lit.chain(tones.map(|key| (key, Look::Tone))).collect(),
+        lit: tones.map(|key| (key, Look::Tone)).collect(),
         ..Marks::default()
     }
 }
@@ -47,7 +42,6 @@ pub(super) fn keyboards(map: &Map, on: bool) -> Picture {
         f64::from(map.setting.root),
         f64::from(map.setting.tones),
         f64::from(u8::from(map.setting.own)),
-        f64::from(u8::from(on)),
     ];
     let routes = map.routes.iter().flat_map(|route| {
         [
@@ -60,46 +54,134 @@ pub(super) fn keyboards(map: &Map, on: bool) -> Picture {
         of: keys.into_iter().chain(routes).collect(),
         draw: Box::new(move |b| {
             let sheet = Sheet::new(b, KEYBOARD, RIGHT);
-            let above = Marks {
-                lit: EXAMPLE.map(|key| (key, Look::Pressed)).into(),
-                ..Marks::default()
-            };
-            let mut below = marks_below(&map);
-            let lit = example_out(&map);
-            let is_named_sharp = |key| matches!(key % 12, 1 | 3 | 6 | 8 | 10) && lit.contains(&key);
-            let named_roots: Vec<_> = below
-                .dots
-                .iter()
-                .copied()
-                .filter(|&key| is_named_sharp(key))
-                .collect();
-            below.dots.retain(|&key| !is_named_sharp(key));
-            let lower = map.lower();
-            let lower_bounds = sheet.rect(BELOW);
-            let mut shapes = UPPER.draw(sheet.rect(ABOVE), &above, on);
-            shapes.extend(lower.draw(lower_bounds, &below, on));
-            // A lit sharp has a name at its foot. Put its root dot above it as on a lit natural.
-            for key in named_roots {
-                if let Some(rect) = lower.place(lower_bounds, key) {
-                    let at = point(rect.center().x, rect.bottom() - px(21.));
-                    shapes.extend(spot(at, 2., rgb(0x101213)));
-                }
-            }
+            let mut shapes = UPPER.draw(sheet.rect(ABOVE), &Marks::default(), on);
+            shapes.extend(map.lower().draw(sheet.rect(BELOW), &marks_below(&map), on));
             for key in FROM..FROM + COUNT {
-                shapes.extend(route_shapes(sheet, &map, key, false, on));
-            }
-            for key in EXAMPLE {
-                shapes.extend(route_shapes(sheet, &map, key, true, on));
+                shapes.extend(route_shapes(sheet, &map, key, on));
             }
             shapes
         }),
     }
 }
 
-pub(super) fn route_shapes(sheet: Sheet, map: &Map, key: u8, bright: bool, on: bool) -> Vec<Shape> {
+#[derive(Clone, Copy)]
+pub(super) struct Lit {
+    pub from: u8,
+    pub to: Option<i16>,
+    pub lower: Option<u8>,
+    pub named: bool,
+    corrected: bool,
+}
+
+impl Lit {
+    pub fn of(way: Way, keys: Keys, sounds: bool) -> Self {
+        const END: u8 = FROM + COUNT;
+        let key = way.note.key;
+        let from = match key {
+            ..FROM => FROM + key % 12,
+            END.. => FROM + 12 + key % 12,
+            _ => key,
+        };
+        let shift = i16::from(from) - i16::from(key);
+        let to = way.to.map(|to| i16::from(to) + shift);
+        let lower = to.filter(|&to| {
+            let first = i16::from(keys.from);
+            sounds && (first..first + i16::from(keys.count)).contains(&to)
+        });
+        Self {
+            from,
+            to,
+            lower: lower.map(|key| key as u8),
+            named: shift == 0,
+            corrected: way.corrected,
+        }
+    }
+}
+
+fn lit_keys(lit: &[Lit], key: impl Fn(&Lit) -> Option<u8>) -> (Vec<u8>, Vec<u8>) {
+    let mut keys = Vec::new();
+    let mut named = Vec::new();
+    for route in lit {
+        let Some(key) = key(route) else {
+            continue;
+        };
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+        if route.named && !named.contains(&key) {
+            named.push(key);
+        }
+    }
+    (keys, named)
+}
+
+pub(super) fn playing(map: &Map, lit: Vec<Lit>, on: bool) -> Picture {
+    let lower = map.lower();
+    let (above, named_above) = lit_keys(&lit, |route| Some(route.from));
+    let (below, named_below) = lit_keys(&lit, |route| route.lower);
+    let root = (!map.setting.own && map.setting.tones != 0).then_some(map.setting.root);
+    let dots = below
+        .iter()
+        .copied()
+        .filter(|key| root == Some(key % 12))
+        .collect();
+    let routes = lit.iter().flat_map(|route| {
+        [
+            f64::from(route.from),
+            route.to.map_or(-256., f64::from),
+            route.lower.map_or(-1., f64::from),
+            f64::from(u8::from(route.named)),
+            f64::from(u8::from(route.corrected)),
+        ]
+    });
+    let of = if lit.is_empty() {
+        Vec::new()
+    } else {
+        [f64::from(lower.from), root.map_or(-1., f64::from)]
+            .into_iter()
+            .chain(routes)
+            .collect()
+    };
+    let marks = |keys: Vec<u8>, look| keys.into_iter().map(|key| (key, look)).collect();
+    let above = Marks {
+        lit: marks(above, Look::Pressed),
+        ..Marks::default()
+    };
+    let below = Marks {
+        lit: marks(below, Look::Sounds),
+        dots,
+        ..Marks::default()
+    };
+    Picture {
+        at: KEYBOARD,
+        of,
+        draw: Box::new(move |b| {
+            let sheet = Sheet::new(b, KEYBOARD, RIGHT);
+            let mut shapes = UPPER.highlights(sheet.rect(ABOVE), &above, &named_above, on);
+            shapes.extend(lower.highlights(sheet.rect(BELOW), &below, &named_below, on));
+            for route in &lit {
+                shapes.extend(connection(sheet, lower, *route, true, on));
+            }
+            shapes
+        }),
+    }
+}
+
+pub(super) fn route_shapes(sheet: Sheet, map: &Map, key: u8, on: bool) -> Vec<Shape> {
     let Route { to, corrected } = map.route(key);
-    let start = far_middle(UPPER, ABOVE, key);
-    let ink = match (bright, corrected || to.is_none()) {
+    let route = Lit {
+        from: key,
+        to: to.map(i16::from),
+        lower: None,
+        corrected,
+        named: true,
+    };
+    connection(sheet, map.lower(), route, false, on)
+}
+
+fn connection(sheet: Sheet, lower: Keys, route: Lit, bright: bool, on: bool) -> Vec<Shape> {
+    let start = far_middle(UPPER, ABOVE, i16::from(route.from));
+    let ink = match (bright, route.corrected || route.to.is_none()) {
         (false, false) => GREEN,
         (false, true) => SILVER,
         (true, false) => PALE,
@@ -107,22 +189,17 @@ pub(super) fn route_shapes(sheet: Sheet, map: &Map, key: u8, bright: bool, on: b
     };
     let width = if bright { 2.5 } else { 1.25 };
     let color = signal(on, ink).opacity(if bright { 1. } else { 0.65 });
-    let Some(to) = to else {
+    let Some(to) = route.to else {
         let cross = sheet.bar((start - 4., 198., 8., 2.), 0., color);
         let down = sheet.line(&[(start, BETWEEN.1), (start, 199.)], width, color);
         return down.into_iter().chain(cross).collect();
     };
 
-    let lower = map.lower();
     let end = far_middle(lower, BELOW, to);
     let line = sheet.line(&bow(BETWEEN, [start, end]), width, color);
-    let seen = (lower.from..lower.from + lower.count).contains(&to);
-    let foot = (bright && seen).then(|| {
-        let at = sheet.at(end, BELOW.1 - 3.);
-        let dark = spot(at, 4.25, rgb(0x101213));
-        [dark, spot(at, 2.75, signal(on, PALE))]
-    });
-    let foot = foot.into_iter().flatten().flatten();
+    let foot = route
+        .lower
+        .and_then(|_| spot(sheet.at(end, BELOW.1 - 3.), 2.75, signal(on, PALE)));
     line.into_iter().chain(foot).collect()
 }
 
@@ -131,7 +208,7 @@ pub(super) fn ruler(by: i32, on: bool) -> Picture {
         at: RULER,
         of: vec![f64::from(by), f64::from(u8::from(on))],
         draw: Box::new(move |b| {
-            const Y: f32 = 310.;
+            const Y: f32 = RULER_Y;
             let sheet = Sheet::new(b, RULER, RIGHT);
             let base = sheet.line(&[(ruler_x(-24), Y), (ruler_x(24), Y)], 1., rgba(STRONG));
             let ticks = (-24..=24).filter_map(|n| {
@@ -150,13 +227,41 @@ pub(super) fn ruler(by: i32, on: bool) -> Picture {
     }
 }
 
-pub(super) fn words(map: &Map, on: bool) -> Vec<(Frame, Div)> {
-    let mut all = vec![((28., 86., 504., 16.), example_row(map, on))];
-    all.extend(UPPER.names_on_dark_with(ABOVE, &EXAMPLE, name));
-    all.extend(
-        map.lower()
-            .names_on_dark_with(BELOW, &example_out(map), name),
-    );
+pub(super) fn grip(params: &Parameters) -> Div {
+    let x = ruler_x(params.value(BY).round() as i32);
+    let at = point(px(x), px(RULER_Y));
+    let value = |at: Pos| vec![(BY, f64::from(((f32::from(at.x) - 280.) / 10.5).round()))];
+    let pull = Pull::to("transpose".into(), vec![BY], at, value);
+    let names_at = (12., 300., 536., 20.);
+    let tag_at = at - point(px(names_at.0), px(names_at.1));
+    let tag = (params.holds(BY) || params.hand(BY).is_some()).then(|| {
+        let name = look::name(params, tag_at, &[BY]);
+        placed(names_at).child(parts::tags::names(vec![name], Vec::new()).size_full())
+    });
+    div()
+        .children(tag)
+        .child(look::grip_at(params, at, look::Way::Across, pull))
+}
+
+pub(super) fn words(
+    map: &Map,
+    state: State,
+    ways: &[Way],
+    lit: &[Lit],
+    on: bool,
+) -> Vec<(Frame, Div)> {
+    let row = div()
+        .size_full()
+        .child(Row::new(map.setting, state, ways, on));
+    let mut all = vec![((28., 86., 504., 16.), row)];
+    let names = |keys: Keys, frame: Frame, key: fn(&Lit) -> Option<u8>| {
+        let (lit, named) = lit_keys(lit, key);
+        keys.names_on_dark_with(frame, &named, |key| {
+            (!lit.contains(&key) || named.contains(&key)).then(|| name(key))
+        })
+    };
+    all.extend(names(UPPER, ABOVE, |route| Some(route.from)));
+    all.extend(names(map.lower(), BELOW, |route| route.lower));
     all.extend([-24, -12, 0, 12, 24].map(|n| {
         let word = div()
             .w_full()
@@ -169,56 +274,117 @@ pub(super) fn words(map: &Map, on: bool) -> Vec<(Frame, Div)> {
     all
 }
 
-fn example_row(map: &Map, on: bool) -> Div {
-    let hint = match (map.setting.tones, map.setting.own, map.setting.by) {
-        (0, true, 0) => Some(t!("No Tones · Unchanged")),
-        (0, true, _) => Some(t!("No Tones · No Correction")),
-        (0, false, _) => Some(t!("Click keys below to set Own Notes")),
-        _ => None,
-    };
-    let pairs = EXAMPLE.into_iter().map(|from| {
-        let to = map.route(from).to.map_or_else(|| "×".into(), name);
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(4.))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK))
-                    .child(name(from)),
-            )
-            .child(div().text_color(rgb(DIM)).child("→"))
-            .child(
-                div()
-                    .text_color(if on {
-                        signal(on, PALE)
-                    } else {
-                        rgb(DIM).into()
-                    })
-                    .child(to),
-            )
-    });
-    div()
-        .flex()
-        .size_full()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .text_size(px(11.))
-        .whitespace_nowrap()
-        .child(
+#[derive(IntoElement)]
+pub(super) struct Row {
+    state: State,
+    pub pairs: Vec<(String, String)>,
+    pub more: Option<String>,
+    pub hint: Option<&'static str>,
+    on: bool,
+}
+
+impl Row {
+    pub fn new(setting: Setting, state: State, ways: &[Way], on: bool) -> Self {
+        let hint = match (setting.tones, setting.own, setting.by) {
+            (0, true, 0) => Some(t!("No Tones · Unchanged")),
+            (0, true, _) => Some(t!("No Tones · No Correction")),
+            (0, false, _) => Some(t!("Click keys below to set Own Notes")),
+            _ => None,
+        };
+        let pairs = ways
+            .iter()
+            .take(4)
+            .map(|way| (name(way.note.key), way.to.map_or_else(|| "×".into(), name)));
+        Self {
+            state,
+            pairs: pairs.collect(),
+            more: (ways.len() > 4).then(|| format!("+{}", ways.len() - 4)),
+            hint,
+            on,
+        }
+    }
+}
+
+impl RenderOnce for Row {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            state,
+            pairs,
+            more,
+            hint,
+            on,
+        } = self;
+        let word = state.word();
+        let hint = hint.filter(|hint| {
+            let width = |text: &str, weight| {
+                let run = TextRun {
+                    len: text.len(),
+                    font: gpui::Font {
+                        weight,
+                        ..crate::widgets::font()
+                    },
+                    color: rgb(INK).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line =
+                    w.text_system()
+                        .shape_line(text.to_owned().into(), px(11.), &[run], None);
+                f32::from(line.width)
+            };
+            let normal = FontWeight::NORMAL;
+            let pair_widths = pairs.iter().map(|(from, to)| {
+                width(from, FontWeight::SEMIBOLD) + width("→", normal) + width(to, normal) + 8.
+            });
+            let all = width(word, normal)
+                + pair_widths.sum::<f32>()
+                + width(hint, normal)
+                + more.as_deref().map_or(0., |more| width(more, normal) + 12.);
+            all * 1.05 + 12. * (pairs.len() + 1) as f32 <= KEYBOARD.2
+        });
+        let pale = if on {
+            signal(on, PALE)
+        } else {
+            rgb(DIM).into()
+        };
+        let pairs = pairs.into_iter().map(|(from, to)| {
             div()
                 .flex()
                 .flex_none()
-                .gap(px(12.))
-                .child(look::word(t!("Example")))
-                .children(pairs),
-        )
-        .children(hint.map(|hint| look::word(hint).min_w_0().truncate()))
+                .gap(px(4.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(INK))
+                        .child(from),
+                )
+                .child(div().text_color(rgb(DIM)).child("→"))
+                .child(div().text_color(pale).child(to))
+        });
+        div()
+            .flex()
+            .size_full()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .text_size(px(11.))
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(12.))
+                    .child(look::word(word))
+                    .children(pairs)
+                    .children(more.map(|n| div().flex_none().text_color(rgb(DIM)).child(n))),
+            )
+            .children(hint.map(|hint| look::word(hint).flex_none()))
+    }
 }
 
-pub(super) fn lower_control(panel: &Panel, keys: Keys, cx: &Context<Panel>) -> Div {
+pub(super) fn lower_control(panel: &Panel, map: &Map, cx: &Context<Panel>) -> Div {
+    let keys = map.lower();
     let params = panel.parameters.read(cx);
     let on = !panel.data.bypassed;
     let local = (0., 0., BELOW.2, BELOW.3);
@@ -254,17 +420,42 @@ pub(super) fn lower_control(panel: &Panel, keys: Keys, cx: &Context<Panel>) -> D
         });
         [dot, tag].into_iter().flatten()
     });
-    let board = midi::board_stop(
+    let key = keys.from + panel.own::<Transposer>(cx).cursor;
+    let says = if map.setting.tone_is_on(key) {
+        t!("in the scale")
+    } else {
+        t!("not in the scale")
+    };
+    let reader = [t!("Edit scale"), &name(key), says].join(t!(", " as list));
+    let view = cx.weak_entity();
+    let menu = move |key, at, cx: &mut App| {
+        view.update(cx, |panel, cx| {
+            cx.emit(PanelEvent::OpenMenu {
+                slot: panel.data.slot,
+                knob: tone_id(key),
+                at,
+            });
+        })
+        .ok();
+    };
+    let touch = Touch {
+        id: "touch-transposer",
+        keys,
+        cursor: Some(key),
+        menu: Some(Rc::new(menu)),
+        play: midi::touched(switch_tone, cx),
+    };
+    midi::board(
         panel,
-        "transposer-keys",
-        t!("Edit scale").into(),
+        BELOW,
+        (EDIT_SCALE, reader),
         &TONES,
+        touch,
+        type_scale,
         cx,
     )
-    .role(gpui::Role::Group)
     .children(edge)
-    .children(marks);
-    placed(BELOW).child(board)
+    .children(marks)
 }
 
 pub(super) fn outside_icon(item: usize, ink: gpui::Hsla) -> Canvas<()> {

@@ -1171,6 +1171,9 @@ msgstr "更改片段颜色"
 msgid "Change Region Gain"
 msgstr "更改片段增益"
 
+msgid "Change Scale"
+msgstr "更改音阶"
+
 msgid "Change Section Color"
 msgstr "更改段落颜色"
 
@@ -10785,6 +10788,9 @@ msgstr "Flex 标记不能互相越过"
 msgid "give each event once, with its original controller kind"
 msgstr "每个事件只能选择一次，并保持原来的控制器类型"
 
+msgid "in the scale"
+msgstr "音阶内"
+
 msgctxt "place"
 msgid "in “{section}”"
 msgstr "在“{section}”里"
@@ -10921,6 +10927,9 @@ msgstr "不是插件设置"
 
 msgid "not built for this Mac's processor"
 msgstr "不适合这台 Mac 的处理器"
+
+msgid "not in the scale"
+msgstr "音阶外"
 
 msgctxt "music"
 msgid "notes"

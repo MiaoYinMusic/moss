@@ -1,13 +1,15 @@
 //! The Transposer shows which key each strike becomes, with the scale on the lower keyboard.
 
 use super::*;
-use gpui::{FontWeight, rgb};
+use crate::widgets::parameters::Press;
+use gpui::{FontWeight, KeyDownEvent, rgb};
 use live::{Picture, Wants};
 use look::{Ring::*, Slot};
 use moss_effects::Kind;
 use moss_project_model::{KeySignature, MidiChain, MidiEffect, PlayNote, TICKS_PER_QUARTER, Ticks};
 use own::{Own, Turned};
 use parts::notes::Keys;
+use parts::strikes::{Down, State, Strikes};
 use parts::{Frame, placed};
 use sketch::{Ink, Sketch};
 use std::cell::{Ref, RefCell};
@@ -40,6 +42,7 @@ const UPPER: Keys = Keys {
     count: COUNT,
 };
 const EXAMPLE: [u8; 2] = [66, 69];
+const EDIT_SCALE: &str = "transposer-keys";
 
 const LAYOUT: Layout = Layout::NARROW_PLAIN.with_preset_width(320.);
 
@@ -175,18 +178,30 @@ struct Setting {
 
 impl Setting {
     fn of(chain: &MidiChain, heard: &BTreeMap<u16, f64>) -> Self {
-        let (root, tones) = chain.scale(0).expect("the window's Transposer");
-        Self {
+        Self::at(chain, heard, 0).expect("the window's Transposer")
+    }
+
+    fn at(chain: &MidiChain, heard: &BTreeMap<u16, f64>, tick: Ticks) -> Option<Self> {
+        let (root, tones) = chain.scale(tick)?;
+        Some(Self {
             by: number(heard, BY) as i32,
             root,
             tones,
-            song_key: chain.song_key(0),
+            song_key: chain.song_key(tick),
             own: number(heard, MORE) == OWN_NOTES,
-        }
+        })
+    }
+
+    fn corrects(self, key: u8) -> bool {
+        self.tones != 0 && !self.contains(i32::from(key) + self.by)
     }
 
     fn contains(self, key: i32) -> bool {
         self.tones & (1 << (key - i32::from(self.root)).rem_euclid(12)) != 0
+    }
+
+    fn tone_is_on(self, key: u8) -> bool {
+        (!self.own && self.tones == 0) || self.contains(i32::from(key))
     }
 }
 
@@ -203,12 +218,9 @@ impl Map {
         let chain = MidiChain::alone(MidiEffect::Transposer, heard).with_key_at(0, song_key);
         let setting = Setting::of(&chain, heard);
         let keys = destinations::<{ COUNT as usize }>(chain);
-        let routes = std::array::from_fn(|i| {
-            let after_transpose = i32::from(FROM) + i as i32 + setting.by;
-            Route {
-                to: keys[i],
-                corrected: setting.tones != 0 && !setting.contains(after_transpose),
-            }
+        let routes = std::array::from_fn(|i| Route {
+            to: keys[i],
+            corrected: setting.corrects(FROM + i as u8),
         });
         let mut total = 0;
         let mut sent = 0;
@@ -266,9 +278,31 @@ struct Asked {
     map: Map,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy)]
+struct Way {
+    note: Down,
+    to: Option<u8>,
+    corrected: bool,
+}
+
 struct Transposer {
     last: RefCell<Option<Asked>>,
+    cursor: u8,
+    strikes: Strikes,
+    held: BTreeMap<u8, Way>,
+    recent: BTreeMap<u8, Way>,
+}
+
+impl Default for Transposer {
+    fn default() -> Self {
+        Self {
+            last: RefCell::new(None),
+            cursor: 0,
+            strikes: Strikes::new(1),
+            held: BTreeMap::new(),
+            recent: BTreeMap::new(),
+        }
+    }
 }
 
 impl Transposer {
@@ -279,7 +313,7 @@ impl Transposer {
             return Wants::default();
         }
         let map = Map::of(heard, song_key);
-        let controls = |map: &Map| (map.setting.song_key, map.lower_from);
+        let controls = |map: &Map| (map.setting, map.lower_from);
         let wants = Wants {
             pictures: before.is_none_or(|it| it.map != map),
             controls: before.is_none_or(|it| controls(&it.map) != controls(&map)),
@@ -299,6 +333,61 @@ impl Transposer {
         self.map()
     }
 
+    /// The hand can press again before the song has answered.
+    fn expect(&self, knobs: &[(u16, f64)]) {
+        let now = self.last.borrow().as_ref().map(|now| {
+            let heard = now.heard.clone().into_iter();
+            let heard = heard.chain(knobs.iter().copied()).collect();
+            (heard, now.map.setting.song_key)
+        });
+        if let Some((heard, song_key)) = now {
+            self.follow(&heard, song_key);
+        }
+    }
+
+    fn ways(&self, map: &Map) -> Vec<Way> {
+        match self.strikes.state() {
+            State::Example => EXAMPLE
+                .map(|key| {
+                    let Route { to, corrected } = map.route(key);
+                    let note = Down {
+                        key,
+                        tick: 0,
+                        velocity: 100,
+                    };
+                    Way {
+                        note,
+                        to,
+                        corrected,
+                    }
+                })
+                .into(),
+            State::Playing => self
+                .held
+                .values()
+                .filter(|way| self.strikes.held.contains(&way.note))
+                .copied()
+                .collect(),
+            State::LastPlayed => self.recent.values().copied().collect(),
+        }
+    }
+
+    fn lit(&self, map: &Map, ways: &[Way]) -> Vec<pictures::Lit> {
+        let state = self.strikes.state();
+        if state == State::LastPlayed {
+            return Vec::new();
+        }
+        ways.iter()
+            .map(|way| {
+                let sounds = state == State::Example
+                    || way
+                        .to
+                        .is_some_and(|key| self.strikes.sounds.iter().any(|note| note.key == key));
+                pictures::Lit::of(*way, map.lower(), sounds)
+            })
+            .collect()
+    }
+
     fn map(&self) -> Ref<'_, Map> {
         Ref::map(self.last.borrow(), |last| {
             &last.as_ref().expect("a map has been asked").map
@@ -310,7 +399,32 @@ impl Alive for Transposer {
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let at = (news.song.beat * TICKS_PER_QUARTER as f64).round() as Ticks;
         let song_key = news.ask.chain().map(|chain| chain.song_key(at));
-        self.follow(news.heard, song_key.unwrap_or_default())
+        let mut wants = self.follow(news.heard, song_key.unwrap_or_default());
+        let Self {
+            strikes,
+            held,
+            recent,
+            ..
+        } = self;
+        wants.pictures |= strikes.hear_each(news, |strike, chain| {
+            let note = strike.note;
+            let setting = chain.and_then(|chain| Setting::at(chain, news.heard, note.tick));
+            let way = Way {
+                note,
+                to: strike.out.first().map(|out| out.key),
+                corrected: setting.is_some_and(|setting| setting.corrects(note.key)),
+            };
+            held.insert(note.key, way);
+            if recent
+                .first_key_value()
+                .is_some_and(|(_, last)| last.note.tick != note.tick)
+            {
+                recent.clear();
+            }
+            recent.insert(note.key, way);
+        });
+        held.retain(|_, way| strikes.keeps(way.note));
+        wants
     }
 
     fn pictures(&self, shown: &Shown, _: Layout) -> Vec<Picture> {
@@ -318,12 +432,72 @@ impl Alive for Transposer {
         vec![
             pictures::keyboards(&map, shown.is_on),
             pictures::ruler(map.setting.by, shown.is_on),
+            pictures::playing(&map, self.lit(&map, &self.ways(&map)), shown.is_on),
         ]
     }
 
     fn words(&self, shown: &Shown, _: Layout) -> Vec<(Frame, Div)> {
-        pictures::words(&self.shown_map(shown.heard), shown.is_on)
+        let map = self.shown_map(shown.heard);
+        let ways = self.ways(&map);
+        let lit = self.lit(&map, &ways);
+        pictures::words(&map, self.strikes.state(), &ways, &lit, shown.is_on)
     }
+}
+
+fn key_cursor(panel: &Panel, cx: &App) -> (Keys, u8) {
+    let own = panel.own::<Transposer>(cx);
+    let keys = own.shown_map(panel.parameters.read(cx).values()).lower();
+    (keys, keys.from + own.cursor)
+}
+
+fn type_scale(panel: &mut Panel, event: &KeyDownEvent, cx: &mut Context<Panel>) {
+    let (keys, key) = key_cursor(panel, cx);
+    match Press::of(event, cx) {
+        Some(Press::Click) => switch_tone(panel, key, cx),
+        // It would take away what is selected in the song.
+        None if matches!(event.keystroke.key.as_str(), "backspace" | "delete") => {}
+        Some(press @ Press::Step { .. }) => {
+            if let Some(next) = midi::next_key(press, key)
+                && (keys.from..keys.from + keys.count).contains(&next)
+            {
+                panel.tell(cx, |own: &mut Transposer| own.cursor = next - keys.from);
+            }
+        }
+        _ => return,
+    }
+    cx.stop_propagation();
+}
+
+fn switch_tone(panel: &mut Panel, key: u8, cx: &mut Context<Panel>) {
+    let (setting, from) = {
+        let own = panel.own::<Transposer>(cx);
+        let map = own.shown_map(panel.parameters.read(cx).values());
+        (map.setting, map.lower_from)
+    };
+    let id = tone_id(key);
+    let value = |on: bool| f64::from(u8::from(on));
+    let knobs = if setting.own {
+        vec![(id, value(!setting.tone_is_on(key)))]
+    } else {
+        TONES
+            .into_iter()
+            .enumerate()
+            .map(|(tone, knob)| {
+                let on = setting.tone_is_on(tone as u8);
+                (knob, value(on != (knob == id)))
+            })
+            .chain([(MORE, OWN_NOTES), (SCALE, 0.)])
+            .collect()
+    };
+    panel.tell(cx, |own: &mut Transposer| {
+        own.cursor = key.saturating_sub(from).min(COUNT - 1);
+        own.expect(&knobs);
+    });
+    cx.emit(PanelEvent::ChangeKnobs {
+        slot: panel.data.slot,
+        label: n!("Change Scale").0,
+        knobs,
+    });
 }
 
 fn signed(number: i32) -> String {
@@ -393,7 +567,8 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .children(root);
     div()
         .child(row)
-        .child(pictures::lower_control(panel, map.lower(), cx))
+        .child(pictures::lower_control(panel, &map, cx))
+        .child(pictures::grip(params))
 }
 
 fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
