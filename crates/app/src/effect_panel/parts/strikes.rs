@@ -72,6 +72,9 @@ pub(in crate::effect_panel) struct Strikes {
     /// Where the song was in the last picture.
     playhead: Ticks,
     was_playing: bool,
+    /// Where the song stopped, until the player has said with a [`MidiLightKind::Clear`] that it
+    /// knows of it.
+    stopped: Option<Ticks>,
     /// What was held before the last [`MidiLightKind::Clear`], which was at this time.
     cleared: (Ticks, Vec<Down>),
 }
@@ -92,6 +95,7 @@ impl Strikes {
             at: Ticks::MIN,
             playhead: Ticks::MIN,
             was_playing: false,
+            stopped: None,
             cleared: (Ticks::MIN, Vec::new()),
         }
     }
@@ -156,23 +160,31 @@ impl Strikes {
         let is_clear = |light: &MidiLight| light.kind == MidiLightKind::Clear;
         let until_clear =
             |waiting: &VecDeque<_>| waiting.iter().rposition(is_clear).map_or(0, |n| n + 1);
+        if news.song.is_playing {
+            self.stopped = None;
+        } else if was_playing {
+            self.stopped = Some(before.max(playhead));
+        }
+        // Those that the player was ahead with when it stopped wait for its Clear.
+        let stopping = self.stopped.filter(|_| until_clear(&self.waiting) == 0);
         // So many of them are over, wherever they are.
-        let mut past = if !news.song.is_playing {
+        let mut past = if let Some(stop) = stopping {
+            let heard = self.waiting.iter().take_while(|light| light.tick <= stop);
+            heard.count()
+        } else if !news.song.is_playing {
             self.waiting.len()
         } else if has_jumped_back {
             until_clear(&self.waiting)
         } else {
             0
         };
-        // Among these are some that the player was ahead with when it stopped. Nobody heard them.
-        let mut stopped = match was_playing && !news.song.is_playing {
-            true => until_clear(&self.waiting),
-            false => 0,
-        };
+        // Nobody heard those.
+        let stop = self.stopped.take_if(|_| stopping.is_none());
+        let mut stopped = stop.map_or(0, |_| until_clear(&self.waiting));
         let mut is_new = false;
         let mut struck = Vec::new();
         while let Some(&light) = self.waiting.front()
-            && (past > 0 || self.is_heard(light))
+            && (past > 0 || stopping.is_none() && self.is_heard(light))
         {
             self.waiting.pop_front();
             past = past.saturating_sub(1);
@@ -181,7 +193,7 @@ impl Strikes {
             }
             let count = struck.len();
             is_new |= self.take(light, place, &mut struck);
-            if stopped > 0 && light.tick > before.max(playhead) {
+            if stopped > 0 && stop.is_some_and(|stop| light.tick > stop) {
                 struck.truncate(count);
             }
             stopped = stopped.saturating_sub(1);
@@ -529,6 +541,31 @@ mod tests {
         assert!(stand.picture(&mut strikes, None));
         assert_eq!(keys(&strikes.held), [60]);
         assert_eq!(stand.asked.get(), asked);
+    }
+
+    /// The song stands at once, and the player hears of it a little later.
+    #[test]
+    fn what_the_player_was_ahead_with_waits_for_its_clear() {
+        let mut stand = Stand::new(&[(0, Q, 60), (Q, 2 * Q, 64)]);
+        let mut strikes = open(&stand);
+        stand.play(Q + 1);
+        assert!(stand.picture(&mut strikes, Some(Q - 1)));
+        for _ in 0..2 {
+            stand.picture(&mut strikes, None);
+            assert_eq!(strikes.last.len(), 1);
+            assert_eq!(keys(&strikes.held), [60]);
+        }
+        stand.player.reset();
+        let lights = Some(&stand.lights);
+        (stand.player).run_lit(&stand.score, Q, false, &[], lights, |_, _, _| {});
+        stand.picture(&mut strikes, None);
+        assert!(strikes.held.is_empty());
+        assert_eq!(strikes.last.len(), 1);
+        // Then a key of the keyboard is a strike again, wherever its clock is.
+        stand.press(8 * Q, 67, 100, false);
+        stand.picture(&mut strikes, None);
+        assert_eq!(keys(&strikes.held), [67]);
+        assert_eq!(strikes.last.len(), 2);
     }
 
     #[test]
