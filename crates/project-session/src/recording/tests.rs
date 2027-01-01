@@ -933,8 +933,8 @@ fn another_buffer_size_closes_the_input_before_the_output_opens() {
     let open = take[0].handle();
     let mut opened = Vec::new();
     let new = with_buffer(&rig, 32);
-    let result = rig.change_preferences(new, |_, preferences| {
-        opened.push((preferences.buffer_frames, open.status()));
+    let result = rig.change_preferences(new, |_, preferences, restoring| {
+        opened.push((preferences.buffer_frames, open.status(), restoring));
         Ok(())
     });
     assert!(rig.recording.input.is_none());
@@ -943,13 +943,13 @@ fn another_buffer_size_closes_the_input_before_the_output_opens() {
         // This engine opens no input. So the old size is back, and Moss looks for the input
         // that was open. The system can use another one by now, and nobody has chosen that.
         let closed = TakeStatus::Stopped;
-        assert_eq!(opened, [(32, closed), (before, closed)]);
+        assert_eq!(opened, [(32, closed, false), (before, closed, true)]);
         assert!(result.is_err());
         assert_eq!(rig.preferences().buffer_frames, before);
         assert_eq!(rig.recording.lost.as_ref().unwrap().id, id);
         assert_eq!(rig.core.changed.notices[0].text, DISCONNECTED);
     } else {
-        assert_eq!(opened, [(32, TakeStatus::Stopped)]);
+        assert_eq!(opened, [(32, TakeStatus::Stopped, false)]);
         assert_eq!(rig.preferences().buffer_frames, 32);
     }
 }
@@ -961,7 +961,8 @@ fn a_refused_buffer_size_keeps_the_input() {
     let before = rig.preferences().clone();
     let id = rig.recording.input.as_ref().unwrap().info().id.clone();
     let new = with_buffer(&rig, 32);
-    let result = rig.change_preferences(new, |_, _| {
+    let result = rig.change_preferences(new, |_, _, restoring| {
+        assert!(!restoring);
         Err(moss_audio_engine::EngineError::NoOutputDevice)
     });
     assert!(result.unwrap_err().to_string().contains("audio output"));
@@ -980,7 +981,11 @@ fn another_output_of_the_same_buffer_size_leaves_the_input_open() {
         output: Some("Moss: other speakers".into()),
         ..rig.preferences().clone()
     };
-    rig.change_preferences(other, |_, _| Ok(())).unwrap();
+    rig.change_preferences(other, |_, _, restoring| {
+        assert!(!restoring);
+        Ok(())
+    })
+    .unwrap();
     microphone.feed(&[0.5; 256], rig.host_time());
     let input = rig.recording.input.as_ref().unwrap();
     assert_eq!(input.buffers(), 1);
@@ -989,7 +994,8 @@ fn another_output_of_the_same_buffer_size_leaves_the_input_open() {
 
 #[test]
 fn the_buffer_size_waits_for_the_end_of_a_recording() {
-    let (mut rig, _, mut microphone) = singer();
+    let (mut rig, track, mut microphone) = singer();
+    let before = rig.preferences().buffer_frames;
     rig.record().unwrap();
     sing(&mut rig, &mut microphone, BAR_TIME);
     let change = |rig: &mut Rig| {
@@ -1001,11 +1007,16 @@ fn the_buffer_size_waits_for_the_end_of_a_recording() {
     assert!(rig.transport().recording);
     assert_ne!(rig.preferences().buffer_frames, 32);
     rig.stop();
+    assert!(rig.recording.is_finishing());
+    assert_eq!(change(&mut rig), Err(refused.to_owned()));
+    assert_eq!(rig.preferences().buffer_frames, before);
     sing(&mut rig, &mut microphone, Duration::from_millis(50));
     rig.until("it is complete", |session| {
         !session.recording.is_finishing()
     });
+    assert_eq!(rig.project().clips_on(track).count(), 1);
     assert_eq!(change(&mut rig), Ok(()));
+    assert_eq!(rig.preferences().buffer_frames, 32);
 }
 
 /// "Ok" would mean that it uses what the system uses now.

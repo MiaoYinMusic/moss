@@ -194,6 +194,18 @@ fn without_a_device_processors_still_come_back() {
 }
 
 #[test]
+fn an_unresponsive_output_refuses_a_new_buffer_size() {
+    let mut engine = without_device(Plan::default());
+    engine.driver = Driver::Changing;
+
+    let result = engine.set_output(None, 64);
+
+    assert!(matches!(result, Err(EngineError::Unresponsive)));
+    assert_eq!(engine.wanted_frames, 256);
+    assert!(engine.has_failed());
+}
+
+#[test]
 fn the_renderer_survives_its_stream() {
     let alive = Arc::default();
     let mut engine = without_device(song(&[1]));
@@ -586,6 +598,73 @@ mod without_a_sink {
         let engine = start(None);
         let input = engine.open_input(None).unwrap();
         assert!(engine.feedback_risk(&input));
+    }
+
+    #[test]
+    fn the_output_keeps_its_buffer_when_the_open_input_refuses_the_change() {
+        let mic = test_host::REFUSES_64;
+        let _host = test_host::install(&[(mic, Input), SINK]);
+        let mut engine = start(Some(SINK.0));
+        drop(engine.open_input(Some(mic)).unwrap());
+
+        engine.set_output(Some(SINK.0.to_owned()), 64).unwrap();
+        assert_eq!(engine.output().buffer_frames, 64);
+        let refused = engine.open_input(Some(mic));
+        assert!(matches!(
+            refused,
+            Err(EngineError::Stream(error))
+                if matches!(error.kind(), cpal::ErrorKind::UnsupportedOperation)
+        ));
+        engine.restore_output(Some(SINK.0.to_owned()), 256);
+        assert_eq!(engine.output().id, SINK.0);
+        assert_eq!(engine.output().buffer_frames, 256);
+        assert_eq!(engine.problem(), None);
+        let restored = engine.open_input(Some(mic)).unwrap();
+        assert!(restored.is_connected());
+        test_host::play_a_buffer(crate::now_nanos(), 0);
+        assert_eq!(engine.shared.callback_frames.load(Relaxed), 256);
+
+        drop(restored);
+        engine.set_output(Some(SINK.0.to_owned()), 128).unwrap();
+        let replacement = engine.open_input(Some(mic)).unwrap();
+        assert_eq!(replacement.info().id, mic);
+        assert_eq!(engine.output().buffer_frames, 128);
+        test_host::play_a_buffer(crate::now_nanos(), 0);
+        assert_eq!(engine.shared.callback_frames.load(Relaxed), 128);
+    }
+
+    #[test]
+    fn the_fallback_output_uses_the_old_buffer_after_the_input_refuses() {
+        let mic = test_host::REFUSES_64;
+        let devices = [(mic, Input), SINK, INTERFACE];
+        let host = test_host::install(&devices);
+        let mut engine = start(Some(INTERFACE.0));
+        drop(engine.open_input(Some(mic)).unwrap());
+        drop(host);
+        let without_interface = test_host::install(&devices[..2]);
+
+        engine.set_output(Some(SINK.0.to_owned()), 64).unwrap();
+        assert_eq!(engine.output().buffer_frames, 64);
+        let refused = engine.open_input(Some(mic));
+        assert!(matches!(
+            refused,
+            Err(EngineError::Stream(error))
+                if matches!(error.kind(), cpal::ErrorKind::UnsupportedOperation)
+        ));
+        engine.restore_output(Some(INTERFACE.0.to_owned()), 256);
+        assert_eq!(engine.output().id, "output_default");
+        assert_eq!(engine.output().buffer_frames, 256);
+        assert_eq!(engine.problem(), None);
+        let input = engine.open_input(Some(mic)).unwrap();
+        assert!(input.is_connected());
+        test_host::play_a_buffer(crate::now_nanos(), 0);
+        assert_eq!(engine.shared.callback_frames.load(Relaxed), 256);
+
+        drop(without_interface);
+        let _host = test_host::install(&devices);
+        engine.choose_output_again().unwrap();
+        assert_eq!(engine.output().id, INTERFACE.0);
+        assert_eq!(engine.output().buffer_frames, 256);
     }
 
     /// PipeWire says when a cycle begins, and how long the sound then takes to the device.

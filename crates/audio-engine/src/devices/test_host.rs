@@ -8,8 +8,8 @@ use std::fmt;
 use cpal::platform::CustomHost;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    Data, DeviceDescription, DeviceDescriptionBuilder, DeviceDirection, DeviceId, Error, ErrorKind,
-    FrameCount, HostId, InputCallbackInfo, InputStreamTimestamp, OutputCallbackInfo,
+    BufferSize, Data, DeviceDescription, DeviceDescriptionBuilder, DeviceDirection, DeviceId, Error,
+    ErrorKind, FrameCount, HostId, InputCallbackInfo, InputStreamTimestamp, OutputCallbackInfo,
     OutputStreamTimestamp, SampleFormat, StreamConfig, StreamInstant, SupportedBufferSize,
     SupportedStreamConfig, SupportedStreamConfigRange,
 };
@@ -22,7 +22,7 @@ thread_local! {
     static INPUT: RefCell<Option<(u16, InputCallback)>> = const { RefCell::new(None) };
     static REFUSED_INPUTS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
     /// Of the output that was opened last.
-    static OUTPUT: RefCell<Option<OutputCallback>> = const { RefCell::new(None) };
+    static OUTPUT: RefCell<Option<(FrameCount, OutputCallback)>> = const { RefCell::new(None) };
 }
 
 /// The id of a device that is listed, but that another program keeps for itself.
@@ -32,6 +32,8 @@ pub(crate) const BUSY: &str = "alsa_output.busy";
 pub(crate) const MULTI_STREAM: &str = "alsa_input.multi-stream";
 /// The same, but it opens with those two only.
 pub(crate) const FIRST_STREAM_ONLY: &str = "alsa_input.first-stream-only";
+/// Lists 64 frames among its supported sizes but refuses to open at that size.
+pub(crate) const REFUSES_64: &str = "alsa_input.refuses-small-buffer";
 
 /// Lists the three stand-ins that cpal always lists, then `nodes` by id and
 /// direction, until the guard is dropped.
@@ -93,13 +95,13 @@ pub(crate) fn play_a_buffer(at: u64, delay: u64) {
         callback: StreamInstant::from_nanos(at),
         playback: StreamInstant::from_nanos(at + delay),
     };
-    let mut samples = vec![0f32; 2 * BUFFER_FRAMES as usize];
-    let (start, length) = (samples.as_mut_ptr().cast(), samples.len());
-    // SAFETY: these are as many samples of this format, and nobody else has them.
-    let mut data = unsafe { Data::from_parts(start, length, SampleFormat::F32) };
     OUTPUT.with(|output| {
         let mut output = output.borrow_mut();
-        let callback = output.as_mut().expect("an open output");
+        let (frames, callback) = output.as_mut().expect("an open output");
+        let mut samples = vec![0f32; 2 * *frames as usize];
+        let (start, length) = (samples.as_mut_ptr().cast(), samples.len());
+        // SAFETY: these are as many samples of this format, and nobody else has them.
+        let mut data = unsafe { Data::from_parts(start, length, SampleFormat::F32) };
         callback(&mut data, &OutputCallbackInfo::new(timestamp));
     });
 }
@@ -158,6 +160,14 @@ const BUFFER: SupportedBufferSize = SupportedBufferSize::Range {
     min: 32,
     max: 4_096,
 };
+
+fn frames(config: &StreamConfig) -> FrameCount {
+    if let BufferSize::Fixed(frames) = config.buffer_size {
+        frames
+    } else {
+        BUFFER_FRAMES
+    }
+}
 
 impl FakeDevice {
     fn configs(
@@ -246,9 +256,11 @@ impl DeviceTrait for FakeDevice {
         E: FnMut(Error) + Send + 'static,
     {
         let channels = config.channels;
+        let frames = frames(&config);
         let refusal = match self.id.as_str() {
             BUSY => Some(ErrorKind::DeviceBusy),
             FIRST_STREAM_ONLY if channels > 2 => Some(ErrorKind::UnsupportedConfig),
+            REFUSES_64 if frames == 64 => Some(ErrorKind::UnsupportedOperation),
             _ => None,
         };
         if let Some(kind) = refusal {
@@ -256,12 +268,12 @@ impl DeviceTrait for FakeDevice {
             return Err(Error::new(kind));
         }
         INPUT.with(|input| *input.borrow_mut() = Some((channels, Box::new(callback))));
-        Ok(FakeStream)
+        Ok(FakeStream(frames))
     }
 
     fn build_output_stream_raw<D, E>(
         &self,
-        _: StreamConfig,
+        config: StreamConfig,
         _: SampleFormat,
         callback: D,
         _: E,
@@ -274,13 +286,14 @@ impl DeviceTrait for FakeDevice {
         if self.id == BUSY {
             return Err(Error::new(ErrorKind::DeviceBusy));
         }
-        OUTPUT.with(|output| *output.borrow_mut() = Some(Box::new(callback)));
-        Ok(FakeStream)
+        let frames = frames(&config);
+        OUTPUT.with(|output| *output.borrow_mut() = Some((frames, Box::new(callback))));
+        Ok(FakeStream(frames))
     }
 }
 
 /// Calls back only in [`play_a_buffer`] or [`record_a_buffer`].
-struct FakeStream;
+struct FakeStream(FrameCount);
 
 impl StreamTrait for FakeStream {
     fn play(&self) -> Result<(), Error> {
@@ -292,7 +305,7 @@ impl StreamTrait for FakeStream {
     }
 
     fn buffer_size(&self) -> Result<FrameCount, Error> {
-        Ok(BUFFER_FRAMES)
+        Ok(self.0)
     }
 
     fn now(&self) -> StreamInstant {

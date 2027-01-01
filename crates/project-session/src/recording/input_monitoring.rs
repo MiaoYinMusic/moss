@@ -602,7 +602,8 @@ mod tests {
             ..rig.preferences().clone()
         };
         let mut opened = false;
-        rig.change_preferences(new, |_, _| {
+        rig.change_preferences(new, |_, _, restoring| {
+            assert!(!restoring);
             assert!(!voice.is_connected());
             opened = true;
             Ok(())
