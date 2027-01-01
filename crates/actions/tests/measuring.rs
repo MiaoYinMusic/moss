@@ -148,9 +148,9 @@ fn a_limiter_counts_a_song_with_a_stop_as_measure_does() {
     )
     .unwrap();
     s.tick();
-    let mut slots = s.project().slots_in_use().map(|slot| slot.id);
-    let slot = slots.find(|&slot| s.effect_loudness(slot).is_some());
-    let slot = slot.expect("the Limiter");
+    let slots = s.project().slots_in_use();
+    let limiter = { slots }.find(|slot| s.effect_loudness(slot.id).is_some());
+    let slot = limiter.expect("the Limiter").id;
     s.play_from(0);
     s.restart_effect_loudness(slot);
     s.play_for(Duration::from_millis(13_300));
