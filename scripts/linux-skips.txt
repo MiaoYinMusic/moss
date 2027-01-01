@@ -738,6 +738,8 @@ sounds::tests::a_bounce_in_another_alternative_waits_again
 sounds::tests::files_come_in_the_order_in_which_they_are_heard
 sounds::tests::flex::a_bounce_at_another_tempo_has_the_hit_where_the_markers_say
 sounds::tests::flex::a_file_is_analysed_when_it_comes
+sounds::tests::flex::a_marker_of_an_older_moss_holds_its_hit_and_its_attack
+sounds::tests::flex::a_slower_song_keeps_the_attacks_of_a_sliced_loop_whole
 sounds::tests::flex::an_explicit_pitch_request_does_not_switch_on_flex
 sounds::tests::flex::edits_while_bouncing_keep_the_tuned_source
 sounds::tests::flex::export_and_bounce_in_place_bake_pitch_and_fades_once

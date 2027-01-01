@@ -214,9 +214,9 @@ With flex markers, Moss retains just the part the region plays, rounded outward 
 
 Regions with matching markers share a range so splitting stretched audio leaves no audible join. Background jobs process short ranges in batches of up to 32. If a region extends beyond its cached range, the previous sound plays until the new one is ready.
 
-- **Slicing** divides audio at markers and transients during processing. The region stays intact. Each slice moves without changing speed. To fill a gap, the algorithm plays up to the last 40 ms of the slice back and forth at decreasing volume. When shortening audio, the next slice covers the tail. Joins use crossfades of a few milliseconds.
+- **Slicing** divides audio at markers and transients during processing. The region stays intact. Each slice moves without changing speed. Each computer finds the transients again while it renders. The song stores only the Flex markers. To fill a gap, the algorithm plays up to the last 40 ms of the slice back and forth at decreasing volume. When shortening audio, the next slice covers the tail. Joins use crossfades of a few milliseconds.
 - **Polyphonic** uses Signalsmith Stretch for continuous stretching while keeping transients in place.
-- **Transients** come from a single background analysis after import or recording (`Session::analysis`). It also estimates which algorithm suits the material.
+- **Transients** come from a single background analysis after import or recording (`Session::analysis`). It also estimates which algorithm suits the material. A transient stands where its attack begins to rise, or at the loudest moment if that is more than 15 ms later. Transients are at least 30 ms apart.
 
 ## How Flex Pitch finds notes
 
