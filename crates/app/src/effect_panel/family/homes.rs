@@ -1,5 +1,5 @@
-//! Finds numbers of a device that its window forgets, or shows twice at the same time. For the
-//! tests of each window.
+//! Finds numbers of a device that its window forgets, or shows twice at the same time, and what
+//! nobody sees on a display without Retina. For the tests of each window.
 
 use super::*;
 use crate::ui_tests::automation::in_each_language;
@@ -78,6 +78,92 @@ fn faults(
     }
     faults.extend(without_dot(device, family, &seen, cx));
     faults
+}
+
+/// Without Retina a display has one pixel for a point, or one and a quarter. GPUI moves the edges of
+/// each element to whole pixels, so something thinner than one can become nothing. In each size,
+/// all that these looks show with many pixels is there with few, at rest and while somebody else
+/// holds each number. `at_least_a_pixel` and a whole point of width repair a fault. The lines of
+/// pictures are never lost, `drawing::straight` keeps them sharp.
+pub(in crate::effect_panel) fn nothing_vanishes_without_retina(
+    device: Face,
+    family: &'static Family,
+    looks: &[Look],
+    cx: &mut TestAppContext,
+) {
+    let faults: Vec<_> = vanished(device, family, looks, cx).into_iter().collect();
+    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+}
+
+fn vanished(
+    device: Face,
+    family: &'static Family,
+    looks: &[Look],
+    cx: &mut TestAppContext,
+) -> BTreeSet<String> {
+    let mut faults = BTreeSet::new();
+    let of_device: Vec<_> = device.parameters().iter().map(|knob| knob.id).collect();
+    for look in looks {
+        for layout in (family.sizes)(look.open) {
+            let (_, panels, cx) = open(device, family, *look, *layout, cx);
+            for ids in [&[][..], &of_device] {
+                show_hands(&panels, ids, cx);
+                let all = painted(8., cx);
+                for scale in [1., 1.25] {
+                    let seen = painted(scale, cx);
+                    // Anything else covers a pixel wherever it is.
+                    let thin = (all.iter())
+                        .filter(|it| it.at.size.width.min(it.at.size.height) * scale < px(1.));
+                    let lost = thin.filter(|it| !seen.iter().any(|at| it.is(at)));
+                    faults.extend(lost.map(|Painted { at, color, edge }| {
+                        let (w, h) = (at.size.width, at.size.height);
+                        let size = format!("{} × {}", layout.width, layout.height);
+                        let place = format!("{w} × {h} at {}, {}", at.left(), at.top());
+                        format!("{size}, {scale} pixels for a point: {place} ({color:?}, {edge:?})")
+                    }));
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// An element with a surface or an edge, in points of the window.
+#[derive(PartialEq)]
+struct Painted {
+    at: Rect,
+    color: gpui::Background,
+    edge: Hsla,
+}
+
+impl Painted {
+    /// What is in a row with others moves a little, because each of them is as wide as whole pixels.
+    fn is(&self, other: &Self) -> bool {
+        let edges = |at: Rect| [at.left(), at.top(), at.right(), at.bottom()].map(f32::from);
+        let (here, there) = (edges(self.at), edges(other.at));
+        let is_near = here.iter().zip(there).all(|(a, b)| (a - b).abs() < 4.);
+        is_near && self.color == other.color && self.edge == other.edge
+    }
+}
+
+/// What the window shows on a display with so many pixels for a point.
+fn painted(scale: f32, cx: &mut VisualTestContext) -> Vec<Painted> {
+    let window = cx.window_handle();
+    cx.simulate_window_scale_factor_change(window, scale);
+    paint(cx);
+    let mut all = Vec::new();
+    for quad in cx.update(|w, _| w.painted_quads()) {
+        let painted = Painted {
+            at: quad.bounds.map(|edge| px(edge.0 / scale)),
+            color: quad.background,
+            edge: quad.border_color,
+        };
+        // GPUI paints the edges of an element in pieces.
+        if !all.contains(&painted) {
+            all.push(painted);
+        }
+    }
+    all
 }
 
 /// The closed tiles and pages that say nothing of a hand in them, and the open tiles that say it of
@@ -312,6 +398,30 @@ mod tests {
             "a_window_with_each_number_once_has_no_fault"
         );
         every_number_has_one_home(TEST, GAIN, &WHOLE, &[Look::default()], cx);
+    }
+
+    /// At 300.6 the thin one lies between the edges of two pixels, in both scales.
+    #[gpui::test]
+    fn what_vanishes_without_retina_is_found(cx: &mut TestAppContext) {
+        const THIN: Family = Family {
+            sizes: |_| &[Layout::LARGE],
+            stage: |_, _, _| {
+                let line = |x, high: f32| area(x, 300.6, 40., high).bg(gpui::rgb(0xff8040));
+                div().child(line(100., 0.3)).child(line(200., 1.))
+            },
+            ..WHOLE
+        };
+        let looks = [Look::default()];
+        assert!(vanished(GAIN, &WHOLE, &looks, cx).is_empty());
+        let found = vanished(GAIN, &THIN, &looks, cx);
+        let expected = ["1 pixels for a point", "1.25 pixels for a point"];
+        assert_eq!(found.len(), expected.len(), "{found:#?}");
+        for (fault, scale) in found.iter().zip(expected) {
+            assert!(
+                fault.contains(scale) && fault.contains("40px × 0.25px"),
+                "{fault}"
+            );
+        }
     }
 
     #[gpui::test]

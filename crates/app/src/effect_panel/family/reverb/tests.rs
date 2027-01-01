@@ -61,15 +61,23 @@ fn note<T>(
     cx.read(|cx| panel.read(cx).parameters.read(cx).note(id).map(read))
 }
 
+fn looks() -> [homes::Look; 2] {
+    [&[][..], &[(SYNC, 1.)]].map(|values| homes::Look {
+        values,
+        ..homes::Look::default()
+    })
+}
+
 #[gpui::test]
 fn every_number_of_the_reverb_has_one_place(cx: &mut TestAppContext) {
     const TEST: &str =
         "effect_panel::family::reverb::tests::every_number_of_the_reverb_has_one_place";
-    let looks = [&[][..], &[(SYNC, 1.)]].map(|values| homes::Look {
-        values,
-        ..homes::Look::default()
-    });
-    homes::every_number_has_one_home(TEST, DEVICE, &REVERB, &looks, cx);
+    homes::every_number_has_one_home(TEST, DEVICE, &REVERB, &looks(), cx);
+}
+
+#[gpui::test]
+fn nothing_of_the_reverb_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(DEVICE, &REVERB, &looks(), cx);
 }
 
 /// Two controls that lie on each other cannot both be pressed, and no name leaves its place.

@@ -66,9 +66,8 @@ pub(super) fn told(
     told
 }
 
-#[gpui::test]
-fn every_number_has_one_home(cx: &mut TestAppContext) {
-    const TEST: &str = "effect_panel::drums::tests::every_number_has_one_home";
+/// Each tile with each pad, the whole kit and the page Mix.
+fn looks() -> Vec<Look> {
     let look = |page, part, chosen: usize| Look {
         open: Open {
             page,
@@ -80,7 +79,18 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
     let of_pads = (0..PADS.len()).flat_map(|pad| (0..3).map(move |part| (Some(part), pad)));
     let mut looks: Vec<_> = of_pads.map(|(part, pad)| look(0, part, pad)).collect();
     looks.extend([look(0, None, 0), look(0, Some(3), 0), look(MIX, None, 0)]);
-    homes::every_number_has_one_home(TEST, FACE, &DRUMS, &looks, cx);
+    looks
+}
+
+#[gpui::test]
+fn every_number_has_one_home(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::drums::tests::every_number_has_one_home";
+    homes::every_number_has_one_home(TEST, FACE, &DRUMS, &looks(), cx);
+}
+
+#[gpui::test]
+fn nothing_of_the_drums_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(FACE, &DRUMS, &looks(), cx);
 }
 
 #[gpui::test]

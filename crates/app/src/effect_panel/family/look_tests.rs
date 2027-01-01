@@ -5,7 +5,8 @@ use crate::effect_panel::tests::{center, name_in_focus};
 use crate::ui_tests::automation::in_each_language;
 use crate::widgets::parameters::name_of;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
-use parts::look::{Ring, Slot, named_knob_row};
+use parts::look::{Ring, Slot, Way, grip_at, line_grip, named_knob_row};
+use pull::Pull;
 use tests::drag;
 
 const LANGUAGES: &[&str] = &["en", "zh-Hans"];
@@ -172,7 +173,7 @@ fn a_line_is_a_grip_along_its_whole_width(cx: &mut TestAppContext) {
     let params = parameters(&view, cx);
     let line = cx.debug_bounds("compressor-threshold").unwrap();
     // The history and the 11 points at each side of the bars.
-    assert_eq!(line.size, size(px(796. - 212. + 22.), px(14.)));
+    assert_eq!(line.size, size(px(796. - 212. + 22.), px(15.)));
     let threshold = |cx: &mut VisualTestContext| cx.read(|cx| params.read(cx).value(0));
     let left = MouseButton::Left;
     let none = Modifiers::none();
@@ -195,6 +196,59 @@ fn a_line_is_a_grip_along_its_whole_width(cx: &mut TestAppContext) {
         paint(cx);
         assert_eq!(is_pulled, is_on_it, "at {at:?}");
         assert_eq!(threshold(cx), before);
+    }
+}
+
+/// GPUI rounds the place of each element in the one around it, and a line of a picture is rounded by
+/// [`drawing::straight`]. A grip is 5 thick, so both have one pixel in the middle.
+#[gpui::test]
+fn a_grip_lies_in_the_middle_of_its_line_without_retina(cx: &mut TestAppContext) {
+    const COUNT: usize = 20;
+    fn at(n: usize) -> Pos {
+        point(px(40. + 30. * n as f32), px(20. + 0.07 * n as f32))
+    }
+    static GRIPS: Family = Family {
+        stage: |panel, _, cx| {
+            let params = panel.parameters.read(cx);
+            let grips = (0..COUNT).map(|n| {
+                let pull = Pull::new(format!("grip-{n}"), None, Some((0, 10.)));
+                match n % 2 {
+                    0 => grip_at(params, at(n), Way::Up, pull),
+                    _ => line_grip(
+                        params,
+                        at(n) - point(px(8.), px(0.)),
+                        16.,
+                        at(n),
+                        Way::Up,
+                        pull,
+                    ),
+                }
+            });
+            let stage = area(0., 100., 700., 60.).debug_selector(|| "grips".into());
+            div().child(stage.children(grips))
+        },
+        ..preview::EMPTY
+    };
+    let (_, cx) = example::tests::open_example(cx, Face::Fx(Effect::Gain), &GRIPS);
+    let window = cx.window_handle();
+    cx.simulate_window_scale_factor_change(window, 1.);
+    paint(cx);
+    let corner = cx.debug_bounds("grips").unwrap().origin;
+    let quads = cx.update(|w, _| w.painted_quads());
+    for n in 0..COUNT {
+        let at = corner + at(n);
+        let ends = [at, at + point(px(9.), px(0.))];
+        let line = drawing::made_for(1., || drawing::straight(&ends, 1.2, gpui::white()));
+        let line = drawing::places(&line.unwrap());
+        let line = [
+            line.iter().map(|at| at.y).min(),
+            line.iter().map(|at| at.y).max(),
+        ];
+        let bar = quads.iter().map(|quad| quad.bounds.map(|edge| px(edge.0)));
+        let bar = bar.filter(|bar| bar.size == size(px(16.), px(5.)));
+        let bar = bar.min_by_key(|bar| (bar.center().x - at.x).abs()).unwrap();
+        let inside = [bar.top() + px(2.), bar.bottom() - px(2.)];
+        assert_eq!(line, inside.map(Some), "{n} at {at:?}");
     }
 }
 
@@ -291,7 +345,7 @@ fn a_round_grip_turns_its_number(cx: &mut TestAppContext) {
     let (view, cx) = example::tests::open_example(cx, gain, &preview::NARROW);
     let params = parameters(&view, cx);
     let grip = cx.debug_bounds("gain-width").unwrap();
-    assert_eq!(grip.size, size(px(24.), px(24.)));
+    assert_eq!(grip.size, size(px(25.), px(25.)));
     let before = cx.read(|cx| params.read(cx).value(2));
     drag(cx, "gain-width", point(px(0.), px(-10.)));
     paint(cx);

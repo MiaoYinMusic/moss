@@ -1,8 +1,8 @@
 //! The names beside the grips of a picture, and where they have room.
 
 use super::look::{DIM, HELD_TEXT, VIOLET};
+use crate::effect_panel::drawing::{made_for, straight};
 use crate::effect_panel::{Pos, Rect};
-use crate::widgets::editor_paint::path;
 use gpui::{
     AnyElement, AvailableSpace, ContentMask, Div, FontWeight, Hsla, Pixels, ShapedLine,
     SharedString, Size, Stateful, TextAlign, TextRun, canvas, div, fill, point, prelude::*, px,
@@ -172,7 +172,10 @@ pub(in crate::effect_panel) fn names(
     let paint = |b: Rect, placed: Vec<Placed>, w: &mut gpui::Window, cx: &mut gpui::App| {
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
             for ends in placed.iter().filter_map(|name| name.leader) {
-                path(w, ends, 1., rgba(LEADER).into());
+                let line = || straight(&ends, 1., rgba(LEADER));
+                if let Some((line, color)) = made_for(w.scale_factor(), line) {
+                    w.paint_path(line, color);
+                }
             }
             for Placed {
                 at, line, handle, ..
