@@ -13,6 +13,7 @@ use objc2_core_audio::{
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
     kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioStreamPropertyLatency,
 };
+use objc2_core_audio_types::AudioStreamBasicDescription;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Direction {
@@ -73,7 +74,7 @@ pub(crate) fn of_device(id: Option<&str>, direction: Direction) -> Option<Device
     })
 }
 
-const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
+pub(super) const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -89,7 +90,7 @@ unsafe extern "C" {
 const UTF8: u32 = 0x0800_0100;
 
 /// cpal knows the unique name of a device, but hides its number.
-fn device_with_id(id: &str) -> Option<AudioObjectID> {
+pub(super) fn device_with_id(id: &str) -> Option<AudioObjectID> {
     // SAFETY: the bytes are valid for the call, which copies them.
     let string =
         unsafe { CFStringCreateWithBytes(null(), id.as_ptr(), id.len() as isize, UTF8, 0) };
@@ -108,13 +109,27 @@ fn device_with_id(id: &str) -> Option<AudioObjectID> {
     device.filter(|device| *device != 0)
 }
 
-/// The types of the properties read here. Any bit pattern is a valid number.
-trait Number: Default {}
-impl Number for u32 {}
-impl Number for f64 {}
+/// The types of the properties read here.
+///
+/// # Safety
+///
+/// Any bit pattern must be a valid value.
+pub(super) unsafe trait Number {}
+// SAFETY: they are numbers, or have nothing else in them.
+unsafe impl Number for u32 {}
+unsafe impl Number for f64 {}
+unsafe impl Number for AudioStreamBasicDescription {}
+
+pub(super) fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: scope,
+        mElement: kAudioObjectPropertyElementMain,
+    }
+}
 
 /// Reads a number, or the first of a list of numbers.
-fn read<T: Number>(object: AudioObjectID, selector: u32, scope: u32) -> Option<T> {
+pub(super) fn read<T: Number>(object: AudioObjectID, selector: u32, scope: u32) -> Option<T> {
     read_qualified(object, selector, scope, None)
 }
 
@@ -125,12 +140,9 @@ fn read_qualified<T: Number>(
     scope: u32,
     string: Option<&*const c_void>,
 ) -> Option<T> {
-    let address = AudioObjectPropertyAddress {
-        mSelector: selector,
-        mScope: scope,
-        mElement: kAudioObjectPropertyElementMain,
-    };
-    let mut value = T::default();
+    let address = address(selector, scope);
+    // SAFETY: see `Number`.
+    let mut value: T = unsafe { std::mem::zeroed() };
     let mut size = size_of::<T>() as u32;
     let (qualifier, qualifier_size) = match string {
         Some(string) => (
@@ -162,6 +174,7 @@ mod tests {
     fn there_is_no_device_with_an_invented_name() {
         for id in ["", "Moss: no such device", "\u{1F3B9}"] {
             assert_eq!(of_device(Some(id), Direction::Output), None);
+            assert!(!feedback_risk(id, id));
         }
     }
 }
@@ -242,10 +255,12 @@ pub fn plays_on_speakers(output_id: &str) -> bool {
 }
 
 pub(crate) fn feedback_risk(input: &str, output: &str) -> bool {
-    could_feed_back(
-        port(input, kAudioObjectPropertyScopeInput),
-        port(output, kAudioObjectPropertyScopeOutput),
-    )
+    // A device that has just been pulled out hears nothing, and says nothing about itself.
+    has_input(input)
+        && could_feed_back(
+            port(input, kAudioObjectPropertyScopeInput),
+            port(output, kAudioObjectPropertyScopeOutput),
+        )
 }
 
 /// Whether the device with this id can be opened now.

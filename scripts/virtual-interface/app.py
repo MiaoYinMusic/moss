@@ -343,6 +343,79 @@ def pull_out_recording(moss, channel):
     record_take(moss, moss.name + "-after", channel, 3)
 
 
+def choose_output(moss, shape):
+    name = f"Test Interface {shape}"
+    moss.do("click #output", f'click "{name}"', f'wait-for #output "{name}"')
+
+
+def output_line(state):
+    return next(line for line in state.splitlines() if line.startswith("output "))
+
+
+def pull_out_both(moss, count, form):
+    """macOS once waited for itself here for good, and Moss for macOS."""
+    choose_device(moss, "six-pairs")
+    choose_output(moss, "six-pairs")
+    if form == "test":
+        start_test(moss, moss.name + "-before", count)
+    else:
+        close_settings(moss)
+        input_track(moss, count)
+    if form == "recording":
+        record(moss, 2)
+    else:
+        moss.do("window main", "key space", 'wait-state "playing true" 5')
+    moss.device("remove", "six-pairs")
+    name = moss.name + "-without"
+    # Drawing alone can keep a busy virtual Mac from answering for a minute.
+    moss.do("wait 1", deadline=time.monotonic() + 90)
+    if form == "recording":
+        moss.do('wait-state "recording false" 10')
+    state = moss.state(name)
+    moss.do("window main", "wait-idle")
+    moss.save("shot", name)
+    require("Test Interface" not in output_line(state), "another output", output_line(state))
+    require([message for message in notices(state) if "The input was disconnected" in message]
+            == notices(state) != [], "only the notice about the disconnected input", notices(state))
+    if form == "recording":
+        stop_recording(moss, name)
+        bounce_take(moss, name, count, 2)
+        clear_take(moss)
+    moss.device("add", "six-pairs")
+    wait_for_input(moss, 48000, time.monotonic() + 10)
+    for _ in poll(time.monotonic() + 10):
+        if "Test Interface" in output_line(moss.state(moss.name + "-after")):
+            break
+    else:
+        raise RuntimeError("expected the output to come back, saw another one for 10 s")
+    if form == "test":
+        audio_settings(moss)
+        wait_for_lit_meters(moss, moss.name + "-after", count, 48000, time.monotonic() + 10)
+    else:
+        record_take(moss, moss.name + "-after", count, 3)
+
+
+def output_moves_twice(moss):
+    """Between two changes, Moss opens the first output, and must not stay there."""
+    shapes = ["stereo", "four-mono", "six-pairs"]
+    choose_device(moss, shapes[-1])
+    for shape in shapes[:-1]:
+        moss.device("add", shape)
+    moss.device("output", shapes[-1])
+    for pause in range(31):
+        # Each time from one of the three over the second to the third.
+        first, last = shapes[2 * pause % 3], shapes[(2 * pause + 1) % 3]
+        moss.device("output", first, last, pause)
+        for _ in poll(time.monotonic() + 10):
+            line = output_line(moss.state(moss.name))
+            playing = re.findall(r"^(\S+) \d+ [1-9]", moss.device("list"), re.M)
+            if f'"Test Interface {last}"' in line and playing == [last]:
+                break
+        else:
+            raise RuntimeError(f"expected sound on {last} after a pause of {pause} ms, "
+                               f"saw it on {playing} and {line}")
+
+
 def input_buffers(moss, rate, deadline):
     status = moss.device("list", deadline=deadline)
     row = re.search(rf"^six-pairs {rate} (\d+) (\d+) \|", status, re.M)
@@ -424,11 +497,10 @@ def buffer_size_while_open(moss, count):
     start_test(moss, moss.name, count)
     for name in ("input", "both"):
         if name == "both":
-            interface = "Test Interface six-pairs"
-            moss.do("click #output", f'click "{interface}"', f'wait-for #output "{interface}"')
+            choose_output(moss, "six-pairs")
         for _ in range(10):
-            for number in (0, 5, 2):
-                choose_buffer(moss, number)
+            sizes = {choose_buffer(moss, number) for number in (0, 5, 2)}
+            require(len(sizes) == 3, "three buffer sizes", sizes)
         wait_for_lit_meters(moss, f"{moss.name}-{name}", count, 48000, time.monotonic() + 10)
 
 
@@ -441,6 +513,10 @@ def steps(layouts):
     return result | {
         "pull-out-during-test": (pull_out_test, six_pairs),
         "pull-out-during-recording": (pull_out_recording, six_pairs),
+        "pull-out-both-during-test": (pull_out_both, six_pairs, "test"),
+        "pull-out-both-while-armed": (pull_out_both, six_pairs, "armed"),
+        "pull-out-both-during-recording": (pull_out_both, six_pairs, "recording"),
+        "output-moves-twice": (output_moves_twice,),
         "rate-during-test": (rate_during_test, six_pairs),
         "fewer-channels-at-a-high-rate": (
             fewer_channels, layouts["fewer-pairs"][48000], layouts["fewer-pairs"][192000]),
@@ -517,7 +593,7 @@ def main():
         wanted = args.only.replace(" ", "-")
         selected = {name: action for name, action in selected.items()
                     if name == wanted
-                    or (wanted in ("meters", "record-last") and name.startswith(wanted + "-"))}
+                    or (wanted in ("meters", "record-last", "pull-out-both") and name.startswith(wanted + "-"))}
         if not selected:
             parser.error(f"unknown step {args.only!r}")
     out = args.out.resolve()

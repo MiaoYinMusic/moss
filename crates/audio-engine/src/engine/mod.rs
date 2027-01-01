@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use cpal::Stream;
+#[cfg(not(target_os = "macos"))]
 use cpal::traits::StreamTrait;
 use moss_project_model::{Bars, Curve, MAX_TIME, SAMPLE_RATE, Ticks};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -106,7 +106,7 @@ fn share_curve(old: &mut Option<Curve>, curve: &mut Option<Curve>) {
 /// What asks for audio.
 enum Driver {
     Device {
-        stream: Stream,
+        stream: output::OutputStream,
         renderer: Arc<RendererCell>,
     },
     /// Nothing does, because there is no device.
@@ -777,7 +777,11 @@ impl Engine {
     #[must_use = "the processors are dropped otherwise"]
     pub fn poll(&mut self) -> Vec<Box<dyn AudioProcessor>> {
         self.flush();
-        if self.shared.failed.swap(false, Relaxed) {
+        // Elsewhere, cpal moves the stream itself.
+        let has_moved = cfg!(target_os = "macos")
+            && self.shared.device_changed.swap(false, Relaxed)
+            && output::default_id().as_deref() != Some(&self.output.id);
+        if self.shared.failed.swap(false, Relaxed) || has_moved {
             self.send(Message::ResetInput);
             self.close_output();
             self.open_output();
@@ -790,7 +794,9 @@ impl Engine {
                 self.open_output();
             }
         }
-        if self.shared.device_changed.swap(false, Relaxed)
+        // On a Mac, this is a change since the stream was opened, and the next call sees to it.
+        if !cfg!(target_os = "macos")
+            && self.shared.device_changed.swap(false, Relaxed)
             && let Driver::Device { stream, .. } = &self.driver
         {
             output::follow_default(stream, &mut self.output, &self.shared);

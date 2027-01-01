@@ -11,7 +11,7 @@ use moss_project_model::{
     UndoScope,
 };
 use moss_project_session::{
-    Effect, FactoryDevice, Instrument, MatchLoudness, Session, SessionError,
+    AutomationMode, Effect, FactoryDevice, Instrument, MatchLoudness, Session, SessionError,
 };
 use support::{Rig, TICK, peak};
 
@@ -300,6 +300,38 @@ fn match_loudness_refuses_if_the_compressor_is_turned_meanwhile() {
         assert!(error.contains("changed the Compressor"), "{error}");
         assert_eq!(rig.project(), &before);
     }
+}
+
+/// What a hand holds is not in the song yet: it can go on, or give the old number back.
+#[test]
+fn match_loudness_waits_for_a_hand_to_let_go() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(THRESHOLD, Some(-40.))]).unwrap();
+    let matching = half_matched(&mut rig, slot);
+    rig.turn_knobs(slot, &[(MIX, Some(50.))]).unwrap();
+    let at_half = matched(&mut rig, matching).unwrap();
+
+    rig.turn_knobs(slot, &[(MIX, Some(100.))]).unwrap();
+    let mut matching = half_matched(&mut rig, slot);
+    rig.turn_by_hand(slot, &[(MIX, 50.)], false).unwrap();
+    for _ in 0..200 {
+        assert!(matching.poll(&mut rig).is_none(), "Mix is still in a hand");
+        rig.play_for(TICK);
+    }
+    rig.turn_by_hand(slot, &[(MIX, 50.)], true).unwrap();
+    let makeup = matched(&mut rig, matching).unwrap();
+    assert!((makeup - at_half).abs() < 0.5, "{makeup}, not {at_half}");
+
+    // In Latch it goes on as the hand has left it, and becomes a curve when the song stops.
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    let matching = half_matched(&mut rig, slot);
+    for finished in [false, true] {
+        rig.turn_by_hand(slot, &[(MIX, 100.)], finished).unwrap();
+    }
+    let error = matched(&mut rig, matching).unwrap_err().to_string();
+    assert!(error.contains("A curve moves"), "{error}");
 }
 
 #[test]

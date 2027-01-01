@@ -7,7 +7,9 @@ use crate::menus::{ForceLegato, RemoveOverlaps};
 use crate::musical_time::Position;
 use crate::project_window::inspector::{QField, Quantize};
 use crate::timeline::grid::Snap;
-use crate::widgets::editor_paint::{label, paint_lines, paint_tag, rect, vertical};
+use crate::widgets::editor_paint::{
+    at_least_a_pixel, label, paint_lines, paint_tag, rect, vertical,
+};
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{MenuLine, Menus};
 use crate::{widgets, widgets::theme};
@@ -35,7 +37,7 @@ pub fn key_name(key: u8) -> String {
     format!("{pitch}{}", i16::from(key) / 12 - 2)
 }
 
-fn color(velocity: u8) -> Hsla {
+pub(super) fn color(velocity: u8) -> Hsla {
     let level = f32::from(velocity.min(127)) / 127.0;
     hsla((274.0 * (1.0 - level)) / 360.0, 0.77, 0.64, 1.0)
 }
@@ -704,14 +706,13 @@ impl PianoRoll {
                         bg = theme::accent().opacity(0.5);
                     }
                     rect(window, b, bg);
-                    if !dark {
-                        // Edges go to whole pixels. A thinner line can lose its last one.
+                    // Edges go to whole pixels. A thinner line can lose its last one.
+                    let edge = b.bottom() - px(1.0);
+                    // A key of a single pixel keeps its own color, which shows that it sounds.
+                    if !dark && window.pixel_snap(edge) > window.pixel_snap(b.top()) {
                         rect(
                             window,
-                            Rect::new(
-                                point(b.left(), b.bottom() - px(1.0)),
-                                size(b.size.width, px(1.0)),
-                            ),
+                            Rect::new(point(b.left(), edge), size(b.size.width, px(1.0))),
                             theme::text_dim(),
                         );
                     }
@@ -778,6 +779,7 @@ impl PianoRoll {
             let mut b = self.bounds(n);
             b.size.width -= (b.size.width / 4.0).min(px(1.0));
             b.size.height -= (b.size.height / 4.0).min(px(1.0));
+            let b = at_least_a_pixel(window, b);
             let visible = b.intersect(&a.lanes);
             if visible.size.width <= px(0.0) || visible.size.height <= px(0.0) {
                 return;
@@ -863,11 +865,9 @@ impl PianoRoll {
         let height = (area.size.height * f32::from(n.velocity) / 127.0).max(px(2.0));
         let y = area.bottom() - height;
         let bg = color(n.velocity);
-        rect(
-            window,
-            Rect::new(point(x - width / 2.0, y), size(width, height)),
-            bg,
-        );
+        let stem = Rect::new(point(x - width / 2.0, y), size(width, height));
+        // As thin as a pixel, and between two it could still be lost.
+        rect(window, at_least_a_pixel(window, stem), bg);
         if selected || spacing >= px(4.0) {
             rect(
                 window,

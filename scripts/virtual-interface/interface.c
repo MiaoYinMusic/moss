@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "shapes.h"
 
@@ -293,6 +294,14 @@ static OSStatus change_rate(AudioObjectID id, Float64 rate)
     return kAudioHardwareNotReadyError;
 }
 
+/// The output that is chosen in the system settings.
+static OSStatus choose_output(AudioObjectID id)
+{
+    AudioObjectPropertyAddress address = address_of(kAudioHardwarePropertyDefaultOutputDevice,
+                                                    kAudioObjectPropertyScopeGlobal);
+    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, sizeof(id), &id);
+}
+
 static bool format_matches(AudioStreamBasicDescription format, UInt32 rate, UInt32 channels, bool int24)
 {
     UInt32 flags = kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked |
@@ -463,7 +472,8 @@ static int check_device(AudioObjectID id, const Shape *shape)
 
 static int usage(void)
 {
-    fputs("Usage: interface shapes | list | add NAME | remove NAME|all | rate NAME HZ | check NAME\n",
+    fputs("Usage: interface shapes | list | add NAME | remove NAME|all | rate NAME HZ | check NAME |\n"
+          "                 output NAME [NAME MILLISECONDS]\n",
           stderr);
     return 2;
 }
@@ -509,7 +519,8 @@ int main(int argc, char **argv)
 
     bool check = argc == 3 && strcmp(command, "check") == 0;
     bool rate = argc == 4 && strcmp(command, "rate") == 0;
-    if (!check && !rate) {
+    bool output = (argc == 3 || argc == 5) && strcmp(command, "output") == 0;
+    if (!check && !rate && !output) {
         return usage();
     }
     Devices devices;
@@ -524,6 +535,19 @@ int main(int argc, char **argv)
     }
     if (check) {
         return check_device(id, &shapes[index]);
+    }
+    if (output) {
+        size_t other = argc == 5 ? shape_index(argv[3]) : index;
+        if (other == COUNT(shapes) || devices.id[other] == kAudioObjectUnknown) {
+            fprintf(stderr, "The %s device is absent. Add it first.\n", argv[3]);
+            return 1;
+        }
+        status = choose_output(id);
+        if (status == 0 && other != index) {
+            usleep((useconds_t)(strtoul(argv[4], NULL, 10) * 1000));
+            status = choose_output(devices.id[other]);
+        }
+        return status == 0 ? 0 : audio_error("Could not choose the output of the system", status);
     }
     char *end;
     double hz = strtod(argv[3], &end);

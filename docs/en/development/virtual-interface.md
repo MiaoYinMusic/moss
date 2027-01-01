@@ -39,11 +39,11 @@ target/virtual-interface/interface remove all
 
 When you are done, `scripts/virtual-interface/install.sh --remove` takes the driver out again. macOS keeps the last settings of each interface in `/Library/Preferences/Audio`, and the empty folder `/Library/Audio/Plug-Ins/HAL` stays, too.
 
-`build.sh` does not replace a driver that it has built, so give it a new folder each time. `add` plugs an interface in and `remove` pulls it out, also while a program records from it. `check` compares what Core Audio reports at every sample rate with the table. After a restart of the audio server no interface is there. While no interface is plugged in, programs see the same audio devices as without the driver. If there is no other input, macOS makes the interface the default input. We have seen macOS set the last sample rate of an interface again after `add`, so set the rate that you need.
+`build.sh` does not replace a driver that it has built, so give it a new folder each time. `add` plugs an interface in and `remove` pulls it out, also while a program records from it. `check` compares what Core Audio reports at every sample rate with the table. `output stereo` makes an interface the output of the system, and `output stereo six-pairs 5` changes to the second one after 5 ms. After a restart of the audio server no interface is there. While no interface is plugged in, programs see the same audio devices as without the driver. If there is no other input, macOS makes the interface the default input. We have seen macOS set the last sample rate of an interface again after `add`, so set the rate that you need.
 
 macOS asks for permission before a program may hear an input, and until somebody answers, opening the input can wait. If the question appears, stop the check. A script never answers it.
 
-We have also seen macOS ask for access to the system audio when an interface was pulled out in the very moment in which a program opened it. The program then waits until somebody answers. Leave time between the two.
+macOS can also ask for access to the system audio when an interface is pulled out. This happens when a program, or an audio unit of macOS in it, removes its callback from a device that is gone. The call then waits until somebody answers. Moss leaves such a callback where it is, so if the question appears, stop the check and look for the call that waits.
 
 ## The check
 
@@ -67,7 +67,7 @@ python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, and changes the sample rate and the buffer size, also while the input is open. It looks for the right tone in the bounce of each recording. It does not count single gaps there, `check.py` does that. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
+`app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, also when it is the output as well, moves the output of the system twice within moments, and changes the sample rate and the buffer size, also while the input is open. It looks for the right tone in the bounce of each recording. It does not count single gaps there, `check.py` does that. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
 
 In a virtual Mac, the timers of Moss sometimes stand still for seconds or minutes while it records. The playhead goes on, but the recorded region stops growing and the script gets no answer. The cause is not known. After three minutes the step fails with “expected a reply”, and `sample.txt` shows what Moss was doing. Run that step again. If it fails there twice, Moss hangs.
 
