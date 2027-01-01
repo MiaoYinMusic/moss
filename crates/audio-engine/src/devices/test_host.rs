@@ -4,14 +4,18 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::marker::PhantomData;
 
+pub use cpal::DeviceDirection;
+#[cfg(test)]
+use cpal::InputStreamTimestamp;
 use cpal::platform::CustomHost;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    BufferSize, Data, DeviceDescription, DeviceDescriptionBuilder, DeviceDirection, DeviceId, Error,
-    ErrorKind, FrameCount, HostId, InputCallbackInfo, InputStreamTimestamp, OutputCallbackInfo,
-    OutputStreamTimestamp, SampleFormat, StreamConfig, StreamInstant, SupportedBufferSize,
-    SupportedStreamConfig, SupportedStreamConfigRange,
+    BufferSize, Data, DeviceDescription, DeviceDescriptionBuilder, DeviceId, Error, ErrorKind,
+    FrameCount, HostId, InputCallbackInfo, OutputCallbackInfo, OutputStreamTimestamp, SampleFormat,
+    StreamConfig, StreamInstant, SupportedBufferSize, SupportedStreamConfig,
+    SupportedStreamConfigRange,
 };
 
 type InputCallback = Box<dyn FnMut(&Data, &InputCallbackInfo) + Send>;
@@ -38,23 +42,35 @@ pub(crate) const REFUSES_64: &str = "alsa_input.refuses-small-buffer";
 /// Lists the three stand-ins that cpal always lists, then `nodes` by id and
 /// direction, until the guard is dropped.
 #[must_use]
-pub(crate) fn install(nodes: &[(&str, DeviceDirection)]) -> Installed {
-    let stand_ins = [
-        ("sink_default", DeviceDirection::Duplex),
-        ("input_default", DeviceDirection::Input),
-        ("output_default", DeviceDirection::Output),
-    ];
-    let devices = (stand_ins.iter().chain(nodes))
-        .map(|(id, direction)| FakeDevice {
-            id: (*id).to_owned(),
-            direction: *direction,
-        })
-        .collect();
-    DEVICES.with(|devices_now| *devices_now.borrow_mut() = Some(devices));
-    Installed
+pub fn install(nodes: &[(&str, DeviceDirection)]) -> Installed {
+    DEVICES.with(|devices| assert!(devices.borrow().is_none(), "a host is already installed"));
+    let mut host = Installed(PhantomData);
+    host.set_nodes(nodes);
+    host
 }
 
-pub(crate) struct Installed;
+/// Keeps the host installed on the thread that owns this guard.
+pub struct Installed(PhantomData<*const ()>);
+
+impl Installed {
+    /// Changes what the host lists while the open streams keep running.
+    pub fn set_nodes(&mut self, nodes: &[(&str, DeviceDirection)]) {
+        let stand_ins = [
+            ("sink_default", DeviceDirection::Duplex),
+            ("input_default", DeviceDirection::Input),
+            ("output_default", DeviceDirection::Output),
+        ];
+        let devices = stand_ins
+            .iter()
+            .chain(nodes)
+            .map(|(id, direction)| FakeDevice {
+                id: (*id).to_owned(),
+                direction: *direction,
+            })
+            .collect();
+        DEVICES.with(|devices_now| *devices_now.borrow_mut() = Some(devices));
+    }
+}
 
 impl Drop for Installed {
     fn drop(&mut self) {
@@ -66,11 +82,13 @@ impl Drop for Installed {
 }
 
 /// With how many channels an input was asked for in vain, each time.
+#[cfg(test)]
 pub(crate) fn refused_inputs() -> Vec<u16> {
     REFUSED_INPUTS.with(|refused| refused.borrow().clone())
 }
 
 /// Brings these frames to the input that was opened last.
+#[cfg(test)]
 pub(crate) fn record_a_buffer<const CHANNELS: usize>(frames: &mut [[f32; CHANNELS]]) {
     let timestamp = InputStreamTimestamp {
         callback: StreamInstant::ZERO,
@@ -90,7 +108,7 @@ pub(crate) fn record_a_buffer<const CHANNELS: usize>(frames: &mut [[f32; CHANNEL
 
 /// Asks the output that was opened last for a buffer, as PipeWire does: `at` is when the cycle
 /// begins, and `delay` how long the sound takes from there to the device, both in nanoseconds.
-pub(crate) fn play_a_buffer(at: u64, delay: u64) {
+pub fn play_a_buffer(at: u64, delay: u64) {
     let timestamp = OutputStreamTimestamp {
         callback: StreamInstant::from_nanos(at),
         playback: StreamInstant::from_nanos(at + delay),
@@ -292,7 +310,7 @@ impl DeviceTrait for FakeDevice {
     }
 }
 
-/// Calls back only in [`play_a_buffer`] or [`record_a_buffer`].
+/// Calls back only when a test supplies a buffer.
 struct FakeStream(FrameCount);
 
 impl StreamTrait for FakeStream {

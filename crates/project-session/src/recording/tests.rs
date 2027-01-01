@@ -1029,6 +1029,121 @@ fn a_recording_keeps_its_input_and_says_so_if_the_same_is_chosen_again() {
     assert!(rig.transport().recording);
 }
 
+#[cfg(target_os = "linux")]
+mod output {
+    use moss_audio_engine::test_host::{self, DeviceDirection, Installed};
+
+    use super::*;
+    use crate::support::{attempts, instrument};
+    use crate::{Output, Session};
+
+    const SPEAKERS: (&str, DeviceDirection) = ("alsa_output.speakers", DeviceDirection::Duplex);
+    const INTERFACE: (&str, DeviceDirection) = ("alsa_output.interface", DeviceDirection::Duplex);
+    const DEFAULT: &str = "output_default";
+    const BUFFER_FRAMES: u32 = 256;
+
+    fn on_the_default(rig: &Rig) -> Session {
+        let mut setup = rig.setup();
+        setup.output = Output::Device { muted: true };
+        setup.preferences.output = Some(INTERFACE.0.to_owned());
+        setup.preferences.count_in_bars = 0;
+        setup.preferences.buffer_frames = BUFFER_FRAMES;
+        let session = Session::create(&rig.song(), setup).unwrap();
+        assert_eq!(session.output().id, DEFAULT);
+        assert_eq!(session.output_problem(), None);
+        session
+    }
+
+    fn reconnect(host: &mut Installed, session: &mut Session) {
+        host.set_nodes(&[SPEAKERS, INTERFACE]);
+        session.core.engine.make_output_retry_due();
+    }
+
+    #[test]
+    fn a_returning_output_waits_until_the_midi_recording_ends() {
+        let mut host = test_host::install(&[SPEAKERS]);
+        let rig = Rig::without_project("Anna");
+        let mut session = on_the_default(&rig);
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        session.insert_plugin(track, instrument(), None).unwrap();
+        session.select_track(Some(track));
+        session.record().unwrap();
+        let start = session.host_time().saturating_sub(10_000_000);
+        test_host::play_a_buffer(start, 0);
+        let on = Message::NoteOn {
+            key: 60,
+            velocity: 90,
+        };
+        let off = Message::NoteOff {
+            key: 60,
+            velocity: 0,
+        };
+        send(&rig, 1, start, on);
+        send(&rig, 1, start + 4_000_000, off);
+
+        reconnect(&mut host, &mut session);
+        session.tick();
+        assert!(session.transport().recording);
+        assert_eq!(session.output().id, DEFAULT);
+
+        session.stop();
+        assert!(session.tick().devices);
+        assert_eq!(session.output().id, INTERFACE.0);
+        let notes = session.project().performance(track).notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].key, 60);
+    }
+
+    #[test]
+    fn a_returning_output_waits_for_the_last_samples_after_stop() {
+        let mut host = test_host::install(&[SPEAKERS]);
+        let rig = Rig::without_project("Ben");
+        let mut session = on_the_default(&rig);
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let mut microphone = session.use_offline_input(1);
+        session.arm_track(track, true);
+        session.record().unwrap();
+        let samples = [0.25; BUFFER_FRAMES as usize];
+        let buffer_nanos = (samples.len() as f64 / SAMPLE_RATE * 1e9) as u64;
+        let first = session.host_time().saturating_sub(2 * buffer_nanos);
+        let last = first + buffer_nanos;
+        test_host::play_a_buffer(first, 0);
+        test_host::play_a_buffer(last, 0);
+        microphone.feed(&samples, first);
+
+        reconnect(&mut host, &mut session);
+        session.tick();
+        assert!(session.transport().recording);
+        assert_eq!(session.output().id, DEFAULT);
+
+        session.stop();
+        assert!(!session.transport().recording);
+        session.tick();
+        assert!(session.has_pending_recording());
+        assert_eq!(session.output().id, DEFAULT);
+
+        microphone.feed(&samples, last);
+        for () in attempts() {
+            let changed = session.tick();
+            if !session.has_pending_recording() {
+                assert!(changed.devices);
+                assert_eq!(session.output().id, INTERFACE.0);
+                let project = session.project();
+                let clip = project.clips_on(track).next().unwrap();
+                let recording = project.recording(clip.source).unwrap();
+                assert_eq!(recording.frames, 2 * samples.len() as u64);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("waited for the recording to finish");
+    }
+}
+
 /// As Settings does it with each key that somebody types into Recording Delay.
 #[test]
 fn a_new_recording_delay_leaves_no_hole_in_the_running_take() {

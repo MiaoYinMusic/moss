@@ -14,6 +14,9 @@ pub use devices::input::{
     AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, TakeStatus, open_only_inputs,
 };
 pub use devices::latency::{has_input, input_delay, plays_on_speakers};
+#[cfg(all(target_os = "linux", feature = "test-host"))]
+#[doc(hidden)]
+pub use devices::test_host;
 pub use devices::{DeviceInfo, EngineError, input_devices, output_devices};
 pub use engine::playback_plan::{
     Fade, MAX_SENDS, MAX_TRACKS, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote,

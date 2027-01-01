@@ -22,6 +22,9 @@ postcard.workspace = true
 [dev-dependencies]
 moss-sharing = { workspace = true, features = ["test-relay"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+moss-audio-engine = { workspace = true, features = ["test-host"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 

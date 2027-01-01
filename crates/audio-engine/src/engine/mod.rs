@@ -391,6 +391,13 @@ impl Engine {
         true
     }
 
+    /// Lets the next tick check for a returning output without waiting for the retry timer.
+    #[cfg(all(target_os = "linux", feature = "test-host"))]
+    #[doc(hidden)]
+    pub fn make_output_retry_due(&mut self) {
+        self.retry_at = Instant::now();
+    }
+
     /// For somebody who chooses the same output once more. Nothing happens if it plays, because
     /// that would only be a gap in the sound.
     pub fn choose_output_again(&mut self) -> Result<(), EngineError> {
