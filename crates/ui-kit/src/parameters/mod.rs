@@ -61,6 +61,7 @@ struct Drag {
     held: Vec<u16>,
     last: Pos,
     distance: Pos,
+    fine_with_shift: bool,
     ring_start: Option<Pos>,
     turns: Changes,
     song: Values,
@@ -372,7 +373,11 @@ impl Parameters {
         };
         let is_again = e.is_none();
         let e = e.unwrap_or(&again);
-        let scale = if e.modifiers.shift { 0.1 } else { 1. };
+        let scale = if d.fine_with_shift && e.modifiers.shift {
+            0.1
+        } else {
+            1.
+        };
         let delta = (e.position - d.last) * scale;
         d.last = e.position;
         d.distance += delta;

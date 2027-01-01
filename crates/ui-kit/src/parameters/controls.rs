@@ -38,6 +38,10 @@ pub trait Handle: 'static {
         true
     }
     fn drag(&self) -> Box<Movement>;
+    /// A direct drag uses pointer distance and leaves modifiers at the press to its owner.
+    fn direct_drag(&self) -> bool {
+        false
+    }
     /// What the hand does instead if it has pressed with Option. Without that such a press sets the
     /// numbers back.
     fn other_drag(&self) -> Option<Box<Movement>> {
@@ -92,7 +96,8 @@ impl Parameters {
             Target::Handle(h) if e.modifiers.alt => h.other_drag(),
             _ => None,
         };
-        if e.modifiers.alt && other.is_none() {
+        let direct = matches!(&target, Target::Handle(h) if h.direct_drag());
+        if e.modifiers.alt && other.is_none() && !direct {
             let ids = match target {
                 Target::Handle(h) => h.ids().to_vec(),
                 _ => vec![id],
@@ -107,7 +112,7 @@ impl Parameters {
             self.turn(vec![pair], true, cx);
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
-        } else if e.click_count == 2 && !ring_choice {
+        } else if e.click_count == 2 && !ring_choice && !direct {
             self.type_beside(id, Some(e.position - self.origin.get()), w, cx);
         } else if p.items().is_some() && !is_pulled && self.choice_position.is_none() {
             self.open_choices(id, cx);
@@ -156,6 +161,7 @@ impl Parameters {
                 held,
                 last: e.position,
                 distance: Pos::default(),
+                fine_with_shift: !direct,
                 ring_start: ring_choice.then_some(e.position),
                 turns: vec![],
                 song,
@@ -179,7 +185,26 @@ impl Parameters {
 
     /// Opens the field for a value. Panics for an unknown parameter ID.
     pub fn type_value(&mut self, id: u16, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_field(id, self.says(id), w, cx, move |this, text, cx| {
+        self.type_with(id, self.says(id), w, cx);
+    }
+
+    /// Begins editing a number with the character that was pressed in its place.
+    pub fn type_from(&mut self, id: u16, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
+        self.type_with(id, text.clone(), w, cx);
+        // A character supplied by the user is already a change, and typing continues after it.
+        if let Some(edit) = &mut self.edit {
+            edit.initial = None;
+            edit.editor
+                .field
+                .update(cx, |field, cx| field.set_value(text, false, cx));
+        }
+    }
+
+    fn type_with(&mut self, id: u16, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_field(id, text, w, cx, move |this, text, cx| {
             let Some(value) = this.read_value(id, text) else {
                 return false;
             };
