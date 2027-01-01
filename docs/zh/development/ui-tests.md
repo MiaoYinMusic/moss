@@ -119,7 +119,6 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
 - `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - 脚本里没有动画，免得截到一半的画面：本来会滑动的亮块直接到位。`motion on` 打开动画，`motion reduced` 相当于系统设置里打开了“减弱动态效果”，`motion off` 再关掉。在隐藏的窗口里，截图不占动画的时间，所以轮流写 `shot` 和 `wait 0.016`，就能一帧一帧地看。
-- `new-sampler` 让这个 Moss 从此用新窗口打开 Sampler。用户看到的仍是旧窗口，因为“映射”和“调制”两页还没有做好。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。脚本里写的总是 Mac 的键和修饰键，鼠标操作也一样。在 Windows 和 Linux 上，Moss 会换成那里对应的键。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
@@ -181,9 +180,9 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置，效果器的面板上也有。带大图的新窗口（例如 Drums）里是 `#preset-name`。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
+- `#instrument-slot` 打开乐器窗口。Synth 等窗口用 `#instrument-presets` 打开预置列表。Drums 和 Sampler 等窗口用 `#preset-name` 打开预置浏览器。`#preset-0` 是第一项。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
-- `#zone-0` 选第一个区域，`#sample-0` 到 `#sample-4` 依次为开头、结尾、循环开头、循环结尾和交叉渐变长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整区域下方从左到右的各项。
+- Sampler 的 `#Page-0` 到 `#Page-2` 打开“采样”“映射”和“调制”页。在“采样”页，`#tab-2040-0` 到 `#tab-2040-2` 选择播放方式，`#tab-60101-1` 打开正向循环。`#grip-60105` 到 `#grip-60108` 依次为开始、结束、循环开始和循环结束。`#grip-60102` 是交叉渐变。在“映射”页，`#mapping-zone-ID` 按 ID 选择区域，`#mapping-map` 打开“映射”菜单，`#add-turns` 为轮换采样添加录音。`#mapping-turn-ID` 打开其中一个录音，`#mapping-remove-ID` 移除它。
 
 ```sh
 scripts/ui-tests/run-two-windows.sh target/midifx scripts/ui-tests/midifx.py
@@ -297,7 +296,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `freeze` | 从菜单冻结轨道，拖动被拒绝，在提示里解冻，移动片段，撤销后重新冻结 | frozen.png、menu.png、refused.png、plug-in.png、moved.png、changed.png、again.png |
 | `gain` | 拖片段的增益线：两个片段一起、微调、按 Esc、超过满刻度、循环里，以及矮的和高的轨道 | hover.png、holding.png、together.png、fine.png、pointer.png、loud.png、loop.png、low.png、tall.png |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
-| `instruments` | 甲导入 MIDI，打开三件乐器，拖长小军鼓的衰减、换它的声音，拖片段到轨道头。乙用中文界面看 Drums、改滤音器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Drums-sounds.png、ben/Drums.png、anna/Sampler.png、ben/notes.png |
+| `instruments` | 甲导入 MIDI，打开三件乐器，拖长小军鼓的衰减、换它的声音、拖片段到轨道头，并在 Sampler 中拖动循环。两人都打开 Sampler 的三页。乙在中文界面改滤音器、加音符。两份 shared.wav 有声音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Drums-sounds.png、ben/Drums.png、两人的 Sampler-Sample.png、Sampler-Mapping.png 和 Sampler-Modulation.png、ben/notes.png |
 | `interface-size` | 开着一首歌，在设置里把界面改成 150%。在变大的窗口里打字、点击，再改回 100% | choices.png、settings.png、larger.png |
 | `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。项目音频里新文件显示为已使用，原来的录音归入“未使用”，撤销后两者互换。最后循环这个片段，再从右键菜单把每一遍接成一个 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png、looped.png、loops-joined.png |
 | `language-setting` | 甲在设置里选中文，重新打开，再用同样的办法换回英文。选好以后那一行提示下次启动时生效，由 Moss 写出的共享项目始终不变 | anna/chosen.png、chinese.png、song-chinese.png、chosen-back.png、ben/row.png |
@@ -318,7 +317,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `project-menu` | 在启动窗口右键点项目和它的画面，移到废纸篓前先问，移走一个，再把一个共享过的从列表中移除 | menu.png、picture.png、forgotten.png |
 | `regions` | 交叉渐变、曲线、倒转、伸展和正常化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `release-notes` | 新版本的更新说明。窗口小的时候，右边的滑块表示下面还有内容，拖它能看到最后几条 | offer.png、small.png、end.png |
-| `sampler` | Sampler 的新窗口，只有 `new-sampler` 能打开它。甲把采样拖进去，键入循环的两端，按住一个音时拖动循环结束点。故事在输出端读电平：听到的就是手里的循环，松手前乙什么也收不到。然后甲试遍循环的几种方式，让 Moss 查找一个循环，再按瞬态切片，拖动一条分界线，用 MIDI 键盘和电脑键盘各弹一个键把它给一个切片。乙的文件夹里有 1-received.png、4-ben.png 和 7-ben.png | 1-drop.png、3-in-the-hand.png、4-let-go.png、5-way-0.png、5-way-1.png、5-way-2.png、5-found.png、6-slices.png、7-learns.png、8-low.png、8-off.png、9-again.png |
+| `sampler` | Sampler 的“采样”页。甲把采样拖进去，键入循环的两端，按住一个音时拖动循环结束点。故事在输出端读电平：听到的就是手里的循环，松手前乙什么也收不到。然后甲试遍循环的几种方式，让 Moss 查找一个循环，再按瞬态切片，拖动一条分界线，用 MIDI 键盘和电脑键盘各弹一个键把它给一个切片。乙的文件夹里有 1-received.png、4-ben.png 和 7-ben.png | 1-drop.png、3-in-the-hand.png、4-let-go.png、5-way-0.png、5-way-1.png、5-way-2.png、5-found.png、6-slices.png、7-learns.png、8-low.png、8-off.png、9-again.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
 | `stack-dialog` | “创建 Track Stack”的两张卡片，名字里的字母，名字和颜色一步撤销，音乐键入打开时选十一条轨道，以及选择里有 Stereo Out | summing.png、folder.png、named.png、created.png、many.png、refused.png |

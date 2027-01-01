@@ -86,10 +86,7 @@ impl Family {
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
             Face::Midi(MidiEffect::Arpeggiator) => Some(&arpeggiator::ARPEGGIATOR),
             Face::Midi(MidiEffect::Chord) => Some(&chord::CHORD),
-            #[cfg(feature = "drive")]
-            Face::Instrument(Instrument::Sampler) if sampler::is_asked_for() => {
-                Some(&sampler::SAMPLER)
-            }
+            Face::Instrument(Instrument::Sampler) => Some(&sampler::SAMPLER),
             _ => None,
         }
     }

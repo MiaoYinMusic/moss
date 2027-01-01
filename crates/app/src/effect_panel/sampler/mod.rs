@@ -1,6 +1,6 @@
 //! The window of the Sampler. Its first page has the sample that is open, with its loop, the knobs
 //! of its sound and four tiles. The second one has all samples on their keys, and the third one what
-//! moves the sound. Nobody opens it yet.
+//! moves the sound.
 
 use super::*;
 use crate::widgets::icons::Icon;
@@ -53,20 +53,6 @@ const LOW: Layout = Layout::LOW;
 const LARGE_PAGE: Layout = Layout::LARGE_PLAIN;
 const LOW_PAGE: Layout = Layout::LOW_PLAIN;
 
-/// Until all of its pages are there, only a script of a test opens it.
-#[cfg(feature = "drive")]
-static ASKED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(feature = "drive")]
-pub fn ask_for() {
-    ASKED_FOR.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(feature = "drive")]
-pub(super) fn is_asked_for() -> bool {
-    ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 pub(super) const SAMPLER: Family = Family {
     sizes: |open| match open.page {
         SAMPLE => &[LARGE, LOW],
@@ -98,7 +84,7 @@ const AMP_ENV: [u16; 4] = [2006, 2007, 2008, 2009];
 const FILTER_ENV: [u16; 4] = [2010, 2011, 2012, 2013];
 const LEVEL: u16 = 2014;
 const VOICES: u16 = 2015;
-const MODE: u16 = 2040;
+pub(super) const MODE: u16 = 2040;
 const PLAY_MODE: u16 = 2041;
 const GLIDE: u16 = 2042;
 const BEND_RANGE: u16 = 2043;
@@ -119,7 +105,7 @@ const FILTER_OFF: f64 = 3.;
 const CLASSIC: f64 = 0.;
 #[cfg(test)]
 const ONE_SHOT: f64 = 1.;
-const SLICE: f64 = 2.;
+pub(super) const SLICE: f64 = 2.;
 
 fn parameter(id: u16) -> &'static Parameter {
     let device = Face::Instrument(Instrument::Sampler);

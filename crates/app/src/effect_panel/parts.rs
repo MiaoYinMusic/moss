@@ -14,7 +14,6 @@ pub(super) mod shapes;
 pub(super) mod light;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod look;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod notes;
 pub(super) mod over;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
@@ -25,7 +24,6 @@ pub(super) mod reduction;
 pub(super) mod strikes;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tags;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tiles;
 
 /// Where something is in the window: x, y, width and height.

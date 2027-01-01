@@ -79,11 +79,7 @@ mod parts;
 mod presets;
 mod pull;
 mod reveal;
-// It stays hidden until its other two pages are there.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod sampler;
-#[cfg(feature = "drive")]
-pub use sampler::ask_for as open_the_new_sampler;
 mod sketch;
 mod spectrum;
 mod wave;
@@ -656,6 +652,7 @@ impl Panels {
             f.panel.update(cx, |p, cx| {
                 if p.parameters.update(cx, |p, _| p.update_values(values)) {
                     p.changed(cx);
+                    p.check_waiting(cx);
                     p.sync_numbers(cx);
                 }
             });
@@ -801,12 +798,11 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
-        Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
-        Face::Instrument(Instrument::Drums)
+        Face::Instrument(Instrument::Drums | Instrument::Sampler)
         | Face::Fx(Effect::Compressor | Effect::Reverb | Effect::Delay) => {
             unreachable!("its family has the size")
         }
@@ -1263,7 +1259,6 @@ impl Panel {
     fn has_hand(&self, cx: &App) -> bool {
         self.gesture.is_some()
             || self.all_sets().any(|p| p.read(cx).in_hand().is_some())
-            || self.has_sample_drag()
             || self.moved.is_some()
             || self
                 .rings
@@ -1278,7 +1273,6 @@ impl Panel {
         if self.gesture.is_some() {
             self.let_go(false, cx);
         }
-        self.give_up_sample_drag(cx);
         if let Some(rings) = &self.rings {
             rings.update(cx, |rings, cx| rings.put_back(cx));
         }
@@ -1452,7 +1446,6 @@ impl Panel {
         if self.data != data || changed {
             self.sync_zones(&data, cx);
             self.data = data;
-            self.zones_changed(cx);
             self.changed(cx);
         }
         self.check_waiting(cx);
@@ -1460,16 +1453,6 @@ impl Panel {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.data.effect == Face::Instrument(Instrument::Sampler) {
-            self.cancel_hidden_cut(cx);
-            if !self.has_release(cx)
-                && let Some(edit) = self
-                    .parameters
-                    .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx))
-            {
-                cx.emit(PanelEvent::edit(self.data.slot, edit));
-            }
-        }
         if self.data.effect == Face::Fx(Effect::Eq) {
             self.curves
                 .update(self.parameters.read(cx).values(), self.rate);

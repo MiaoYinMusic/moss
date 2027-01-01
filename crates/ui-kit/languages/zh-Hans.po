@@ -953,9 +953,6 @@ msgstr "太密的踏钹和琶音"
 msgid "By Hand"
 msgstr "手动"
 
-msgid "By hand"
-msgstr "手动"
-
 msgid "Bypass"
 msgstr "旁通"
 
@@ -1563,9 +1560,6 @@ msgstr "点按以结束"
 msgid "Click to measure from now on"
 msgstr "点按以从现在起重新测量"
 
-msgid "Click waveform to split"
-msgstr "点按波形来拆分"
-
 msgctxt "preset"
 msgid "Climbing Octaves"
 msgstr "攀升八度"
@@ -1933,9 +1927,6 @@ msgstr "剪切音符"
 
 msgid "Cut Regions"
 msgstr "剪切片段"
-
-msgid "Cut into slices"
-msgstr "划分切片"
 
 msgid "Cut track automation with the region?"
 msgid_plural "Cut track automation with the regions?"
@@ -2755,9 +2746,6 @@ msgctxt "category"
 msgid "FX"
 msgstr "效果音"
 
-msgid "Fade"
-msgstr "渐变"
-
 msgid "Fade Curve"
 msgstr "渐变曲线"
 
@@ -2879,9 +2867,6 @@ msgstr "稳稳抓住拨片或拍弦贝斯"
 
 msgid "First Key"
 msgstr "起始键"
-
-msgid "Fit height"
-msgstr "适合高度"
 
 msgctxt "preset"
 msgid "Five Notes"
@@ -4154,9 +4139,6 @@ msgstr "请重新载入片段。"
 msgid "Loaded into Sampler."
 msgstr "已载入 Sampler。"
 
-msgid "Loading sample   {percent}%"
-msgstr "正在载入采样   {percent}%"
-
 msgid "Loading sessions…"
 msgstr "正在载入共享项目…"
 
@@ -4198,14 +4180,8 @@ msgstr "循环"
 msgid "Loop End"
 msgstr "循环结束"
 
-msgid "Loop In"
-msgstr "循环开始"
-
 msgid "Loop Is Off"
 msgstr "循环已关闭"
-
-msgid "Loop Out"
-msgstr "循环结束"
 
 msgctxt "preset"
 msgid "Loop Pieces"
@@ -6379,9 +6355,6 @@ msgstr "“一起播放”只能在主版本中使用。你在“{alternative}�
 msgid "Play a Key…"
 msgstr "请按一个键…"
 
-msgid "Play a key…"
-msgstr "弹一个键…"
-
 msgid "Play from Here to the End"
 msgstr "从这里播放到结尾"
 
@@ -6528,9 +6501,6 @@ msgstr "通道压力（{value}）"
 
 msgid "Pressure on {key} ({pressure})"
 msgstr "{key} 的压力（{pressure}）"
-
-msgid "Preview   ·   {file}    {duration}    ·    Drop to load"
-msgstr "预览   ·   {file}    {duration}    ·    松开以载入"
 
 msgid "Previous Octave"
 msgstr "上一八度"
@@ -6692,9 +6662,6 @@ msgstr "随机化"
 msgid "Range"
 msgstr "范围"
 
-msgid "Range / All"
-msgstr "范围 / 全部"
-
 msgid "Rate"
 msgstr "速率"
 
@@ -6709,9 +6676,6 @@ msgstr "就绪"
 
 msgid "Receiving"
 msgstr "正在接收"
-
-msgid "Receiving sample   {percent}%"
-msgstr "正在接收采样   {percent}%"
 
 msgid "Receiving {job}"
 msgstr "正在接收 {job}"
@@ -9751,9 +9715,6 @@ msgstr "将分段文件夹解开到新轨道"
 msgid "Unreadable"
 msgstr "无法读取"
 
-msgid "Unreadable sample · Load another file"
-msgstr "采样无法读取 · 请载入其他文件"
-
 msgid "Unsupported or damaged audio. Re-export it as WAV or CAF."
 msgstr "音频的格式不受支持，或者音频已损坏。请重新导出为 WAV 或 CAF。"
 
@@ -10070,9 +10031,6 @@ msgstr "正在检测瞬变…"
 
 msgid "Waiting for sample"
 msgstr "正在等待采样"
-
-msgid "Waiting for sample · This zone is silent"
-msgstr "正在等待采样 · 此区域无声"
 
 msgid "Waiting for sound · "
 msgstr "正在等待声音 · "
@@ -11867,9 +11825,6 @@ msgctxt "apart"
 msgid "{b} plays a comp of several takes"
 msgstr "{b:quoted}播放的是由多个分段组成的合成"
 
-msgid "{cents} ct"
-msgstr "{cents} ct"
-
 msgid "{changes} than Main"
 msgstr "比主版本 {changes}"
 
@@ -11955,9 +11910,6 @@ msgstr "{items}和另外 {more} 个"
 
 msgid "{items}: No instrument. Add one to hear the notes."
 msgstr "{items}：没有乐器。要听到音符，请添加一个乐器。"
-
-msgid "{keys} · Shared keys"
-msgstr "{keys} · 共用按键"
 
 msgid "{key}    {position}    Length {length} ticks    Vel {velocity}"
 msgstr "{key}    {position}    长度 {length} 音位    力度 {velocity}"

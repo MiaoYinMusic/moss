@@ -278,16 +278,16 @@ fn sampler_headers_and_panel_follow_the_pointer_until_drop(cx: &mut TestAppConte
     assert_eq!(r.file_plan(|p| p.header), Some((1, "Add to Sampler")));
     let position = point(px(710.), px(279.));
     r.cx.simulate_event(FileDropEvent::Pending { position });
+    r.frames();
+    assert!(r.is_shown("landing"));
     panels.read_with(r.cx, |p, cx| {
-        let v = p.preview(cx).unwrap();
-        assert_eq!(v.name, "Loop.wav");
-        assert_eq!(v.seconds, Some(96001. / SAMPLE_RATE));
-        assert_eq!(v.columns.len(), 878);
-        assert!(v.columns[50].1 > 0.2);
+        assert_eq!(p.preview(cx).unwrap().name, "Loop.wav");
     });
     assert_eq!(r.project(|p| p.zones(slot).count()), 0);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     assert!(panels.read_with(r.cx, |p, cx| p.preview(cx).is_none()));
+    r.frames();
+    assert!(!r.is_shown("landing"));
     r.wait_import(|p| p.zones(slot).count() == 1);
     assert_eq!(r.project(|p| p.clips().len()), 0);
 }
@@ -537,7 +537,7 @@ fn a_file_lands_after_the_last_input_was_a_key(cx: &mut TestAppContext) {
 
     let slot = open_panel(&mut r, Instrument::Sampler);
     let position = point(px(710.), px(345.));
-    r.press("escape", false);
+    r.press("tab", false);
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
@@ -588,10 +588,11 @@ fn dragging_an_imported_region_shows_the_same_sampler_overlay(cx: &mut TestAppCo
     let mut from = r.at(26 * Q, 0);
     from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
     r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
+    r.frames();
+    assert!(r.is_shown("landing"));
     panels.read_with(r.cx, |p, cx| {
         let preview = p.preview(cx).unwrap();
         assert_eq!(preview.name, "Loop");
-        assert_eq!(preview.columns.len(), 878);
     });
     r.press("escape", false);
     assert!(panels.read_with(r.cx, |p, cx| p.preview(cx).is_none()));
@@ -702,10 +703,10 @@ fn a_sampler_does_not_learn_a_key_for_another_alternative(cx: &mut TestAppContex
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
-    r.click_and_draw("sampler-Slice");
+    r.click_and_draw("tab-2040-2");
     r.press("cmd-k", false);
     for (goes_back, key) in [(false, "a"), (true, "s")] {
-        r.click_and_draw("slice-learn");
+        r.click_and_draw("learn-key");
         if goes_back {
             r.open_alternative(moss_project_model::ChangeId::MAIN);
             assert_eq!(r.open_name(), "Main");

@@ -1,4 +1,4 @@
-"""The new window of the Sampler, which people do not see yet, because two of its pages are missing.
+"""Trim, loop and slice a sample in the Sampler.
 Anna drops a sample on it and pulls the loop while she holds a note: one hears the loop that is in
 her hand, and Ben gets it when she lets go. Then she cuts the sample into slices.
 
@@ -77,7 +77,6 @@ print("1  Anna drops a sample on the empty window.")
 steps()
 hits()
 together("size 1440,928", "size 1440,928")
-together("new-sampler", "new-sampler")
 anna.do("key enter", "click 300,872", 'click "Instrument"', "type Sampler", "key enter")
 expect('slot "Sampler" of "everybody"')
 anna.do("wait-for #add-first-sample", "drag-file 720,300 Steps.wav", "wait-idle", "shot 1-drop.png",

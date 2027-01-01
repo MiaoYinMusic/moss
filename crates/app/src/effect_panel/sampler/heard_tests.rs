@@ -270,10 +270,6 @@ fn what_one_drags_over_the_window_says_what_becomes_of_it(cx: &mut TestAppContex
     let stage = place(cx, "landing").unwrap();
     assert_eq!((stage.size.width, stage.size.height), (px(874.), px(386.)));
     assert!(homes::said(cx).contains("Add “Oak Snare 1” as a new sample"));
-    assert!(
-        place(cx, "sample-preview").is_none(),
-        "the one of the old window"
-    );
     drag(&stand, Some(("Notes.txt", true)), cx);
     assert!(homes::said(cx).contains("Cannot import Notes.txt"));
     drag(&stand, None, cx);

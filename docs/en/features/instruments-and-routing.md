@@ -54,7 +54,7 @@ Synth and Drums generate sound in real time without samples. You can play immedi
 
 When you stop, jump or cycle back, Synth and Sampler’s Classic mode release keys. Drums decay naturally. One Shot and Slice fade briefly. Playback restores the modulation wheel at the starting position. Starting midway through held notes brings them in, except for drums, One Shot and Slice.
 
-In Synth and Sampler, drag the first and last points of the Amp or Filter envelope sideways for attack and release. Drag the decay point sideways for decay and up or down for sustain. Drag the flat line to change only sustain. Double-click a value to type it. One Shot and Slice hide release and keep its value, unless Gate is on.
+In Synth, drag the first and last points of the Amp or Filter envelope for attack and release. Drag the decay point across for decay and up or down for sustain. Drag the flat line for sustain alone. In Sampler, open the Amp tile and drag the points for attack, hold, decay and sustain, or release. Double-click a knob to type a value. In One Shot and Slice, Gate makes the release grip available.
 
 ### Use Drums
 
@@ -103,16 +103,18 @@ What the knobs do:
 
 - Drag an audio file or a whole audio region to the Sampler panel, to an empty instrument track header or one with Sampler, or to the empty space below the headers to create a track. Drop several files together to give each one its own key. Dragging a region includes its track effects and leaves the original untouched.
 - In the region menu, choose Convert to New Sampler Track · Hits or Convert to New Sampler Track · Flex Markers. Moss slices at transients or flex markers, creates a track and writes a MIDI region that plays the slices in their original order and timing. It keeps the original start and loop end. Cuts and notes line up to the frame. Above 92 slices, Moss asks you to split the region first. The original stays muted.
-- The first file covers the keyboard. Its root is its pitch, or C3 if it has none. Adding another moves the first zone to C2 only if its key range and velocity range still have their defaults. Root, trim, loop and gain can change. New zones take the lowest free key from C2 up as their root and only key. Leave enough free keys for the whole drop. A + marks overlapping key ranges. Hover over a button for the full name and range.
-- Press a zone button below the time strip to hear that sample alone at its root. Hold for Classic. In One Shot and Slice, press again to stop. Another button replaces the preview. Stop, removing the zone or closing the panel also ends it. This local preview stays out of MIDI recordings and bounces and is unavailable while recording notes.
+- The first file covers the keyboard. Its root is its pitch, or C3 if it has none. Adding another moves the first zone to C2 only if its key and velocity ranges still have their defaults. New zones take the lowest free key from C2 up. Leave enough free keys for the whole drop.
+- In Sample, choose a recording in the picker and press Play to hear it alone at its root. Hold for Classic. In One Shot and Slice, press again to stop. Stop, removing the zone or closing the window also ends the preview. The preview stays out of MIDI recordings and bounces and is unavailable while recording notes.
 - An imported file gets the root of its pitch and the cents that bring it in tune, if it has one steady pitch and lasts up to 30 seconds. A file with a single hit loses the silence in front of it, but never its end. A file with neither stays as it is.
-- Drag the arrows below the waveform or the lines to trim. Option-drag moves the range together. Loop handles and Fade have separate rows. The fade ends at half the loop, and at what the file has outside of the loop. A loop over the whole file has no fade. Drag Start, End or Length vertically or double-click and enter seconds. Escape cancels a drag.
-- Pinch or Control-Option-scroll to zoom at the pointer. Scroll sideways or drag the bar to move along the file. Above the waveform, Fit height scales the visible waveform. Range / All switches between the trimmed range and the whole file. When slices fill the file, it zooms to the selected one. Zoom stays local to this panel and resets for another file.
-- Click Cut into slices at the top right of the waveform or the Slice tab at the top. Both show the tools without making a cut. Choose Transients and drag Sensitivity, Beats and a division, or Equal and a count. Double-click the tempo to enter BPM. Moss uses the recording tempo when available, otherwise the project tempo. If hits outnumber keys, the strongest hits win.
-- Choose By hand to place cuts yourself. Click the waveform to split, drag a line to move it or double-click it to join. Leave at least 1 ms on each side. Cutting clears loops on changed ranges. Reverse plays each slice backwards in place.
-- First Key and Chromatic, White or Black assign keys from left to right. Automatic cuts look for a free run and may share keys if none fits. Set First Key yourself to layer samples. Press ▶ under a slice to select and hear it. Drag Key or double-click and type a note such as D1. Or click Learn Key to the right of Reverse and play a MIDI key or use Musical Typing. An occupied key swaps the two slices. The first cut by hand keeps the left piece on its key and gives the right one the next free key. A sample that covers the whole keyboard starts at C1 instead. With custom keys, a new slice takes the next free key above the highest one. If none is free above, Moss looks lower.
+- Drag the Start and End grips to trim. In Classic, choose a forward or back-and-forth loop and drag Loop Start and Loop End. Hold Option to move both ends of the trim or loop together. Double-click a grip or its label to type seconds. A forward loop has a Crossfade grip and field. Choose what happens after release, or use Find Loop to find a loop and fade. Escape cancels a drag.
+- Pinch or Control-Option-scroll to zoom at the pointer. Scroll sideways or drag the bar to pan. Press Z to switch between the whole sample and a closer view. When zoomed, Whole Sample shows the whole file.
+- Choose Slice to show the tools. Under Cut By, choose Transients and set Sensitivity, Beats and a division, or Equal and a number of parts. Double-click the tempo to enter BPM. Moss uses the recording tempo when available, otherwise the project tempo. If hits outnumber keys, the strongest hits win.
+- Choose By hand to cut at a click on the wave. Drag a border to move it, or pull it past its neighbour or press Delete to remove it. Leave at least 1 ms on each side. Cutting clears loops on changed ranges. Reverse plays a slice backwards in place.
+- Set First Key and choose Chromatic, White or Black to assign keys from left to right. Automatic cuts look for a free run of keys. Set First Key yourself to layer samples. Select a slice and press Play to hear it. Change Key or click Learn Key and play a note with MIDI or Musical Typing. An occupied key swaps the two slices.
 
-Use the tabs above the waveform to pick a mode. Classic plays while you hold a key and can loop. One Shot plays to the end. Slice ignores key releases. Changing Mode alone leaves the zones in place. When you switch back to Classic, notes you already released stay out of the loop.
+The Sample page has Classic, One Shot and Slice. Classic plays while you hold a key and can loop. One Shot and Slice play to the end unless Gate is on. Changing mode leaves the zones in place. When you switch back to Classic, notes you already released stay out of the loop.
+
+In Mapping, drag a zone, its edges or its corners to set where it plays on the keyboard and at which velocities. Hold Shift to go only one way. Drag the root dot to change its pitch reference. Left and Right go through the zones, and Delete removes one. The card below has the same as numbers, together with Gain, Pan, Fine, Reverse and the choke group. Zones in one choke group cut one another off, and the map marks those of the chosen zone. Use Layer Fade to blend neighbouring velocity layers. The Map menu puts one sample on each key from C1 up, or spreads them by their pitch. A zone whose file is missing or cannot be read says so on the map.
 
 ### Presets and what they turn
 
@@ -138,17 +140,16 @@ A preset of the Sampler turns knobs and leaves your samples alone, so any preset
 | Moving Start | A new place with each note |
 | Telephone | Voices on a small speaker |
 
-The Sampler has 79 knobs. The panel shows mode, filter, two envelopes, velocity, level and voices. The others follow a preset, [automation](../agents/editing.md#automation) or an agent:
+All 79 parameters have controls. Presets, [automation](../agents/editing.md#automation) and agents can set them too.
 
 - **Playing.** Play Mode chooses Poly, Mono or Legato. Glide slides from note to note. Bend Range, Tune and Fixed Pitch set the pitch. Gate lets One Shot and Slice stop when the key goes up. Start Offset begins later in the sample. Layer Fade blends neighbouring velocity zones.
 - **Sound.** Slope makes the filter 12 or 24 dB steep. Drive warms and distorts, and a sample stays about as loud. Sample Rate and Bits sound like an old sampler.
-- **Movement.** Two LFOs and a random value for each note go to pitch, cutoff, level, pan and Start Offset. Mod Env, velocity, key, modulation wheel and pressure go to some of them, such as Velocity to Cutoff. An agent sees all 32 with `read knobs`. LFOs run in Hz or in note values. What goes to the level only takes away, so Level stays the loudest place.
+- **Modulation.** The matrix has rows for LFO 1, LFO 2, Random, Mod Env, Velocity, Key, Mod Wheel and Pressure. Drag a cell to set how much its source moves pitch, cutoff, level, pan or Start Offset. LFOs run in Hz or in note values. Routes to Level only turn it down.
 
 ### Several recordings of one sound
 
-A snare that repeats exactly sounds like a machine. Give a zone up to 16 recordings that take turns. They share its root, keys, velocities and choke group, and each has its own trim, loop, cents, gain and pan. Moss chooses at random. With three or more, none plays twice in a row, and with two, none three times. From the same start the song sounds the same on every Mac and in each bounce. If you start later in the song, the first hits from there can take other turns. Ask an agent for a round robin, as in “let these four snares take turns”. The panel shows only the first recording so far.
+A snare that repeats exactly sounds like a machine. Give a zone up to 16 recordings that take turns. They share its root, keys, velocities and choke group, and each has its own trim, loop, cents, gain and pan. Moss chooses at random. With three or more, none plays twice in a row, and with two, none three times. From the same start the song sounds the same on every Mac and in each bounce. If you start later in the song, the first hits from there can take other turns. In Mapping, choose a zone and click Add in Round Robin. Click a row to edit that recording on the Sample page.
 
-An agent also finds a loop with its fade in a held sound, lets a loop run back and forth or go on after the key is up, and spreads samples over the keys by their pitch.
 
 ### Songs and versions before 0.2.15
 

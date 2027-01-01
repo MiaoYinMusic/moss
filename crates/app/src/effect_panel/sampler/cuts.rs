@@ -185,7 +185,7 @@ pub(super) fn of_the_set(
     view: &ZoneView,
     set: &[Piece],
 ) -> impl Iterator<Item = (u16, f64)> + use<> {
-    let settings = settings(shown, view, set);
+    let settings = settings(shown, set);
     let way = WAYS.iter().position(|way| *way == settings.way);
     let is_custom = set.len() > 1 && slice_mapping(set, settings.mapping).is_none();
     let order = ORDERS.iter().position(|order| *order == settings.mapping);
@@ -209,8 +209,8 @@ pub(super) fn of_the_set(
     numbers.into_iter().map(clamped)
 }
 
-fn settings(shown: &Shown, view: &ZoneView, set: &[Piece]) -> Settings {
-    shown.own::<Sounding>().cutting.settings.get().of(set, view)
+fn settings(shown: &Shown, set: &[Piece]) -> Settings {
+    shown.own::<Sounding>().cutting.settings.get().of(set)
 }
 
 /// What a hand changes at the slices. None if it holds or has turned another number.
@@ -247,7 +247,7 @@ fn cut(
         return None;
     }
     let number = |id| numbers[&id].round();
-    let old = settings(shown, view, set);
+    let old = settings(shown, set);
     let mut next = Settings {
         way: WAYS[number(CUT_BY) as usize],
         sensitivity: number(SENSITIVITY) as u8,
@@ -498,7 +498,7 @@ impl Panel {
             && cutting.waiting.get().is_some()
         {
             let set = set_of(&shown, view);
-            let mut settings = settings(&shown, view, &set);
+            let mut settings = settings(&shown, &set);
             let cut = settings.cut(&set, view, &self.data.zones, false);
             cutting.keep(settings, &cut, view);
             edit = cut.edit.map(|edit| PanelEvent::Slice(view.id, edit));

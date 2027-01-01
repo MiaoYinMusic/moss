@@ -873,8 +873,6 @@ mod controls;
 pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
-pub use envelope::EnvelopeKnobs;
-pub use moss_sound_kit::envelope_level;
 
 mod hands;
 
