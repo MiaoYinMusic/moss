@@ -146,7 +146,6 @@ fn cocoa(unit: AudioUnit) -> Option<(Retained<NSView>, Retained<AnyObject>)> {
 
 static VIEW: AtomicPtr<NSViewController> = AtomicPtr::new(ptr::null_mut());
 static READY: AtomicBool = AtomicBool::new(false);
-static PENDING: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn received(_: *const c_void, controller: *mut NSViewController) {
     VIEW.store(controller, Ordering::Relaxed);
@@ -156,24 +155,51 @@ extern "C" fn received(_: *const c_void, controller: *mut NSViewController) {
 fn request(unit: AudioUnit) -> Option<Retained<NSViewController>> {
     static CALLBACK: GlobalBlock<extern "C" fn(*const c_void, *mut NSViewController)> =
         GlobalBlock::new(received);
-    if !PENDING.swap(true, Ordering::Relaxed) {
-        READY.store(false, Ordering::Relaxed);
-        if set(
+    let ask = || {
+        let block = ptr::from_ref(&CALLBACK);
+        set(
             unit,
             kAudioUnitProperty_RequestViewController,
             GLOBAL,
-            ptr::from_ref(&CALLBACK),
-        ) != 0
-        {
-            PENDING.store(false, Ordering::Relaxed);
-            return None;
-        }
-    }
-    if !wait(|| READY.load(Ordering::Acquire)) {
-        return None;
-    }
-    PENDING.store(false, Ordering::Relaxed);
+            block,
+        ) == 0
+    };
+    let controller = answer(ask, || wait(|| READY.load(Ordering::Acquire)))?;
     // SAFETY: RequestViewController follows the copy rule. Only this main
     // thread takes the returned reference, once, after the callback.
-    unsafe { Retained::from_raw(VIEW.swap(ptr::null_mut(), Ordering::Relaxed)) }
+    unsafe { Retained::from_raw(controller) }
+}
+
+/// Asks once for each click. This process has one Audio Unit, so an answer that comes after
+/// the wait is as good for the next click.
+fn answer(
+    ask: impl FnOnce() -> bool,
+    wait: impl FnOnce() -> bool,
+) -> Option<*mut NSViewController> {
+    if !READY.load(Ordering::Acquire) && !(ask() && wait()) {
+        return None;
+    }
+    READY.store(false, Ordering::Relaxed);
+    Some(VIEW.swap(ptr::null_mut(), Ordering::Relaxed))
+}
+
+#[test]
+fn a_window_whose_answer_is_lost_or_late_can_be_asked_for_again() {
+    let controller = |n: usize| ptr::without_provenance_mut(n);
+    let answers = |n: usize| {
+        received(ptr::null(), controller(n));
+        true
+    };
+    assert_eq!(answer(|| false, || panic!("nothing will come")), None);
+    // The first answer is lost.
+    assert_eq!(answer(|| true, || false), None);
+    assert_eq!(answer(|| answers(1), || true), Some(controller(1)));
+    // It comes after the wait.
+    assert_eq!(answer(|| true, || false), None);
+    answers(2);
+    let late = answer(|| panic!("it is here already"), || unreachable!());
+    assert_eq!(late, Some(controller(2)));
+    // The plug-in has no window, or none yet.
+    assert_eq!(answer(|| answers(0), || true), Some(ptr::null_mut()));
+    assert_eq!(answer(|| answers(3), || true), Some(controller(3)));
 }

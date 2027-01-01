@@ -81,8 +81,11 @@ struct Disk {
     /// How much it was asked for. If that is more, a flush may have failed. Then the system can
     /// have thrown away what it had not written, and the next flush says nothing about that.
     asked: u64,
-    /// What it has not confirmed cannot be read either, so nobody can write it again.
+    /// What it has not confirmed cannot be read either, so nobody can write it again. Or another
+    /// file has the name of the log now, so nobody finds this one again.
     has_lost: bool,
+    /// Where the log was when the folder was opened.
+    path: PathBuf,
     /// Of a new project: the folder and, except on macOS, the one around it, until their names
     /// are on the disk.
     folders: Vec<File>,
@@ -90,10 +93,8 @@ struct Disk {
 
 impl Disk {
     fn open(path: &Path, log: &File) -> io::Result<(Arc<Mutex<Self>>, project_file::FileId)> {
-        let own = project_file::existing(
-            &path.join(LOG),
-            project_file::options().read(true).write(true),
-        )?;
+        let path = path.join(LOG);
+        let own = project_file::existing(&path, project_file::options().read(true).write(true))?;
         let id = project_file::id_of(log)?;
         if project_file::id_of(&own)? != id {
             return Err(io::ErrorKind::ResourceBusy.into());
@@ -103,6 +104,7 @@ impl Disk {
             confirmed: 0,
             asked: 0,
             has_lost: false,
+            path,
             folders: Vec::new(),
         }));
         Ok((disk, id))
@@ -151,7 +153,12 @@ pub struct Flush {
 
 impl Flush {
     pub fn run(self) -> io::Result<()> {
-        lock_disk(&self.disk).flush(self.until)
+        let mut disk = lock_disk(&self.disk);
+        disk.has_lost = is_replaced(&disk.log, &disk.path);
+        if disk.has_lost {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        disk.flush(self.until)
     }
 }
 
@@ -293,6 +300,7 @@ pub enum FolderError {
     /// By another copy of Moss, or by another window.
     InUse(PathBuf),
     TooNew,
+    Cancelled,
     Io(PathBuf, io::Error),
 }
 
@@ -317,6 +325,7 @@ impl fmt::Display for FolderError {
                 name(path)
             ),
             Self::TooNew => ChangeError::TooNew.fmt(f),
+            Self::Cancelled => f.write_str("cancelled"),
             Self::Io(path, error) => write!(f, "cannot use {}: {error}", path.display()),
         }
     }
@@ -344,6 +353,8 @@ impl FolderError {
 thread_local! {
     /// Records of this kind cannot be written, as if the disk had room only for a shorter one.
     pub(crate) static REFUSED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+    pub(crate) static REFUSED_LOCAL_READ: std::cell::Cell<Option<io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// One record of the log.
@@ -484,13 +495,24 @@ impl ProjectFolder {
             length,
             is_damaged,
         } = read_log(&bytes)?;
+        let local_path = path.join(LOCAL);
+        let mut local = read_local(&local_path)
+            .map_err(|error| FolderError::Io(local_path, error))?
+            .unwrap_or_else(|| Local::new(person));
         let mut repaired = None;
         if is_damaged {
             // The end is worth keeping: after a damaged block there may be more.
             let kept = unused_name(path);
             project_file::write(&kept, &bytes[length..]).map_err(error)?;
-            // Before the log loses it. A disk that cannot do this must not keep the song shut.
-            let _ = project_file::sync(&kept).and_then(|()| project_file::sync_folder(path));
+            // Before the log loses it. A kind of disk that cannot confirm this must not keep the
+            // song shut. But a full or broken one does, because only the log is sure to have it.
+            let synced = project_file::existing(&kept, &options)
+                .and_then(|kept| project_file::sync_log(&kept))
+                .and_then(|()| project_file::if_possible(project_file::sync_folder(path)));
+            if let Err(refused) = synced {
+                fs::remove_file(&kept).ok();
+                return Err(error(refused));
+            }
             repaired = Some(format!(
                 "The end of the project was damaged, {} bytes. The latest changes may be missing, \
                  so check the song. Moss opened what comes before the damage and put the rest into \
@@ -505,7 +527,6 @@ impl ProjectFolder {
         log.seek(SeekFrom::Start(length as u64)).map_err(error)?;
         project_file::directory(&path.join(FILES)).map_err(error)?;
 
-        let mut local = read_local(path).unwrap_or(Local::new(person));
         if !read_extra(path, &mut local) && !local.inputs.is_empty() {
             // Earlier builds appended these to local. Move them before rewriting it.
             local.write_extra(path).map_err(error)?;
@@ -550,7 +571,7 @@ impl ProjectFolder {
 
     pub(crate) fn read(path: &Path) -> Result<Contents, FolderError> {
         let (records, is_whole) = Self::records(path)?;
-        let mut local = read_local(path);
+        let mut local = read_local(&path.join(LOCAL)).ok().flatten();
         if let Some(local) = &mut local {
             read_extra(path, local);
         }
@@ -1020,10 +1041,16 @@ impl ProjectFolder {
         }
     }
 
-    /// After a flush that has failed: whether the disk has lost what it refused. Then no other
-    /// flush can help, but the project that is open is still whole.
+    /// After a flush that has failed: whether the disk has lost what it refused, or another file
+    /// is there instead of the log. Then no other flush can help, but the project that is open is
+    /// still whole.
     pub fn has_lost(&self) -> bool {
         lock_disk(&self.disk).has_lost
+    }
+
+    /// Whether another file is there instead of the log. Then nobody finds what is written now.
+    pub fn is_replaced(&self) -> bool {
+        is_replaced(&self.log, &self.path.join(LOG))
     }
 
     /// Whoever had the project open before may have asked the disk and been refused. So the
@@ -1031,6 +1058,13 @@ impl ProjectFolder {
     pub fn doubt_the_disk(&self) {
         lock_disk(&self.disk).asked = self.log_length;
     }
+}
+
+/// Whether a cloud drive or a backup has put another file there. If there is none, somebody has
+/// renamed the folder, and the log is still in it.
+fn is_replaced(log: &File, path: &Path) -> bool {
+    let ids = project_file::id_at(path).and_then(|there| Ok((there, project_file::id_of(log)?)));
+    ids.is_ok_and(|(there, own)| there != own)
 }
 
 fn lock_disk(disk: &Mutex<Disk>) -> MutexGuard<'_, Disk> {
@@ -1297,13 +1331,25 @@ fn write_local(folder: &Path, name: &str, header: &[u8], value: &impl Serialize)
     project_file::write(&folder.join(name), bytes)
 }
 
-/// Nothing in there is worth refusing to open the project.
-fn read_local(folder: &Path) -> Option<Local> {
-    let bytes = project_file::read(&folder.join(LOCAL)).ok()?;
-    let bytes = bytes.strip_prefix(LOCAL_HEADER)?;
-    let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
-    local.inputs = postcard::from_bytes(rest).unwrap_or_default();
-    Some(local)
+/// Missing or malformed settings can be recreated. A failed read leaves them intact.
+fn read_local(path: &Path) -> io::Result<Option<Local>> {
+    let mut file = match project_file::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    #[cfg(test)]
+    if let Some(kind) = REFUSED_LOCAL_READ.take() {
+        return Err(kind.into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let local = bytes.strip_prefix(LOCAL_HEADER).and_then(|bytes| {
+        let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
+        local.inputs = postcard::from_bytes(rest).unwrap_or_default();
+        Some(local)
+    });
+    Ok(local)
 }
 
 fn read_extra(folder: &Path, local: &mut Local) -> bool {

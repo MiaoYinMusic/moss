@@ -11,7 +11,7 @@ use crate::{
     timeline::global_tracks::Selected,
 };
 use gpui::{App, Entity, Global, WeakEntity};
-use moss_actions::{ActionRunner, Pointing, SharedRunnerState};
+use moss_actions::{ActionRunner, Pointing, SharedRunnerState, Waiting};
 use moss_project_model::{ChangeId, ClipId, NoteId};
 use moss_project_session::Session;
 use serde_json::Value;
@@ -69,6 +69,7 @@ struct Call {
     /// What the agent knew when it sent this, or else what was open. It can read another one
     /// while this waits.
     alternative: ChangeId,
+    waiting: Waiting,
     measurement: Option<Value>,
     received: Instant,
     progress: u64,
@@ -407,6 +408,7 @@ impl Client {
                         pointing: None,
                         alternative: (self.desk.alternative())
                             .unwrap_or_else(|| s.editor().alternative()),
+                        waiting: Waiting::default(),
                         measurement: None,
                         received: now.checked_sub(waited).unwrap_or(now),
                         progress: 0,
@@ -444,7 +446,8 @@ impl Client {
             true => self.desk.check_alternative(s, Some(call.alternative)),
             false => Ok(()),
         };
-        match result.and_then(|()| self.execute(s, p, &call.tool, &call.args)) {
+        let waiting = &mut call.waiting;
+        match result.and_then(|()| self.execute_waiting(s, p, &call.tool, &call.args, waiting)) {
             Ok(result) => {
                 if let Some(id) = result["job"].as_u64()
                     && result["finished"] != true
@@ -685,6 +688,7 @@ mod tests {
             args,
             pointing: None,
             alternative: s.editor().alternative(),
+            waiting: Waiting::default(),
             measurement: None,
             received: Instant::now(),
             progress: 1,
@@ -974,6 +978,7 @@ mod tests {
                 args: json!({"job":id}),
                 pointing: None,
                 alternative: ChangeId::MAIN,
+                waiting: Waiting::default(),
                 measurement: None,
                 received: Instant::now(),
                 progress: 1,
@@ -1096,6 +1101,260 @@ mod tests {
         });
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn only_the_agent_copy_that_was_written_reports_a_save(cx: &mut gpui::TestAppContext) {
+        use crate::{presenters::support::Rig, project_window::workspace::Workspace};
+        use gpui::AppContext;
+        use moss_project_model::{ProjectFolder, TrackKind};
+        use moss_project_session::SavingTemplate;
+        use std::{io::BufReader, sync::mpsc};
+
+        let rig = Rig::without_project("Anna");
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let template = session.template("Rock").unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        document.update(cx, |w, cx| {
+            let (peer, other) = wire::UnixStream::pair().unwrap();
+            let wait = Duration::from_secs(30);
+            other.set_read_timeout(Some(wait)).unwrap();
+            let peer = Peer::start(peer).unwrap();
+            let shared = w.agents.shared.clone();
+            let mut client = Client::new(1, "Band".into(), peer, true, shared.clone());
+            let mut reader = BufReader::new(other);
+            // The first save has its turn until both others are chosen.
+            let (ready, reached) = mpsc::channel();
+            let (resume, gate) = mpsc::channel();
+            SavingTemplate::on_publish(move |begun| {
+                assert!(!begun, "it is cancelled before");
+                ready.send(()).unwrap();
+                gate.recv_timeout(wait).unwrap();
+            });
+            let mut save = |w: &mut Workspace, track_name: &str| {
+                w.session_mut()
+                    .edit(|e| e.rename_track(track, track_name))
+                    .unwrap();
+                let save = json!({
+                    "label":"Save", "actions":[{"do":"save_template","name":"Rock","replace":true}]
+                });
+                let queued = ask(&mut client, &mut reader, w.session_mut(), "do", save);
+                queued["job"].as_u64().unwrap()
+            };
+            let first = save(w, "Lead");
+            reached.recv_timeout(wait).unwrap();
+            let older = save(w, "Low");
+            let newer = save(w, "Harmony");
+            let cancel = json!({"job":first,"cancel":true});
+            let cancelled = ask(&mut client, &mut reader, w.session_mut(), "job", cancel);
+            assert_eq!(cancelled["error"], "Cancelled");
+            resume.send(()).unwrap();
+
+            let mut desk = ActionRunner::with_shared("Band", shared);
+            let mut finish = |w: &mut Workspace, job| {
+                let deadline = Instant::now() + wait;
+                loop {
+                    let answer = desk.job(w.session_mut(), job).unwrap();
+                    if answer["finished"] == true {
+                        return answer;
+                    }
+                    assert!(Instant::now() < deadline, "the template takes too long");
+                    std::thread::yield_now();
+                }
+            };
+            let skipped = finish(w, older);
+            assert_eq!(
+                skipped["error"],
+                "A newer save request superseded this one."
+            );
+            assert!(skipped["result"].is_null());
+            let written = finish(w, newer);
+            assert_eq!(written["result"], json!({"template":"Rock"}));
+            assert!(written["error"].is_null());
+            w.tick(cx);
+            let notices: Vec<_> = w.notices.newest_first().map(|n| n.text.clone()).collect();
+            assert_eq!(notices, ["Band saved the template “Rock”."]);
+            let saved = ProjectFolder::glance(&template.path).unwrap();
+            assert!(!saved.is_damaged);
+            assert_eq!(saved.project.track(track).unwrap().name, "Harmony");
+            w.close().unwrap();
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[derive(Clone, Copy)]
+    enum CancelTemplate {
+        Disconnect,
+        Job,
+        Publishing,
+        StagingLost,
+    }
+
+    #[cfg(debug_assertions)]
+    fn cancel_template_save(cx: &mut gpui::TestAppContext, how: CancelTemplate) {
+        use crate::{presenters::support::Rig, project_window::workspace::Workspace};
+        use gpui::AppContext;
+        use moss_project_model::TrackKind;
+        use moss_project_session::SavingTemplate;
+        use std::sync::mpsc;
+
+        let rig = Rig::without_project("Anna");
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let template = session.template("Rock").unwrap();
+        let initial = session.copy_for(&template).unwrap();
+        initial.write(false).unwrap().unwrap();
+        session.edit(|e| e.rename_track(track, "Lead")).unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        document.update(cx, |w, cx| {
+            let (peer, other) = wire::UnixStream::pair().unwrap();
+            let wait = Duration::from_secs(30);
+            other.set_read_timeout(Some(wait)).unwrap();
+            let shared = w.agents.shared.clone();
+            let mut client = Client::new(
+                1,
+                "Band".into(),
+                Peer::start(peer).unwrap(),
+                true,
+                shared.clone(),
+            );
+            let mut reader = std::io::BufReader::new(other);
+            let (ready, reached) = mpsc::channel();
+            let (resume, gate) = mpsc::channel();
+            let publishing = matches!(
+                how,
+                CancelTemplate::Publishing | CancelTemplate::StagingLost
+            );
+            SavingTemplate::on_publish(move |started| {
+                if started == publishing {
+                    ready.send(()).unwrap();
+                    gate.recv_timeout(wait).unwrap();
+                }
+            });
+            let save = json!({
+                "label": "Save", "actions": [{"do":"save_template","name":"Rock","replace":true}]
+            });
+            let queued = ask(&mut client, &mut reader, w.session_mut(), "do", save);
+            let job = queued["job"].as_u64().unwrap();
+            reached.recv_timeout(wait).unwrap();
+
+            let folder = template.path.parent().unwrap();
+            if matches!(how, CancelTemplate::StagingLost) {
+                let staged = std::fs::read_dir(folder)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .find(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".moss-unfinished-")
+                    })
+                    .unwrap();
+                moss_project_model::project_file::rename_folder(
+                    &staged.path(),
+                    &rig.folder().join("Staged.moss"),
+                )
+                .unwrap();
+            }
+            let cancel = if matches!(how, CancelTemplate::Disconnect) {
+                w.agents.clients.push_back(client);
+                w.agent_access(1, false);
+                assert!(w.agents.clients.is_empty());
+                None
+            } else {
+                Some(ask(
+                    &mut client,
+                    &mut reader,
+                    w.session_mut(),
+                    "job",
+                    json!({"job":job,"cancel":true}),
+                ))
+            };
+            resume.send(()).unwrap();
+            // The worker keeps the sender until staging has been cleaned up.
+            assert_eq!(
+                reached.recv_timeout(wait),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+
+            let new = rig.song().with_file_name("New.moss");
+            let song = template.begin(&new, rig.profile.me().clone()).unwrap();
+            let expected = if matches!(how, CancelTemplate::Publishing) {
+                "Lead"
+            } else {
+                "Voice"
+            };
+            assert_eq!(song.project().track(track).unwrap().name, expected);
+            drop(song);
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+
+            let mut desk = ActionRunner::with_shared("Band", shared);
+            let deadline = Instant::now() + wait;
+            let result = loop {
+                let reply = desk.job(w.session_mut(), job).unwrap();
+                if reply["finished"] == true {
+                    break reply;
+                }
+                assert!(Instant::now() < deadline, "the template takes too long");
+                std::thread::yield_now();
+            };
+            w.tick(cx);
+            if publishing {
+                assert_eq!(cancel.unwrap()["finished"], false);
+            } else if let Some(cancel) = cancel {
+                assert_eq!(cancel["error"], "Cancelled");
+            }
+            match how {
+                CancelTemplate::Disconnect | CancelTemplate::Job => {
+                    assert_eq!(result["error"], "Cancelled");
+                    assert!(w.notices.banner().is_none());
+                }
+                CancelTemplate::Publishing => {
+                    assert_eq!(result["result"], json!({"template":"Rock"}));
+                    assert_eq!(
+                        w.notices.banner().unwrap().text,
+                        "Band saved the template “Rock”."
+                    );
+                }
+                CancelTemplate::StagingLost => {
+                    assert!(result["error"].as_str().unwrap().starts_with("Cannot use "));
+                    assert!(w.notices.banner().is_none());
+                }
+            }
+            w.close().unwrap();
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn disconnecting_an_agent_keeps_the_template_it_was_replacing(cx: &mut gpui::TestAppContext) {
+        cancel_template_save(cx, CancelTemplate::Disconnect);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn cancelling_a_job_keeps_the_template_it_was_replacing(cx: &mut gpui::TestAppContext) {
+        cancel_template_save(cx, CancelTemplate::Job);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_replacement_already_being_published_reports_success(cx: &mut gpui::TestAppContext) {
+        cancel_template_save(cx, CancelTemplate::Publishing);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_failed_replacement_after_a_late_cancel_reports_the_error_and_restores_the_template(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cancel_template_save(cx, CancelTemplate::StagingLost);
+    }
+
     #[test]
     fn a_job_answers_when_it_is_done_and_holds_up_nothing_else() {
         let (peer, _other) = wire::UnixStream::pair().unwrap();
@@ -1116,6 +1375,7 @@ mod tests {
             args,
             pointing: None,
             alternative: ChangeId::MAIN,
+            waiting: Waiting::default(),
             measurement: None,
             received: Instant::now().checked_sub(waited).unwrap(),
             progress: 0,
@@ -1165,6 +1425,7 @@ mod tests {
             args: json!({"from":"1","to":"2"}),
             pointing: None,
             alternative: ChangeId::MAIN,
+            waiting: Waiting::default(),
             measurement: None,
             received: Instant::now(),
             progress: 1,

@@ -436,7 +436,7 @@ impl Session {
         if !self.sharing_through_server() {
             return removing.then(|| warning.to_owned());
         }
-        self.sharing.pending_settings |= self.finish_settings(false);
+        self.sharing.pending_settings |= self.finish_open_plugin_settings(false);
         let sharing = self.sharing();
         let mut pending = Vec::new();
         if removing {
