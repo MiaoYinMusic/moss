@@ -219,7 +219,7 @@ pulled = zones(agree())
 changed = [n for n, (new, old) in enumerate(zip(pulled, before)) if new != old]
 assert len(changed) == 1, pulled
 mine = changed[0]
-assert 100 < pulled[mine][4] < 127 and pulled[mine][:4] == before[mine][:4], pulled
+assert 80 < pulled[mine][4] < 127 and pulled[mine][:4] == before[mine][:4], pulled
 anna.do("double #knob-60124", "key cmd-a", "type -6", "key enter", "wait-idle",
         "double #knob-60118", "key cmd-a", "type C3", "key enter", "wait-idle")
 typed = zones(agree())

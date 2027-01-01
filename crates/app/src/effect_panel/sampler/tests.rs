@@ -437,7 +437,8 @@ fn an_end_typed_where_it_is_writes_nothing(cx: &mut TestAppContext) {
     let end = stand.own_value(END, cx);
     stand.panel(cx).update(cx, |panel, cx| {
         panel.numbers.as_ref().unwrap().update(cx, |numbers, cx| {
-            numbers.set(vec![(END, end)], cx);
+            // Typed seconds are rarely a whole frame. This is still the same one.
+            numbers.set(vec![(END, end + 1e-6)], cx);
         });
     });
     paint(cx);
