@@ -12,7 +12,7 @@ use crate::widgets::parameters::ms;
 use gpui::{FontWeight, SharedString, Stateful};
 use instrument::named;
 use instrument::waveform::slices::Way;
-use moss_project_model::slice_set;
+use moss_project_model::SliceSets;
 use moss_project_session::LoopWay;
 use parts::look::{DIM, INK, choice, datum, own_choice, sign_tabs, switch, tabs};
 use parts::notes::key_name;
@@ -131,14 +131,9 @@ pub(super) fn audition(panel: &mut Panel, id: ZoneId, cx: &mut Context<Panel>) {
 
 /// One line per zone or slice set, and which line contains the open zone.
 pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<&ZoneView>, usize) {
-    // One pass over the zones finds those of each file.
-    let mut files: HashMap<_, Vec<_>> = HashMap::new();
-    for view in &data.zones {
-        if is_slicing && view.turn_of.is_none() {
-            let of_file = files.entry(view.zone.file).or_default();
-            of_file.push((view.id, view.zone));
-        }
-    }
+    let slices = data.zones.iter().filter(|view| view.turn_of.is_none());
+    let slices = slices.filter(|_| is_slicing);
+    let sets: SliceSets = slices.map(|view| (view.id, view.zone)).collect();
     let mut all = Vec::new();
     let mut seen = HashSet::new();
     let mut chosen = 0;
@@ -150,7 +145,7 @@ pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<
             chosen = all.len();
         }
         if is_slicing && view.turn_of.is_none() {
-            for (id, _) in slice_set(view.id, files[&view.zone.file].iter().copied()) {
+            for (id, _) in sets.of((view.id, view.zone)) {
                 seen.insert(id);
                 if id == first {
                     chosen = all.len();

@@ -1212,14 +1212,20 @@ fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
 
 /// Each picture of the controls makes the list, also while it is closed.
 #[gpui::test]
-fn the_list_of_many_files_takes_no_more_time_for_each_than_that_of_few(cx: &mut TestAppContext) {
+fn the_list_of_many_samples_takes_no_more_time_for_each_than_that_of_few(cx: &mut TestAppContext) {
     let (stand, _) = Stand::new(cx, LARGE);
-    let quickest = |count: u128| {
+    let quickest = |count: u128, is_one_file: bool| {
         let mut data = stand.data.clone();
         let another = |n: u128| {
             let mut view = data.zones[0].clone();
             view.id = ZoneId::from_raw(n + 1);
-            view.zone.file.0[..16].copy_from_slice(&n.to_le_bytes());
+            if is_one_file {
+                // None of them touches the next one.
+                view.zone.start = 1_000 * n as u64;
+                view.zone.end = view.zone.start + 900;
+            } else {
+                view.zone.file.0[..16].copy_from_slice(&n.to_le_bytes());
+            }
             view
         };
         data.zones = (0..count).map(another).collect();
@@ -1232,8 +1238,10 @@ fn the_list_of_many_files_takes_no_more_time_for_each_than_that_of_few(cx: &mut 
         (0..8).map(time).min().unwrap()
     };
     // Sixteen times as many. Somebody else can need the computer meanwhile, so there is room.
-    let [few, many] = [500, 8_000].map(quickest);
-    assert!(many < 100 * few, "{few:?} and {many:?}");
+    for is_one_file in [false, true] {
+        let [few, many] = [500, 8_000].map(|count| quickest(count, is_one_file));
+        assert!(many < 100 * few, "{is_one_file}: {few:?} and {many:?}");
+    }
 }
 
 #[gpui::test]

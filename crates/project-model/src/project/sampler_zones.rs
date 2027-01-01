@@ -5,6 +5,7 @@ use crate::{
     project::value::Birth,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Zone {
@@ -476,35 +477,64 @@ pub fn slice_mapping(set: &[Slice], wanted: SliceMapping) -> Option<SliceMapping
     })
 }
 
-/// Follow ranges of one file that touch. A layer over them stays independent.
+/// The slices of the file of this zone that belong to one another. To ask for many zones,
+/// [`SliceSets`] is quicker.
 pub fn slice_set(id: ZoneId, zones: impl Iterator<Item = Slice>) -> Vec<Slice> {
-    let mut all: Vec<_> = zones.collect();
+    let all: Vec<_> = zones.collect();
     let Some(&chosen) = all.iter().find(|s| s.0 == id) else {
         return vec![];
     };
-    all.retain(|s| s.1.file == chosen.1.file);
-    all.sort_by_key(|(id, z)| (z.start, z.end, *id));
-    // Among several, the one with the same velocities, then the widest.
-    let best = |near: &Slice, touches: &dyn Fn(&Zone) -> bool| {
-        let found = all.iter().filter(|s| touches(&s.1));
-        let other = |z: &Zone| z.velocities != near.1.velocities;
-        found
-            .min_by_key(|(id, z)| (other(z), std::cmp::Reverse(z.end - z.start), *id))
-            .copied()
-    };
-    let before = |s: &Slice| best(s, &|z| z.end == s.1.start);
-    let after = |s: &Slice| best(s, &|z| z.start == s.1.end);
-    // Both must mean each other, so that every slice of a set finds the same set.
-    let mut set = vec![chosen];
-    while let Some(next) = before(&set[0]).filter(|n| after(n).is_some_and(|s| s.0 == set[0].0)) {
-        set.insert(0, next);
+    let of_file = all.into_iter().filter(|s| s.1.file == chosen.1.file);
+    of_file.collect::<SliceSets>().of(chosen)
+}
+
+/// Where ranges of one file touch. A layer over them stays independent.
+#[derive(Default)]
+pub struct SliceSets {
+    from: HashMap<(FileHash, u64), Vec<Slice>>,
+    until: HashMap<(FileHash, u64), Vec<Slice>>,
+}
+
+impl FromIterator<Slice> for SliceSets {
+    fn from_iter<T: IntoIterator<Item = Slice>>(zones: T) -> Self {
+        let mut all = Self::default();
+        for (id, zone) in zones {
+            let from = all.from.entry((zone.file, zone.start)).or_default();
+            from.push((id, zone));
+            let until = all.until.entry((zone.file, zone.end)).or_default();
+            until.push((id, zone));
+        }
+        all
     }
-    let mut last = chosen;
-    while let Some(next) = after(&last).filter(|n| before(n).is_some_and(|s| s.0 == last.0)) {
-        set.push(next);
-        last = next;
+}
+
+impl SliceSets {
+    /// Those that belong to this one, which is one of them.
+    pub fn of(&self, chosen: Slice) -> Vec<Slice> {
+        // Among several, the one with the same velocities, then the widest.
+        let best = |near: &Slice, found: Option<&Vec<Slice>>| {
+            let other = |z: &Zone| z.velocities != near.1.velocities;
+            let found = found.into_iter().flatten();
+            found
+                .min_by_key(|(id, z)| (other(z), std::cmp::Reverse(z.end - z.start), *id))
+                .copied()
+        };
+        let before = |s: &Slice| best(s, self.until.get(&(s.1.file, s.1.start)));
+        let after = |s: &Slice| best(s, self.from.get(&(s.1.file, s.1.end)));
+        // Both must mean each other, so that every slice of a set finds the same set.
+        let mut set = VecDeque::from([chosen]);
+        let mut first = chosen;
+        while let Some(next) = before(&first).filter(|n| after(n).is_some_and(|s| s.0 == first.0)) {
+            set.push_front(next);
+            first = next;
+        }
+        let mut last = chosen;
+        while let Some(next) = after(&last).filter(|n| before(n).is_some_and(|s| s.0 == last.0)) {
+            set.push_back(next);
+            last = next;
+        }
+        set.into()
     }
-    set
 }
 
 /// Sort and deduplicate cuts. Return false if any distinct cut was too close to an edge or another cut.
