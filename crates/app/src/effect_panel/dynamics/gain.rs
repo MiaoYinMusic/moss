@@ -116,17 +116,21 @@ fn columns(values: &Values, width: f64) -> [[f64; 2]; 2] {
 
 /// Of the left input and of the right one. Both ends of the ground are the same direction, and a
 /// line on it goes to the end where it lies with a little less width, or at no width with a little
-/// more. If no width takes it away from there, each side has its own end.
+/// more. If no width takes it away from there, each side has its own end, or both go left if they
+/// come out the same.
 fn angles(values: &Values) -> [Option<f64>; 2] {
     let width = values[&WIDTH];
-    let found = columns(values, width).map(direction);
+    let [left, right] = columns(values, width);
+    let found = [left, right].map(direction);
     let beside = if width > INSIDE {
         width - INSIDE
     } else {
         width + INSIDE
     };
     let beside = columns(values, beside).map(direction);
-    let ends = if values[&SWAP] == 0. {
+    let ends = if left == right {
+        [-FRAC_PI_2; 2]
+    } else if values[&SWAP] == 0. {
         [-FRAC_PI_2, FRAC_PI_2]
     } else {
         [FRAC_PI_2, -FRAC_PI_2]

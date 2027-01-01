@@ -86,10 +86,11 @@ fn the_lines_are_where_each_side_alone_comes_out() {
         let mut device = Bench::new(Effect::Gain, &sounding);
         let apex = place(CENTER, FOOT);
         let played = [0, 1].map(|side| played_angle(one_side(&mut device, side)));
-        // Both ends of the ground are one axis, and there each side has its own.
+        // Both ends of the ground are one axis, and there each side has its own if a width can
+        // part them.
         let apart = |a: f64, b: f64| (a - b).abs();
-        let is_one = matches!(played, [Some(a), Some(b)]
-            if apart(a, b) < 1e-4 && a.abs() < FRAC_PI_2 - 1e-4);
+        let is_one = matches!(played, [Some(a), Some(b)] if apart(a, b) < 1e-4
+            && (a.abs() < FRAC_PI_2 - 1e-4 || settings[&MONO] != 0.));
         let count = if is_one {
             1
         } else {
