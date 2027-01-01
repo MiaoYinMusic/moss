@@ -136,7 +136,7 @@ impl Session {
     /// what [`leave_song`](Self::leave_song) writes would be lost.
     fn fetch_settings(&mut self) -> Result<(), SessionError> {
         self.core.editor.check_disk()?;
-        self.finish_settings(false);
+        self.finish_open_plugin_settings(false);
         let Some((plugin, track)) = self.sounds.unsaved_plugins().next() else {
             return Ok(());
         };
@@ -148,6 +148,7 @@ impl Session {
 
     /// Ends what somebody does in this song, and writes it there.
     fn leave_song(&mut self) -> Result<(), SessionError> {
+        self.keep_tried()?;
         self.end_audition();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);

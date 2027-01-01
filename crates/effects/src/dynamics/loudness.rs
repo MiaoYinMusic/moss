@@ -8,8 +8,9 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 
-/// Since the Limiter was made, or since somebody has begun again. Stop, Play and jumps end
-/// nothing, and silence counts for nothing.
+/// Momentary and short-term are what one hears now. The others are of all that the song has
+/// played since the Limiter was made, or since somebody has begun again. Stop, Play and jumps end
+/// nothing, and neither silence counts nor what sounds while the song stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Loudness {
     /// LUFS of the last 0.4 and 3 seconds, and of all with both gates. Silence is negative
@@ -118,8 +119,9 @@ pub(super) struct Meter {
     energy: f64,
     pieces: [f64; SHORT_TERM],
     at: usize,
-    /// Pieces since the start, as many as a block needs.
+    /// Pieces since the start or since Play, as many as a block needs.
     known: usize,
+    is_playing: bool,
     true_peak: f64,
     lowest_gain: f64,
 }
@@ -135,9 +137,26 @@ impl Meter {
             pieces: [0.; SHORT_TERM],
             at: 0,
             known: 0,
+            is_playing: false,
             true_peak: 0.,
             lowest_gain: 1.,
         }
+    }
+
+    /// Whether what comes now is the song.
+    pub fn begin(&mut self, is_playing: bool) {
+        if self.is_playing != is_playing {
+            self.is_playing = is_playing;
+            // A block of 0.4 seconds never has something of both.
+            (self.energy, self.frames, self.known) = (0., 0, 0);
+            self.tell_extremes();
+        }
+    }
+
+    fn tell_extremes(&self) {
+        let put = |place: &AtomicU32, value: f64| place.store((value as f32).to_bits(), Relaxed);
+        put(&self.board.true_peak, self.true_peak);
+        put(&self.board.lowest_gain, self.lowest_gain);
     }
 
     #[inline]
@@ -149,8 +168,10 @@ impl Meter {
         }
         let [l, r] = [self.filters[0].push(x[0]), self.filters[1].push(x[1])];
         self.energy += l * l + r * r;
-        self.true_peak = self.true_peak.max(true_peak);
-        self.lowest_gain = self.lowest_gain.min(gain);
+        if self.is_playing {
+            self.true_peak = self.true_peak.max(true_peak);
+            self.lowest_gain = self.lowest_gain.min(gain);
+        }
         self.frames += 1;
         if self.frames == self.piece {
             self.close();
@@ -170,9 +191,8 @@ impl Meter {
         let put = |place: &AtomicU32, value: f64| place.store((value as f32).to_bits(), Relaxed);
         put(&self.board.momentary, momentary);
         put(&self.board.short_term, mean(SHORT_TERM));
-        put(&self.board.true_peak, self.true_peak);
-        put(&self.board.lowest_gain, self.lowest_gain);
-        if self.known == MOMENTARY && momentary > LOWEST {
+        self.tell_extremes();
+        if self.is_playing && self.known == MOMENTARY && momentary > LOWEST {
             let i = ((momentary - LOWEST) / WIDTH) as usize;
             self.board.blocks[i.min(BINS - 1)].fetch_add(1, Relaxed);
         }
@@ -194,6 +214,7 @@ impl Meter {
         let none = f32::NEG_INFINITY.to_bits();
         self.board.momentary.store(none, Relaxed);
         self.board.short_term.store(none, Relaxed);
+        self.tell_extremes();
     }
 
     pub fn is_silent(&self) -> bool {

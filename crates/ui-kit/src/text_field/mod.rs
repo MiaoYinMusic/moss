@@ -258,6 +258,12 @@ impl TextField {
         }
     }
 
+    /// Tab can come to it.
+    pub fn tab_stop(mut self) -> Self {
+        self.focus = self.focus.tab_stop(true);
+        self
+    }
+
     /// Without a box of its own. It is as high as what it is in.
     pub fn bare(mut self) -> Self {
         self.is_bare = true;

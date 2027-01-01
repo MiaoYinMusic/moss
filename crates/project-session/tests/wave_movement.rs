@@ -10,7 +10,9 @@ use std::time::Duration;
 use freezing::*;
 use moss_instruments::wave::{Part, SOURCES, Stage, TARGETS, pair};
 use moss_project_model::{Automated, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, TrackKind};
-use moss_project_session::{BounceRange, Effect, Format, Instrument, SlotStatus, offer_wave_synth};
+use moss_project_session::{
+    BounceRange, Effect, FactoryDevice, Format, Instrument, SlotStatus, offer_wave_synth,
+};
 use support::{Rig, difference, peak};
 
 const LEVEL: u16 = 4115;
@@ -267,7 +269,10 @@ fn a_new_sound_comes_without_a_gap() {
     until_all_play(&mut rig, track);
     rig.play_from(0);
     let mut heard = rig.play_for(Duration::from_millis(620));
-    for preset in rig.instrument_presets().all() {
+    for preset in rig
+        .instrument_presets()
+        .all(FactoryDevice::Instrument(Instrument::WaveSynth))
+    {
         rig.load_instrument_preset(slot, &preset).unwrap();
         let next = rig.play_for(Duration::from_millis(750));
         let loud = peak(&next);

@@ -78,6 +78,17 @@ fn a_count_is_written_as_the_number_that_counts() {
 }
 
 #[test]
+fn dotted_note_choices_accept_the_old_spelling() {
+    let note = choice(1, "Note", &["1/8 D", "1/8", "1/8 T"], 1.);
+    assert_eq!(note.parse(" 1/8. "), Some(0.));
+    assert_eq!(note.parse("1/8 D"), Some(0.));
+    assert_eq!(note.parse("1/8T"), Some(2.));
+    assert_eq!(note.parse("1/8. T"), None);
+    let other = choice(2, "Other", &["Part.", "Part D"], 0.);
+    assert_eq!(other.parse("Part."), Some(0.));
+}
+
+#[test]
 fn a_list_keeps_its_positions_when_it_grows() {
     let today = list(1, "Table", &["Saw", "Glass"], 128, 0.);
     let later = list(1, "Table", &["Saw", "Glass", "Bow"], 128, 0.);

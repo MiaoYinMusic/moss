@@ -31,6 +31,15 @@ pub enum LiveEvent {
     Modulation(f32),
 }
 
+/// What has come from the input since it was opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TestedInput {
+    /// Another one each time that an input is opened. 0 while there is none.
+    pub stream: u64,
+    /// Silence too.
+    pub buffers: u64,
+}
+
 /// A region that grows while recording.
 #[derive(Clone, Debug)]
 pub struct RecordingPreview {
@@ -449,10 +458,10 @@ impl Session {
         self.recording.input_levels()
     }
 
-    /// How many buffers have come from the input, silence too, while it is tested. A device that
-    /// sends nothing looks like a silent one in the levels.
-    pub fn tested_buffers(&self) -> Option<u64> {
-        self.recording.tested_buffers()
+    /// What has come from the input, while it is tested. A device that sends nothing looks like a
+    /// silent one in the levels.
+    pub fn tested_input(&self) -> Option<TestedInput> {
+        self.recording.tested_input()
     }
 
     /// The highest level that an armed track got from its input since the last call, left

@@ -92,7 +92,7 @@ pub(super) fn speed(params: &Parameters, source: usize) -> String {
     let is_synced = params.value(first + 2) != 0.;
     match params.value(first) as usize {
         // Its picture is a flat line until a note sounds.
-        lfo::RANDOM => said(params, first),
+        parts::shapes::RANDOM => said(params, first),
         _ if is_synced => said(params, first + 3),
         _ => short(params, first + 1),
     }

@@ -1,5 +1,7 @@
 //! File > Save as Template: the name, and what may be in the way.
 
+use std::time::Duration;
+
 use gpui::{
     Context, DismissEvent, Entity, EventEmitter, Focusable, SharedString, Subscription, Task,
     Window, div, prelude::*,
@@ -12,12 +14,15 @@ use crate::project_window::workspace::Workspace;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
+const SETTINGS_EVERY: Duration = Duration::from_millis(50);
+
 pub struct TemplateDialog {
     document: Entity<Workspace>,
     name: Entity<TextField>,
     problem: Option<SharedString>,
-    /// A question that is on the screen.
+    /// A question that is on the screen, or one to the plug-ins.
     asking: Option<Task<()>>,
+    awaits_settings: bool,
     _field: Subscription,
 }
 
@@ -32,6 +37,10 @@ impl TemplateDialog {
         let field = cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Changed => {
                 this.problem = None;
+                // It would save with the name from before.
+                if std::mem::take(&mut this.awaits_settings) {
+                    this.asking = None;
+                }
                 cx.notify();
             }
             TextFieldEvent::Confirmed => this.confirm(window, cx),
@@ -42,6 +51,7 @@ impl TemplateDialog {
             name,
             problem: None,
             asking: None,
+            awaits_settings: false,
             _field: field,
         }
     }
@@ -61,7 +71,7 @@ impl TemplateDialog {
             Err(problem) => return self.complain(problem, cx),
         };
         let Some(template) = template.existing() else {
-            return self.copy(&template, false, window, cx);
+            return self.get_settings(template, false, window, cx);
         };
         let question = t!("Replace the template “{name}”?", name = template.name);
         let detail = t!("Projects that began with the old one stay as they are.");
@@ -72,8 +82,39 @@ impl TemplateDialog {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = None;
                 if answer == Some(0) {
-                    this.copy(&template, true, window, cx);
+                    this.get_settings(template, true, window, cx);
                 }
+            });
+        }));
+    }
+
+    /// A slow plug-in takes seconds, and the window goes on meanwhile.
+    fn get_settings(
+        &mut self,
+        template: Template,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wait = (self.document).update(cx, |w, _| w.session_mut().ask_for_settings());
+        let mut wait = match wait {
+            Ok(Some(wait)) => wait,
+            Ok(None) => return self.copy(&template, replace, window, cx),
+            Err(problem) => return self.complain(problem, cx),
+        };
+        self.awaits_settings = true;
+        cx.notify();
+        self.asking = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(true) = this.read_with(cx, |this, cx| {
+                let session = this.document.read(cx).session();
+                session.awaits_settings(&mut wait)
+            }) {
+                cx.background_executor().timer(SETTINGS_EVERY).await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.awaits_settings = false;
+                this.asking = None;
+                this.copy(&template, replace, window, cx);
             });
         }));
     }
@@ -87,7 +128,7 @@ impl TemplateDialog {
         cx: &mut Context<Self>,
     ) {
         let copy = self.document.update(cx, |w, cx| {
-            w.with_session(cx, |session| session.copy_for(template))
+            w.with_session(cx, |session| session.copy_now(template))
         });
         let copy = match copy {
             Ok(copy) => copy,
@@ -123,10 +164,14 @@ impl TemplateDialog {
 
 impl Render for TemplateDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = t!(
-            "It has everything that the project has now, and none of its history. \
-             Find it in File > New from Template."
-        );
+        let hint = if self.awaits_settings {
+            t!("Getting the last settings of the plug-ins…")
+        } else {
+            t!(
+                "It has everything that the project has now, and none of its history. \
+                 Find it in File > New from Template."
+            )
+        };
         let dialog = widgets::dialog("template", t!("Save as Template"))
             .child(
                 div()

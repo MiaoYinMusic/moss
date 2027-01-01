@@ -64,7 +64,7 @@ You don’t have to do anything. The line goes when their Moss has taken the ste
 
 ⌘Z undoes your last step and ⇧⌘Z redoes it. If your collaborator trims the first half after you split a region, undoing the split would affect their work. Moss keeps the whole step and explains why. If you press ⌘Z again and the same step is still blocked in this alternative, Moss leaves it in place and tries to undo your preceding step. If both people delete the same region, both must undo before it returns.
 
-⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler and Load Preset. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
+⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler, Match Loudness of the Compressor, Load Preset and a sound chosen, pasted or reset for a pad of Drums. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
 
 An agent counts as a separate author. ⌘Z skips its edits. In History you can undo a specific step by you or an agent you authorized. Moss also undoes your later changes that depend on it. If another member has edited that work, Moss refuses.
 
@@ -81,6 +81,16 @@ If a shared project has [alternatives](../guide/key-commands.md#project-alternat
 
 If somebody deletes the alternative that you have open, Moss tells you who it was. You stay in it and can go on. **Restore** in that message brings it back for all of you.
 
+## See whose hand is on a knob
+
+While somebody else turns a knob of one of Moss's own instruments or effects, the knob is violet in your window of that device, with their name. It stays until they let go, and up to half a second longer. If the knob is on a tile or a page that you have closed, a violet dot says that somebody is in there.
+
+- You see it only if you are both in the same alternative.
+- Nothing is locked. If you take the same knob, your own hand counts in your window, and no name stands there.
+- What an agent turns has no name.
+- Plug-ins from other makers, and the faders and pan knobs of the mixer, do not show it.
+- Both of you need a version of Moss after 0.2.14.
+
 ## Listen together
 
 A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time. It works only in Main, not in another [alternative](../guide/key-commands.md#project-alternatives). There, both halves are gray and say why when you rest the pointer on them.
@@ -90,6 +100,8 @@ When somebody chooses Together, idle collaborators in Main join automatically, i
 You can choose Together at the same moment as your collaborator, or one after the other: a click on the half that is lit changes nothing, so you both end up together. Others join automatically only when someone chooses Together. If you choose Alone, you stay out until somebody chooses Together again.
 
 While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. Ending a recording with R never starts the others. If they play, you join them. If they stand still, you play on alone, and nobody else hears it. Together stays lit meanwhile, and you are back in it as soon as you stop or somebody else in Together plays. If you stop while the others are already playing, you join them at the next start.
+
+If you start recording while following the room, the take starts with the room’s Cycle. Choose Alone to get your own Cycle range and on/off setting back. If you choose Alone during the take, they return when you finish or cancel it. If you change Cycle yourself during the take, Moss keeps your new setting.
 
 While you wait for the next start, a jump moves only your playhead. Once everyone in Together has stopped, a jump moves all their playheads.
 

@@ -49,6 +49,7 @@ use crate::state::{Core, media_hash};
 use crate::{FileState, Job, Notice, Offer, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
+pub use presence::Hand;
 use presence::People;
 use settling::{Settling, Told};
 pub(crate) use shared_playback::lead;
@@ -849,6 +850,11 @@ impl Sharing {
         self.people.recording = tracks;
     }
 
+    /// The numbers of a device that I hold, for the others to see.
+    pub fn show_hand(&mut self, core: &Core, hand: Hand) {
+        self.people.show_hand(hand, core.editor.alternative());
+    }
+
     /// Last in each tick: the changes of this computer since the last call, files
     /// that are needed here, and what others can see of me. Without a connection,
     /// the changes wait in the editor.
@@ -1188,6 +1194,7 @@ impl Sharing {
             return;
         };
         self.room.leave(core);
+        core.restore_own_cycle();
         self.disconnect(core);
         let still_wanted = self.files.still_wanted();
         *self = Self {
@@ -1308,6 +1315,9 @@ impl Sharing {
         self.take_waiting(core);
         self.send_rest(core);
         self.room.leave(core);
+        if !core.transport.recording {
+            core.restore_own_cycle();
+        }
         self.close(None);
         // Not the invitation of a server that has not taken the project yet.
         self.former = core.editor.folder().and_then(invite::last_known);
@@ -1511,6 +1521,10 @@ impl Sharing {
         self.people.elsewhere(core.editor.alternative())
     }
 
+    pub(super) fn hands<'a>(&'a self, core: &'a Core) -> impl Iterator<Item = (Hand, &'a str)> {
+        self.people.hands(core)
+    }
+
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {
         let mut people = (self.people).list(core, self.is_connected(), self.room.is_following());
         for person in &mut people {
@@ -1562,12 +1576,14 @@ impl Sharing {
         self.enter_room(core, on);
     }
 
-    /// Somebody else has pressed it. Whoever plays or records alone is not disturbed.
+    /// Somebody else has pressed it. Whoever plays or records alone is not disturbed, and whoever
+    /// [comes back](Self::come_back) after a recording needs nobody for that.
     fn answer_call(&mut self, core: &mut Core, person: PersonId) {
+        if self.room.after_recording != AfterRecording::StaysOut {
+            return;
+        }
         if core.transport.recording {
-            if self.room.after_recording == AfterRecording::StaysOut {
-                self.room.after_recording = AfterRecording::BroughtInBy(person);
-            }
+            self.room.after_recording = AfterRecording::BroughtInBy(person);
         } else if !core.transport.playing && !self.room.is_following() {
             self.enter_room(core, true);
             core.changed.brought_in = Some(person);
@@ -1610,6 +1626,11 @@ impl Sharing {
     pub fn play(&mut self, core: &mut Core, from: Ticks) -> bool {
         let client = connected(&self.client, &self.state);
         self.room.play(core, client, from)
+    }
+
+    /// Play was pressed here, and the room has not answered yet.
+    pub fn has_asked_to_play(&self) -> bool {
+        self.room.asked().is_some()
     }
 
     pub fn stop(&mut self, core: &mut Core) -> bool {
@@ -1667,6 +1688,12 @@ impl Sharing {
         self.room.leave(core);
         self.room.after_recording = after;
         self.room.keep_playback_private = keep_playback_private;
+    }
+
+    pub fn recording_ended(&self, core: &mut Core) {
+        if self.room.after_recording == AfterRecording::StaysOut && !self.room.is_following() {
+            core.restore_own_cycle();
+        }
     }
 
     /// Return after recording when I stop, the room plays or I can bring my playback in safely.

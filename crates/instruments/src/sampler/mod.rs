@@ -7,6 +7,7 @@ mod losses;
 mod map;
 mod moves;
 mod parameters;
+mod picture;
 mod presets;
 mod read;
 mod shown;
@@ -18,11 +19,12 @@ pub use find_loop::{Loop, find_loop, steady_part};
 pub(crate) use map::Changes;
 pub use map::layer_gain;
 pub(crate) use parameters::KNOBS;
+pub use picture::worn;
 pub(crate) use presets::{good_for, knobs as preset_knobs, names as preset_names};
 pub use read::{loop_gains, room_for_fade};
 pub use shown::{Seen, View};
 pub use tone::filter_response;
-pub use voice::stage_level;
+pub use voice::{stage_level, velocity_gain};
 
 use crate::{
     Controls, Sample,

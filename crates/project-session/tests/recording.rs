@@ -508,11 +508,11 @@ fn what_is_clicked_on_the_screen_is_not_transposed() {
         key: 60,
         velocity: 80,
     });
-    rig.play_pad(pads, 36, true).unwrap();
+    rig.play_pad(pads, 36, None).unwrap();
     rig.tick();
     assert!(rig.held_keys().eq([36, 60]));
     rig.play_live(LiveEvent::NoteOff { key: 60 });
-    rig.play_pad(pads, 36, false).unwrap();
+    rig.release_pad(pads, 36);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
 }
@@ -528,13 +528,34 @@ fn a_pad_whose_instrument_is_deleted_lets_go_of_its_key() {
         .insert_instrument(drums, moss_project_session::Instrument::Drums)
         .unwrap();
     rig.select_track(Some(track));
-    rig.play_pad(pads, 36, true).unwrap();
+    rig.play_pad(pads, 36, None).unwrap();
     rig.tick();
     assert!(rig.held_keys().eq([36]));
     rig.edit(|e| e.remove_slot(pads)).unwrap();
-    rig.play_pad(pads, 36, false).unwrap();
+    rig.release_pad(pads, 36);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
+}
+
+#[test]
+fn the_keyboard_comes_back_from_a_pad_whose_instrument_is_gone() {
+    let (mut rig, track) = pianist();
+    let drums = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    let pads = rig
+        .insert_instrument(drums, moss_project_session::Instrument::Drums)
+        .unwrap();
+    rig.select_track(Some(track));
+    rig.play_pad(pads, 36, None).unwrap();
+    rig.edit(|e| e.remove_slot(pads)).unwrap();
+    rig.release_pad(pads, 36);
+    assert!(rig.held_keys().next().is_none());
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 80,
+    });
+    assert!(peak(&rig.play_for(BEAT_TIME)) > 0.);
 }
 
 #[test]
@@ -2451,21 +2472,25 @@ fn a_take_that_is_undone_at_once_can_be_done_again() {
     singer.wait();
     assert_eq!(singer.clips().len(), 1);
 
-    // The second step back is the one before. It can be done again as well, so the
-    // take does not come into the project any more.
+    // The second step back is the one before. The take has to be in the project first, so that
+    // both can be done again.
     singer.rig.seek(0);
     record(&mut singer, 0.3);
-    let before = singer.rig.history().len();
-    for _ in 0..2 {
-        assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
-    }
-    assert!(singer.clips().is_empty());
-    singer.wait();
-    let discarded = singer.rig.song().join("unfinished/discarded");
-    (singer.rig).until("it is put away", |_| discarded.exists());
-    assert_eq!(singer.rig.history().len(), before + 1);
-    singer.rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    let early = singer.rig.undo(UndoScope::Edits).unwrap_err().to_string();
+    assert!(early.contains("still being written"), "{early}");
     assert_eq!(singer.clips().len(), 1);
+    singer.wait();
+    (singer.rig).until("it is there, and undone", |s| {
+        s.editor().redo_label(UndoScope::Edits).is_some()
+    });
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert!(singer.clips().is_empty());
+    for _ in 0..2 {
+        assert_eq!(singer.rig.redo(UndoScope::Edits).unwrap(), "Record");
+    }
+    let discarded = singer.rig.song().join("unfinished/discarded");
+    assert!(!discarded.exists(), "a take was put away");
 
     // Recording does not wait for what is undone.
     singer.rig.seek(0);

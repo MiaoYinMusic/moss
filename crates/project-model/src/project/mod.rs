@@ -343,6 +343,19 @@ impl Clip {
         }
     }
 
+    /// Whether the ends meet and the outgoing fade can form a crossfade here.
+    pub fn can_crossfade_into(&self, next: &Self) -> bool {
+        !(self.muted
+            || next.muted
+            || self.track != next.track
+            || self.repeats_until != next.start
+            || self.fade_type == FadeType::Out
+            || self.fade_out_after_ms != 0.
+            || self.fade_out_ms <= 0.
+            || (next.start - self.start) % self.length != 0
+            || self.comp_seam)
+    }
+
     /// Whether it loops and has room for that. The last repeat can be cut off.
     pub fn repeats(&self) -> bool {
         self.repeats_until > self.end()
@@ -929,6 +942,29 @@ impl Project {
             }
         }
         project
+    }
+
+    /// For playback with the settings of a tried preset.
+    pub fn with_slot(mut self, slot: &Slot) -> Project {
+        if let Some(current) = self.slots.get_mut(&slot.id)
+            && current.device == slot.device
+        {
+            let replace = |current: &mut Slot| {
+                current.knobs.clone_from(&slot.knobs);
+                current.macro_names.clone_from(&slot.macro_names);
+                current.preset.clone_from(&slot.preset);
+            };
+            replace(current);
+            let track = current.track;
+            for strips in [&mut self.strips, &mut self.midi_strips] {
+                if let Some(slots) = strips.get_mut(&track)
+                    && let Some(current) = slots.iter_mut().find(|item| item.id == slot.id)
+                {
+                    replace(current);
+                }
+            }
+        }
+        self
     }
 
     /// All clips, in id order.

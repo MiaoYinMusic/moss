@@ -674,7 +674,7 @@ impl PluginsTab {
                 this.error = error.map(|error| words::say(&error));
                 cx.notify();
             });
-            favorites::star(&row.name, is_on, selected, 14., name.clone(), toggle)
+            favorites::star(&row.name, is_on, selected, 14., name.clone(), None, toggle)
         });
         let key = row.key.clone();
         line()

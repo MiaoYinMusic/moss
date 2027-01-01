@@ -5,11 +5,15 @@ use std::collections::BTreeSet;
 
 use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
 use moss_project_session::instrument_presets::PresetsOfSlots;
-use moss_project_session::{Session, SlotStatus, preset_knobs, presets, wave_synth::is_off_point};
+use moss_project_session::{
+    FactoryDevice, Session, SlotStatus,
+    wave_synth::{is_off_point, is_wave_synth},
+};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
 use crate::actions::effects::{param_name, pattern, somebody_elses, title};
+use crate::actions::presets;
 use crate::actions::wave_synth::describe;
 use crate::short_ids::{ShortIds, Thing};
 
@@ -66,7 +70,8 @@ fn one(
     let mut knobs = Map::new();
     let mut automated = Vec::new();
     let curves: BTreeSet<_> = s.project().automated(slot.track).into_iter().collect();
-    if let Some(parameters) = moss_project_session::built_in_parameters(&slot.device) {
+    if let Some(device) = FactoryDevice::of(&slot.device) {
+        let parameters = device.parameters();
         let value = |id, default| slot.knobs.get(&id).copied().unwrap_or(default);
         let turned = |from: &[(u16, f64)]| {
             (parameters.iter())
@@ -77,31 +82,32 @@ fn one(
                 })
                 .collect::<Vec<_>>()
         };
-        // The song does not say which preset was loaded. The one with the fewest
-        // turned knobs describes the sound in the fewest words. A drawn lane counts as one.
-        // For a single knob, its value says more than a name.
-        let words = |shown: &[_], drawn: &Option<Value>| {
-            let lanes = drawn.as_ref().and_then(Value::as_object);
-            shown.len() + lanes.map_or(0, Map::len)
-        };
+        let project = s.project();
         let (mut shown, mut drawn) = (turned(&[]), pattern(slot, &[]));
-        let most = words(&shown, &drawn).saturating_sub(1);
-        for (i, preset) in presets(&slot.device).iter().enumerate() {
-            // The knobs that it does not name go back to their default.
-            let from = preset_knobs(&slot.device, i).unwrap_or_default();
-            let (others, lanes) = (turned(&from), pattern(slot, &from));
-            if words(&others, &lanes) < words(&shown, &drawn).min(most) {
-                item["preset"] = json!(preset.name);
-                (shown, drawn) = (others, lanes);
+        if let Some(preset) = presets::describe(project, known, slot, &mut item) {
+            let from = preset.knobs_in(project, slot);
+            (shown, drawn) = (turned(&from), pattern(slot, &from));
+        } else if slot.preset.is_empty() && !is_wave_synth(&slot.device) {
+            // Nobody has written down which preset was loaded. The one with the fewest turned
+            // knobs describes the sound in the fewest words. A drawn lane counts as one. For a
+            // single knob, its value says more than a name.
+            let words = |shown: &[_], drawn: &Option<Value>| {
+                let lanes = drawn.as_ref().and_then(Value::as_object);
+                shown.len() + lanes.map_or(0, Map::len)
+            };
+            let most = words(&shown, &drawn).saturating_sub(1);
+            // An agent that loads the name gets a file of this person with it, if there is one.
+            for preset in known.all(device).iter().filter(|it| !it.is_own()) {
+                let from = preset.knobs_in(project, slot);
+                let (others, lanes) = (turned(&from), pattern(slot, &from));
+                if words(&others, &lanes) < words(&shown, &drawn).min(most) {
+                    item["preset"] = json!(preset.name);
+                    (shown, drawn) = (others, lanes);
+                }
             }
         }
         if let Some(drawn) = drawn {
             item["pattern"] = drawn;
-        }
-        // It does say it for a Wave Synth.
-        if let Some(preset) = known.of(slot) {
-            let values = preset.sound()?.values.iter();
-            shown = turned(&values.map(|(id, value)| (*id, *value)).collect::<Vec<_>>());
         }
         for k in parameters {
             if is_off_point(&slot.device, &slot.knobs, k.id) {
@@ -123,7 +129,7 @@ fn one(
                 knobs.insert(title(more), json!(setting));
             }
         }
-        describe(s, known, slot, &mut item);
+        describe(project, slot, &mut item);
         if let SlotStatus::Crashed(why) = s.slot_state(slot.id).status {
             item["unknown"] = json!(why);
         }

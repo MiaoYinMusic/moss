@@ -1,10 +1,11 @@
 //! Who works on the project, and in which alternative.
 
 use moss_project_model::{Alternative, TrackId};
-use moss_project_session::{PersonState, Session};
+use moss_project_session::{Hand, PersonState, Session, built_in_parameter};
 use serde_json::{Value, json};
 
 use super::{page, person};
+use crate::actions::effects::title;
 use crate::short_ids::{ShortIds, Thing};
 
 pub(super) fn read(s: &Session, names: &mut ShortIds, skip: usize) -> Value {
@@ -45,5 +46,19 @@ fn row(s: &Session, names: &mut ShortIds, all: &[Alternative], state: &PersonSta
     if !recording.is_empty() {
         row["recording"] = json!(recording);
     }
+    if let Some(turning) = state.hand.and_then(|hand| turning(s, names, hand)) {
+        row["turning"] = turning;
+    }
     row
+}
+
+/// The device whose knobs somebody holds, and which, also the amount of a modulation. The knobs of
+/// a plug-in have no name here.
+fn turning(s: &Session, names: &mut ShortIds, hand: Hand) -> Option<Value> {
+    let slot = s.project().slot(hand.device)?;
+    let numbers = hand.numbers.into_iter().flatten();
+    let known = numbers.filter_map(|id| built_in_parameter(slot, id.try_into().ok()?));
+    let knobs: Vec<_> = known.map(title).collect();
+    let id = names.of(Thing::Slot(slot.id));
+    (!knobs.is_empty()).then(|| json!({"slot": id, "name": slot.device.name(), "knobs": knobs}))
 }

@@ -2106,6 +2106,26 @@ fn built_ins_can_be_looked_up_before_insertion() {
 }
 
 #[test]
+fn an_agent_reads_the_song_while_somebody_tries_a_preset() {
+    use moss_project_session::{Effect, FactoryDevice};
+    let (mut d, mut s) = setup();
+    let device = FactoryDevice::Fx(Effect::Gain);
+    let slot = support::insert_preset_device(&mut s, device);
+    s.turn_knobs(slot, &[(0, Some(-24.))]).unwrap();
+    s.save_instrument_preset(slot, "Quiet", "", None, false)
+        .unwrap();
+    let quiet = s.instrument_presets().named(device, "Quiet").unwrap();
+    s.turn_knobs(slot, &[(0, Some(-3.))]).unwrap();
+    s.try_preset(slot, Some(&quiet)).unwrap();
+    assert_eq!(s.knob(slot, 0), Some(-24.));
+    let track = read(&mut d, &mut s, json!({"kind":"knobs","track":"Gain"}));
+    let slot = &track["items"][0]["slot"];
+    let knobs = read(&mut d, &mut s, json!({"kind":"knobs","slot":slot}));
+    let gain = &knobs["items"][0];
+    assert_eq!((&gain["value"], &gain["fixed"]), (&json!(-3.), &json!(-3.)));
+}
+
+#[test]
 fn replacing_an_insert_keeps_or_reports_its_key() {
     let (mut d, mut s) = setup();
     run(

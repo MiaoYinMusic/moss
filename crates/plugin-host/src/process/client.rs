@@ -82,6 +82,7 @@ pub struct PluginProcess {
     link: Arc<Link>,
     main_thread: Watch,
     audio_thread: Watch,
+    flush: Watch,
 }
 
 impl PluginProcess {
@@ -162,6 +163,7 @@ impl PluginProcess {
             link,
             main_thread: Watch::default(),
             audio_thread: Watch::default(),
+            flush: Watch::default(),
         };
         Ok((this, Box::new(processor)))
     }
@@ -229,8 +231,13 @@ impl PluginProcess {
         } else {
             (setting != 0).then_some(setting)
         };
-        // Both have to look every time.
-        if self.main_thread.is_stuck(Some(heartbeat)) | self.audio_thread.is_stuck(unfinished) {
+        let flush = shared.flush.load(Ordering::Relaxed);
+        let flush = (flush % 2 == 1).then_some(flush);
+        // All have to look every time.
+        if self.main_thread.is_stuck(Some(heartbeat))
+            | self.audio_thread.is_stuck(unfinished)
+            | self.flush.is_stuck(flush)
+        {
             Health::NotResponding
         } else {
             Health::Running
@@ -863,6 +870,7 @@ mod tests {
             }),
             main_thread: Watch::default(),
             audio_thread: Watch::default(),
+            flush: Watch::default(),
         }
     }
 
@@ -1152,6 +1160,32 @@ mod tests {
         assert_eq!(plugin.health(), Health::NotResponding);
         shared.setting.store(0, Ordering::Relaxed);
         assert_eq!(plugin.health(), Health::Running);
+    }
+
+    /// The plug-in of a bypassed slot gets no blocks, and its window can turn its knobs.
+    #[test]
+    fn a_call_without_a_block_counts_as_stuck_when_the_same_one_goes_on() {
+        let plugin = plugin();
+        let shared = &plugin.link.process.shared;
+        let health = || {
+            shared.heartbeat.fetch_add(1, Ordering::Relaxed);
+            plugin.health()
+        };
+        let age = || {
+            let watch = &plugin.flush.seen;
+            watch.set((watch.get().0, Instant::now() - 2 * PATIENCE));
+        };
+        for (count, late) in [
+            (u32::MAX, Health::NotResponding),
+            // The next one has begun between two looks.
+            (1, Health::NotResponding),
+            (2, Health::Running),
+        ] {
+            shared.flush.store(count, Ordering::Relaxed);
+            assert_eq!(health(), Health::Running, "{count}");
+            age();
+            assert_eq!(health(), late, "{count}");
+        }
     }
 
     #[test]

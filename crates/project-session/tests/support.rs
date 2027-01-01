@@ -276,7 +276,9 @@ impl Rig {
     }
 
     /// Everything that comes with Moss, on tracks of its own: instruments, MIDI effects, effects.
+    /// Also the Wave Synth, which all tests of the same process see from then on.
     pub fn every_device(&mut self) -> Vec<SlotId> {
+        moss_project_session::offer_wave_synth();
         let mut slots = Vec::new();
         for kind in moss_project_session::Instrument::ALL {
             let track = self.edit(|e| e.add_track(TrackKind::Instrument, kind.name(), None));
@@ -426,6 +428,24 @@ pub fn effect() -> Plugin {
     plugin(2, "Fake Gain", false)
 }
 
+pub fn insert_preset_device(rig: &mut Rig, device: moss_project_session::FactoryDevice) -> SlotId {
+    use moss_project_session::FactoryDevice;
+
+    moss_project_session::offer_wave_synth();
+    let kind = match device {
+        FactoryDevice::Fx(_) => TrackKind::Audio,
+        FactoryDevice::Midi(_) | FactoryDevice::Instrument(_) => TrackKind::Instrument,
+    };
+    let track = rig
+        .edit(|e| e.add_track(kind, device.name(), None))
+        .unwrap();
+    match device {
+        FactoryDevice::Fx(effect) => rig.insert_effect(track, effect, None).unwrap(),
+        FactoryDevice::Midi(effect) => rig.insert_midi_effect(track, effect, None).unwrap(),
+        FactoryDevice::Instrument(instrument) => rig.insert_instrument(track, instrument).unwrap(),
+    }
+}
+
 fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
     Plugin {
         format: moss_project_model::PluginFormat::Vst3,
@@ -451,6 +471,8 @@ pub struct FakePlugins {
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
     pub outputs: RefCell<Vec<String>>,
+    /// The next instruments play a hit per note on their extra pair.
+    pub plays_hits: Cell<bool>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
     /// Moss does not let the next ones start.
@@ -544,6 +566,17 @@ impl PluginHost for FakePlugins {
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        self.load_routed(plugin, config, offline, false, 0)
+    }
+
+    fn load_routed(
+        &self,
+        plugin: &moss_project_model::Device,
+        config: AudioConfig,
+        offline: bool,
+        _side_chain: bool,
+        outputs: u16,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         if self.is_broken.get() || !self.is_installed(plugin) {
             let error = PluginError::NotStarted("it is broken".into());
             return Box::pin(future::ready(Err(error)));
@@ -591,10 +624,11 @@ impl PluginHost for FakePlugins {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
         }
         let processor: Box<dyn AudioProcessor> = match plugin.is_instrument {
+            true if self.plays_hits.get() => Box::new(FakeKit([0.; moss_audio_engine::MAX_BLOCK])),
             true => Box::new(FakeOrgan {
                 is_endless: self.are_endless.get(),
                 holds: offline.then(|| self.holds_renders.clone()),
-                ..FakeOrgan::new(settings, config.sample_rate)
+                ..FakeOrgan::new(settings, config.sample_rate, outputs)
             }),
             false => Box::new(FakeGain {
                 settings,
@@ -980,6 +1014,7 @@ impl LoadedPlugin for Loaded {
 /// does not depend on how time is cut into blocks.
 struct FakeOrgan {
     output: [f32; moss_audio_engine::MAX_BLOCK],
+    output_mask: u16,
     settings: Arc<Settings>,
     rate: f64,
     keys: [Tone; 128],
@@ -1004,10 +1039,11 @@ struct Tone {
 const GLIDE: f32 = 0.004;
 
 impl FakeOrgan {
-    fn new(settings: Arc<Settings>, rate: f64) -> Self {
+    fn new(settings: Arc<Settings>, rate: f64, output_mask: u16) -> Self {
         Self {
             settings,
             rate,
+            output_mask,
             keys: [Tone::default(); 128],
             output: [0.; moss_audio_engine::MAX_BLOCK],
             sustain: false,
@@ -1081,6 +1117,9 @@ impl AudioProcessor for FakeOrgan {
     }
 
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        if pair >= 16 || self.output_mask & (1 << pair) == 0 {
+            return;
+        }
         for i in 0..l.len() {
             l[i] = self.output[i] * f32::from(pair) * 0.25;
             r[i] = -l[i];
@@ -1117,6 +1156,36 @@ impl AudioProcessor for FakeOrgan {
             let sample = if is_silent { 0.0 } else { self.next_frame() };
             self.output[frame] = sample;
             (left[frame], right[frame]) = (sample, sample);
+        }
+    }
+}
+
+struct FakeKit([f32; moss_audio_engine::MAX_BLOCK]);
+
+impl AudioProcessor for FakeKit {
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        left.fill(0.);
+        right.fill(0.);
+        let block = &mut self.0[..left.len()];
+        block.fill(0.);
+        for note in notes {
+            if let NoteKind::On { .. } = note.kind {
+                block[note.offset as usize] = 0.5;
+            }
+        }
+    }
+
+    fn output_pair(&self, pair: u8, left: &mut [f32], right: &mut [f32]) {
+        if pair == 1 {
+            left.copy_from_slice(&self.0[..left.len()]);
+            right.iter_mut().zip(&self.0).for_each(|(r, l)| *r = -*l);
         }
     }
 }

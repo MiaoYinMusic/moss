@@ -898,7 +898,7 @@ fn waits_until_it_is_there(copy: TemplateCopy, late: &Late, a: &mut Rig, b: &mut
         assert!(is_whole || a.can_complete(&copy), "it gives up");
         is_whole
     });
-    let folder = copy.write(false).unwrap().path.join("files");
+    let folder = copy.write(false).unwrap().unwrap().path.join("files");
     let store = Store::open(folder).unwrap();
     assert!(store.contains(&media_hash(late.file)));
 }

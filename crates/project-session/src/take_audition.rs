@@ -176,12 +176,10 @@ impl Session {
     }
 
     fn try_take(&mut self, clip: ClipId, take: TakeId) -> Result<(Project, Dirty), SessionError> {
-        let (mut project, dirty) =
+        let (project, dirty) =
             self.edit(|e| e.preview(|e| e.choose_take(clip, Choice::Take(take))))?;
-        if !self.held_gains.is_empty() {
-            project = project.with_clip_gains(&self.held_gains);
-        }
-        Ok((project, dirty))
+        let project = self.playback_project(std::borrow::Cow::Owned(project), true);
+        Ok((project.into_owned(), dirty))
     }
 
     fn audition_range(

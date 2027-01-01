@@ -89,6 +89,7 @@ impl Example<'_> {
                 dsp.seen();
                 let [l, r] = tick(&mut dsp, last);
                 slice = Slice {
+                    at: None,
                     input: db((self.input)(at as f64 / self.rate)) as f32,
                     output: l.hypot(r) as f32,
                     level: dsp.seen().level,

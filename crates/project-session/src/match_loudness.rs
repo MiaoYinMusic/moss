@@ -16,9 +16,6 @@ const MIX: u16 = 8;
 const LISTEN: u16 = 23;
 const DELTA: u16 = 28;
 
-/// Seconds of the song that it listens to.
-const LISTENS: f64 = 5.0;
-
 /// Listens while the song plays, then sets Makeup Gain and turns Auto Gain off, in one step. Call
 /// [`Self::poll`] after each tick.
 pub struct MatchLoudness {
@@ -51,7 +48,8 @@ fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
         .iter()
         .filter(|knob| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&knob.id))
         .map(|knob| {
-            let value = there.knobs.get(&knob.id).copied().unwrap_or(knob.default);
+            // Also a knob in a hand and a preset that somebody tries.
+            let value = session.setting(slot, knob.id).unwrap_or(knob.default);
             let curve = project.heard_curve(Automated::Knob(slot, knob.id));
             (value, curve.cloned())
         })
@@ -65,6 +63,9 @@ fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
 }
 
 impl MatchLoudness {
+    /// Of the song, that it listens to.
+    pub const SECONDS: u8 = 5;
+
     pub fn start(
         session: &Session,
         slot: SlotId,
@@ -99,7 +100,7 @@ impl MatchLoudness {
 
     /// From 0 to 1.
     pub fn progress(&self) -> f32 {
-        (self.played / (LISTENS * SAMPLE_RATE)).min(1.0) as f32
+        (self.played / (f64::from(Self::SECONDS) * SAMPLE_RATE)).min(1.0) as f32
     }
 
     /// The new Makeup Gain in dB, as soon as it has heard enough or the song stands still.
@@ -167,6 +168,14 @@ fn check(session: &Session, slot: SlotId) -> Result<f64, SessionError> {
     let there = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
     if there.device.built_in().and_then(effect_of) != Some(Effect::Compressor) {
         return Err(SessionError::say("Choose a Compressor."));
+    }
+    // It would hear nothing.
+    if there.bypassed {
+        return Err(SessionError::say("Turn the Compressor on first."));
+    }
+    // The number would be for that one, and go into the song without it.
+    if session.slot_tried() == Some(slot) {
+        return Err(SessionError::say("Finish choosing the preset first."));
     }
     let moved = |id| project.heard_curve(Automated::Knob(slot, id)).is_some();
     if [MAKEUP, AUTO_GAIN, MIX].into_iter().any(moved) {

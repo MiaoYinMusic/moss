@@ -255,6 +255,11 @@ impl Parameters {
         is_setting
     }
 
+    pub(super) fn forget_agent_requests(&mut self) {
+        self.rest.clear();
+        self.setting.retain(|setting| setting.agent.is_none());
+    }
+
     pub fn waiting_for_agent(&self) -> bool {
         self.setting.front().is_some_and(|s| s.agent.is_some())
     }
@@ -546,12 +551,21 @@ impl Session {
     pub fn prepare_parameter_edit(&mut self, slot: SlotId) -> Result<bool, SessionError> {
         super::slots::check_is_mine(&self.core, slot)?;
         let state = self.project().slot(slot).and_then(|s| s.state);
+        if self
+            .sounds
+            .slots
+            .live
+            .iter()
+            .any(|live| live.slot == slot && !live.request_is_current(&self.core.editor))
+        {
+            return Ok(false);
+        }
         self.sounds.slots.want_first(slot);
         let running = self
             .sounds
             .running_mut(slot)
             .ok_or_else(|| SessionError::say("Wait for the plug-in to start."))?;
-        if running.settings != state
+        if !running.follows(state)
             || running.parameters.is_setting()
             || running.parameters.hands.ids().next().is_some()
         {

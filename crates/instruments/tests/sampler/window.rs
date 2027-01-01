@@ -1,7 +1,7 @@
 //! What a window can see of the notes that sound.
 
 use super::*;
-use moss_instruments::wave::Stage;
+use moss_instruments::wave::{Points, Stage, lfo_value};
 
 /// A tone in the middle of a longer file.
 fn part() -> Sample {
@@ -57,4 +57,33 @@ fn nobody_looks_nothing_is_written() {
     // After a second nobody looks any more, and what is old goes.
     player.play(96000, &[]);
     assert_eq!(player.controls.sampler_shown(), None);
+}
+
+/// So a window can draw both with one function. Random has no shape of its own.
+#[test]
+fn the_shapes_are_those_of_the_wave_synth() {
+    let names = |instrument: Instrument, id| {
+        let shapes = instrument.parameter(id).unwrap().items().unwrap();
+        shapes.iter().take(5).copied().collect::<Vec<_>>()
+    };
+    let shapes = names(Instrument::Sampler, 2060);
+    assert_eq!(shapes, names(Instrument::WaveSynth, 4400));
+    for (shape, name) in shapes.iter().enumerate() {
+        // One turn in eight seconds, and one amount, or it stands still.
+        let knobs = [(2060, shape as f64), (2061, 0.125), (7000, 1.)];
+        let mut player = Player::new(&knobs, vec![tone(431., 384_000, 0.1)]);
+        player.controls.sampler_shown();
+        player.play(8192, &[on(0, 60)]);
+        for part in 1..46 {
+            let shown = player.controls.sampler_shown().unwrap().lfos[0];
+            let phase = f64::from(part * 8192) / 384_000.;
+            let wanted = 2. * lfo_value(shape, &Points::default(), phase, 0.) - 1.;
+            // It takes 20 ms to follow a jump, and no part ends there.
+            assert!(
+                (f64::from(shown) - wanted).abs() < 0.02,
+                "{name} {phase}: {shown} {wanted}"
+            );
+            player.play(8192, &[]);
+        }
+    }
 }

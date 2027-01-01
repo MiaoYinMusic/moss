@@ -45,6 +45,7 @@ const OCTAVE: usize = 5;
 const HEARS_NOTES: usize = 6;
 const DRAWS_TEXT: usize = 7;
 const WORK_IN_SET_STATE: u8 = b'w';
+const WAIT_WITHOUT_BLOCK: u8 = b'i';
 const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
 const STALL_IN_PROCESS: u8 = 2;
@@ -150,6 +151,10 @@ fn main() -> ExitCode {
         (
             "a hanging audio thread is left",
             a_hanging_audio_thread_is_left,
+        ),
+        (
+            "a knob that hangs without a block is noticed",
+            a_knob_that_hangs_without_a_block_is_noticed,
         ),
         (
             "a copy of a dead plugin changes nothing",
@@ -1054,6 +1059,29 @@ fn a_hanging_audio_thread_is_left(plugins: &Plugins) {
     rig.process.kill();
     let health = rig.wait_for_health(|health| matches!(health, Health::Ended(_)));
     assert_eq!(health, Health::Ended("was stopped".into()));
+}
+
+/// A bypassed plug-in gets no blocks, and its window stays open.
+fn a_knob_that_hangs_without_a_block_is_noticed(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.input = 0.5;
+    rig.hear(&[]);
+    let state = settings_of(&rig, WAIT_WITHOUT_BLOCK);
+    wait_for(rig.process.load_state(state), LONG)
+        .unwrap()
+        .unwrap();
+    let hold = plugins.log.with_extension(rig.process.id().to_string());
+    fs::write(&hold, "").unwrap();
+    // It turns a knob when its window opens.
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    assert_eq!(rig.process.health(), Health::Running);
+    rig.wait_for_health(|health| *health == Health::NotResponding);
+    // Its main thread still works.
+    wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    assert_eq!(rig.process.health(), Health::NotResponding);
+    fs::remove_file(hold).unwrap();
+    rig.wait_for_health(|health| *health == Health::Running);
+    component_gets(&rig, 0.5);
 }
 
 fn hold_block(plugins: &Plugins, rig: &mut Rig) -> (PathBuf, Instant) {

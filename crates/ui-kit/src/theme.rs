@@ -113,6 +113,10 @@ pub fn accent() -> Hsla {
 pub fn focus() -> Hsla {
     accent().opacity(0.6)
 }
+/// What somebody else has in the hand.
+pub const fn other_hand() -> Hsla {
+    hsla(268. / 360., 0.70, 0.74, 1.)
+}
 /// Behind text that is selected or a tool that is on.
 pub fn accent_soft() -> Hsla {
     rgb(0x3c5130).into()
