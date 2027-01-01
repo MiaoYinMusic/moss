@@ -325,12 +325,13 @@ impl Sounds {
     /// Says when a progress display has to be drawn again.
     fn tell_jobs(&mut self, core: &mut Core) {
         let mut jobs = self.jobs(core.editor.project());
-        for fraction in jobs
-            .iter_mut()
-            .filter(|job| job.kind != JobKind::Bouncing)
-            .filter_map(|job| job.fraction.as_mut())
-        {
-            *fraction = (*fraction * 100.0).round();
+        for job in &mut jobs {
+            // A percent of a long bounce takes seconds.
+            let steps = match job.kind {
+                JobKind::Bouncing => 1_000.0,
+                _ => 100.0,
+            };
+            job.fraction = job.fraction.map(|fraction| (fraction * steps).round());
         }
         if jobs != self.shown {
             self.shown = jobs;
