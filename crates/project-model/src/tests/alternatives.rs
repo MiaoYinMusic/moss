@@ -8,7 +8,7 @@ use super::project_folder::{Scratch, without_records};
 use super::*;
 use crate::alternatives::with_largest;
 use crate::change::MixEdit;
-use crate::project_folder::{ProjectFolder, REFUSED, read_log};
+use crate::project_folder::{ProjectFolder, read_log};
 use crate::{
     Agent, AllSongs, Alternative, ChangeId, ChangeKind, ClipTarget, ControlKind, Document,
     EditError, FolderError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
@@ -162,27 +162,6 @@ fn a_fork_received_late_does_not_inherit_a_local_skip() {
     assert_eq!(repaired, None);
     assert_eq!(anna.alternative(), fast);
     assert_eq!(anna.next_undo(scope), Some(renamed));
-}
-
-#[test]
-fn a_fork_whose_undo_record_is_refused_is_not_made() {
-    let scratch = Scratch::new("refused-alternative-skip-undo");
-    let mut e = create(&scratch.project(), 0);
-    let scope = UndoScope::Edits;
-    plain_track(&mut e);
-    e.skip_undo(scope).unwrap();
-    let outgoing = e.outgoing().len();
-
-    REFUSED.set(Some(9));
-    let result = e.new_alternative("Slow");
-    REFUSED.set(None);
-    assert!(matches!(result, Err(EditError::Disk(_))));
-    assert_eq!(e.outgoing().len(), outgoing);
-    assert_eq!(e.alternative(), ChangeId::MAIN);
-    let (e, repaired) = reopen(e, 1);
-    assert_eq!(repaired, None);
-    assert_eq!(e.alternatives().len(), 1);
-    assert_eq!(e.next_undo(scope), None);
 }
 
 #[test]

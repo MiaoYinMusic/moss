@@ -96,19 +96,23 @@ pub enum TypingEvent {
     Transpose(i8),
 }
 
-#[derive(PartialEq)]
-enum PressSource {
-    Mouse,
-    Key(char),
-    KeyCode(u16),
-}
-
 struct Press {
     button: char,
-    source: PressSource,
+    mouse: bool,
+    code: Option<u16>,
     // What sounds. Changing octaves or the transpose while holding a chord must not
     // retune its releases.
     note: Option<u8>,
+}
+
+impl Press {
+    fn matches_key(&self, button: Option<char>, code: Option<u16>) -> bool {
+        !self.mouse
+            && match (self.code, code) {
+                (Some(held), Some(code)) => held == code,
+                _ => Some(self.button) == button,
+            }
+    }
 }
 
 pub struct MusicalTyping {
@@ -221,20 +225,14 @@ impl MusicalTyping {
             let Some(button) = button(&down.keystroke.key) else {
                 return false;
             };
-            let source = code.map_or(PressSource::Key(button), PressSource::KeyCode);
-            if !widgets::is_held(down, cx) && !self.held.iter().any(|p| p.source == source) {
-                self.press(button, source, cx);
+            if !widgets::is_held(down, cx)
+                && !self.held.iter().any(|p| p.matches_key(Some(button), code))
+            {
+                self.press(button, false, code, cx);
             }
         } else if let Some(up) = event.downcast_ref::<KeyUpEvent>() {
-            let source = if let Some(code) = code {
-                PressSource::KeyCode(code)
-            } else {
-                let Some(button) = button(&up.keystroke.key) else {
-                    return false;
-                };
-                PressSource::Key(button)
-            };
-            let Some(index) = self.held.iter().position(|p| p.source == source) else {
+            let button = button(&up.keystroke.key);
+            let Some(index) = self.held.iter().position(|p| p.matches_key(button, code)) else {
                 return false;
             };
             self.release(index, cx);
@@ -262,7 +260,7 @@ impl MusicalTyping {
         self.held.iter().any(|p| p.button == button)
     }
 
-    fn press(&mut self, button: char, source: PressSource, cx: &mut Context<Self>) {
+    fn press(&mut self, button: char, mouse: bool, code: Option<u16>, cx: &mut Context<Self>) {
         let before = self.bend();
         let note = NOTES
             .find(button)
@@ -286,7 +284,8 @@ impl MusicalTyping {
         }
         self.held.push(Press {
             button,
-            source,
+            mouse,
+            code,
             note,
         });
         if self.bend() != before {
@@ -320,11 +319,7 @@ impl MusicalTyping {
     }
 
     fn release_mouse(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .held
-            .iter()
-            .position(|p| p.source == PressSource::Mouse)
-        {
+        if let Some(index) = self.held.iter().position(|p| p.mouse) {
             self.release(index, cx);
         }
     }
@@ -371,7 +366,7 @@ impl MusicalTyping {
                 window.prevent_default();
                 this.focus.focus(window, cx);
                 this.release_mouse(cx);
-                this.press(key, PressSource::Mouse, cx);
+                this.press(key, true, None, cx);
                 cx.stop_propagation();
             }),
         )
@@ -858,6 +853,27 @@ mod tests {
         assert!(panel.update(cx, |panel, cx| panel.key_with_code(&release, Some(15), cx)));
         assert_eq!(events.try_recv().ok(), Some(NoteOff { key: 75 }));
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_release_without_a_code_ends_the_note_with_the_same_letter(cx: &mut TestAppContext) {
+        let (panel, cx) = cx.add_window_view(MusicalTyping::new);
+        let mut events = cx.events(&panel);
+        assert!(panel.update(cx, |panel, cx| {
+            panel.key_with_code(&key_down("a", false), Some(0), cx)
+        }));
+        assert_eq!(
+            events.try_recv().ok(),
+            Some(NoteOn {
+                key: 60,
+                velocity: 100
+            })
+        );
+        let release = KeyUpEvent {
+            keystroke: Keystroke::parse("a").unwrap(),
+        };
+        assert!(panel.update(cx, |panel, cx| panel.key_with_code(&release, None, cx)));
+        assert_eq!(events.try_recv().ok(), Some(NoteOff { key: 60 }));
     }
 
     #[gpui::test]

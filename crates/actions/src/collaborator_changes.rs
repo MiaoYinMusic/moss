@@ -17,9 +17,6 @@ const YOURS: usize = 10;
 const LABEL: usize = 160;
 const TEXT: usize = 1000;
 
-/// JSON escapes some characters to six bytes. The rest is for keys, IDs and the envelope.
-pub(crate) const ANSWER_OVERHEAD_BYTES: usize = 6 * (2 * EDITS * LABEL + YOURS * TEXT) + 4096;
-
 /// Tells whether Moss is offline and how many edits the others do not have, as the Share
 /// window does. Also for errors.
 pub fn with_sharing(s: &Session, answer: Value) -> Value {
@@ -142,16 +139,6 @@ fn short(text: &str, most: usize) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     }
-}
-
-#[test]
-fn the_reply_budget_covers_escaped_collaborator_text() {
-    let label = format!("{}…", "\0".repeat(LABEL));
-    let conflict = format!("{}…", "\0".repeat(TEXT));
-    let rows = vec![json!([label, label, ["t1"]]); EDITS];
-    let yours = vec![json!({"step": 1, "outcome": "taken_back", "text": conflict}); YOURS];
-    let answer = json!({"others": {"rows": rows, "yours": yours}});
-    assert!(answer.to_string().len() < ANSWER_OVERHEAD_BYTES);
 }
 
 #[test]

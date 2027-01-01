@@ -968,19 +968,19 @@ mod tests {
         let mut events = cx.events(&view);
         click(cx, "slice-Transients");
         assert!(cx.debug_bounds("slice-notice").is_some());
+        let analysis = std::sync::Arc::new(Analysis {
+            mode: moss_project_model::FlexMode::Slicing,
+            transients: vec![Transient {
+                frame: 30_000,
+                strength: 1.,
+            }],
+        });
         change_zones(&view, cx, |zones| {
-            let zone = &mut zones[1];
-            zone.zone.file = moss_project_model::FileHash([2; 32]);
-            zone.analysis = Some(
-                Analysis {
-                    mode: moss_project_model::FlexMode::Slicing,
-                    transients: vec![Transient {
-                        frame: 30_000,
-                        strength: 1.,
-                    }],
-                }
-                .into(),
-            );
+            // Every slice, so that they are still one sample.
+            for zone in zones {
+                zone.zone.file = moss_project_model::FileHash([2; 32]);
+                zone.analysis = Some(analysis.clone());
+            }
         });
         cx.run_until_parked();
         assert!(events.try_recv().is_err());

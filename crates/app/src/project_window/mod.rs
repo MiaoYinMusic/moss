@@ -171,6 +171,7 @@ pub struct ProjectWindow {
     hidden_windows: Vec<SlotId>,
 
     saved: SavedWindow,
+    display: Option<[u8; 16]>,
     /// What the disk refused, and the person was told.
     not_saved: Option<SavedWindow>,
     saved_at: Instant,
@@ -382,6 +383,18 @@ impl ProjectWindow {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.on_focus_lost(window, Self::return_focus).detach();
+        let display = |window: &Window, cx: &App| {
+            // X11 gives every screen a nil UUID.
+            window
+                .display(cx)
+                .and_then(|display| display.uuid().ok())
+                .filter(|uuid| !uuid.is_nil())
+                .map(|uuid| uuid.into_bytes())
+        };
+        cx.observe_window_display(window, move |this, window, cx| {
+            this.display = display(window, cx);
+        })
+        .detach();
         ask_to_connect(&document, window, cx);
         offer_recordings(&document, window, cx);
         let housekeeping = cx.spawn_in(window, async move |this, cx| {
@@ -436,6 +449,7 @@ impl ProjectWindow {
             count_in_bars: w.session().preferences().count_in_bars.clamp(1, 2) as u8,
             hidden_windows: Vec::new(),
             saved,
+            display: display(window, cx),
             not_saved: None,
             saved_at: cx.background_executor().now(),
             title: application::title(w, cx),
@@ -728,6 +742,7 @@ impl ProjectWindow {
             master_db: w.session().master_volume(),
             track: w.selection().track.map(TrackId::raw),
             bounds: Some([origin.x, origin.y, size.width, size.height].map(f32::from)),
+            display: self.display,
         };
         if state != self.saved {
             let bytes = state.write();

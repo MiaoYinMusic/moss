@@ -506,7 +506,7 @@ Versions up to 0.2.13 write an edit and the record 3 or 6 behind it one after th
 
 Versions up to 0.2.13 skip record 8 and read the others as before. A later version must never give it another meaning, and it must not hold back anything that is not written in the same moment.
 
-**A step skipped by Undo** is record 9 with a 32-byte payload. It holds the alternative ID and then the step’s change ID, both as in record 5. It removes that step from keyboard Undo when read in log order. A later Redo can put it back. When a new alternative starts here and the log has skips, record 9 with a 16-byte payload names the new alternative. It goes in the same group as the change that starts it, so it inherits the parent’s skips up to that point. Save As keeps these records in order with the edits. They stay in the local log. Versions 0.2.10 through 0.2.14 skip them and read the rest.
+**A step skipped by Undo** is record 9 with a 32-byte payload. It holds the alternative ID and then the step’s change ID, both as in record 5. Other lengths are ignored. It removes that step from keyboard Undo when read in log order. A later Redo can put it back. If you began an alternative, it inherits its parent’s skips up to its Begin change. Save As keeps these records in order with the edits. They stay in the local log. Versions 0.2.10 through 0.2.14 skip them and read the rest.
 
 ### Opening, copying and sharing
 

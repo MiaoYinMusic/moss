@@ -27,7 +27,6 @@ use crate::state::{
     Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, Silence, TemporaryMedia,
     TrackState, file_hash, key_of, media_hash,
 };
-use crate::take_audition::ReplacementTake;
 use crate::voice_chat::Call;
 use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
 
@@ -55,7 +54,6 @@ pub struct Session {
     pub(crate) sharing: Sharing,
     pub(crate) call: Call,
     pub(crate) planner: Planner,
-    pub(crate) replacement_take: Option<ReplacementTake>,
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
     pub(crate) overlay: Option<BTreeMap<TrackId, Overlay>>,
@@ -577,7 +575,6 @@ impl Session {
             sharing: Sharing::default(),
             call: Call::default(),
             planner: Planner::default(),
-            replacement_take: None,
             needs: Default::default(),
             overlay: None,
             held_gains: BTreeMap::new(),
@@ -2195,9 +2192,8 @@ impl Session {
         let before = std::mem::take(&mut self.unseen);
         let playhead = core.engine.playhead() as Ticks;
         if (playhead - self.needs.1).abs() > TICKS_PER_WHOLE {
-            self.update_needs();
+            self.needs = (self.planner.needs(playhead), playhead);
         }
-        let core = &mut self.core;
         let (here, elsewhere) = (self.sharing.here(core), self.sharing.elsewhere(core));
         let around = Surroundings {
             dirty: &before,
@@ -2324,11 +2320,7 @@ impl Session {
 
     pub(crate) fn update_needs(&mut self) {
         let playhead = self.core.engine.playhead() as Ticks;
-        let mut needs = self.planner.needs(playhead);
-        if let Some(take) = &self.replacement_take {
-            needs.extend(take.needs.iter().cloned());
-        }
-        self.needs = (needs, playhead);
+        self.needs = (self.planner.needs(playhead), playhead);
     }
 
     pub(crate) fn tried_changed(&mut self, slot: SlotId, track: TrackId) {

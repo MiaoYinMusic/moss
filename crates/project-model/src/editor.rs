@@ -18,7 +18,7 @@ use crate::project::id::random_session;
 use crate::project::value::Birth;
 use crate::project_file::FileId;
 use crate::project_folder::{
-    FolderError, Local, LogState, Logged, ProjectFolder, UndoRecord, last_open,
+    FolderError, Local, LogState, Logged, ProjectFolder, UndoSkip, last_open,
 };
 mod frozen;
 mod landing;
@@ -48,7 +48,7 @@ pub struct ProjectCopy {
     source: Option<(PathBuf, Local)>,
     stamp: CopyStamp,
     changes: Vec<Change>,
-    undo_log: Vec<(usize, UndoRecord)>,
+    undo_log: Vec<(usize, UndoSkip)>,
     titles: Vec<Change>,
 }
 
@@ -143,7 +143,7 @@ pub struct Editor {
     pub(crate) alternatives: Alternatives,
     combined_undo_limit: Option<usize>,
     /// Each record with the number of changes before it, so Save As can replay the same order.
-    undo_log: Vec<(usize, UndoRecord)>,
+    undo_log: Vec<(usize, UndoSkip)>,
     knob_end: fn(&Slot, u16) -> f64,
     folder: Option<ProjectFolder>,
     /// The change that is being made.
@@ -704,13 +704,8 @@ impl Editor {
         open: ChangeId,
     ) -> Result<Self, EditError> {
         let mut editor = Self::empty(me, session, clock);
-        let mut local_forks = HashSet::new();
         let changes = log.iter().filter_map(|logged| match logged {
             Logged::Change(change) => Some(change),
-            Logged::Undo(UndoRecord::Fork(id)) => {
-                local_forks.insert(*id);
-                None
-            }
             _ => None,
         });
         editor.alternatives = Alternatives::new(open, changes)?;
@@ -720,13 +715,7 @@ impl Editor {
         // As long as a parent had the same song, what I was told there I was told here, too. Not
         // after that: what was taken back or made again there can be missing here.
         let mut line = editor.alternatives.line();
-        let mut undo_line = Vec::new();
-        for &(id, _) in &line {
-            undo_line.push(id);
-            if !local_forks.contains(&id) {
-                break;
-            }
-        }
+        let mut undo_line = editor.alternatives.undo_line(editor.me);
         for logged in log {
             match logged {
                 Logged::Here(session) => here = Some(session),
@@ -743,10 +732,8 @@ impl Editor {
                 }
                 Logged::Undo(undo) => {
                     editor.remember_undo(undo);
-                    if let UndoRecord::Skip(alternative, step) = undo
-                        && undo_line.contains(&alternative)
-                    {
-                        editor.history.skip_undo(step);
+                    if undo_line.contains(&undo.alternative) {
+                        editor.history.skip_undo(undo.step);
                     }
                 }
                 Logged::Change(change) => {
@@ -794,7 +781,10 @@ impl Editor {
         if self.draft.is_some() {
             return Err(EditError::Impossible("finish what you are doing first"));
         }
-        let undo = UndoRecord::Skip(self.alternatives.open, step);
+        let undo = UndoSkip {
+            alternative: self.alternatives.open,
+            step,
+        };
         if let Some(folder) = &mut self.folder {
             folder.append_undo(undo).map_err(EditError::Disk)?;
         }
@@ -803,7 +793,7 @@ impl Editor {
         Ok(())
     }
 
-    fn remember_undo(&mut self, undo: UndoRecord) {
+    fn remember_undo(&mut self, undo: UndoSkip) {
         let after = self.history.steps.len() + self.alternatives.count();
         self.undo_log.push((after, undo));
     }
@@ -889,21 +879,10 @@ impl Editor {
     }
 
     /// Stores a change to the list of alternatives. It is made in Main, whatever is open.
-    pub(crate) fn store_in_main(
-        &mut self,
-        change: &Change,
-        begins_alternative: bool,
-    ) -> Result<(), EditError> {
-        if begins_alternative && !self.undo_log.is_empty() {
-            self.saved()?
-                .append_undo_fork(change)
-                .map_err(EditError::Disk)?;
-            self.remember_undo(UndoRecord::Fork(change.id));
-        } else {
-            self.saved()?
-                .append(change, true)
-                .map_err(EditError::Disk)?;
-        }
+    pub(crate) fn store_in_main(&mut self, change: &Change) -> Result<(), EditError> {
+        self.saved()?
+            .append(change, true)
+            .map_err(EditError::Disk)?;
         self.outgoing.push(change.clone());
         Ok(())
     }

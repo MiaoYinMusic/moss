@@ -498,16 +498,6 @@ impl Clip {
         (time.edge(start, self.source_start, self.source_end) - start).max(1)
     }
 
-    /// The clipboard keeps the source window but the destination supplies its tempo.
-    pub fn length_at_tempo(&self, start: Ticks, tempo: &crate::TempoMap, keep_pass: bool) -> Ticks {
-        if self.kind != TrackKind::Audio || self.follow_tempo || (keep_pass && self.fixed_pass) {
-            return self.length;
-        }
-        let mut time = self.time.clone();
-        time.song = tempo.clone();
-        (time.edge(start, self.source_start, self.source_end) - start).clamp(1, MAX_TIME)
-    }
-
     /// Where it is, said with its left edge.
     pub(crate) fn placement(&self) -> Placement {
         self.placement_for(self.reversed)
