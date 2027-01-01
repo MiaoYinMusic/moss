@@ -371,6 +371,24 @@ fn auto_gain_says_how_much_softer_the_engine_makes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_curve_says_whether_auto_gain_works_and_a_band_moves(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let mut data = cx.read(|cx| panel.read(cx).data.clone());
+    data.side_chain = Some("Kick".into());
+    data.automated = [AUTO_GAIN, BAND.range].into();
+    panels.update(cx, |p, cx| p.set_data(vec![data], cx));
+    let mut shown = |set_to: f64, heard: [f64; 2]| {
+        set(&panels, &[(AUTO_GAIN, set_to), (BAND.gain, 12.)], cx);
+        let heard = BTreeMap::from([(AUTO_GAIN, heard[0]), (BAND.range, heard[1])]);
+        panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
+        paint(cx);
+        ["also-1", "side-chain-hint"].map(|key| cx.debug_bounds(key).is_some())
+    };
+    assert_eq!(shown(1., [0., 0.]), [false, true]);
+    assert_eq!(shown(0., [1., -6.]), [true, false]);
+}
+
+#[gpui::test]
 fn one_sees_whose_hand_is_on_a_number(cx: &mut TestAppContext) {
     let (panels, _, cx) = open(cx);
     let hand = [((SLOT, BAND.frequency), "Anna".into())].into();

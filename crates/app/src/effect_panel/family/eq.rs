@@ -174,7 +174,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
             notes.entry(id).or_default().quiet = Some(t!("Dynamics work with bells and shelves"));
         }
     }
-    if set(AUTO_GAIN) != 0. {
+    if heard(AUTO_GAIN) != 0. {
         let gain = plot::curve(shown.heard, shown.song.rate).auto_gain();
         notes.entry(AUTO_GAIN).or_default().also = Some(decibels(gain));
     }

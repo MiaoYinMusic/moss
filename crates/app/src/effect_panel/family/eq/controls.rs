@@ -17,9 +17,10 @@ pub(super) fn title(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Place
         return vec![(frame, chain)];
     }
     let (_, live) = panel.family.as_ref().expect("a family window");
-    let set = panel.own::<Eq>(cx).set(&live.read(cx).shown());
-    let has_range = set.bands.iter().any(|band| band.travel.is_some());
-    if has_range {
+    let (own, shown) = (panel.own::<Eq>(cx), live.read(cx).shown());
+    // A curve can give a band its Range, too.
+    let moves = |curves: &plot::Curves| curves.bands.iter().any(|band| band.travel.is_some());
+    if moves(&own.set(&shown)) || moves(&own.heard(&shown)) {
         return vec![(frame, chain)];
     }
     let (x, y, w, h) = frame;
