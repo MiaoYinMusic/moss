@@ -1402,7 +1402,11 @@ impl Panel {
                         .text_color(theme::text_dim())
                         .overflow_hidden()
                         .debug_selector(|| "sampler-preset-note".into())
-                        .child(t!("Presets set the knobs. Your samples stay."))
+                        .child(
+                            div()
+                                .w_full()
+                                .child(t!("Presets set the knobs. Your samples stay.")),
+                        )
                 });
                 let high = if note.is_some() { high - 60. } else { high };
                 let height = 24. * lines.len() as f32;
