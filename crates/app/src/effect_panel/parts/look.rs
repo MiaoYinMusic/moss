@@ -3,7 +3,7 @@
 use super::tags::{Name, Side};
 use super::{Frame, card, heading, placed};
 use crate::effect_panel::drawing::{Shape, orbit, rounded};
-use crate::effect_panel::{Listening, Panel, PanelEvent, Pos, instrument::named, pull::Pull};
+use crate::effect_panel::{Listening, Panel, PanelEvent, Pos, Rect, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{Handle, Lines, List, Parameters, around, centered, circle};
@@ -135,6 +135,9 @@ pub(in crate::effect_panel) enum Way {
     Across,
     /// The same, smaller, where many stand in a row.
     Fine,
+    FineUp,
+    /// The keyboard draws this dot until somebody holds it.
+    Dot,
     Up,
     Both,
     /// To all sides as well, with a round face.
@@ -154,8 +157,8 @@ fn grip_color(held: bool, other_hand: bool, quiet: bool) -> Hsla {
 impl Way {
     fn cursor(self) -> CursorStyle {
         match self {
-            Self::Across | Self::Fine => CursorStyle::ResizeLeftRight,
-            Self::Up => CursorStyle::ResizeUpDown,
+            Self::Across | Self::Fine | Self::Dot => CursorStyle::ResizeLeftRight,
+            Self::Up | Self::FineUp => CursorStyle::ResizeUpDown,
             Self::Both | Self::Round => CursorStyle::OpenHand,
         }
     }
@@ -172,9 +175,11 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
     let bars: &[_] = match way {
         Way::Across => &[(5., 16.)],
         Way::Fine => &[(4., 10.)],
+        Way::FineUp => &[(10., 4.)],
         Way::Up => &[(16., 5.)],
         Way::Both => &[(5., 16.), (16., 5.)],
         Way::Round => &[(8., 8.)],
+        Way::Dot => &[(4., 4.)],
     };
     let layer = |edge: f32, color: Hsla, hover: u32| {
         bars.iter().map(move |&(width, height)| {
@@ -261,6 +266,23 @@ pub(in crate::effect_panel) fn grip_at(params: &Parameters, at: Pos, way: Way, p
     grip(params, at, way, pull, target)
 }
 
+/// The same grip with its own hit area, where two grips stand close to one another.
+pub(in crate::effect_panel) fn grip_on(
+    params: &Parameters,
+    at: Pos,
+    way: Way,
+    pull: Pull,
+    target: Rect,
+) -> Div {
+    let place = (
+        target.left(),
+        target.top(),
+        target.size.width,
+        target.size.height,
+    );
+    grip(params, at, way, pull, place)
+}
+
 /// The same face, 24 points wide, for something whose number is another one until a hand takes it,
 /// such as the border of a slice that is not open.
 pub(in crate::effect_panel) fn free_grip(way: Way) -> Div {
@@ -298,20 +320,22 @@ fn grip(
     let held = ids.iter().any(|&id| params.holds(id));
     let others = ids.iter().any(|&id| params.hand(id).is_some());
     let quiet = ids.iter().all(|&id| is_quiet(params, id));
-    let bars = grip_face(way, grip_color(held, others, quiet), held)
-        .absolute()
-        .left(at.x - px(AROUND_BARS / 2.) - x)
-        .top(at.y - px(AROUND_BARS / 2.) - y);
-    let key = pull.key();
-    let bars = bars.when(others, |bars| {
-        bars.debug_selector(move || format!("hand-on-{key}"))
+    let bars = (!matches!(way, Way::Dot) || held || others).then(|| {
+        grip_face(way, grip_color(held, others, quiet), held)
+            .absolute()
+            .left(at.x - px(AROUND_BARS / 2.) - x)
+            .top(at.y - px(AROUND_BARS / 2.) - y)
+            .when(others, |bars| {
+                let key = pull.key();
+                bars.debug_selector(move || format!("hand-on-{key}"))
+            })
     });
     let face = div()
         .relative()
         .size_full()
         .cursor(way.cursor())
         .group("picture-grip")
-        .child(bars);
+        .children(bars);
     let tip = grip_tip(params, &pull);
     let target = div().absolute().left(x).top(y).w(width).h(height);
     target.child(params.handle(face, pull.says(tip)).occlude())
@@ -456,7 +480,7 @@ pub(super) fn dial(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .children(params.place(id))
 }
 
-pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
+pub(in crate::effect_panel) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
     let &Slot { id, ring, .. } = slot;
     let root = centered().relative().size_full();
     if let Some(editor) = params.editor(id) {

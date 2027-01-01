@@ -16,6 +16,7 @@ pub(super) struct Pull {
     with_option: Option<Place>,
     tip: Option<String>,
     is_knob: bool,
+    direct: bool,
 }
 
 #[derive(Clone)]
@@ -54,6 +55,7 @@ impl Pull {
             with_option: None,
             tip: None,
             is_knob: false,
+            direct: false,
         }
     }
 
@@ -72,7 +74,14 @@ impl Pull {
             with_option: None,
             tip: None,
             is_knob: false,
+            direct: false,
         }
+    }
+
+    /// The object moves with the pointer and interprets the modifiers at the press.
+    pub(super) fn direct(mut self) -> Self {
+        self.direct = true;
+        self
     }
 
     /// Pressed with Option, its place says this instead.
@@ -104,11 +113,22 @@ impl Pull {
 }
 
 impl Handle for Pull {
+    fn direct_drag(&self) -> bool {
+        self.direct
+    }
+
     fn other_drag(&self) -> Option<Box<Movement>> {
         self.with_option.clone().map(to_place)
     }
     fn key(&self) -> String {
         self.key.clone()
+    }
+    fn held(&self) -> Vec<u16> {
+        if self.direct {
+            self.ids.clone()
+        } else {
+            Vec::new()
+        }
     }
     fn ids(&self) -> &[u16] {
         &self.ids
