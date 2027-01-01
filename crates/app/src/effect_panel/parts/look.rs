@@ -459,7 +459,7 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .text_size(px(if large { 12. } else { 11. }))
         .text_color(ink)
         .when(large, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(drawn_name(params, id))
+        .child(name_in(params, slot))
         .children(automation(params, id, on))
         .children(hand_tag(params, id));
     let dial = centered().w_full().flex_1().child(dial(params, slot, on));
@@ -481,11 +481,21 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
 }
 
 pub(super) fn drawn_name(params: &Parameters, id: u16) -> Div {
+    named_as(id, params.name(id))
+}
+
+/// The same for a knob, whose place can have a shorter name.
+pub(super) fn name_in(params: &Parameters, slot: &Slot) -> Div {
+    let name = slot.short.unwrap_or_else(|| params.name(slot.id));
+    named_as(slot.id, name)
+}
+
+fn named_as(id: u16, name: &'static str) -> Div {
     div()
         .min_w_0()
         .truncate()
         .debug_selector(move || format!("name-{id}"))
-        .child(params.name(id))
+        .child(name)
 }
 
 /// How wide a knob with its name is where a button stands beside it.
@@ -498,6 +508,7 @@ pub(in crate::effect_panel) struct Slot {
     is_level: bool,
     leads: bool,
     width: Option<f32>,
+    short: Option<&'static str>,
     beside: Vec<AnyElement>,
 }
 
@@ -509,6 +520,7 @@ impl Slot {
             is_level: false,
             leads: false,
             width: None,
+            short: None,
             beside: Vec::new(),
         }
     }
@@ -527,6 +539,13 @@ impl Slot {
 
     pub fn wide(mut self, points: f32) -> Self {
         self.width = Some(points);
+        self
+    }
+
+    /// What stands beside a ring that has no room for the whole name. The pointer and a reader
+    /// still learn that one.
+    pub fn short(mut self, name: &'static str) -> Self {
+        self.short = Some(name);
         self
     }
 
