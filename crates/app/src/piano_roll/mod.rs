@@ -458,9 +458,21 @@ enum Drag {
     Velocity(BTreeMap<u128, u8>),
     /// In the events of a controller.
     Strip(StripDrag),
-    /// Makes the strip higher or lower than this.
-    Height(f32),
+    /// Makes the strip higher or lower.
+    Height(Pull),
     Zoom,
+}
+
+/// What a pull at the edge of the strip began with. Each step begins with it again, and so the way
+/// back leads to the same view, also if higher lanes had no place for it.
+struct Pull {
+    height: f32,
+    /// Lower than that if the pane had no room for it.
+    shown: Pixels,
+    viewport: Viewport,
+    fitted: Viewport,
+    fitted_to: Size<Pixels>,
+    former: FormerViews,
 }
 
 struct Gesture {
@@ -1112,7 +1124,14 @@ impl PianoRoll {
         let drag = if zooms {
             Drag::Zoom
         } else if self.on_strip_edge(p) {
-            Drag::Height(self.areas.strip.size.height.into())
+            Drag::Height(Pull {
+                height: self.strip.height,
+                shown: self.areas.strip.size.height,
+                viewport: self.viewport,
+                fitted: self.fitted,
+                fitted_to: self.fitted_to,
+                former: std::mem::take(&mut self.former),
+            })
         } else if self.areas.keys.contains(&p) {
             self.audition(self.key_at(p), self.last_velocity, true, cx);
             Drag::Keyboard
@@ -1361,11 +1380,21 @@ impl PianoRoll {
                     self.move_strip(kind, drag, way);
                 }
             }
-            Drag::Height(was) => self.set_strip_height(*was + f32::from(g.pressed.y - p.y)),
+            Drag::Height(pull) => {
+                self.set_strip_height((pull.shown + g.pressed.y - p.y).into());
+                self.views_from(pull);
+            }
             _ => {}
         }
         self.gesture = Some(g);
         cx.notify();
+    }
+
+    /// The next picture fits them to the lanes.
+    fn views_from(&mut self, pull: &Pull) {
+        self.viewport = pull.viewport;
+        self.fitted = pull.fitted;
+        self.fitted_to = pull.fitted_to;
     }
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -1376,7 +1405,11 @@ impl PianoRoll {
             self.selected.retain(|id| self.notes.by_id.contains_key(id));
             self.refresh_strip();
             match g.drag {
-                Drag::Height(was) => self.strip.height = was,
+                Drag::Height(pull) => {
+                    self.strip.height = pull.height;
+                    self.views_from(&pull);
+                    self.former = pull.former;
+                }
                 Drag::RulerZoom { view, .. } => self.viewport = view,
                 _ => {}
             }
@@ -1398,6 +1431,11 @@ impl PianoRoll {
         }
         match g.drag {
             Drag::Zoom => self.zoom_to(g.band()),
+            // The former views go along with the new height now, too.
+            Drag::Height(pull) => {
+                self.views_from(&pull);
+                self.former = pull.former;
+            }
             Drag::Seek(at) | Drag::RulerZoom { at, .. } => cx.emit(RollEvent::GoTo(at)),
             Drag::Draw(RollNote {
                 start,
