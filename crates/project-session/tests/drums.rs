@@ -110,7 +110,7 @@ fn a_window_sees_which_pads_are_hit() {
     assert_eq!(rig.drums_shown(gain), None);
 }
 
-/// A hand on a pad in a window. The old panel of the Drums does not say how hard.
+/// A hand on a pad in a window.
 #[test]
 fn a_pad_sounds_as_loud_as_it_is_struck() {
     let mut rig = Rig::new("Anna");

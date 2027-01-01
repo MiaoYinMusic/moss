@@ -9790,7 +9790,7 @@ msgid "Triplet Climb"
 msgstr "三连音攀升"
 
 msgid "True Peak"
-msgstr "真实峰值"
+msgstr "真峰值"
 
 msgid "True peak {peak} dBTP."
 msgstr "真峰值 {peak} dBTP。"
