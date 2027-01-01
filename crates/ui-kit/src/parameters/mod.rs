@@ -519,7 +519,7 @@ impl Parameters {
         });
         self.choices = Some(Choices {
             of: Of::Knob(id),
-            keys: MenuKeys::at(self.parameter(id).item(self.value(id))),
+            keys: MenuKeys::at(self.turned_line(id, self.parameter(id).item(self.value(id)))),
             field,
         });
     }
@@ -541,10 +541,20 @@ impl Parameters {
         matches!(of, Some(Of::Knob(knob)) if *knob == id)
     }
 
+    /// The line of an item in the list, and the item of a line. A list runs the same way as the
+    /// ring of its number.
+    fn turned_line(&self, id: u16, item: usize) -> usize {
+        if self.direction(id) < 0 {
+            (self.items(id).len() - 1).saturating_sub(item)
+        } else {
+            item
+        }
+    }
+
     /// A line of the open list.
     fn choose_line(&mut self, item: usize, cx: &mut Context<Self>) {
         match self.choices.take().map(|choices| choices.of) {
-            Some(Of::Knob(id)) => self.choose(id, item, cx),
+            Some(Of::Knob(id)) => self.choose(id, self.turned_line(id, item), cx),
             Some(Of::Own(list)) => {
                 // It can want to read these parameters.
                 cx.defer(move |cx| (list.choose)(item, cx));

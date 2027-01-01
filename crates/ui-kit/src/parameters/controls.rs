@@ -433,7 +433,7 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let items = self.items(id);
-        let open = p.item(self.value(id));
+        let open = self.turned_line(id, p.item(self.value(id)));
         let cols = columns(items.len());
         let rows = items.len().div_ceil(cols);
         let width = cols as f32 * 106. + 12.;
@@ -448,8 +448,8 @@ impl Parameters {
             .shadow_lg()
             .rounded(px(8.))
             .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
-        for (i, &name) in items.iter().enumerate() {
-            let name = text::item_of(p, name);
+        for i in 0..items.len() {
+            let name = text::item_of(p, items[self.turned_line(id, i)]);
             let selected = open == i;
             let item = area(
                 6. + (i % cols) as f32 * 106.,
@@ -468,7 +468,7 @@ impl Parameters {
             .child(name)
             .on_mouse_down(
                 MouseButton::Left,
-                self.listener(move |p, _, _, cx| p.choose(id, i, cx)),
+                self.listener(move |p, _, _, cx| p.choose_line(i, cx)),
             );
             let item = choices.keys.line(i, item);
             menu = menu.child(widgets::findable(item, format!("option-{i}"), name));
@@ -486,9 +486,11 @@ impl Parameters {
         let (items, chosen): (Vec<gpui::SharedString>, _) = match &choices.of {
             &Of::Knob(id) => {
                 let p = self.parameter(id);
-                let items = self.items(id).iter();
-                let items = items.map(|&item| text::item_of(p, item).into()).collect();
-                (items, Some(p.item(self.value(id))))
+                let all = self.items(id);
+                let lines = (0..all.len()).map(|line| all[self.turned_line(id, line)]);
+                let items = lines.map(|item| text::item_of(p, item).into()).collect();
+                let chosen = self.turned_line(id, p.item(self.value(id)));
+                (items, Some(chosen))
             }
             Of::Own(list) => (list.items.clone(), list.chosen),
         };
@@ -511,7 +513,13 @@ impl Parameters {
             let is_chosen = chosen == Some(i);
             let line = div().flex_none().h(ROW).flex().items_center();
             let sign = match &look {
-                Lines::Signs(sign) => Some(sign(i).flex_none()),
+                Lines::Signs(sign) => {
+                    let item = match choices.of {
+                        Of::Knob(id) => self.turned_line(id, i),
+                        Of::Own(_) => i,
+                    };
+                    Some(sign(item).flex_none())
+                }
                 _ => None,
             };
             let line = match look {
