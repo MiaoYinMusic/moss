@@ -4,7 +4,7 @@ use super::cuts::{
     BORDER, CUSTOM, CUT_BY, DIVISION, FIRST_KEY, ORDER, PARTS, SENSITIVITY, SLICE_KEY, TEMPO,
 };
 use super::ends_tests::{escape, grip, zoom_at};
-use super::tests::{Stand, let_go, paint, place, pull};
+use super::tests::{Stand, hear_mode, let_go, paint, place, pull};
 use super::wave_tests::part;
 use super::*;
 use crate::effect_panel::tests::{center, click, double};
@@ -492,9 +492,10 @@ fn a_cut_in_the_hand_is_only_a_picture(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
     type Leave = fn(&mut Stand, &mut VisualTestContext);
-    let leaves: [(Leave, bool); 8] = [
+    let leaves: [(Leave, bool); 9] = [
         (|_, _| {}, true),
         (|stand, cx| stand.set(cx, &[(MODE, CLASSIC)]), false),
+        (|stand, cx| hear_mode(stand, CLASSIC, cx), false),
         (|_, cx| click(cx, "preset-name"), false),
         (|stand, cx| give(stand, &[(CUT_BY, BY_HAND)], cx), false),
         (
@@ -619,14 +620,16 @@ fn the_key_of_a_slice_is_learned_from_a_keyboard(cx: &mut TestAppContext) {
     hold(&stand, &[], cx);
     // It waits for the key of this slice, and nobody else's.
     type Leave = fn(&mut Stand, &mut VisualTestContext);
-    let leaves: [Leave; 4] = [
+    let leaves: [Leave; 5] = [
         |_, cx| click(cx, "learn-key"),
         |stand, cx| stand.show(cx, example::open(9)),
         |stand, cx| stand.set(cx, &[(MODE, CLASSIC)]),
+        |stand, cx| hear_mode(stand, CLASSIC, cx),
         |_, cx| click(cx, "preset-name"),
     ];
     for (n, leave) in leaves.into_iter().enumerate() {
         stand.set(cx, &[(MODE, SLICE)]);
+        hear_mode(&stand, SLICE, cx);
         click(cx, "learn-key");
         paint(cx);
         leave(&mut stand, cx);
@@ -824,6 +827,54 @@ fn another_mode_takes_the_border_out_of_the_hand(cx: &mut TestAppContext) {
         let_go(cx, to);
         assert_eq!(stand.told(), []);
     }
+}
+
+/// The session moves the neighbour of a slice along if a curve has made slices of the samples, so
+/// the hand must see them as slices, too.
+#[gpui::test]
+fn a_curve_decides_whether_the_samples_are_slices(cx: &mut TestAppContext) {
+    for (set, heard) in [
+        (CLASSIC, SLICE),
+        (ONE_SHOT, SLICE),
+        (SLICE, ONE_SHOT),
+        (SLICE, CLASSIC),
+    ] {
+        let (mut stand, cx) = sliced(cx, 4);
+        stand.set(cx, &[(MODE, set)]);
+        hear_mode(&stand, heard, cx);
+        stand.told();
+        let is_cut = heard == SLICE;
+        assert_eq!(place(cx, format!("grip-{BORDER}")).is_some(), is_cut);
+        assert_eq!(place(cx, "learn-key").is_some(), is_cut);
+        let from = grip(cx, controls::END);
+        let to = pull(cx, from, (-20., 0.));
+        let_go(cx, to);
+        let told = stand.told();
+        let Some(PanelEvent::Zone(id, zone)) = told.last() else {
+            panic!("{told:?}");
+        };
+        // The last slice has no neighbour, and a sample that is no slice moves none.
+        assert_eq!(*id, slice(if is_cut { 15 } else { 4 }));
+        let before = stand.data.zones.iter().find(|view| view.id == *id).unwrap();
+        assert!(zone.start == before.zone.start && zone.end < before.zone.end);
+    }
+}
+
+#[gpui::test]
+fn a_curve_that_moves_mode_takes_the_border_out_of_the_hand(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    let from = grip(cx, BORDER);
+    let to = pull(cx, from, (14., 0.));
+    hear_mode(&stand, SLICE, cx);
+    let told = stand.told();
+    assert!(
+        matches!(told.last(), Some(PanelEvent::HoldSlices(..))),
+        "{told:?}"
+    );
+    hear_mode(&stand, CLASSIC, cx);
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+    let_go(cx, to);
+    assert_eq!(stand.told(), []);
 }
 
 #[gpui::test]

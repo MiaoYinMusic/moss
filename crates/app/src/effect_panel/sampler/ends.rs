@@ -502,7 +502,7 @@ fn go_beside(panel: &mut Panel, id: u16, way: i8, w: &mut Window, cx: &mut Conte
     let Some(view) = sample(&panel.data, panel.open) else {
         return;
     };
-    let loops = view.zone.sustain.is_some() && panel.value(MODE, cx) == CLASSIC;
+    let loops = view.zone.sustain.is_some() && mode_now(panel, cx) == CLASSIC;
     let ends = ENDS.into_iter();
     let ends = ends.filter(|end| loops || matches!(*end, START | END));
     let ends: Vec<_> = ends.collect();

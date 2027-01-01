@@ -116,6 +116,13 @@ fn is_low(layout: Layout) -> bool {
     layout.height < LARGE.height
 }
 
+/// How the device plays just now, which decides on the loop, the slices and Play. A curve can have
+/// moved it away from the tabs, and the session hears and writes a sample in this mode, too.
+pub(super) fn mode_now(panel: &Panel, cx: &App) -> f64 {
+    let (_, live) = panel.family.as_ref().expect("the window of a Sampler");
+    live.read(cx).shown().heard[&MODE]
+}
+
 /// Whether the envelopes do something when a key goes up.
 fn has_release(values: &BTreeMap<u16, f64>) -> bool {
     values[&MODE] == CLASSIC || values[&GATE] != 0.
@@ -212,6 +219,8 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
             notes.entry(id).or_default().says = Some(t!("Off").into());
         }
     }
+    // What is heard decides on that, as in the other windows.
+    let values = shown.heard;
     let mut quiet = |ids: &[u16], why| {
         for id in ids {
             notes.entry(*id).or_default().quiet = Some(why);

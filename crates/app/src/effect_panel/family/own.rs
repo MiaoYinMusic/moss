@@ -213,9 +213,30 @@ impl Panel {
             return;
         };
         let about = |data: &PanelData| (own.about)(&live.read(cx).shown_of(data));
-        if about(&self.data) == about(data) {
+        if about(&self.data) != about(data) {
+            self.begin_anew(cx);
+        }
+    }
+
+    /// The same for what is heard, because a curve can have moved what they are about.
+    pub(in crate::effect_panel) fn check_heard(&self, news: &Numbers, cx: &mut Context<Self>) {
+        let Some((Family { own: Some(own), .. }, live)) = &self.family else {
+            return;
+        };
+        if self.numbers(cx).in_use() == [None; 2] {
             return;
         }
+        let now = live.read(cx).shown();
+        let mut heard = now.heard.clone();
+        heard.extend(news);
+        let mut next = live.read(cx).shown();
+        next.heard = &heard;
+        if (own.about)(&now) != (own.about)(&next) {
+            self.begin_anew(cx);
+        }
+    }
+
+    fn begin_anew(&self, cx: &mut Context<Self>) {
         self.give_up_numbers(cx);
         // The field of a typed value closes after this, and its number can only change then.
         let panel = cx.weak_entity();

@@ -1299,6 +1299,52 @@ fn play_sounds_as_long_as_it_is_held(cx: &mut TestAppContext) {
     }
 }
 
+/// A curve has moved Mode, and the tabs keep their setting.
+pub(super) fn hear_mode(stand: &Stand, mode: f64, cx: &mut VisualTestContext) {
+    let heard = [(MODE, mode)].into();
+    (stand.panels).update(cx, |panels, cx| panels.hear(SLOT, &News::quiet(&heard), cx));
+    cx.run_until_parked();
+    // Only what has asked for it is drawn.
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+}
+
+/// The session starts a sample in the mode that is heard, so a loop needs its end.
+#[gpui::test]
+fn play_and_the_loop_go_by_the_mode_that_is_heard(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let zone = ZoneId::from_raw(2);
+    let is_quiet = |stand: &Stand, cx: &VisualTestContext| {
+        let notes = stand.read(cx, |panel, cx| {
+            notes(&panel.family.as_ref().unwrap().1.read(cx).shown())
+        });
+        [AMP_ENV[3], GATE].map(|id| notes.get(&id).is_some_and(|note| note.quiet.is_some()))
+    };
+    for (set, heard) in [(ONE_SHOT, CLASSIC), (CLASSIC, ONE_SHOT)] {
+        let loops = heard == CLASSIC;
+        stand.set(cx, &[(MODE, set)]);
+        hear_mode(&stand, heard, cx);
+        assert_eq!(stand.panel_value(MODE, cx), set);
+        assert_eq!(place(cx, "grip-60108").is_some(), loops);
+        assert_eq!(place(cx, "find-loop").is_some(), loops);
+        assert_eq!(is_quiet(&stand, cx), [!loops, loops]);
+
+        let button = center(cx, "play-sample");
+        stand.told();
+        cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
+        assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+        let_go(cx, button);
+        let end = loops.then_some(PanelEvent::Preview(zone, false));
+        assert_eq!(stand.told(), Vec::from_iter(end));
+
+        // Nobody holds a sample that was chosen from the list.
+        click(cx, "sample");
+        paint(cx);
+        click(cx, "option-1");
+        let starts = PanelEvent::Preview(zone, true);
+        assert_eq!(stand.told().contains(&starts), !loops);
+    }
+}
+
 /// The waveform is that of the recording, and so is the name beside it.
 #[gpui::test]
 fn the_field_names_the_recording_that_is_open(cx: &mut TestAppContext) {

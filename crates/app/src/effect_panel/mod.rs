@@ -725,6 +725,7 @@ impl Panels {
             return;
         };
         let live = live.clone();
+        panel.update(cx, |panel, cx| panel.check_heard(news.heard, cx));
         let (is_noted, wants) = live.update(cx, |live, cx| live.hear(news, cx));
         if is_noted {
             panel.update(cx, |panel, cx| {
