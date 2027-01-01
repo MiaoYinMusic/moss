@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 pub(super) const LOOP: u16 = 60101;
-pub(super) const CROSSFADE: u16 = 60102;
+pub(in crate::effect_panel) const CROSSFADE: u16 = 60102;
 /// What a loop does when the key is up.
 pub(super) const AFTER: u16 = 60103;
 pub(super) const REVERSE: u16 = 60104;

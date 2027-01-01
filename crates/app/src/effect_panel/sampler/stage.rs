@@ -130,9 +130,12 @@ pub(super) fn listed(data: &PanelData, is_slicing: bool) -> Vec<&ZoneView> {
 fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
     let is_slicing = panel.value(MODE, cx) == SLICE;
     let all = listed(&panel.data, is_slicing);
+    let first = view.turn_of.unwrap_or(view.id);
+    let parent = panel.data.zones.iter().find(|known| known.id == first);
+    let file = parent.unwrap_or(view).zone.file;
     let is_here = |known: &&ZoneView| match is_slicing {
-        true => known.zone.file == view.zone.file,
-        false => known.id == view.turn_of.unwrap_or(view.id),
+        true => known.zone.file == file,
+        false => known.id == first,
     };
     let chosen = all.iter().position(is_here).unwrap_or(0);
     let names = all.iter().map(|view| view.name.clone().into()).collect();

@@ -446,6 +446,82 @@ fn an_end_typed_where_it_is_writes_nothing(cx: &mut TestAppContext) {
     assert!(!stand.told().iter().any(written));
 }
 
+/// The song tells of a step with its next tick.
+#[gpui::test]
+fn a_quick_step_back_is_written_too(cx: &mut TestAppContext) {
+    use super::controls::START;
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let before = stand.data.zones[1].zone;
+    let panel = stand.panel(cx);
+    cx.update(|w, cx| panel.update(cx, |panel, cx| super::ends::focus(panel, START, w, cx)));
+    paint(cx);
+    cx.simulate_keystrokes("up");
+    let told = stand.told();
+    let [PanelEvent::Zone(id, moved)] = told[..] else {
+        panic!("{told:?}");
+    };
+    assert!(moved.start > before.start);
+    cx.simulate_keystrokes("down");
+    assert_eq!(stand.told(), [PanelEvent::Zone(id, before)]);
+    // The next pull has begun when the song tells of the first step.
+    cx.simulate_keystrokes("up");
+    let from = ends_tests::grip(cx, START);
+    pull(cx, from, (40., 0.));
+    stand.told();
+    stand.change(cx, |data| data.zones[1].zone = moved);
+    assert!(!stand.told().contains(&PanelEvent::DropZones));
+}
+
+#[gpui::test]
+fn a_number_that_is_too_large_goes_back_at_once(cx: &mut TestAppContext) {
+    use super::controls::END;
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        let view = &mut data.zones[1];
+        view.zone.end = view.frames();
+    });
+    let end = stand.own_value(END, cx);
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |numbers, cx| numbers.set(vec![(END, 400.)], cx));
+    paint(cx);
+    assert_eq!(stand.own_value(END, cx), end);
+}
+
+#[gpui::test]
+fn a_sample_that_turns_round_takes_its_fade_out_of_my_hand(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let view = &stand.data.zones[1].zone;
+    assert!(view.sustain.is_some() && view.crossfade > 0);
+    let from = ends_tests::grip(cx, CROSSFADE);
+    pull(cx, from, (-8., 0.));
+    stand.told();
+    stand.change(cx, |data| data.zones[1].zone.reverse ^= true);
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+}
+
+#[gpui::test]
+fn hits_wait_until_a_number_is_typed(cx: &mut TestAppContext) {
+    use super::{controls::END, cuts::CUT_BY};
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    let hits = stand.data.zones[0].analysis.take();
+    stand.change(cx, |_| {});
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| p.set(vec![(CUT_BY, 0.)], cx));
+    paint(cx);
+    cx.update(|w, cx| numbers.update(cx, |p, cx| p.type_value(END, w, cx)));
+    paint(cx);
+    stand.told();
+    stand.change(cx, |data| data.zones[0].analysis = hits);
+    let cuts = |event: &PanelEvent| matches!(event, PanelEvent::Slice(..));
+    assert!(!stand.told().iter().any(cuts));
+    assert!(numbers.update(cx, |p, cx| p.escape(cx)));
+    paint(cx);
+    assert_eq!(numbers.read_with(cx, |p, _| p.in_use()), [None; 2]);
+    assert!(stand.told().iter().any(cuts));
+}
+
 #[gpui::test]
 fn hits_of_another_file_cut_nothing(cx: &mut TestAppContext) {
     use super::cuts::{CUT_BY, SENSITIVITY};
@@ -492,6 +568,16 @@ fn the_list_of_samples_names_what_it_opens(cx: &mut TestAppContext) {
     click(cx, "option-7");
     assert_eq!(stand.open(cx).chosen, Some(8));
     assert!(!homes::said(cx).contains("Felt Piano F3 mf 2"));
+    // Cut into slices, the list has each file once.
+    stand.change(cx, |data| {
+        data.values.insert(MODE, SLICE);
+    });
+    stand.show(cx, example::open(17));
+    click(cx, "sample");
+    paint(cx);
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(8));
 }
 
 #[gpui::test]

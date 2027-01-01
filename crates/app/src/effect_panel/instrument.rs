@@ -303,10 +303,14 @@ impl Panel {
                 .map(|(id, zone)| (id, zone.start, zone.end))
                 .collect::<Vec<_>>()
         };
+        // The fade lies on the other side of the loop in a sample that plays backwards.
+        let pulls_fade =
+            numbers.is_some_and(|set| set.read(cx).holds(sampler::controls::CROSSFADE));
         let places = |view: &ZoneView| {
             let zone = &view.zone;
             let ends = (zone.start, zone.end);
-            (zone.file, ends, zone.sustain, zone.crossfade)
+            let way = pulls_fade.then_some(zone.reverse);
+            (zone.file, ends, zone.sustain, zone.crossfade, way)
         };
         let is_moved = open.is_some_and(|open| find(open.id).map(places) != Some(places(open)));
         let is_slicing = self.value(sampler::MODE, cx) == sampler::SLICE;

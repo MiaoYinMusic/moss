@@ -103,8 +103,11 @@ pub(super) fn waiting(view: &ZoneView) -> (String, f32) {
 }
 
 pub(super) fn missing() -> String {
-    let reason = t!("Waiting for sample");
-    t!("{reason} · This zone is silent", reason)
+    format!(
+        "{} · {}",
+        t!("Waiting for sample"),
+        t!("This zone is silent")
+    )
 }
 
 pub(super) fn replace(panel: &Panel, id: ZoneId, cx: &Context<Panel>) -> gpui::Stateful<Div> {

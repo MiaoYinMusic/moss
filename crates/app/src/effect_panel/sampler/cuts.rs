@@ -491,7 +491,8 @@ impl Panel {
         let is_here = is_here && !self.is_browsing();
         let open = sample(&self.data, self.open).filter(|_| is_here);
         let id = open.map(|view| view.id);
-        let is_busy = self.sets().any(|set| set.read(cx).in_hand().is_some());
+        let in_use = |set: &Entity<Parameters>| set.read(cx).in_use().iter().any(Option::is_some);
+        let is_busy = self.sets().any(in_use);
         let shown = live.read(cx).shown();
         let cutting = &shown.own::<Sounding>().cutting;
         let mut edit = None;

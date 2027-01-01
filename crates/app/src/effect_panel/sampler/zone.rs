@@ -454,9 +454,7 @@ fn row_key(panel: &mut Panel, e: &KeyDownEvent, cx: &mut Context<Panel>) -> bool
                 choose(panel, all[to], cx);
             }
         }
-        _ if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" => {
-            stage::listen(panel, id, cx);
-        }
+        Some(Press::Click) => stage::listen(panel, id, cx),
         _ if !e.keystroke.modifiers.modified()
             && matches!(e.keystroke.key.as_str(), "delete" | "backspace") =>
         {

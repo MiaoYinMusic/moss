@@ -14,7 +14,7 @@ use parts::pages::{Pages, pages};
 
 #[cfg(feature = "capture")]
 pub(super) mod captures;
-mod controls;
+pub(super) mod controls;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(super) mod cost;
 mod cuts;

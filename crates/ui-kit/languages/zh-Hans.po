@@ -9374,6 +9374,9 @@ msgstr "这个轨道已删除。"
 msgid "This undo is too large to share. Undo fewer steps at a time."
 msgstr "这次撤销太大，无法共享。请每次少撤销几步。"
 
+msgid "This zone is silent"
+msgstr "此区域无声"
+
 msgid "This {computer} only"
 msgstr "仅这台 {computer}"
 
@@ -12142,9 +12145,6 @@ msgstr "{plugin} · 由 {who} 锁定"
 
 msgid "{reason} Wait for sharing to finish before saving a copy."
 msgstr "{reason}请等共享完成，再保存副本。"
-
-msgid "{reason} · This zone is silent"
-msgstr "{reason} · 此区域无声"
 
 msgid "{regions} did not move, because a note would leave C−2 to G8. Transpose by less."
 msgstr "{regions}没有移动，因为会有音符超出 C−2 到 G8 的范围。请减小移调幅度。"
