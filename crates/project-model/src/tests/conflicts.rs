@@ -2698,6 +2698,47 @@ fn what_comes_back_is_in_its_section_also_with_a_whole_track() {
     }
 }
 
+/// Ben copies a section to the end and cuts the region in it, while Anna changes the sections
+/// before it and deletes the track. With the track the copy comes back in its section, and when
+/// Anna undoes the change of the sections, too, it stays in it.
+#[test]
+fn what_came_back_in_its_section_stays_there_when_the_sections_go_back() {
+    for how in 0..3 {
+        every_way(2, |band, way| {
+            let e = &mut band.editors[0];
+            let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let mut section = |name| e.add_song_section(name, 4 * BAR).unwrap();
+            let [intro, verse, chorus] = ["Intro", "Verse", "Chorus"].map(&mut section);
+            e.chords(track, 9 * BAR, 2 * BAR);
+            way.part(band);
+            let anna = &mut band.editors[0];
+            match how {
+                0 => anna.remove_song_sections(&[verse]).unwrap(),
+                1 => drop(anna.copy_song_sections(&[intro], Some(intro)).unwrap()),
+                _ => drop(anna.add_song_section("Outro", 4 * BAR).unwrap()),
+            }
+            anna.delete_tracks(&[track]).unwrap();
+            let ben = &mut band.editors[1];
+            let copy = ben.copy_song_sections(&[chorus], None).unwrap()[0];
+            let is_copied = |clip: &&crate::Clip| clip.start == 13 * BAR;
+            let clip = ben.project().clips().find(is_copied).unwrap().id;
+            let half = ben.split_clips(&[clip], 14 * BAR).unwrap()[0];
+            way.settle(band);
+            for _ in 0..2 {
+                band.editors[0].undo(UndoScope::Edits).unwrap();
+                way.settle(band);
+                let p = band.editors[0].project();
+                let section = p.song_sections().iter().find(|s| s.id == copy);
+                let Some(section) = section else {
+                    panic!("no copy {how} {:?} {}", way.order, way.late);
+                };
+                let places = [clip, half].map(|id| p.clip(id).unwrap().start - section.start);
+                assert_eq!(places, [BAR, 2 * BAR], "{how} {:?}", way.order);
+            }
+        });
+    }
+}
+
 /// So is whoever undoes a move, and of two moves one is taken back.
 #[test]
 fn a_region_comes_back_in_its_section_after_a_move_that_did_not_stay() {

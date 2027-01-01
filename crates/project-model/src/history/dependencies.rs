@@ -413,7 +413,17 @@ impl Editor {
                 continue;
             };
             let placed = self.document.entry(object, field);
-            if placed.is_some_and(|e| e.origin >= id || !self.history.contains(e.stamp)) {
+            // Coming back, it has gone along with sections that whoever put it there did not know
+            // to be moved. The step has not written that, so it is not taken back with it.
+            let has_followed = placed.is_some_and(|e| {
+                let put = self.history.place(e.origin);
+                let put = put.filter(|put| e.stamp == entry.stamp && !self.is_known(at, *put));
+                let put = put.map(|put| &self.history.steps[put].change.writes);
+                let mut put = put.into_iter().flatten();
+                put.any(|w| (w.object, w.field) == (object, field) && w.value != e.value)
+            });
+            let is_later = placed.is_some_and(|e| e.origin >= id) && !has_followed;
+            if is_later || placed.is_some_and(|e| !self.history.contains(e.stamp)) {
                 continue;
             }
             let Some(came_back) = self.history.place(entry.stamp) else {
@@ -432,7 +442,7 @@ impl Editor {
                     let deletes = writes.iter().filter(|w| w.deletes());
                     deletes.map(|w| w.object).collect()
                 });
-                *place < at && deletes.contains(&deleted)
+                (*place < at || has_followed) && deletes.contains(&deleted)
             });
             back.extend(place.map(|place| (object, field, place)));
         }
