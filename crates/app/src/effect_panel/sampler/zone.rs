@@ -245,7 +245,7 @@ fn wave_button(panel: &Panel, open: &ZoneView, cx: &Context<Panel>) -> Div {
     let button = parts::placed((x, y, button_wide, high)).child(face);
     div().child(button).when(damaged, |wave| {
         let place = parts::placed((x + button_wide + 4., y + 17., 164., 24.));
-        wave.child(place.child(files::replace(panel, id, cx)))
+        wave.child(place.child(files::replace(panel, open, cx)))
     })
 }
 

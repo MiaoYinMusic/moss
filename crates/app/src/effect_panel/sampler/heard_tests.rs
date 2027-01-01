@@ -10,7 +10,7 @@ use crate::effect_panel::SamplePreview;
 use crate::effect_panel::tests::{center, click};
 use family::homes;
 use family::live::News;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{InputEvent, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{FileHash, SlotId, Zone};
 use moss_project_session::sampler::{Swing, View};
 use moss_project_session::wave_synth::{Passing, Stage};
@@ -253,6 +253,38 @@ fn an_unreadable_file_offers_another_one(cx: &mut TestAppContext) {
         assert!(place(cx, "file-state").is_some(), "{state:?}");
         assert!(place(cx, "replace-sample").is_none(), "{state:?}");
     }
+}
+
+/// A friend's file can arrive between the last picture and the click.
+#[gpui::test]
+fn a_click_replaces_only_the_file_that_was_shown(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    give_state(&mut stand, FileState::Damaged, cx);
+    stand.told();
+    let at = crate::effect_panel::tests::center(cx, "replace-sample");
+    let mut data = stand.data.clone();
+    data.zones[1].zone.file = FileHash([77; 32]);
+    let panels = stand.panels.clone();
+    cx.update(|w, cx| {
+        panels.update(cx, |panels, cx| panels.set_data(vec![data], cx));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        let down = gpui::MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        let up = gpui::MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    assert_eq!(stand.told(), []);
 }
 
 #[gpui::test]

@@ -82,7 +82,7 @@ pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -
         FileState::Unsupported(why) => unreadable(words::text("", why), name),
         FileState::Damaged => {
             let (says, mut words) = unreadable(t!("This file cannot be read"), name);
-            words.push(div().flex_none().child(replace(panel, view.id, cx)));
+            words.push(div().flex_none().child(replace(panel, view, cx)));
             (says, words)
         }
         _ => {
@@ -110,10 +110,13 @@ pub(super) fn missing() -> String {
     )
 }
 
-pub(super) fn replace(panel: &Panel, id: ZoneId, cx: &Context<Panel>) -> gpui::Stateful<Div> {
+pub(super) fn replace(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> gpui::Stateful<Div> {
+    // A friend can have replaced it since this was drawn.
+    let shown = (view.id, view.zone.file);
     let press = move |panel: &mut Panel, cx: &mut Context<Panel>| {
-        if let Some(view) = panel.data.samples().find(|view| view.id == id) {
-            cx.emit(PanelEvent::ReplaceSample(id, view.zone.file));
+        let mut samples = panel.data.samples();
+        if samples.any(|view| (view.id, view.zone.file) == shown) {
+            cx.emit(PanelEvent::ReplaceSample(shown.0, shown.1));
         }
     };
     look::action(
