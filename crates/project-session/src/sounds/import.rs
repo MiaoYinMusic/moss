@@ -232,9 +232,9 @@ pub struct FileImport {
 pub enum SampleUse {
     /// They take turns with this sample.
     Turns(ZoneId),
-    /// The first one comes in the place of this sample. Its keys and its sound stay, and its loop
-    /// goes, because that was in the old file.
-    Instead(ZoneId),
+    /// The first one comes in the place of this file, if the sample still has it. Its keys and its
+    /// sound stay, and its loop goes, because that was in the old file.
+    Instead(ZoneId, FileHash),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -432,16 +432,21 @@ impl FileImport {
             let Content::Audio(files) = content else {
                 return Err(SessionError::say("Choose an audio file."));
             };
-            let (SampleUse::Turns(id) | SampleUse::Instead(id)) = purpose;
+            let (SampleUse::Turns(id) | SampleUse::Instead(id, _)) = purpose;
             // Somebody can have removed it meanwhile, and another song has other samples.
             let sound = session.project().sound(id);
             let old = sound.filter(|_| session.path() == self.project);
             let old = old.ok_or_else(|| {
                 SessionError::say("Choose a sample that is still in the project.")
             })?;
+            if matches!(purpose, SampleUse::Instead(_, file) if file != old.zone.file) {
+                return Err(SessionError::say(
+                    "Somebody has changed this sample meanwhile. Try again.",
+                ));
+            }
             let label = match purpose {
                 SampleUse::Turns(_) => "Load Sample",
-                SampleUse::Instead(_) => "Replace Sample",
+                SampleUse::Instead(..) => "Replace Sample",
             };
             let editor = &mut session.core.editor;
             crate::session::job_edit(editor, self.by.as_ref(), label, |e| match purpose {
@@ -449,7 +454,7 @@ impl FileImport {
                     let turn = old.zone.taking_turns(audio.zone);
                     e.add_round_robin(id, turn, &file_name(path)).map(drop)
                 }),
-                SampleUse::Instead(id) => files.iter().take(1).try_for_each(|(path, audio)| {
+                SampleUse::Instead(id, _) => files.iter().take(1).try_for_each(|(path, audio)| {
                     let zone = Zone {
                         keys: old.zone.keys,
                         velocities: old.zone.velocities,

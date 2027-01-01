@@ -189,7 +189,7 @@ fn one_file_replaces_a_sample_and_many_can_take_turns(cx: &mut TestAppContext) {
     let (mut rig, _, _, [first, _]) = mapped(cx);
     let panels = rig.shell(|shell| shell.effects.panels.clone());
     for (event, many) in [
-        (PanelEvent::ReplaceSample(first), false),
+        (PanelEvent::ReplaceSample(first, FileHash([1; 32])), false),
         (PanelEvent::AddTurns(first), true),
     ] {
         panels.update(rig.cx, |_, cx| cx.emit(event));

@@ -112,8 +112,8 @@ pub(super) fn missing() -> String {
 
 pub(super) fn replace(panel: &Panel, id: ZoneId, cx: &Context<Panel>) -> gpui::Stateful<Div> {
     let press = move |panel: &mut Panel, cx: &mut Context<Panel>| {
-        if panel.data.samples().any(|view| view.id == id) {
-            cx.emit(PanelEvent::ReplaceSample(id));
+        if let Some(view) = panel.data.samples().find(|view| view.id == id) {
+            cx.emit(PanelEvent::ReplaceSample(id, view.zone.file));
         }
     };
     look::action(
