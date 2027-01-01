@@ -476,17 +476,25 @@ fn a_typed_key_changes_places_with_the_slice_that_has_it(cx: &mut TestAppContext
     let (stand, cx) = sliced(cx, 4);
     assert_eq!(stand.own_value(SLICE_KEY, cx), 40.);
     assert_eq!(stand.own_value(ORDER, cx), 0.);
-    let from = center(cx, "knob-60116");
-    pull(cx, from, (0., -3.));
-    let roots = stand.read(cx, |panel, cx| {
-        let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
-        let all = controls::InHand::of(&shown).unwrap().slices.unwrap().all;
-        all.iter().map(|piece| piece.1.root).collect::<Vec<_>>()
-    });
-    let mut each = roots.clone();
-    each.sort_unstable();
-    each.dedup();
-    assert_eq!(each.len(), 16, "each slice has a key of its own: {roots:?}");
+    let roots = |cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let all = controls::InHand::of(&shown).unwrap().slices.unwrap().all;
+            [all[4].1.root, all[5].1.root]
+        })
+    };
+    double(cx, "knob-60116");
+    paint(cx);
+    assert!(place(cx, "text-field").is_some());
+    cx.simulate_input(&parts::notes::key_name(41));
+    assert_eq!(roots(cx), [40, 41]);
+    assert!(stand.told().is_empty());
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(stand.told(), [PanelEvent::Slice(slice(4), Key(41))]);
+    assert_eq!(roots(cx), [41, 40]);
+    click(cx, "play-sample");
+    assert_eq!(stand.told(), [PanelEvent::Preview(slice(4), true)]);
 }
 
 #[gpui::test]
