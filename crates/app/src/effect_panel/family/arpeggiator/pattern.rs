@@ -489,7 +489,12 @@ fn grips(panel: &Panel, width: f32, cx: &Context<Panel>) -> Div {
         };
         steps.map(bar).collect::<Vec<_>>()
     });
-    let names = names(names_of, bars).absolute().inset_0().size_full();
+    let tag = own.touch.map(|touch| {
+        let end = end_of_lane(lane, numbers, width);
+        live::bounds(self::tag(touch, end, width).0)
+    });
+    let taken = bars.into_iter().chain(tag).collect();
+    let names = names(names_of, taken).absolute().inset_0().size_full();
     div()
         .child(placed((0., 0., RIGHT + 24., FOOT + 75.)).child(names))
         .children(all)

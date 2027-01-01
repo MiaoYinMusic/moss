@@ -230,6 +230,27 @@ fn the_tag_of_a_step_leaves_the_grip_of_the_lane_free(cx: &mut TestAppContext) {
     }
 }
 
+/// Where high steps are behind the grip, its name has no room there and none below the tag.
+#[gpui::test]
+fn the_name_of_the_grip_does_not_cover_the_tag_of_a_step(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(VELOCITY_STEPS, 8.)]);
+    let [first, third] = [0, 2].map(|column| hands.place(VELOCITY, column, 200));
+    hands.down(first, Modifiers::none());
+    hands.move_to(third);
+    hands.up(third);
+    let name_of = |hands: &mut Hands| hands.cx.debug_bounds("tag-Velocity Steps");
+    assert!(name_of(&mut hands).is_some());
+    for value in [200, 160, 130, 110] {
+        let at = hands.place(VELOCITY, 7, value);
+        hands.down(at, Modifiers::none());
+        let tag = hands.cx.debug_bounds("step-in-hand").unwrap();
+        let name = name_of(&mut hands);
+        let is_clear = name.is_none_or(|name| !name.intersects(&tag));
+        assert!(is_clear, "{value}: {name:?} {tag:?}");
+        hands.up(at);
+    }
+}
+
 /// A lane that is shorter than the pattern repeats, and a hand draws the step that it sees.
 #[gpui::test]
 fn behind_its_end_a_lane_is_drawn_from_its_beginning(cx: &mut TestAppContext) {
