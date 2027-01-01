@@ -266,7 +266,12 @@ fn open_stream(
     let id = id_of(device).ok_or(ErrorKind::DeviceNotAvailable)?;
     let on_error = shared.clone();
     let on_error = move |kind| on_error.stream_error(kind);
-    OutputStream::output(&id, is_default, config.channels, frames, fill, on_error)
+    let stream = OutputStream::output(&id, is_default, config.channels, frames, fill, on_error)?;
+    // Another one may have been chosen before the stream listened for that.
+    if is_default && default_id().as_deref() != Some(&id) {
+        shared.stream_error(ErrorKind::DeviceChanged);
+    }
+    Ok(stream)
 }
 
 /// The output that is chosen in the system settings.

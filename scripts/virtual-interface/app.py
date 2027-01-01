@@ -394,6 +394,27 @@ def pull_out_both(moss, count, form):
         record_take(moss, moss.name + "-after", count, 3)
 
 
+def output_moves_twice(moss):
+    """Between two changes, Moss opens the first output, and must not stay there."""
+    shapes = ["stereo", "four-mono", "six-pairs"]
+    choose_device(moss, shapes[-1])
+    for shape in shapes[:-1]:
+        moss.device("add", shape)
+    moss.device("output", shapes[-1])
+    for pause in range(31):
+        # Each time from one of the three over the second to the third.
+        first, last = shapes[2 * pause % 3], shapes[(2 * pause + 1) % 3]
+        moss.device("output", first, last, pause)
+        for _ in poll(time.monotonic() + 10):
+            line = output_line(moss.state(moss.name))
+            playing = re.findall(r"^(\S+) \d+ [1-9]", moss.device("list"), re.M)
+            if f'"Test Interface {last}"' in line and playing == [last]:
+                break
+        else:
+            raise RuntimeError(f"expected sound on {last} after a pause of {pause} ms, "
+                               f"saw it on {playing} and {line}")
+
+
 def input_buffers(moss, rate, deadline):
     status = moss.device("list", deadline=deadline)
     row = re.search(rf"^six-pairs {rate} (\d+) (\d+) \|", status, re.M)
@@ -491,6 +512,7 @@ def steps(layouts):
         "pull-out-both-during-test": (pull_out_both, six_pairs, "test"),
         "pull-out-both-while-armed": (pull_out_both, six_pairs, "armed"),
         "pull-out-both-during-recording": (pull_out_both, six_pairs, "recording"),
+        "output-moves-twice": (output_moves_twice,),
         "rate-during-test": (rate_during_test, six_pairs),
         "fewer-channels-at-a-high-rate": (
             fewer_channels, layouts["fewer-pairs"][48000], layouts["fewer-pairs"][192000]),

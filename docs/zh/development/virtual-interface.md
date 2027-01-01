@@ -39,7 +39,7 @@ target/virtual-interface/interface remove all
 
 用完之后，用 `scripts/virtual-interface/install.sh --remove` 卸载驱动。macOS 会在 `/Library/Preferences/Audio` 里留着每块声卡上次的设置，空文件夹 `/Library/Audio/Plug-Ins/HAL` 也会留下。
 
-`build.sh` 不覆盖已经构建好的驱动，所以每次给它一个新文件夹。`add` 插上一块声卡，`remove` 拔掉它，有程序正在录音时也可以拔。`check` 在每个采样率下比较 Core Audio 报告的内容和表格。音频服务重启之后，一块声卡都不在。一块都没插的时候，程序看到的音频设备和没有装驱动时一样。如果没有别的输入，macOS 会把插上的声卡设为默认输入。我们看到 macOS 在 `add` 之后又设回声卡上次的采样率，所以需要哪个采样率，就自己设一下。
+`build.sh` 不覆盖已经构建好的驱动，所以每次给它一个新文件夹。`add` 插上一块声卡，`remove` 拔掉它，有程序正在录音时也可以拔。`check` 在每个采样率下比较 Core Audio 报告的内容和表格。`output stereo` 把一块声卡设为系统的输出，`output stereo six-pairs 5` 在 5 毫秒之后再换成第二块。音频服务重启之后，一块声卡都不在。一块都没插的时候，程序看到的音频设备和没有装驱动时一样。如果没有别的输入，macOS 会把插上的声卡设为默认输入。我们看到 macOS 在 `add` 之后又设回声卡上次的采样率，所以需要哪个采样率，就自己设一下。
 
 程序要听输入，macOS 会先问可不可以，在有人回答之前，打开输入的调用可能一直等着。看到这个问题就停下检查，不要用脚本回答。
 
@@ -67,7 +67,7 @@ python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
     --moss target/release/moss --out target/virtual-interface-app
 ```
 
-`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡（它同时是输出时也拔），改采样率和缓冲区大小，输入开着的时候也改。每段录音并轨之后，它会检查里面是不是该有的那个音。这里不数单个的断点，那是 `check.py` 的事。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
+`app.py` 启动一个可见、静音、有自己配置的 Moss，像人一样操作它：在设置里选声卡，测试输入，从最后一个通道录音，在测试中和录音中拔掉声卡（它同时是输出时也拔），在很短的时间里把系统的输出换两次，改采样率和缓冲区大小，输入开着的时候也改。每段录音并轨之后，它会检查里面是不是该有的那个音。这里不数单个的断点，那是 `check.py` 的事。输出文件夹里的截图也要看。`--only record-last` 只运行其中一部分。
 
 在虚拟 Mac 里，Moss 录音时，它的定时器有时会停住几秒到几分钟：播放头照常走，录音区域却不再变长，脚本也等不到回答。原因还不清楚。超过三分钟，这一步就以 “expected a reply” 失败，`sample.txt` 里有 Moss 当时在做什么。把这一步再跑一次，如果又停在那里，就是 Moss 卡住了。
 

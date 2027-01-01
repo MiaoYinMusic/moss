@@ -785,7 +785,9 @@ impl Engine {
                 self.open_output();
             }
         }
-        if self.shared.device_changed.swap(false, Relaxed)
+        // On a Mac, this is a change since the stream was opened, and the next call sees to it.
+        if !cfg!(target_os = "macos")
+            && self.shared.device_changed.swap(false, Relaxed)
             && let Driver::Device { stream, .. } = &self.driver
         {
             output::follow_default(stream, &mut self.output, &self.shared);
