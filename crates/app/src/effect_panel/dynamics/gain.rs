@@ -216,7 +216,7 @@ impl WidthAt {
         let reach = if ground.abs() < 1e-6 {
             [least, 200.]
         } else if values[&WIDTH] > ground + 1e-6 {
-            [f64::max(least, ground + INSIDE), 200.]
+            [f64::max(least, ground + INSIDE).min(200.), 200.]
         } else if ground > least {
             [least, ground.min(200.)]
         } else {

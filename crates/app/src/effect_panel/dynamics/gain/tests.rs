@@ -338,14 +338,15 @@ fn the_highest_are_not_those_of_the_device_before(cx: &mut TestAppContext) {
 /// From each place, all the way out and all the way in, and further than the fan goes.
 #[test]
 fn a_pull_at_a_tip_goes_only_one_way() {
-    // With the last one, a line comes to the ground at 200 %.
-    // With the third one, a closed fan with one side turned over is beside the ground.
+    // With the third one, a closed fan with one side turned over is beside the ground. With the
+    // last ones, a line comes to the ground at 200 % or a hair before.
     let sides = [
         (0., 0.),
         (-6., 0.),
         (-12., 6.),
         (0., -6.),
         (0., -20. * 4_f64.log10()),
+        (0., -9.5424),
     ];
     for bits in 0..8 {
         for balance in [-80., -200. / 3., -50., -10., 0., 10., 50., 200. / 3., 80.] {
