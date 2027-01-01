@@ -1113,27 +1113,38 @@ fn index_keeps_sustains_and_skips_invisible_notes() {
 #[gpui::test]
 fn each_white_key_has_its_edge_on_every_display(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
-    for scale in [1., 1.25, 1.5, 2.] {
+    for (scale, height) in [1., 1.25, 1.5, 2.]
+        .into_iter()
+        .flat_map(|scale| [5.3, 9.5, 16.].map(|height| (scale, height)))
+    {
         let window = r.cx.window_handle();
         r.cx.simulate_window_scale_factor_change(window, scale);
+        r.roll.update(r.cx, |v, cx| {
+            let factor = height / v.viewport.track_height();
+            let extent = v.extent();
+            v.viewport.zoom_rows_at(150., factor, extent, KEY_HEIGHTS);
+            cx.notify();
+        });
         for step in 0..24 {
-            let position = r.read(|v| v.areas.lanes.center());
+            let (lanes, keys) = r.read(|v| (v.areas.lanes, v.areas.keys));
             r.cx.simulate_event(ScrollEvent {
-                position,
+                position: lanes.center(),
                 delta: ScrollDelta::Pixels(point(px(0.), px(0.37))),
                 ..Default::default()
             });
+            // One of the keys is lit.
+            let over = point(keys.left() + px(5.), keys.center().y);
+            r.cx.simulate_mouse_move(over, None, NONE);
             r.cx.run_until_parked();
-            let (keys, edges) = r.read(|v| {
+            let edges: Vec<_> = r.read(|v| {
                 let h = px(v.viewport.track_height());
                 let whites = (1..=127).filter(|&key| !black(key));
                 let edges = whites.map(|key| {
                     let behind_black = if black(key - 1) { h / 2. } else { px(0.) };
                     (key, v.y(key) + h + behind_black)
                 });
-                let shown = v.areas.keys.top() + px(2.)..v.areas.keys.bottom() - px(2.);
-                let edges: Vec<_> = edges.filter(|(_, y)| shown.contains(y)).collect();
-                (v.areas.keys, edges)
+                let shown = keys.top() + px(2.)..keys.bottom() - px(2.);
+                edges.filter(|(_, y)| shown.contains(y)).collect()
             });
             assert!(edges.len() > 5, "{edges:?}");
             let lines: Vec<_> = r.cx.update(|window, _| {
@@ -1148,7 +1159,8 @@ fn each_white_key_has_its_edge_on_every_display(cx: &mut TestAppContext) {
                 let is_there = lines
                     .iter()
                     .any(|line| (line.bottom() - y).abs() <= px(0.51));
-                assert!(is_there, "{} at {scale}, step {step}", key_name(key));
+                let name = key_name(key);
+                assert!(is_there, "{name} at {scale}, {height} high, step {step}");
             }
         }
     }
