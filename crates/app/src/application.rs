@@ -1572,11 +1572,14 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         SavedWindow::read(session.window_state()).map(|w| w.with_extra(session.window_extra()));
     let placement = saved.as_ref().and_then(|saved| {
         let bounds = saved.bounds?;
-        let displays = cx
-            .displays()
-            .into_iter()
-            .map(|d| (d.id(), d.bounds(), d.visible_bounds()));
-        place(bounds, displays, &interface_size::of(cx))
+        let displays = cx.displays().into_iter().map(|d| {
+            let uuid = saved
+                .display
+                .and_then(|_| d.uuid().ok())
+                .map(|uuid| uuid.into_bytes());
+            (d.id(), uuid, d.bounds(), d.visible_bounds())
+        });
+        place(bounds, saved.display, displays, &interface_size::of(cx))
     });
     let (window_bounds, display_id) = match placement {
         Some((bounds, display)) => (bounds, Some(display)),
@@ -1690,14 +1693,24 @@ pub(crate) fn title_bar(title: String, buttons: Point<Pixels>) -> TitlebarOption
 /// that it has the same place when the interface has another size.
 fn place<D>(
     [x, y, width, height]: [f32; 4],
-    displays: impl IntoIterator<Item = (D, Bounds<Pixels>, Bounds<Pixels>)>,
+    saved_display: Option<[u8; 16]>,
+    displays: impl IntoIterator<Item = (D, Option<[u8; 16]>, Bounds<Pixels>, Bounds<Pixels>)>,
     factor: &InterfaceSize,
 ) -> Option<(WindowBounds, D)> {
     let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
     let title = point(bounds.center().x, bounds.top() + px(10.0));
-    let (display, _, visible) = displays
+    let mut on_screen = displays
         .into_iter()
-        .find(|(_, bounds, _)| bounds.contains(&title))?;
+        .filter(|(_, _, bounds, _)| bounds.contains(&title));
+    let first = on_screen.next()?;
+    // On macOS, the same title coordinates can fit more than one display.
+    let (display, _, _, visible) = if saved_display.is_some() && first.1 != saved_display {
+        on_screen
+            .find(|(_, uuid, _, _)| *uuid == saved_display)
+            .unwrap_or(first)
+    } else {
+        first
+    };
     let mut bounds = bounds.map(|v| factor.to_moss(v));
     let needed = bounds.size.max(&MIN_WINDOW);
     if factor.factor() > 1.0 && needed != bounds.size {
@@ -2271,8 +2284,8 @@ mod tests {
                 let displays = cx
                     .displays()
                     .into_iter()
-                    .map(|d| (d.id(), d.bounds(), d.visible_bounds()));
-                let (bounds, _) = place(bounds, displays, &interface_size::of(cx)).unwrap();
+                    .map(|d| (d.id(), None, d.bounds(), d.visible_bounds()));
+                let (bounds, _) = place(bounds, None, displays, &interface_size::of(cx)).unwrap();
                 let bounds = bounds.get_bounds();
                 let (at, size) = (bounds.origin, bounds.size);
                 [at.x, at.y, size.width, size.height].map(f32::from)
@@ -2401,8 +2414,8 @@ mod tests {
         for (x, y) in [(1920.0, 0.0), (-1920.0, 0.0), (0.0, -1080.0)] {
             let secondary = Bounds::new(point(px(x), px(y)), primary.size);
             let saved = [x + 160.0, y + 90.0, 1440.0, 860.0];
-            let displays = [(1, primary, primary), (2, secondary, secondary)];
-            let (bounds, display) = place(saved, displays, &factor).unwrap();
+            let displays = [(1, None, primary, primary), (2, None, secondary, secondary)];
+            let (bounds, display) = place(saved, None, displays, &factor).unwrap();
             assert_eq!(display, 2);
             let Bounds { origin, size } = bounds.get_bounds();
             assert_eq!(
@@ -2413,14 +2426,27 @@ mod tests {
     }
 
     #[test]
+    fn a_project_returns_to_its_display_when_displays_share_an_origin() {
+        let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let saved = [160.0, 90.0, 1440.0, 860.0];
+        let primary = (1, Some([1; 16]), screen, screen);
+        let secondary = (2, Some([2; 16]), screen, screen);
+        let factor = InterfaceSize::default();
+        let (_, display) = place(saved, secondary.1, [primary, secondary], &factor).unwrap();
+        assert_eq!(display, 2);
+        let (_, display) = place(saved, secondary.1, [primary], &factor).unwrap();
+        assert_eq!(display, 1);
+    }
+
+    #[test]
     fn a_project_uses_default_placement_when_its_title_bar_is_offscreen() {
         let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
-        let displays = [(1, primary, primary)];
+        let displays = [(1, None, primary, primary)];
         let factor = InterfaceSize::default();
         for saved in [[2080.0, 90.0, 1440.0, 860.0], [160.0, -20.0, 1440.0, 860.0]] {
-            assert!(place(saved, displays, &factor).is_none());
+            assert!(place(saved, None, displays, &factor).is_none());
         }
-        let (_, display) = place([160.0, 90.0, 1440.0, 860.0], displays, &factor).unwrap();
+        let (_, display) = place([160.0, 90.0, 1440.0, 860.0], None, displays, &factor).unwrap();
         assert_eq!(display, 1);
     }
 

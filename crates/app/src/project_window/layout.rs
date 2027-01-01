@@ -168,6 +168,8 @@ pub struct SavedWindow {
     pub track: Option<u128>,
     /// Left, top, width and height on the screen.
     pub bounds: Option<[f32; 4]>,
+    #[serde(skip)]
+    pub display: Option<[u8; 16]>,
 }
 
 impl SavedWindow {
@@ -206,9 +208,12 @@ impl SavedWindow {
         if last {
             self.layout.last_side = Side::Audio;
         }
-        if let Ok(((range, on), _)) = postcard::take_from_bytes(rest) {
+        if let Ok(((range, on), rest)) = postcard::take_from_bytes(rest) {
             self.punch = range;
             self.punch_is_on = on;
+            if let Ok((display, _)) = postcard::take_from_bytes(rest) {
+                self.display = display;
+            }
         }
         self
     }
@@ -228,7 +233,7 @@ impl SavedWindow {
     }
 
     pub fn write_extra(&self) -> Vec<u8> {
-        postcard::to_stdvec(&(
+        let extra = postcard::to_stdvec(&(
             self.view.shows_automation,
             self.view.globals,
             &self.stacks,
@@ -239,7 +244,12 @@ impl SavedWindow {
             self.punch,
             self.punch_is_on,
         ))
-        .expect("only plain values")
+        .expect("only plain values");
+        if self.display.is_some() {
+            postcard::to_extend(&self.display, extra).expect("only plain values")
+        } else {
+            extra
+        }
     }
 
     /// Where the playhead stopped. A new song has the window of its template, and begins at
@@ -594,6 +604,28 @@ mod tests {
             assert_eq!(playhead, 123_456);
             assert_eq!(known, (side.is_some(), true));
         }
+    }
+
+    #[test]
+    fn the_display_uuid_is_optional_at_the_end_of_the_window_tail() {
+        let mut saved = SavedWindow {
+            bounds: Some([3., 4., 1200., 600.]),
+            playhead: 123_456,
+            punch: Some((1, 300)),
+            punch_is_on: true,
+            ..SavedWindow::default()
+        };
+        let old = saved.clone();
+        let old_tail = saved.write_extra();
+        let display = [42; 16];
+        saved.display = Some(display);
+        let bytes = saved.write();
+        let extra = saved.write_extra();
+        let read = |tail: &[u8]| SavedWindow::read(&bytes).unwrap().with_extra(tail);
+        assert_eq!(bytes, old.write());
+        assert_eq!(extra, [&old_tail[..], &[1], &display].concat());
+        assert_eq!(read(&extra), saved);
+        assert_eq!(read(&old_tail), old);
     }
 
     #[test]
