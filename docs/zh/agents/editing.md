@@ -188,7 +188,8 @@
 
 ### Drums
 
-- `set_pad` 给一个鼓垫换上另一种声音，连同它的 20 个旋钮：`{"do":"set_pad","slot":"s1","pad":"Snare","kit":"Long Low"}`。`kit` 是预置名。`from` 指定取哪个鼓垫的声音，给了 `kit` 就取那套里的，没给就取本插槽的。Studio 里每个鼓垫都和新建的 Drums 一样。其他鼓垫和管整套鼓的旋钮不变。
+- `set_pad` 给一个鼓垫换上另一种声音，连同它的 20 个旋钮：`{"do":"set_pad","slot":"s1","pad":"Snare","kit":"Long Low"}`。`kit` 填出厂预置的名称。`from` 指定取哪个鼓垫的声音，给了 `kit` 就取那套里的，没给就取本插槽的。Studio 里每个鼓垫都和新建的 Drums 一样。其他鼓垫和管整套鼓的旋钮不变。
+- `add_notes.drums`、`set_pad.pad`、`set_pad.from` 和 `read knobs` 的 `group` 都用同一套鼓垫名。例如，`hat` 和 `Closed Hi-Hat` 都指 Closed Hat。
 - 结果的 `knobs` 列出 Sound 和与默认值不同的旋钮。曲线继续有效，并且盖过新的值，`automated` 列出这个鼓垫上有曲线的旋钮。不再合适的曲线用 `delete_automation` 删除。
 - 整套更换时给 `set_effect` 的 `preset`。
 - 单个旋钮用 `set_effect`，例如 `{"Snare Sound":"Brush","Kick Sweep":"12 st","Room Decay":"0.8 s"}`。鼓垫的旋钮名以鼓垫名开头，管整套鼓的八个没有前缀。只改 Sound 时，这个鼓垫的其他旋钮不变。

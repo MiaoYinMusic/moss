@@ -58,7 +58,7 @@ fn an_agent_swaps_the_snare_only() {
     let before = read(&mut d, &mut s, json!({"kind":"strip","track":"Beat"})).unwrap();
     assert_eq!(before["pad_sounds"]["snare"], "Studio Snare");
 
-    let swap = json!({"do":"set_pad","slot":slot,"pad":"snare","kit":"brush room"});
+    let swap = json!({"do":"set_pad","slot":slot,"pad":"Acoustic Snare","kit":"brush room"});
     let done = act(&mut d, &mut s, swap).unwrap();
     assert_eq!(done["pad"], "Snare");
     assert_eq!(done["knobs"]["Snare Sound"]["text"], "Brush");
@@ -80,14 +80,18 @@ fn an_agent_swaps_the_snare_only() {
     assert_eq!(done["knobs"]["Rim Sound"]["text"], "Brush");
     assert_eq!(done["automated"], json!(["Rim Tune"]));
 
+    let pads = PADS.map(|(_, name)| name).join(", ");
+    let unknown_pad = format!("Drums have no pad “Hi-Hat”. There are: {pads}.");
+    let unsupported = format!("Drums have no pad “Splash Cymbal”. There are: {pads}.");
     for (wrong, why) in [
         (
             json!({"pad":"Snare","kit":"Brush Rum"}),
             "There is no kit “Brush Rum”. There are: Studio, Dry Pocket, Deep Room, Brush Room, ",
         ),
+        (json!({"pad":"Hi-Hat","kit":"Studio"}), unknown_pad.as_str()),
         (
-            json!({"pad":"Hi-Hat","kit":"Studio"}),
-            "Clap, Closed Hat, Pedal Hat, Open Hat, ",
+            json!({"pad":"Splash Cymbal","kit":"Studio"}),
+            unsupported.as_str(),
         ),
         (json!({"pad":"Snare"}), "Give kit, or another pad in from."),
         (
@@ -106,6 +110,99 @@ fn an_agent_swaps_the_snare_only() {
     let action = json!({"do":"set_pad","slot":synth,"pad":"Snare","kit":"Studio"});
     let text = act(&mut d, &mut s, action).unwrap_err().to_string();
     assert!(text.contains("choose Drums"), "{text}");
+}
+
+#[test]
+fn the_same_drum_names_write_notes_change_pads_and_read_knobs() {
+    let (mut d, mut s, slot) = start();
+    let add = json!({"do":"add_region","track":"Beat","at":"1","length":"4 bars"});
+    let region = act(&mut d, &mut s, add).unwrap()["region"].take();
+    let wrong = json!({"do":"add_notes","region":region,"drums":{"Splash Cymbal":"x"}});
+    let text = act(&mut d, &mut s, wrong).unwrap_err().to_string();
+    assert!(text.contains("Drums has no Splash Cymbal pad"), "{text}");
+
+    let aliases: &[(u8, &[&str])] = &[
+        (35, &["Acoustic Bass Drum"]),
+        (36, &["Bass Drum 1", "Bass Drum"]),
+        (37, &["Side Stick", "Sidestick"]),
+        (38, &["Acoustic Snare"]),
+        (39, &["Hand Clap", "Handclap"]),
+        (40, &["Electric Snare"]),
+        (41, &["Low Floor Tom"]),
+        (42, &["Closed Hi-Hat", "Closed Hihat", "hat"]),
+        (43, &["High Floor Tom"]),
+        (44, &["Pedal Hi-Hat", "Pedal Hihat"]),
+        (46, &["Open Hi-Hat", "Open Hihat"]),
+        (47, &["Low-Mid Tom"]),
+        (48, &["Hi-Mid Tom", "High Mid Tom"]),
+        (49, &["Crash Cymbal 1"]),
+        (51, &["Ride Cymbal 1"]),
+        (53, &["Ride Bell"]),
+        (57, &["Crash Cymbal 2", "Crash 2"]),
+        (59, &["Ride Cymbal 2", "Ride 2"]),
+        (70, &["Maracas"]),
+    ];
+    let names: Vec<_> = aliases
+        .iter()
+        .flat_map(|&(key, names)| names.iter().map(move |&name| (name, key)))
+        .chain([("  cLoSeD-hI-hAt  ", 42)])
+        .chain(PADS.map(|(key, name)| (name, key)))
+        .collect();
+    let drums = names
+        .iter()
+        .enumerate()
+        .map(|(i, &(name, _))| (name, json!(format!("{}x", ".".repeat(i)))))
+        .collect::<Value>();
+    let add = json!({"do":"add_notes","region":region,"drums":drums});
+    let done = act(&mut d, &mut s, add).unwrap();
+    assert_eq!(done["notes"], json!(names.len()));
+    let source = s.project().clips().next().unwrap().source;
+    let keys: Vec<_> = s
+        .project()
+        .notes(source)
+        .iter()
+        .map(|note| note.key)
+        .collect();
+    assert_eq!(keys, names.iter().map(|&(_, key)| key).collect::<Vec<_>>());
+
+    for (name, key) in names {
+        let pad = PADS[Instrument::drum_pad(key).unwrap()].1;
+        let swap = json!({"do":"set_pad","slot":slot,"pad":name,"kit":"Studio"});
+        let done = act(&mut d, &mut s, swap).unwrap();
+        assert_eq!(done["pad"], pad, "{name}");
+        let prefix = format!("{pad} ");
+        for place in [slot.as_str(), "Drums"] {
+            let what = json!({"kind":"knobs","slot":place,"group":name});
+            let answer = read(&mut d, &mut s, what).unwrap();
+            let items = answer["items"].as_array().unwrap();
+            assert_eq!(items.len(), 20, "{name} on {place}");
+            for item in items {
+                let title = item
+                    .get("name")
+                    .or_else(|| item.get(0))
+                    .and_then(Value::as_str)
+                    .unwrap();
+                assert!(title.starts_with(&prefix), "{name} on {place}: {title}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pad_source_uses_the_same_names_with_or_without_a_kit() {
+    let (mut d, mut s, slot) = start();
+    let brush = json!({"do":"set_pad","slot":slot,"pad":"Snare","kit":"Brush Room"});
+    act(&mut d, &mut s, brush).unwrap();
+    let mut copy = json!({"do":"set_pad","slot":slot,"pad":"Rim","from":"Acoustic Snare"});
+    let done = act(&mut d, &mut s, copy.clone()).unwrap();
+    assert_eq!(done["knobs"]["Rim Sound"]["text"], "Brush");
+    copy["kit"] = json!("Studio");
+    let done = act(&mut d, &mut s, copy).unwrap();
+    assert_eq!(done["knobs"]["Rim Sound"]["text"], "Studio Snare");
+
+    let same = json!({"do":"set_pad","slot":slot,"pad":"Closed Hat","from":"hat"});
+    let text = act(&mut d, &mut s, same).unwrap_err().to_string();
+    assert!(text.contains("Give kit, or another pad in from."), "{text}");
 }
 
 #[test]
@@ -158,12 +255,23 @@ fn the_knobs_of_one_pad_are_read_alone() {
         assert!(snare["groups"].is_null());
         let kit = knobs(json!({"slot":place,"group":""})).unwrap();
         assert_eq!(kit["items"].as_array().unwrap().len(), 8);
-        let text = knobs(json!({"slot":place,"group":"Conga"})).unwrap_err();
-        assert!(text.to_string().contains("no group “Conga”"), "{text}");
+        for group in ["Conga", "Splash Cymbal"] {
+            let text = knobs(json!({"slot":place,"group":group}))
+                .unwrap_err()
+                .to_string();
+            assert!(text.contains(&format!("There is no group “{group}”.")), "{text}");
+            for (_, pad) in PADS {
+                assert!(text.contains(&format!("“{pad}”")), "{text}");
+            }
+        }
     }
     // A device that fits on a page needs no such list.
     let synth = knobs(json!({"slot":"Synth"})).unwrap();
     assert!(synth["groups"].is_null());
+    let text = knobs(json!({"slot":"Synth","group":"hat"}))
+        .unwrap_err()
+        .to_string();
+    assert!(text.contains("There is no group “hat”."), "{text}");
     for wrong in [
         json!({"kind":"presets","slot":slot,"group":"Snare"}),
         json!({"kind":"knobs","slots":[slot],"group":"Snare"}),

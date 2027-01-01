@@ -115,6 +115,8 @@ In `look`, `read project` and `read strip`, the channel strip’s `automated` fi
 
 Moss omits `automated` if no controls follow curves. Automation is on by default. Only when it’s off does Moss include `"automation":false`.
 
+For Drums, `group` accepts the same pad names as [`add_notes` and `set_pad`](editing.md#drums), including `hat` for Closed Hat.
+
 With `track` or `slots`, `read knobs` gives one entry per device. The `side_chain` field identifies the source if present. Knob settings look like `{"Threshold":"−30 dB"}`.
 
 `knobs` lists only differences from the defaults or, when `preset` appears, from that preset. The same goes for the lanes in `pattern` of an Arpeggiator: pass them to `set_midi_pattern` after the preset. Knobs with curves appear by name only in `automated`.

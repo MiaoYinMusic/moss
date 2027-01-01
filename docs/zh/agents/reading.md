@@ -115,6 +115,8 @@
 
 没有这样的控件时省略 `automated`。自动化默认开着，关掉时只写 `"automation":false`。
 
+Drums 的 `group` 与 [`add_notes` 和 `set_pad`](editing.md#drums) 用同一套鼓垫名，例如 `hat` 指 Closed Hat。
+
 `read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。
 
 `knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。Arpeggiator 的 `pattern` 也一样，只列不同的行：载入预置后交给 `set_midi_pattern`。有自动化曲线的旋钮只在 `automated` 里列名字。

@@ -1,4 +1,6 @@
 //! Write a phrase in one edit, including chords and drum parts.
+
+use super::drums;
 use super::events::VELOCITY;
 use super::{Act, Action, action};
 use crate::{
@@ -276,16 +278,11 @@ impl Phrase {
         let steps = duration.steps(c.start, bars, project.tempo())?;
         // Each beat is one of the time signature at its place.
         let is_in_beats = duration.0.contains("beat");
-        let kit = matches!(project.instrument(c.sound_from).map(|slot| &slot.device),
-            Some(moss_project_model::Device::Instrument { number, .. })
-                if *number == moss_project_session::Instrument::Drums.number());
+        let built_in = project
+            .instrument(c.sound_from)
+            .is_some_and(|slot| drums::is_built_in(&slot.device));
         for (drum, pattern) in self.drums {
-            let key = drum_key(&drum, kit)?;
-            if kit && moss_project_session::Instrument::drum_pad(key).is_none() {
-                return Err(Problem::new(format!(
-                    "Drums has no {drum} pad. Read strip and use one of its pads."
-                )));
-            }
+            let key = drums::note_key(&drum, built_in)?;
             let mut at = c.start;
             for (i, hit) in pattern.chars().filter(|c| !c.is_whitespace()).enumerate() {
                 if i > 0 {
@@ -315,75 +312,4 @@ impl Phrase {
         }
         Ok(notes.len())
     }
-}
-fn drum_key(name: &str, kit: bool) -> Result<u8, Problem> {
-    // The built-in Low Tom pad is 41. General MIDI calls 45 Low Tom.
-    let name = name.trim().to_lowercase().replace('-', " ");
-    let pad = moss_project_session::PADS
-        .iter()
-        .find(|(_, pad)| pad.eq_ignore_ascii_case(&name))
-        .map(|&(key, _)| key);
-    if kit && let Some(key) = pad {
-        return Ok(key);
-    }
-    // General MIDI percussion, keys 35 through 81, with the shorter spellings.
-    const NAMES: &[&[&str]] = &[
-        &["acoustic bass drum"],
-        &["bass drum 1", "bass drum"],
-        &["side stick", "sidestick"],
-        &["acoustic snare"],
-        &["hand clap", "handclap"],
-        &["electric snare"],
-        &["low floor tom"],
-        &["closed hi hat", "closed hihat", "hat"],
-        &["high floor tom"],
-        &["pedal hi hat", "pedal hihat"],
-        &["low tom"],
-        &["open hi hat", "open hihat"],
-        &["low mid tom"],
-        &["hi mid tom", "high mid tom"],
-        &["crash cymbal 1"],
-        &["high tom"],
-        &["ride cymbal 1"],
-        &["chinese cymbal"],
-        &["ride bell"],
-        &["tambourine"],
-        &["splash cymbal", "splash"],
-        &["cowbell"],
-        &["crash cymbal 2", "crash 2"],
-        &["vibraslap", "vibra slap"],
-        &["ride cymbal 2", "ride 2"],
-        &["hi bongo", "high bongo"],
-        &["low bongo"],
-        &["mute hi conga", "mute high conga"],
-        &["open hi conga", "open high conga"],
-        &["low conga"],
-        &["high timbale", "hi timbale"],
-        &["low timbale"],
-        &["high agogo", "hi agogo"],
-        &["low agogo"],
-        &["cabasa"],
-        &["maracas"],
-        &["short whistle"],
-        &["long whistle"],
-        &["short guiro"],
-        &["long guiro"],
-        &["claves"],
-        &["hi wood block", "high wood block"],
-        &["low wood block"],
-        &["mute cuica"],
-        &["open cuica"],
-        &["mute triangle"],
-        &["open triangle"],
-    ];
-    NAMES
-        .iter()
-        .position(|names| names.contains(&name.as_str()))
-        .map(|i| 35 + i as u8)
-        .or(pad)
-        .ok_or_else(|| {
-            Problem::new(format!(
-                "unknown drum {name}. Try kick, snare, clap, closed hat, open hat, crash or ride"
-            ))
-        })
 }

@@ -188,7 +188,8 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 
 ### Drums
 
-- `set_pad` gives one pad another sound with all its 20 knobs: `{"do":"set_pad","slot":"s1","pad":"Snare","kit":"Long Low"}`. `kit` is a preset. `from` names another pad to take, of that kit or without `kit` of this slot. The kit Studio has each pad as in new Drums. The other pads and the knobs of the whole kit stay.
+- `set_pad` gives one pad another sound with all its 20 knobs: `{"do":"set_pad","slot":"s1","pad":"Snare","kit":"Long Low"}`. `kit` names a factory preset. `from` names another pad to take, of that kit or without `kit` of this slot. The kit Studio has each pad as in new Drums. The other pads and the knobs of the whole kit stay.
+- Use the same pad names in `add_notes.drums`, `set_pad.pad`, `set_pad.from` and the `group` in `read knobs`. For example, `hat` and `Closed Hi-Hat` both name Closed Hat.
 - The reply lists in `knobs` the Sound and what differs from the default. Curves go on and win over the new values, so `automated` lists the knobs of this pad that have one. Use `delete_automation` if they no longer fit.
 - To load a whole kit, give `set_effect` a `preset`.
 - For single knobs use `set_effect`, as in `{"Snare Sound":"Brush","Kick Sweep":"12 st","Room Decay":"0.8 s"}`. The knobs of a pad begin with its name, the eight for the whole kit have none. Changing only Sound keeps the other knobs of the pad.
