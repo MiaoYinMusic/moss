@@ -281,7 +281,7 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let (from, to) = (view.zone.sustain).unwrap_or((view.zone.start, view.zone.end));
     let place = |(frame, usual): (u64, u64)| Note {
         says: Some(seconds(frame, part)),
-        typed: Some(Rc::new(read_seconds)),
+        typed: Some(Rc::new(move |text| read_place(text, part))),
         step: Some(step),
         usual: Some(usual as f64 / FRAMES),
         ..Note::default()
@@ -312,20 +312,27 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     all
 }
 
-/// Very close to the wave one frame has to change what one reads.
+/// Very close to the wave one frame has to change what one reads, and the axis has milliseconds.
 pub(super) fn seconds(frame: u64, part: View) -> String {
-    let digits = if part.span < 0.1 * FRAMES { 6 } else { 3 };
-    let length = format!("{:.digits$}", frame as f64 / FRAMES);
-    t!("{length} s", length)
+    let seconds = frame as f64 / FRAMES;
+    if wave::is_close(part) {
+        let length = format!("{:.2}", seconds * 1000.);
+        return t!("{length} ms", length);
+    }
+    t!("{length} s", length = format!("{seconds:.3}"))
 }
 
-/// "1.35", "1.35 s" or "1350 ms".
-fn read_seconds(text: &str) -> Option<f64> {
+/// "1.35 s", "1350 ms", or a number alone, which means what one reads there.
+pub(super) fn read_place(text: &str, part: View) -> Option<f64> {
     let text = text.trim();
-    let read = |number: &str| number.trim().replace(',', ".").parse::<f64>().ok();
-    let seconds = match text.strip_suffix("ms") {
-        Some(text) => read(text)? / 1000.,
-        None => read(text.trim_end_matches(['s', '秒']))?,
+    let number = text.trim_end_matches(|it: char| it.is_alphabetic());
+    let unit = text[number.len()..].trim();
+    let number = number.trim().replace(',', ".").parse::<f64>().ok()?;
+    let seconds = match unit {
+        "ms" | "毫秒" => number / 1000.,
+        "" if wave::is_close(part) => number / 1000.,
+        "" | "s" | "秒" => number,
+        _ => return None,
     };
     (seconds.is_finite() && seconds >= 0.).then_some(seconds)
 }

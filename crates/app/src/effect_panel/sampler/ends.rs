@@ -14,7 +14,7 @@ use gpui::{KeyDownEvent, canvas};
 use instrument::named;
 use instrument::waveform::View;
 use moss_project_session::SAMPLE_RATE as FRAMES;
-use parts::look::{DIM, Way, free_grip, grip_at, name};
+use parts::look::{DIM, VIOLET, Way, free_grip, grip_at, name};
 use parts::tags::{Name, Side, names};
 
 /// From left to right. They are one stop for Tab, and the arrows go from one to the next.
@@ -66,6 +66,16 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
         let line = div().absolute().left(home.x - px(0.5)).top(top);
         line.w(px(1.)).h(high).bg(rgb(DIM))
     });
+    // Somebody else has it in the hand.
+    let theirs = all.iter().filter(is_seen).filter(|grip| {
+        let is_line = grip.id == BORDER || ENDS.contains(&grip.id);
+        is_line && grip.closed.is_none() && numbers.hand(grip.id).is_some()
+    });
+    let Rows { top, axis, .. } = scene.rows;
+    let theirs = theirs.map(|Grip { home, .. }| {
+        let line = div().absolute().left(home.x - px(0.5)).top(px(top));
+        line.w(px(1.)).h(px(axis - top)).bg(VIOLET)
+    });
     let faces = all.iter().filter(is_seen).map(|grip| {
         let pull = pull(grip, &now, own);
         if let Some((id, n)) = grip.closed {
@@ -114,9 +124,8 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
         div().children(listen).children(first)
     });
     Some(
-        div()
-            .absolute()
-            .inset_0()
+        parts::placed((0., 0., layout.width, layout.height))
+            .children(theirs)
             .children(lines)
             .child(labels)
             .children(of_the_slice)
@@ -151,7 +160,7 @@ fn placed(scene: &Scene, own: &Sounding, numbers: &Parameters, params: &Paramete
                 false => zone.start as f64,
             };
             let closed = (n != slices.chosen).then_some((*id, n));
-            (BORDER, closed, frame, upper, Way::Across)
+            (BORDER, closed, frame, upper, Way::Fine)
         })
     });
     let (open, closed): (Vec<_>, Vec<_>) = borders.partition(|border| border.1.is_none());

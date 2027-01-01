@@ -22,6 +22,7 @@ const FRONT: [u32; 2] = [0x35512f, 0x1b2c1c];
 const LOOP: [u32; 2] = [0x4a7040, 0x2a4426];
 /// Of any surface while the Sampler is off.
 const STILL: [u32; 2] = [0x3b3f41, 0x1e2122];
+const STILL_LOOP: [u32; 2] = [0x53585a, 0x2c3032];
 const LOOP_EDGE: u32 = 0xd0fbaf;
 const LOOP_BAR: u32 = 0x92cd79;
 /// The softer notes, from the first behind the front to the last.
@@ -552,7 +553,9 @@ pub(super) fn bright(
     on: bool,
 ) -> Vec<Shape> {
     let around = outline.around(from, to).and_then(|around| {
-        let surface = shaded(&on_picture(b, &around), b, colors(on, surface));
+        let surface = if on { surface } else { STILL_LOOP };
+        let surface = surface.map(|color| rgb(color).into());
+        let surface = shaded(&on_picture(b, &around), b, surface);
         let edge = section(outline.back.as_ref()?, from, to);
         Some([
             surface,
@@ -649,6 +652,11 @@ impl Fade {
     }
 }
 
+/// Whether the times are so near to each other that one reads them in milliseconds.
+pub(super) fn is_close(part: View) -> bool {
+    part.span < 0.1 * FRAMES
+}
+
 /// The places of the times on the axis, and what stands there.
 fn ticks(part: View) -> Vec<(f32, String)> {
     let seconds = part.span / FRAMES;
@@ -659,7 +667,7 @@ fn ticks(part: View) -> Vec<(f32, String)> {
     let first = (part.first / FRAMES / step).ceil() as i64;
     let last = ((part.first + part.span) / FRAMES / step + 1e-6).floor() as i64;
     let says = |time: f64| {
-        if step < 0.01 {
+        if is_close(part) {
             let places = -(step * 1000.).log10().floor().min(0.) as usize;
             let length = format!("{:.*}", places.max(1), time * 1000.);
             return t!("{length} ms", length);

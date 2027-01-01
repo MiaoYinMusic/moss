@@ -372,6 +372,50 @@ fn a_number_beyond_the_file_comes_back_to_its_end(cx: &mut TestAppContext) {
     assert_eq!(stand.own_value(START, cx), now.start as f64 / FRAMES);
 }
 
+/// A place reads as the times on the axis do, and a number alone means the same.
+#[test]
+fn a_place_is_typed_as_it_is_read() {
+    use controls::{read_place, seconds};
+    let of = |span: f64| {
+        let mut part = instrument::waveform::View::whole(201_600);
+        (part.first, part.span) = (171_000., span);
+        part
+    };
+    let (far, close) = (of(20_000.), of(300.));
+    assert_eq!(seconds(172_801, far), "3.600 s");
+    assert_eq!(seconds(172_801, close), "3600.02 ms");
+    for part in [far, close] {
+        assert_eq!(read_place("3600 ms", part), Some(3.6));
+        assert_eq!(read_place("3,6 s", part), Some(3.6));
+        assert_eq!(read_place(" 3.6秒", part), Some(3.6));
+        for wrong in ["", "here", "-1", "3 st", "NaN", "inf"] {
+            assert_eq!(read_place(wrong, part), None, "{wrong}");
+        }
+        let said = seconds(172_801, part);
+        let typed = read_place(said.split(' ').next().unwrap(), part).unwrap();
+        assert!((typed * FRAMES - 172_801.).abs() < 24., "{said}");
+    }
+}
+
+/// Each says where it is, beside it and in one row with the others.
+#[gpui::test]
+fn the_ends_say_their_names(cx: &mut TestAppContext) {
+    for layout in [LARGE, LOW] {
+        let (mut stand, cx) = Stand::new(cx, layout);
+        stand.change(cx, |data| data.zones[1].zone = zone(&data.zones[1]));
+        for id in [START, LOOP_START, LOOP_END, END] {
+            let grip = grip(cx, id);
+            let name = place(cx, format!("name-{id}")).unwrap_or_else(|| panic!("{id}"));
+            assert!(name.size.width > px(60.), "{id}: {name:?}");
+            let way = (grip.x - name.left())
+                .abs()
+                .min((grip.x - name.right()).abs());
+            assert!(way < px(24.), "{id}: {name:?} at {grip:?}");
+            assert!((grip.y - name.center().y).abs() < px(14.), "{id}");
+        }
+    }
+}
+
 #[gpui::test]
 fn grips_make_room_for_each_other(cx: &mut TestAppContext) {
     let (mut stand, cx) = stand(cx);

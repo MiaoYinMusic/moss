@@ -31,7 +31,7 @@ pub(super) fn sound(length: f64, wave: impl Fn(f64, f64) -> f64) -> Sound {
 /// A few voices that swell.
 static CHOIR: LazyLock<Sound> = LazyLock::new(|| {
     sound(4.2, |t, noise| {
-        let p = 130. * t + 0.09 * (4.7 * t).sin();
+        let p = TAU * 130. * t + 0.09 * (4.7 * t).sin();
         let swell = (1. - (-5. * t).exp()) * (1. - (-8. * (4.2 - t)).exp());
         let voices = p.sin()
             + 0.37 * (2. * p + 0.12 * t.sin()).sin()
@@ -39,9 +39,9 @@ static CHOIR: LazyLock<Sound> = LazyLock::new(|| {
             + 0.24 * (4. * p + 0.7).sin()
             + 0.12 * noise;
         let slow = 0.61
-            + 0.2 * (0.69 * t - 0.21).sin()
-            + 0.14 * (1.48 * t + 0.7).sin()
-            + 0.05 * (4. * t).sin();
+            + 0.2 * (0.69 * TAU * t - 0.21).sin()
+            + 0.14 * (1.48 * TAU * t + 0.7).sin()
+            + 0.05 * (4. * TAU * t).sin();
         swell * voices * slow
     })
 });
@@ -173,4 +173,21 @@ pub(super) fn open(chosen: u128) -> Open {
         chosen: Some(chosen),
         ..Open::default()
     }
+}
+
+/// Ten minutes of sound with a loop of nine, such as a whole performance.
+#[cfg(feature = "offscreen")]
+pub(super) fn minutes(data: &mut PanelData) {
+    static LONG: LazyLock<Sound> = LazyLock::new(|| {
+        sound(600., |t, noise| {
+            let swell = 0.55 + 0.45 * (0.7 * t).sin();
+            swell * (0.6 * (TAU * 110. * t).sin() + 0.2 * noise)
+        })
+    });
+    samples(data);
+    let mut view = recording(2, "Long Take", 600.).with(&LONG);
+    view.zone.sustain = Some((SECOND * 30, SECOND * 570));
+    view.zone.crossfade = SECOND / 2;
+    view.release = Some(true);
+    data.zones[1] = view;
 }

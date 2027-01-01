@@ -84,15 +84,27 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-sampler-small-slice", small(SLICED)),
     (
         "effect-sampler-slice-beats",
-        large(|panels, data, cx| tight_break(panels, data, 5, 1, cx)),
+        large(|panels, data, cx| tight_break(panels, data, 3, 1, cx)),
     ),
     (
         "effect-sampler-slice-equal",
-        large(|panels, data, cx| tight_break(panels, data, 5, 2, cx)),
+        large(|panels, data, cx| tight_break(panels, data, 3, 2, cx)),
     ),
     (
         "effect-sampler-slice-hand",
-        large(|panels, data, cx| tight_break(panels, data, 5, 3, cx)),
+        large(|panels, data, cx| {
+            tight_break(panels, data, 3, 3, cx);
+            let panel = panels.get(1).expect("the window").panel.clone();
+            panel.update(cx, |panel, cx| {
+                let keys = [(3, 40), (4, 39)];
+                for (n, key) in keys {
+                    let zone = &mut panel.data.zones[n].zone;
+                    (zone.root, zone.keys) = (key, (key, key));
+                }
+                panel.selection.learn = Some(panel.data.zones[2].id);
+                panel.sync_numbers(cx);
+            });
+        }),
     ),
     (
         "effect-sampler-slice-presets",

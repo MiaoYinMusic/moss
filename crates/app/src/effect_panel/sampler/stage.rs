@@ -195,8 +195,8 @@ fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Cont
         .map(|row| match WAYS[numbers.value(CUT_BY) as usize] {
             Way::Hits => row.child(wide(100., sensitivity(numbers))),
             Way::Beats => row
-                .child(wide(58., choice(numbers, DIVISION)))
-                .child(wide(118., datum(numbers, TEMPO))),
+                .child(wide(54., choice(numbers, DIVISION)))
+                .child(wide(108., datum(numbers, TEMPO))),
             Way::Equal => row.child(wide(72., datum(numbers, PARTS))),
             Way::Manual => row.child(small(t!("Click the wave to split"))),
         });
@@ -205,18 +205,23 @@ fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Cont
     let count = count.text_color(rgb(DIM)).child(says.clone());
     let count = count.debug_selector(|| "slices".into()).id("slices");
     let cut = row().flex_1().min_w_0().child(small(t!("Cut By")));
-    let cut = cut.child(wide(88., choice(numbers, CUT_BY))).child(tool);
+    let long = match WAYS[numbers.value(CUT_BY) as usize] {
+        Way::Hits => 88.,
+        Way::Manual => 80.,
+        Way::Beats | Way::Equal => 68.,
+    };
+    let cut = cut.child(wide(long, choice(numbers, CUT_BY))).child(tool);
     let cut = cut.child(count.tooltip(widgets::tip(says)));
     if panel.is_browsing() {
         return parts::placed((23., top, 423., 24.)).flex().child(cut);
     }
     let keys = row()
         .flex_none()
-        .child(wide(78., datum(numbers, FIRST_KEY)));
+        .child(wide(84., datum(numbers, FIRST_KEY)));
     let keys = keys.child(look::tabs_to_choose(numbers, ORDER, 3));
-    let keys = keys.child(wide(58., datum(numbers, SLICE_KEY)));
-    let keys = keys.child(wide(80., learn(panel, view, cx)));
-    let line = parts::placed((23., top, 854., 24.)).flex().gap(px(12.));
+    let keys = keys.child(wide(62., datum(numbers, SLICE_KEY)));
+    let keys = keys.child(wide(76., learn(panel, view, cx)));
+    let line = parts::placed((23., top, 854., 24.)).flex().gap(px(8.));
     line.child(cut)
         .child(keys)
         .child(ends(panel, view, None, cx))
