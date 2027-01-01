@@ -574,6 +574,38 @@ fn a_synth_hides_both_the_sampler_and_the_lane_preview(cx: &mut TestAppContext) 
     assert_eq!(r.project(|p| p.clips().len()), 1);
 }
 
+/// The drop would be refused, because nothing here can render it.
+#[gpui::test]
+fn a_region_whose_file_is_missing_is_not_offered_to_the_sampler(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let track = e.project().tracks_in_order()[0].id;
+            let recording = moss_project_model::NewRecording {
+                file: FileHash([9; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 24 * Q, 0, "Voice")
+        })
+        .unwrap()
+    });
+    r.tick();
+    open_panel(&mut r, Instrument::Sampler);
+    let panels = r.shell(|s| s.effects.panels.clone());
+    let mut from = r.at(26 * Q, 0);
+    from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
+    r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
+    r.frames();
+    assert!(r.is_shown("landing"));
+    panels.read_with(r.cx, |p, cx| {
+        let preview = p.preview(cx).unwrap();
+        assert_eq!((preview.name.as_str(), preview.invalid), ("Voice", true));
+    });
+}
+
 #[gpui::test]
 fn dragging_an_imported_region_shows_the_same_sampler_overlay(cx: &mut TestAppContext) {
     let mut r = project(cx);
