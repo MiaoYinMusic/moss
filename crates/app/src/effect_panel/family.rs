@@ -43,6 +43,8 @@ mod strike_tests;
 pub(super) mod tests;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod transposer;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod velocity;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

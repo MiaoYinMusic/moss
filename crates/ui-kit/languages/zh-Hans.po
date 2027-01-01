@@ -2440,6 +2440,9 @@ msgstr "旧唱片箱"
 msgid "Dynamics"
 msgstr "动态"
 
+msgid "Dynamics is 0 %"
+msgstr "动态为 0 %"
+
 msgid "EQ"
 msgstr "均衡器"
 
@@ -2652,6 +2655,9 @@ msgstr "加入了服务器的人都能打开这个项目。"
 
 msgid "Example"
 msgstr "示例"
+
+msgid "Example input and output velocities"
+msgstr "示例的输入和输出力度"
 
 msgid "Exit"
 msgstr "退出"
@@ -2877,6 +2883,9 @@ msgstr "固定音高"
 
 msgid "Fixed at 0 uses Scale. Key Track pivots at C3."
 msgstr "“固定”为 0 时使用“缩放”。“按键跟踪”以 C3 为中心。"
+
+msgid "Fixed replaces it"
+msgstr "已由固定力度替代"
 
 msgid "Flamenco and metal lines. Set Root"
 msgstr "弗拉门戈和金属乐的旋律。请设定“根音”"
@@ -4024,6 +4033,9 @@ msgstr "青柠色"
 msgctxt "search"
 msgid "Limiter"
 msgstr "限制器 限幅器 压限"
+
+msgid "Limits"
+msgstr "限制"
 
 msgid "Line after Point {n}"
 msgstr "第 {n} 个点之后的线"
@@ -7214,6 +7226,9 @@ msgstr "音阶量化"
 msgid "Scale Steps"
 msgstr "音级"
 
+msgid "Scale is 0 %"
+msgstr "缩放为 0 %"
+
 msgid "Scan Again"
 msgstr "重新扫描"
 
@@ -10120,6 +10135,9 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
+
+msgid "Works when Dynamics is not 100 %"
+msgstr "动态不为 100 % 时生效"
 
 msgid "Works with Dual"
 msgstr "开启双时间时生效"
