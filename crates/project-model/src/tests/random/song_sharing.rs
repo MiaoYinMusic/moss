@@ -1,8 +1,7 @@
 //! Keep one song through edits, network partitions, a restart and a whole undo stack.
 
 use super::*;
-use crate::project::value::Birth;
-use crate::{DragMode, FadeType, Field, MidiEffect, ObjectId, PitchNote, Placement, Value, Zone};
+use crate::{DragMode, FadeType, Field, MidiEffect, PitchNote, Zone};
 use std::fs;
 
 fn instrument(e: &mut Editor, number: u16) -> Result<TrackId, EditError> {
@@ -273,7 +272,7 @@ impl Session {
     }
 }
 
-fn explained(error: EditError) {
+pub(super) fn explained(error: EditError) {
     assert!(!matches!(error, EditError::Disk(_)), "{error}");
     match &error {
         EditError::UndoBlocked {
@@ -296,82 +295,6 @@ fn explained(error: EditError) {
         _ => {}
     }
     assert!(!error.to_string().trim().is_empty(), "{error:?}");
-}
-
-/// Whether somebody sees or hears it. A track takes its regions along without a word about them.
-fn is_in_song(e: &Editor, id: ObjectId) -> bool {
-    let record = e.document().record(id);
-    let is_clip = e.birth(id) == Some(&Birth::Clip);
-    record.is_some_and(|it| !it.is_deleted())
-        && (!is_clip || e.project().clip(ClipId(id)).is_some())
-}
-
-/// Undoes all that this person has done. What somebody else has written last stays as it is.
-///
-/// Only what comes back into the song with this can be at another time: it is where its section
-/// is now, see “Undo and history” in docs/en/development/project-model.md. Whether that is the
-/// right place, other tests ask, such as `what_comes_back_is_in_its_section_also_with_a_whole_track`.
-fn undo_all(e: &mut Editor) {
-    let before = e.document().clone();
-    let objects = before.objects().map(|(id, _)| id);
-    let away: HashSet<_> = objects.filter(|id| !is_in_song(e, *id)).collect();
-    let others: HashSet<_> = e
-        .history()
-        .iter()
-        .filter(|step| {
-            (step.author.person != e.me() || step.author.agent.is_some())
-                && matches!(
-                    step.kind,
-                    ChangeKind::Edit | ChangeKind::Mixer | ChangeKind::Plugin
-                )
-        })
-        .map(|step| step.id)
-        .collect();
-    loop {
-        match e.undo(UndoScope::Everything) {
-            Ok(_) => {}
-            Err(EditError::NothingToUndo) => break,
-            Err(err @ EditError::UndoBlocked { .. }) => {
-                explained(err);
-                e.skip_undo(UndoScope::Everything);
-            }
-            Err(err) => panic!("{err}"),
-        }
-    }
-    let after = e.document();
-    let place = |document: &crate::Document, id| match document.value(id, Field::PLACEMENT) {
-        Value::Placement(place) => Some(*place),
-        _ => None,
-    };
-    for (object, record) in before.objects() {
-        let has_come_back = away.contains(&object) && is_in_song(e, object);
-        for (field, entry) in record.entries() {
-            let now = after.value(object, field);
-            if !others.contains(&entry.stamp) || *now == entry.value {
-                continue;
-            }
-            let has_only_moved = match (&entry.value, now) {
-                (Value::Placement(old), Value::Placement(new)) => {
-                    Placement { at: new.at, ..*old } == *new
-                }
-                // The end of its loop goes along with a region, but not if this person had put
-                // the region there and takes that back, too.
-                (Value::Loop(Loop::Until(old)), Value::Loop(Loop::Until(new))) => {
-                    let at = [&before, after].map(|it| place(it, object).unwrap().at);
-                    let placed = before.entry(object, Field::PLACEMENT);
-                    let is_mine = placed.is_some_and(|entry| !others.contains(&entry.stamp));
-                    is_mine || new - old == at[1] - at[0]
-                }
-                (_, Value::Integer(_)) => field == Field::START,
-                _ => false,
-            };
-            assert!(
-                has_come_back && has_only_moved,
-                "{object:?} {field:?}: {:?} is {now:?}",
-                entry.value
-            );
-        }
-    }
 }
 
 fn song(seed: u64, steps: usize, settles: bool) {
@@ -439,7 +362,7 @@ fn song(seed: u64, steps: usize, settles: bool) {
         assert_eq!(e.undo_label(UndoScope::Everything), Some(NAMES[i]));
     }
     let who = s.below(3);
-    undo_all(&mut s.editors[who]);
+    whole_undo::undo_all(&mut s.editors[who]);
     s.exchange(settles);
     s.restart();
     for (i, id) in markers.iter().enumerate() {
@@ -459,11 +382,17 @@ fn three_copies_of_a_song() {
     song(42, 2_000, false);
 }
 
-/// Two seeds of the first 1,500 are known to fail:
-/// * 57 while the changes only meet: after a Go Back that crosses a move of sections, the undo
-///   of an older new section moves what is in the song, too. It stays in its section.
-/// * 884 as in a session, before any undo of this test: two have cut the same region, and what
-///   conflicts/split_regions.rs then does to the parts leaves one without a place.
+/// These of the first 1,500 seeds are known to fail. As in a session:
+/// * 884: two have cut the same recording and one has trimmed its half, which then has no place
+///   any more, because `go_along` in conflicts/split_regions.rs copies an empty one.
+/// * 625: a split that has to number all sections again counts as a move of them, so what comes
+///   back follows the wrong half.
+/// * 1360: a section has come back with the undo of its second removal, and automation that
+///   comes back does not follow.
+///
+/// While the changes only meet: 33, 57, 288, 309, 700, 805, 843, 1046, 1097, 1215, 1314 and 1372.
+/// In 57 the undo of an older new section also moves what is in the song, into other sections.
+/// The others have not been traced.
 #[test]
 #[ignore = "long random sessions; set MOSS_SONG_SEED and MOSS_SEEDS to replay a range"]
 fn long_songs() {
