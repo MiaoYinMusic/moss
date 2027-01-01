@@ -129,16 +129,22 @@ pub(super) fn below(points: &[Pos], ground: Pixels, color: impl Into<Background>
 
 /// The same in two colors, that at the top of `b` and that at its ground. However high the line
 /// goes, each height of `b` keeps its color, so pictures beside each other have no seam.
-pub(super) fn shaded_below(points: &[Pos], b: Rect, [top, ground]: [Hsla; 2]) -> Option<Shape> {
+pub(super) fn shaded_below(points: &[Pos], b: Rect, colors: [Hsla; 2]) -> Option<Shape> {
     let (first, last) = (points.first()?, points.last()?);
+    let ends = [first, last].map(|end| point(end.x, b.bottom()));
+    shaded(&[&ends[..1], points, &ends[1..]].concat(), b, colors)
+}
+
+/// The surface inside of these points in the same colors.
+pub(super) fn shaded(points: &[Pos], b: Rect, [top, ground]: [Hsla; 2]) -> Option<Shape> {
+    let (first, rest) = points.split_first()?;
     let mut path = PathBuilder::fill();
     // GPUI spreads the colors over the bounds of the path. This line has no surface.
     path.move_to(b.origin);
     path.line_to(b.bottom_left());
     path.close();
-    path.move_to(point(first.x, b.bottom()));
-    points.iter().for_each(|point| path.line_to(*point));
-    path.line_to(point(last.x, b.bottom()));
+    path.move_to(*first);
+    rest.iter().for_each(|point| path.line_to(*point));
     path.close();
     let colors = gpui::linear_gradient(
         180.,

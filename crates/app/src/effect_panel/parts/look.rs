@@ -195,6 +195,7 @@ fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
 pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -> Name {
     Name {
         at,
+        ids: ids.to_vec(),
         says: (ids.iter())
             .map(|&id| (params.name(id).to_owned(), params.says(id)))
             .collect(),
@@ -249,6 +250,13 @@ pub(in crate::effect_panel) fn grip_at(params: &Parameters, at: Pos, way: Way, p
         pull,
         (at.x - px(12.), at.y - px(12.), px(24.), px(24.)),
     )
+}
+
+/// The same face, 24 points wide, for something whose number is another one until a hand takes it,
+/// such as the border of a slice that is not open.
+pub(in crate::effect_panel) fn free_grip(way: Way) -> Div {
+    let face = grip_face(way, grip_color(false, false, false), false);
+    face.cursor(way.cursor()).group("picture-grip")
 }
 
 /// The same for a line in a picture that is so long and begins at `start`. One can pull all of it,
@@ -924,6 +932,13 @@ pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
     tabs_of(params, id, 4., |_| None, |button| button.flex_1())
 }
 
+/// The same, each as wide as its word. Nobody can choose those from `count` on, and one sees them
+/// only while they are chosen, such as Custom.
+pub(in crate::effect_panel) fn tabs_to_choose(params: &Parameters, id: u16, count: usize) -> Div {
+    let size = |button: Div| button.flex_none().px(px(9.));
+    some_tabs_of(params, id, count, 4., |_| None, size)
+}
+
 /// The same with a sign in the place of a name, such as the curve of a filter. The pointer and a
 /// reader learn the name.
 pub(in crate::effect_panel) fn sign_tabs(
@@ -952,6 +967,17 @@ fn tabs_of(
     sign: impl Fn(usize) -> Option<Icon>,
     size: impl Fn(Div) -> Div,
 ) -> Div {
+    some_tabs_of(params, id, usize::MAX, gap, sign, size)
+}
+
+fn some_tabs_of(
+    params: &Parameters,
+    id: u16,
+    count: usize,
+    gap: f32,
+    sign: impl Fn(usize) -> Option<Icon>,
+    size: impl Fn(Div) -> Div,
+) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
         .relative()
@@ -960,7 +986,7 @@ fn tabs_of(
         .children(params.place(id));
     let item = Cell::new(0);
     params
-        .each_item(frame, id, |label, is_lit| {
+        .each_item_of(frame, id, count, |label, is_lit| {
             let dot = automation(params, id, true).filter(|_| is_lit);
             let face = size(button(is_lit, quiet));
             let face = match sign(item.replace(item.get() + 1)) {
