@@ -4,12 +4,12 @@
 use super::controls::{NEUTRAL, values};
 use super::live::Sounding;
 use super::*;
-use crate::piano_roll::key_name;
 use family::own::Turned;
 use instrument::waveform::slices::{Cut, Piece, Settings, Way, cut_at};
 use moss_effects::{Kind, Unit};
 use moss_project_model::{FileHash, MIN_SLICE, SliceEdit, SliceMapping, slice_mapping, slice_set};
 use moss_project_session::{SAMPLE_RATE as FRAMES, SliceBy};
+use parts::notes::key_name;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
