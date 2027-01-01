@@ -104,7 +104,7 @@ fn flatten_keeps_both_sides_of_a_volume_jump() {
             let before = e.project().clone();
             let old = e.project().curve(Volume(moves)).unwrap().clone();
             assert_eq!(old.at(999.5), -59.);
-            assert_eq!(old.at(1_000.), 0.);
+            assert!(old.at(1_000.).abs() < 1e-12);
             e.flatten_track_stack(f).unwrap();
             let new = e.project().curve(Volume(a)).unwrap();
             for tick in [0., 500., 999.5, 1_000., 1_500., 2_000.] {

@@ -554,7 +554,7 @@ fn an_effect_of_somebody_else_behind_an_instrument_works_on_its_file() {
     assert!(jobs(&band.editors[1]).is_empty());
 }
 
-fn effects_behind_notes() -> (Band, TrackId, ClipId, SlotId, NewVersion) {
+fn effects_behind_notes() -> (Band, TrackId, ClipId, NewVersion) {
     let mut band = Band::new(3);
     let anna = &mut band.editors[0];
     let track = anna.synth_track("Serum");
@@ -574,7 +574,7 @@ fn effects_behind_notes() -> (Band, TrackId, ClipId, SlotId, NewVersion) {
         length: note_job.length,
     };
     band.sync_all();
-    let comp = band.editors[1]
+    band.editors[1]
         .add_slot(track, plugin("Comp", false), None, None)
         .unwrap();
     band.sync_all();
@@ -582,12 +582,12 @@ fn effects_behind_notes() -> (Band, TrackId, ClipId, SlotId, NewVersion) {
         .add_slot(track, plugin("Tape", false), None, None)
         .unwrap();
     band.sync_all();
-    (band, track, clip, comp, version)
+    (band, track, clip, version)
 }
 
 #[test]
 fn a_new_file_of_the_same_notes_goes_through_each_effect_owner_once() {
-    let (mut band, track, clip, _, mut version) = effects_behind_notes();
+    let (mut band, track, clip, mut version) = effects_behind_notes();
     let first = band.editors[0].publish_version(version.clone()).unwrap();
     band.sync_all();
     let first_job = jobs(&band.editors[1]).remove(0);
@@ -655,7 +655,7 @@ fn a_new_file_of_the_same_notes_goes_through_each_effect_owner_once() {
 
 #[test]
 fn a_pinned_region_does_not_hide_an_overlapping_alias_that_follows_the_latest_version() {
-    let (mut band, track, clip, _, mut version) = effects_behind_notes();
+    let (mut band, track, clip, mut version) = effects_behind_notes();
     band.editors[0].publish_version(version.clone()).unwrap();
     band.sync_all();
     assert_eq!(print(&mut band.editors[1], 100), 1);
@@ -688,7 +688,7 @@ fn a_pinned_region_does_not_hide_an_overlapping_alias_that_follows_the_latest_ve
 
 #[test]
 fn a_print_from_an_older_input_still_needs_the_replaced_notes() {
-    let (mut band, track, clip, _, mut version) = effects_behind_notes();
+    let (mut band, track, clip, mut version) = effects_behind_notes();
     band.editors[0].publish_version(version.clone()).unwrap();
     band.sync_all();
     assert_eq!(print(&mut band.editors[1], 100), 1);
@@ -735,16 +735,18 @@ fn a_print_from_an_older_input_still_needs_the_replaced_notes() {
 
 #[test]
 fn a_later_effect_waits_if_a_compatible_print_used_the_replaced_notes_file() {
-    let (mut band, _, _, comp, mut version) = effects_behind_notes();
+    let (mut band, track, _, mut version) = effects_behind_notes();
     band.editors[0].publish_version(version.clone()).unwrap();
     band.sync_all();
     let ben = &mut band.editors[1];
-    let end = 2 * BAR;
-    ben.add_points(
-        Automated::Parameter(comp, 1),
-        &[(end, 0.), (end + BEAT, 1.)],
-    )
-    .unwrap();
+    let reverb = Device::BuiltIn(BuiltIn {
+        effect: 3,
+        name: "Reverb".into(),
+    });
+    let slot = ben.add_slot(track, reverb, Some(0), None).unwrap();
+    let end = ben.project().passages(track)[0].end;
+    ben.add_points(Automated::Knob(slot, 11), &[(end, 0.), (end + BEAT, 1.)])
+        .unwrap();
     let first_job = jobs(ben).remove(0);
     let old = ben.project().print_of_0_2_13(&first_job);
     assert_eq!(old.key.recipe, first_job.key.recipe);
@@ -918,11 +920,12 @@ fn a_wave_synth_is_printed_in_each_place() {
             let is_moving = number == 3;
             let [first, copy] = recipes(&e);
             assert_eq!(first != copy, is_moving, "{what}");
-            // Its frame in the song is another one.
+            // The first side-chain tail hears the new tempo, and the Wave Synth's copy starts
+            // on a different frame of the song.
             e.add_points(Automated::Tempo, &[(BAR, 90.), (2 * BAR, 120.)])
                 .unwrap();
-            let [still, later] = recipes(&e);
-            assert_eq!(still, first, "{what}");
+            let [first_after, later] = recipes(&e);
+            assert_eq!(first_after != first, steers, "{what}");
             assert_eq!(later != copy, is_moving, "{what}");
         }
     }

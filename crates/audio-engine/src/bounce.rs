@@ -487,7 +487,12 @@ mod tests {
     fn a_bounce_that_is_cancelled_gives_all_devices_back() {
         let whole = eight_tracks(0, None, go_on).unwrap().samples;
         for helpers in [0, 3] {
-            let cancelled = eight_tracks(helpers, None, |done| done < 0.5).unwrap();
+            let mut blocks = 0;
+            let cancelled = eight_tracks(helpers, None, |_| {
+                blocks += 1;
+                blocks < 5
+            })
+            .unwrap();
             assert!(cancelled.is_cancelled);
             assert_eq!(cancelled.processors.len(), 3 * 8);
             let samples = cancelled.samples;

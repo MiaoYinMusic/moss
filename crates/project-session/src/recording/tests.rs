@@ -995,6 +995,9 @@ fn another_output_of_the_same_buffer_size_leaves_the_input_open() {
 #[test]
 fn the_buffer_size_waits_for_the_end_of_a_recording() {
     let (mut rig, track, mut microphone) = singer();
+    let mut preferences = rig.preferences().clone();
+    preferences.count_in_bars = 0;
+    rig.set_preferences(preferences).unwrap();
     let before = rig.preferences().buffer_frames;
     rig.record().unwrap();
     sing(&mut rig, &mut microphone, BAR_TIME);
