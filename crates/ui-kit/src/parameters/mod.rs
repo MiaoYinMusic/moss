@@ -397,6 +397,9 @@ impl Parameters {
                     }
                 }
                 self.turn(turns, false, cx);
+            } else if d.key.is_some() && delta != Pos::default() {
+                // A grip can move between steps without turning its number.
+                cx.notify();
             }
         }
         self.drag = Some(d);
@@ -438,6 +441,12 @@ impl Parameters {
     /// Whether a hand is on a grip in a picture, and not on a knob.
     pub fn pulls(&self) -> bool {
         self.drag.as_ref().is_some_and(|drag| drag.key.is_some())
+    }
+
+    /// How far this grip has travelled, including fine movement between steps.
+    pub fn grip_travel(&self, key: &str) -> Option<Pos> {
+        let drag = self.drag.as_ref()?;
+        (drag.key.as_deref() == Some(key)).then_some(drag.distance)
     }
 
     /// Somebody else has taken away what a hand turns. Nothing more comes of it.
