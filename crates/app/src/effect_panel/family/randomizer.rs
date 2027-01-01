@@ -150,6 +150,9 @@ impl Dice {
 struct Randomizer {
     dice: Option<Dice>,
     bpm: f64,
+    /// How late a note can be now, and how late it could be when a hand took a grip.
+    latest: i32,
+    latest_at_press: Option<i32>,
     #[cfg(test)]
     answers: usize,
 }
@@ -183,6 +186,10 @@ fn time_scale(extent: i32, bpm: f64) -> f32 {
 }
 
 impl Alive for Randomizer {
+    fn holding(&mut self, grip: Option<u16>, _: bool) {
+        self.latest_at_press = grip.map(|_| self.latest_at_press.unwrap_or(self.latest));
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let chain = news
             .ask
@@ -199,6 +206,7 @@ impl Alive for Randomizer {
             });
             self.dice = Some(dice);
         }
+        self.latest = extent(news.heard);
         let bpm = tempo(news.song.bpm);
         let tempo_changed = std::mem::replace(&mut self.bpm, bpm) != bpm;
         let changed = changed || tempo_changed;
@@ -252,6 +260,8 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let mut notes: BTreeMap<_, _> = [TIMING, DELAY]
         .map(|id| (id, ticks_note(f64::from(number(shown.values, id)), bpm)))
         .into();
+    let pitch = number(shown.values, PITCH);
+    notes.entry(PITCH).or_default().says = Some(t!("{value} st", value = pitch));
     let chance = number(shown.heard, CHANCE);
     let has_variation = [PITCH, VELOCITY, DELAY, TIMING, TOUCH]
         .into_iter()

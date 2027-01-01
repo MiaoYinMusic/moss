@@ -88,7 +88,7 @@ fn show(
     Bench::show(EFFECT, panels, data, numbers, cx);
 }
 
-fn widest(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
     let slot = data.slot;
     let wide = [
         (TIMING, 60.),
@@ -102,8 +102,9 @@ fn widest(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
         (LOW, 12.),
         (HIGH, 127.),
     ];
-    show(panels, data, ("String Section", &wide), cx);
-    let mut data = panels.get(slot).unwrap().panel.read(cx).data.clone();
-    data.track = t!("Upper keys and quiet notes of the chamber ensemble").into();
+    let bench = Bench::new(EFFECT, &wide);
+    data.track = "Upper keys and quiet notes of the chamber ensemble".into();
+    data.values.clone_from(&bench.values);
     panels.set_data(vec![data], cx);
+    panels.hear(slot, &bench.news(), cx);
 }

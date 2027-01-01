@@ -440,3 +440,25 @@ fn a_grip_stands_at_what_is_set_while_a_curve_plays_something_else(cx: &mut Test
         assert_eq!((x, y.round()), (382., (162. - 59. * 40. / 52_f32).round()));
     });
 }
+
+#[gpui::test]
+fn the_cross_stays_at_the_press_while_a_curve_plays_a_delay(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(TIMING, 0.), (TOUCH, 0.), (DELAY, 480.)]);
+    let mut set = desk.bench.values.clone();
+    set.insert(DELAY, 0.);
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.set_values(7, &set, cx);
+        panels.hear(7, &desk.bench.news(), cx);
+    });
+    desk.rest();
+    let place = |desk: &mut Desk<'_>| desk.cx.debug_bounds("human-velocity").unwrap();
+    let cross = |desk: &mut Desk<'_>| desk.with_shown(|_, shown| Field::shown(shown).x(0.));
+    let (before, hand) = (cross(&mut desk), place(&mut desk).center());
+    desk.cx
+        .simulate_mouse_down(hand, gpui::MouseButton::Left, gpui::Modifiers::none());
+    desk.hear();
+    assert_eq!(cross(&mut desk), before);
+    desk.cx
+        .simulate_mouse_up(hand, gpui::MouseButton::Left, gpui::Modifiers::none());
+}
