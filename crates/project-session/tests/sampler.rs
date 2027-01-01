@@ -371,10 +371,15 @@ fn files_take_turns_or_replace_a_sample_in_one_step() {
     let set = Zone {
         keys: (50, 70),
         gain_db: -3.,
+        pan: 0.25,
+        reverse: true,
         sustain: Some((1_000, 20_000)),
         ..zones(&rig, slot)[0].1
     };
     rig.change_zone(first, set).unwrap();
+    rig.set_loop(first, LoopWay::Both, Some(false)).unwrap();
+    let before = rig.project().sound(first).unwrap();
+    assert_eq!((before.bounce, before.release), (true, Some(false)));
 
     let files = FileImport::start_samples(&rig, paths[1..].to_vec());
     finish_samples(&mut rig, files, SampleUse::Turns(first)).unwrap();
@@ -406,8 +411,9 @@ fn files_take_turns_or_replace_a_sample_in_one_step() {
         ..set
     };
     assert_eq!(now.zone, wanted);
+    assert_eq!((now.bounce, now.release), (false, Some(true)));
     rig.undo(UndoScope::Edits).unwrap();
-    assert_eq!(names(&rig)[0].1.zone, set);
+    assert_eq!(names(&rig)[0], all[0]);
 
     // Somebody has removed it meanwhile.
     let files = FileImport::start_samples(&rig, paths[1..].to_vec());

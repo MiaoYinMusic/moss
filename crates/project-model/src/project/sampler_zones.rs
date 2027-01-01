@@ -392,8 +392,15 @@ impl Editor {
     }
     /// The zone plays another file now, as `zone` says, and has the name of that.
     pub fn replace_sample(&mut self, id: ZoneId, zone: Zone, name: &str) -> Result<(), EditError> {
+        let old = self.project().sound(id).ok_or(GONE)?;
         self.group("Replace Sample", |e| {
             e.change_zone(id, zone)?;
+            if old.bounce {
+                e.set_loop_bounce(id, false)?;
+            }
+            if old.release == Some(false) {
+                e.set_loop_release(id, true)?;
+            }
             e.write_zone(id, "Replace Sample", Field::NAME, name.into())
         })
     }
