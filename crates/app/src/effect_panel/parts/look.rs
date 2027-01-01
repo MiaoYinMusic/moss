@@ -580,14 +580,26 @@ pub(in crate::effect_panel) fn named_knob_row(
     on: bool,
     slots: impl IntoIterator<Item: Into<Slot>>,
 ) -> Stateful<Div> {
+    knob_row_behind(80., frame, name, params, on, slots)
+}
+
+/// The same with a short name in so many points, where five knobs need the room.
+pub(in crate::effect_panel) fn knob_row_behind(
+    wide: f32,
+    frame: Frame,
+    name: Text,
+    params: &Parameters,
+    on: bool,
+    slots: impl IntoIterator<Item: Into<Slot>>,
+) -> Stateful<Div> {
     let lead = centered()
         .relative()
-        .w(px(80.))
+        .w(px(wide))
         .h_full()
         .flex_none()
         .px(px(8.))
         .child(heading(name.look_up()).min_w_0().truncate())
-        .child(line_before().left(px(79.)));
+        .child(line_before().left(px(wide - 1.)));
     lit_card(frame, name)
         .flex()
         .child(lead)
@@ -748,7 +760,6 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
 
 /// The same for a choice that is no parameter, such as the scale of a picture. `choose` gets the
 /// number of the item. `also` stands dim behind the chosen name, such as how many there are.
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 pub(in crate::effect_panel) fn own_choice(
     panel: &Panel,
     key: &'static str,
@@ -1000,6 +1011,22 @@ pub(in crate::effect_panel) fn action(
 ) -> Stateful<Div> {
     let name = name.look_up();
     let face = named(button(false, is_quiet).child(name), key.into(), name).h(px(24.));
+    panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
+}
+
+/// The same for what an empty page asks for first, in the color of what is lit and with a sign.
+pub(in crate::effect_panel) fn first_action(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    sign: Icon,
+    press: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
+    let name = name.look_up();
+    let face = button(true, false).gap(px(6.)).text_size(px(12.));
+    let face = face.child(icon(sign, 14., rgb(LIT).into())).child(name);
+    let face = named(face, key.into(), name).h(px(28.));
     panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
 }
 
