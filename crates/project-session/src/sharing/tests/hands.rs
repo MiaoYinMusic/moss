@@ -94,13 +94,22 @@ fn a_hand_is_seen_until_it_lets_go() {
 fn a_quick_turn_is_seen_long_enough_to_read_the_name() {
     let (mut a, mut b, voice) = together();
     let hand = compressor(&mut a, &mut b, voice);
+    // His time stands still until she has seen it, however long that takes here.
+    let now = Instant::now() + Duration::from_secs(1);
+    b.set_time_of_hands(now);
     b.show_hand(hand);
     until([&mut a, &mut b], "Anna sees the turn", |[a, _]| {
         seen(a) == of_ben(hand)
     });
-    let start = Instant::now();
+    b.set_time_of_hands(now + Duration::from_millis(400));
+    for _ in 0..20 {
+        b.tick();
+        a.tick();
+        assert_eq!(seen(&a), of_ben(hand));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    b.set_time_of_hands(now + Duration::from_millis(500));
     until([&mut a, &mut b], "it is over", |[a, _]| seen(a).is_empty());
-    assert!(start.elapsed() >= Duration::from_millis(300));
 }
 
 /// A hand in “Slow” says nothing about the same device in Main, and stays where it was.
