@@ -8313,6 +8313,9 @@ msgstr "铃鼓"
 msgid "Tape"
 msgstr "磁带"
 
+msgid "Tape and Analog always glide"
+msgstr "磁带和模拟总是滑音"
+
 msgid "Target"
 msgstr "目标"
 
@@ -10055,8 +10058,14 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
 
+msgid "Works with Dual"
+msgstr "开启双时间时生效"
+
 msgid "Works with Ducking"
 msgstr "开启闪避时生效"
+
+msgid "Works with Modulation"
+msgstr "开启调制时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"

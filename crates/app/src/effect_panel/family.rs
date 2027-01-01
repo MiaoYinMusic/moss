@@ -5,6 +5,8 @@ use super::presets::{Places, Shelves, Sizes};
 use super::*;
 use live::{Alive, Shown};
 
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod delay;
 pub(super) mod gesture;
 pub(super) mod live;
 pub(super) mod own;
