@@ -538,3 +538,50 @@ fn another_mode_takes_the_start_of_all_slices_out_of_the_hand(cx: &mut TestAppCo
     let_go(cx, to);
     assert_eq!(stand.told(), []);
 }
+
+#[gpui::test]
+fn a_shifted_fade_counts_the_pull_from_its_grip(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    for before in [2_400, 0] {
+        for reverse in [false, true] {
+            stand.change(cx, |data| {
+                let view = &mut data.zones[1];
+                let frames = view.frames();
+                view.zone.start = 0;
+                view.zone.end = frames;
+                view.zone.reverse = reverse;
+                view.zone.sustain = Some(if reverse {
+                    (frames - 144_000, frames - before)
+                } else {
+                    (before, 144_000)
+                });
+            });
+            stand.told();
+            let from = grip(cx, CROSSFADE);
+            let at = pull(cx, from, (0., 4.));
+            let_go(cx, at);
+            assert_eq!(stand.told(), []);
+
+            let sign = if reverse { 1. } else { -1. };
+            let to = pull(cx, from, (sign, 4.));
+            let pace = part(&stand, cx).span / f64::from(WIDE);
+            let held = last_held(&stand).unwrap();
+            assert_eq!(held.crossfade, 14_400 + pace.round() as u64);
+            assert!((grip(cx, CROSSFADE).x - from.x).abs() < px(0.01));
+
+            if before > 0 {
+                // Short enough, the fade lies before the unshifted seam again.
+                let shorter = from - point(px(sign * (13_200. / pace) as f32), px(0.));
+                cx.simulate_mouse_move(shorter, MouseButton::Left, Modifiers::none());
+                paint(cx);
+                let held = last_held(&stand).unwrap();
+                assert!(held.crossfade.abs_diff(1_200) <= 1);
+                let moved = f64::from((grip(cx, CROSSFADE).x - from.x) / px(-sign));
+                assert!((moved * pace - 1_200.).abs() <= pace);
+            }
+            escape(&stand, cx);
+            let_go(cx, to);
+            assert_eq!(stand.told(), [PanelEvent::DropZones]);
+        }
+    }
+}

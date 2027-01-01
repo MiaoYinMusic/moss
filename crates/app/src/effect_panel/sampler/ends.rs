@@ -333,15 +333,12 @@ fn pull(grip: &Grip, now: &InHand, own: &Sounding) -> Pull {
         });
     }
     if id == CROSSFADE {
-        let (from, to) = zone.sustain.unwrap_or_default();
-        let seam = if zone.reverse { from } else { to } as f64;
+        // The grip is where the fade begins, even if the loop has to start later to fit it.
+        let from = zoom.of(&view).frame_at(x(home));
+        let way = if zone.reverse { 1. } else { -1. };
         return Pull::to(key, vec![id], home, move |at| {
             let frame = zoom.follow(&view, x(at));
-            let fade = if zone.reverse {
-                frame - seam
-            } else {
-                seam - frame
-            };
+            let fade = zone.crossfade as f64 + way * (frame - from);
             vec![(id, milliseconds(fade.max(0.).round() as u64))]
         });
     }
