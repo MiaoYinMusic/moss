@@ -353,6 +353,10 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
 | Drums | Click a pad / ⌥-click / ⌥-drag / right-click | Click a pad / Alt-click / Alt-drag / right-click | Choose and hear it, louder near its top / only choose it / copy it to another pad / copy, paste or reset it |
 | Drums, when Tab has reached the pads | Arrow keys / Return / ⌘C and ⌘V | Arrow keys / Enter / Ctrl+C and Ctrl+V | Choose a pad / strike it / copy and paste it |
+| Arpeggiator, in the pattern | Drag / ⇧-drag / ⌥-drag / right-click the sign of a step | Drag / Shift-drag / Alt-drag / right-click the sign of a step | Draw the steps of this lane / give all of them the first value / set them back / choose what the step plays |
+| Arpeggiator, when Tab has reached the pattern | ← / → and ↑ / ↓, Page Up / Page Down / Return / ⌫ | Left / Right and Up / Down, Page Up / Page Down / Enter / Del | Choose a step and change its value, by 10 with the page keys / type the value, or open the menu in the lane Step / set it back |
+| Chord | Click a key above / a key below | Same | Choose the key that one plays / add a voice there or take it away |
+| Chord, when Tab has reached a keyboard | ← / → and ↑ / ↓ / Return / ⌫ | Left / Right and Up / Down / Enter / Del | Go by one key or by an octave / add a voice or take it away / only take it away |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Windows and Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |

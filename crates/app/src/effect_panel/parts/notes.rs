@@ -619,7 +619,6 @@ pub(in crate::effect_panel) fn range_picture(
 
 /// The key that a window shows before somebody plays: C3, or the C in the range that is nearest to
 /// it, or else its lowest key.
-#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
 pub(in crate::effect_panel) fn example_key(low: u8, high: u8) -> u8 {
     const MIDDLE: u8 = 60;
     if low > high || (low..=high).contains(&MIDDLE) {

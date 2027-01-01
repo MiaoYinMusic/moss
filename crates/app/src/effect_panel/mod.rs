@@ -715,8 +715,9 @@ pub fn shows_settings(face: Face) -> bool {
 
 fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
-        Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
-        Face::Midi(MidiEffect::Chord) => (612., 296.),
+        Face::Midi(MidiEffect::Arpeggiator | MidiEffect::Chord) => {
+            unreachable!("its family has the size")
+        }
         Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,

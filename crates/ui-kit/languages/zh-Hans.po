@@ -63,9 +63,6 @@ msgstr "2 小节"
 msgid "24-bit"
 msgstr "24 位"
 
-msgid "25 st turns a voice off. Store for Key saves these pitches for this input only."
-msgstr "设为 25 st 会关闭该声部。“存到此键”只为这个输入音保存这些音高。"
-
 msgid "32-bit float"
 msgstr "32 位浮点"
 

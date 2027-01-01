@@ -12,13 +12,11 @@ pub(super) mod own;
 
 #[cfg(test)]
 mod ahead_tests;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod arpeggiator;
 #[cfg(test)]
 pub(super) mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod chord;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
@@ -82,6 +80,8 @@ impl Family {
             Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
             Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
+            Face::Midi(MidiEffect::Arpeggiator) => Some(&arpeggiator::ARPEGGIATOR),
+            Face::Midi(MidiEffect::Chord) => Some(&chord::CHORD),
             _ => None,
         }
     }

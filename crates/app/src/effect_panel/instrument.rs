@@ -12,7 +12,6 @@ use widgets::{MenuLine, Menus};
 
 #[derive(Default)]
 pub(super) struct Selection {
-    pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
     menu: bool,
