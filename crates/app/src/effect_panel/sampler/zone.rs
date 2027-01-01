@@ -17,6 +17,7 @@ use std::{cell::Cell, rc::Rc};
 const MAP: &str = "mapping-map";
 const ADD: &str = "add-turns";
 const LIST: &str = "mapping-turns";
+pub(super) const REMOVE: &str = "mapping-remove-zone";
 const FRAME_LEFT: f32 = 594.;
 const FRAME_WIDE: f32 = 252.;
 const ROW_WAVE: f32 = 68.;
@@ -172,12 +173,17 @@ fn zone_head(
     let reverse = switch(panel.numbers(cx), REVERSE, n!("Reverse"));
     let remove = action(
         panel,
-        "mapping-remove-zone",
+        REMOVE,
         n!("Remove"),
         false,
         move |panel, cx| self::remove(panel, first, cx),
         cx,
     )
+    .capture_any_mouse_down(cx.listener(|panel, e: &MouseDownEvent, w, cx| {
+        if e.button == MouseButton::Left {
+            mapping::focus_map(panel, w, cx);
+        }
+    }))
     .w_auto();
     // The name beside it can be that of a single recording.
     let remove = remove.when(count > 1, |button| {
@@ -491,8 +497,9 @@ fn row_buttons(
     .block_mouse_except_scroll()
     .on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |panel, _, _, cx| {
+        cx.listener(move |panel, _, w, cx| {
             cx.stop_propagation();
+            panel.numbers(cx).stop_focus(LIST, cx).focus(w, cx);
             choose(panel, id, cx);
         }),
     );
@@ -514,8 +521,9 @@ fn row_buttons(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |panel, _, _, cx| {
+            cx.listener(move |panel, _, w, cx| {
                 cx.stop_propagation();
+                panel.numbers(cx).stop_focus(LIST, cx).focus(w, cx);
                 remove(panel, id, cx);
             }),
         )

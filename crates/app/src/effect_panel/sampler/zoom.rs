@@ -202,12 +202,19 @@ pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         let frame = panel.own::<Sounding>(cx).zoom.of(view).frame_at(at);
         cuts::press(panel, frame, cx);
         // The arrows go on from there.
-        if panel.sets().any(|set| set.read(cx).has_focus(w)) {
-            let own = panel.own::<Sounding>(cx);
-            let is_slicing = panel.value(MODE, cx) == SLICE;
-            let id = if is_slicing { BORDER } else { own.end.get() };
-            focus(panel, id, w, cx);
-        }
+        let own = panel.own::<Sounding>(cx);
+        let is_slicing = panel.value(MODE, cx) == SLICE;
+        let id = if is_slicing {
+            BORDER
+        } else {
+            // A loop end may have lost its stop when the loop went away.
+            let seen = panel.numbers(cx).homes();
+            [own.end.get(), START, LOOP_START, LOOP_END, END]
+                .into_iter()
+                .find(|id| seen.contains_key(id))
+                .unwrap_or(START)
+        };
+        focus(panel, id, w, cx);
     });
     let wave = parts::placed((LEFT - left, rows.top - top, WIDE, rows.foot - rows.top))
         .id("wave")

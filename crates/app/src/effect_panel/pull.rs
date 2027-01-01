@@ -18,6 +18,7 @@ pub(super) struct Pull {
     tip: Option<String>,
     is_knob: bool,
     own_keys: bool,
+    focus: Option<&'static str>,
     direct: bool,
 }
 
@@ -69,6 +70,7 @@ impl Pull {
             tip: None,
             is_knob: false,
             own_keys: false,
+            focus: None,
             direct: false,
         }
     }
@@ -89,6 +91,7 @@ impl Pull {
             tip: None,
             is_knob: false,
             own_keys: false,
+            focus: None,
             direct: false,
         }
     }
@@ -131,6 +134,12 @@ impl Pull {
         self.own_keys = true;
         self.with_stop()
     }
+
+    /// A press gives the keys to this stop, where the picture reads them.
+    pub(super) fn with_focus(mut self, stop: &'static str) -> Self {
+        self.focus = Some(stop);
+        self
+    }
 }
 
 impl Handle for Pull {
@@ -162,6 +171,12 @@ impl Handle for Pull {
     }
     fn reads_keys(&self) -> bool {
         self.own_keys
+    }
+    fn focus_stop(&self) -> Option<&'static str> {
+        self.focus
+    }
+    fn brings_keys(&self) -> bool {
+        self.own_keys || self.focus.is_some()
     }
     fn drag(&self) -> Box<Movement> {
         let ways = match &self.grip {

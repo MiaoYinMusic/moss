@@ -295,6 +295,22 @@ pub(super) fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     zone::cards(panel, layout, cx)
 }
 
+/// The last zone takes the map, its card and the wave away, including their stops for Tab.
+pub(in crate::effect_panel) fn keep_focus(panel: &Panel, w: &mut Window, cx: &mut Context<Panel>) {
+    if !panel.data.zones.is_empty() || panel.sampler_family(cx).is_none() {
+        return;
+    }
+    let params = panel.parameters.read(cx);
+    if panel.numbers(cx).has_focus(w) || params.stop_focus(zone::REMOVE, cx).is_focused(w) {
+        let key = if panel.is_browsing() {
+            n!("Page").0
+        } else {
+            "add-first-sample"
+        };
+        params.stop_focus(key, cx).focus(w, cx);
+    }
+}
+
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let (_, live) = panel.family.as_ref().expect("the window of the Sampler");
     let shown = live.read(cx).shown();
@@ -470,7 +486,10 @@ fn zone_stop(
     cx: &Context<Panel>,
 ) -> gpui::Stateful<Div> {
     let field = field.role(Role::Group).aria_label(art::spoken(&now.view));
-    let field = panel.numbers(cx).stop(field, FIELD, cx);
+    let field = panel
+        .numbers(cx)
+        .stop(field, FIELD, cx)
+        .key_context("PanelKeys PanelArrows");
     field.on_key_down(cx.listener(|panel, e: &KeyDownEvent, _, cx| {
         let Some(zone) = selected(&panel.data, panel.open) else {
             return;
@@ -500,6 +519,10 @@ fn point_at(panel: &Panel, to: Option<ZoneId>, cx: &mut Context<Panel>) {
     if panel.own::<Sounding>(cx).mapping.over.get() != to {
         panel.tell(cx, |own: &mut Sounding| own.mapping.over.set(to));
     }
+}
+
+pub(super) fn focus_map(panel: &Panel, w: &mut Window, cx: &mut Context<Panel>) {
+    panel.numbers(cx).stop_focus(FIELD, cx).focus(w, cx);
 }
 
 fn zone_body(
@@ -532,7 +555,8 @@ fn zone_body(
             e.position,
             e.modifiers.shift,
             e.modifiers.platform,
-        );
+        )
+        .with_focus(FIELD);
         choose(panel, id, cx);
         point_at(panel, Some(id), cx);
         let set = panel.numbers.clone().expect("the numbers of the Sampler");
@@ -760,7 +784,7 @@ fn grips(
                 words.push(name);
             }
             taken.push(grip.target);
-            let pull = side_pull(map, chosen.view.zone, &grip);
+            let pull = side_pull(map, chosen.view.zone, &grip).with_focus(FIELD);
             faces = faces.child(grip_on(params, grip.at, grip.way, pull, grip.target));
         }
     }

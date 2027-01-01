@@ -31,6 +31,10 @@ pub trait Handle: 'static {
     fn reads_keys(&self) -> bool {
         false
     }
+    /// A press takes the keys from the tracks, because Delete means a thing in this picture then.
+    fn brings_keys(&self) -> bool {
+        false
+    }
     /// Whether a press is for this handle. It leaves the others to its owner.
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
@@ -80,12 +84,13 @@ impl Parameters {
         }
         let id = target.id();
         let p = self.parameter(id);
+        let brings = matches!(&target, Target::Handle(h) if h.brings_keys());
         if let Target::Handle(h) = &target
             && let Some(key) = h.focus_stop()
         {
-            self.focus_named(key, w, cx);
+            self.focus_named(key, brings, w, cx);
         } else {
-            self.focus_knob(id, w, cx);
+            self.focus_knob(id, brings, w, cx);
         }
         if widgets::wants_menu(e) {
             cx.emit(Edit::Menu { id, at: e.position });

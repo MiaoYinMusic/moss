@@ -168,7 +168,7 @@ impl Parameters {
         self.stops
             .track(element, Stop::Named(key.into()), &focus)
             .capture_any_mouse_down(
-                self.listener(move |p, _, w, cx| p.pointer_focus(&focus, w, cx)),
+                self.listener(move |p, _, w, cx| p.pointer_focus(&focus, false, w, cx)),
             )
     }
 
@@ -236,16 +236,16 @@ impl Parameters {
     }
 
     /// Also after a press on a grip, if its knob is seen. The arrows then go on where the hand was.
-    pub(super) fn focus_knob(&self, id: u16, w: &mut Window, cx: &mut App) {
+    pub(super) fn focus_knob(&self, id: u16, brings: bool, w: &mut Window, cx: &mut App) {
         let knob = &self.stops.knobs[&id];
         if knob.is_rendered(w) {
-            self.pointer_focus(knob, w, cx);
+            self.pointer_focus(knob, brings, w, cx);
         }
     }
 
-    pub(super) fn focus_named(&self, key: &str, w: &mut Window, cx: &mut App) {
+    pub(super) fn focus_named(&self, key: &str, brings: bool, w: &mut Window, cx: &mut App) {
         let focus = self.stop_focus(key, cx);
-        self.pointer_focus(&focus, w, cx);
+        self.pointer_focus(&focus, brings, w, cx);
     }
 
     /// Gives the keys to the knob of this number, also if it is only drawn in the next picture.
@@ -254,10 +254,11 @@ impl Parameters {
         self.stops.knobs[&id].focus(w, cx);
     }
 
-    fn pointer_focus(&self, focus: &FocusHandle, w: &mut Window, cx: &mut App) {
+    /// The tracks keep the keys unless the grip `brings` them here.
+    fn pointer_focus(&self, focus: &FocusHandle, brings: bool, w: &mut Window, cx: &mut App) {
         // GPUI would give this stop focus even when the tracks still have the keys.
         w.prevent_default();
-        if self.has_focus(w) {
+        if brings || self.has_focus(w) {
             focus.focus(w, cx);
         }
     }

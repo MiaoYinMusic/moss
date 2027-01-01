@@ -392,7 +392,8 @@ fn removing_a_row_leaves_the_others(cx: &mut TestAppContext) {
     stand.change(cx, |data| data.turns.retain(|view| view.id.raw() != 17));
     assert_eq!(stand.open(cx).chosen, Some(8));
     assert!(place(cx, "mapping-turn-18").is_some());
-    focus(&stand, cx, "mapping-turns");
+    let panel = stand.panel(cx);
+    assert!(cx.update(|w, cx| zone::rows_have_focus(panel.read(cx), w, cx)));
     cx.simulate_keystrokes("delete");
     assert!(stand.told().is_empty());
     click(cx, "preset-name");
@@ -402,6 +403,7 @@ fn removing_a_row_leaves_the_others(cx: &mut TestAppContext) {
     assert_eq!(stand.told(), [PanelEvent::Remove(ZoneId::from_raw(18))]);
     stand.change(cx, |data| data.turns.clear());
     assert_eq!(stand.open(cx).chosen, Some(8));
+    assert!(cx.update(|w, cx| zone::rows_have_focus(panel.read(cx), w, cx)));
     assert_eq!(stand.data.zones.len(), 15);
 }
 

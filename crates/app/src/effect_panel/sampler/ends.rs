@@ -235,6 +235,7 @@ fn closed_border(grip: &Grip, n: usize, id: ZoneId, pull: Pull, cx: &Context<Pan
     let press = cx.listener(move |panel, e: &MouseDownEvent, w, cx| {
         cx.stop_propagation();
         cuts::open(panel, id, cx);
+        focus(panel, BORDER, w, cx);
         let set = panel.numbers.clone().expect("the numbers of a sample");
         set.update(cx, |set, cx| set.grab(pull.clone(), e, w, cx));
     });
@@ -420,8 +421,7 @@ fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -
 /// one sample.
 fn keys(face: Div, id: u16, at: Pos, cx: &Context<Panel>) -> Div {
     let choose = cx.listener(move |panel, _: &MouseDownEvent, w, cx| {
-        let has_keys = panel.sets().any(|set| set.read(cx).has_focus(w));
-        choose(panel, id, has_keys, w, cx);
+        choose(panel, id, w, cx);
     });
     let key = cx.listener(move |panel, event: &KeyDownEvent, w, cx| {
         let Some(press) = Press::of(event, cx) else {
@@ -481,11 +481,9 @@ fn slice_keys(face: Div, at: Pos, cx: &Context<Panel>) -> Div {
     }))
 }
 
-fn choose(panel: &mut Panel, id: u16, has_keys: bool, w: &mut Window, cx: &mut Context<Panel>) {
+fn choose(panel: &mut Panel, id: u16, w: &mut Window, cx: &mut Context<Panel>) {
     panel.tell(cx, |own: &mut Sounding| own.end.set(id));
-    if has_keys {
-        focus(panel, id, w, cx);
-    }
+    focus(panel, id, w, cx);
 }
 
 pub(super) fn focus(panel: &Panel, id: u16, w: &mut Window, cx: &mut Context<Panel>) {
@@ -503,7 +501,7 @@ fn go_beside(panel: &mut Panel, id: u16, way: i8, w: &mut Window, cx: &mut Conte
     let ends: Vec<_> = ends.collect();
     let now = ends.iter().position(|end| *end == id).unwrap_or(0);
     let next = now.saturating_add_signed(way.into()).min(ends.len() - 1);
-    choose(panel, ends[next], true, w, cx);
+    choose(panel, ends[next], w, cx);
     show(panel, ends[next], w, cx);
 }
 
