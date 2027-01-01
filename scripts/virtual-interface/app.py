@@ -499,8 +499,8 @@ def buffer_size_while_open(moss, count):
         if name == "both":
             choose_output(moss, "six-pairs")
         for _ in range(10):
-            for number in (0, 5, 2):
-                choose_buffer(moss, number)
+            sizes = {choose_buffer(moss, number) for number in (0, 5, 2)}
+            require(len(sizes) == 3, "three buffer sizes", sizes)
         wait_for_lit_meters(moss, f"{moss.name}-{name}", count, 48000, time.monotonic() + 10)
 
 
