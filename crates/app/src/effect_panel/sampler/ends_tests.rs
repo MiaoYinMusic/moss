@@ -9,6 +9,7 @@ use crate::effect_panel::tests::center;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::Zone;
 use moss_project_session::SAMPLE_RATE as FRAMES;
+use parts::look::VIOLET;
 
 const ID: u128 = 2;
 
@@ -105,6 +106,34 @@ fn the_grip_stays_under_the_hand(cx: &mut TestAppContext) {
                 assert_eq!(stand.told(), [PanelEvent::DropZones], "{case}");
                 assert!((grip(cx, id).x - from.x).abs() < px(0.01), "{case}");
             }
+        }
+    }
+}
+
+/// Backwards a note begins at the end, and the offset counts from there.
+#[gpui::test]
+fn the_offset_stays_under_the_hand_in_both_directions(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    stand.set(cx, &[(START_OFFSET, 30.)]);
+    for reverse in [false, true] {
+        stand.change(cx, |data| data.zones[1].zone.reverse = reverse);
+        let Zone { start, end, .. } = stand.data.zones[1].zone;
+        let [start, end] = [start, end].map(|frame| frame as f64);
+        for by in [-60., 35.] {
+            let from = grip(cx, START_OFFSET);
+            let to = pull(cx, from, (by, 3.));
+            let now = grip(cx, START_OFFSET);
+            let case = format!("reverse {reverse}, pulled by {by}");
+            assert!(
+                (now.x - to.x).abs() <= px(0.9),
+                "{case}: {now:?} and {to:?}"
+            );
+            let wave = place(cx, "wave").unwrap();
+            let there = part(&stand, cx).frame_at(f32::from(now.x - wave.left()));
+            let late = stand.panel_value(START_OFFSET, cx) / 100. * (end - start);
+            let first = if reverse { end - late } else { start + late };
+            assert!((there - first).abs() < 250., "{case}: {there} and {first}");
+            let_go(cx, to);
         }
     }
 }
@@ -443,6 +472,35 @@ fn grips_make_room_for_each_other(cx: &mut TestAppContext) {
 }
 
 /// The owner of Moss looks at it with one pixel for a point.
+/// From its grip to the axis, also on a display that is not sharp.
+#[gpui::test]
+fn the_line_that_somebody_else_holds_is_violet(cx: &mut TestAppContext) {
+    let (stand, cx) = stand(cx);
+    let window = cx.update(|w, _| w.window_handle());
+    cx.simulate_window_scale_factor_change(window, 1.);
+    let lines = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| {
+            let quads = w.painted_quads();
+            let quads = quads.iter().filter(|quad| {
+                let size = quad.bounds.size;
+                quad.background == VIOLET.into() && size.width.0 == 1. && size.height.0 > 200.
+            });
+            quads.map(|quad| quad.bounds.origin.x.0).collect::<Vec<_>>()
+        })
+    };
+    for id in [START, LOOP_START, LOOP_END, END] {
+        stand.give_to_anna(&[id], cx);
+        let lines = lines(cx);
+        let x = f32::from(grip(cx, id).x);
+        assert!(
+            matches!(lines[..], [line] if (line + 0.5 - x).abs() <= 1.),
+            "{id} at {x}: {lines:?}"
+        );
+    }
+    stand.give_to_anna(&[], cx);
+    assert!(lines(cx).is_empty());
+}
+
 #[gpui::test]
 fn each_line_is_seen_with_one_pixel_for_a_point(cx: &mut TestAppContext) {
     let (stand, cx) = stand(cx);

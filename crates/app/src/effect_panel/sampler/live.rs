@@ -95,9 +95,7 @@ impl Alive for Sounding {
             return Vec::new();
         };
         let scene = self.scene(&now, shown, layout);
-        // While one pulls where a note begins, its name stands there.
-        let names = scene.slices.filter(|_| shown.held != Some(START_OFFSET));
-        let names = names.map(|slices| scene.keys(slices));
+        let names = scene.slices.map(|slices| scene.keys(slices));
         let mut words = scene.words();
         words.extend(names.into_iter().flatten());
         words

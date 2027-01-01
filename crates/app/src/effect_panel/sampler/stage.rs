@@ -188,7 +188,8 @@ fn plain_line(panel: &Panel, view: &ZoneView, top: f32, cx: &Context<Panel>) -> 
 /// What cuts the sample, and which keys play its slices.
 fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Context<Panel>) -> Div {
     let numbers = panel.numbers(cx);
-    let row = || div().flex().items_center().gap(px(6.));
+    // Cut by hand and with keys of one's own, the words need all of it.
+    let row = || div().flex().items_center().gap(px(4.));
     let wide = |wide: f32, field: Div| div().flex_none().w(px(wide)).child(field);
     let tool = row()
         .flex_none()
@@ -221,7 +222,7 @@ fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Cont
     let keys = keys.child(look::tabs_to_choose(numbers, ORDER, 3));
     let keys = keys.child(wide(62., datum(numbers, SLICE_KEY)));
     let keys = keys.child(wide(76., learn(panel, view, cx)));
-    let line = parts::placed((23., top, 854., 24.)).flex().gap(px(8.));
+    let line = parts::placed((23., top, 854., 24.)).flex().gap(px(6.));
     line.child(cut)
         .child(keys)
         .child(ends(panel, view, None, cx))

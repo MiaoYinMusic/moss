@@ -96,6 +96,36 @@ fn a_border_moves_both_slices_and_is_written_once(cx: &mut TestAppContext) {
     }
 }
 
+/// The name of the offset stands below the names of the keys, also while I pull it.
+#[gpui::test]
+fn the_keys_of_the_slices_can_always_be_read(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    let keys = |cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let words = shown.own::<live::Sounding>().words(&shown, LARGE);
+            // The times on the axis are wider.
+            words.iter().filter(|(frame, _)| frame.2 == 26.).count()
+        })
+    };
+    assert_eq!(keys(cx), 16);
+    stand.give_to_anna(&[START_OFFSET], cx);
+    let of_anna = place(cx, "tag-Start Offset").expect("the name of the offset");
+    stand.give_to_anna(&[], cx);
+    let row = grip(cx, BORDER).y + px(7.);
+    let dot = grip(cx, START_OFFSET);
+    let at = pull(cx, dot, (20., 0.));
+    let mine = place(cx, "tag-Start Offset").expect("the name of the offset");
+    assert_eq!(keys(cx), 16);
+    let_go(cx, at);
+    for name in [of_anna, mine] {
+        assert!(
+            name.top() >= row,
+            "{name:?} in the row that ends at {row:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn another_border_opens_its_slice_in_the_same_pull(cx: &mut TestAppContext) {
     let (stand, cx) = sliced(cx, 4);
@@ -138,6 +168,21 @@ fn a_border_beyond_its_neighbour_goes(cx: &mut TestAppContext) {
             .update(cx, |panel, cx| panel.sync_numbers(cx));
         paint(cx);
     }
+}
+
+/// Who gives the pull up keeps what has cut the sample.
+#[gpui::test]
+fn a_border_that_comes_back_leaves_the_cut_alone(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    give(&stand, &[(CUT_BY, BY_PARTS)], cx);
+    stand.told();
+    assert_eq!(stand.own_value(CUT_BY, cx), BY_PARTS);
+    let from = grip(cx, BORDER);
+    let to = pull(cx, from, (-60., 0.));
+    escape(&stand, cx);
+    let_go(cx, to);
+    assert!(edits(stand.told()).is_empty());
+    assert_eq!(stand.own_value(CUT_BY, cx), BY_PARTS);
 }
 
 #[gpui::test]

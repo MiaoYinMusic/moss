@@ -375,7 +375,18 @@ fn pull(grip: &Grip, now: &InHand, own: &Sounding) -> Pull {
 /// is there while it is in a hand.
 fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -> Option<Name> {
     let id = grip.id;
-    let says = name(set, grip.at, &[id]);
+    let y = match id {
+        // The names of the keys have the upper row.
+        START_OFFSET if scene.slices.is_some() => scene.rows.top - 9. + AWAY,
+        LOOP_START | LOOP_END | START_OFFSET => scene.rows.top - 9.,
+        _ => scene.rows.foot + 9.,
+    };
+    let at = match id {
+        // Its line goes down to the name.
+        BORDER => point(grip.at.x, px(y)),
+        _ => grip.at,
+    };
+    let says = name(set, at, &[id]);
     let is_quiet = match id {
         CROSSFADE | BORDER => true,
         START_OFFSET => scene.slices.is_some(),
@@ -384,10 +395,6 @@ fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -
     if is_quiet && !says.is_held && says.hand.is_none() {
         return None;
     }
-    let y = match id {
-        LOOP_START | LOOP_END | START_OFFSET => scene.rows.top - 9.,
-        _ => scene.rows.foot + 9.,
-    };
     let x = f32::from(grip.at.x);
     let side = match x - LEFT <= WIDE * 0.5 {
         true => Side::At(point(px(x + BESIDE), px(y))),
