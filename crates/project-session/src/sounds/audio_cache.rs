@@ -65,22 +65,16 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// Where the attacks of the whole file begin for this region, and how strong they are. If one
-    /// of its edges cuts through an attack, the loudest moment counts, so only one side has it. Up
-    /// to 0.2.14, Moss has cut regions there, and they keep their first hit.
+    /// Where the attacks of the whole file begin for this region, and how strong they are.
     pub fn hits_for(
         &self,
         project: &Project,
         clip: &Clip,
     ) -> impl Iterator<Item = (i64, f64)> + use<'_> {
         let edges = project.flex_edges(clip);
-        let (first, last) = edges.map_or((0, i64::MAX), |(a, b)| (a.frame, b.frame));
-        self.transients.iter().map(move |hit| {
-            let (frame, loudest) = (hit.frame as i64, hit.loudest as i64);
-            let is_whole = first <= frame && loudest < last;
-            let at = if is_whole { frame } else { loudest };
-            (at, f64::from(hit.strength))
-        })
+        let edges = edges.map_or([0; 2], |(first, last)| [first.frame, last.frame]);
+        let hits = self.transients.iter();
+        hits.map(move |hit| (hit.place_between(&edges), f64::from(hit.strength)))
     }
 }
 
