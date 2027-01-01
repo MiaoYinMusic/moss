@@ -316,7 +316,7 @@ pub(super) fn tag(touch: Touch, end: Option<f32>, width: f32) -> (Frame, Div) {
         .rounded(px(3.))
         .bg(rgb(tags::GROUND))
         .child(word(t!("Step {n}", n = step + 1), DIM))
-        .child(word(says(lane, value), pictures::PALE).font_weight(FontWeight::SEMIBOLD));
+        .child(word(says(lane, value), midi::PALE).font_weight(FontWeight::SEMIBOLD));
     let middle = (x + width * 0.5).clamp(LEFT + WIDE * 0.5, RIGHT - WIDE * 0.5);
     let is_beside = |end: &f32| {
         let is_level = (y - LANE_GRIP).abs() < 20.;

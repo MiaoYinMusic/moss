@@ -1,9 +1,9 @@
 //! The window of the Arpeggiator for `--capture`.
 
-use super::bench::{Bench, drawn, held, rhythm};
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare, open_list, parameters};
 use gpui::{Keystroke, MouseMoveEvent, PlatformInput};
+use midi::bench::{Bench, held};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Arpeggiator);
 const PLAIN: FamilyCapture = FamilyCapture {
@@ -186,7 +186,7 @@ fn show(
         .iter()
         .map(|(id, value)| (*id, *value))
         .collect();
-    let bench = Bench::new(&all);
+    let bench = Bench::new(MidiEffect::Arpeggiator, &all);
     data.values.clone_from(&bench.values);
     let slot = data.slot;
     panels.set_data(vec![data], cx);
@@ -288,7 +288,7 @@ fn middle(column: usize) -> f32 {
 /// that are drawn on the way are heard, as in a song.
 fn pull(panels: &Entity<Panels>, places: &[(f32, f32)], w: &mut Window, cx: &mut App) {
     let knobs = (parameters(panels, cx).read(cx).values().clone().into_iter()).collect::<Vec<_>>();
-    let mut bench = Bench::new(&knobs);
+    let mut bench = Bench::new(MidiEffect::Arpeggiator, &knobs);
     let panel = panels.read(cx).get(1).expect("the window").panel.clone();
     let lanes = pattern::with_heard(panel.read(cx), cx, |heard| heard.0.clone());
     bench.values.extend(lanes);

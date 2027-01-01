@@ -1,7 +1,12 @@
-//! An Arpeggiator with a player that nobody hears, for the tests and the pictures of its window.
+//! A MIDI effect with a player that nobody hears, for the tests and the pictures of its window.
 
 use super::*;
-use moss_project_model::{MidiLights, MidiPlayer, Performance, PlayNote, TICKS_PER_WHOLE};
+use live::{Ask, News, Song};
+use moss_effects::Meters;
+use moss_project_model::{
+    MidiChain, MidiEffect, MidiLights, MidiPlayer, Performance, PlayNote, TICKS_PER_QUARTER,
+    TICKS_PER_WHOLE, Ticks,
+};
 use std::time::Instant;
 
 const BPM: f64 = 120.;
@@ -9,7 +14,8 @@ const BPM: f64 = 120.;
 const END: Ticks = 64 * TICKS_PER_WHOLE;
 
 /// The song of a track on which these keys are held.
-pub(super) struct Bench {
+pub(in crate::effect_panel::family) struct Bench {
+    effect: MidiEffect,
     pub values: BTreeMap<u16, f64>,
     pub beat: f64,
     pub is_playing: bool,
@@ -20,7 +26,7 @@ pub(super) struct Bench {
 }
 
 /// A key that is held from one beat to another.
-pub(super) fn held(key: u8, from: f64, to: f64) -> PlayNote {
+pub(in crate::effect_panel::family) fn held(key: u8, from: f64, to: f64) -> PlayNote {
     let [start, end] = [from, to].map(|beat| (beat * TICKS_PER_QUARTER as f64) as Ticks);
     PlayNote {
         start,
@@ -33,7 +39,7 @@ pub(super) fn held(key: u8, from: f64, to: f64) -> PlayNote {
 
 impl Ask for Bench {
     fn chain(&self) -> Option<MidiChain> {
-        Some(MidiChain::alone(MidiEffect::Arpeggiator, &self.values))
+        Some(MidiChain::alone(self.effect, &self.values))
     }
 
     fn lights(&self) -> Option<&MidiLights> {
@@ -47,11 +53,12 @@ impl Ask for Bench {
 
 impl Bench {
     /// These numbers, and else those of a new one.
-    pub fn new(own: &[(u16, f64)]) -> Self {
-        let all = Face::Midi(MidiEffect::Arpeggiator).parameters().iter();
+    pub fn new(effect: MidiEffect, own: &[(u16, f64)]) -> Self {
+        let all = Face::Midi(effect).parameters().iter();
         let mut values: BTreeMap<_, _> = all.map(|p| (p.id, p.default)).collect();
         values.extend(own.iter().copied());
         Self {
+            effect,
             values,
             beat: 0.,
             is_playing: false,
@@ -84,7 +91,7 @@ impl Bench {
             notes: self.notes.clone(),
             ..Performance::default()
         };
-        MidiChain::alone(MidiEffect::Arpeggiator, &self.values).score(&music, [END])
+        MidiChain::alone(self.effect, &self.values).score(&music, [END])
     }
 
     /// It is a little ahead of what is heard.
@@ -106,18 +113,4 @@ impl Bench {
             ask: self,
         }
     }
-}
-
-/// A lane from its first step on.
-pub(super) fn drawn(lane: StepLane, values: &[i32]) -> Vec<(u16, f64)> {
-    let steps = values.iter().enumerate();
-    steps
-        .map(|(n, value)| (lane.id(n), f64::from(*value)))
-        .collect()
-}
-
-/// The same for kinds of steps, as letters.
-pub(super) fn rhythm(steps: &str) -> Vec<(u16, f64)> {
-    let kinds: Vec<_> = steps.chars().filter_map(StepLane::kind).collect();
-    drawn(StepLane::Kind, &kinds)
 }

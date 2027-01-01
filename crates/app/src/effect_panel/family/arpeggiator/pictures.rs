@@ -3,27 +3,18 @@
 
 use super::pass::Bar;
 use super::*;
-use drawing::{filled, rounded, straight};
-use gpui::{Background, linear_color_stop, linear_gradient, rgba};
+use drawing::filled;
+use gpui::{linear_color_stop, linear_gradient, rgba};
+use midi::{GRID, PALE, STRONG, Sheet, TEAL};
 
-const TEAL: u32 = 0x49ab79;
-pub(super) const PALE: u32 = 0xc1f49a;
 /// Of a note that sounds just now.
 const SOUNDS: u32 = 0xcaff91;
 const DARK_SIGN: u32 = 0x10170f;
 const NEUTRAL: u32 = 0x343839;
 const TIED: u32 = 0x3c5130;
 
-const GRID: u32 = 0xffffff13;
-const FOURTH: u32 = 0xffffff29;
 /// Of the notes that sound, so many at most are lit.
 const LIT: usize = 8;
-
-/// From soft to loud, or from the first step to the last.
-pub(super) fn between_greens(part: f32, on: bool) -> Hsla {
-    let mixed = crate::widgets::mix(rgb(TEAL), rgb(PALE), part.clamp(0., 1.));
-    signal(on, u32::from(mixed) >> 8)
-}
 
 /// Where the notes of a page stand in the roll.
 #[derive(Clone, Copy, Debug)]
@@ -68,59 +59,6 @@ impl Heights {
             }
         }
         octaves
-    }
-}
-
-/// The points of the window in a picture that covers the stage.
-#[derive(Clone, Copy)]
-struct Sheet {
-    origin: Pos,
-}
-
-/// Only what of a block lies in front of the right edge, and never less than one pixel of a
-/// display that has one for a point.
-pub(super) fn in_sight((x, y, w, h): Frame) -> Option<Frame> {
-    let w = w.min(RIGHT - x);
-    (w > 0. && h > 0.).then(|| (x.min(RIGHT - 1.), y, w.max(1.), h.max(1.)))
-}
-
-impl Sheet {
-    fn at(self, x: f32, y: f32) -> Pos {
-        self.origin + point(px(x), px(y))
-    }
-
-    fn rect(self, (x, y, w, h): Frame) -> Rect {
-        Rect::new(self.at(x, y), size(px(w), px(h)))
-    }
-
-    fn block(self, frame: Frame, radius: f32, color: impl Into<Background>) -> Option<Shape> {
-        let (x, y, w, h) = in_sight(frame)?;
-        let radius = radius.min(w * 0.5).min(h * 0.5);
-        rounded(self.rect((x, y, w, h)), px(radius), color)
-    }
-
-    /// From one height to another, in the middle of a pixel also where a point has only one.
-    fn upright(
-        self,
-        x: f32,
-        [top, bottom]: [f32; 2],
-        color: impl Into<Background>,
-    ) -> Option<Shape> {
-        let x = x.round() + 0.5;
-        self.line(&[(x, top), (x, bottom)], 1., color)
-    }
-
-    fn line(
-        self,
-        points: &[(f32, f32)],
-        width: f32,
-        color: impl Into<Background>,
-    ) -> Option<Shape> {
-        if points.iter().any(|(x, _)| *x > RIGHT + 1.) {
-            return None;
-        }
-        let points: Vec<_> = points.iter().map(|&(x, y)| self.at(x, y)).collect();
-        straight(&points, width, color)
     }
 }
 
@@ -291,7 +229,7 @@ impl Columns {
             }
         }
         for column in (0..self.count).step_by(4) {
-            shapes.push(sheet.upright(self.x(column as f64), [BAR, FOOT], rgba(FOURTH)));
+            shapes.push(sheet.upright(self.x(column as f64), [BAR, FOOT], rgba(STRONG)));
         }
         match self.lane {
             StepLane::Kind => shapes.extend((1..6).map(|row| {
@@ -439,8 +377,8 @@ fn grid(sheet: Sheet, lines: &[f64], columns: &Columns, heights: Heights) -> Vec
     let down = lines.iter().enumerate().flat_map(|(n, time)| {
         let (now, column) = (columns.x(*time).round(), columns.x(n as f64));
         let [roll, bent] = match n % 4 {
-            0 => [FOURTH, 0xffffff46],
-            _ => [GRID, FOURTH],
+            0 => [STRONG, 0xffffff46],
+            _ => [GRID, STRONG],
         };
         [
             sheet.upright(now, [TOP, BASE], rgba(roll)),
@@ -476,9 +414,7 @@ fn note(
 
 pub(super) fn all(own: &Arpeggio, shown: &Shown, layout: Layout) -> Vec<Picture> {
     let at = layout.stage();
-    let sheet = move |b: Rect| Sheet {
-        origin: b.origin - point(px(at.0), px(at.1)),
-    };
+    let sheet = move |b: Rect| Sheet::new(b, at, RIGHT);
     let pass = &own.pass;
     let columns = Columns::of(pass, shown);
     let heights = Heights::of(pass);

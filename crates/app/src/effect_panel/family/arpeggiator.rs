@@ -8,6 +8,7 @@ use gesture::{Hand, Phase};
 use gpui::{FontWeight, rgb};
 use live::{Picture, Wants};
 use look::{DIM, INK, Ring::*, Share, Slot, signal};
+use midi::{between_greens, says_keys};
 use moss_effects::Parameter;
 use moss_project_model::{MIDI_STEPS, MidiChain, MidiEffect, StepLane, TICKS_PER_QUARTER, Ticks};
 use parts::pages::{Pages, pages};
@@ -18,8 +19,6 @@ use pattern::Touch;
 use sketch::{Ink, Sketch};
 use std::rc::Rc;
 
-#[cfg(any(test, feature = "capture"))]
-mod bench;
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) mod captures;
 #[cfg(test)]
@@ -428,47 +427,9 @@ impl Alive for Arpeggio {
 const KEYS: Frame = (390., 56., 151., 20.);
 
 impl Arpeggio {
-    /// The word of the state and the keys, as many as have room.
     fn says_keys(&self) -> Div {
-        // A letter of 11 points, and the gap behind a name.
-        const LETTER: f32 = 7.5;
-        const GAP: f32 = 5.;
-        let word = self.state.word();
-        let of_word = |letter: char| if letter.is_ascii() { 6.2 } else { 11.5 };
-        let mut room = KEYS.2 - word.chars().map(of_word).sum::<f32>() - 8.;
-        let names = (self.shown.iter()).map(|down| crate::piano_roll::key_name(down.key));
-        let names: Vec<_> = names.collect();
-        let wide = |name: &String| name.chars().count() as f32 * LETTER + GAP;
-        let all: f32 = names.iter().map(wide).sum();
-        if all > room {
-            room -= 3. * LETTER;
-        }
-        let fits = names.iter().take_while(|name| {
-            room -= wide(name);
-            room >= -GAP
-        });
-        let mut said: Vec<_> = fits.cloned().collect();
-        if said.len() < names.len() {
-            said.push(format!("+{}", names.len() - said.len()));
-        }
-        let keys = said.into_iter().map(|name| div().flex_none().child(name));
-        let keys = div()
-            .flex()
-            .gap(px(GAP))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(INK))
-            .debug_selector(|| "keys-in".into())
-            .children(keys);
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(8.))
-            .whitespace_nowrap()
-            .text_size(px(11.))
-            .child(look::word(word).flex_none())
-            .child(keys)
+        let keys: Vec<_> = self.shown.iter().map(|down| down.key).collect();
+        says_keys(self.state, &keys, KEYS.2, keys.len()).size_full()
     }
 }
 
@@ -554,7 +515,7 @@ fn steps_of_walk(keys: &[u8], (width, height): (f32, f32), on: bool) -> Div {
     let blocks = keys.iter().enumerate().map(|(n, key)| {
         let up = f32::from(key - low) / f32::from(range);
         let y = (2. + (1. - up) * (height - 4. - high)).round();
-        let color = pictures::between_greens(n as f32 / 7., on);
+        let color = between_greens(n as f32 / 7., on);
         let at = (
             (2. + step * n as f32).round(),
             y,
@@ -744,4 +705,20 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .child(field(679., 424., 89.).child(look::datum(params, SEED)))
         .child(field(772., 424., 24.).child(look::die(panel, SEED, cx)));
     div().child(card)
+}
+
+/// A lane from its first step on.
+#[cfg(any(test, feature = "capture"))]
+fn drawn(lane: StepLane, values: &[i32]) -> Vec<(u16, f64)> {
+    let steps = values.iter().enumerate();
+    steps
+        .map(|(n, value)| (lane.id(n), f64::from(*value)))
+        .collect()
+}
+
+/// The same for kinds of steps, as letters.
+#[cfg(any(test, feature = "capture"))]
+fn rhythm(steps: &str) -> Vec<(u16, f64)> {
+    let kinds: Vec<_> = steps.chars().filter_map(StepLane::kind).collect();
+    drawn(StepLane::Kind, &kinds)
 }

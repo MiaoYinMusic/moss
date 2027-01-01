@@ -7,6 +7,7 @@ use live::{Alive, Shown};
 
 pub(super) mod gesture;
 pub(super) mod live;
+mod midi;
 pub(super) mod own;
 
 #[cfg(test)]

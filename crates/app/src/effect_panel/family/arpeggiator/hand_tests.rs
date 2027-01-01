@@ -1,12 +1,12 @@
 //! What a hand and the keys write, in a session that answers.
 
-use super::bench::{drawn, held, rhythm};
 use super::*;
 use crate::effect_panel::tests::name_in_focus;
 use crate::presenters::effects::Effects;
 use family::ask_tests::Desk;
 use family::tests::{Whole, key};
 use gpui::{KeyDownEvent, Modifiers, TestAppContext, VisualTestContext};
+use midi::bench::held;
 use moss_project_model::{DrawnSteps, SlotId, TICKS_PER_WHOLE, UndoScope};
 use pattern::{between, column_at, value_at};
 

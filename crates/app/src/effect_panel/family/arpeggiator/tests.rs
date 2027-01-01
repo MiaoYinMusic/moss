@@ -1,10 +1,13 @@
 //! The window of the Arpeggiator against what the Arpeggiator plays.
 
-use super::bench::{Bench, drawn, rhythm};
 use super::*;
 use crate::effect_panel::tests::center;
 use family::{example::tests::open_example, homes, homes::Look};
 use gpui::{TestAppContext, VisualTestContext};
+use midi::{
+    Sheet,
+    bench::{self, Bench},
+};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Arpeggiator);
 
@@ -26,7 +29,7 @@ fn open_as<'a>(
 ) -> Desk<'a> {
     let (panels, cx) = open_example(cx, DEVICE, family);
     let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
-    let bench = Bench::new(own);
+    let bench = Bench::new(MidiEffect::Arpeggiator, own);
     let mut desk = Desk {
         panels,
         panel,
@@ -247,13 +250,14 @@ fn a_hand_on_the_length_of_a_closed_lane_has_a_dot(cx: &mut TestAppContext) {
 /// On a display with one pixel for a point a line of less than that can fall between two.
 #[gpui::test]
 fn with_one_pixel_for_a_point_nothing_is_lost(cx: &mut TestAppContext) {
+    let sheet = Sheet::new(Rect::default(), (0., 0., 0., 0.), RIGHT);
     for (frame, seen) in [
         ((80.3, 20., 0.4, 0.2), Some((80.3, 20., 1., 1.))),
         ((RIGHT - 0.3, 20., 9., 5.), Some((RIGHT - 1., 20., 1., 5.))),
         ((RIGHT, 20., 9., 5.), None),
         ((80., 20., 9., 0.), None),
     ] {
-        assert_eq!(pictures::in_sight(frame), seen);
+        assert_eq!(sheet.in_sight(frame), seen);
     }
 
     static ANNA: Family = Family {

@@ -1,9 +1,9 @@
 //! What is lit while the Arpeggiator sounds, against what it plays then.
 
-use super::bench::held;
 use super::tests::{Desk, open};
 use super::*;
 use gpui::TestAppContext;
+use midi::bench::held;
 use pictures::Light;
 use std::collections::BTreeSet;
 
@@ -34,7 +34,7 @@ impl Desk<'_> {
 #[gpui::test]
 fn the_step_that_sounds_is_lit_and_a_lane_of_another_length_is_not(cx: &mut TestAppContext) {
     let mut desk = open(cx, &[(LENGTH, 60.), (VELOCITY_STEPS, 5.), (SWING, 60.)]);
-    desk.set(&bench::drawn(VELOCITY, &[100, 90, 80, 70, 60]));
+    desk.set(&drawn(VELOCITY, &[100, 90, 80, 70, 60]));
     desk.bench.notes = chord(&[60, 64, 67], 0., 16.);
     let quarter = TICKS_PER_QUARTER as f64;
     let chain = desk.bench.chain().unwrap();
