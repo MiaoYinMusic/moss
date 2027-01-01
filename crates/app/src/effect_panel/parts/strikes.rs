@@ -71,6 +71,7 @@ pub(in crate::effect_panel) struct Strikes {
     at: Ticks,
     /// Where the song was in the last picture.
     playhead: Ticks,
+    was_playing: bool,
     /// What was held before the last [`MidiLightKind::Clear`], which was at this time.
     cleared: (Ticks, Vec<Down>),
 }
@@ -90,6 +91,7 @@ impl Strikes {
             waiting: VecDeque::new(),
             at: Ticks::MIN,
             playhead: Ticks::MIN,
+            was_playing: false,
             cleared: (Ticks::MIN, Vec::new()),
         }
     }
@@ -148,16 +150,24 @@ impl Strikes {
         lights.read(cursor, |light| self.waiting.push_back(light));
 
         let playhead = (news.song.beat * TICKS_PER_QUARTER as f64).round() as Ticks;
-        let has_jumped_back = playhead < self.playhead;
-        self.playhead = playhead;
+        let before = std::mem::replace(&mut self.playhead, playhead);
+        let has_jumped_back = playhead < before;
+        let was_playing = std::mem::replace(&mut self.was_playing, news.song.is_playing);
+        let is_clear = |light: &MidiLight| light.kind == MidiLightKind::Clear;
+        let until_clear =
+            |waiting: &VecDeque<_>| waiting.iter().rposition(is_clear).map_or(0, |n| n + 1);
         // So many of them are over, wherever they are.
         let mut past = if !news.song.is_playing {
             self.waiting.len()
         } else if has_jumped_back {
-            let is_clear = |light: &MidiLight| light.kind == MidiLightKind::Clear;
-            self.waiting.iter().rposition(is_clear).map_or(0, |n| n + 1)
+            until_clear(&self.waiting)
         } else {
             0
+        };
+        // Among these are some that the player was ahead with when it stopped. Nobody heard them.
+        let mut stopped = match was_playing && !news.song.is_playing {
+            true => until_clear(&self.waiting),
+            false => 0,
         };
         let mut is_new = false;
         let mut struck = Vec::new();
@@ -169,7 +179,12 @@ impl Strikes {
             if light.kind != MidiLightKind::Begins {
                 self.at = light.tick;
             }
+            let count = struck.len();
             is_new |= self.take(light, place, &mut struck);
+            if stopped > 0 && light.tick > before.max(playhead) {
+                struck.truncate(count);
+            }
+            stopped = stopped.saturating_sub(1);
         }
         if !news.song.is_playing {
             self.at = Ticks::MIN;
